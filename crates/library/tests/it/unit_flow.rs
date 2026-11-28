@@ -66,6 +66,18 @@ fn a_type_parameter_carries_one_unit() {
     ));
 }
 
+// A native generic (`fn deep_clone(v: anon::T) -> anon::T`) is worth
+// the unit of the argument its slot types, as a Nina generic is: the
+// coverage probe `cov::pass(p, v)` dropped `elixir` from the shown value.
+// r[verify mimas.unit.generic-native]
+#[test]
+fn a_native_generic_keeps_its_argument_unit() {
+    assert!(refused("let bad = deep_clone(1.0px) + 1.0s\n").contains(ADD_PX_S));
+    compiles("let ok = deep_clone(1.0px) + 1.0px\nlet n = deep_clone(2) + 1\nlet s = deep_clone(\"a\")\n");
+    // a zero handed through one is still the literal zero any unit meets
+    compiles("let v = 2.0px\nlet up = deep_clone(v) > deep_clone(0.0)\nlet at = v == deep_clone(0)\n");
+}
+
 // leak03, leak10: `map` gives a list of what its closure returns, and
 // `fold`'s closure learns the accumulator's and the items' units.
 // r[verify mimas.unit.combinator]

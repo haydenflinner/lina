@@ -152,6 +152,57 @@ fn dim_tree(t: &DimTree) -> D {
     }
 }
 
+/// Whether a native's type names an anonymous slot (`anon::T`) anywhere.
+fn anon_in(t: &Ty) -> bool {
+    match t {
+        Ty::Anon(_) => true,
+        Ty::Array(inner, _) | Ty::Option(inner) | Ty::Result(inner) => anon_in(inner),
+        Ty::Tuple(parts) => parts.iter().any(anon_in),
+        _ => false,
+    }
+}
+
+/// Binds each anonymous slot in a native parameter's type to the unit
+/// of the argument `got` at that place, first argument wins
+/// (r[impl mimas.unit.generic-native]).
+fn anon_bind(t: &Ty, got: &D, slots: &mut FxHashMap<u32, D>) {
+    let got = match got {
+        D::Place(inner) => &**inner,
+        g => g,
+    };
+    match (t, got) {
+        (Ty::Anon(n), D::Q(_) | D::Arr(_) | D::Tuple(_)) => {
+            slots.entry(*n).or_insert_with(|| got.clone());
+        }
+        (Ty::Option(inner) | Ty::Result(inner), _) => anon_bind(inner, got, slots),
+        (Ty::Array(inner, _), D::Arr(g)) => anon_bind(inner, g, slots),
+        (Ty::Tuple(parts), D::Tuple(gs)) => {
+            for (p, g) in parts.iter().zip(gs) {
+                anon_bind(p, g, slots);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A native's return type with each bound anonymous slot replaced by
+/// its unit; anything else is unknown (r[impl mimas.unit.generic-native]).
+fn anon_subst(t: &Ty, slots: &FxHashMap<u32, D>) -> D {
+    match t {
+        Ty::Anon(n) => slots.get(n).cloned().unwrap_or(D::Any),
+        Ty::Option(inner) | Ty::Result(inner) => anon_subst(inner, slots),
+        Ty::Array(inner, _) => match anon_subst(inner, slots) {
+            D::Any => D::Any,
+            d => D::Arr(Box::new(d)),
+        },
+        Ty::Tuple(parts) => {
+            let ds: Vec<D> = parts.iter().map(|p| anon_subst(p, slots)).collect();
+            if ds.iter().all(|d| matches!(d, D::Any)) { D::Any } else { D::Tuple(ds) }
+        }
+        _ => D::Any,
+    }
+}
+
 /// The dimension two agreeing values share (unknown wins, so a doubt propagates as a doubt).
 fn join(a: D, b: &D) -> D {
     match (&a, b) {
@@ -1227,13 +1278,40 @@ impl<'a> Pass<'a> {
 
     // ---- expressions
 
-    fn is_zero(e: &Expr) -> bool {
+    fn is_zero(&self, e: &Expr) -> bool {
         match e.kind() {
             ExprKind::Literal(Literal::Int(0)) => true,
             ExprKind::Literal(Literal::Float(f)) => *f == 0.0,
-            ExprKind::Grouping(g) => Self::is_zero(&g.inner),
+            ExprKind::Grouping(g) => self.is_zero(&g.inner),
+            // a native generic hands its argument back, so a zero passed
+            // through one (`cov::rhs(0.0)`, the coverage probe around a
+            // comparison's operand) is still the literal zero
+            // (r[impl mimas.unit.generic-native])
+            ExprKind::Call(c) => self.native_passes(c).is_some_and(|args| {
+                !args.is_empty() && args.iter().all(|&i| c.arguments.get(i).is_some_and(|a| self.is_zero(&a.value)))
+            }),
             _ => false,
         }
+    }
+
+    /// For a call of a native generic whose return is one anonymous slot
+    /// (`-> anon::T`), the positions of the arguments that slot types.
+    fn native_passes(&self, c: &parse::Call) -> Option<Vec<usize>> {
+        let dec = match c.left.kind() {
+            ExprKind::Ident(i) => self.solver.node_decs.get(&i.id).copied(),
+            ExprKind::Access(Access::DoubleColon { .. }) => self.solver.node_decs.get(&c.left.id()).copied(),
+            _ => None,
+        }?;
+        let sig = &self.solver.dec_to_native.get(&dec)?.sig;
+        let Some(Ty::Anon(n)) = &sig.return_ty else { return None };
+        Some(
+            sig.params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| matches!(p, Some(Ty::Anon(m)) if m == n))
+                .map(|(i, _)| i)
+                .collect(),
+        )
     }
 
     fn expr(&mut self, e: &'a Expr) -> D {
@@ -1311,8 +1389,8 @@ impl<'a> Pass<'a> {
                 let l = self.expr(&eq.left);
                 let r = self.expr(&eq.right);
                 // opposite ends refuse in `conv_pair`, which names both
-                if !Self::is_zero(&eq.left)
-                    && !Self::is_zero(&eq.right)
+                if !self.is_zero(&eq.left)
+                    && !self.is_zero(&eq.right)
                     && let Some((a, b)) = clash(&l, &r)
                     && self
                         .conv_pair(&l, Some(&eq.left), &r, Some(&eq.right))
@@ -1800,8 +1878,8 @@ impl<'a> Pass<'a> {
             // `==`'s must (r[impl mimas.unit.dimension])
             EvaluationOp::Approx => {
                 if let ExprKind::Evaluation(ev) = e.kind()
-                    && !Self::is_zero(&ev.left)
-                    && !Self::is_zero(&ev.right)
+                    && !self.is_zero(&ev.left)
+                    && !self.is_zero(&ev.right)
                     && let Some((a, b)) = clash(&l, &r)
                     && self.conv_pair(&l, Some(&ev.left), &r, Some(&ev.right)).is_none()
                 {
@@ -2100,6 +2178,24 @@ impl<'a> Pass<'a> {
             self.site_ds.insert(e.location(), (arg.value.id(), d.clone()));
         }
         if binding.sig.return_dim.is_none() && binding.sig.param_dims.iter().all(Option::is_none) {
+            // r[impl mimas.unit.generic-native] a native generic
+            // (`fn pass(p: int, v: anon::T) -> anon::T`) is worth its
+            // return with each anonymous slot replaced by the unit of the
+            // first argument that slot types. A method call keeps `None`
+            // so `builtin`'s special cases still see it.
+            if !matches!(c.left.kind(), ExprKind::Access(Access::Dot { .. }))
+                && let Some(ret) = &binding.sig.return_ty
+                && anon_in(ret)
+            {
+                let mut slots: FxHashMap<u32, D> = FxHashMap::default();
+                for (p, got) in binding.sig.params.iter().zip(args) {
+                    if let Some(p) = p {
+                        anon_bind(p, got, &mut slots);
+                    }
+                }
+                let d = anon_subst(ret, &slots);
+                return (!matches!(d, D::Any)).then_some(d);
+            }
             return None;
         }
         let name = match c.left.kind() {
