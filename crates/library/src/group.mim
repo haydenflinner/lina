@@ -44,12 +44,12 @@ pact AbelianGroup: Add<Out = Self> + Sub<Out = Self> + Neg<Out = Self> {
         }
         if k < 0 { -out } else { out }
     }
-    check |a, b, c| (a + b) + c == a + (b + c)
-    check |a, b| a + b == b + a
-    check |a| a + a.zero() == a
-    check |a| a + -a == a.zero()
-    check |a, b| a - b == a + -b
-    check |a| a.times(3) == a + a + a
+    check associative |a, b, c| (a + b) + c == a + (b + c)
+    check commutative |a, b| a + b == b + a
+    check zero |a| a + a.zero() == a
+    check inverse |a| a + -a == a.zero()
+    check subtract |a, b| a - b == a + -b
+    check times |a| a.times(3) == a + a + a
 }
 
 /// Whole numbers under `+`. `int`'s `+`, `-` and `-x` are built in, and

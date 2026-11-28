@@ -351,10 +351,15 @@ struct Cell<T> { value: T }
 // `fn sum<T: Add<Out = T>>(xs: [T]) -> T`. A type with only an inherent
 // `add` still gets `+`. r[impl mimas.std.ops]
 
-/// `a + b`.
+/// `a + b`. Each `impl Add for T` checks the laws on sampled values of
+/// `T`, floats equal up to rounding; an impl that means `+` otherwise (a
+/// concatenation is not commutative) says so with `#[skip_law(commutative,
+/// "why")]`. r[impl mimas.std.ops.laws]
 pact Add<Rhs = Self> {
     type Out;
     fn add(self, o: Rhs) -> Out;
+    check associative |a, b, c| (a + b) + c == a + (b + c)
+    check commutative |a, b| a + b == b + a
 }
 
 /// `a - b`.
@@ -363,10 +368,12 @@ pact Sub<Rhs = Self> {
     fn sub(self, o: Rhs) -> Out;
 }
 
-/// `a * b`.
+/// `a * b`. Each `impl Mul for T` checks associativity on sampled values;
+/// `*` need not commute (matrices, quaternions).
 pact Mul<Rhs = Self> {
     type Out;
     fn mul(self, o: Rhs) -> Out;
+    check associative |a, b, c| (a * b) * c == a * (b * c)
 }
 
 /// `a / b`.

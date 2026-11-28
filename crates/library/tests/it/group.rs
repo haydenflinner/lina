@@ -83,7 +83,7 @@ fn a_page_impl_gets_the_group_laws() {
     let named = |ty: &str| -> Vec<bool> {
         results
             .iter()
-            .filter(|t| t.name.contains(&format!("for {ty}:")))
+            .filter(|t| t.name.contains(&format!("AbelianGroup for {ty}:")))
             .map(|t| t.passed())
             .collect()
     };

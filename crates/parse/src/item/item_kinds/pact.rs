@@ -45,6 +45,9 @@ impl Pact {
 /// names, and the synthesized function that evaluates it for given values.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Law {
+    /// `check associative |a, b, c| …`: the law's name, which an impl's
+    /// `#[skip_law(associative, "why")]` names (`mimas.pact.law.skip`).
+    pub name: Option<String>,
     pub text: String,
     /// The closure's body as written: each impl's law check runs a copy of
     /// it typed for that impl, so the law's calls resolve statically.

@@ -1186,6 +1186,21 @@ impl<'s> Parser<'s> {
                         }),
                     }
                 }
+                // `#[skip_law(name, "why")]` on a pact impl: that law is not
+                // checked for this impl, and the reason says why
+                // (r[impl mimas.pact.law.skip])
+                "skip_law" => {
+                    let is_pact_impl = matches!(kind, ItemKind::Impl(i) if i.pact.is_some());
+                    let reason_ok = attr.args.len() == 2 && !attr.args[1].trim().is_empty();
+                    if !is_pact_impl || !reason_ok {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`#[skip_law]` names one law of the impl's pact and says why".into(),
+                            label: "write `#[skip_law(commutative, \"why this impl breaks it\")]` on a pact impl".into(),
+                        });
+                    }
+                }
                 // `#[scans]` — the fn walks its input collections on
                 // purpose: the loop-call lint trusts calls to it and
                 // looped calls inside it (`mimas.lint.loop-call`).
@@ -1292,7 +1307,12 @@ impl<'s> Parser<'s> {
     /// `pact_law` then explains.
     fn law_intro(&self) -> bool {
         !self.meta_at(1).newline
-            && (matches!(self.nth(1), TokKind::Pipe | TokKind::DoublePipe) || self.check_intro())
+            && (matches!(self.nth(1), TokKind::Pipe | TokKind::DoublePipe)
+                // `check associative |a, b, c| …`: a named law
+                // (r[impl mimas.pact.law.named])
+                || (matches!(self.nth(1), TokKind::Ident(_))
+                    && matches!(self.nth(2), TokKind::Pipe | TokKind::DoublePipe))
+                || self.check_intro())
     }
 
     /// One-token lookahead for the contextual `needs` keyword: `needs {`
@@ -2269,7 +2289,14 @@ impl<'s> Parser<'s> {
                 // r[impl mimas.pact.law]
                 TokKind::Ident("check") if self.law_intro() => {
                     self.advance();
-                    if let Some(law) = self.pact_law(&pact_name, laws.len(), start) {
+                    let assoc: Vec<Ident> = items
+                        .iter()
+                        .filter_map(|i| match i {
+                            PactItem::Type { name, .. } => Some(name.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(law) = self.pact_law(&pact_name, &assoc, laws.len(), start) {
                         laws.push(law);
                     }
                     self.eat(TokKind::SemiColon);
@@ -2294,7 +2321,20 @@ impl<'s> Parser<'s> {
     /// top-level `fn __law_<Pact>_<i><__Law: Pact>(x: __Law, y: __Law) -> bool
     /// { body }` (queued in `pending`), so the body is checked once, against
     /// the pact, and runs on any one implementer's values.
-    fn pact_law(&mut self, pact: &Ident, index: usize, start: usize) -> Option<Law> {
+    fn pact_law(
+        &mut self,
+        pact: &Ident,
+        assoc: &[Ident],
+        index: usize,
+        start: usize,
+    ) -> Option<Law> {
+        let name = if matches!(self.peek(), TokKind::Ident(_))
+            && matches!(self.nth(1), TokKind::Pipe | TokKind::DoublePipe)
+        {
+            Some(self.require_ident().lexeme)
+        } else {
+            None
+        };
         let expr = self.expr();
         let text = self.source_of(&expr);
         let ExprKind::Closure(closure) = expr.kind() else {
@@ -2308,7 +2348,9 @@ impl<'s> Parser<'s> {
             return None;
         };
         let closure = closure.clone();
-        let body = self.source_of(&closure.body);
+        // each impl's copy compares with `__law_eq`: `==` that lets two
+        // floats differ by rounding (r[impl mimas.pact.law.float])
+        let body = self.law_body(&closure.body);
         let at = self.location(start);
         let mut params = vec![];
         let mut bindings = vec![];
@@ -2350,10 +2392,17 @@ impl<'s> Parser<'s> {
         let func = Function {
             name: Ident::new(fn_name.clone(), at),
             role: FnRole::Fn,
-            type_params: vec![TypeParam::new(
-                Ident::new("__Law", at),
-                vec![Ident::new(pact.lexeme.clone(), at).into()],
-            )],
+            // a law speaks of the closed case: each associated type is the
+            // implementing type (`Add`'s `Out`), so `(a + b) + c` types
+            // (r[impl mimas.pact.law.assoc])
+            type_params: vec![TypeParam::new(Ident::new("__Law", at), vec![{
+                let mut b = Bound::from(Ident::new(pact.lexeme.clone(), at));
+                b.assoc = assoc
+                    .iter()
+                    .map(|n| (n.clone(), Annotation::Ty(Ident::new("__Law", at))))
+                    .collect();
+                b
+            }])],
             parameters: bindings,
             wheres: vec![],
             return_type: Some(Annotation::Kw(lex::TyKw::Bool)),
@@ -2362,12 +2411,37 @@ impl<'s> Parser<'s> {
         self.pending
             .push(self.new_stmt(Item::new(func.into(), at, false), start));
         Some(Law {
+            name,
             text,
             body,
             params,
             fn_name,
             location: expr.location(),
         })
+    }
+
+    /// A law's body as source for its per-impl check, each `==` and `!=`
+    /// reached through `&&`, `||`, parentheses and a block's value written
+    /// as `__law_eq`, so float fields compare within rounding.
+    fn law_body(&self, e: &Expr) -> String {
+        match e.kind() {
+            ExprKind::Equality(Equality {
+                left,
+                op: op @ (EqualityOp::Equal | EqualityOp::NotEqual),
+                right,
+            }) => {
+                let not = if *op == EqualityOp::NotEqual { "!" } else { "" };
+                format!("{not}__law_eq({}, {})", self.source_of(left), self.source_of(right))
+            }
+            ExprKind::Logical(Logical { left, op, right }) => {
+                format!("({}) {op} ({})", self.law_body(left), self.law_body(right))
+            }
+            ExprKind::Grouping(g) => format!("({})", self.law_body(&g.inner)),
+            ExprKind::Block(b) if b.body.is_empty() && b.yielded_expr.is_some() => {
+                format!("{{ {} }}", self.law_body(b.yielded_expr.as_ref().unwrap()))
+            }
+            _ => self.source_of(e),
+        }
     }
 
     fn enum_decl(&mut self, start: usize) -> Enum {

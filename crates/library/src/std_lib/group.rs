@@ -10,6 +10,16 @@ use vm::{Ctx, RtErr, Val, anon, api::Api};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(__stream_each);
+    api.add(__law_eq);
+}
+
+/// `a == b` inside a pact law's per-impl check: floats equal up to
+/// rounding, item by item through lists and struct fields (`vm::law_eq`).
+/// Law expansion writes it for each `==` of a law's body.
+/// r[impl mimas.pact.law.float]
+#[native]
+fn __law_eq<'gc>(a: anon::T<'gc>, b: anon::T<'gc>) -> bool {
+    vm::law_eq(a.0, b.0)
 }
 
 /// The type name of a step for an error.

@@ -2398,3 +2398,39 @@ mod inline_string_tests {
         }
     }
 }
+
+/// Equality for a pact law's check (`__law_eq`): `==`, except that two
+/// floats are equal when they differ by less than a part in 10⁹ of the
+/// larger magnitude (at least 1), so a law such as associativity holds on
+/// float fields up to rounding. Lists and struct fields compare item by
+/// item the same way; everything else is `==` (r[impl mimas.pact.law.float]).
+pub fn law_eq<'gc>(a: Val<'gc>, b: Val<'gc>) -> bool {
+    fn close(x: f64, y: f64) -> bool {
+        if x == y || (x.is_nan() && y.is_nan()) {
+            return true;
+        }
+        let scale = x.abs().max(y.abs()).max(1.0);
+        (x - y).abs() <= 1e-9 * scale
+    }
+    match (a, b) {
+        (Val::Float(x), Val::Float(y)) => close(x, y),
+        (Val::Int(x), Val::Float(y)) | (Val::Float(y), Val::Int(x)) => close(x as f64, y),
+        (Val::Array(x), Val::Array(y)) => {
+            if Gc::ptr_eq(x.0, y.0) {
+                return true;
+            }
+            let (x, y) = (x.0.borrow(), y.0.borrow());
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| law_eq(*p, *q))
+        }
+        (Val::Instance(x), Val::Instance(y)) => {
+            if Gc::ptr_eq(x.0, y.0) {
+                return true;
+            }
+            let (x, y) = (x.0.borrow(), y.0.borrow());
+            x.struct_id == y.struct_id
+                && x.fields.len() == y.fields.len()
+                && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| law_eq(*p, *q))
+        }
+        _ => a == b,
+    }
+}
