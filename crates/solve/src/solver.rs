@@ -3960,6 +3960,17 @@ impl Solver {
                         let (adt, name) = self.atom_arm(&atom.name, &ty)?;
                         (adt, Some(name))
                     }
+                    // `Down`, `Note(s)` against an enum with that variant: the
+                    // variant, unless the name also names something visible
+                    // here (r[impl mimas.enum.bare] r[impl mimas.enum.bare.clash])
+                    ExprKind::Ident(ident) if let Some(eid) = self.enum_with_variant(&ty, &ident.lexeme) => {
+                        self.refuse_bare_clash(ident, eid)?;
+                        let dec = self.adts[eid].variants[&ident.lexeme].dec();
+                        if let Some(dec) = dec {
+                            self.node_decs.insert(ident.id, dec);
+                        }
+                        (eid, Some(ident.lexeme.clone()))
+                    }
                     ExprKind::Ident(ident) => {
                         let ty = self.resolve_name(ident, ident.location())?;
                         let Some(adt) = ty.as_adt().copied() else {
@@ -4960,6 +4971,22 @@ impl Solver {
                     .entry(expr.id())
                     .or_insert_with(|| ty.clone());
             }
+            // `Down`, `Note(s)`: a bare variant fills the enum its slot expects
+            // (r[impl mimas.enum.bare])
+            ExprKind::Ident(i) if i.lexeme.starts_with(|c: char| c.is_uppercase()) => {
+                self.record_hints
+                    .entry(expr.id())
+                    .or_insert_with(|| ty.clone());
+            }
+            ExprKind::Call(c)
+                if c.left
+                    .as_ident()
+                    .is_some_and(|i| i.lexeme.starts_with(|ch: char| ch.is_uppercase())) =>
+            {
+                self.record_hints
+                    .entry(expr.id())
+                    .or_insert_with(|| ty.clone());
+            }
             ExprKind::Literal(Literal::Array(items)) => {
                 let inner = match ty.clone().normalized(self) {
                     Ty::Array(inner, _) => *inner,
@@ -5919,6 +5946,46 @@ impl Solver {
             .map(|(_, pid)| Ty::Param(*pid))
             .collect();
         Some(Ty::Adt(aid, args))
+    }
+
+    /// The declared enum `ty` is (through an option), when it has a variant
+    /// `name` and `name` is capitalized: the slot a bare variant fills
+    /// (r[impl mimas.enum.bare]).
+    pub(crate) fn enum_with_variant(&self, ty: &Ty, name: &str) -> Option<AdtId> {
+        if !name.starts_with(|c: char| c.is_uppercase()) {
+            return None;
+        }
+        let ty = match ty.clone().normalized(self) {
+            Ty::Option(inner) => inner.normalized(self),
+            t => t,
+        };
+        let (Ty::Adt(eid, _) | Ty::Identity(eid, _)) = ty else { return None };
+        (self.adts[eid].flags.contains(AdtFlags::IS_ENUM)
+            && !self.is_atom_adt(eid)
+            && self.adts[eid].variants.contains_key(name))
+        .then_some(eid)
+    }
+
+    /// A bare variant whose name also names something visible here is an
+    /// error that asks for `E::Name` (r[impl mimas.enum.bare.clash]).
+    pub(crate) fn refuse_bare_clash(&self, ident: &Ident, eid: AdtId) -> Result<()> {
+        let Some(dec) = self.ribs.resolve(ident) else { return Ok(()) };
+        let other = match &self.decs[dec].kind {
+            DecKind::Adt(_) => "a type",
+            DecKind::Pact(_) => "a pact",
+            DecKind::Constant(_) => "a const",
+            DecKind::Item { .. } => "a fn",
+            DecKind::Local | DecKind::Global | DecKind::LoopVar => "a local",
+            _ => "another name",
+        };
+        Err(crate::errors::AmbiguousBareVariant {
+            src: self.src(ident.location),
+            at: ident.location.into(),
+            name: ident.lexeme.clone(),
+            enum_name: self.adts[eid].name.clone(),
+            other: other.to_string(),
+        }
+        .into())
     }
 
     /// The type an impl on `aid` calls `Self`, outside the impl: a

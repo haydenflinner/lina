@@ -66,6 +66,7 @@ mod reflect;
 mod regions;
 mod pact_keys;
 mod struct_forms;
+mod enum_bare;
 mod enum_defaults;
 mod cell;
 mod protocols;

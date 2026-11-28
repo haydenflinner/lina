@@ -1378,7 +1378,39 @@ fn callable_args(solver: &Solver, ty: &Ty, call: &Call, location: Location) -> O
     })
 }
 
+/// The enum a bare capitalized name at `id` fills, when its slot expects an
+/// enum with that variant (r[impl mimas.enum.bare]).
+fn bare_variant_slot(solver: &Solver, id: NodeId, name: &str) -> Option<AdtId> {
+    let hint = solver.record_hints.get(&id)?;
+    solver.enum_with_variant(hint, name)
+}
+
 fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // `Note(s)` where enum `Op` is expected: `Op::Note(s)`, the arguments
+        // as the variant's payload (r[impl mimas.enum.bare])
+        if let Some(ident) = this.left.as_ident()
+            && let Some(eid) = bare_variant_slot(solver, id, &ident.lexeme)
+        {
+            solver.refuse_bare_clash(ident, eid)?;
+            let named = this.arguments.iter().filter(|a| a.name.is_some()).count();
+            let payload = if this.arguments.is_empty() {
+                parse::AtomPayload::None
+            } else if named == this.arguments.len() {
+                parse::AtomPayload::Named(
+                    this.arguments
+                        .iter()
+                        .map(|a| (a.name.clone().unwrap(), a.value.clone()))
+                        .collect(),
+                )
+            } else {
+                parse::AtomPayload::Positional(this.arguments.iter().map(|a| a.value.clone()).collect())
+            };
+            let atom = Expr::new(ExprKind::Atom(parse::Atom::new(ident.clone(), payload)), location);
+            solver.record_hints.insert(atom.id(), Ty::adt(eid));
+            let ty = atom.query(solver)?;
+            solver.rewrites.insert(id, atom);
+            return Ok(ty);
+        }
         // `v(…)` on a value whose type has `fn call(this, …)` is `v.call(…)`;
         // a type name called stays its constructor (r[impl mimas.call.call-method])
         if let Some(ident) = this.left.as_ident()
@@ -2784,7 +2816,29 @@ impl Solve for Equality {
         solver.dec_literal_beside(&self.left, &self.right)?;
         // `d == #Wed` with `d: Day`: the atom fits the other side's enum
         // (r[impl mimas.atom.enum])
+        // and so does a bare variant, `d == Wed` (r[impl mimas.enum.bare])
+        let bare = |e: &Expr| match e.kind() {
+            ExprKind::Atom(_) => true,
+            ExprKind::Ident(i) => {
+                i.lexeme.starts_with(|c: char| c.is_uppercase()) && solver.ribs.resolve(i).is_none()
+            }
+            ExprKind::Call(c) => c.left.as_ident().is_some_and(|i| {
+                i.lexeme.starts_with(|ch: char| ch.is_uppercase()) && solver.ribs.resolve(i).is_none()
+            }),
+            _ => false,
+        };
+        let (lb, rb) = (bare(&self.left), bare(&self.right));
         let (lhs, rhs) = match (self.left.kind(), self.right.kind()) {
+            _ if rb && !lb => {
+                let lhs = self.left.query(solver)?;
+                solver.hint_records(&self.right, &lhs);
+                (lhs, self.right.query(solver)?)
+            }
+            _ if lb && !rb => {
+                let rhs = self.right.query(solver)?;
+                solver.hint_records(&self.left, &rhs);
+                (self.left.query(solver)?, rhs)
+            }
             (l, ExprKind::Atom(_)) if !matches!(l, ExprKind::Atom(_)) => {
                 let lhs = self.left.query(solver)?;
                 solver.hint_records(&self.right, &lhs);
@@ -3772,7 +3826,20 @@ impl Solve for Grouping {
 }
 
 impl Solve for Ident {
-    fn solve(&self, id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // `Down` where enum `Dir` is expected: `Dir::Down`, through the atom
+        // that fits its slot (r[impl mimas.enum.bare])
+        if let Some(eid) = bare_variant_slot(solver, id, &self.lexeme) {
+            solver.refuse_bare_clash(self, eid)?;
+            let atom = Expr::new(
+                ExprKind::Atom(parse::Atom::new(self.clone(), parse::AtomPayload::None)),
+                location,
+            );
+            solver.record_hints.insert(atom.id(), Ty::adt(eid));
+            let ty = atom.query(solver)?;
+            solver.rewrites.insert(id, atom);
+            return Ok(ty);
+        }
         let ty = self.query(solver)?;
         let resolved = solver.ribs.resolve_with_closures(self);
         // a unit constant (`kWh` reads as `1kWh`) resolved through `resolve_name`'s

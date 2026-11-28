@@ -2103,3 +2103,19 @@ pub struct AmbiguousImpl {
     pub count: usize,
     pub impls: String,
 }
+
+/// A bare `Text` where enum `Img` is expected, while `Text` also names
+/// something else visible there (a struct, a const, a fn, a local): never
+/// resolved silently either way (r[impl mimas.enum.bare.clash]).
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{name}` is both `{enum_name}::{name}` and {other} here")]
+#[diagnostic(help("write `{enum_name}::{name}` for the variant"))]
+pub struct AmbiguousBareVariant {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("which `{name}`?")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub enum_name: String,
+    pub other: String,
+}
