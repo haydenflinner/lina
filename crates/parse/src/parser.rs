@@ -1789,6 +1789,9 @@ impl<'s> Parser<'s> {
         };
         self.advance();
         let name = lit.trim_matches('"').to_string();
+        // r[impl include.embed.grant] the clause rides the same
+        // `HostUse` a `use` line makes, so the grant check bounds the
+        // embedded page's region as it bounds an import's
         let grants = self.granting_clause();
         Use::Host(HostUse { name, grants, embed: true })
     }
