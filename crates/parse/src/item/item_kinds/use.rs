@@ -14,6 +14,8 @@ pub enum Use {
     All(Vec<Ident>),
     /// `use "page-name";` -- a request to the host, which provides that script's items before
     /// compiling (splicing its source in). The compiler itself has nothing to resolve.
+    /// `embed "page-name";` is the same request for the page's whole content in place
+    /// ([`HostUse::embed`]).
     Host(HostUse),
 }
 impl From<Use> for ItemKind {
@@ -37,6 +39,10 @@ pub struct HostUse {
     /// (`Some(vec![])` for `granting {}`, a purity assertion), `None`
     /// for a bare `use "…";`.
     pub grants: Option<Vec<Ident>>,
+    /// `embed "…";` rather than `use "…";`: the host splices the whole
+    /// page at this spot, top level and all, where a `use` imports only
+    /// its definitions ahead of the page (`mimas.use.page.embed`).
+    pub embed: bool,
 }
 
 impl HostUse {
@@ -119,7 +125,8 @@ impl std::fmt::Display for Use {
                     ),
                     None => String::new(),
                 };
-                f.pad(&format!("use {:?}{};", host.name, grants))
+                let word = if host.embed { "embed" } else { "use" };
+                f.pad(&format!("{word} {:?}{};", host.name, grants))
             }
         }
     }

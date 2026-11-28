@@ -950,6 +950,17 @@ impl<'s> Parser<'s> {
                 self.end_item(&item);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
+            // `embed "page";` -- contextual: only a quoted name right
+            // after the word makes it a host include, so `embed(x)` and
+            // `let embed = 1` stay ordinary code.
+            // r[impl mimas.use.page.embed]
+            TokKind::Ident("embed") if self.embed_intro() => {
+                let first = self.next;
+                let item = self.item();
+                self.record_decl(&item, first);
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             kind if kind.starts_item() && !self.at_exact_literal() && !self.at_atom() => {
                 let first = self.next;
                 let item = self.item();
@@ -1025,6 +1036,7 @@ impl<'s> Parser<'s> {
                 TokKind::Impl => parser.impl_decl().into(),
                 TokKind::Const => parser.const_decl().into(),
                 TokKind::Use => parser.use_decl().map_or(Poison.into(), Into::into),
+                TokKind::Ident("embed") if parser.embed_intro() => parser.embed_decl().into(),
                 _ => {
                     parser.expected("item");
                     Poison.into()
@@ -1730,7 +1742,7 @@ impl<'s> Parser<'s> {
             let name = lit.trim_matches('"').to_string();
             // r[impl mimas.use.page.granting]
             let grants = self.granting_clause();
-            return Some(Use::Host(HostUse { name, grants }));
+            return Some(Use::Host(HostUse { name, grants, embed: false }));
         }
 
         let mut path = vec![self.require_ident()];
@@ -1756,6 +1768,29 @@ impl<'s> Parser<'s> {
         // the path ran out, so its last segment is the import
         let item = path.pop()?;
         Some(Use::Singular(path, item))
+    }
+
+    /// Whether the next tokens open an `embed "page"` line: the word
+    /// `embed` with a quoted name right after it on the same line.
+    fn embed_intro(&self) -> bool {
+        self.peek() == TokKind::Ident("embed")
+            && matches!(self.nth(1), TokKind::String(_))
+            && !self.meta_at(1).newline
+    }
+
+    /// `embed "page-name" [granting { … }];` -- a host include of the
+    /// page's whole content at this spot (`mimas.use.page.embed`). The
+    /// name and the clause read as a `use` line's do.
+    // r[impl mimas.use.page.embed]
+    fn embed_decl(&mut self) -> Use {
+        self.advance(); // `embed`
+        let TokKind::String(lit) = self.peek() else {
+            unreachable!("embed_intro saw a quoted name")
+        };
+        self.advance();
+        let name = lit.trim_matches('"').to_string();
+        let grants = self.granting_clause();
+        Use::Host(HostUse { name, grants, embed: true })
     }
 
     /// The `granting { doc, net, … }` clause a host `use` may carry on
