@@ -7371,6 +7371,13 @@ impl<'s> Parser<'s> {
                     }
                     // bare path -- `Foo::Bar` with no payload
                     _ if is_path => self.new_pat(PatKind::Variant(Box::new(head_expr)), start),
+                    // in an arm, a bare capitalized name is a variant of the
+                    // scrutinee's enum, never a binding (r[impl mimas.enum.bare])
+                    _ if self.range_pats
+                        && first.lexeme.starts_with(|c: char| c.is_uppercase()) =>
+                    {
+                        self.new_pat(PatKind::Variant(Box::new(head_expr)), start)
+                    }
                     // bare identifier -- binding/wildcard
                     _ => {
                         let first = self.hygiene_bind(first);
