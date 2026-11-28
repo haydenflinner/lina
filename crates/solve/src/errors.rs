@@ -55,6 +55,74 @@ pub struct UnionNotImplemented {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("union members `{left}` and `{right}` cannot be told apart at run time")]
+#[diagnostic(help("wrap one side in an enum variant, or give the payloads different runtime types"))]
+pub struct UnionOverlap {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("these members share a runtime tag")]
+    pub at: SourceSpan,
+    pub left: String,
+    pub right: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{member}` cannot be a union member")]
+#[diagnostic(help("stage-1 union members must be closed, runtime-distinguishable types"))]
+pub struct InvalidUnionMember {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("not a closed runtime type")]
+    pub at: SourceSpan,
+    pub member: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("recursive type alias `{name}` needs a type constructor around the recursion")]
+#[diagnostic(help("write the recursion under a list, dict, option, tuple, or type argument"))]
+pub struct RecursiveAlias {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("bare recursion here")]
+    pub at: SourceSpan,
+    pub name: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("type alias `{name}` expects {expected} type argument(s), found {found}")]
+pub struct UnionArity {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("wrong number of type arguments")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub expected: usize,
+    pub found: usize,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{right}` is not a member of `{left}`")]
+#[diagnostic(help("a difference type can only remove members of the left side"))]
+pub struct DifferenceNotMember {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("not present on the left")]
+    pub at: SourceSpan,
+    pub left: String,
+    pub right: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("this difference type removes every member")]
+#[diagnostic(help("leave at least one member, or use a different type"))]
+pub struct EmptyDifference {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("empty result")]
+    pub at: SourceSpan,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("mismatched types")]
 pub struct TypeMismatch {
     #[source_code]

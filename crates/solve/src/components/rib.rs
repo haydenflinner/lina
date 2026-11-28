@@ -3,7 +3,7 @@
 use crate::FxHashMap;
 
 use parse::{Expr, ExprKind, Ident, NodeId};
-use shared::{AdtId, Location, PactId};
+use shared::{AdtId, AliasId, Location, PactId};
 
 use crate::components::{Ty, Vid};
 
@@ -520,6 +520,7 @@ pub enum DecKind {
         layout: AdtId,
     },
     Adt(AdtId),
+    TypeAlias(AliasId),
     Pact(PactId),
     LoopVar,
 }

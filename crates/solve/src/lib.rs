@@ -60,6 +60,7 @@ use unify::*;
 
 mod dims;
 mod grades;
+mod unions;
 pub use grades::{Use, UseInfo};
 pub mod errors;
 pub use errors::{Error, Result};

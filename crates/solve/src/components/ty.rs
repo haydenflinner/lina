@@ -1,7 +1,7 @@
 use crate::{
     Result, Solver, Unification, UnificationError,
     components::AdtFlags,
-    errors::{FieldNotFound, NotAPact, NotAStruct, TypeHasNoFields, UnionNotImplemented, UnknownUnit},
+    errors::{FieldNotFound, NotAPact, NotAStruct, TypeHasNoFields, UnknownUnit},
     traits::Query,
 };
 use parse::{components::Annotation, lex::TyKw};
@@ -47,11 +47,11 @@ impl TyExt for Ty {
                     .any(|p| p.ty.occurs(other, solver))
                     || fn_data.return_ty.occurs(other, solver)
             }
-            Ty::Tuple(members) => members.iter().any(|v| v.occurs(other, solver)),
+            Ty::Tuple(members) | Ty::Union(members) => members.iter().any(|v| v.occurs(other, solver)),
             // adt bodies are nominal: the type args are part of the *head*, so `X = List<X>`
             // must fail the occurs check (it would form an infinite type), while a vid inside a
             // field type can never form one -- the adt itself doesn't unfold.
-            Ty::Adt(_, args) | Ty::Identity(_, args) => {
+            Ty::Adt(_, args) | Ty::Identity(_, args) | Ty::Alias(_, args) => {
                 args.iter().any(|a| a.occurs(other, solver))
             }
             Ty::Option(inner) | Ty::Result(inner) => inner.occurs(other, solver),
@@ -153,11 +153,25 @@ impl TyExt for Ty {
                 at: kw.location.into(),
             }
             .into()),
-            Annotation::Union(_) | Annotation::Difference(..) | Annotation::Atom(_) => {
-                Err(UnionNotImplemented {
-                    src: solver.src(annotation_location(&annotation)),
-                    at: annotation_location(&annotation).into(),
-                })?
+            Annotation::Union(members) => {
+                let at = annotation_location(&Annotation::Union(members.clone()));
+                let members = members
+                    .into_iter()
+                    .map(|m| Ty::from_annotation(m, solver))
+                    .collect::<Result<Vec<_>>>()?;
+                solver.make_union(members, at)
+            }
+            Annotation::Difference(left, right) => {
+                let at = annotation_location(&left);
+                solver.make_difference(*left, *right, at)
+            }
+            // `#In` names the closed atom type for that one atom. Atom layouts
+            // are nominal adts, so the existing runtime tag test applies.
+            // r[impl mimas.union.atoms]
+            Annotation::Atom(ident) => {
+                let ty = Ty::adt(solver.atom_variant(&ident.lexeme, None, ident.location, false)?);
+                solver.note(&ident, ty.clone(), None);
+                Ok(ty)
             }
             Annotation::Unit => Ok(Ty::Unit),
             Annotation::Poison(poison) => poison.escaped(),
@@ -205,6 +219,7 @@ impl TyExt for Ty {
                     .map(|v| Ty::from_annotation(v, solver))
                     .collect::<Result<_>>()?,
             )),
+            Annotation::Ty(ident) if ident.lexeme == "null" => Ok(Ty::Null),
             // a declared type param (`fn map<T>`, `struct Pair<A>`) -- looked up before
             // anything else so a param named like a unit or a builtin still wins
             // an associated type named in its pact or impl (`Item`)
@@ -247,6 +262,16 @@ impl TyExt for Ty {
             // `Interval<kW>` is an `Interval` to the type checker -- the unit is the
             // dimension pass's
             Annotation::Applied(ty, args) => {
+                if ty.len() == 1 && solver.alias_of_ident(&ty[0]).is_some() {
+                    let aid = solver.alias_of_ident(&ty[0]).unwrap();
+                    let arg_tys = args
+                        .into_iter()
+                        .map(|a| Ty::from_annotation(a, solver))
+                        .collect::<Result<Vec<_>>>()?;
+                    let out = solver.expand_alias(aid, Some(arg_tys), ty[0].location)?;
+                    solver.note(&ty[0], out.clone(), solver.ribs.resolve(&ty[0]));
+                    return Ok(out);
+                }
                 let head_ann = if ty.len() == 1 {
                     Annotation::Ty(ty[0].clone())
                 } else {
@@ -319,6 +344,12 @@ impl TyExt for Ty {
                 if ident.lexeme == "atom" && solver.ribs.resolve(&ident).is_none() =>
             {
                 Ok(Ty::adt(solver.atom_adt()))
+            }
+            Annotation::Ty(ident) if solver.alias_of_ident(&ident).is_some() => {
+                let aid = solver.alias_of_ident(&ident).unwrap();
+                let ty = solver.expand_alias(aid, None, ident.location)?;
+                solver.note(&ident, ty.clone(), solver.ribs.resolve(&ident));
+                Ok(ty)
             }
             Annotation::Ty(ident) => {
                 let mut ty = ident.query(solver)?;
@@ -457,6 +488,8 @@ impl TyExt for Ty {
             Ty::Tuple(members) => {
                 Ty::Tuple(members.into_iter().map(|v| v.normalized(solver)).collect())
             }
+            Ty::Union(members) => Ty::union(members.into_iter().map(|v| v.normalized(solver)).collect()),
+            Ty::Alias(id, args) => Ty::Alias(id, args.into_iter().map(|v| v.normalized(solver)).collect()),
             Ty::Fn(f) => {
                 let was_ctor = f.is_ctor;
                 let mut h = FnHeader::new(
@@ -498,6 +531,8 @@ impl TyExt for Ty {
             Ty::Array(ty, len) => Ty::Array(Box::new(ty.filter_adt(adt)), *len),
             Ty::Dict(k, v) => Ty::dict_of(k.filter_adt(adt), v.filter_adt(adt)),
             Ty::Tuple(members) => Ty::Tuple(members.iter().map(|m| m.filter_adt(adt)).collect()),
+            Ty::Union(members) => Ty::union(members.iter().map(|m| m.filter_adt(adt)).collect()),
+            Ty::Alias(id, args) => Ty::Alias(*id, args.iter().map(|m| m.filter_adt(adt)).collect()),
             Ty::Adt(this_adt, args) if *this_adt == adt => {
                 Ty::Identity(adt, args.iter().map(|a| a.filter_adt(adt)).collect())
             }

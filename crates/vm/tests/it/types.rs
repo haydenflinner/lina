@@ -128,3 +128,63 @@ test_fail!(
     default_ctor_with_args,
     "struct S { a: int } let s = S::default(1);"
 );
+
+// r[verify mimas.union.injection]
+test_vm!(
+    union_members_inject_and_is_tests_runtime_tags,
+    "struct UCar { wheels: int }
+     struct UTruck { axles: int }
+     type UVehicle = UCar | UTruck
+     fn uclassify(v: UVehicle) -> int { if v is UCar { 1 } else { 2 } }",
+    "uclassify(UTruck { axles = 2 })" => Int(2),
+    "uclassify(UCar { wheels = 4 })" => Int(1),
+);
+
+// r[verify mimas.union.narrow]
+test_vm!(
+    union_is_narrows_positive_and_negative_branches,
+    "type UShape = int | str
+     fn unum(x: UShape) -> int { if x is int { x } else { 0 } }
+     fn ustr(x: UShape) -> str { if x is int { \"i\" } else { x } }",
+    "unum(3)" => Int(3),
+    "ustr(\"ok\")" => str!("ok"),
+);
+
+// r[verify mimas.union.difference]
+test_vm!(
+    union_difference_removes_a_member,
+    "struct DCar { wheels: int }
+     struct DTruck { axles: int }
+     struct DBike { bells: int }
+     type DVehicle = DCar | DTruck | DBike
+     type DHeavy = DVehicle - DBike
+     fn dheavy(x: DHeavy) -> int { if x is DCar { 1 } else { 2 } }",
+    "dheavy(DTruck { axles = 2 })" => Int(2),
+);
+
+// strict list invariance: `[Car]` is not `[Car | Truck]` merely because Car
+// is a member. r[verify mimas.union.list-invariant]
+test_fail!(
+    union_list_invariance,
+    "struct LCar { wheels: int }
+     struct LTruck { axles: int }
+     type LVehicle = LCar | LTruck
+     fn ltakes(vs: [LVehicle]) -> int { 1 }
+     ltakes([LCar { wheels = 4 }])"
+);
+
+// two sequence types share one runtime tag, so they cannot both be union
+// members. r[verify mimas.union.disjoint]
+test_fail!(
+    union_rejects_overlapping_sequence_tags,
+    "type BadUnion = [int] | (int, int)"
+);
+
+// r[verify mimas.union.alias-generic]
+test_vm!(
+    generic_alias_expands_and_null_normalizes_to_option,
+    "struct GCar { wheels: int }
+     type GMaybeCars<T> = [T] | null
+     fn gcount(x: GMaybeCars<GCar>) -> int { if x == null { 0 } else { 1 } }",
+    "gcount(null)" => Int(0),
+);

@@ -518,6 +518,7 @@ impl TokKind<'_> {
             self,
             TokKind::Ident(_)
                 | TokKind::TyKw(_)
+                | TokKind::Null
                 | TokKind::LeftParenthesis
                 | TokKind::LeftSquare
                 | TokKind::LeftBrace

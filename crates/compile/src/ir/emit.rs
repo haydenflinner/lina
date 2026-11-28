@@ -469,8 +469,8 @@ impl Emit for Access {
                     ResolvedDeclKind::Local | ResolvedDeclKind::Global => {
                         unreachable!("`::` never resolves to a local")
                     }
-                    ResolvedDeclKind::Pact(_) => {
-                        unreachable!("solver rejects a pact name in value position")
+                    ResolvedDeclKind::Pact(_) | ResolvedDeclKind::TypeAlias => {
+                        unreachable!("solver rejects a type-only name in value position")
                     }
                 }
             }
@@ -1331,7 +1331,24 @@ impl Lower for Expr {
             ExprKind::Ident(i) => i.emit(id, ir),
             ExprKind::If(if_expr) => if_expr.emit(id, ir),
             ExprKind::In(i) => i.emit(id, ir),
-            ExprKind::Is(_) => unreachable!("solve refuses `is` until union checking lands"),
+            ExprKind::Is(is) => {
+                let value = is.left.lower(ir)?;
+                let ids = ir
+                    .resolutions
+                    .is_tests
+                    .get(&id)
+                    .expect("solve records every `is` test")
+                    .clone();
+                let mut out: Option<InstId> = None;
+                for adt in ids {
+                    let test = ir.current().is_instance(value, adt);
+                    out = Some(match out {
+                        None => test,
+                        Some(prev) => ir.current().bin(BinOp::Or, prev, test, OperandKind::Bool),
+                    });
+                }
+                out
+            }
             ExprKind::Literal(lit) => lit.emit(id, ir),
             ExprKind::Logical(logical) => logical.emit(id, ir),
             ExprKind::Loop(loop_expr) => loop_expr.emit(id, ir),
@@ -1727,8 +1744,8 @@ impl Emit for Ident {
                 let body = ir.item_body_for(dec);
                 Some(ir.current().ref_body(body))
             }
-            ResolvedDeclKind::Pact(_) => {
-                unreachable!("solver rejects a pact name in value position")
+            ResolvedDeclKind::Pact(_) | ResolvedDeclKind::TypeAlias => {
+                unreachable!("solver rejects a type-only name in value position")
             }
             ResolvedDeclKind::Constant(_) => Constant::emit_const_dec(ir, dec, id),
             ResolvedDeclKind::Variant { .. } => unreachable!(

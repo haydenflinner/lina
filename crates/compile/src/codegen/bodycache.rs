@@ -127,6 +127,8 @@ impl Canon {
             Ty::Option(e) => Ty::Option(Box::new(self.ty(e))),
             Ty::Result(e) => Ty::Result(Box::new(self.ty(e))),
             Ty::Tuple(ts) => Ty::Tuple(tys(ts, self)),
+            Ty::Union(ts) => Ty::union(tys(ts, self)),
+            Ty::Alias(id, args) => Ty::Alias(*id, tys(args, self)),
             Ty::Adt(id, args) => Ty::Adt(*id, tys(args, self)),
             Ty::Identity(id, args) => Ty::Identity(*id, tys(args, self)),
             Ty::Fn(h) => {
@@ -156,7 +158,8 @@ fn adts_of(t: &Ty, out: &mut Vec<AdtId>) {
             adts_of(v, out);
         }
         Ty::Array(e, _) | Ty::Option(e) | Ty::Result(e) => adts_of(e, out),
-        Ty::Tuple(ts) => ts.iter().for_each(|t| adts_of(t, out)),
+        Ty::Tuple(ts) | Ty::Union(ts) => ts.iter().for_each(|t| adts_of(t, out)),
+        Ty::Alias(_, args) => args.iter().for_each(|t| adts_of(t, out)),
         Ty::Fn(h) => {
             for p in &h.parameters {
                 adts_of(&p.ty, out);

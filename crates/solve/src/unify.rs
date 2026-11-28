@@ -30,6 +30,15 @@ fn unwrapped_option(found: &Ty, expected: &Ty) -> Option<String> {
     .then(|| found.to_string())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// A value flowing into a written slot: union members may inject into a
+    /// union. Type-constructor arguments use `Exact` so `[Car]` is not a
+    /// `[Car | Truck]` merely because `Car` is a member.
+    Inject,
+    Exact,
+}
+
 pub(crate) struct Unification;
 impl Unification {
     pub(crate) fn unify(
@@ -55,7 +64,37 @@ impl Unification {
         }
     }
 
+    fn union_fits(found: &Ty, expected: &[Ty], solver: &Solver) -> bool {
+        let found_members: Vec<Ty> = match found {
+            Ty::Union(ms) => ms.clone(),
+            other => vec![other.clone()],
+        };
+        found_members.iter().all(|f| {
+            expected.iter().any(|e| {
+                let mut f = f.clone();
+                let mut e = e.clone();
+                Self::unify_mode(&mut f, &mut e, solver, Mode::Inject).is_ok()
+            })
+        })
+    }
+
     fn unify_inner(ty: &mut Ty, rule: &mut Ty, solver: &Solver) -> Result<Substitution, ()> {
+        Self::unify_mode(ty, rule, solver, Mode::Inject)
+    }
+
+    fn unify_mode(
+        ty: &mut Ty,
+        rule: &mut Ty,
+        solver: &Solver,
+        mode: Mode,
+    ) -> Result<Substitution, ()> {
+        if mode == Mode::Inject
+            && !matches!(ty, Ty::Vid(_))
+            && let Ty::Union(expected) = rule
+            && Self::union_fits(ty, expected, solver)
+        {
+            return Ok(Substitution::None);
+        }
         match (ty, rule) {
             // Directly equal types
             (ty, rule) if ty == rule => Ok(Substitution::None),
@@ -88,7 +127,7 @@ impl Unification {
                     .iter_mut()
                     .zip(rhs_args.iter_mut())
                     .try_fold(Substitution::None, |sub, (l, r)| {
-                        Self::unify_inner(l, r, solver).map(|v| sub.combo(v))
+                        Self::unify_mode(l, r, solver, Mode::Exact).map(|v| sub.combo(v))
                     })
                     .map_err(|_| ())
             }
@@ -107,7 +146,7 @@ impl Unification {
                     .iter_mut()
                     .zip(rhs_args.iter_mut())
                     .try_fold(Substitution::None, |sub, (l, r)| {
-                        Self::unify_inner(l, r, solver).map(|v| sub.combo(v))
+                        Self::unify_mode(l, r, solver, Mode::Exact).map(|v| sub.combo(v))
                     })
                     .map_err(|_| ())
             }
@@ -161,10 +200,10 @@ impl Unification {
                 let mut sub = Substitution::None;
                 for (l, r) in lhs.parameters.iter_mut().zip(rhs.parameters.iter_mut()) {
                     sub =
-                        sub.combo(Self::unify_inner(&mut l.ty, &mut r.ty, solver).map_err(|_| ())?);
+                        sub.combo(Self::unify_mode(&mut l.ty, &mut r.ty, solver, Mode::Exact).map_err(|_| ())?);
                 }
                 sub = sub.combo(
-                    Self::unify_inner(lhs.return_ty.as_mut(), rhs.return_ty.as_mut(), solver)
+                    Self::unify_mode(lhs.return_ty.as_mut(), rhs.return_ty.as_mut(), solver, Mode::Exact)
                         .map_err(|_| ())?,
                 );
                 Ok(sub)
@@ -179,11 +218,11 @@ impl Unification {
                 {
                     return Err(());
                 }
-                Self::unify_inner(ty, exp_ty, solver).map_err(|_| ())
+                Self::unify_mode(ty, exp_ty, solver, Mode::Exact).map_err(|_| ())
             }
             (Ty::Dict(key, ty), Ty::Dict(exp_key, exp_ty)) => {
-                let sub = Self::unify_inner(key, exp_key, solver).map_err(|_| ())?;
-                Self::unify_inner(ty, exp_ty, solver)
+                let sub = Self::unify_mode(key, exp_key, solver, Mode::Exact).map_err(|_| ())?;
+                Self::unify_mode(ty, exp_ty, solver, Mode::Exact)
                     .map(|v| sub.combo(v))
                     .map_err(|_| ())
             }
@@ -191,7 +230,7 @@ impl Unification {
                 .iter_mut()
                 .zip(rhs.iter_mut())
                 .try_fold(Substitution::None, |sub, (l, r)| {
-                    Self::unify_inner(l, r, solver).map(|v| sub.combo(v))
+                    Self::unify_mode(l, r, solver, Mode::Exact).map(|v| sub.combo(v))
                 })
                 .map_err(|_| ()),
             (Ty::Option(ty), Ty::Option(exp)) => Self::unify_inner(ty, exp, solver).or(Err(())),

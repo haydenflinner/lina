@@ -17,6 +17,8 @@ use crate::{
 
 pub struct Resolutions {
     pub node_tys: FxIndexMap<NodeId, Ty>,
+    /// Runtime tags each `is` expression accepts.
+    pub is_tests: rustc_hash::FxHashMap<NodeId, Vec<AdtId>>,
     /// The unit dimension the dims pass computed for each expr —
     /// `b.x + 2.0px` is `Float` in `node_tys` but `px` here.
     pub node_dims: FxIndexMap<NodeId, shared::units::Dim>,
@@ -299,6 +301,7 @@ pub struct ResolvedDecl {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedDeclKind {
+    TypeAlias,
     Local,
     /// A top-level `let`: mutable storage living in the entry frame, visible to fns.
     Global,
@@ -681,6 +684,7 @@ impl From<Solver> for Resolutions {
                 DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant { parent, layout },
                 DecKind::Adt(a) => ResolvedDeclKind::Adt(a),
                 DecKind::Pact(p) => ResolvedDeclKind::Pact(p),
+                DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
             };
             resolved_decs.push(ResolvedDecl {
                 name: dec.name,
@@ -746,6 +750,7 @@ impl From<Solver> for Resolutions {
 
         Self {
             node_tys,
+            is_tests: solver.is_tests,
             node_dims: solver.node_dims,
             want_dims: solver.want_dims,
             print_dims: solver.print_dims,

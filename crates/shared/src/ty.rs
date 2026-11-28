@@ -2,7 +2,7 @@ use crate::AdtId;
 use indexmap::IndexMap;
 use itertools::Itertools;
 
-crate::id!(pub Vid, pub PactId, pub ParamId);
+crate::id!(pub Vid, pub PactId, pub ParamId, pub AliasId);
 
 impl Vid {
     pub const UNKNOWN: Vid = Vid(u32::MAX);
@@ -159,6 +159,13 @@ pub enum Ty {
     ///
     /// See more in the [book](https://mim.as/reference/pacts.html).
     Pacts(Vec<PactId>),
+    /// A closed union of runtime-distinguishable member types. A value is stored
+    /// exactly as its member is stored; the union itself has no runtime wrapper.
+    Union(Vec<Ty>),
+    /// A recursive type-alias reference. Aliases are transparent: this node only
+    /// remains where expanding it at once would recurse forever, and the solver
+    /// unfolds it lazily while checking.
+    Alias(AliasId, Vec<Ty>),
     /// `Self` inside a pact: the implementing type, whichever one it turns out to be. Unlike
     /// `Pacts`, two skolems of the same pact are known to be the *same* type, which is what lets
     /// `fn plus(self, other: Self)` mean "same type as the receiver" rather than "any implementer".
@@ -198,6 +205,10 @@ impl PartialEq for Ty {
             (Self::Pacts(l), Self::Pacts(r)) => l == r,
             (Self::Skolem(l), Self::Skolem(r)) => l == r,
             (Self::Param(l), Self::Param(r)) => l == r,
+            (Self::Alias(l, la), Self::Alias(r, ra)) => l == r && la == ra,
+            (Self::Union(l), Self::Union(r)) => {
+                l.len() == r.len() && l.iter().all(|m| r.contains(m))
+            }
             _ => core::mem::discriminant(self) == core::mem::discriminant(other),
         }
     }
@@ -210,6 +221,29 @@ impl From<Vid> for Ty {
 }
 
 impl Ty {
+    /// Builds a union, flattening nested unions and dropping repeated members.
+    /// A one-member union is that member: no wrapper type exists to preserve.
+    pub fn union(members: Vec<Ty>) -> Ty {
+        let mut flat = Vec::new();
+        for member in members {
+            match member {
+                Ty::Union(inner) => flat.extend(inner),
+                other => flat.push(other),
+            }
+        }
+        let mut out: Vec<Ty> = Vec::new();
+        for member in flat {
+            if !out.contains(&member) {
+                out.push(member);
+            }
+        }
+        match out.len() {
+            0 => Ty::Union(out),
+            1 => out.pop().unwrap(),
+            _ => Ty::Union(out),
+        }
+    }
+
     /// Builds a pact bound, normalized to a sorted, deduped set so equality is order-insensitive.
     pub fn pacts(mut pacts: Vec<PactId>) -> Ty {
         pacts.sort_by_key(|p| p.index());
@@ -313,7 +347,10 @@ impl Ty {
             Ty::Fn(h) => {
                 h.parameters.iter().any(|p| p.ty.contains_params()) || h.return_ty.contains_params()
             }
-            Ty::Adt(_, args) | Ty::Identity(_, args) => args.iter().any(Ty::contains_params),
+            Ty::Adt(_, args) | Ty::Identity(_, args) | Ty::Alias(_, args) => {
+                args.iter().any(Ty::contains_params)
+            }
+            Ty::Union(members) => members.iter().any(Ty::contains_params),
             _ => false,
         }
     }
@@ -330,7 +367,10 @@ impl Ty {
             Ty::Fn(h) => {
                 h.parameters.iter().any(|p| p.ty.contains_skolem()) || h.return_ty.contains_skolem()
             }
-            Ty::Adt(_, args) | Ty::Identity(_, args) => args.iter().any(Ty::contains_skolem),
+            Ty::Adt(_, args) | Ty::Identity(_, args) | Ty::Alias(_, args) => {
+                args.iter().any(Ty::contains_skolem)
+            }
+            Ty::Union(members) => members.iter().any(Ty::contains_skolem),
             Ty::Unit
             | Ty::Never
             | Ty::Null
@@ -453,24 +493,31 @@ pub trait TyNames {
     fn adt(&self, id: AdtId) -> Option<String>;
     fn pact(&self, id: PactId) -> Option<String>;
     fn param(&self, id: ParamId) -> Option<String>;
+    fn alias(&self, _id: AliasId) -> Option<String> {
+        None
+    }
 }
 
 /// The names the solver registered on this thread.
 pub struct ThreadNames;
 
 impl TyNames for ThreadNames {
+    fn alias(&self, id: AliasId) -> Option<String> {
+        TY_NAMES
+            .with_borrow(|(_, _, _, aliases)| aliases.get(id.index()).filter(|n| !n.is_empty()).cloned())
+    }
     fn adt(&self, id: AdtId) -> Option<String> {
-        TY_NAMES.with_borrow(|(adts, _, _)| adts.get(id.index()).filter(|n| !n.is_empty()).cloned())
+        TY_NAMES.with_borrow(|(adts, _, _, _)| adts.get(id.index()).filter(|n| !n.is_empty()).cloned())
     }
 
     fn pact(&self, id: PactId) -> Option<String> {
         TY_NAMES
-            .with_borrow(|(_, pacts, _)| pacts.get(id.index()).filter(|n| !n.is_empty()).cloned())
+            .with_borrow(|(_, pacts, _, _)| pacts.get(id.index()).filter(|n| !n.is_empty()).cloned())
     }
 
     fn param(&self, id: ParamId) -> Option<String> {
         TY_NAMES
-            .with_borrow(|(_, _, params)| params.get(id.index()).filter(|n| !n.is_empty()).cloned())
+            .with_borrow(|(_, _, params, _)| params.get(id.index()).filter(|n| !n.is_empty()).cloned())
     }
 }
 
@@ -478,12 +525,12 @@ impl TyNames for ThreadNames {
 // into this thread-local as it allocates them -- the alternative is `<adt>` placeholders in
 // every type error
 thread_local! {
-    static TY_NAMES: std::cell::RefCell<(Vec<String>, Vec<String>, Vec<String>)> =
-        const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+    static TY_NAMES: std::cell::RefCell<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new())) };
 }
 
 pub fn name_adt(index: usize, name: &str) {
-    TY_NAMES.with_borrow_mut(|(adts, _, _)| {
+    TY_NAMES.with_borrow_mut(|(adts, _, _, _)| {
         if adts.len() <= index {
             adts.resize(index + 1, String::new());
         }
@@ -492,7 +539,7 @@ pub fn name_adt(index: usize, name: &str) {
 }
 
 pub fn name_pact(index: usize, name: &str) {
-    TY_NAMES.with_borrow_mut(|(_, pacts, _)| {
+    TY_NAMES.with_borrow_mut(|(_, pacts, _, _)| {
         if pacts.len() <= index {
             pacts.resize(index + 1, String::new());
         }
@@ -500,8 +547,17 @@ pub fn name_pact(index: usize, name: &str) {
     });
 }
 
+pub fn name_alias(index: usize, name: &str) {
+    TY_NAMES.with_borrow_mut(|(_, _, _, aliases)| {
+        if aliases.len() <= index {
+            aliases.resize(index + 1, String::new());
+        }
+        aliases[index] = name.to_string();
+    });
+}
+
 pub fn name_param(index: usize, name: &str) {
-    TY_NAMES.with_borrow_mut(|(_, _, params)| {
+    TY_NAMES.with_borrow_mut(|(_, _, params, _)| {
         if params.len() <= index {
             params.resize(index + 1, String::new());
         }
@@ -572,6 +628,15 @@ impl Ty {
                 },
                 None => "<adt>".into(),
             },
+            Ty::Union(members) => members.iter().map(|m| m.display(names)).join(" | "),
+            Ty::Alias(id, args) => match names.alias(*id) {
+                Some(name) if args.is_empty() => name,
+                Some(name) => format!("{name}<{}>", args.iter().map(|a| a.display(names)).join(", ")),
+                None => "<type>".into(),
+            },
+            Ty::Option(inner) if matches!(inner.as_ref(), Ty::Union(_)) => {
+                format!("({})?", inner.display(names))
+            }
             Ty::Option(inner) => format!("{}?", inner.display(names)),
             Ty::Result(inner) => format!("{}!", inner.display(names)),
             Ty::Pacts(ids) => ids

@@ -19,14 +19,26 @@ use shared::{Located, Location};
 
 /// Utility passed around by expressions/statements in the declaration pass of the type checker.
 pub(crate) struct HoistCtx<'a> {
-    solver: &'a mut Solver,
+    pub(crate) solver: &'a mut Solver,
     target: HoistTarget,
     node_id: Option<NodeId>,
     location: Location,
-    vis: Vis,
+    pub(crate) vis: Vis,
 }
 
 impl<'a> HoistCtx<'a> {
+    pub(crate) fn vis(&self) -> bool {
+        self.vis == Vis::Public
+    }
+
+    /// Link the hoisted item node to `dec` for tooling.
+    pub(crate) fn note_dec(&mut self, dec: crate::components::DecId) -> Result<()> {
+        if let Some(node_id) = self.node_id {
+            self.solver.node_decs.insert(node_id, dec);
+        }
+        Ok(())
+    }
+
     /// Creates a new ctx. `vis` is the visibility of the item being hoisted -- used by `write`
     /// and `write_adt` for the resulting dec.
     pub(crate) fn new(

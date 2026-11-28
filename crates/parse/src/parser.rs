@@ -6826,6 +6826,13 @@ impl<'s> Parser<'s> {
                 self.advance();
                 Annotation::Kw(tykw)
             }
+            // `T | null` writes the null half explicitly; the checker
+            // normalizes it to `T?`.
+            TokKind::Null => {
+                let at = self.next_location();
+                self.advance();
+                Annotation::Ty(crate::Ident::new("null", at))
+            }
             // `#In`: an atom's type (r[impl mimas.union.atoms])
             TokKind::Hash => Annotation::Atom(self.atom_name()),
             TokKind::LeftParenthesis => self.paren_annotation(),

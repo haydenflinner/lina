@@ -3709,6 +3709,15 @@ impl Solve for Ident {
         });
         let bound = resolved.is_some();
 
+        let ty = if let Some((dec_id, ref crossed)) = resolved
+            && crossed.is_empty()
+            && let Some((_, narrowed)) = solver.active_narrows.iter().rev().find(|(d, _)| *d == dec_id)
+        {
+            narrowed.clone()
+        } else {
+            ty
+        };
+
         if let Some(value) = solver.place_read(id, self, &ty)? { return Ok(value); }
 
         // mark this usage; every closure boundary crossed on the way to the binding captures it
@@ -3802,12 +3811,25 @@ impl Solve for If {
             self.condition.fulfill_ty(Ty::Bool, solver)?;
         }
 
+        let narrow = match self.condition.kind() {
+            ExprKind::Is(_) => solver.is_narrows.get(&self.condition.id()).map(|n| (n.dec, n.positive.clone(), n.negative.clone())),
+            _ => None,
+        };
+        if let Some((dec, positive, _)) = &narrow {
+            solver.active_narrows.push((*dec, positive.clone()));
+        }
         solver.control_flow.enter();
         let positive_ty = self.main_body.query(solver)?;
         let positive = solver.control_flow.exit();
+        if narrow.is_some() {
+            solver.active_narrows.pop();
+        }
 
         // Ensure the branches match, or coercse an option.
         let (ty, negative) = if let Some(else_expr) = self.else_expr.as_ref() {
+            if let Some((dec, _, negative)) = &narrow {
+                solver.active_narrows.push((*dec, negative.clone()));
+            }
             solver.control_flow.enter();
             // an error *inside* the else arm is real -- only a failure to unify the
             // arm's type with the main body's may fall back to option coercion
@@ -3823,7 +3845,11 @@ impl Solve for If {
             } else {
                 positive_ty.clone()
             };
-            (ty, solver.control_flow.exit())
+            let flow = solver.control_flow.exit();
+            if narrow.is_some() {
+                solver.active_narrows.pop();
+            }
+            (ty, flow)
         } else {
             // If there's no else then the main body must be ()
             self.main_body
@@ -4142,11 +4168,40 @@ impl Solve for Impl {
 }
 
 impl Solve for Is {
-    fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
-        Err(crate::errors::UnionNotImplemented {
-            src: solver.src(location),
-            at: location.into(),
-        })?
+    // r[impl mimas.union.is]
+    fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        let scrut = self.left.query(solver)?.normalized(solver);
+        let ty = Ty::from_annotation(self.ty.clone(), solver)?.normalized(solver);
+        let ids = solver.runtime_ids(&ty);
+        if ids.is_empty() {
+            return Err(crate::errors::InvalidUnionMember {
+                src: solver.src(location),
+                at: location.into(),
+                member: ty.to_string(),
+            }
+            .into());
+        }
+        solver.is_tests.insert(id, ids.clone());
+        // Only stable local bindings narrow. Globals, fields, and expression
+        // values can change under the test, so they keep their declared type.
+        if let Some(ident) = self.left.as_ident()
+            && let Some(dec) = solver.ribs.resolve(ident)
+        {
+            let stable = matches!(solver.decs[dec].kind, DecKind::Local | DecKind::LoopVar)
+                || ident.lexeme == "self";
+            if stable {
+                let negative = solver.narrow_out(&scrut, &ty);
+                solver.is_narrows.insert(
+                    id,
+                    crate::unions::IsNarrow {
+                        dec,
+                        positive: ty.clone(),
+                        negative,
+                    },
+                );
+            }
+        }
+        Ok(Ty::Bool)
     }
 }
 

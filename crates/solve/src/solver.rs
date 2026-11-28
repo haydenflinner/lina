@@ -20,7 +20,7 @@ use parse::{
     components::{Annotation, Binding, Pat, PatKind, TypeParam},
     *,
 };
-use shared::{FileId, IdVec, Literal as RawLiteral, Located, Location, PactId, ParamId};
+use shared::{AliasId, FileId, IdVec, Literal as RawLiteral, Located, Location, PactId, ParamId};
 use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 
 /// A table the prepared state (`load::Prepared`) shares with every solve
@@ -466,6 +466,17 @@ pub struct Solver {
     /// r[impl mimas.for.place-iter-freeze]
     pub(crate) producer_roots: FxHashMap<DecId, (DecId, Vec<GuardSeg>, String)>,
 
+    /// Top-level type aliases, keyed by their alias id; `alias_decs` maps the
+    /// declaration binding to that id. Aliases are transparent after expansion.
+    pub(crate) type_aliases: IdVec<AliasId, crate::unions::TypeAlias>,
+    pub(crate) alias_decs: FxHashMap<DecId, AliasId>,
+    pub(crate) alias_resolving: Vec<AliasId>,
+    pub(crate) alias_ctor_depth: usize,
+    /// Runtime adt tags each `is` expression tests. Enum tests hold every
+    /// variant layout; a struct or primitive test holds one tag.
+    pub(crate) is_tests: FxHashMap<NodeId, Vec<AdtId>>,
+    pub(crate) is_narrows: FxHashMap<NodeId, crate::unions::IsNarrow>,
+    pub(crate) active_narrows: Vec<(DecId, Ty)>,
     /// In-scope declared type params (`fn map<T, U>`, `impl Pair` re-entering `Pair<A, B>`),
     /// innermost last. `Ty::from_annotation` resolves a bare `T` through these before ribs,
     /// units, or builtins. Entries persist only for the duration of one item's solve.
@@ -625,6 +636,13 @@ impl Solver {
             ephemeral_elems: FxHashMap::default(),
             producer_roots: FxHashMap::default(),
             type_params: vec![],
+            type_aliases: IdVec::new(),
+            is_tests: FxHashMap::default(),
+            is_narrows: FxHashMap::default(),
+            active_narrows: vec![],
+            alias_decs: FxHashMap::default(),
+            alias_resolving: vec![],
+            alias_ctor_depth: 0,
             param_bounds: FxHashMap::default(),
             pact_groups: FxHashMap::default(),
             impl_member: FxHashMap::default(),
@@ -1127,6 +1145,7 @@ impl Solver {
             match item.kind() {
                 ItemKind::Struct(s) => s.hoist(ctx),
                 ItemKind::Enum(e) => e.hoist(ctx),
+                ItemKind::TypeAlias(a) => crate::unions::hoist_alias(a, ctx),
                 _ => Ok(()),
             }
         })
@@ -2132,6 +2151,8 @@ impl Solver {
                 Ty::dict_of(self.substitute_anons(k, memo), self.substitute_anons(v, memo))
             }
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.substitute_anons(t, memo)).collect()),
+            Ty::Union(ts) => Ty::union(ts.iter().map(|t| self.substitute_anons(t, memo)).collect()),
+            Ty::Alias(id, args) => Ty::Alias(*id, args.iter().map(|t| self.substitute_anons(t, memo)).collect()),
             Ty::Option(inner) => Ty::Option(Box::new(self.substitute_anons(inner, memo))),
             Ty::Result(inner) => Ty::Result(Box::new(self.substitute_anons(inner, memo))),
             Ty::Fn(h) => Ty::Fn(FnHeader::new(
@@ -3677,6 +3698,8 @@ impl Solver {
                 Ty::dict_of(self.substitute_params(k, map), self.substitute_params(v, map))
             }
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.substitute_params(t, map)).collect()),
+            Ty::Union(ts) => Ty::union(ts.iter().map(|t| self.substitute_params(t, map)).collect()),
+            Ty::Alias(id, args) => Ty::Alias(*id, args.iter().map(|t| self.substitute_params(t, map)).collect()),
             Ty::Option(inner) => Ty::Option(Box::new(self.substitute_params(inner, map))),
             Ty::Result(inner) => Ty::Result(Box::new(self.substitute_params(inner, map))),
             Ty::Adt(aid, args) => Ty::Adt(
@@ -4516,9 +4539,11 @@ impl Solver {
                 // every module's members are already hoisted.
                 ItemKind::Use(_) => self.process_use(item)?,
                 ItemKind::TypeAlias(alias) => {
-                    // Hoisting and expansion land with union solving; until then the
-                    // annotation itself carries the explicit not-implemented error.
-                    Ty::from_annotation(alias.annotation.clone(), self)?;
+                    // Aliases expand lazily at use, but solve every declaration once
+                    // here too: an unused bad alias is still a program error.
+                    if let Some(aid) = self.alias_of_ident(&alias.name) {
+                        self.expand_alias(aid, None, alias.name.location)?;
+                    }
                 }
                 ItemKind::Poison(poison) => poison.escaped(),
                 // a `space`'s fields must all be axes -- types implementing `Opp`
