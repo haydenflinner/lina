@@ -1019,3 +1019,17 @@ test_ok!(
     "impl<T: AbelianGroup> Mul<Stream<T>> for int { type Out = Stream<T>; }",
     "impl<T> Mul<Tally<T>> for int { type Out = Tally<T>; }"
 );
+
+// `.Name` opens a variant of the expected enum where an expression or a
+// pattern starts; `..`, `..=` and `..base` keep their meaning
+// r[verify mimas.enum.dot] r[verify mimas.enum.dot.lex]
+test_ok!(
+    dot_variant_forms,
+    "let d: Dir = .Down;",
+    "f(.Up, .Left(3), .Jump(h: 2));",
+    "match d { .Up => 1, .Left(k) => k, .Jump { h } => h, _ => 0 }",
+    "let m = Move { d: .Up, ..base };",
+    "for i in 0..5 { }",
+    "let r = 0..=5;",
+    "d == .Down;"
+);
