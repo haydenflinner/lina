@@ -780,6 +780,15 @@ impl Compiler {
                 .iter()
                 .map(|(name, local)| (name.clone(), local_to_reg[*local]))
                 .collect();
+            let mut cells: Vec<Reg> = named
+                .values()
+                .filter(|l| {
+                    let dec = body.locals[**l];
+                    dec != DecId::DANGLING && ir.resolutions.capture_cells.contains(&dec)
+                })
+                .map(|l| local_to_reg[*l])
+                .collect();
+            cells.sort_by_key(|r| r.index());
             let shadows = body
                 .shadows
                 .iter()
@@ -840,6 +849,7 @@ impl Compiler {
                 captures,
                 locals,
                 shadows,
+                cells,
                 locs,
                 kinds: reg_kinds,
             };
@@ -1159,7 +1169,8 @@ fn local_kinds(body: &Body, res: &solve::Resolutions) -> IdVec<Local, OperandKin
         .locals
         .values()
         .map(|&dec| {
-            if dec == DecId::DANGLING {
+            if dec == DecId::DANGLING || res.capture_cells.contains(&dec) {
+                // a capture cell's register holds the cell, a list
                 OperandKind::Generic
             } else {
                 ty_kind(&res.decs[dec].ty)

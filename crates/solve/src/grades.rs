@@ -1500,10 +1500,17 @@ impl<'a> Pass<'a> {
             self.warnings.push(report);
         }
         let mut seen_deads = FxHashSet::default();
+        // a store to a local in a capture cell reaches every closure that
+        // shares the cell, and one of them may read it later
+        // r[impl mimas.lint.capture-store]
+        let cells = self.solver.capture_cells();
         for &(dec, at) in &self.dead_candidates {
             let reads = self.uses.get(&dec).map_or(Use::Never, |u| u.reads);
             if reads == Use::Never {
                 // `let x = v` overwritten without a read is the unused-binding warning's job
+                continue;
+            }
+            if cells.contains(&dec) {
                 continue;
             }
             // both arms of an `if` can kill the same earlier write -- report it once

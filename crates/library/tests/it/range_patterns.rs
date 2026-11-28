@@ -52,13 +52,21 @@ fn a_field_on_a_bare_option_arm_shows_the_bind_help() {
     assert!(err.contains("`x? =>`"), "{err}");
 }
 
-// x03 (C18c): a closure that counts with a captured `int` was a
-// generator that never ended; L1 made the write an error.
-// r[verify mimas.closure.capture-write]
-#[test]
-fn a_counting_closure_is_refused() {
-    let err = refused(
-        "fn steps() -> () -> px? {\n  let i = 0\n  return || { i += 1; if i > 3 { null } else { i * 1.0px } }\n}\n",
-    );
-    assert!(err.contains("captured a copy"), "{err}");
+// x03 (C18c): a closure that counts with a captured `int`. It was a
+// generator that never ended, then an L1 error; it now counts, because the
+// closure captures `i` by reference.
+test_run!(
+    // r[verify mimas.closure.capture-ref]
+    a_counting_closure_counts,
+    "fn steps() -> () -> px? {
+  let i = 0
+  return || { i += 1; if i > 3 { null } else { i * 1.0px } }
 }
+fn all() -> [px] {
+  let next = steps()
+  let out: [px] = []
+  loop { let v = next(); if v == null { break } out.push(v!) }
+  out
+}",
+    "all().len()" => "3",
+);

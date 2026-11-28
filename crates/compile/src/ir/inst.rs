@@ -437,8 +437,7 @@ impl BlockWriter<'_> {
             PatKind::Poison(poison) => poison.escaped(),
             PatKind::Ident(_) => {
                 let dec = self.ir.node_dec(pat.id());
-                let local = self.ir.local_for(dec);
-                self.set_local(local, scrut_val);
+                self.ir.bind_binding(dec, scrut_val);
                 Some(())
             }
             PatKind::Literal(lit) => {
@@ -547,8 +546,7 @@ impl BlockWriter<'_> {
         match pat.kind() {
             PatKind::Ident(_) => {
                 let dec = self.ir.node_dec(pat.id());
-                let local = self.ir.local_for(dec);
-                self.set_local(local, scrut_val);
+                self.ir.bind_binding(dec, scrut_val);
             }
             PatKind::Variant(_) => {}
             PatKind::TupleVariant(_, sub_pats) => {

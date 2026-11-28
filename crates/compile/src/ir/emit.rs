@@ -213,6 +213,17 @@ impl Ir {
             .collect();
         self.current_body_mut().params = params.clone();
         self.emit_entry_checks(parameters, &params, wheres);
+        // a param in a capture cell moves into a fresh cell before the body runs
+        // r[impl mimas.closure.capture-cell]
+        for (b, &local) in parameters.iter().zip(&params) {
+            if let Some(dec) = self.try_node_dec(b.left.id())
+                && self.is_cell(dec)
+            {
+                let value = self.current().get_local(local);
+                let cell = self.new_cell(value);
+                self.current().set_local(local, cell);
+            }
+        }
 
         // check termination *before* synthesizing a null -- a return-terminated body already
         // emitted its return; don't add a dead const + second ret
@@ -320,12 +331,12 @@ impl Ir {
         self.with_loc(pat.location(), |ir| match pat.kind() {
             PatKind::Ident(_ident) => {
                 let dec = ir.node_dec(pat.id());
-                let local = ir.local_for(dec);
-
-                if let Some(value) = value {
-                    ir.current().set_local(local, value);
+                match value {
+                    Some(value) => ir.bind_binding(dec, value),
+                    None => {
+                        ir.local_for(dec);
+                    }
                 }
-
                 Some(())
             }
             PatKind::Tuple(pats) => {
@@ -1130,7 +1141,9 @@ impl Emit for Closure {
             .swap_remove(&id)
             .unwrap_or_default();
 
-        // read captures from the outer body's locals first -- `in_body` swaps context away from it
+        // read captures from the outer body's locals first -- `in_body` swaps context away from it.
+        // A local in a capture cell passes the cell itself, so the closure and the body (and
+        // every other closure made here) hold one cell. r[impl mimas.closure.capture-shared]
         let capture_insts: Vec<InstId> = captured_decs
             .iter()
             .map(|&dec| {
@@ -1291,6 +1304,12 @@ impl Lower for Expr {
                         let local = ir.local_for(root);
                         if ir.body_for_dec(root) != ir.current_body {
                             ir.current().set_entry(local, v);
+                        } else if ir.is_cell(root) {
+                            // a captured `c` writes back into its capture cell
+                            // r[impl mimas.closure.capture-inout]
+                            let c = ir.current().get_local(local);
+                            let zero = ir.current().constant(Constant::Int(0));
+                            ir.current().set_index(c, zero, v);
                         } else {
                             ir.current().set_local(local, v);
                         }

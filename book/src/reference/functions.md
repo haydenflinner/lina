@@ -161,6 +161,24 @@ fn say_fn() {
 }
 ```
 
+A closure captures by reference. When the closure assigns a name it captured, the change stays, and the enclosing body and every other closure that captured the name see it:
+
+```mimas
+fn make_withdraw(balance: int) -> (int) -> str {
+    |amount: int| {
+        if amount > balance { return "Insufficient funds"; }
+        balance -= amount;
+        f"{balance}"
+    }
+}
+
+let w = make_withdraw(100);
+w(50); // "50"
+w(70); // "Insufficient funds"
+```
+
+Each pass of a loop binds its loop variables afresh, so a closure made in a pass keeps that pass's value. Three closures made in `for i in 0..3` return 0, 1 and 2. A variable declared before the loop is one variable for every pass.
+
 ````admonish note title="Functions live at the top level"
 `fn` declarations are only allowed at the root of a file. Need a function-like value deeper inside another function or a block? That's exactly what closures are for.
 

@@ -349,13 +349,43 @@ impl Ir {
     }
 
     /// Emits a read of `dec` in the current body. Globals reached from a non-entry body go
-    /// through the entry frame's registers; everything else is an ordinary local read.
+    /// through the entry frame's registers; a local in a capture cell reads the cell's one
+    /// slot; everything else is an ordinary local read.
     pub(crate) fn read_binding(&mut self, dec: DecId) -> InstId {
         let local = self.local_for(dec);
         if self.body_for_dec(dec) != self.current_body {
             return self.current().get_entry(local);
         }
-        self.current().get_local(local)
+        let value = self.current().get_local(local);
+        if self.is_cell(dec) {
+            let zero = self.current().constant(crate::Constant::Int(0));
+            return self.current().get_index(value, zero, parse::AccessKind::Direct);
+        }
+        value
+    }
+
+    /// Does `dec` live in a capture cell: a local that some assignment writes and a closure
+    /// captures. Its register holds a one-slot list, the cell, and every body that names
+    /// `dec` (its home and each closure that captures it) holds the same list.
+    /// r[impl mimas.closure.capture-cell]
+    pub(crate) fn is_cell(&self, dec: DecId) -> bool {
+        self.resolutions.capture_cells.contains(&dec)
+    }
+
+    /// Binds `dec` to `value` where it is declared: a `let`, a pattern, a match arm. A
+    /// local in a capture cell gets a fresh cell here, so a `let` inside a loop body makes
+    /// one cell per pass. r[impl mimas.closure.capture-loop]
+    pub(crate) fn bind_binding(&mut self, dec: DecId, value: InstId) {
+        let local = self.local_for(dec);
+        let value = if self.is_cell(dec) { self.new_cell(value) } else { value };
+        self.current().set_local(local, value);
+    }
+
+    /// A capture cell holding `value`: a one-slot list.
+    pub(crate) fn new_cell(&mut self, value: InstId) -> InstId {
+        let cell = self.current().new_array();
+        self.current().push(cell, value);
+        cell
     }
 
     pub(crate) fn synthetic_local(&mut self, name: &str) -> Local {

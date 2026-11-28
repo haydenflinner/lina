@@ -85,6 +85,13 @@ impl Place for Expr {
             if ir.body_for_dec(dec) != ir.current_body {
                 return Some(PlaceTarget::Entry(local));
             }
+            // a local in a capture cell is the cell's one slot
+            // r[impl mimas.closure.capture-ref]
+            if ir.is_cell(dec) {
+                let array = ir.current().get_local(local);
+                let index = ir.current().constant(crate::Constant::Int(0));
+                return Some(PlaceTarget::Index { array, index });
+            }
             return Some(PlaceTarget::Variable(local));
         }
         self.kind().place(ir)

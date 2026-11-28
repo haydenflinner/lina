@@ -44,13 +44,3 @@ let again = || bump(&c.value);
 again();",
     "c.value" => "21",
 );
-
-#[test]
-// r[verify mimas.closure.capture-write]
-fn the_capture_error_suggests_a_cell() {
-    let err = format!(
-        "{:?}",
-        crate::test_runner::try_execute("fn f() -> int { let b = 1; let g = || { b = 2; }; g(); b }\nlet TEST_VALUE = f();").unwrap_err()
-    );
-    assert!(err.contains("wrap it in a `Cell`"), "{err}");
-}

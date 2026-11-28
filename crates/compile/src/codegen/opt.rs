@@ -1910,7 +1910,12 @@ fn ty_of(
         if dec == DecId::DANGLING {
             return None;
         }
-        Some(res.decs[dec].ty.clone())
+        let ty = res.decs[dec].ty.clone();
+        // a local in a capture cell holds the cell: a one-slot list of its type
+        if res.capture_cells.contains(&dec) {
+            return Some(Ty::Array(Box::new(ty), shared::Len::Const(1)));
+        }
+        Some(ty)
     };
     match &body.instructions[iid] {
         Inst::NewInstance { adt, .. } => Some(Ty::Adt(*adt, Vec::new())),

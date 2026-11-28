@@ -11,6 +11,7 @@ mod asi;
 mod bodycache;
 mod budget;
 mod call_method;
+mod capture;
 mod codegen;
 mod collections;
 mod control_flow;

@@ -330,11 +330,12 @@ fn __range(start: int, end: int, inclusive: bool) -> Range {
     Range { start, end: if inclusive { end + 1 } else { end } }
 }
 
-/// One shared, writable value: `let b = Cell { value: 100 }`. A closure
-/// that captures `b` and writes `b.value -= amt` changes the one value
-/// every holder of `b` sees, where a write to a captured plain `let` is
-/// refused (it would change only that call's copy). The field is a place:
-/// `+=`, `&b.value` and an `inout` argument work on it.
+/// One shared, writable value: `let b = Cell { value: 100 }`. Every holder
+/// of `b` reads and writes the same `value`: a function `b` is passed to,
+/// a struct field that holds it, a closure that captured it. A closure does
+/// not need a `Cell` to keep a write to a captured name, since closures
+/// capture by reference. The field is a place: `+=`, `&b.value` and an
+/// `inout` argument work on it.
 /// r[impl mimas.std.cell]
 struct Cell<T> { value: T }
 

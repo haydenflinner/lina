@@ -998,15 +998,15 @@ impl Solver {
                     }
                     .into());
                 }
-                // a captured `c` is the closure's copy: the write-back would
-                // land there and the original's slot would never see it
-                if !crossed.is_empty() {
-                    return Err(crate::errors::SubscriptUse {
-                        src: self.src(at),
-                        at: at.into(),
-                        message: "a `&` can't lend a captured binding -- the loan can't reach the original's slot".into(),
+                // the write-back re-stores `c` by name. A captured `c` is
+                // the one binding its closures share (a capture cell), so the
+                // write-back reaches every holder.
+                // r[impl mimas.closure.capture-inout]
+                if matches!(self.decs[dec].kind, DecKind::Local) {
+                    self.assigned_locals.insert(dec);
+                    for closure in crossed {
+                        self.closure_captures.entry(closure).or_default().insert(dec);
                     }
-                    .into());
                 }
                 self.check_iter_lend(dec, &[], at)?;
                 let cell = Ident::new(&receiver, at);

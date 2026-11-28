@@ -867,25 +867,13 @@ pub struct AssignToConst {
 
 #[derive(Error, Debug, Diagnostic)]
 #[error("cannot assign to loop variable")]
+#[diagnostic(help(
+    "each pass binds a fresh `{name}`, and a closure made in a pass keeps that pass's value. To change it inside one pass, bind a local first: `let {name} = {name};`"
+))]
 pub struct AssignToLoopVar {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
     #[label("'{name}' is a loop iterator and cannot be manually mutated")]
-    pub at: SourceSpan,
-    pub name: String,
-}
-
-/// A closure's write to a name it captured: the closure holds a copy, so the
-/// write is lost when the call returns. r[impl mimas.closure.capture-write]
-#[derive(Error, Debug, Diagnostic)]
-#[error("cannot assign to `{name}` here: this closure captured a copy of it")]
-#[diagnostic(help(
-    "the write changes only this call's copy, and the next call starts from the captured value again. To keep the change, wrap it in a `Cell`: `let {name} = Cell {{ value: … }}` and write `{name}.value -= …` (a field write reaches the shared value). Or return the new value, or bind a fresh local first (`let {name} = {name};`) if the change is meant to stay inside this call"
-))]
-pub struct AssignToCapture {
-    #[source_code]
-    pub src: NamedSource<Arc<str>>,
-    #[label("`{name}` belongs to an enclosing body")]
     pub at: SourceSpan,
     pub name: String,
 }
@@ -1986,6 +1974,9 @@ pub struct InoutAlias {
 /// descriptor could outlive the loan.
 #[derive(Error, Debug, Diagnostic)]
 #[error("the `{name}` place is lent for this call only")]
+#[diagnostic(help(
+    "a closure shares what it captures and may run after the call returns, and a returned place would outlive the loan. Copy the value into a local first (`let v = {name};`), use `v`, and write it back with `{name} = v` before the call returns"
+))]
 pub struct InoutEscape {
     #[source_code]
     pub src: NamedSource<Arc<str>>,

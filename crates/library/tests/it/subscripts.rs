@@ -559,10 +559,10 @@ test_fail!(
 );
 
 // a generator subscript's body runs in one call, so writing its own
-// parameter is a write that lasts: the lost-capture refusal leaves it alone
+// parameter is a write that lasts, and the parameter stays a plain register
 // (`lessons/dsa-heap.mimas` walks `at` up the heap this way)
 test_run!(
-    // r[verify mimas.closure.capture-write]
+    // r[verify mimas.closure.capture-generator]
     a_generator_writes_its_own_parameter,
     "subscript countdown(n: int) -> int { while n > 0 { yield n; n -= 1; } }
      let xs = for x in countdown(3) collect x;",

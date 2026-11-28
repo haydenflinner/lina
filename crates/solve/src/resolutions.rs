@@ -84,6 +84,11 @@ pub struct Resolutions {
     pub pact_names: IdVec<PactId, String>,
     pub module_paths: FxHashMap<AdtId, Vec<String>>,
     pub closure_captures: FxIndexMap<NodeId, Vec<DecId>>,
+    /// Locals that live in a capture cell: written by name and captured by a
+    /// closure, so every holder reads and writes one heap slot. Codegen boxes
+    /// each one where it is bound and reads it through the box.
+    /// r[impl mimas.closure.capture-cell]
+    pub capture_cells: rustc_hash::FxHashSet<DecId>,
     /// The derived write sets: fn dec -> `(param position, path segments)`
     /// pairs the body may write through, calls included. `[]` names the
     /// param's whole storage; a path holds `Field` names and `Index`
@@ -490,6 +495,20 @@ impl ResolvedAdt {
 
 impl From<Solver> for Resolutions {
     fn from(solver: Solver) -> Self {
+        let capture_cells = solver.capture_cells();
+        // `MIMAS_DUMP_CAPTURE_CELLS=1` lists each local that moved to a capture
+        // cell, by name and source line: the audit for a slow hot loop
+        if std::env::var_os("MIMAS_DUMP_CAPTURE_CELLS").is_some() {
+            for &d in &capture_cells {
+                let dec = &solver.decs[d];
+                let src = solver.src(dec.location);
+                let text = src.inner();
+                let at = (dec.location.span.start as usize).min(text.len());
+                let line = text[..at].bytes().filter(|&b| b == b'\n').count() + 1;
+                let shown = text.lines().nth(line - 1).unwrap_or("").trim();
+                eprintln!("capture cell: {} {}:{line}: {shown}", dec.name, src.name());
+            }
+        }
         let node_tys = solver
             .node_to_vid
             .iter()
@@ -754,6 +773,7 @@ impl From<Solver> for Resolutions {
             pact_names,
             module_paths: paths,
             closure_captures,
+            capture_cells,
             fn_writes: solver
                 .fn_writes
                 .into_iter()

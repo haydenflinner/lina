@@ -12,8 +12,8 @@
 //! - the body itself: blocks, instructions, locals, locations, the solved
 //!   kind of each instruction, its artifact names and debugger shadows;
 //! - the decs of its locals, and of the entry locals it reads (`GetEntry`):
-//!   their solved types and whether they are globals (`ty_of`,
-//!   `local_kinds`, `named_locals`);
+//!   their solved types, whether they are globals and whether they live
+//!   in a capture cell (`ty_of`, `local_kinds`, `named_locals`);
 //! - every adt reachable from those types, from `NewInstance`/`IsInstance`
 //!   and from the shadows, closed over member types: member types, dispatch
 //!   ids, type params, and whether it is a value type (`forward_value_fields`,
@@ -250,7 +250,9 @@ pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, t
         }
         let dec = &res.decs[d];
         let global = matches!(dec.kind, ResolvedDeclKind::Global);
-        let _ = write!(h, "{}:{global}:{:?};", d.index(), canon.ty(&dec.ty));
+        // a capture cell's register holds the cell (`local_kinds`, `ty_of`)
+        let cell = res.capture_cells.contains(&d);
+        let _ = write!(h, "{}:{global}:{cell}:{:?};", d.index(), canon.ty(&dec.ty));
         adts_of(&dec.ty, &mut adts);
     }
     h.sep();
@@ -409,8 +411,8 @@ impl Entry {
         shadows.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let _ = writeln!(
             s,
-            "args {} regs {} params {:?} captures {:?}\nlocals {locals:?}\nshadows {shadows:?}\nlocs {:?}\nkinds {:?}",
-            c.args, c.regs, c.params, c.captures, c.locs, c.kinds
+            "args {} regs {} params {:?} captures {:?}\nlocals {locals:?}\nshadows {shadows:?}\ncells {:?}\nlocs {:?}\nkinds {:?}",
+            c.args, c.regs, c.params, c.captures, c.cells, c.locs, c.kinds
         );
         s
     }

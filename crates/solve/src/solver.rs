@@ -136,9 +136,15 @@ pub struct Solver {
     pub(crate) obligation_at: Option<Location>,
     pub(crate) closure_captures: FxIndexMap<NodeId, FxIndexSet<DecId>>,
     /// Closures the generator desugar builds (`__generator(|__generator_type| body)`):
-    /// one call runs the whole body, so a write to a captured parameter lasts
-    /// as long as anything reads it. r[impl mimas.closure.capture-write]
+    /// one call runs the whole body and the body that built it never reads its
+    /// locals again, so a capture by one of these alone stays a plain copy.
+    /// r[impl mimas.closure.capture-generator]
     pub(crate) run_once_closures: FxHashSet<NodeId>,
+    /// Locals some assignment re-stores by name (`x = v`, `x += v`, the
+    /// write-back of a `&x` loan). One of these that a closure also captures
+    /// lives in a capture cell (`Solver::capture_cells`).
+    /// r[impl mimas.closure.capture-cell]
+    pub(crate) assigned_locals: FxHashSet<DecId>,
     /// The pact whose `impl` block is hoisting its members, if any (C3).
     pub(crate) hoisting_pact: Option<PactId>,
     /// `S::default()` calls a field-default rewrite made: the memberwise
@@ -520,6 +526,7 @@ impl Solver {
             pact_ops: FxIndexMap::default(),
             closure_captures: FxIndexMap::default(),
             run_once_closures: FxHashSet::default(),
+            assigned_locals: FxHashSet::default(),
             hoisting_pact: None,
             plain_default_calls: FxHashSet::default(),
             for_ranges: FxHashSet::default(),
@@ -4068,6 +4075,23 @@ impl Solver {
 
 // Internal impls
 impl Solver {
+    /// The locals that live in a capture cell: each one an assignment
+    /// re-stores by name and a closure captures. A closure the generator
+    /// desugar builds runs once, so its capture alone does not count. Every
+    /// other local, captured or not, stays a plain register, so reading it
+    /// costs what it did before closures captured by reference.
+    /// r[impl mimas.closure.capture-cell]
+    pub(crate) fn capture_cells(&self) -> FxHashSet<DecId> {
+        let mut out = FxHashSet::default();
+        for (closure, decs) in &self.closure_captures {
+            if self.run_once_closures.contains(closure) {
+                continue;
+            }
+            out.extend(decs.iter().filter(|d| self.assigned_locals.contains(d)));
+        }
+        out
+    }
+
     pub(crate) fn visit_stmt(&mut self, stmt: &Stmt) -> Result<()> {
         #[cfg(feature = "logging")]
         println!("{}", crate::utils::Printer::stmt(stmt));
@@ -4145,24 +4169,23 @@ impl Solver {
                 }
 
                 // `b -= 1` inside a closure, where `b` is a local of an
-                // enclosing body: the closure holds a copy of `b`, so the
-                // write changes that call's copy and the next call starts
-                // from the captured value again. The write can never be
-                // seen, so it is refused. A member or slot write (`s.b = v`,
-                // `xs[i] = v`) reaches the shared value and stays legal, and
-                // a top-level `let` is not captured at all (closures address
-                // the entry frame's slot directly).
-                // r[impl mimas.closure.capture-write]
+                // enclosing body: the closure captures `b` by reference, so
+                // the write lands in the one binding the body and every
+                // closure made in its scope share. Record the store, and the
+                // capture on each closure crossed (a plain `b = v` never
+                // queries `b` as a read, so the ident pass did not see it).
+                // A top-level `let` is not captured at all: closures address
+                // the entry frame's slot directly.
+                // r[impl mimas.closure.capture-ref]
                 if matches!(left.kind(), ExprKind::Ident(_))
                     && matches!(self.decs[dec_id].kind, DecKind::Local)
-                    && let Some((_, crossed)) = self.ribs.resolve_with_closures(root)
-                    && crossed.iter().any(|c| !self.run_once_closures.contains(c))
                 {
-                    Err(crate::errors::AssignToCapture {
-                        src: self.src(left.location()),
-                        at: left.location().into(),
-                        name: root.lexeme.clone(),
-                    })?
+                    self.assigned_locals.insert(dec_id);
+                    if let Some((_, crossed)) = self.ribs.resolve_with_closures(root) {
+                        for closure in crossed {
+                            self.closure_captures.entry(closure).or_default().insert(dec_id);
+                        }
+                    }
                 }
 
                 // `xs = v` rebinds a name an in-place `for r in &xs` lent

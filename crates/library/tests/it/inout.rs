@@ -428,16 +428,21 @@ test_fail!(
      let p = &n;",
 );
 
-// `&c` of a captured binding would write the closure's copy back, never
-// the original. r[verify mimas.inout.escape]
-test_fail!(
-    inout_binding_lend_rejects_captures,
+// `&c` of a captured binding lends the one binding the closure shares
+// with its maker: the write-back reaches the original.
+// r[verify mimas.inout.binding] r[verify mimas.closure.capture-inout]
+test_run!(
+    inout_binding_lend_reaches_through_a_capture,
     "fn bump(x: inout int) { x += 1; }
-     fn f() {
+     fn f() -> int {
          let n = 0;
          let g = || bump(&n);
          g();
-     }",
+         g();
+         n
+     }
+     let got = f();",
+    "got" => "2",
 );
 
 // a `for` variable's binding is the loop's, not the body's.

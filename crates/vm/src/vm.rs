@@ -2436,7 +2436,7 @@ pub(crate) fn frame_locals<'gc>(
         .locals
         .iter()
         .filter(|(name, _)| !chunk.shadows.contains_key(*name))
-        .map(|(name, reg)| (reg.index(), name.clone(), window[reg.index()]))
+        .map(|(name, reg)| (reg.index(), name.clone(), slot_val(chunk, *reg, window)))
         .collect();
     for (name, sh) in &chunk.shadows {
         let first = sh
@@ -2461,7 +2461,17 @@ pub(crate) fn frame_local<'gc>(
     if let Some(sh) = chunk.shadows.get(name) {
         return Some(shadow_val(ctx, sh, window));
     }
-    chunk.locals.get(name).map(|reg| window[reg.index()])
+    chunk.locals.get(name).map(|reg| slot_val(chunk, *reg, window))
+}
+
+/// A named local's value in its register: a local in a capture cell reads the
+/// cell's one slot. r[impl mimas.closure.capture-cell]
+fn slot_val<'gc>(chunk: &Chunk, reg: Reg, window: &[Val<'gc>]) -> Val<'gc> {
+    let v = window[reg.index()];
+    if chunk.cells.contains(&reg) {
+        return v.seq_get(0).unwrap_or(v);
+    }
+    v
 }
 
 /// A shadow tree's value: a leaf's register, or a struct rebuilt from its parts. A
