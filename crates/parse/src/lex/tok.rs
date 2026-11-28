@@ -506,6 +506,8 @@ impl TokKind<'_> {
                 self,
                 // `#` opens an atom arm (`#EmptyList =>`)
                 TokKind::Ident(_) | TokKind::LeftParenthesis | TokKind::Minus | TokKind::Hash
+                    // `str =>`, a member arm on a union (r[impl mimas.union.match])
+                    | TokKind::TyKw(_)
             )
     }
 
@@ -519,6 +521,8 @@ impl TokKind<'_> {
                 | TokKind::LeftParenthesis
                 | TokKind::LeftSquare
                 | TokKind::LeftBrace
+                // `#In`, an atom type (r[impl mimas.union.atoms])
+                | TokKind::Hash
         )
     }
 

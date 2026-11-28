@@ -78,6 +78,7 @@ impl Query for Expr {
                 ExprKind::Ident(v) => v,
                 ExprKind::If(v) => v,
                 ExprKind::In(v) => v,
+                ExprKind::Is(v) => v,
                 ExprKind::Literal(v) => v,
                 ExprKind::Logical(v) => v,
                 ExprKind::Loop(v) => v,

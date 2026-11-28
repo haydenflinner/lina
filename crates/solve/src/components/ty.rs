@@ -1,11 +1,21 @@
 use crate::{
     Result, Solver, Unification, UnificationError,
     components::AdtFlags,
-    errors::{FieldNotFound, NotAPact, NotAStruct, TypeHasNoFields, UnknownUnit},
+    errors::{FieldNotFound, NotAPact, NotAStruct, TypeHasNoFields, UnionNotImplemented, UnknownUnit},
     traits::Query,
 };
 use parse::{components::Annotation, lex::TyKw};
 pub use shared::{AdtId, FnHeader, FnParam, Len, PactId, Ty, Vid};
+
+
+fn annotation_location(annotation: &Annotation) -> shared::Location {
+    match annotation {
+        Annotation::Union(members) => members.first().map(annotation_location).unwrap_or_default(),
+        Annotation::Difference(left, _) => annotation_location(left),
+        Annotation::Atom(ident) => ident.location,
+        _ => shared::Location::default(),
+    }
+}
 
 pub trait TyExt: Sized {
     fn occurs(&self, other: Vid, solver: &Solver) -> bool;
@@ -143,6 +153,12 @@ impl TyExt for Ty {
                 at: kw.location.into(),
             }
             .into()),
+            Annotation::Union(_) | Annotation::Difference(..) | Annotation::Atom(_) => {
+                Err(UnionNotImplemented {
+                    src: solver.src(annotation_location(&annotation)),
+                    at: annotation_location(&annotation).into(),
+                })?
+            }
             Annotation::Unit => Ok(Ty::Unit),
             Annotation::Poison(poison) => poison.escaped(),
             Annotation::Kw(kw) => Ok(ty_from_kw(kw)),

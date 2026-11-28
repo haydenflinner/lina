@@ -2411,6 +2411,7 @@ impl<'a> Pass<'a> {
                 self.expr(&i.left);
                 self.expr(&i.right);
             }
+            ExprKind::Is(i) => self.expr(&i.left),
             ExprKind::FString(f) => {
                 for part in &f.parts {
                     if let FStringPart::Expr(x) = part {

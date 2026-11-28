@@ -35,6 +35,13 @@ pub enum Annotation {
     /// `x: inout T` -- the `inout` call convention before a parameter's type: the callee
     /// binds the place the caller lent with `&`. The keyword keeps its ident for errors.
     Inout(Ident, Box<Annotation>),
+    /// `Car | Truck | Bike`: a union of member types (r[impl mimas.union.syntax]).
+    Union(Vec<Annotation>),
+    /// `Vehicle - Bike`: the members of the left side the right side lacks
+    /// (r[impl mimas.union.difference]).
+    Difference(Box<Annotation>, Box<Annotation>),
+    /// `#Name` in a type position: that atom's type (r[impl mimas.union.atoms]).
+    Atom(Ident),
     Poison(Poison),
 }
 
@@ -44,6 +51,12 @@ impl std::fmt::Display for Annotation {
         match self {
             Annotation::Unit => f.pad("()"),
             Annotation::Kw(tykw) => f.pad(&tykw.to_string()),
+            Annotation::Option(t) | Annotation::Result(t)
+                if matches!(**t, Annotation::Union(_) | Annotation::Difference(..)) =>
+            {
+                let mark = if matches!(self, Annotation::Option(_)) { "?" } else { "!" };
+                f.pad(&format!("({t}){mark}"))
+            }
             Annotation::Option(t) => f.pad(&format!("{t}?")),
             Annotation::Result(t) => f.pad(&format!("{t}!")),
             Annotation::Tuple(members) => f.pad(&format!(
@@ -85,6 +98,12 @@ impl std::fmt::Display for Annotation {
                 args.iter().join(", ")
             )),
             Annotation::Inout(_, inner) => f.pad(&format!("inout {inner}")),
+            Annotation::Union(members) => f.pad(&members.iter().join(" | ")),
+            Annotation::Difference(left, right) => match &**right {
+                Annotation::Union(_) => f.pad(&format!("{left} - ({right})")),
+                _ => f.pad(&format!("{left} - {right}")),
+            },
+            Annotation::Atom(name) => f.pad(&format!("#{name}")),
             Annotation::Poison(_) => f.pad(POISON),
         }
     }

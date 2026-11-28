@@ -1510,6 +1510,10 @@ impl<'a> Pass<'a> {
                 self.expr(&i.right);
                 D::Any
             }
+            ExprKind::Is(i) => {
+                self.expr(&i.left);
+                D::Any
+            }
             ExprKind::FString(f) => {
                 // the message `check a == b` fails with names both values
                 let check_message = matches!(

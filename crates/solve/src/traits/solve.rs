@@ -4141,6 +4141,15 @@ impl Solve for Impl {
     }
 }
 
+impl Solve for Is {
+    fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        Err(crate::errors::UnionNotImplemented {
+            src: solver.src(location),
+            at: location.into(),
+        })?
+    }
+}
+
 impl Solve for In {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         let rhs = self.right.query(solver)?;

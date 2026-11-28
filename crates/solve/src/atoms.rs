@@ -576,6 +576,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         ExprKind::Break(b) => out.extend(b.value.as_ref()),
         ExprKind::Collect(c) => out.push(&c.value),
         ExprKind::In(i) => out.extend([&i.left, &i.right]),
+        ExprKind::Is(i) => out.push(&i.left),
         ExprKind::Range(r) => out.extend([&r.start, &r.end]),
         ExprKind::FString(f) => out.extend(f.parts.iter().filter_map(|p| match p {
             parse::FStringPart::Expr(e) => Some(e),

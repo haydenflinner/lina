@@ -155,6 +155,7 @@ impl SourceFile {
                     };
                     (&imp.target, SymbolKind::Class, Some(detail), methods)
                 }
+                ItemKind::TypeAlias(alias) => (&alias.name, SymbolKind::TypeParameter, None, vec![]),
                 ItemKind::Use(_) | ItemKind::Tests(_) | ItemKind::Poison(_) => return None,
             };
             let mut symbol = symbol(file, name, kind, item.span())?;
@@ -244,6 +245,7 @@ impl SourceFile {
                         }
                     }
                     // the walk visits impl methods as items of their own
+                    ItemKind::TypeAlias(alias) => self.check(&alias.name, start),
                     ItemKind::Impl(_)
                     | ItemKind::Use(_)
                     | ItemKind::Tests(_)

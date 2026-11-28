@@ -37,6 +37,7 @@ declare_item_kinds!(
         Const,
         Use,
         Tests,
+        TypeAlias,
         Poison,
     }
 );

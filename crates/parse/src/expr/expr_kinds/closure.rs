@@ -36,7 +36,34 @@ impl IntoExpr for Closure {}
 #[mutants::skip]
 impl std::fmt::Display for Closure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let param_str = self.parameters.iter().join(", ");
-        f.pad(&format!("|{param_str}| {}", self.body))
+        // In a closure's own `|…|` spelling a bare union would close the
+        // parameter list early, so its group parentheses are significant.
+        fn ann(annotation: &Annotation) -> String {
+            match annotation {
+                Annotation::Union(_) | Annotation::Difference(..) => format!("({annotation})"),
+                _ => annotation.to_string(),
+            }
+        }
+        let param_str = self
+            .parameters
+            .iter()
+            .map(|binding| {
+                let left = binding.left.to_string();
+                match (&binding.right, &binding.annotation) {
+                    (None, None) => left,
+                    (None, Some(annotation)) => format!("{left}: {}", ann(annotation)),
+                    (Some(right), None) => format!("{left} = {right}"),
+                    (Some(right), Some(annotation)) => {
+                        format!("{left}: {} = {right}", ann(annotation))
+                    }
+                }
+            })
+            .join(", ");
+        let ret = self
+            .return_type
+            .as_ref()
+            .map(|ret| format!(" -> {}", ann(ret)))
+            .unwrap_or_default();
+        f.pad(&format!("|{param_str}|{ret} {}", self.body))
     }
 }

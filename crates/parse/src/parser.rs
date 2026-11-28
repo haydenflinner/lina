@@ -129,6 +129,10 @@ pub struct Parser<'s> {
     /// (`x ± 10%`) instead of folding as postfix percent. Groups reset it -- inside
     /// `x ± (50%)` the `%` is postfix again.
     pct_marker: bool,
+    /// On while a closure's `|…|` parameter annotation parses: a top-level `|`
+    /// there closes the list, so a union type needs its own parentheses
+    /// (r[impl mimas.union.syntax]).
+    no_union: bool,
     /// Set while a stream glyph's operand parses: a `from` there starts
     /// the glyph's starting post (`∫ c from p`), not an argument.
     stream_from: bool,
@@ -441,6 +445,7 @@ impl<'s> Parser<'s> {
             generator_place: None,
             accessor_yield: false,
             pct_marker: false,
+            no_union: false,
             stream_from: false,
             assert_id: 0,
             with_id: 0,
@@ -940,6 +945,13 @@ impl<'s> Parser<'s> {
                 self.eat(TokKind::SemiColon);
                 BlockElement::Stmt(self.empty_stmt(start))
             }
+            // `type Vehicle = Car | Truck;`: a type alias, contextual like
+            // `record` (r[impl mimas.union.alias])
+            TokKind::Ident("type") if self.type_alias_intro(0) => {
+                let item = self.item();
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             // `class V {…}`/`record V {…}` — `struct` under a softer
             // word; `mimas fmt` writes it back `struct`. Contextual:
             // `record x` calls and `record x < y` stay expressions.
@@ -1018,6 +1030,9 @@ impl<'s> Parser<'s> {
                     parser.struct_decl().into()
                 }
                 TokKind::Pact => parser.pact_decl().into(),
+                TokKind::Ident("type") if parser.type_alias_intro(0) => {
+                    parser.type_alias_decl().into()
+                }
                 TokKind::Enum => {
                     let start = parser.next_start();
                     parser.enum_decl(start).into()
@@ -2646,6 +2661,38 @@ impl<'s> Parser<'s> {
     /// `record(x)` applications, and `record x < y` comparisons stay
     /// expressions.
     // r[impl mimas.struct.alias]
+    /// `type Name =` or `type Name<` at `j` tokens ahead: a type alias, not a
+    /// use of a name `type`.
+    fn type_alias_intro(&self, j: usize) -> bool {
+        self.nth(j) == TokKind::Ident("type")
+            && matches!(self.nth(j + 1), TokKind::Ident(_))
+            && matches!(self.nth(j + 2), TokKind::Equal | TokKind::Less)
+    }
+
+    /// `type Name<T> = T | #Missing;` (r[impl mimas.union.alias]).
+    fn type_alias_decl(&mut self) -> TypeAlias {
+        let kw = self.advance(); // `type`
+        // `item()` itself is one grammar level deep; a real block is deeper.
+        if self.depth != 1 {
+            self.error(Misdirection {
+                src: self.src(),
+                at: Location::from(kw.location()).into(),
+                msg: "a `type` alias is declared at the top level only".into(),
+                label: "move it out of this block".into(),
+            });
+        }
+        let name = self.require_ident();
+        let type_params = self.type_params();
+        self.expect(TokKind::Equal);
+        let annotation = self.annotation();
+        self.eat(TokKind::SemiColon);
+        TypeAlias {
+            name,
+            type_params,
+            annotation,
+        }
+    }
+
     fn struct_alias_intro(&self) -> bool {
         alias_decl_at(
             |j| self.tokens.get(self.next + j).map(|t| t.kind()),
@@ -3338,7 +3385,7 @@ impl<'s> Parser<'s> {
     fn ordinary_closure(&mut self) -> Expr {
         let start = self.next_start();
         if self.eat(TokKind::DoublePipe) {
-            let return_type = self.eat(TokKind::Arrow).then(|| self.annotation());
+            let return_type = self.eat(TokKind::Arrow).then(|| self.closure_return());
             let body = self.expr();
             return self.new_expr(
                 Closure {
@@ -3362,11 +3409,16 @@ impl<'s> Parser<'s> {
             |k| matches!(k, TokKind::Ident(_) | TokKind::LeftParenthesis),
             |p| {
                 let pat = p.match_pat_atom();
-                let annotation = p.eat(TokKind::Colon).then(|| p.annotation());
+                let annotation = p.eat(TokKind::Colon).then(|| {
+                    p.no_union = true;
+                    let ann = p.annotation();
+                    p.no_union = false;
+                    ann
+                });
                 (pat, annotation)
             },
         );
-        let return_type = self.eat(TokKind::Arrow).then(|| self.annotation());
+        let return_type = self.eat(TokKind::Arrow).then(|| self.closure_return());
         let mut body = self.expr();
         let mut parameters = vec![];
         let mut prologue = vec![];
@@ -3411,6 +3463,15 @@ impl<'s> Parser<'s> {
             },
             start,
         )
+    }
+
+    /// A closure's `-> T`: the body follows bare and may open with `|`, so a
+    /// union return type needs parentheses (r[impl mimas.union.syntax]).
+    fn closure_return(&mut self) -> Annotation {
+        self.no_union = true;
+        let ann = self.annotation();
+        self.no_union = false;
+        ann
     }
 
     fn break_stmt(&mut self) -> Expr {
@@ -3801,6 +3862,17 @@ impl<'s> Parser<'s> {
                     ),
                     start,
                 );
+                continue;
+            }
+            // `v is Bike`: a type test, binding like `==` (r[impl mimas.union.is])
+            if self.at(TokKind::Ident("is"))
+                && self.infix_binds()
+                && self.nth(1).starts_annotation()
+                && (min_power..max_power).contains(&2)
+            {
+                self.advance();
+                let ty = self.annotation();
+                left = self.new_expr(Is::new(left, ty), start);
                 continue;
             }
             let Some((op, power)) = BinaryOp::of(self.peek()) else {
@@ -6641,6 +6713,29 @@ impl<'s> Parser<'s> {
             }
             annotation
         }
+        // `A - B - C | D`: `-` binds tighter than `|`, and both are looser
+        // than a postfix `?`/`!` (r[impl mimas.union.syntax])
+        fn diff(parser: &mut Parser) -> Annotation {
+            let mut left = inner(parser);
+            while parser.at(TokKind::Minus) && parser.nth(1).starts_annotation() {
+                parser.bump(TokKind::Minus);
+                let right = inner(parser);
+                left = Annotation::Difference(Box::new(left), Box::new(right));
+            }
+            left
+        }
+        fn union(parser: &mut Parser, allow: bool) -> Annotation {
+            let first = diff(parser);
+            if !allow || !parser.at(TokKind::Pipe) || !parser.nth(1).starts_annotation() {
+                return first;
+            }
+            let mut members = vec![first];
+            while parser.at(TokKind::Pipe) && parser.nth(1).starts_annotation() {
+                parser.bump(TokKind::Pipe);
+                members.push(diff(parser));
+            }
+            Annotation::Union(members)
+        }
         // `fn(int) -> bool`, `Fn(int)`, `impl Fn`: the function-type
         // habits from other languages -- Mimas writes `(params) -> ret`
         // bare, and `fn` belongs to declarations.
@@ -6661,7 +6756,20 @@ impl<'s> Parser<'s> {
             }
             return Annotation::Poison(Poison);
         }
-        self.nested(inner).unwrap_or(Annotation::Poison(Poison))
+        // a closure parameter's own annotation stops at `|`; anything nested
+        // in brackets inside it may take a union again (`ungrouped`)
+        let allow = !self.no_union;
+        self.nested(|p| union(p, allow))
+            .unwrap_or(Annotation::Poison(Poison))
+    }
+
+    /// Runs `f` with unions allowed again: inside brackets a `|` cannot be a
+    /// closure's closing delimiter.
+    fn ungrouped<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.no_union, false);
+        let out = f(self);
+        self.no_union = saved;
+        out
     }
 
     fn annotation_atom(&mut self) -> Annotation {
@@ -6685,8 +6793,10 @@ impl<'s> Parser<'s> {
                     // checker knows whether the head is generic or takes a unit)
                     _ if self.at(TokKind::Less) => {
                         self.bump(TokKind::Less);
-                        let args = self.list(TokKind::Greater, TokKind::starts_annotation, |p| {
-                            p.annotation()
+                        let args = self.ungrouped(|p| {
+                            p.list(TokKind::Greater, TokKind::starts_annotation, |p| {
+                                p.annotation()
+                            })
                         });
                         Annotation::Applied(segments, args)
                     }
@@ -6716,10 +6826,12 @@ impl<'s> Parser<'s> {
                 self.advance();
                 Annotation::Kw(tykw)
             }
+            // `#In`: an atom's type (r[impl mimas.union.atoms])
+            TokKind::Hash => Annotation::Atom(self.atom_name()),
             TokKind::LeftParenthesis => self.paren_annotation(),
             TokKind::LeftSquare => {
                 self.bump(TokKind::LeftSquare);
-                let inner = self.annotation();
+                let inner = self.ungrouped(Self::annotation);
                 // `[T; n]` pins an exact length, and `[T; m, n]` nests: the first dim
                 // is the outermost (`[f32; 4, 8]` is 4 rows of `[f32; 8]`).
                 let mut dims = vec![];
@@ -6748,9 +6860,9 @@ impl<'s> Parser<'s> {
             TokKind::LeftBrace => {
                 self.advance();
                 let at = self.next_location();
-                let inner = self.annotation();
+                let inner = self.ungrouped(Self::annotation);
                 if self.eat(TokKind::Colon) {
-                    let value = self.annotation();
+                    let value = self.ungrouped(Self::annotation);
                     self.expect(TokKind::RightBrace);
                     return Annotation::Map(Box::new(inner), Box::new(value), at);
                 }
@@ -6862,6 +6974,7 @@ impl<'s> Parser<'s> {
         self.bump(TokKind::LeftParenthesis);
         let mut members = vec![];
         let mut tuple = false;
+        let saved = std::mem::replace(&mut self.no_union, false);
         if !self.eat(TokKind::RightParenthesis) {
             members.push(self.annotation());
             tuple = self.eat(TokKind::Comma);
@@ -6875,6 +6988,7 @@ impl<'s> Parser<'s> {
                 self.expect(TokKind::RightParenthesis);
             }
         }
+        self.no_union = saved;
 
         if self.eat(TokKind::Arrow) {
             return Annotation::Function(members, Box::new(self.annotation()));
@@ -6886,6 +7000,8 @@ impl<'s> Parser<'s> {
             None => Annotation::Unit,
             // no use complaining about the parens when what's inside them didn't parse
             Some(inner @ (Annotation::Bounds(_) | Annotation::Poison(_))) => inner,
+            // `(Car | Truck)?`, `|v: (Car | Truck)|`: the parentheses group a union
+            Some(inner @ (Annotation::Union(_) | Annotation::Difference(..))) => inner,
             // `((int) -> int)?`: the parentheses group a function type so a
             // postfix `?`/`!` takes the whole function (r[impl mimas.call.optional-fn])
             Some(inner @ Annotation::Function(..))
@@ -7228,6 +7344,13 @@ impl<'s> Parser<'s> {
                 };
                 self.advance();
                 self.range_tail(literal, start)
+            }
+            // `str =>`: on a union scrutinee a type word tests that member
+            // (r[impl mimas.union.match]); elsewhere the checker refuses it
+            TokKind::TyKw(kw) => {
+                let at = self.next_location();
+                self.advance();
+                self.new_pat(PatKind::Ident(Ident::new(kw.to_string(), at)), start)
             }
             TokKind::Ident(_) | TokKind::Hash => {
                 // `#Name`: an atom arm, the payload in the same shapes a
@@ -8306,6 +8429,7 @@ fn with_expr_escape(expr: &Expr, in_loop: bool, in_fn: bool) -> Option<(Location
         ExprKind::Logical(e) => scan(&e.left).or_else(|| scan(&e.right)),
         ExprKind::Coalescence(e) => scan(&e.left).or_else(|| scan(&e.right)),
         ExprKind::In(e) => scan(&e.left).or_else(|| scan(&e.right)),
+        ExprKind::Is(e) => scan(&e.left),
         ExprKind::FString(f) => f.parts.iter().find_map(|p| match p {
             FStringPart::Expr(e) => scan(e),
             _ => None,

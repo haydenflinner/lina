@@ -4515,6 +4515,11 @@ impl Solver {
                 // inside a block binds in its block and resolves here, where
                 // every module's members are already hoisted.
                 ItemKind::Use(_) => self.process_use(item)?,
+                ItemKind::TypeAlias(alias) => {
+                    // Hoisting and expansion land with union solving; until then the
+                    // annotation itself carries the explicit not-implemented error.
+                    Ty::from_annotation(alias.annotation.clone(), self)?;
+                }
                 ItemKind::Poison(poison) => poison.escaped(),
                 // a `space`'s fields must all be axes -- types implementing `Opp`
                 ItemKind::Struct(st) if item.attrs().iter().any(|a| a.name.lexeme == "space") => {

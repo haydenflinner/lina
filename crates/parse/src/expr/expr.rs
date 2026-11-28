@@ -46,6 +46,7 @@ declare_expr_kinds!(
         Ident,
         If,
         In,
+        Is,
         Literal,
         Logical,
         Loop,

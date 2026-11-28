@@ -99,6 +99,8 @@ impl Ir {
             StmtKind::Item(item) => {
                 match item.kind() {
                     parse::ItemKind::Poison(poison) => poison.escaped(),
+                    // solve refuses the alias's annotation before emission in this checkpoint
+                    parse::ItemKind::TypeAlias(_) => {}
                     // function bodies need to be lowered into their own Body
                     // a pact law's generic function (`__law_<Pact>_<i>`) is
                     // there so the solver checks the law against the pact;
@@ -1329,6 +1331,7 @@ impl Lower for Expr {
             ExprKind::Ident(i) => i.emit(id, ir),
             ExprKind::If(if_expr) => if_expr.emit(id, ir),
             ExprKind::In(i) => i.emit(id, ir),
+            ExprKind::Is(_) => unreachable!("solve refuses `is` until union checking lands"),
             ExprKind::Literal(lit) => lit.emit(id, ir),
             ExprKind::Logical(logical) => logical.emit(id, ir),
             ExprKind::Loop(loop_expr) => loop_expr.emit(id, ir),
@@ -2899,6 +2902,7 @@ fn body_may_mutate_len(expr: &Expr, dict_iter: bool) -> bool {
             see(&i.condition) || see(&i.main_body) || i.else_expr.as_ref().is_some_and(see)
         }
         ExprKind::In(i) => see(&i.left) || see(&i.right),
+        ExprKind::Is(i) => see(&i.left),
         ExprKind::Evaluation(e) => see(&e.left) || see(&e.right),
         ExprKind::Equality(e) => see(&e.left) || see(&e.right),
         ExprKind::Logical(l) => see(&l.left) || see(&l.right),

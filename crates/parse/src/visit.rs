@@ -162,6 +162,13 @@ pub fn walk_item(item: &Item, visitor: &mut impl Visitor) {
                 walk_expr(&case.expr, visitor);
             }
         }
+        ItemKind::TypeAlias(alias) => {
+            visitor.ident(&alias.name);
+            for param in &alias.type_params {
+                visitor.ident(&param.name);
+            }
+            walk_annotation(&alias.annotation, visitor);
+        }
         ItemKind::Poison(_) => {}
     }
 }
@@ -261,6 +268,10 @@ pub fn walk_expr(expr: &Expr, visitor: &mut impl Visitor) {
         ExprKind::In(i) => {
             walk_expr(&i.left, visitor);
             walk_expr(&i.right, visitor);
+        }
+        ExprKind::Is(i) => {
+            walk_expr(&i.left, visitor);
+            walk_annotation(&i.ty, visitor);
         }
         ExprKind::Literal(literal) => match literal {
             Literal::Array(exprs) | Literal::Tuple(exprs) => {
@@ -413,6 +424,15 @@ pub fn walk_annotation(annotation: &Annotation, visitor: &mut impl Visitor) {
                 walk_annotation(arg, visitor);
             }
         }
-        Annotation::Unit | Annotation::Kw(_) | Annotation::Poison(_) => {}
+        Annotation::Union(members) => {
+            for member in members {
+                walk_annotation(member, visitor);
+            }
+        }
+        Annotation::Difference(left, right) => {
+            walk_annotation(left, visitor);
+            walk_annotation(right, visitor);
+        }
+        Annotation::Unit | Annotation::Kw(_) | Annotation::Atom(_) | Annotation::Poison(_) => {}
     }
 }

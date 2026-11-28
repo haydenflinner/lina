@@ -728,6 +728,15 @@ impl<'s> Scoped<'s> {
                 self.annotation(key);
                 self.annotation(value);
             }
+            Annotation::Union(members) => {
+                for member in members {
+                    self.annotation(member);
+                }
+            }
+            Annotation::Difference(left, right) => {
+                self.annotation(left);
+                self.annotation(right);
+            }
             Annotation::Tuple(members) => {
                 for member in members {
                     self.annotation(member);
@@ -752,6 +761,7 @@ impl<'s> Scoped<'s> {
             | Annotation::Quantity(_)
             | Annotation::Unit
             | Annotation::Kw(_)
+            | Annotation::Atom(_)
             | Annotation::Poison(_) => {}
         }
     }
@@ -782,6 +792,10 @@ impl<'s> Scoped<'s> {
     fn expr(&mut self, expr: &Expr) {
         match expr.kind() {
             ExprKind::Ident(ident) => self.reference(ident),
+            ExprKind::Is(is) => {
+                self.expr(&is.left);
+                self.annotation(&is.ty);
+            }
             ExprKind::Call(call) => {
                 self.expr(&call.left);
                 for argument in &call.arguments {

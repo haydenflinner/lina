@@ -54,6 +54,7 @@ pub mod expr {
         mod ident;
         mod r#if;
         mod r#in;
+        mod is;
         mod literal;
         mod logical;
         mod r#loop;
@@ -83,6 +84,7 @@ pub mod expr {
         pub use ident::*;
         pub use r#if::*;
         pub use r#in::*;
+        pub use is::*;
         pub use literal::*;
         pub use logical::*;
         pub use r#loop::*;
@@ -128,6 +130,7 @@ pub mod item {
         mod pact;
         mod r#struct;
         mod tests;
+        mod type_alias;
         mod r#use;
         pub use r#const::*;
         pub use r#enum::*;
@@ -136,6 +139,7 @@ pub mod item {
         pub use pact::*;
         pub use r#struct::*;
         pub use tests::*;
+        pub use type_alias::*;
         pub use r#use::*;
     }
     pub use item_kinds::*;
@@ -167,6 +171,7 @@ mod tests {
     mod parse_exprs;
     mod parse_poison;
     mod parse_stmts;
+    mod parse_unions;
     mod parse_validity;
     mod zset_notation;
     mod query_papercuts;

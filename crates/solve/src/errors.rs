@@ -43,6 +43,17 @@ pub struct GenericArity {
     pub found: usize,
 }
 
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("union types are not implemented yet")]
+#[diagnostic(help("the parser knows this syntax; the checker and runtime land in a later commit"))]
+pub struct UnionNotImplemented {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("not implemented here yet")]
+    pub at: SourceSpan,
+}
+
 #[derive(Error, Debug, Diagnostic)]
 #[error("mismatched types")]
 pub struct TypeMismatch {

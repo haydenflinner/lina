@@ -680,6 +680,7 @@ fn expr_refs(expr: &parse::Expr, out: &mut RefSet) {
         ExprKind::Ident(ident) => {
             out.insert(ident.lexeme.clone());
         }
+        ExprKind::Is(is) => expr_refs(&is.left, out),
         ExprKind::Call(c) => {
             expr_refs(&c.left, out);
             for arg in &c.arguments {

@@ -919,6 +919,7 @@ fn kind_word(kind: &ExprKind) -> &'static str {
         ExprKind::Ident(_) => "name",
         ExprKind::If(_) => "if",
         ExprKind::In(_) => "in",
+        ExprKind::Is(_) => "is",
         ExprKind::Literal(_) => "literal",
         ExprKind::Logical(_) => "logical",
         ExprKind::Loop(_) => "loop",
