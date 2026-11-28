@@ -230,6 +230,27 @@ pub(crate) fn op_dispatch(
     rhs: &Ty,
     location: Location,
 ) -> Result<Option<Ty>> {
+    // an impl's own params, freshened per use, owe their bounds here
+    // (`impl<T: B> Mul<Box<T>> for int`; r[impl mimas.impl.generic]). A
+    // candidate the operand does not fit leaves its vars open, which owe
+    // nothing.
+    let prev = solver.obligation_at.replace(location);
+    let r = op_dispatch_at(solver, id, names, left, right, lhs, rhs, location);
+    solver.obligation_at = prev;
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn op_dispatch_at(
+    solver: &mut Solver,
+    id: NodeId,
+    names: (&'static str, &'static str),
+    left: &Expr,
+    right: &Expr,
+    lhs: &Ty,
+    rhs: &Ty,
+    location: Location,
+) -> Result<Option<Ty>> {
     for (recv_ty, name, arg, swap) in [(lhs, names.0, right, false), (rhs, names.1, left, true)] {
         // a primitive's `+` is built in; a named operator has no built-in
         // meaning, so on a primitive it is the method an impl gives it
@@ -3903,7 +3924,38 @@ impl Solve for If {
 }
 
 impl Solve for Impl {
-    fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // the impl's own params, in scope as at hoist (r[impl mimas.impl.generic])
+        if self.generics.is_empty() {
+            return solve_impl(self, id, location, solver);
+        }
+        if self.pact.is_none() {
+            let at = self.target.location();
+            return Err(crate::errors::PactArgs {
+                src: solver.src(at),
+                at: at.into(),
+                msg: "an impl's own type parameters belong to a pact impl".into(),
+                label: "write `impl<T> P<…> for Type`, or drop the `<…>`".into(),
+            }
+            .into());
+        }
+        solver.push_type_params(&self.generics);
+        let r = solve_impl(self, id, location, solver);
+        solver.pop_type_params();
+        r
+    }
+}
+
+fn solve_impl(this: &Impl, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    this.solve_plain(solver)
+}
+
+trait SolvePlain {
+    fn solve_plain(&self, solver: &mut Solver) -> Result<Ty>;
+}
+
+impl SolvePlain for Impl {
+    fn solve_plain(&self, solver: &mut Solver) -> Result<Ty> {
         // Find our target -- a pact impl may name a primitive (`impl Opp for
         // bool`), which lands on that primitive's library adt
         let primitive = match self.target.lexeme.as_str() {

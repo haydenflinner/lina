@@ -316,3 +316,13 @@ test_vm!(
      fn first(p: P) -> int { match p { P { x, .. } => x } }",
     "first(P { x = 1, y = 2, z = 3 })" => Int(1)
 );
+
+// a number on the left of `*` through an impl with its own type parameter
+// r[verify mimas.impl.generic]
+test_vm!(
+    impl_own_param_on_the_left,
+    "pact Scale<R> { type Out; fn mul(self, o: R) -> Out; }
+     struct Box<T> { v: T }
+     impl<T> Scale<Box<T>> for int { type Out = T; fn mul(self, b: Box<T>) -> T { b.v } }",
+    "3 * Box { v = 5 }" => Int(5),
+);

@@ -2989,6 +2989,10 @@ impl<'s> Parser<'s> {
 
     fn impl_decl(&mut self) -> Impl {
         self.bump(TokKind::Impl);
+        // `impl<T: AbelianGroup> Mul<Stream<T>> for int`: parameters of the
+        // impl itself, which its pact arguments and target may name
+        // (r[impl mimas.impl.generic])
+        let impl_generics = if self.at(TokKind::Less) { self.type_params() } else { vec![] };
         // `impl int { … }`: one rule for every built-in, an inherent impl
         // is accepted as it is on `DataFrame` or `Vec2` (C11)
         // r[impl mimas.impl.builtin-inherent]
@@ -3112,10 +3116,10 @@ impl<'s> Parser<'s> {
         let mut assoc = vec![];
         // a via impl may carry no braces at all
         if via.is_some() && !self.at(TokKind::LeftBrace) {
-            return { let mut imp = Impl::new(target, pact, via, items); imp.bounds = bounds; imp.assoc = assoc; imp.shape = shape; imp.pact_args = pact_args; imp.target_params = target_params; imp };
+            return { let mut imp = Impl::new(target, pact, via, items); imp.bounds = bounds; imp.assoc = assoc; imp.shape = shape; imp.pact_args = pact_args; imp.target_params = target_params; imp.generics = impl_generics; imp };
         }
         if !self.expect(TokKind::LeftBrace) {
-            return { let mut imp = Impl::new(target, pact, via, items); imp.bounds = bounds; imp.assoc = assoc; imp.shape = shape; imp.pact_args = pact_args; imp.target_params = target_params; imp };
+            return { let mut imp = Impl::new(target, pact, via, items); imp.bounds = bounds; imp.assoc = assoc; imp.shape = shape; imp.pact_args = pact_args; imp.target_params = target_params; imp.generics = impl_generics; imp };
         }
         while !self.eat(TokKind::RightBrace) {
             let kind = if self.at(TokKind::Pub) {
@@ -3175,7 +3179,7 @@ impl<'s> Parser<'s> {
                 }),
             }
         }
-        { let mut imp = Impl::new(target, pact, via, items); imp.bounds = bounds; imp.assoc = assoc; imp.shape = shape; imp.pact_args = pact_args; imp.target_params = target_params; imp }
+        { let mut imp = Impl::new(target, pact, via, items); imp.bounds = bounds; imp.assoc = assoc; imp.shape = shape; imp.pact_args = pact_args; imp.target_params = target_params; imp.generics = impl_generics; imp }
     }
 
     /// A function up to its body. A pact's signatures don't get `defaults`. Returns the

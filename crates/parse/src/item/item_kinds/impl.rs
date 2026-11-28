@@ -35,6 +35,9 @@ pub struct Impl {
     /// the pact's arguments can name them. The checker holds them to the
     /// declared names.
     pub target_params: Vec<Ident>,
+    /// `impl<T: AbelianGroup> Mul<Stream<T>> for int`: the impl's own type
+    /// parameters, fresh at each use of a member (`mimas.impl.generic`).
+    pub generics: Vec<crate::components::TypeParam>,
 }
 impl Impl {
     pub(crate) fn new(
@@ -53,6 +56,7 @@ impl Impl {
             shape: None,
             pact_args: vec![],
             target_params: vec![],
+            generics: vec![],
         }
     }
 }
@@ -66,14 +70,19 @@ impl IntoItem for Impl {}
 #[mutants::skip]
 impl std::fmt::Display for Impl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let generics = if self.generics.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", self.generics.iter().join(", "))
+        };
         let head = match &self.pact {
             Some(pact) if !self.pact_args.is_empty() => format!(
-                "impl {}<{}> for {}",
+                "impl{generics} {}<{}> for {}",
                 pact,
                 self.pact_args.iter().join(", "),
                 self.target
             ),
-            Some(pact) => format!("impl {} for {}", pact, self.target),
+            Some(pact) => format!("impl{generics} {} for {}", pact, self.target),
             None => format!("impl {}", self.target),
         };
         let head = match &self.via {

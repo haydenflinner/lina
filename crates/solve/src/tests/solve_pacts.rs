@@ -761,3 +761,14 @@ test_fail!(
 // r[verify mimas.impl.via]
 // `via` on an inherent impl is a parse error -- parse_validity.rs's
 // `impl_via_rejected_on_inherent` owns it
+
+// `impl<T> P<Box<T>> for int`: the impl's own param is fresh at each use,
+// so `3 * b` reads `T` off the box (r[verify mimas.impl.generic])
+test_ty!(
+    impl_own_param_settles_per_use,
+    "pact Scale<R> { type Out; fn mul(self, o: R) -> Out; }
+     struct Box<T> { v: T }
+     impl<T> Scale<Box<T>> for int { type Out = T; fn mul(self, b: Box<T>) -> T { b.v } }",
+    "3 * Box { v = \"a\" }" => Str,
+    "3 * Box { v = 1.5 }" => Float,
+);

@@ -145,12 +145,6 @@ impl Stream {
     /// The last step: for `∫ s`, the running total after every change.
     fn last(self) -> T { self.items[self.items.len() - 1] }
 
-    /// `k * s`.
-    fn rmul(self, k: int) -> Stream<T> { self.mul(k) }
-
-    /// `k * s` with a real `k`.
-    fn rmul(self, k: float) -> Stream<T> { self.mul(k) }
-
     /// `s ⋅ k`: `s * k`.
     fn dot(self, k: int) -> Stream<T> { self.mul(k) }
 
@@ -355,10 +349,15 @@ struct Post<T: AbelianGroup> { at: T }
 /// The post at coordinate `x`.
 fn post<T: AbelianGroup>(x: T) -> Post<T> { Post { at: x } }
 
-impl Post {
-    /// `d + p`: `p + d`. A primitive left operand would need `impl Add<Post<T>>
-    /// for T`, which a generic `T` cannot write, so this stays a method.
-    fn radd(self, d: T) -> Post<T> { Post { at: self.at + d } }
+/// `d + p`: `p + d`, for the coordinate types std knows. A page's own
+/// coordinate type writes `impl Add<Post<C>> for C` the same way.
+impl Add<Post<int>> for int {
+    type Out = Post<int>;
+    fn add(self, p: Post<int>) -> Post<int> { p + self }
+}
+impl Add<Post<float>> for float {
+    type Out = Post<float>;
+    fn add(self, p: Post<float>) -> Post<float> { p + self }
 }
 
 /// A stream of posts: one post per step, in time order. `posts(xs)` makes
@@ -572,8 +571,6 @@ impl Tally {
     /// `t * k`.
     fn mul(self, k: int) -> Tally<T> { self.times(k) }
 
-    /// `k * t`.
-    fn rmul(self, k: int) -> Tally<T> { self.times(k) }
 
     /// `t ⋅ k`.
     fn dot(self, k: int) -> Tally<T> { self.times(k) }
@@ -665,6 +662,12 @@ impl Sub for Tally {
     }
 }
 
+/// `k * t`: every weight times `k`.
+impl<T> Mul<Tally<T>> for int {
+    type Out = Tally<T>;
+    fn mul(self, t: Tally<T>) -> Tally<T> { t.times(self) }
+}
+
 /// `-t`: every weight negated, the change undone.
 impl Neg for Tally {
     type Out = Tally<T>;
@@ -724,7 +727,7 @@ impl Neg for Stream {
     fn neg(self) -> Stream<T> { Stream { items: self.items.map(|x: T| -x) } }
 }
 
-/// `s * k`: every step `k` times over. `k * s` is the stream's `rmul`.
+/// `s * k`: every step `k` times over.
 impl Mul<int> for Stream<T> {
     type Out = Stream<T>;
     fn mul(self, k: int) -> Stream<T> { Stream { items: self.items.map(|x: T| x.times(k)) } }
@@ -735,6 +738,19 @@ impl Mul<int> for Stream<T> {
 impl Mul<float> for Stream<T> {
     type Out = Stream<T>;
     fn mul(self, k: float) -> Stream<T> { Stream { items: __stream_each("*", self.items, [], k) } }
+}
+
+/// `k * s`: the left side is a number, so the impl is the number's, generic
+/// over the stream's steps (r[impl mimas.impl.generic]).
+impl<T: AbelianGroup> Mul<Stream<T>> for int {
+    type Out = Stream<T>;
+    fn mul(self, s: Stream<T>) -> Stream<T> { s * self }
+}
+
+/// `k * s` with a real `k`.
+impl<T: AbelianGroup> Mul<Stream<T>> for float {
+    type Out = Stream<T>;
+    fn mul(self, s: Stream<T>) -> Stream<T> { s * self }
 }
 
 /// `p - q`: the panel from post `q` to post `p`.

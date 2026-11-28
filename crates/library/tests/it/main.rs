@@ -76,6 +76,7 @@ mod callables;
 mod failure_names;
 mod glyphs;
 mod impl_bound;
+mod impl_generic;
 mod rng;
 mod runtime_errors;
 mod scripts;

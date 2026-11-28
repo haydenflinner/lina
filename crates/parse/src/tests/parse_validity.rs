@@ -1011,3 +1011,11 @@ test_fail!(
     an_unknown_attribute_on_a_method_still_fails,
     "impl S {\n    #[nope]\n    fn f(self) -> int { 1 }\n}"
 );
+
+// `impl<T: B> P<…> for X`: an impl's own type parameters
+// r[verify mimas.impl.generic]
+test_ok!(
+    impl_own_type_params,
+    "impl<T: AbelianGroup> Mul<Stream<T>> for int { type Out = Stream<T>; }",
+    "impl<T> Mul<Tally<T>> for int { type Out = Tally<T>; }"
+);

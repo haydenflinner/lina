@@ -408,6 +408,27 @@ impl Hoist for Struct {
 
 impl Hoist for Impl {
     fn hoist(&self, ctx: HoistCtx) -> Result<()> {
+        // `impl<T: B> Mul<Stream<T>> for int`: the impl's own params are in
+        // scope for its whole head and body; a use of a member freshens them
+        // (`specialize` mints a var for every param the target does not
+        // bind) r[impl mimas.impl.generic]
+        if self.generics.is_empty() {
+            return self.hoist_plain(ctx);
+        }
+        let HoistCtx { solver, target, node_id, location, vis } = ctx;
+        solver.push_type_params(&self.generics);
+        let r = self.hoist_plain(HoistCtx { solver: &mut *solver, target, node_id, location, vis });
+        solver.pop_type_params();
+        r
+    }
+}
+
+trait HoistPlain {
+    fn hoist_plain(&self, ctx: HoistCtx) -> Result<()>;
+}
+
+impl HoistPlain for Impl {
+    fn hoist_plain(&self, ctx: HoistCtx) -> Result<()> {
         // Find our target
         let Some(adt) = self.target.query(ctx.solver)?.as_adt().copied() else {
             Err(InvalidImplTarget {
