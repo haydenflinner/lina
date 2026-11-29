@@ -356,6 +356,17 @@ impl Solver {
         let ty = ty.clone().normalized(self);
         let (aid, args) = match &ty {
             Ty::Vid(_) | Ty::Never => return true,
+            // Every runtime member must answer the pact. A union value is
+            // unwrapped, so once this holds the ordinary implementer dispatch
+            // serves a union passed through the pact slot as well.
+            Ty::Union(members) => {
+                return members.iter().all(|member| {
+                    let closed = self.closed_members(member);
+                    closed
+                        .iter()
+                        .all(|member| self.implements(member, pact, pins))
+                });
+            }
             Ty::Pacts(pids) => return pids.iter().any(|p| self.pact_closure(*p).contains(&pact)),
             Ty::Skolem(p) => return self.pact_closure(*p).contains(&pact),
             Ty::Param(p) => {
@@ -374,6 +385,14 @@ impl Solver {
             candidates.push(pact);
         } else {
             candidates.extend(self.sibling_impls(pact, aid, &args, &ty));
+        }
+        // A variant type carries no impl table of its own when the program
+        // wrote `impl P for E`; its values still answer through the enum.
+        if candidates.is_empty()
+            && let Some(parent) = self.enum_parent(aid)
+            && self.pact_impls.contains(&(pact, parent))
+        {
+            candidates.push(pact);
         }
         // a sibling impl answers this instance: record it, so runtime
         // dispatch through the bound finds the impl's members

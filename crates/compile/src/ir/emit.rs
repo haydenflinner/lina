@@ -1064,6 +1064,20 @@ impl Emit for Call {
             kind: access_kind,
         }) = self.left.kind()
         {
+            // a union receiver whose members share one pact method likewise
+            // has no single concrete callee. r[impl mimas.union.method] dispatch over the shared pact at
+            // runtime; the union type has already bounded the receiver.
+            if let Some(dispatch) = ir.resolutions.union_method_calls.get(&id).cloned() {
+                return emit_pact_dispatch(
+                    ir,
+                    &fn_ty,
+                    left,
+                    &self.arguments,
+                    &dispatch.pids,
+                    &dispatch.method,
+                );
+            }
+
             // pact-typed receiver (`g: Greet`): no single concrete callee, so dispatch at runtime
             // over every implementor of the bound. a grafted default lands in each impl's table,
             // so default methods dispatch here for free.

@@ -338,6 +338,9 @@ pub struct Solver {
     /// order emission tests them. Members store one named field at different
     /// slots, so emit lowers the read to a short tag dispatch.
     pub(crate) union_field_accesses: FxHashMap<NodeId, Vec<(AdtId, u32)>>,
+    /// Method calls on unions whose members share one pact: call node ->
+    /// the pact member emit dispatches at runtime.
+    pub(crate) union_method_calls: FxHashMap<NodeId, crate::PactOp>,
     /// The same calls' field names, by argument: folding builds the struct
     /// literal from them (r[impl mimas.struct.positional]).
     pub(crate) ctor_names: FxHashMap<NodeId, Vec<String>>,
@@ -617,6 +620,7 @@ impl Solver {
             ctor_slots: FxHashMap::default(),
             constructor_hints: FxHashMap::default(),
             union_field_accesses: FxHashMap::default(),
+            union_method_calls: FxHashMap::default(),
             ctor_names: FxHashMap::default(),
             field_hints: Vec::new(),
             computed_consts: Vec::new(),

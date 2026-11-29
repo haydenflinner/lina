@@ -592,6 +592,105 @@ fn pact_unary_dispatch(
     Some(f.return_ty.as_ref().clone())
 }
 
+/// The adt whose impl table serves one union member. Variant layouts use
+/// their parent enum, since `impl P for E` is declared there; primitives and
+/// collections use their library adt.
+fn union_member_impl_owner(solver: &Solver, member: &Ty) -> Option<AdtId> {
+    match member.clone().normalized(solver) {
+        Ty::Adt(layout, _) | Ty::Identity(layout, _) => {
+            Some(solver.enum_parent(layout).unwrap_or(layout))
+        }
+        other => solver.builtin_adt(&other),
+    }
+}
+
+/// The pacts every closed member of a union implements. Empty means the
+/// union has no common method protocol to dispatch through.
+fn union_common_pacts(solver: &Solver, members: &[Ty]) -> Vec<shared::PactId> {
+    let mut common: Option<Vec<shared::PactId>> = None;
+    for member in members {
+        for member in solver.closed_members(member) {
+            let Some(owner) = union_member_impl_owner(solver, &member) else {
+                return Vec::new();
+            };
+            let implemented: Vec<_> = solver
+                .pact_impls
+                .iter()
+                .filter_map(|(pid, aid)| (*aid == owner).then_some(*pid))
+                .collect();
+            common = Some(match common {
+                None => implemented,
+                Some(prior) => prior
+                    .into_iter()
+                    .filter(|pid| implemented.contains(pid))
+                    .collect(),
+            });
+        }
+    }
+    common.unwrap_or_default()
+}
+
+/// A union receiver can call a pact method when every member implements the
+/// same pact. r[impl mimas.union.method] The pact itself is the shared signature; each impl has already
+/// been checked against it. Stage 1 still refuses `Self` outside the
+/// receiver, because that parameter or result would differ by member.
+fn union_pact_method(
+    call_id: NodeId,
+    ident: &Ident,
+    lhs: &Ty,
+    solver: &mut Solver,
+) -> Result<Option<Ty>> {
+    let Ty::Union(members) = lhs else {
+        return Ok(None);
+    };
+    let pids = union_common_pacts(solver, members);
+    let mut found = Vec::new();
+    for pid in pids {
+        if let Some((header, _)) = solver.pacts[&pid].functions.get(&ident.lexeme) {
+            found.push((pid, header.clone()));
+        }
+    }
+    if found.len() > 1 {
+        return Err(AmbiguousPactMember {
+            src: solver.src(ident.location()),
+            at: ident.location().into(),
+            member: ident.lexeme.clone(),
+        }
+        .into());
+    }
+    let Some((pid, header)) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    let self_outside_receiver = header
+        .parameters
+        .iter()
+        .skip(usize::from(header.is_method))
+        .any(|p| p.ty.contains_skolem())
+        || header.return_ty.contains_skolem();
+    if self_outside_receiver {
+        return Err(PactMethodNotDispatchable {
+            src: solver.src(ident.location()),
+            at: ident.location().into(),
+            member: ident.lexeme.clone(),
+            param: "Self".into(),
+            via: lhs.to_string(),
+        }
+        .into());
+    }
+    let ty = solver.instantiate_pact_fn(&header, lhs);
+    let member = solver.pact_members.get(&(pid, ident.lexeme.clone())).copied();
+    solver.note(ident, ty.clone(), member);
+    solver.union_method_calls.insert(
+        call_id,
+        crate::PactOp {
+            pids: vec![pid],
+            method: ident.lexeme.clone(),
+            swap: false,
+        },
+    );
+    Ok(Some(ty))
+}
+
 /// Read a named field every member of a union carries at one type.
 /// r[impl mimas.union.field] The
 /// emitter receives each member layout's own slot because the union has no
@@ -1987,7 +2086,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         // methods win over same-named fields at call sites -- Access::Dot is field-first
         // for value reads, so short-circuit here to make the builder pattern work
         // (`s.power(5)` where `power` is also a field).
-        fn method_intercept(call: &Call, solver: &mut Solver) -> Result<Option<Ty>> {
+        fn method_intercept(call: &Call, call_id: NodeId, solver: &mut Solver) -> Result<Option<Ty>> {
             let ExprKind::Access(Access::Dot { left, right, kind }) = call.left.kind() else {
                 return Ok(None);
             };
@@ -2034,6 +2133,9 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                     return Ok(Some(ty));
                 }
                 return Ok(None);
+            }
+            if let Some(ty) = union_pact_method(call_id, ident, &lhs, solver)? {
+                return Ok(Some(ty));
             }
             let (aid, recv_args) = match &lhs {
                 Ty::Adt(a, args) | Ty::Identity(a, args) => (*a, args.clone()),
@@ -2090,7 +2192,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             solver.note(ident, ty.clone(), Some(dec));
             Ok(Some(ty))
         }
-        let ty = match method_intercept(this, solver)? {
+        let ty = match method_intercept(this, id, solver)? {
             Some(t) => {
                 solver.shadow_expr_ty(this.left.id(), t.clone(), this.left.location())?;
                 t.normalized(solver)

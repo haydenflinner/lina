@@ -455,3 +455,68 @@ test_vm!(
     "wset(WCar { wheels = 4, x = 10 })" => Int(7),
     "wset(WTruck { x = 20, axles = 2 })" => Int(7),
 );
+
+// r[verify mimas.union.method]
+test_vm!(
+    union_common_pact_method_dispatches_each_member,
+    "pact Label { fn label(self) -> str; }
+     struct A { tag: str }
+     struct B { n: int }
+     impl Label for A { fn label(self) -> str { self.tag } }
+     impl Label for B { fn label(self) -> str { f\"b{self.n}\" } }
+     type U = A | B
+     fn label_of(u: U) -> str { u.label() }",
+    "label_of(A { tag = \"aye\" })" => str!("aye"),
+    "label_of(B { n = 7 })" => str!("b7")
+);
+
+// r[verify mimas.union.method]
+test_vm!(
+    union_variant_members_dispatch_through_enum_pact_impl,
+    "pact Tag { fn tag(self) -> str; }
+     enum E { X, Y, Z }
+     impl Tag for E {
+         fn tag(self) -> str {
+             match self { E::X => \"x\", E::Y => \"y\", E::Z => \"z\" }
+         }
+     }
+     type U = E::X | E::Y
+     fn tag_of(u: U) -> str { u.tag() }",
+    "tag_of(E::X)" => str!("x"),
+    "tag_of(E::Y)" => str!("y")
+);
+
+// r[verify mimas.union.method]
+test_fail!(
+    union_method_requires_a_common_pact,
+    "pact Label { fn label(self) -> str; }
+     struct A; struct B;
+     impl Label for A { fn label(self) -> str { \"a\" } }
+     type U = A | B
+     fn f(u: U) -> str { u.label() }"
+);
+
+// r[verify mimas.union.method]
+test_vm!(
+    union_whose_members_implement_a_pact_fits_the_pact,
+    "pact Label { fn label(self) -> str; }
+     struct PA; struct PB;
+     impl Label for PA { fn label(self) -> str { \"pa\" } }
+     impl Label for PB { fn label(self) -> str { \"pb\" } }
+     type PU = PA | PB
+     fn announce(x: Label) -> str { x.label() }
+     fn forward(u: PU) -> str { announce(u) }",
+    "forward(PA)" => str!("pa"),
+    "forward(PB)" => str!("pb")
+);
+
+// r[verify mimas.union.method]
+test_fail!(
+    union_with_a_member_outside_the_pact_does_not_fit_the_pact,
+    "pact PL { fn label(self) -> str; }
+     struct PI; struct PJ;
+     impl PL for PI { fn label(self) -> str { \"pi\" } }
+     type PU = PI | PJ
+     fn announce(x: PL) -> str { x.label() }
+     fn forward(u: PU) -> str { announce(u) }"
+);

@@ -1,6 +1,6 @@
 use crate::{
     Error, Solver,
-    components::{Len, Ty, Vid},
+    components::{Len, Ty, TyExt, Vid},
     errors::{NullMismatch, OptionMismatch, TypeMismatch},
 };
 use shared::Location;
@@ -82,6 +82,37 @@ impl Unification {
         Self::unify_mode(ty, rule, solver, Mode::Inject)
     }
 
+    /// Whether one closed union member directly implements `pid`, part of
+    /// accepting a union through a pact slot. r[impl mimas.union.method]
+    ///
+    /// This is deliberately conservative in unification: parameterized sibling impls
+    /// still go through the solver's richer obligation path, while the common
+    /// non-parameterized pact case can accept a union slot here.
+    fn member_implements(ty: &Ty, pid: shared::PactId, solver: &Solver) -> bool {
+        let owner = match ty.clone().normalized(solver) {
+            Ty::Adt(aid, _) | Ty::Identity(aid, _) => {
+                if solver.pact_impls.contains(&(pid, aid)) {
+                    return true;
+                }
+                solver.enum_parent(aid)
+            }
+            other => solver.builtin_adt(&other),
+        };
+        owner.is_some_and(|aid| solver.pact_impls.contains(&(pid, aid)))
+    }
+
+    fn union_implements(ty: &Ty, pids: &[shared::PactId], solver: &Solver) -> bool {
+        let Ty::Union(members) = ty else {
+            return false;
+        };
+        members.iter().all(|member| {
+            solver.closed_members(member).iter().all(|member| {
+                pids.iter()
+                    .all(|pid| Self::member_implements(member, *pid, solver))
+            })
+        })
+    }
+
     fn unify_mode(
         ty: &mut Ty,
         rule: &mut Ty,
@@ -159,6 +190,12 @@ impl Unification {
             // requires (`pact A: B` makes `Self: A` a `B` too)
             (Ty::Skolem(pid), Ty::Pacts(pids))
                 if pids.iter().all(|p| solver.pact_closure(*pid).contains(p)) =>
+            {
+                Ok(Substitution::None)
+            }
+
+            (u @ Ty::Union(_), Ty::Pacts(pids))
+                if Self::union_implements(u, pids, solver) =>
             {
                 Ok(Substitution::None)
             }
