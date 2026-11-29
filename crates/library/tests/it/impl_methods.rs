@@ -169,3 +169,16 @@ fn param_names_come_from_the_signatures() {
         ["path", "contents"]
     );
 }
+
+#[test]
+// r[verify mimas.union.method]
+fn union_inherent_native_method_dispatches_each_primitive() {
+    assert_eq!(
+        run(r#"
+            type Lenu = [int] | str
+            fn how_long(x: Lenu) -> int { x.len() }
+            let TEST_VALUE = how_long([1, 2, 3]) * 10 + how_long("four");
+        "#),
+        "34"
+    );
+}

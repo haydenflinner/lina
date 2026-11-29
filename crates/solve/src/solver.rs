@@ -341,6 +341,9 @@ pub struct Solver {
     /// Method calls on unions whose members share one pact: call node ->
     /// the pact member emit dispatches at runtime.
     pub(crate) union_method_calls: FxHashMap<NodeId, crate::PactOp>,
+    /// Inherent method calls on unions: call node -> `(runtime tag, method)`
+    /// in test order. Every member has already checked to one signature.
+    pub(crate) union_inherent_calls: FxHashMap<NodeId, Vec<(AdtId, DecId)>>,
     /// The same calls' field names, by argument: folding builds the struct
     /// literal from them (r[impl mimas.struct.positional]).
     pub(crate) ctor_names: FxHashMap<NodeId, Vec<String>>,
@@ -621,6 +624,7 @@ impl Solver {
             constructor_hints: FxHashMap::default(),
             union_field_accesses: FxHashMap::default(),
             union_method_calls: FxHashMap::default(),
+            union_inherent_calls: FxHashMap::default(),
             ctor_names: FxHashMap::default(),
             field_hints: Vec::new(),
             computed_consts: Vec::new(),

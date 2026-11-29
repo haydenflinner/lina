@@ -637,6 +637,147 @@ fn union_common_pacts(solver: &Solver, members: &[Ty]) -> Vec<shared::PactId> {
     common.unwrap_or_default()
 }
 
+/// The adt and type arguments whose inherent impl table serves one union
+/// member. Variant layouts read methods through their parent enum, as an
+/// `impl` for the enum is written there.
+fn union_member_impl_parts(solver: &Solver, member: &Ty) -> Option<(AdtId, Vec<Ty>)> {
+    match member.clone().normalized(solver) {
+        Ty::Adt(layout, args) | Ty::Identity(layout, args) => {
+            Some((solver.enum_parent(layout).unwrap_or(layout), args))
+        }
+        other => solver.builtin_adt(&other).map(|aid| (aid, vec![])),
+    }
+}
+
+/// Two inherent-method signatures, ignoring only the receiver type. Names
+/// and defaults must agree too: a named argument cannot mean different
+/// parameter slots on different members.
+fn same_inherent_signature(lhs: &FnHeader, rhs: &FnHeader) -> bool {
+    lhs.is_method
+        && rhs.is_method
+        && lhs.parameters.len() == rhs.parameters.len()
+        && lhs
+            .parameters
+            .iter()
+            .zip(&rhs.parameters)
+            .skip(usize::from(lhs.is_method))
+            .all(|(l, r)| l.name == r.name && l.ty == r.ty && l.has_default == r.has_default)
+        && lhs.return_ty == rhs.return_ty
+}
+
+/// A union receiver can call an inherent method when every member's impl
+/// table has the name at one signature. The receiver parameter is the one
+/// allowed difference; emission dispatches to the member's own method by
+/// runtime tag. r[impl mimas.union.method]
+fn union_inherent_method(
+    call_id: NodeId,
+    ident: &Ident,
+    lhs: &Ty,
+    solver: &mut Solver,
+) -> Result<Option<Ty>> {
+    let Ty::Union(members) = lhs else {
+        return Ok(None);
+    };
+    let name = &ident.lexeme;
+    let mut signature: Option<(FnHeader, String)> = None;
+    let mut cases = Vec::new();
+    let mut looked = 0;
+    for member in members {
+        for member in solver.closed_members(member) {
+            looked += 1;
+            let Some((owner, args)) = union_member_impl_parts(solver, &member) else {
+                if signature.is_some() {
+                    return Err(FieldNotFound {
+                        src: solver.src(ident.location()),
+                        at: ident.location().into(),
+                        field_name: name.clone(),
+                    }
+                    .into());
+                }
+                return Ok(None);
+            };
+            let field = pick_method_overload(solver, owner, name, &member, ident.location())?;
+            let Some(field) = field else {
+                if signature.is_some() {
+                    return Err(FieldNotFound {
+                        src: solver.src(ident.location()),
+                        at: ident.location().into(),
+                        field_name: name.clone(),
+                    }
+                    .into());
+                }
+                return Ok(None);
+            };
+            solver.check_vis(field.dec, ident.location())?;
+            let sig = match solver.dec_to_native.get(&field.dec).map(|b| b.sig.clone()) {
+                Some(native) => {
+                    solver.instantiate_native(&native, Some((&member, ident.location())))?
+                }
+                None => solver.specialize(&field.ty, owner, &args),
+            }
+            .normalized(solver);
+            let Ty::Fn(mut header) = sig else {
+                return Ok(None);
+            };
+            // Native method headers store the receiver in `sig.recv`, not in
+            // the parameter vector. Give the union-facing signature the same
+            // shape a source method has so call checking and emission can use
+            // one representation.
+            if solver.dec_to_native.contains_key(&field.dec) && !header.is_method {
+                header.parameters.insert(
+                    0,
+                    FnParam::new(Some("self".to_string()), member.clone(), false),
+                );
+                header.is_method = true;
+            }
+            if !header.is_method
+                || header.parameters.is_empty()
+                || solver.place_element(&header.parameters[0].ty).is_some()
+                || header
+                    .parameters
+                    .iter()
+                    .skip(1)
+                    .any(|param| param.has_default)
+            {
+                // Defaults are entered at the callee, but dispatch has not
+                // chosen the member yet. A place receiver likewise needs the
+                // member's own slot, not the union value this call passes.
+                // Stage 1 refuses both rather than borrowing the first
+                // member's calling convention for every member.
+                return Ok(None);
+            }
+            if let Some((base, first_member)) = &signature {
+                if !same_inherent_signature(base, &header) {
+                    return Err(UnionMethodMismatch {
+                        src: solver.src(ident.location()),
+                        at: ident.location().into(),
+                        method: name.clone(),
+                        first: first_member.clone(),
+                        second: member.to_string(),
+                    }
+                    .into());
+                }
+            } else {
+                let mut exposed = header.clone();
+                exposed.parameters[0].ty = lhs.clone();
+                signature = Some((exposed, member.to_string()));
+            }
+            for test in solver.runtime_ids(&member) {
+                cases.push((test, field.dec));
+            }
+        }
+    }
+    if looked == 0 {
+        return Ok(None);
+    }
+    let Some((exposed, _)) = signature else {
+        return Ok(None);
+    };
+    solver.note(ident, Ty::Fn(exposed.clone()), None);
+    solver.union_inherent_calls.insert(call_id, cases);
+    Ok(Some(Ty::Fn(exposed)))
+}
+
 /// A union receiver can call a pact method when every member implements the
 /// same pact. r[impl mimas.union.method] The pact itself is the shared signature; each impl has already
 /// been checked against it. Stage 1 still refuses `Self` outside the
@@ -2140,6 +2281,9 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                     return Ok(Some(ty));
                 }
                 return Ok(None);
+            }
+            if let Some(ty) = union_inherent_method(call_id, ident, &lhs, solver)? {
+                return Ok(Some(ty));
             }
             if let Some(ty) = union_pact_method(call_id, ident, &lhs, solver)? {
                 return Ok(Some(ty));

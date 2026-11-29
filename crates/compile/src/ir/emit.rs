@@ -1010,6 +1010,18 @@ impl Emit for Call {
             dispatch_pact_method(ir, recv, args, pids, method)
         }
 
+        fn emit_union_inherent_dispatch(
+            ir: &mut Ir,
+            fn_ty: &FnHeader,
+            receiver: &Expr,
+            arguments: &[parse::Argument],
+            cases: Vec<(AdtId, DecId)>,
+        ) -> Option<InstId> {
+            let recv = receiver.lower(ir)?;
+            let args = fill_call_args(ir, fn_ty, &[], arguments, fn_ty.is_method.then_some(recv))?;
+            dispatch_union_inherent_method(ir, recv, args, cases)
+        }
+
         // `S::default()` — the implicit memberwise-default constructor:
         // no callee, no args, just a `NewInstance` of defaults.
         if ir.resolutions.default_ctors.contains_key(&id) {
@@ -1064,6 +1076,12 @@ impl Emit for Call {
             kind: access_kind,
         }) = self.left.kind()
         {
+            // an inherent method every union member answers at one signature
+            // dispatches to that member's own impl by runtime tag.
+            if let Some(cases) = ir.resolutions.union_inherent_calls.get(&id).cloned() {
+                return emit_union_inherent_dispatch(ir, &fn_ty, left, &self.arguments, cases);
+            }
+
             // a union receiver whose members share one pact method likewise
             // has no single concrete callee. r[impl mimas.union.method] dispatch over the shared pact at
             // runtime; the union type has already bounded the receiver.
@@ -2578,6 +2596,68 @@ impl Emit for While {
             loop_result(ir, exit, breaks)
         }
     }
+}
+
+/// Runtime dispatch for an inherent method shared by every member of a
+/// closed union. `cases` is `(runtime tag, member method)` in solver order;
+/// arguments already hold the receiver first and are evaluated once. A
+/// single shared method (usually an impl on the parent enum) needs no tag
+/// chain at all. r[impl mimas.union.method]
+fn dispatch_union_inherent_method(
+    ir: &mut Ir,
+    recv: InstId,
+    args: Vec<InstId>,
+    cases: Vec<(AdtId, DecId)>,
+) -> Option<InstId> {
+    let run = |ir: &mut Ir, dec: DecId, args: &[InstId]| -> InstId {
+        match ir.resolutions.decs[dec].kind {
+            ResolvedDeclKind::Item {
+                native: Some(nid), ..
+            } => match ir.intrinsics.get(&nid) {
+                Some(api::Intrinsic::Len) => ir.current().len(args[0]),
+                Some(api::Intrinsic::In) => ir.current().check_in(args[1], args[0], true),
+                Some(api::Intrinsic::Push) => {
+                    ir.current().push(args[0], args[1]);
+                    ir.current().constant(Constant::Null)
+                }
+                Some(api::Intrinsic::ToFloat) => ir.current().to_float(args[0]),
+                Some(api::Intrinsic::Sqrt) => ir.current().sqrt(args[0]),
+                Some(other) => panic!("union inherent method cannot lower intrinsic {other:?}"),
+                None => ir.current().call_native(nid, args.to_vec()),
+            },
+            _ => {
+                let body = ir.item_body_for(dec);
+                ir.current().call_direct(body, args.to_vec())
+            }
+        }
+    };
+    let Some((_, first_dec)) = cases.first().copied() else {
+        return None;
+    };
+    if cases.iter().all(|(_, dec)| *dec == first_dec) {
+        return Some(run(ir, first_dec, &args));
+    }
+
+    let merge = ir.push_block("union_method_merge");
+    let mut branches = Vec::new();
+    for (tag, dec) in cases {
+        let hit = ir.push_block("union_method_hit");
+        let next = ir.push_block("union_method_next");
+        let is_inst = ir.current().is_instance(recv, tag);
+        ir.in_current(|block| {
+            block.jump_if_false(is_inst, next);
+            block.jump(hit);
+        });
+        ir.target(hit);
+        let value = run(ir, dec, &args);
+        let end = ir.current_block_id();
+        ir.current().jump(merge);
+        branches.push((end, value));
+        ir.target(next);
+    }
+    // unreachable: the union type proves the receiver is one of these tags.
+    ir.current().panic();
+    merge_branches(ir, merge, branches)
 }
 
 /// `a <op> b` the checker desugared to an operator method — `a.add(b)`, or

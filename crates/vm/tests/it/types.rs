@@ -511,6 +511,44 @@ test_vm!(
 );
 
 // r[verify mimas.union.method]
+test_vm!(
+    union_inherent_method_dispatches_each_member,
+    "struct IA { x: int }
+     struct IB { x: int }
+     impl IA { fn plus(self, n: int) -> int { self.x + n } }
+     impl IB { fn plus(self, n: int) -> int { self.x + 2 * n } }
+     type IU = IA | IB
+     fn plus_three(u: IU) -> int { u.plus(3) }",
+    "plus_three(IA { x = 4 })" => Int(7),
+    "plus_three(IB { x = 4 })" => Int(10)
+);
+
+// r[verify mimas.union.method]
+test_vm!(
+    union_inherent_method_on_enum_parent_calls_the_shared_impl,
+    "enum IE { IX, IY }
+     impl IE {
+         fn name(self) -> str {
+             match self { IE::IX => \"x\", IE::IY => \"y\" }
+         }
+     }
+     type IEU = IE::IX | IE::IY
+     fn use_enum(u: IEU) -> str { u.name() }",
+    "use_enum(IE::IX)" => str!("x"),
+    "use_enum(IE::IY)" => str!("y")
+);
+
+// r[verify mimas.union.method]
+test_fail!(
+    union_inherent_method_requires_one_signature,
+    "struct MA; struct MB;
+     impl MA { fn value(self) -> int { 1 } }
+     impl MB { fn value(self, scale: int) -> int { scale } }
+     type MU = MA | MB
+     fn f(u: MU) -> int { u.value() }"
+);
+
+// r[verify mimas.union.method]
 test_fail!(
     union_with_a_member_outside_the_pact_does_not_fit_the_pact,
     "pact PL { fn label(self) -> str; }

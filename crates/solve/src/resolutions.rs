@@ -154,6 +154,9 @@ pub struct Resolutions {
     /// Method calls on unions whose members share one pact: call node ->
     /// the pact member emit dispatches at runtime.
     pub union_method_calls: FxHashMap<NodeId, PactOp>,
+    /// Inherent method calls on unions: call node -> `(runtime tag, method)`
+    /// in test order.
+    pub union_inherent_calls: FxHashMap<NodeId, Vec<(AdtId, DecId)>>,
     /// Each atom literal's layout (`mimas.atom.literal`): the `atom` variant,
     /// or the declared enum's variant it fits. Emit builds an instance of it.
     pub atom_layouts: FxIndexMap<NodeId, AdtId>,
@@ -846,6 +849,7 @@ impl From<Solver> for Resolutions {
             ctor_slots: solver.ctor_slots,
             union_field_accesses: solver.union_field_accesses,
             union_method_calls: solver.union_method_calls,
+            union_inherent_calls: solver.union_inherent_calls,
             atom_layouts: solver.atoms.layouts,
             pact_ops: solver.pact_ops,
             multis,

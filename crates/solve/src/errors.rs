@@ -81,6 +81,19 @@ pub struct NarrowedAssignment {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("method `{method}` differs across the union: `{first}` and `{second}`")]
+#[diagnostic(help("stage-1 union method calls need one signature across every member"))]
+pub struct UnionMethodMismatch {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("the common call is ambiguous here")]
+    pub at: SourceSpan,
+    pub method: String,
+    pub first: String,
+    pub second: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("`{member}` cannot be a union member")]
 #[diagnostic(help("stage-1 union members must be closed, runtime-distinguishable types"))]
 pub struct InvalidUnionMember {
