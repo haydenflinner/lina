@@ -43,7 +43,6 @@ pub struct GenericArity {
     pub found: usize,
 }
 
-
 #[derive(Error, Debug, Diagnostic)]
 #[error("union types are not implemented yet")]
 #[diagnostic(help("the parser knows this syntax; the checker and runtime land in a later commit"))]
@@ -56,7 +55,9 @@ pub struct UnionNotImplemented {
 
 #[derive(Error, Debug, Diagnostic)]
 #[error("union members `{left}` and `{right}` cannot be told apart at run time")]
-#[diagnostic(help("wrap one side in an enum variant, or give the payloads different runtime types"))]
+#[diagnostic(help(
+    "wrap one side in an enum variant, or give the payloads different runtime types"
+))]
 pub struct UnionOverlap {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -64,6 +65,19 @@ pub struct UnionOverlap {
     pub at: SourceSpan,
     pub left: String,
     pub right: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("cannot assign to narrowed binding `{name}`")]
+#[diagnostic(help(
+    "the type test only proves the narrower type inside this branch; move the assignment outside it or rebind the value first"
+))]
+pub struct NarrowedAssignment {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("this write would make the branch's narrowed type unsound")]
+    pub at: SourceSpan,
+    pub name: String,
 }
 
 #[derive(Error, Debug, Diagnostic)]
@@ -150,7 +164,9 @@ pub struct ExpectedUnitValue {
 /// the writer has to unwrap first.
 #[derive(Error, Debug, Diagnostic)]
 #[error("this is an option ({ty}): unwrap it with `!` or `?`")]
-#[diagnostic(help("in a `match`, bind the value inside with `x? =>`; a bare `x =>` binds the whole option, even after a `null` arm"))]
+#[diagnostic(help(
+    "in a `match`, bind the value inside with `x? =>`; a bare `x =>` binds the whole option, even after a `null` arm"
+))]
 pub struct OptionAccess {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -178,7 +194,9 @@ pub struct OptionMismatch {
 /// usual way in: `i` still holds the whole option; `i?` binds the value.
 #[derive(Error, Debug, Diagnostic)]
 #[error("this is an option ({ty}): unwrap it with `!` or `?`")]
-#[diagnostic(help("in a `match`, bind the value inside with `x? =>`; a bare `x =>` binds the whole option, even after a `null` arm"))]
+#[diagnostic(help(
+    "in a `match`, bind the value inside with `x? =>`; a bare `x =>` binds the whole option, even after a `null` arm"
+))]
 pub struct OptionOperand {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -425,7 +443,9 @@ pub struct TupleSlotWrite {
 /// vee), not logical and/or.
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{op}` is a named operator, not logic")]
-#[diagnostic(help("for logic write `{keyboard}`; `{op}` binds like `*`, so `a < b {op} c < d` joins `b` and `c`"))]
+#[diagnostic(help(
+    "for logic write `{keyboard}`; `{op}` binds like `*`, so `a < b {op} c < d` joins `b` and `c`"
+))]
 pub struct LogicGlyph {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -847,7 +867,9 @@ pub struct MultipleConstDeclarations {
 pub struct MultipleFnDeclarations {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
-    #[label("this `fn` replaces the earlier one — rename one of them, or write a `pact`/`multi fn` to choose by type")]
+    #[label(
+        "this `fn` replaces the earlier one — rename one of them, or write a `pact`/`multi fn` to choose by type"
+    )]
     pub at: SourceSpan,
     pub name: String,
     pub line: usize,
@@ -1751,7 +1773,9 @@ pub struct DeadStore {
 #[error("this write to `{name}` stays inside the call")]
 #[diagnostic(
     severity(Warning),
-    help("`{name}` is the caller's value copied in -- to write back, take `inout` and pass with `&`; to write its innards (`{name}.f = `), no `&` is needed")
+    help(
+        "`{name}` is the caller's value copied in -- to write back, take `inout` and pass with `&`; to write its innards (`{name}.f = `), no `&` is needed"
+    )
 )]
 pub struct ParamWriteDies {
     #[source_code]
@@ -1766,7 +1790,9 @@ pub struct ParamWriteDies {
 #[diagnostic(
     code(loop_call),
     severity(Warning),
-    help("hoist `{name}` out of the loop, or pass it a cursor so its scan resumes where it stopped; if one walk per pass is the point (a lookup per item), mark `{name}` `#[scans]`")
+    help(
+        "hoist `{name}` out of the loop, or pass it a cursor so its scan resumes where it stopped; if one walk per pass is the point (a lookup per item), mark `{name}` `#[scans]`"
+    )
 )]
 pub struct LoopCall {
     #[source_code]

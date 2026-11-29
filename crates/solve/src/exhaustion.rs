@@ -21,9 +21,8 @@
 //!
 //! tldr we did it joe!
 
-use crate::FxHashSet;
 use crate::{
-    Solver,
+    FxHashSet, Solver,
     components::{AdtFlags, AdtId, Ty, TyExt, Variant},
     errors::VariantDefinedHere,
 };
@@ -103,7 +102,7 @@ fn render_arm_pat(w: Witness, solver: &Solver) -> String {
             Ctor::Bool(true) => "true".into(),
             Ctor::Bool(false) => "false".into(),
             Ctor::Null => "null".into(),
-            Ctor::Lit => "_".into(),
+            Ctor::Lit | Ctor::Opaque(_) => "_".into(),
             Ctor::Some => match subs.into_iter().next() {
                 None | Some(Witness::Wildcard) => "x?".into(),
                 Some(sub) => {
@@ -256,6 +255,23 @@ fn render_witness(w: Witness, solver: &Solver) -> String {
             Ctor::Bool(false) => "false".into(),
             Ctor::Null => "null".into(),
             Ctor::Lit => "_".into(),
+            Ctor::Opaque(id) => {
+                if id == AdtId::PRIM_INT {
+                    "int".into()
+                } else if id == AdtId::PRIM_FLOAT {
+                    "float".into()
+                } else if id == AdtId::PRIM_STR {
+                    "str".into()
+                } else if id == AdtId::PRIM_LIST {
+                    "a list".into()
+                } else if id == AdtId::PRIM_DICT {
+                    "a dict".into()
+                } else if id == AdtId::PRIM_DEC {
+                    "dec".into()
+                } else {
+                    "_".into()
+                }
+            }
             Ctor::Some => format!(
                 "{}?",
                 render_witness(subs.into_iter().next().unwrap_or(Witness::Wildcard), solver)
@@ -333,16 +349,74 @@ enum Ctor {
     /// Any literal whose value-space we don't enumerate (int / float / str). A `Lit` never
     /// completes a signature -- only wildcards can exhaust these types.
     Lit,
+    /// One opaque runtime member of a union (`int`, `str`, a list, a dict).
+    /// No stage-1 pattern names the whole member, so only a wildcard covers it.
+    Opaque(AdtId),
 }
 
 impl Ctor {
-    /// The constructors that together cover every value of `ty`, or `None` if `ty`'s signature
+    /// The constructor a layout adt names in the matrix. Variant layouts use
+    /// their parent enum's constructor (`E::V`) so a direct variant type and a
+    /// whole-enum member share one representation; every other layout is a
+    /// single constructor of its own nominal type.
+    fn layout_ctor(layout: AdtId, solver: &Solver) -> Self {
+        if let Some(parent) = solver.enum_parent(layout)
+            && let Some((name, _)) = solver.adts[parent]
+                .variants
+                .iter()
+                .find(|(_, variant)| variant.layout() == Some(layout))
+        {
+            return Ctor::Variant(parent, name.clone());
+        }
+        Ctor::Single(layout)
+    }
+
+    fn push_union_member(out: &mut Vec<Self>, member: &Ty, solver: &Solver) -> Option<()> {
+        let mut push = |ctor: Self| {
+            if !out.contains(&ctor) {
+                out.push(ctor);
+            }
+        };
+        match member.clone().normalized(solver) {
+            Ty::Bool => {
+                push(Ctor::Bool(true));
+                push(Ctor::Bool(false));
+            }
+            Ty::Int => push(Ctor::Opaque(AdtId::PRIM_INT)),
+            Ty::Float => push(Ctor::Opaque(AdtId::PRIM_FLOAT)),
+            Ty::Str => push(Ctor::Opaque(AdtId::PRIM_STR)),
+            Ty::Array(..) | Ty::Tuple(_) => push(Ctor::Opaque(AdtId::PRIM_LIST)),
+            Ty::Dict(..) => push(Ctor::Opaque(AdtId::PRIM_DICT)),
+            Ty::Adt(adt, _) | Ty::Identity(adt, _) => {
+                if solver.adts[&adt].name == "dec" {
+                    push(Ctor::Opaque(AdtId::PRIM_DEC));
+                } else if solver.adts[&adt].flags.contains(AdtFlags::IS_ENUM) {
+                    for (name, _) in solver.adts[&adt].variants.iter() {
+                        push(Ctor::Variant(adt, name.clone()));
+                    }
+                } else {
+                    push(Self::layout_ctor(adt, solver));
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// The constructors that together cover every value of `ty`, or `None if `ty`'s signature
     /// can't be enumerated (int / float / str / unresolved type vars).
     fn signature_for(ty: &Ty, solver: &Solver) -> Option<Vec<Self>> {
         match ty {
             Ty::Bool => Some(vec![Ctor::Bool(true), Ctor::Bool(false)]),
             Ty::Option(_) => Some(vec![Ctor::Null, Ctor::Some]),
             Ty::Tuple(members) => Some(vec![Ctor::Tuple(members.len())]),
+            Ty::Union(members) => {
+                let mut out = Vec::new();
+                for member in members {
+                    Self::push_union_member(&mut out, member, solver)?;
+                }
+                Some(out)
+            }
             Ty::Adt(adt, _) | Ty::Identity(adt, _) => {
                 let flags = solver.adts[adt].flags;
                 // `atom` grows with every name a program writes: like `int`,
@@ -372,8 +446,25 @@ impl Ctor {
     /// this constructor). Returns `None` for binding/wildcard patterns. Or-patterns return None
     /// at this level and are flattened by callers.
     fn from_pat(pat: &Pat, ty: &Ty, solver: &Solver) -> Option<(Self, Vec<Pat>)> {
-        match pat.kind() {
-            PatKind::Ident(_) | PatKind::Or(_) => None,
+        let found = match pat.kind() {
+            PatKind::Ident(_) => match solver
+                .pat_type_tests
+                .get(&pat.id())?
+                .clone()
+                .normalized(solver)
+            {
+                Ty::Adt(layout, _) | Ty::Identity(layout, _) => {
+                    let ctor = Self::layout_ctor(layout, solver);
+                    // A bare type arm tests the tag only. Its fields are
+                    // unconstrained, so each payload column is a wildcard.
+                    let subs = (0..ctor.subtypes(ty, solver).len())
+                        .map(|_| wildcard_pat(pat.location()))
+                        .collect();
+                    Some((ctor, subs))
+                }
+                _ => None,
+            },
+            PatKind::Or(_) => None,
             PatKind::Poison(poison) => poison.escaped(),
             PatKind::NullBind(pat) => Some((Ctor::Some, vec![pat.as_ref().clone()])),
             PatKind::Literal(lit) => match lit {
@@ -407,7 +498,25 @@ impl Ctor {
                 };
                 Some((ctor, ordered))
             }
+        }?;
+
+        // A type/variant pattern below an option proves both `Some` and the
+        // inner constructor. Model it as `Some` with the original pattern in
+        // the payload column; runtime emission already fails null because the
+        // member tag never matches it.
+        if matches!(ty.clone().normalized(solver), Ty::Option(_))
+            && matches!(found.0, Ctor::Single(_) | Ctor::Variant(..))
+            && matches!(
+                pat.kind(),
+                PatKind::Ident(_)
+                    | PatKind::Variant(_)
+                    | PatKind::TupleVariant(_, _)
+                    | PatKind::Struct(_, _)
+            )
+        {
+            return Some((Ctor::Some, vec![pat.clone()]));
         }
+        Some(found)
     }
 
     /// Build a `Variant`/`Single` constructor for a path-led pattern (`Foo::Bar`, `Foo { ... }`,
@@ -417,6 +526,12 @@ impl Ctor {
             PatKind::Variant(p) | PatKind::TupleVariant(p, _) | PatKind::Struct(p, _) => p.as_ref(),
             _ => return None,
         };
+        // The solver shadows every path-led pattern with its layout type.
+        // Reading that fact keeps union scrutinees and direct variant types on
+        // the same constructor representation as an ordinary enum match.
+        if let Some(Ty::Adt(layout, _) | Ty::Identity(layout, _)) = solver.node_ty(path.id()) {
+            return Some(Self::layout_ctor(layout, solver));
+        }
         let adt = match ty.clone().normalized(solver) {
             Ty::Adt(adt, _) | Ty::Identity(adt, _) => adt,
             _ => return None,
@@ -455,7 +570,7 @@ impl Ctor {
     /// Subtypes of this constructor's fields, in dec/stable order.
     fn subtypes(&self, parent_ty: &Ty, solver: &Solver) -> Vec<Ty> {
         match self {
-            Ctor::Bool(_) | Ctor::Null | Ctor::Lit => vec![],
+            Ctor::Bool(_) | Ctor::Null | Ctor::Lit | Ctor::Opaque(_) => vec![],
             Ctor::Some => match parent_ty.clone().normalized(solver) {
                 Ty::Option(inner) | Ty::Result(inner) => vec![*inner],
                 _ => vec![],
@@ -495,6 +610,13 @@ impl DerefMut for Matrix {
     }
 }
 
+fn pat_is_wildcard(solver: &Solver, pat: &Pat) -> bool {
+    match pat.kind() {
+        PatKind::Ident(ident) => solver.bare_type_pat_adt(ident).is_none(),
+        _ => false,
+    }
+}
+
 impl Matrix {
     /// Initial single-column matrix built from a match's non-guarded cases.
     fn for_cases(cases: &[MatchCase]) -> Self {
@@ -531,7 +653,7 @@ impl Matrix {
                 continue;
             };
             match first.kind() {
-                PatKind::Ident(_) => {
+                PatKind::Ident(_) if pat_is_wildcard(solver, first) => {
                     let mut new: Vec<Pat> =
                         (0..arity).map(|_| wildcard_pat(first.location())).collect();
                     new.extend_from_slice(rest);
@@ -559,15 +681,17 @@ impl Matrix {
 
     /// Keep only rows that start with a wildcard, dropping the first column. Used when a column's
     /// signature can't be enumerated -- only wildcards survive into the recursion.
-    fn defaulted(&self) -> Matrix {
+    fn defaulted(&self, solver: &Solver) -> Matrix {
         let mut out = Vec::new();
         for pats in self.iter() {
             let Some((first, rest)) = pats.split_first() else {
                 continue;
             };
             match first.kind() {
-                PatKind::Ident(_) => out.push(rest.to_vec()),
-                PatKind::Or(alts) => out.extend(Matrix::from_or_alts(alts, rest).defaulted().0),
+                PatKind::Ident(_) if pat_is_wildcard(solver, first) => out.push(rest.to_vec()),
+                PatKind::Or(alts) => {
+                    out.extend(Matrix::from_or_alts(alts, rest).defaulted(solver).0)
+                }
                 _ => {}
             }
         }
@@ -618,7 +742,7 @@ impl Matrix {
 
                 if !missing.is_empty() {
                     let mut rest_buf = Vec::new();
-                    self.defaulted()
+                    self.defaulted(solver)
                         .collect_witnesses(rest_tys, solver, &mut rest_buf);
                     for c in &missing {
                         let arity = c.subtypes(parent_ty, solver).len();
@@ -658,7 +782,7 @@ impl Matrix {
             }
             None => {
                 let mut rest_buf = Vec::new();
-                self.defaulted()
+                self.defaulted(solver)
                     .collect_witnesses(rest_tys, solver, &mut rest_buf);
                 for rest in rest_buf {
                     if out.len() >= WITNESS_CAP {

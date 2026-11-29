@@ -1,6 +1,9 @@
 use crate::{
     OperandKind,
-    ir::{BinOp, BlockId, BodyId, Constant, FormatPart, Inst, InstId, Ir, Local, LoopCtx, Place, UnaryOp},
+    ir::{
+        BinOp, BlockId, BodyId, Constant, FormatPart, Inst, InstId, Ir, Local, LoopCtx, Place,
+        UnaryOp,
+    },
 };
 use api::NativeId;
 use parse::{
@@ -61,13 +64,18 @@ impl Ir {
                             && matches!(s.left.kind(), PatKind::Ident(_))
                             && let Some(nid) = ir.resolutions.echo_native
                         {
-                            let display = match ir.resolutions.node_tys
-                                .get(&s.right.id()).and_then(|ty| ty.applied())
+                            let display = match ir
+                                .resolutions
+                                .node_tys
+                                .get(&s.right.id())
+                                .and_then(|ty| ty.applied())
                             {
-                                Some((aid, _)) if matches!(
-                                    ir.resolutions.adts[aid].name.as_str(),
-                                    "__Place" | "__RemovablePlace"
-                                ) => {
+                                Some((aid, _))
+                                    if matches!(
+                                        ir.resolutions.adts[aid].name.as_str(),
+                                        "__Place" | "__RemovablePlace"
+                                    ) =>
+                                {
                                     let read = ir.current().get_field(value, 0, AccessKind::Direct);
                                     ir.current().call(read, vec![])
                                 }
@@ -161,7 +169,7 @@ impl Ir {
                         if let Some(&d) = ir.resolutions.op_decs.get(&stmt.id()) {
                             // `x <op>= v` desugared to `x.<op>(v)` — or
                             // `v.r<op>(x)` when the right side owns the impl
-                            let lhs = place.load(ir);
+                            let lhs = place.clone().load(ir);
                             let rhs = ass.right.lower(ir)?;
                             let (recv, arg) = if d.swap { (rhs, lhs) } else { (lhs, rhs) };
                             emit_op_call(ir, d, vec![recv, arg])?
@@ -169,7 +177,7 @@ impl Ir {
                             // the compound op's result type is the place's type (a typed lvalue); a
                             // mismatched runtime operand falls back to the generic op.
                             let kind = num_kind(ir, stmt.id(), &ass.left, &ass.right);
-                            let lhs = place.load(ir);
+                            let lhs = place.clone().load(ir);
                             let rhs = ass.right.lower(ir)?;
                             ir.current().bin(op, lhs, rhs, kind)
                         }
@@ -361,7 +369,8 @@ impl Ir {
                         .fields
                         .iter()
                         .position(|f| f == name)
-                        .expect("the solver checked the field") as u32;
+                        .expect("the solver checked the field")
+                        as u32;
                     let value = value.map(|v| ir.current().get_field(v, slot, AccessKind::Direct));
                     ir.pattern(sub, value)?;
                 }
@@ -386,6 +395,50 @@ impl Ir {
         }
         self.current().test_pattern(pat, value, fail)
     }
+}
+
+/// Lower a union common-field read. The union is unwrapped at runtime, so
+/// each member layout owns a possibly different field slot; test the tags in
+/// solver order and merge the per-member reads.
+fn emit_union_field_access(
+    ir: &mut Ir,
+    recv: InstId,
+    accesses: Vec<(AdtId, u32)>,
+    kind: AccessKind,
+) -> Option<InstId> {
+    let merge = ir.push_block("union_field_merge");
+    let fallthrough = ir.push_block("union_field_fallback");
+    let cases: Vec<BlockId> = accesses
+        .iter()
+        .enumerate()
+        .map(|(i, _)| ir.push_block(&format!("union_field_{i}")))
+        .collect();
+    ir.current().jump(*cases.first()?);
+
+    let mut branches = Vec::new();
+    for (i, ((layout, slot), block)) in accesses.iter().zip(&cases).enumerate() {
+        let next = cases.get(i + 1).copied().unwrap_or(fallthrough);
+        ir.in_block(*block, |b| {
+            let tag = b.is_instance(recv, *layout);
+            b.jump_if_false(tag, next);
+            let value = b.get_field(recv, *slot, AccessKind::Direct);
+            let end = b.id();
+            b.jump(merge);
+            branches.push((end, value));
+        });
+    }
+
+    ir.in_block(fallthrough, |b| {
+        if kind == AccessKind::Option {
+            let null = b.constant(Constant::Null);
+            let end = b.id();
+            b.jump(merge);
+            branches.push((end, null));
+        } else {
+            b.panic();
+        }
+    });
+    merge_branches(ir, merge, branches)
 }
 
 impl Emit for Access {
@@ -442,6 +495,9 @@ impl Emit for Access {
                 };
                 let recv = left.id();
                 let left = left.lower(ir)?;
+                if let Some(accesses) = ir.resolutions.union_field_accesses.get(&id).cloned() {
+                    return emit_union_field_access(ir, left, accesses, kind);
+                }
                 let slot = match right.kind() {
                     ExprKind::Literal(Literal::Int(i)) => u32::try_from(*i).unwrap(),
                     ExprKind::Ident(ident) => {
@@ -512,16 +568,27 @@ impl Emit for Block {
         impl parse::Visitor for CleanupUse {
             fn expr(&mut self, e: &Expr) {
                 if let ExprKind::Call(c) = e.kind()
-                    && c.left.as_ident().is_some_and(|i| matches!(i.lexeme.as_str(), "__borrow_place" | "__cleanup_register" | "__cleanup_promote"))
-                { self.0 = true; }
+                    && c.left.as_ident().is_some_and(|i| {
+                        matches!(
+                            i.lexeme.as_str(),
+                            "__borrow_place" | "__cleanup_register" | "__cleanup_promote"
+                        )
+                    })
+                {
+                    self.0 = true;
+                }
             }
         }
         let mut needs = CleanupUse(false);
         parse::walk_stmts(&self.body, &mut needs);
-        if let Some(value) = &self.yielded_expr { parse::walk_expr(value, &mut needs); }
+        if let Some(value) = &self.yielded_expr {
+            parse::walk_expr(value, &mut needs);
+        }
         let scoped = needs.0 && ir.begin_cleanup_scope();
         let result = (|| {
-            for stmt in &self.body { ir.stmt(stmt)?; }
+            for stmt in &self.body {
+                ir.stmt(stmt)?;
+            }
             match &self.yielded_expr {
                 Some(expr) => expr.lower(ir),
                 None => Some(ir.current().constant(Constant::Null)),
@@ -529,7 +596,9 @@ impl Emit for Block {
         })();
         if scoped {
             let floor = ir.current_body().cleanup_scopes.len() - 1;
-            if result.is_some() { ir.finish_cleanup_scopes(floor); }
+            if result.is_some() {
+                ir.finish_cleanup_scopes(floor);
+            }
             ir.current_body_mut().cleanup_scopes.pop();
         }
         let value = result?;
@@ -1287,12 +1356,13 @@ impl Lower for Expr {
                 // pending cleanup drains when the callee returns, ahead of the
                 // block scope a `let p = &g[i]` alias would keep.
                 // r[impl mimas.inout.param]
-                let scoped =
-                    ir.resolutions.inout_calls.contains(&id) && ir.begin_cleanup_scope();
+                let scoped = ir.resolutions.inout_calls.contains(&id) && ir.begin_cleanup_scope();
                 let out = call.emit(id, ir);
                 if scoped {
                     let floor = ir.current_body().cleanup_scopes.len() - 1;
-                    if out.is_some() { ir.finish_cleanup_scopes(floor); }
+                    if out.is_some() {
+                        ir.finish_cleanup_scopes(floor);
+                    }
                     ir.current_body_mut().cleanup_scopes.pop();
                 }
                 // a `&binding` arg loans a one-slot cell: the callee's writes
@@ -1633,7 +1703,12 @@ impl Emit for FString {
                             ir.resolutions.shown_as_native,
                         ) =>
                         {
-                            let shape = ir.resolutions.hole_shapes.get(&expr.id()).cloned().unwrap_or_default();
+                            let shape = ir
+                                .resolutions
+                                .hole_shapes
+                                .get(&expr.id())
+                                .cloned()
+                                .unwrap_or_default();
                             let i = match ir.hole_shapes.iter().position(|s| *s == shape) {
                                 Some(i) => i,
                                 None => {
@@ -2040,8 +2115,12 @@ impl Emit for Loop {
         ir.current().jump(body_block);
 
         let cleanup_depth = ir.current_body().cleanup_scopes.len();
-        ir.loop_stack_mut()
-            .push(LoopCtx::new(body_block, exit_block, collection, cleanup_depth));
+        ir.loop_stack_mut().push(LoopCtx::new(
+            body_block,
+            exit_block,
+            collection,
+            cleanup_depth,
+        ));
 
         ir.in_block(body_block, |block| {
             if block.emit_expr(&self.body).is_some() {
@@ -2099,7 +2178,13 @@ impl Emit for Match {
         // arm. the linear chain's per-pattern `is_instance`/eq probes are
         // kind-correct on any payload.
         let switched: Option<(u32, Vec<BlockId>, BlockId)> = 'plan: {
-            if ir.resolutions.node_tys.get(&self.identity.id()) == Some(&Ty::Any) {
+            if matches!(
+                ir.resolutions.node_tys.get(&self.identity.id()),
+                Some(Ty::Any | Ty::Union(_))
+            ) {
+                // A union's tags mix instance ids with primitive sentinels and
+                // literal arms may still be integers. The linear probe chain is
+                // the kind-correct emission for that mixed space in stage 1.
                 break 'plan None;
             }
             /// identifies the tag we can use to represent this variant -- be it an adt variant or
@@ -2421,8 +2506,12 @@ impl Emit for While {
         ir.current().jump(condition_block);
 
         let cleanup_depth = ir.current_body().cleanup_scopes.len();
-        ir.loop_stack_mut()
-            .push(LoopCtx::new(condition_block, exit, collection, cleanup_depth));
+        ir.loop_stack_mut().push(LoopCtx::new(
+            condition_block,
+            exit,
+            collection,
+            cleanup_depth,
+        ));
 
         let needs_null_test = self
             .binding
@@ -2555,7 +2644,9 @@ fn dispatch_pact_method(
             let arm = match target {
                 Err(op) => Arm::Op(op),
                 Ok(dec) => match ir.resolutions.decs[dec].kind {
-                    ResolvedDeclKind::Item { native: Some(nid), .. } => Arm::Native(nid),
+                    ResolvedDeclKind::Item {
+                        native: Some(nid), ..
+                    } => Arm::Native(nid),
                     _ => Arm::Body(ir.item_body_for(dec)),
                 },
             };
@@ -2988,9 +3079,7 @@ fn subst_params(ty: &Ty, params: &[ParamId], args: &[Ty]) -> Ty {
             .and_then(|i| args.get(i).cloned())
             .unwrap_or_else(|| ty.clone()),
         Ty::Array(inner, len) => Ty::Array(Box::new(subst_params(inner, params, args)), *len),
-        Ty::Dict(k, v) => {
-            Ty::dict_of(subst_params(k, params, args), subst_params(v, params, args))
-        }
+        Ty::Dict(k, v) => Ty::dict_of(subst_params(k, params, args), subst_params(v, params, args)),
         Ty::Option(inner) => Ty::Option(Box::new(subst_params(inner, params, args))),
         Ty::Result(inner) => Ty::Result(Box::new(subst_params(inner, params, args))),
         Ty::Tuple(members) => Ty::Tuple(

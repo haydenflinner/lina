@@ -7,7 +7,6 @@ use crate::{
 use parse::{components::Annotation, lex::TyKw};
 pub use shared::{AdtId, FnHeader, FnParam, Len, PactId, Ty, Vid};
 
-
 fn annotation_location(annotation: &Annotation) -> shared::Location {
     match annotation {
         Annotation::Union(members) => members.first().map(annotation_location).unwrap_or_default(),
@@ -169,7 +168,16 @@ impl TyExt for Ty {
             // are nominal adts, so the existing runtime tag test applies.
             // r[impl mimas.union.atoms]
             Annotation::Atom(ident) => {
-                let ty = Ty::adt(solver.atom_variant(&ident.lexeme, None, ident.location, false)?);
+                let ty =
+                    Ty::adt(solver.atom_variant(&ident.lexeme, None, ident.location, false)?);
+                // A closed-set annotation is a legitimate way to introduce
+                // the atom's name: arms over that set may name every member
+                // even before a call site in this file makes the value.
+                solver
+                    .atoms
+                    .made
+                    .entry(ident.lexeme.clone())
+                    .or_insert(ident.location);
                 solver.note(&ident, ty.clone(), None);
                 Ok(ty)
             }
@@ -488,8 +496,12 @@ impl TyExt for Ty {
             Ty::Tuple(members) => {
                 Ty::Tuple(members.into_iter().map(|v| v.normalized(solver)).collect())
             }
-            Ty::Union(members) => Ty::union(members.into_iter().map(|v| v.normalized(solver)).collect()),
-            Ty::Alias(id, args) => Ty::Alias(id, args.into_iter().map(|v| v.normalized(solver)).collect()),
+            Ty::Union(members) => {
+                Ty::union(members.into_iter().map(|v| v.normalized(solver)).collect())
+            }
+            Ty::Alias(id, args) => {
+                Ty::Alias(id, args.into_iter().map(|v| v.normalized(solver)).collect())
+            }
             Ty::Fn(f) => {
                 let was_ctor = f.is_ctor;
                 let mut h = FnHeader::new(

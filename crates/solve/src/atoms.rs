@@ -24,8 +24,8 @@ use std::collections::BTreeSet;
 use crate::{FxHashMap, FxHashSet, FxIndexMap};
 use itertools::Itertools;
 use parse::{
-    Ast, AtomPayload, Expr, ExprKind, FieldKey, Function, Item, ItemKind, NodeId, Stmt,
-    StmtKind, Visitor,
+    Ast, AtomPayload, Expr, ExprKind, FieldKey, Function, Item, ItemKind, NodeId, Stmt, StmtKind,
+    Visitor,
     components::{Pat, PatKind},
 };
 use shared::{Located, Location};
@@ -33,12 +33,10 @@ use shared::{Located, Location};
 use crate::{
     Result, Solver,
     components::{
-        Adt, AdtFlags, AdtId, DecId, DecKind, Field, Fields, StructVariant, Ty, TyExt,
-        TupleVariant, Variant, Vis,
+        Adt, AdtFlags, AdtId, DecId, DecKind, Field, Fields, StructVariant, TupleVariant, Ty,
+        TyExt, Variant, Vis,
     },
-    errors::{
-        AtomNotInEnum, AtomOutsideSet, AtomPayloadMismatch, NonExhaustiveMatch, UnknownAtom,
-    },
+    errors::{AtomNotInEnum, AtomOutsideSet, AtomPayloadMismatch, NonExhaustiveMatch, UnknownAtom},
     traits::{Query, Solve},
 };
 
@@ -189,8 +187,7 @@ impl Solver {
                         .map(|key| {
                             let ty: Ty = self.vid().into();
                             let ident = parse::Ident::new(key.clone(), at);
-                            let dec =
-                                self.dec_id(&ident, ty.clone(), DecKind::Local, Vis::Public);
+                            let dec = self.dec_id(&ident, ty.clone(), DecKind::Local, Vis::Public);
                             (key.clone(), Field::new(ty, at, dec))
                         })
                         .collect(),
@@ -218,7 +215,10 @@ impl Solver {
                 let dec = self.dec_id(
                     &ident,
                     Ty::adt(aid),
-                    DecKind::Variant { parent: aid, layout },
+                    DecKind::Variant {
+                        parent: aid,
+                        layout,
+                    },
                     Vis::Public,
                 );
                 (layout, dec)
@@ -272,11 +272,7 @@ impl Solver {
 
     /// The type an arm's `#Name` head reads against `scrut`: the declared
     /// enum's variant when the scrutinee is one, else the `atom` variant.
-    pub(crate) fn atom_arm(
-        &mut self,
-        name: &parse::Ident,
-        scrut: &Ty,
-    ) -> Result<(AdtId, String)> {
+    pub(crate) fn atom_arm(&mut self, name: &parse::Ident, scrut: &Ty) -> Result<(AdtId, String)> {
         let lexeme = name.lexeme.clone();
         if let Ty::Adt(eid, _) | Ty::Identity(eid, _) = scrut.clone().normalized(self)
             && !self.is_atom_adt(eid)
@@ -351,7 +347,17 @@ impl Solve for parse::Atom {
             _ => unreachable!("atom_variant checked the shape"),
         }
         solver.atoms.layouts.insert(id, layout);
-        Ok(Ty::adt(aid))
+        // In a closed atom-set slot the literal itself has the one atom's
+        // layout type. Everywhere else it widens to `atom`, so a later
+        // assignment of another atom still checks.
+        if hint
+            .as_ref()
+            .is_some_and(|expected| solver.slot_names_layout(expected, layout))
+        {
+            Ok(Ty::adt(layout))
+        } else {
+            Ok(Ty::adt(aid))
+        }
     }
 }
 
@@ -823,7 +829,9 @@ impl<'a> Sets<'a> {
         }
         let mut set = self.value(&f.body);
         for ret in own_nodes(&f.body, |k| matches!(k, ExprKind::Return(_))) {
-            let ExprKind::Return(r) = ret.kind() else { unreachable!() };
+            let ExprKind::Return(r) = ret.kind() else {
+                unreachable!()
+            };
             set = union(set, r.value.as_ref().and_then(|v| self.value(v)));
         }
         self.busy.remove(&dec);
@@ -892,7 +900,9 @@ fn arm_atoms(pat: &Pat, out: &mut Vec<(String, Location, bool)>) {
     match pat.kind() {
         PatKind::Or(alts) => alts.iter().for_each(|a| arm_atoms(a, out)),
         PatKind::Variant(p) | PatKind::TupleVariant(p, _) | PatKind::Struct(p, _) => {
-            let ExprKind::Atom(atom) = p.kind() else { return };
+            let ExprKind::Atom(atom) = p.kind() else {
+                return;
+            };
             let whole = match pat.kind() {
                 PatKind::TupleVariant(_, subs) => subs.iter().all(binds),
                 PatKind::Struct(_, fields) => fields.values().all(binds),
@@ -931,15 +941,16 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
                 src: solver.src(at),
                 at: at.into(),
                 atom: format!("#{name}"),
-                help: nearest(&name, made.iter().copied())
-                    .map(|n| format!("did you mean `#{n}`?")),
+                help: nearest(&name, made.iter().copied()).map(|n| format!("did you mean `#{n}`?")),
             })?
         }
     }
 
     let mut sets = Sets::new(solver, asts);
     for m in sets.matches.clone() {
-        let ExprKind::Match(mm) = m.kind() else { continue };
+        let ExprKind::Match(mm) = m.kind() else {
+            continue;
+        };
         let set = sets.value(&mm.identity);
         let mut named = vec![];
         let mut wild = false;

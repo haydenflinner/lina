@@ -436,8 +436,21 @@ impl BlockWriter<'_> {
         match pat.kind() {
             PatKind::Poison(poison) => poison.escaped(),
             PatKind::Ident(_) => {
-                let dec = self.ir.node_dec(pat.id());
-                self.ir.bind_binding(dec, scrut_val);
+                if let Some(tags) = self.ir.resolutions.is_tests.get(&pat.id()).cloned() {
+                    let mut tags = tags.into_iter();
+                    let first = tags
+                        .next()
+                        .expect("a type arm has at least one runtime tag");
+                    let mut test = self.is_instance(scrut_val, first);
+                    for tag in tags {
+                        let next = self.is_instance(scrut_val, tag);
+                        test = self.bin(BinOp::Or, test, next, OperandKind::Bool);
+                    }
+                    self.jump_if_false(test, fail_block);
+                } else {
+                    let dec = self.ir.node_dec(pat.id());
+                    self.ir.bind_binding(dec, scrut_val);
+                }
                 Some(())
             }
             PatKind::Literal(lit) => {

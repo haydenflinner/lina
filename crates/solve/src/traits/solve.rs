@@ -1,6 +1,5 @@
-use crate::FxHashMap;
 use crate::{
-    Error, FnRun, GuardSeg, LoopRun, Result, Solver, Unification, array,
+    Error, FnRun, FxHashMap, GuardSeg, LoopRun, Result, Solver, Unification, array,
     components::{
         Adt, AdtFlags, AdtId, DecId, DecKind, Field, Flow, FnHeader, FnParam, Len, Quantification,
         Ty, TyExt, Variant,
@@ -10,7 +9,10 @@ use crate::{
     resolutions::OpDispatch,
     traits::Query,
 };
-use parse::{components::Binding, *};
+use parse::{
+    components::{Binding, Pat, PatKind},
+    *,
+};
 use shared::{Located, Location};
 
 /// Pick which native impl on `aid` named `name` dispatches for a receiver typed as `actual`.
@@ -31,13 +33,20 @@ fn pick_method_overload(
     // two pacts give the type `name` and nothing inherent does: say which
     // r[impl mimas.pact.member-key]
     if let Some(pacts) = solver.ambiguous_members.get(&(aid, name.to_string())) {
-        let names: Vec<String> = pacts.iter().map(|p| solver.pacts[*p].name.clone()).collect();
+        let names: Vec<String> = pacts
+            .iter()
+            .map(|p| solver.pacts[*p].name.clone())
+            .collect();
         return Err(crate::errors::AmbiguousMethod {
             src: solver.src(location),
             at: location.into(),
             member: name.to_string(),
             ty: solver.adts[aid].name.clone(),
-            pacts: names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "),
+            pacts: names
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
             spellings: names
                 .iter()
                 .map(|n| format!("`{n}::{name}(x)`"))
@@ -319,7 +328,10 @@ fn pick_instance(
     };
     let arg_ty = arg.query(solver)?.normalized(solver);
     if matches!(arg_ty, Ty::Vid(_)) {
-        let impls: Vec<String> = owners.iter().map(|p| format!("`{}`", solver.pacts[p].name)).collect();
+        let impls: Vec<String> = owners
+            .iter()
+            .map(|p| format!("`{}`", solver.pacts[p].name))
+            .collect();
         return Err(crate::errors::AmbiguousImpl {
             src: solver.src(location),
             at: location.into(),
@@ -334,8 +346,12 @@ fn pick_instance(
     for strict in [true, false] {
         for p in &owners {
             let (header, _) = solver.pacts[p].functions[name].clone();
-            let Ty::Fn(f) = solver.instantiate_pact_fn(&header, recv) else { continue };
-            let [_, operand] = f.parameters.as_slice() else { continue };
+            let Ty::Fn(f) = solver.instantiate_pact_fn(&header, recv) else {
+                continue;
+            };
+            let [_, operand] = f.parameters.as_slice() else {
+                continue;
+            };
             let operand = operand.ty.clone().normalized(solver);
             let fits = if strict {
                 crate::pact_params::same_ty(&operand, &arg_ty)
@@ -379,7 +395,12 @@ fn ambiguous_impls(
     }
     let impls: Vec<String> = pacts
         .iter()
-        .map(|p| format!("`impl {} for {}`", solver.pacts[*p].name, solver.adts[aid].name))
+        .map(|p| {
+            format!(
+                "`impl {} for {}`",
+                solver.pacts[*p].name, solver.adts[aid].name
+            )
+        })
         .collect();
     Err(crate::errors::AmbiguousImpl {
         src: solver.src(location),
@@ -571,6 +592,93 @@ fn pact_unary_dispatch(
     Some(f.return_ty.as_ref().clone())
 }
 
+/// Read a named field every member of a union carries at one type. The
+/// emitter receives each member layout's own slot because the union has no
+/// wrapper and the field need not sit in the same position.
+fn union_field_access(
+    solver: &mut Solver,
+    id: NodeId,
+    members: &[Ty],
+    name: &str,
+    location: Location,
+) -> Result<Ty> {
+    let mut closed = Vec::new();
+    for member in members {
+        closed.extend(solver.closed_members(member));
+    }
+
+    let mut result: Option<Ty> = None;
+    let mut accesses = Vec::new();
+    for member in closed {
+        let member = member.normalized(solver);
+        let (layout, args) = match &member {
+            Ty::Adt(layout, args) | Ty::Identity(layout, args) => (*layout, args.clone()),
+            other => {
+                return Err(TypeHasNoFields {
+                    src: solver.src(location),
+                    at: location.into(),
+                    ty: other.to_string(),
+                }
+                .into());
+            }
+        };
+        let variant = solver.adts[layout].as_singular().cloned();
+        let Some(Variant::Struct(sv)) = variant else {
+            return Err(TypeHasNoFields {
+                src: solver.src(location),
+                at: location.into(),
+                ty: member.to_string(),
+            }
+            .into());
+        };
+        let Some(field) = sv.fields.get(name).cloned() else {
+            return Err(FieldNotFound {
+                src: solver.src(location),
+                at: location.into(),
+                field_name: name.to_string(),
+            }
+            .into());
+        };
+        let slot = sv
+            .fields
+            .keys()
+            .position(|field_name| field_name == name)
+            .expect("field came from this struct") as u32;
+        let ty = solver
+            .specialize(&field.ty, layout, &args)
+            .normalized(solver);
+        if let Some(first) = &result {
+            if first != &ty {
+                return Err(TypeMismatch {
+                    src: solver.src(location),
+                    at: location.into(),
+                    expected: first.to_string(),
+                    found: ty.to_string(),
+                }
+                .into());
+            }
+        } else {
+            result = Some(ty);
+        }
+        accesses.push((layout, slot));
+    }
+    solver.union_field_accesses.insert(id, accesses);
+    Ok(result.expect("a union always has at least one member"))
+}
+
+/// A variant constructor is its enum at inference time, except where the
+/// slot it is checked against names the variant (possibly through a union).
+fn constructor_result_ty(solver: &Solver, id: NodeId, ty: Ty, layout: AdtId, parent: AdtId) -> Ty {
+    if layout != parent
+        && let Some(expected) = solver.constructor_hints.get(&id)
+        && solver.slot_names_layout(expected, layout)
+        && let Ty::Adt(_, args) | Ty::Identity(_, args) = ty.clone().normalized(solver)
+    {
+        return Ty::Adt(layout, args);
+    }
+    ty
+}
+
 impl Solve for Access {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         // `p.read`/`p.write`/`p.remove` are the descriptor's own calls:
@@ -583,7 +691,9 @@ impl Solve for Access {
         {
             solver.raw_places.insert(left.id());
         }
-        if let Some(ty) = solver.subscript_read(id, self, location)? { return Ok(ty); }
+        if let Some(ty) = solver.subscript_read(id, self, location)? {
+            return Ok(ty);
+        }
 
         fn handle_adt_access(
             id: NodeId,
@@ -604,10 +714,14 @@ impl Solve for Access {
                     let dec = variant
                         .dec()
                         .expect("enum variant must have a dec set during hoist");
+                    let layout = variant.layout();
                     solver.node_decs.insert(id, dec);
                     // `L::E` on a generic enum instantiates its params fresh, the same as a
                     // ctor call would -- each `E` can land on a different `List<T>`
                     let ty = solver.instantiated_adt(aid);
+                    let ty = layout
+                        .map(|layout| constructor_result_ty(solver, id, ty.clone(), layout, aid))
+                        .unwrap_or(ty);
                     solver.note(right, ty.clone(), Some(dec));
                     Ok(ty)
                 } else {
@@ -662,9 +776,7 @@ impl Solve for Access {
             let dec = field.dec;
             // `mod::Pact` names a pact, not a value -- the same hole a bare
             // `P` hits through `Ident::solve`, one path further along.
-            if solver.non_value != Some(id)
-                && matches!(solver.decs[dec].kind, DecKind::Pact(_))
-            {
+            if solver.non_value != Some(id) && matches!(solver.decs[dec].kind, DecKind::Pact(_)) {
                 Err(crate::errors::PactIsNotAValue {
                     src: solver.src(right.location()),
                     at: right.location().into(),
@@ -708,11 +820,13 @@ impl Solve for Access {
                     let dict = key
                         .query(solver)
                         .is_ok_and(|t| matches!(t.normalized(solver), Ty::Str))
-                        || left.query(solver).is_ok_and(|t| match t.normalized(solver) {
-                            Ty::Dict(..) => true,
-                            Ty::Option(inner) => matches!(*inner, Ty::Dict(..)),
-                            _ => false,
-                        });
+                        || left
+                            .query(solver)
+                            .is_ok_and(|t| match t.normalized(solver) {
+                                Ty::Dict(..) => true,
+                                Ty::Option(inner) => matches!(*inner, Ty::Dict(..)),
+                                _ => false,
+                            });
                     !dict && (*kind == AccessKind::Option || rides(solver, left))
                 }
                 ExprKind::Access(Access::Dot { left, kind, .. }) => {
@@ -914,6 +1028,16 @@ impl Solve for Access {
                                 ty: Ty::Tuple(members.clone()).to_string(),
                             })
                         })?
+                    }
+                    Ty::Union(members) => {
+                        let Some(ident) = right.as_ident() else {
+                            return Err(NotATuple {
+                                src: solver.src(location),
+                                at: location.into(),
+                            }
+                            .into());
+                        };
+                        union_field_access(solver, id, &members.clone(), &ident.lexeme, location)?
                     }
                     // a bound annotation, `Self` in a default body, or a bounded type
                     // param (`x: T` under `<T: Draw>`): members come from the pacts
@@ -1216,6 +1340,7 @@ impl Solve for Access {
 impl Solve for Block {
     fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
         solver.ribs.push_block();
+        let narrow_len = solver.active_narrows.len();
         solver.hoist_block_consts(&self.body);
         let mut diverged = false;
         for stmt in &self.body {
@@ -1236,6 +1361,7 @@ impl Solve for Block {
         } else {
             yielded.unwrap_or(Ty::Unit)
         };
+        solver.active_narrows.truncate(narrow_len);
         solver.ribs.pop();
         Ok(ty)
     }
@@ -1319,1064 +1445,1073 @@ fn grouped_number_hint(call: &Call, solver: &Solver, e: Error) -> Error {
     match found.first() {
         Some(text) => {
             let split = text.replacen(',', ", ", 1);
-            e.wrap_err(format!("`{text}` is one number here; write `{split}` for two"))
+            e.wrap_err(format!(
+                "`{text}` is one number here; write `{split}` for two"
+            ))
         }
         None => e,
     }
 }
 
 fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
-        // `v(…)` on a value whose type has `fn call(this, …)` is `v.call(…)`;
-        // a type name called stays its constructor (r[impl mimas.call.call-method])
-        if let Some(ident) = this.left.as_ident()
-            && let Some(dec) = solver.ribs.resolve(ident)
-            && matches!(
-                solver.decs[dec].kind,
-                DecKind::Local | DecKind::Global | DecKind::LoopVar
-            )
+    // `v(…)` on a value whose type has `fn call(this, …)` is `v.call(…)`;
+    // a type name called stays its constructor (r[impl mimas.call.call-method])
+    if let Some(ident) = this.left.as_ident()
+        && let Some(dec) = solver.ribs.resolve(ident)
+        && matches!(
+            solver.decs[dec].kind,
+            DecKind::Local | DecKind::Global | DecKind::LoopVar
+        )
+    {
+        let ty = this.left.query(solver)?.normalized(solver);
+        if let Ty::Adt(aid, _) | Ty::Identity(aid, _) = ty
+            && solver.adts[aid]
+                .impls
+                .get("call")
+                .is_some_and(|f| matches!(&f.ty, Ty::Fn(h) if h.is_method))
         {
-            let ty = this.left.query(solver)?.normalized(solver);
-            if let Ty::Adt(aid, _) | Ty::Identity(aid, _) = ty
-                && solver.adts[aid].impls.get("call").is_some_and(|f| {
-                    matches!(&f.ty, Ty::Fn(h) if h.is_method)
-                })
-            {
-                let at = location;
-                let rewritten = Expr::new(
-                    ExprKind::Call(Call {
-                        left: Expr::new(
-                            ExprKind::Access(Access::Dot {
-                                left: this.left.clone(),
-                                right: Expr::new(ExprKind::Ident(Ident::new("call", at)), at),
-                                kind: parse::AccessKind::Direct,
-                            }),
-                            at,
-                        ),
-                        arguments: this.arguments.clone(),
-                    }),
-                    at,
-                );
-                let ty = rewritten.query(solver)?;
-                solver.rewrites.insert(id, rewritten);
-                return Ok(ty);
-            }
-        }
-        // combinators over anything that iterates: a pull (`() -> T?`), or a
-        // value whose type has `iter()` and no method of the name itself.
-        // `to_list()` is the one conversion, also on a list.
-        // r[impl mimas.iter.combinators]
-        if let ExprKind::Access(Access::Dot { left: recv, right, .. }) = this.left.kind()
-            && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
-            && let Some(helper) = match name.as_str() {
-                "map" => Some("__pull_map"),
-                "filter" => Some("__pull_filter"),
-                "fold" => Some("__pull_fold"),
-                "find" => Some("__pull_find"),
-                "any" => Some("__pull_any"),
-                "all" => Some("__pull_all"),
-                "enumerate" => Some("__pull_enumerate"),
-                "zip" => Some("__pull_zip"),
-                "flat_map" => Some("__pull_flat_map"),
-                "to_list" => Some("__pull_to_list"),
-                _ => None,
-            }
-            && this.arguments.iter().all(|a| a.name.is_none())
-        {
-            let recv_ty = recv.query(solver)?.normalized(solver);
             let at = location;
-            let iter_of = |e: &Expr| -> Expr {
-                let at = e.location();
-                Expr::new(
-                    ExprKind::Call(Call {
-                        left: Expr::new(
-                            ExprKind::Access(Access::Dot {
-                                left: e.clone(),
-                                right: Expr::new(ExprKind::Ident(Ident::new("iter", at)), at),
-                                kind: parse::AccessKind::Direct,
-                            }),
-                            at,
-                        ),
-                        arguments: vec![],
-                    }),
-                    at,
-                )
-            };
-            let has_iter = |s: &Solver, t: &Ty| s.walks_by_iter(t);
-            let is_pull = |t: &Ty| {
-                matches!(t, Ty::Fn(h) if h.parameters.is_empty() && matches!(h.return_ty.as_ref(), Ty::Option(_)))
-            };
-            // a type's own method of the name wins: a list keeps its `map`
-            let own = match &recv_ty {
-                Ty::Adt(aid, _) | Ty::Identity(aid, _) => solver.adts[*aid].impls.contains_key(&name),
-                Ty::Array(..) => true,
-                // a bound whose pact declares the member: dispatch through
-                // it, so an impl's own `map` answers
-                Ty::Param(p) => solver.param_bounds.get(p).is_some_and(|bounds| {
-                    bounds.iter().any(|b| {
-                        solver
-                            .pact_closure(*b)
-                            .into_iter()
-                            .any(|q| solver.pacts[q].functions.contains_key(&name))
-                    })
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(
+                        ExprKind::Access(Access::Dot {
+                            left: this.left.clone(),
+                            right: Expr::new(ExprKind::Ident(Ident::new("call", at)), at),
+                            kind: parse::AccessKind::Direct,
+                        }),
+                        at,
+                    ),
+                    arguments: this.arguments.clone(),
                 }),
-                other => solver
-                    .builtin_adt(other)
-                    .is_some_and(|aid| solver.adts[aid].impls.contains_key(&name)),
-            };
-            let source = if is_pull(&recv_ty) {
-                Some(recv.clone())
-            } else if !own && has_iter(solver, &recv_ty) {
-                Some(iter_of(recv))
-            } else {
-                None
-            };
-            let helper = match (&recv_ty, name.as_str()) {
-                (Ty::Array(..), "to_list") => Some(("__list_to_list", recv.clone())),
-                _ => source.map(|s| (helper, s)),
-            };
-            if let Some((helper, source)) = helper {
-                let mut arguments = vec![Argument { name: None, value: source }];
-                for a in &this.arguments {
-                    // `zip`'s other side iterates the same way. Only `zip`
-                    // reads its argument here: a closure solved before the
-                    // pull has no type for its parameter (`|c| c.len()`)
-                    let zips = name == "zip" && {
-                        let ty = a.value.query(solver)?.normalized(solver);
-                        has_iter(solver, &ty)
-                    };
-                    let value = if zips {
-                        iter_of(&a.value)
-                    } else {
-                        a.value.clone()
-                    };
-                    arguments.push(Argument { name: None, value });
-                }
-                let rewritten = Expr::new(
-                    ExprKind::Call(Call {
-                        left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
-                        arguments,
-                    }),
-                    at,
-                );
-                let ty = rewritten.query(solver)?;
-                solver.rewrites.insert(id, rewritten);
-                return Ok(ty);
-            }
+                at,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
         }
-        // `xs.sorted()`, `.max()`, `.min()` on a list of an `Ord` type, and
-        // `sorted_by`/`max_by`/`min_by` on any list, call the std helpers
-        // over `Ord` (protocols.mim). r[impl mimas.list.sort-ord]
-        if let ExprKind::Access(Access::Dot { left: recv, right, .. }) = this.left.kind()
-            && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
-            && matches!(
-                (name.as_str(), this.arguments.len()),
-                ("sorted" | "max" | "min", 0) | ("sorted_by" | "max_by" | "min_by", 1)
+    }
+    // combinators over anything that iterates: a pull (`() -> T?`), or a
+    // value whose type has `iter()` and no method of the name itself.
+    // `to_list()` is the one conversion, also on a list.
+    // r[impl mimas.iter.combinators]
+    if let ExprKind::Access(Access::Dot {
+        left: recv, right, ..
+    }) = this.left.kind()
+        && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
+        && let Some(helper) = match name.as_str() {
+            "map" => Some("__pull_map"),
+            "filter" => Some("__pull_filter"),
+            "fold" => Some("__pull_fold"),
+            "find" => Some("__pull_find"),
+            "any" => Some("__pull_any"),
+            "all" => Some("__pull_all"),
+            "enumerate" => Some("__pull_enumerate"),
+            "zip" => Some("__pull_zip"),
+            "flat_map" => Some("__pull_flat_map"),
+            "to_list" => Some("__pull_to_list"),
+            _ => None,
+        }
+        && this.arguments.iter().all(|a| a.name.is_none())
+    {
+        let recv_ty = recv.query(solver)?.normalized(solver);
+        let at = location;
+        let iter_of = |e: &Expr| -> Expr {
+            let at = e.location();
+            Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(
+                        ExprKind::Access(Access::Dot {
+                            left: e.clone(),
+                            right: Expr::new(ExprKind::Ident(Ident::new("iter", at)), at),
+                            kind: parse::AccessKind::Direct,
+                        }),
+                        at,
+                    ),
+                    arguments: vec![],
+                }),
+                at,
             )
-            && this.arguments.iter().all(|a| a.name.is_none())
-        {
-            let recv_ty = recv.query(solver)?.normalized(solver);
-            let helper = match (&recv_ty, name.as_str()) {
-                (Ty::Array(elem, _), "sorted" | "max" | "min") => {
-                    match elem.as_ref().clone().normalized(solver) {
-                        Ty::Adt(aid, _) | Ty::Identity(aid, _)
-                            if solver.implements_named(aid, "Ord") =>
-                        {
-                            Some(match name.as_str() {
-                                "sorted" => "__sorted_ord",
-                                "max" => "__max_ord",
-                                _ => "__min_ord",
-                            })
-                        }
-                        _ => None,
-                    }
-                }
-                (Ty::Array(..), "sorted_by") => Some("__sorted_by"),
-                (Ty::Array(..), "max_by") => Some("__max_by"),
-                (Ty::Array(..), "min_by") => Some("__min_by"),
-                _ => None,
-            };
-            if let Some(helper) = helper {
-                let at = location;
-                let mut arguments = vec![Argument { name: None, value: recv.clone() }];
-                arguments.extend(this.arguments.iter().cloned());
-                let rewritten = Expr::new(
-                    ExprKind::Call(Call {
-                        left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
-                        arguments,
-                    }),
-                    at,
-                );
-                let ty = rewritten.query(solver)?;
-                solver.rewrites.insert(id, rewritten);
-                return Ok(ty);
-            }
-        }
-        // `print(v)` on a type that implements `Show` prints `v.show()`
-        // r[impl mimas.protocol.show]
-        if this.left.as_ident().is_some_and(|i| i.lexeme == "print")
-            && this.arguments.len() == 1
-            && this.arguments[0].name.is_none()
-            && solver
-                .ribs
-                .resolve(this.left.as_ident().unwrap())
-                .is_some_and(|d| solver.dec_to_native.contains_key(&d))
-        {
-            let ty = this.arguments[0].value.query(solver)?.normalized(solver);
-            if solver.shows(&ty) {
-                let rewritten = Expr::new(
-                    ExprKind::Call(Call {
-                        left: this.left.clone(),
-                        arguments: vec![Argument {
-                            name: None,
-                            value: show_call(&this.arguments[0].value),
-                        }],
-                    }),
-                    location,
-                );
-                let ty = rewritten.query(solver)?;
-                solver.rewrites.insert(id, rewritten);
-                return Ok(ty);
-            }
-        }
-        if let Some(ty) = solver.validate_place_target(id, this, location)? { return Ok(ty); }
-        if let Some(ty) = solver.borrow_place(id, this, location)? { return Ok(ty); }
-        if let Some(ty) = solver.yield_place(id, this, location)? { return Ok(ty); }
-        if let Some(ty) = solver.subscript_removal(id, this, location)? { return Ok(ty); }
-
-        // `__fn_writes(f)` is `sig!`'s placeholder for the derived write set:
-        // `[str]` now, rewritten to the literal once the grades fixpoint
-        // settles. r[impl mimas.fn.writes]
-        if this
-            .left
-            .as_ident()
-            .is_some_and(|i| i.lexeme == "__fn_writes")
-        {
-            let dec = this
-                .arguments
-                .first()
-                .and_then(|a| a.value.as_ident())
-                .and_then(|i| solver.ribs.resolve(i));
-            solver.fn_writes_asks.insert(id, (dec, location));
-            return Ok(Ty::Array(Box::new(Ty::Str), Len::Unknown));
-        }
-
-        // `p.read(..)`/`p.write(..)`/`p.remove(..)` are the descriptor's
-        // own calls: the receiver keeps its place type. `method_intercept`
-        // can reach the receiver without solving this access first, so the
-        // mark lives here, not only in `Access::solve`.
-        // r[impl mimas.place.field]
-        if let ExprKind::Access(Access::Dot { left, right, .. }) = this.left.kind()
-            && right
-                .as_ident()
-                .is_some_and(|i| matches!(i.lexeme.as_str(), "read" | "write" | "remove"))
-        {
-            solver.raw_places.insert(left.id());
-        }
-
-        // `__generator_yield(__yield_value)` hands the pull its value as-is
-        // -- when the bound value is a place (`yield &e` bodies annotate
-        // `__yield_value: __Place<T>`) the descriptor IS the yielded value,
-        // so the ident must not place-read. r[impl mimas.generator.place]
-        if this
-            .left
-            .as_ident()
-            .is_some_and(|i| i.lexeme == "__generator_yield")
-        {
-            for argument in &this.arguments {
-                solver.raw_places.insert(argument.value.id());
-            }
-        }
-
-        let adt = match this.left.kind() {
-            // `Pact::m(x, …)` names one pact's member: `x` seen as the pact,
-            // then `.m(…)`. r[impl mimas.pact.member-key]
-            ExprKind::Access(Access::DoubleColon { left, right })
-                if !this.arguments.is_empty()
-                    && left.as_ident().is_some_and(|i| {
-                        !i.is_identity()
-                            && solver.ribs.resolve(i).is_none_or(|d| {
-                                matches!(solver.decs[d].kind, DecKind::Pact(_))
-                            })
-                            && solver.pacts.iter().any(|(_, p)| p.name == i.lexeme)
-                    }) =>
-            {
-                let pact = left.as_ident().unwrap().clone();
-                let at = location;
-                let recv = Ident::new("__pact_recv", at);
-                let bind = Stmt::new(
-                    Let {
-                        left: recv.clone().into(),
-                        annotation: Some(parse::components::Annotation::Ty(pact)),
-                        right: this.arguments[0].value.clone(),
-                        else_branch: None,
-                    }
-                    .into(),
-                    NodeId::new(),
-                    at,
-                );
-                let method = Expr::new(
-                    ExprKind::Access(Access::Dot {
-                        left: Expr::new(ExprKind::Ident(Ident::new("__pact_recv", at)), at),
-                        right: Expr::new(ExprKind::Ident(right.clone()), right.location),
-                        kind: parse::AccessKind::Direct,
-                    }),
-                    at,
-                );
-                let call = Expr::new(
-                    ExprKind::Call(Call {
-                        left: method,
-                        arguments: this.arguments[1..].to_vec(),
-                    }),
-                    at,
-                );
-                let rewritten = Expr::new(
-                    ExprKind::Block(parse::Block {
-                        body: vec![bind],
-                        yielded_expr: Some(call),
-                    }),
-                    at,
-                );
-                let ty = rewritten.query(solver)?;
-                solver.rewrites.insert(id, rewritten);
-                return Ok(ty);
-            }
-            ExprKind::Access(Access::DoubleColon { left, right }) => {
-                let adt = match adt_from_type_path(left, solver) {
-                    Ok(adt) => adt,
-                    Err(_) => {
-                        // an unknown head (`missing::f()`) reports itself as undefined
-                        let ty = left.query(solver)?.to_string();
-                        return Err(NotAStruct {
-                            src: solver.src(location),
-                            at: location.into(),
-                            ty,
-                        }
-                        .into());
-                    }
+        };
+        let has_iter = |s: &Solver, t: &Ty| s.walks_by_iter(t);
+        let is_pull = |t: &Ty| matches!(t, Ty::Fn(h) if h.parameters.is_empty() && matches!(h.return_ty.as_ref(), Ty::Option(_)));
+        // a type's own method of the name wins: a list keeps its `map`
+        let own = match &recv_ty {
+            Ty::Adt(aid, _) | Ty::Identity(aid, _) => solver.adts[*aid].impls.contains_key(&name),
+            Ty::Array(..) => true,
+            // a bound whose pact declares the member: dispatch through
+            // it, so an impl's own `map` answers
+            Ty::Param(p) => solver.param_bounds.get(p).is_some_and(|bounds| {
+                bounds.iter().any(|b| {
+                    solver
+                        .pact_closure(*b)
+                        .into_iter()
+                        .any(|q| solver.pacts[q].functions.contains_key(&name))
+                })
+            }),
+            other => solver
+                .builtin_adt(other)
+                .is_some_and(|aid| solver.adts[aid].impls.contains_key(&name)),
+        };
+        let source = if is_pull(&recv_ty) {
+            Some(recv.clone())
+        } else if !own && has_iter(solver, &recv_ty) {
+            Some(iter_of(recv))
+        } else {
+            None
+        };
+        let helper = match (&recv_ty, name.as_str()) {
+            (Ty::Array(..), "to_list") => Some(("__list_to_list", recv.clone())),
+            _ => source.map(|s| (helper, s)),
+        };
+        if let Some((helper, source)) = helper {
+            let mut arguments = vec![Argument {
+                name: None,
+                value: source,
+            }];
+            for a in &this.arguments {
+                // `zip`'s other side iterates the same way. Only `zip`
+                // reads its argument here: a closure solved before the
+                // pull has no type for its parameter (`|c| c.len()`)
+                let zips = name == "zip" && {
+                    let ty = a.value.query(solver)?.normalized(solver);
+                    has_iter(solver, &ty)
                 };
-
-                let lock = &solver.adts[adt];
-                if lock.flags.contains(AdtFlags::IS_MODULE) {
-                    // field.ty is the bare vid for a module item, so normalize to chase it to the
-                    // actual adt id before we treat it as a constructor target.
-                    let field_ty = lock
-                        .as_struct()
-                        .fields
-                        .get(&right.lexeme)
-                        .map(|f| f.ty.clone());
-                    field_ty.and_then(|ty| {
-                        let layout = *ty.normalized(solver).as_adt()?;
-                        Some((
-                            layout,
-                            solver.adts[layout].as_singular().unwrap().clone(),
-                            layout,
-                        ))
-                    })
+                let value = if zips {
+                    iter_of(&a.value)
                 } else {
-                    let variant = lock.variants.get(&right.lexeme).cloned();
-                    if variant.is_none()
-                        && right.lexeme == "default"
-                        && !lock.impls.contains_key(&right.lexeme)
+                    a.value.clone()
+                };
+                arguments.push(Argument { name: None, value });
+            }
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                    arguments,
+                }),
+                at,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
+    }
+    // `xs.sorted()`, `.max()`, `.min()` on a list of an `Ord` type, and
+    // `sorted_by`/`max_by`/`min_by` on any list, call the std helpers
+    // over `Ord` (protocols.mim). r[impl mimas.list.sort-ord]
+    if let ExprKind::Access(Access::Dot {
+        left: recv, right, ..
+    }) = this.left.kind()
+        && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
+        && matches!(
+            (name.as_str(), this.arguments.len()),
+            ("sorted" | "max" | "min", 0) | ("sorted_by" | "max_by" | "min_by", 1)
+        )
+        && this.arguments.iter().all(|a| a.name.is_none())
+    {
+        let recv_ty = recv.query(solver)?.normalized(solver);
+        let helper = match (&recv_ty, name.as_str()) {
+            (Ty::Array(elem, _), "sorted" | "max" | "min") => {
+                match elem.as_ref().clone().normalized(solver) {
+                    Ty::Adt(aid, _) | Ty::Identity(aid, _)
+                        if solver.implements_named(aid, "Ord") =>
                     {
-                        // `S::default()` — every struct implicitly carries a
-                        // zero-arg constructor filling each member with its
-                        // type's default. A variant or impl member named
-                        // `default` shadows it.
-                        return default_ctor(this, id, right, adt, solver);
+                        Some(match name.as_str() {
+                            "sorted" => "__sorted_ord",
+                            "max" => "__max_ord",
+                            _ => "__min_ord",
+                        })
                     }
-                    if let Some(variant) = &variant {
-                        solver.note(right, Ty::adt(adt), variant.dec());
-                    }
-                    variant.map(|v| (v.layout().unwrap(), v, adt))
+                    _ => None,
                 }
             }
-            ExprKind::Ident(ident) => match ident.query(solver)? {
-                Ty::Adt(aid, _) | Ty::Identity(aid, _) => {
-                    let (is_enum, name, singular, variants) = {
-                        let adt = &solver.adts[aid];
-                        let variants = if adt.flags.contains(AdtFlags::IS_ENUM) {
-                            let shown = adt
-                                .variants
-                                .iter()
-                                .take(4)
-                                .map(|(n, v)| {
-                                    format!("`{}`", v.ctor(&format!("{}::{n}", adt.name)))
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            if adt.variants.len() > 4 {
-                                format!("{shown}, …")
-                            } else {
-                                shown
-                            }
-                        } else {
-                            String::new()
-                        };
-                        (
-                            adt.flags.contains(AdtFlags::IS_ENUM),
-                            adt.name.clone(),
-                            adt.as_singular().cloned(),
-                            variants,
-                        )
-                    };
-                    if is_enum {
-                        Err(EnumNotConstructable {
-                            src: solver.src(location),
-                            at: location.into(),
-                            name,
-                            variants,
-                        })?
-                    }
-                    singular.map(|v| (aid, v, aid))
-                }
-                _ => None,
-            },
+            (Ty::Array(..), "sorted_by") => Some("__sorted_by"),
+            (Ty::Array(..), "max_by") => Some("__max_by"),
+            (Ty::Array(..), "min_by") => Some("__min_by"),
             _ => None,
         };
+        if let Some(helper) = helper {
+            let at = location;
+            let mut arguments = vec![Argument {
+                name: None,
+                value: recv.clone(),
+            }];
+            arguments.extend(this.arguments.iter().cloned());
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                    arguments,
+                }),
+                at,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
+    }
+    // `print(v)` on a type that implements `Show` prints `v.show()`
+    // r[impl mimas.protocol.show]
+    if this.left.as_ident().is_some_and(|i| i.lexeme == "print")
+        && this.arguments.len() == 1
+        && this.arguments[0].name.is_none()
+        && solver
+            .ribs
+            .resolve(this.left.as_ident().unwrap())
+            .is_some_and(|d| solver.dec_to_native.contains_key(&d))
+    {
+        let ty = this.arguments[0].value.query(solver)?.normalized(solver);
+        if solver.shows(&ty) {
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: this.left.clone(),
+                    arguments: vec![Argument {
+                        name: None,
+                        value: show_call(&this.arguments[0].value),
+                    }],
+                }),
+                location,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
+    }
+    if let Some(ty) = solver.validate_place_target(id, this, location)? {
+        return Ok(ty);
+    }
+    if let Some(ty) = solver.borrow_place(id, this, location)? {
+        return Ok(ty);
+    }
+    if let Some(ty) = solver.yield_place(id, this, location)? {
+        return Ok(ty);
+    }
+    if let Some(ty) = solver.subscript_removal(id, this, location)? {
+        return Ok(ty);
+    }
 
-        if let Some((layout, variant, adt)) = adt {
-            // the ctor spelling the mismatch errors suggest (`Stack(<int>)`,
-            // `List::Cons { head = <int> }`) -- computed while `variant` is
-            // still the enum; the arms destructure it
-            let ctor_spelling = variant.ctor(&solver.adts[layout].name);
-            match variant {
-                Variant::Tuple(variant) => {
-                    if let Some(named) = this.arguments.iter().find(|a| a.name.is_some()) {
-                        let name = named.name.as_ref().unwrap();
-                        Err(UnknownNamedArgument {
-                            src: solver.src(name.location),
-                            at: name.location.into(),
-                            name: name.lexeme.clone(),
-                        })?
-                    }
-                    // a ctor on a generic adt gets a fresh instantiation of its params --
-                    // `List::C(1, ...)` and `List::C("x", ...)` pick different `T`s, and the
-                    // member types are specialized with the same args the result reports
-                    let adt_ty = solver.instantiated_adt_at(adt, location);
-                    let ctor_args: Vec<Ty> = match &adt_ty {
-                        Ty::Adt(_, args) => args.clone(),
-                        _ => vec![],
-                    };
-                    let mut args = this.arguments.clone().into_iter().peekable();
-                    let mut params = variant
-                        .members
-                        .iter()
-                        .map(|m| solver.specialize(m, adt, &ctor_args))
-                        .collect::<Vec<_>>()
-                        .into_iter();
+    // `__fn_writes(f)` is `sig!`'s placeholder for the derived write set:
+    // `[str]` now, rewritten to the literal once the grades fixpoint
+    // settles. r[impl mimas.fn.writes]
+    if this
+        .left
+        .as_ident()
+        .is_some_and(|i| i.lexeme == "__fn_writes")
+    {
+        let dec = this
+            .arguments
+            .first()
+            .and_then(|a| a.value.as_ident())
+            .and_then(|i| solver.ribs.resolve(i));
+        solver.fn_writes_asks.insert(id, (dec, location));
+        return Ok(Ty::Array(Box::new(Ty::Str), Len::Unknown));
+    }
 
-                    loop {
-                        match (args.next(), params.next()) {
-                            (Some(arg), Some(param)) => arg.value.fulfill_ty(param, solver)?,
-                            (Some(_), None) => Err(ExtraTupleMembers {
-                                src: solver.src(location),
-                                at: location.into(),
-                                ctor: Some(format!("`{ctor_spelling}`")),
-                            })?,
-                            (None, Some(_)) => Err(MissingTupleMembers {
-                                src: solver.src(location),
-                                at: location.into(),
-                                ctor: Some(format!("`{ctor_spelling}`")),
-                            })?,
-                            _ => break,
-                        }
-                    }
+    // `p.read(..)`/`p.write(..)`/`p.remove(..)` are the descriptor's
+    // own calls: the receiver keeps its place type. `method_intercept`
+    // can reach the receiver without solving this access first, so the
+    // mark lives here, not only in `Access::solve`.
+    // r[impl mimas.place.field]
+    if let ExprKind::Access(Access::Dot { left, right, .. }) = this.left.kind()
+        && right
+            .as_ident()
+            .is_some_and(|i| matches!(i.lexeme.as_str(), "read" | "write" | "remove"))
+    {
+        solver.raw_places.insert(left.id());
+    }
 
-                    solver.shadow_expr_ty(this.left.id(), Ty::adt(layout), this.left.location())?;
-                    Ok(adt_ty.normalized(solver))
+    // `__generator_yield(__yield_value)` hands the pull its value as-is
+    // -- when the bound value is a place (`yield &e` bodies annotate
+    // `__yield_value: __Place<T>`) the descriptor IS the yielded value,
+    // so the ident must not place-read. r[impl mimas.generator.place]
+    if this
+        .left
+        .as_ident()
+        .is_some_and(|i| i.lexeme == "__generator_yield")
+    {
+        for argument in &this.arguments {
+            solver.raw_places.insert(argument.value.id());
+        }
+    }
+
+    let adt = match this.left.kind() {
+        // `Pact::m(x, …)` names one pact's member: `x` seen as the pact,
+        // then `.m(…)`. r[impl mimas.pact.member-key]
+        ExprKind::Access(Access::DoubleColon { left, right })
+            if !this.arguments.is_empty()
+                && left.as_ident().is_some_and(|i| {
+                    !i.is_identity()
+                        && solver
+                            .ribs
+                            .resolve(i)
+                            .is_none_or(|d| matches!(solver.decs[d].kind, DecKind::Pact(_)))
+                        && solver.pacts.iter().any(|(_, p)| p.name == i.lexeme)
+                }) =>
+        {
+            let pact = left.as_ident().unwrap().clone();
+            let at = location;
+            let recv = Ident::new("__pact_recv", at);
+            let bind = Stmt::new(
+                Let {
+                    left: recv.clone().into(),
+                    annotation: Some(parse::components::Annotation::Ty(pact)),
+                    right: this.arguments[0].value.clone(),
+                    else_branch: None,
                 }
-                // r[impl mimas.struct.positional]
-                // `Vec2(0, -1)`: the arguments fill the fields in declaration
-                // order; a named one (`Vec2(y = -1, x = 0)`) fills its field by name
-                Variant::Struct(variant) if !solver.adts[adt].flags.contains(AdtFlags::IS_ENUM) => {
-                    let names: Vec<String> = variant
-                        .fields
-                        .0
-                        .iter()
-                        .filter(|(_, f)| !f.constant)
-                        .map(|(n, _)| n.clone())
-                        .collect();
-                    let positional = this.arguments.iter().filter(|a| a.name.is_none()).count();
-                    if positional > names.len() {
-                        Err(ExtraTupleMembers {
+                .into(),
+                NodeId::new(),
+                at,
+            );
+            let method = Expr::new(
+                ExprKind::Access(Access::Dot {
+                    left: Expr::new(ExprKind::Ident(Ident::new("__pact_recv", at)), at),
+                    right: Expr::new(ExprKind::Ident(right.clone()), right.location),
+                    kind: parse::AccessKind::Direct,
+                }),
+                at,
+            );
+            let call = Expr::new(
+                ExprKind::Call(Call {
+                    left: method,
+                    arguments: this.arguments[1..].to_vec(),
+                }),
+                at,
+            );
+            let rewritten = Expr::new(
+                ExprKind::Block(parse::Block {
+                    body: vec![bind],
+                    yielded_expr: Some(call),
+                }),
+                at,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
+        ExprKind::Access(Access::DoubleColon { left, right }) => {
+            let adt = match adt_from_type_path(left, solver) {
+                Ok(adt) => adt,
+                Err(_) => {
+                    // an unknown head (`missing::f()`) reports itself as undefined
+                    let ty = left.query(solver)?.to_string();
+                    return Err(NotAStruct {
+                        src: solver.src(location),
+                        at: location.into(),
+                        ty,
+                    }
+                    .into());
+                }
+            };
+
+            let lock = &solver.adts[adt];
+            if lock.flags.contains(AdtFlags::IS_MODULE) {
+                // field.ty is the bare vid for a module item, so normalize to chase it to the
+                // actual adt id before we treat it as a constructor target.
+                let field_ty = lock
+                    .as_struct()
+                    .fields
+                    .get(&right.lexeme)
+                    .map(|f| f.ty.clone());
+                field_ty.and_then(|ty| {
+                    let layout = *ty.normalized(solver).as_adt()?;
+                    Some((
+                        layout,
+                        solver.adts[layout].as_singular().unwrap().clone(),
+                        layout,
+                    ))
+                })
+            } else {
+                let variant = lock.variants.get(&right.lexeme).cloned();
+                if variant.is_none()
+                    && right.lexeme == "default"
+                    && !lock.impls.contains_key(&right.lexeme)
+                {
+                    // `S::default()` — every struct implicitly carries a
+                    // zero-arg constructor filling each member with its
+                    // type's default. A variant or impl member named
+                    // `default` shadows it.
+                    return default_ctor(this, id, right, adt, solver);
+                }
+                if let Some(variant) = &variant {
+                    solver.note(right, Ty::adt(adt), variant.dec());
+                }
+                variant.map(|v| (v.layout().unwrap(), v, adt))
+            }
+        }
+        ExprKind::Ident(ident) => match ident.query(solver)? {
+            Ty::Adt(aid, _) | Ty::Identity(aid, _) => {
+                let (is_enum, name, singular, variants) = {
+                    let adt = &solver.adts[aid];
+                    let variants = if adt.flags.contains(AdtFlags::IS_ENUM) {
+                        let shown = adt
+                            .variants
+                            .iter()
+                            .take(4)
+                            .map(|(n, v)| format!("`{}`", v.ctor(&format!("{}::{n}", adt.name))))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if adt.variants.len() > 4 {
+                            format!("{shown}, …")
+                        } else {
+                            shown
+                        }
+                    } else {
+                        String::new()
+                    };
+                    (
+                        adt.flags.contains(AdtFlags::IS_ENUM),
+                        adt.name.clone(),
+                        adt.as_singular().cloned(),
+                        variants,
+                    )
+                };
+                if is_enum {
+                    Err(EnumNotConstructable {
+                        src: solver.src(location),
+                        at: location.into(),
+                        name,
+                        variants,
+                    })?
+                }
+                singular.map(|v| (aid, v, aid))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+
+    if let Some((layout, variant, adt)) = adt {
+        // the ctor spelling the mismatch errors suggest (`Stack(<int>)`,
+        // `List::Cons { head = <int> }`) -- computed while `variant` is
+        // still the enum; the arms destructure it
+        let ctor_spelling = variant.ctor(&solver.adts[layout].name);
+        match variant {
+            Variant::Tuple(variant) => {
+                if let Some(named) = this.arguments.iter().find(|a| a.name.is_some()) {
+                    let name = named.name.as_ref().unwrap();
+                    Err(UnknownNamedArgument {
+                        src: solver.src(name.location),
+                        at: name.location.into(),
+                        name: name.lexeme.clone(),
+                    })?
+                }
+                // a ctor on a generic adt gets a fresh instantiation of its params --
+                // `List::C(1, ...)` and `List::C("x", ...)` pick different `T`s, and the
+                // member types are specialized with the same args the result reports
+                let adt_ty = solver.instantiated_adt_at(adt, location);
+                let ctor_args: Vec<Ty> = match &adt_ty {
+                    Ty::Adt(_, args) => args.clone(),
+                    _ => vec![],
+                };
+                let mut args = this.arguments.clone().into_iter().peekable();
+                let mut params = variant
+                    .members
+                    .iter()
+                    .map(|m| solver.specialize(m, adt, &ctor_args))
+                    .collect::<Vec<_>>()
+                    .into_iter();
+
+                loop {
+                    match (args.next(), params.next()) {
+                        (Some(arg), Some(param)) => arg.value.fulfill_ty(param, solver)?,
+                        (Some(_), None) => Err(ExtraTupleMembers {
                             src: solver.src(location),
                             at: location.into(),
                             ctor: Some(format!("`{ctor_spelling}`")),
-                        })?
+                        })?,
+                        (None, Some(_)) => Err(MissingTupleMembers {
+                            src: solver.src(location),
+                            at: location.into(),
+                            ctor: Some(format!("`{ctor_spelling}`")),
+                        })?,
+                        _ => break,
                     }
-                    let mut keyed: Vec<(FieldKey, &Expr)> = vec![];
-                    let mut order: Vec<String> = vec![];
-                    for (i, arg) in this.arguments.iter().enumerate() {
-                        let key = match &arg.name {
-                            Some(name) => name.clone(),
-                            None => {
-                                solver
-                                    .field_hints
-                                    .push((arg.value.location(), names[i].clone()));
-                                Ident::new(names[i].clone(), arg.value.location())
-                            }
-                        };
-                        order.push(key.lexeme.clone());
-                        keyed.push((FieldKey::Ident(key), &arg.value));
-                    }
-                    let ty = struct_fields(solver, adt, &variant, layout, &keyed, None, location)?;
-                    // the field each argument fills, for the emitter
-                    let slots = order
-                        .iter()
-                        .map(|n| names.iter().position(|m| m == n).unwrap_or(usize::MAX))
-                        .collect();
-                    solver.ctor_slots.insert(id, slots);
-                    solver.ctor_names.insert(id, order);
-                    solver.shadow_expr_ty(this.left.id(), Ty::adt(layout), this.left.location())?;
-                    Ok(ty)
                 }
-                v @ Variant::Struct(_) => Err(ExpectedTupleStruct {
-                    src: solver.src(location),
-                    at: location.into(),
-                    ty: v.to_string(),
-                    ctor: format!("construct it with braces: `{ctor_spelling}`"),
-                })?,
+
+                solver.shadow_expr_ty(this.left.id(), Ty::adt(layout), this.left.location())?;
+                let ty = adt_ty.normalized(solver);
+                Ok(constructor_result_ty(solver, id, ty, layout, adt))
             }
-        } else {
-            // methods win over same-named fields at call sites -- Access::Dot is field-first
-            // for value reads, so short-circuit here to make the builder pattern work
-            // (`s.power(5)` where `power` is also a field).
-            fn method_intercept(call: &Call, solver: &mut Solver) -> Result<Option<Ty>> {
-                let ExprKind::Access(Access::Dot { left, right, kind }) = call.left.kind() else {
-                    return Ok(None);
-                };
-                let Some(ident) = right.as_ident() else {
-                    return Ok(None);
-                };
-                let lhs = match (kind, left.query(solver)?.normalized(solver)) {
-                    (AccessKind::Option, Ty::Option(inner)) => *inner,
-                    (AccessKind::Option, other) => Err(InvalidUnwrap {
-                        src: solver.src(left.location()),
-                        at: left.location().into(),
-                        ty: other.to_string(),
-                    })?,
-                    (_, other) => other,
-                };
-                // a pact-typed or bounded receiver calling an overloaded member
-                // (`x.mul(3.0)` on `x: T` under `<T: Num>`): the key is chosen by
-                // the one argument, and the noted dec carries it for emit
-                // r[impl mimas.pact.overload]
-                if let Some(pids) = solver.pacts_of(&lhs)
-                    && let [arg] = call.arguments.as_slice()
-                    && arg.name.is_none()
-                    && let Some((pid, keys)) = pids.iter().find_map(|pid| {
-                        solver
-                            .pact_groups
-                            .get(&(*pid, ident.lexeme.clone()))
-                            .map(|keys| (*pid, keys.clone()))
-                    })
-                {
-                    for key in keys {
-                        let (header, _) = solver.pacts[&pid].functions[&key].clone();
-                        let ty = solver.instantiate_pact_fn(&header, &lhs);
-                        let Ty::Fn(f) = &ty else { continue };
-                        let [_, operand] = f.parameters.as_slice() else {
-                            continue;
-                        };
-                        if arg.value.fulfill_ty(operand.ty.clone(), solver).is_err() {
-                            continue;
-                        }
-                        let member = solver.pact_members[&(pid, key.clone())];
-                        solver.check_vis(member, ident.location)?;
-                        solver.node_decs.insert(call.left.id(), member);
-                        solver.note(ident, ty.clone(), Some(member));
-                        return Ok(Some(ty));
-                    }
-                    return Ok(None);
-                }
-                let (aid, recv_args) = match &lhs {
-                    Ty::Adt(a, args) | Ty::Identity(a, args) => (*a, args.clone()),
-                    l => match solver.builtin_adt(l) {
-                        Some(a) => (a, vec![]),
-                        None => return Ok(None),
-                    },
-                };
-                let Some(field) =
-                    pick_method_overload(solver, aid, &ident.lexeme, &lhs, ident.location)?
-                else {
-                    return Ok(None);
-                };
-                let dec = field.dec;
-                solver.check_vis(dec, ident.location)?;
-                solver.node_decs.insert(call.left.id(), dec);
-                // `push`/`pop`/`extend` on a `[T; n]` -- the type pins the length,
-                // so length-changing methods are rejected outright
-                if crate::lens::LEN_MUTATING.contains(&ident.lexeme.as_str())
-                    && let Ty::Array(_, Len::Const(n)) = lhs
-                {
-                    Err(crate::errors::SizedArrayMutation {
-                        src: solver.src(ident.location),
-                        at: ident.location.into(),
-                        method: ident.lexeme.clone(),
-                        ty: format!("[_; {n}]"),
+            // r[impl mimas.struct.positional]
+            // `Vec2(0, -1)`: the arguments fill the fields in declaration
+            // order; a named one (`Vec2(y = -1, x = 0)`) fills its field by name
+            Variant::Struct(variant) if !solver.adts[adt].flags.contains(AdtFlags::IS_ENUM) => {
+                let names: Vec<String> = variant
+                    .fields
+                    .0
+                    .iter()
+                    .filter(|(_, f)| !f.constant)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                let positional = this.arguments.iter().filter(|a| a.name.is_none()).count();
+                if positional > names.len() {
+                    Err(ExtraTupleMembers {
+                        src: solver.src(location),
+                        at: location.into(),
+                        ctor: Some(format!("`{ctor_spelling}`")),
                     })?
                 }
-                // a `&mut`-receiver method on a collection a `for` loop is iterating
-                // (`xs.push(..)` inside `for x in xs`) -- see `check_iter_guard`
-                if solver
-                    .dec_to_native
-                    .get(&dec)
-                    .is_some_and(|b| b.mutates_recv)
-                    && let Some((root, path)) = crate::root_and_path(left)
-                    && let Some(root_dec) = solver.ribs.resolve(root)
-                {
-                    solver.check_iter_guard(root_dec, &path, left.location())?;
+                let mut keyed: Vec<(FieldKey, &Expr)> = vec![];
+                let mut order: Vec<String> = vec![];
+                for (i, arg) in this.arguments.iter().enumerate() {
+                    let key = match &arg.name {
+                        Some(name) => name.clone(),
+                        None => {
+                            solver
+                                .field_hints
+                                .push((arg.value.location(), names[i].clone()));
+                            Ident::new(names[i].clone(), arg.value.location())
+                        }
+                    };
+                    order.push(key.lexeme.clone());
+                    keyed.push((FieldKey::Ident(key), &arg.value));
                 }
-                let ty = if let Some(binding) = solver.dec_to_native.get(&dec) {
-                    let sig = binding.sig.clone();
-                    solver.instantiate_native(&sig, Some((&lhs, left.location())))?
-                } else {
-                    // a method stored on a generic adt holds `Ty::Param`s; plug in the
-                    // receiver's own args (`l.push(5)` on `List<int>` sees `x: int`)
-                    solver.specialize(&field.ty, aid, &recv_args)
-                };
-                // `v.mul(2.0)` beside `fn mul(this, o: V)` and `fn mul(this, k: float)`:
-                // the call picks the overload its one argument fits, the same
-                // choice `v * 2.0` makes (r[impl mimas.op.overload])
-                let (dec, ty) =
-                    pick_source_overload(solver, aid, &ident.lexeme, &recv_args, call, dec, ty)?;
-                solver.node_decs.insert(call.left.id(), dec);
-                solver.note(ident, ty.clone(), Some(dec));
-                Ok(Some(ty))
+                let ty = struct_fields(solver, adt, &variant, layout, &keyed, None, location)?;
+                // the field each argument fills, for the emitter
+                let slots = order
+                    .iter()
+                    .map(|n| names.iter().position(|m| m == n).unwrap_or(usize::MAX))
+                    .collect();
+                solver.ctor_slots.insert(id, slots);
+                solver.ctor_names.insert(id, order);
+                solver.shadow_expr_ty(this.left.id(), Ty::adt(layout), this.left.location())?;
+                Ok(ty)
             }
-            let ty = match method_intercept(this, solver)? {
-                Some(t) => {
-                    solver.shadow_expr_ty(this.left.id(), t.clone(), this.left.location())?;
-                    t.normalized(solver)
-                }
-                // the callee is the one place a method access is legal
-                None => solver.query_non_value(&this.left)?.normalized(solver),
+            v @ Variant::Struct(_) => Err(ExpectedTupleStruct {
+                src: solver.src(location),
+                at: location.into(),
+                ty: v.to_string(),
+                ctor: format!("construct it with braces: `{ctor_spelling}`"),
+            })?,
+        }
+    } else {
+        // methods win over same-named fields at call sites -- Access::Dot is field-first
+        // for value reads, so short-circuit here to make the builder pattern work
+        // (`s.power(5)` where `power` is also a field).
+        fn method_intercept(call: &Call, solver: &mut Solver) -> Result<Option<Ty>> {
+            let ExprKind::Access(Access::Dot { left, right, kind }) = call.left.kind() else {
+                return Ok(None);
             };
-            let fn_data = match ty {
-                Ty::Fn(fn_data) => fn_data,
-                // unbound callee (e.g. `fn apply(f, x) { f(x) }` -- `f` has no annotation, so
-                // its type is still an unresolved vid when we solve the body). synthesize a
-                // fn shape with fresh vids for each arg + return and unify it back onto the
-                // callee. cascading constraints fill the params/return when the outer call
-                // (`apply(double, 5)`) supplies a concrete `double`.
-                //
-                // named args aren't supported in this path: the synthesized params have no
-                // source names. anything that tried `f(b=1)` falls through to NotCallable
-                // since we can't decide what `b` refers to without a real signature.
-                Ty::Vid(_) if this.arguments.iter().all(|a| a.name.is_none()) => {
-                    let synth_params: Vec<FnParam> = this
-                        .arguments
-                        .iter()
-                        .map(|_| FnParam::new(None, Ty::Vid(solver.vid()), false))
-                        .collect();
-                    let synth_return = Ty::Vid(solver.vid());
-                    let synth =
-                        FnHeader::new(synth_params, synth_return, /* is_method */ false);
-                    this.left.fulfill_ty(Ty::Fn(synth.clone()), solver)?;
-                    synth
-                }
-                _ => Err(NotCallable {
-                    src: solver.src(location),
-                    at: location.into(),
-                    ty: ty.to_string(),
+            let Some(ident) = right.as_ident() else {
+                return Ok(None);
+            };
+            let lhs = match (kind, left.query(solver)?.normalized(solver)) {
+                (AccessKind::Option, Ty::Option(inner)) => *inner,
+                (AccessKind::Option, other) => Err(InvalidUnwrap {
+                    src: solver.src(left.location()),
+                    at: left.location().into(),
+                    ty: other.to_string(),
                 })?,
+                (_, other) => other,
             };
-            // the callee names a `multi fn`: emit lowers this call as runtime
-            // dispatch over the method arms, not a direct call. the header's
-            // own params still check the arguments against the bound types.
-            // r[impl mimas.multi]
-            if let Some(&gdec) = solver.node_decs.get(&this.left.id())
-                && solver.multis.contains_key(&gdec)
+            // a pact-typed or bounded receiver calling an overloaded member
+            // (`x.mul(3.0)` on `x: T` under `<T: Num>`): the key is chosen by
+            // the one argument, and the noted dec carries it for emit
+            // r[impl mimas.pact.overload]
+            if let Some(pids) = solver.pacts_of(&lhs)
+                && let [arg] = call.arguments.as_slice()
+                && arg.name.is_none()
+                && let Some((pid, keys)) = pids.iter().find_map(|pid| {
+                    solver
+                        .pact_groups
+                        .get(&(*pid, ident.lexeme.clone()))
+                        .map(|keys| (*pid, keys.clone()))
+                })
             {
-                solver.multi_calls.insert(id, gdec);
+                for key in keys {
+                    let (header, _) = solver.pacts[&pid].functions[&key].clone();
+                    let ty = solver.instantiate_pact_fn(&header, &lhs);
+                    let Ty::Fn(f) = &ty else { continue };
+                    let [_, operand] = f.parameters.as_slice() else {
+                        continue;
+                    };
+                    if arg.value.fulfill_ty(operand.ty.clone(), solver).is_err() {
+                        continue;
+                    }
+                    let member = solver.pact_members[&(pid, key.clone())];
+                    solver.check_vis(member, ident.location)?;
+                    solver.node_decs.insert(call.left.id(), member);
+                    solver.note(ident, ty.clone(), Some(member));
+                    return Ok(Some(ty));
+                }
+                return Ok(None);
             }
-            let params: Vec<FnParam> = fn_data.parameters;
-            let mut filled = vec![false; params.len()];
-            let mut cursor = 0usize;
-
-            if fn_data.is_method
-                && let ExprKind::Access(Access::Dot { left, kind, .. }) = this.left.kind()
-                && let Some(first) = params.first()
+            let (aid, recv_args) = match &lhs {
+                Ty::Adt(a, args) | Ty::Identity(a, args) => (*a, args.clone()),
+                l => match solver.builtin_adt(l) {
+                    Some(a) => (a, vec![]),
+                    None => return Ok(None),
+                },
+            };
+            let Some(field) =
+                pick_method_overload(solver, aid, &ident.lexeme, &lhs, ident.location)?
+            else {
+                return Ok(None);
+            };
+            let dec = field.dec;
+            solver.check_vis(dec, ident.location)?;
+            solver.node_decs.insert(call.left.id(), dec);
+            // `push`/`pop`/`extend` on a `[T; n]` -- the type pins the length,
+            // so length-changing methods are rejected outright
+            if crate::lens::LEN_MUTATING.contains(&ident.lexeme.as_str())
+                && let Ty::Array(_, Len::Const(n)) = lhs
             {
-                if solver.place_element(&first.ty).is_some() {
-                    // `fn reset(inout this)` -- the caller lends the receiver's
-                    // own slot: `obj.reset()` mints `&obj` the same way a `&`
-                    // argument would, so `this = next` inside writes back the
-                    // caller's variable or field. arg-0 at emit is the minted
-                    // descriptor instead of the receiver's value.
-                    // r[impl mimas.inout.this]
-                    if *kind == AccessKind::Option {
-                        Err(crate::errors::SubscriptUse {
-                            src: solver.src(left.location()),
-                            at: left.location().into(),
-                            message: "a `?.` call can't lend its receiver -- the \
+                Err(crate::errors::SizedArrayMutation {
+                    src: solver.src(ident.location),
+                    at: ident.location.into(),
+                    method: ident.lexeme.clone(),
+                    ty: format!("[_; {n}]"),
+                })?
+            }
+            // a `&mut`-receiver method on a collection a `for` loop is iterating
+            // (`xs.push(..)` inside `for x in xs`) -- see `check_iter_guard`
+            if solver
+                .dec_to_native
+                .get(&dec)
+                .is_some_and(|b| b.mutates_recv)
+                && let Some((root, path)) = crate::root_and_path(left)
+                && let Some(root_dec) = solver.ribs.resolve(root)
+            {
+                solver.check_iter_guard(root_dec, &path, left.location())?;
+            }
+            let ty = if let Some(binding) = solver.dec_to_native.get(&dec) {
+                let sig = binding.sig.clone();
+                solver.instantiate_native(&sig, Some((&lhs, left.location())))?
+            } else {
+                // a method stored on a generic adt holds `Ty::Param`s; plug in the
+                // receiver's own args (`l.push(5)` on `List<int>` sees `x: int`)
+                solver.specialize(&field.ty, aid, &recv_args)
+            };
+            // `v.mul(2.0)` beside `fn mul(this, o: V)` and `fn mul(this, k: float)`:
+            // the call picks the overload its one argument fits, the same
+            // choice `v * 2.0` makes (r[impl mimas.op.overload])
+            let (dec, ty) =
+                pick_source_overload(solver, aid, &ident.lexeme, &recv_args, call, dec, ty)?;
+            solver.node_decs.insert(call.left.id(), dec);
+            solver.note(ident, ty.clone(), Some(dec));
+            Ok(Some(ty))
+        }
+        let ty = match method_intercept(this, solver)? {
+            Some(t) => {
+                solver.shadow_expr_ty(this.left.id(), t.clone(), this.left.location())?;
+                t.normalized(solver)
+            }
+            // the callee is the one place a method access is legal
+            None => solver.query_non_value(&this.left)?.normalized(solver),
+        };
+        let fn_data = match ty {
+            Ty::Fn(fn_data) => fn_data,
+            // unbound callee (e.g. `fn apply(f, x) { f(x) }` -- `f` has no annotation, so
+            // its type is still an unresolved vid when we solve the body). synthesize a
+            // fn shape with fresh vids for each arg + return and unify it back onto the
+            // callee. cascading constraints fill the params/return when the outer call
+            // (`apply(double, 5)`) supplies a concrete `double`.
+            //
+            // named args aren't supported in this path: the synthesized params have no
+            // source names. anything that tried `f(b=1)` falls through to NotCallable
+            // since we can't decide what `b` refers to without a real signature.
+            Ty::Vid(_) if this.arguments.iter().all(|a| a.name.is_none()) => {
+                let synth_params: Vec<FnParam> = this
+                    .arguments
+                    .iter()
+                    .map(|_| FnParam::new(None, Ty::Vid(solver.vid()), false))
+                    .collect();
+                let synth_return = Ty::Vid(solver.vid());
+                let synth = FnHeader::new(synth_params, synth_return, /* is_method */ false);
+                this.left.fulfill_ty(Ty::Fn(synth.clone()), solver)?;
+                synth
+            }
+            _ => Err(NotCallable {
+                src: solver.src(location),
+                at: location.into(),
+                ty: ty.to_string(),
+            })?,
+        };
+        // the callee names a `multi fn`: emit lowers this call as runtime
+        // dispatch over the method arms, not a direct call. the header's
+        // own params still check the arguments against the bound types.
+        // r[impl mimas.multi]
+        if let Some(&gdec) = solver.node_decs.get(&this.left.id())
+            && solver.multis.contains_key(&gdec)
+        {
+            solver.multi_calls.insert(id, gdec);
+        }
+        let params: Vec<FnParam> = fn_data.parameters;
+        let mut filled = vec![false; params.len()];
+        let mut cursor = 0usize;
+
+        if fn_data.is_method
+            && let ExprKind::Access(Access::Dot { left, kind, .. }) = this.left.kind()
+            && let Some(first) = params.first()
+        {
+            if solver.place_element(&first.ty).is_some() {
+                // `fn reset(inout this)` -- the caller lends the receiver's
+                // own slot: `obj.reset()` mints `&obj` the same way a `&`
+                // argument would, so `this = next` inside writes back the
+                // caller's variable or field. arg-0 at emit is the minted
+                // descriptor instead of the receiver's value.
+                // r[impl mimas.inout.this]
+                if *kind == AccessKind::Option {
+                    Err(crate::errors::SubscriptUse {
+                        src: solver.src(left.location()),
+                        at: left.location().into(),
+                        message: "a `?.` call can't lend its receiver -- the \
                                       method writes `this` back, and an optional \
                                       has no slot to write"
-                                .into(),
+                            .into(),
+                    })?
+                }
+                let marker = Expr::new(
+                    ExprKind::Call(Call {
+                        left: Expr::new(
+                            Ident::new("__borrow_place".to_string(), left.location()).into(),
+                            left.location(),
+                        ),
+                        arguments: vec![Argument {
+                            name: None,
+                            value: left.clone(),
+                        }],
+                    }),
+                    left.location(),
+                );
+                solver.allowed_borrows.insert(marker.id());
+                solver.implicit_self_borrows.insert(marker.id());
+                let mut want = first.ty.clone();
+                let got = marker.query(solver)?;
+                let Some((removable, mut elem)) = solver.place_element(&want) else {
+                    unreachable!("place_element vetted param 0 above");
+                };
+                // the minted place lends like a `&` arg: a removable place
+                // (`xs[i]`) still lends where removal is not on offer, and
+                // the reverse would fabricate a `remove`.
+                match solver.place_element(&got) {
+                    Some((arg_removable, _)) if removable && !arg_removable => {
+                        let mut arg_ty = got.clone();
+                        arg_ty
+                            .fulfill_ty(&mut want, solver)
+                            .map_err(|e| e.into_type_mismatch(solver, left.location()))?;
+                    }
+                    Some((_, mut arg_elem)) => {
+                        arg_elem
+                            .fulfill_ty(&mut elem, solver)
+                            .map_err(|e| e.into_type_mismatch(solver, left.location()))?;
+                    }
+                    None => {
+                        let mut arg_ty = got;
+                        arg_ty
+                            .fulfill_ty(&mut want, solver)
+                            .map_err(|e| e.into_type_mismatch(solver, left.location()))?;
+                    }
+                }
+                if let Some(&writeback) = solver.binding_borrows.get(&marker.id()) {
+                    solver
+                        .inout_writebacks
+                        .entry(id)
+                        .or_default()
+                        .push(writeback);
+                }
+                solver.self_place_mints.insert(id, marker);
+                solver.inout_calls.insert(id);
+                filled[0] = true;
+                cursor = 1;
+            } else {
+                // a `?.` receiver is option-typed; dispatch is on the unwrapped inner
+                // (method_intercept already vetted it), so expect Option(this) here
+                let expected = if *kind == AccessKind::Option {
+                    Ty::Option(Box::new(first.ty.clone()))
+                } else {
+                    first.ty.clone()
+                };
+                left.fulfill_ty(expected, solver)?;
+                filled[0] = true;
+                cursor = 1;
+            }
+        }
+
+        // slot resolution + duplicate checks run in arg order first; the
+        // fulfill_ty pass below is reordered so closures check last -- their
+        // expected param types may hold still-unbound vids that a later
+        // positional arg pins down (`under(at(2), |x| x * 10, xs)` -- `xs`
+        // binds the lens's element vid before `|x|`'s body is checked).
+        let mut args_by_slot: Vec<(usize, &parse::Argument)> = Vec::new();
+        for arg in &this.arguments {
+            let slot = match &arg.name {
+                None => {
+                    if cursor >= params.len() {
+                        Err(ExtraArguments {
+                            src: solver.src(location),
+                            at: location.into(),
                         })?
                     }
-                    let marker = Expr::new(
-                        ExprKind::Call(Call {
-                            left: Expr::new(
-                                Ident::new("__borrow_place".to_string(), left.location()).into(),
-                                left.location(),
-                            ),
-                            arguments: vec![Argument {
-                                name: None,
-                                value: left.clone(),
-                            }],
-                        }),
-                        left.location(),
-                    );
-                    solver.allowed_borrows.insert(marker.id());
-                    solver.implicit_self_borrows.insert(marker.id());
-                    let mut want = first.ty.clone();
-                    let got = marker.query(solver)?;
-                    let Some((removable, mut elem)) = solver.place_element(&want) else {
-                        unreachable!("place_element vetted param 0 above");
-                    };
-                    // the minted place lends like a `&` arg: a removable place
-                    // (`xs[i]`) still lends where removal is not on offer, and
-                    // the reverse would fabricate a `remove`.
-                    match solver.place_element(&got) {
+                    let s = cursor;
+                    cursor += 1;
+                    s
+                }
+                Some(name) => params
+                    .iter()
+                    .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))
+                    .ok_or_else(|| UnknownNamedArgument {
+                        src: solver.src(name.location),
+                        at: name.location.into(),
+                        name: name.lexeme.clone(),
+                    })?,
+            };
+            if filled[slot] {
+                let name = arg.name.as_ref().unwrap();
+                Err(DuplicateNamedArgument {
+                    src: solver.src(name.location),
+                    at: name.location.into(),
+                    name: name.lexeme.clone(),
+                })?
+            }
+            filled[slot] = true;
+            args_by_slot.push((slot, arg));
+        }
+        let (closures, rest): (Vec<_>, Vec<_>) = args_by_slot
+            .iter()
+            .partition(|(_, arg)| matches!(arg.value.kind(), ExprKind::Closure(_)));
+        // `&` loans collect their root decs and access paths so
+        // exclusivity can check them pairwise -- `&w.tour` and
+        // `&w.other` share a root without sharing a slot -- and
+        // against the paths a sibling argument's derived writes reach.
+        // r[impl mimas.inout.exclusive]
+        let mut lent: Vec<(DecId, Vec<GuardSeg>, String, Location)> = Vec::new();
+        let mut plain_roots: Vec<(DecId, Vec<GuardSeg>, usize, String, Location)> = Vec::new();
+        // a lent receiver (`obj.reset()` on `inout this`) counts as a `&`
+        // loan on its root: `obj.reset(&obj.f)` overlaps like any pair.
+        // r[impl mimas.inout.this]
+        if let Some(marker) = solver.self_place_mints.get(&id)
+            && let Some((root, path)) = solver
+                .place_sources
+                .get(&marker.id())
+                .and_then(crate::root_and_path)
+            && let Some(dec) = solver.ribs.resolve(root)
+        {
+            lent.push((dec, path, root.lexeme.clone(), root.location()));
+        }
+        let borrow_root = |solver: &Solver, arg: &parse::Argument| {
+            solver
+                .place_sources
+                .get(&arg.value.id())
+                .and_then(crate::root_and_path)
+                .and_then(|(root, path)| {
+                    solver
+                        .ribs
+                        .resolve(root)
+                        .map(|dec| (dec, path, root.lexeme.clone(), root.location()))
+                })
+        };
+        for &(slot, arg) in rest.iter().chain(&closures) {
+            // a closure where the parameter is plainly no function: say so
+            // before its body solves against parameters nothing typed
+            // (`xs.extend(|p| p.age)` takes a list, not a key fn)
+            // r[impl mimas.closure.expected]
+            if matches!(arg.value.kind(), ExprKind::Closure(_)) {
+                let want = match params[slot].ty.clone().normalized(solver) {
+                    Ty::Option(inner) => inner.normalized(solver),
+                    t => t,
+                };
+                if matches!(
+                    want,
+                    Ty::Bool
+                        | Ty::Int
+                        | Ty::Float
+                        | Ty::Str
+                        | Ty::Unit
+                        | Ty::Null
+                        | Ty::Array(..)
+                        | Ty::Dict(..)
+                        | Ty::Tuple(..)
+                ) {
+                    Err(crate::errors::TypeMismatch {
+                        src: solver.src(arg.value.location()),
+                        at: arg.value.location().into(),
+                        expected: params[slot].ty.clone().normalized(solver).to_string(),
+                        found: "a closure".into(),
+                    })?
+                }
+            }
+            if matches!(arg.value.kind(), ExprKind::Closure(_))
+                && let Ty::Fn(header) = params[slot].ty.clone().normalized(solver)
+            {
+                solver
+                    .expected_closures
+                    .insert(arg.value.id(), header.parameters);
+            }
+            let is_borrow = matches!(arg.value.kind(), ExprKind::Call(c) if c
+                    .left
+                    .as_ident()
+                    .is_some_and(|i| i.lexeme == "__borrow_place"));
+            match solver.place_element(&params[slot].ty) {
+                Some((removable, mut elem)) => {
+                    // an `inout` parameter takes a place, spelled `&` at the
+                    // call -- a bare value has no slot to write back through.
+                    // r[impl mimas.inout.param]
+                    if !is_borrow {
+                        Err(crate::errors::InoutArgument {
+                            src: solver.src(arg.value.location()),
+                            at: arg.value.location().into(),
+                            param: params[slot]
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| "parameter".to_string()),
+                        })?
+                    }
+                    solver.allowed_borrows.insert(arg.value.id());
+                    let mut arg_ty = arg.value.query(solver)?;
+                    match solver.place_element(&arg_ty) {
+                        // a removable place still lends where removal is
+                        // not on offer; the reverse would fabricate a
+                        // `remove` the source place doesn't have.
                         Some((arg_removable, _)) if removable && !arg_removable => {
-                            let mut arg_ty = got.clone();
+                            let mut want = params[slot].ty.clone();
                             arg_ty
                                 .fulfill_ty(&mut want, solver)
-                                .map_err(|e| {
-                                    e.into_type_mismatch(solver, left.location())
-                                })?;
+                                .map_err(|e| e.into_type_mismatch(solver, arg.value.location()))?;
                         }
                         Some((_, mut arg_elem)) => {
                             arg_elem
                                 .fulfill_ty(&mut elem, solver)
-                                .map_err(|e| {
-                                    e.into_type_mismatch(solver, left.location())
-                                })?;
+                                .map_err(|e| e.into_type_mismatch(solver, arg.value.location()))?;
                         }
                         None => {
-                            let mut arg_ty = got;
-                            arg_ty
-                                .fulfill_ty(&mut want, solver)
-                                .map_err(|e| {
-                                    e.into_type_mismatch(solver, left.location())
-                                })?;
+                            arg.value.fulfill_ty(params[slot].ty.clone(), solver)?;
                         }
                     }
-                    if let Some(&writeback) = solver.binding_borrows.get(&marker.id()) {
+                    if let Some(rooted) = borrow_root(solver, arg) {
+                        lent.push(rooted);
+                    }
+                    // a `&` under a `for` freeze names the place it
+                    // loans -- the freeze's path check rides the same
+                    // machinery, so nothing extra is recorded here.
+                    solver.inout_calls.insert(id);
+                    // a `&binding` loans through a cell: the call writes
+                    // `__cell[0]` back into the binding when it returns.
+                    // r[impl mimas.inout.binding]
+                    if let Some(&writeback) = solver.binding_borrows.get(&arg.value.id()) {
                         solver
                             .inout_writebacks
                             .entry(id)
                             .or_default()
                             .push(writeback);
                     }
-                    solver.self_place_mints.insert(id, marker);
-                    solver.inout_calls.insert(id);
-                    filled[0] = true;
-                    cursor = 1;
-                } else {
-                    // a `?.` receiver is option-typed; dispatch is on the unwrapped inner
-                    // (method_intercept already vetted it), so expect Option(this) here
-                    let expected = if *kind == AccessKind::Option {
-                        Ty::Option(Box::new(first.ty.clone()))
-                    } else {
-                        first.ty.clone()
-                    };
-                    left.fulfill_ty(expected, solver)?;
-                    filled[0] = true;
-                    cursor = 1;
                 }
-            }
-
-            // slot resolution + duplicate checks run in arg order first; the
-            // fulfill_ty pass below is reordered so closures check last -- their
-            // expected param types may hold still-unbound vids that a later
-            // positional arg pins down (`under(at(2), |x| x * 10, xs)` -- `xs`
-            // binds the lens's element vid before `|x|`'s body is checked).
-            let mut args_by_slot: Vec<(usize, &parse::Argument)> = Vec::new();
-            for arg in &this.arguments {
-                let slot = match &arg.name {
-                    None => {
-                        if cursor >= params.len() {
-                            Err(ExtraArguments {
-                                src: solver.src(location),
-                                at: location.into(),
-                            })?
-                        }
-                        let s = cursor;
-                        cursor += 1;
-                        s
-                    }
-                    Some(name) => params
-                        .iter()
-                        .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))
-                        .ok_or_else(|| UnknownNamedArgument {
-                            src: solver.src(name.location),
-                            at: name.location.into(),
-                            name: name.lexeme.clone(),
-                        })?,
-                };
-                if filled[slot] {
-                    let name = arg.name.as_ref().unwrap();
-                    Err(DuplicateNamedArgument {
-                        src: solver.src(name.location),
-                        at: name.location.into(),
-                        name: name.lexeme.clone(),
-                    })?
-                }
-                filled[slot] = true;
-                args_by_slot.push((slot, arg));
-            }
-            let (closures, rest): (Vec<_>, Vec<_>) = args_by_slot
-                .iter()
-                .partition(|(_, arg)| matches!(arg.value.kind(), ExprKind::Closure(_)));
-            // `&` loans collect their root decs and access paths so
-            // exclusivity can check them pairwise -- `&w.tour` and
-            // `&w.other` share a root without sharing a slot -- and
-            // against the paths a sibling argument's derived writes reach.
-            // r[impl mimas.inout.exclusive]
-            let mut lent: Vec<(DecId, Vec<GuardSeg>, String, Location)> = Vec::new();
-            let mut plain_roots: Vec<(DecId, Vec<GuardSeg>, usize, String, Location)> =
-                Vec::new();
-            // a lent receiver (`obj.reset()` on `inout this`) counts as a `&`
-            // loan on its root: `obj.reset(&obj.f)` overlaps like any pair.
-            // r[impl mimas.inout.this]
-            if let Some(marker) = solver.self_place_mints.get(&id)
-                && let Some((root, path)) = solver
-                    .place_sources
-                    .get(&marker.id())
-                    .and_then(crate::root_and_path)
-                && let Some(dec) = solver.ribs.resolve(root)
-            {
-                lent.push((dec, path, root.lexeme.clone(), root.location()));
-            }
-            let borrow_root = |solver: &Solver, arg: &parse::Argument| {
-                solver
-                    .place_sources
-                    .get(&arg.value.id())
-                    .and_then(crate::root_and_path)
-                    .and_then(|(root, path)| {
-                        solver
-                            .ribs
-                            .resolve(root)
-                            .map(|dec| (dec, path, root.lexeme.clone(), root.location()))
-                    })
-            };
-            for &(slot, arg) in rest.iter().chain(&closures) {
-                // a closure where the parameter is plainly no function: say so
-                // before its body solves against parameters nothing typed
-                // (`xs.extend(|p| p.age)` takes a list, not a key fn)
-                // r[impl mimas.closure.expected]
-                if matches!(arg.value.kind(), ExprKind::Closure(_)) {
-                    let want = match params[slot].ty.clone().normalized(solver) {
-                        Ty::Option(inner) => inner.normalized(solver),
-                        t => t,
-                    };
-                    if matches!(
-                        want,
-                        Ty::Bool | Ty::Int | Ty::Float | Ty::Str | Ty::Unit | Ty::Null
-                            | Ty::Array(..) | Ty::Dict(..) | Ty::Tuple(..)
-                    ) {
-                        Err(crate::errors::TypeMismatch {
-                            src: solver.src(arg.value.location()),
-                            at: arg.value.location().into(),
-                            expected: params[slot].ty.clone().normalized(solver).to_string(),
-                            found: "a closure".into(),
-                        })?
+                None => {
+                    // a `&` here was never claimed by an inout slot, so the
+                    // borrow errors inside `fulfill_ty` -- only plain args
+                    // reach the roots below.
+                    arg.value.fulfill_ty(params[slot].ty.clone(), solver)?;
+                    if let Some((root, path)) = crate::root_and_path(&arg.value)
+                        && let Some(dec) = solver.ribs.resolve(root)
+                    {
+                        plain_roots.push((dec, path, slot, root.lexeme.clone(), root.location()));
                     }
                 }
-                if matches!(arg.value.kind(), ExprKind::Closure(_))
-                    && let Ty::Fn(header) = params[slot].ty.clone().normalized(solver)
+            }
+        }
+        // r[impl mimas.inout.exclusive]
+        let callee_dec = solver.node_decs.get(&this.left.id()).copied();
+        for (i, (dec, path, name, at)) in lent.iter().enumerate() {
+            // two `&` loans must name disjoint places: `swap(&x, &x)`
+            // is out, `f(&w.tour, &w.other)` is in.
+            if lent[..i].iter().any(|(d, p, ..)| {
+                d == dec && (p.starts_with(path.as_slice()) || path.starts_with(p.as_slice()))
+            }) {
+                Err(crate::errors::InoutAlias {
+                    src: solver.src(*at),
+                    at: (*at).into(),
+                    root: name.clone(),
+                })?
+            }
+            // a plain sibling sharing the root is refused only when
+            // the callee might write it under the lent path -- the
+            // grades pass knows the callee's writes; an unresolvable
+            // callee can't prove it reads only, so it errors here.
+            for (d, ppath, slot, _pname, pat) in &plain_roots {
+                if d != dec
+                    || !(ppath.starts_with(path.as_slice()) || path.starts_with(ppath.as_slice()))
                 {
-                    solver
-                        .expected_closures
-                        .insert(arg.value.id(), header.parameters);
+                    continue;
                 }
-                let is_borrow = matches!(arg.value.kind(), ExprKind::Call(c) if c
-                    .left
-                    .as_ident()
-                    .is_some_and(|i| i.lexeme == "__borrow_place"));
-                match solver.place_element(&params[slot].ty) {
-                    Some((removable, mut elem)) => {
-                        // an `inout` parameter takes a place, spelled `&` at the
-                        // call -- a bare value has no slot to write back through.
-                        // r[impl mimas.inout.param]
-                        if !is_borrow {
-                            Err(crate::errors::InoutArgument {
-                                src: solver.src(arg.value.location()),
-                                at: arg.value.location().into(),
-                                param: params[slot]
-                                    .name
-                                    .clone()
-                                    .unwrap_or_else(|| "parameter".to_string()),
-                            })?
-                        }
-                        solver.allowed_borrows.insert(arg.value.id());
-                        let mut arg_ty = arg.value.query(solver)?;
-                        match solver.place_element(&arg_ty) {
-                            // a removable place still lends where removal is
-                            // not on offer; the reverse would fabricate a
-                            // `remove` the source place doesn't have.
-                            Some((arg_removable, _)) if removable && !arg_removable => {
-                                let mut want = params[slot].ty.clone();
-                                arg_ty
-                                    .fulfill_ty(&mut want, solver)
-                                    .map_err(|e| {
-                                        e.into_type_mismatch(solver, arg.value.location())
-                                    })?;
-                            }
-                            Some((_, mut arg_elem)) => {
-                                arg_elem
-                                    .fulfill_ty(&mut elem, solver)
-                                    .map_err(|e| {
-                                        e.into_type_mismatch(solver, arg.value.location())
-                                    })?;
-                            }
-                            None => {
-                                arg.value.fulfill_ty(params[slot].ty.clone(), solver)?;
-                            }
-                        }
-                        if let Some(rooted) = borrow_root(solver, arg) {
-                            lent.push(rooted);
-                        }
-                        // a `&` under a `for` freeze names the place it
-                        // loans -- the freeze's path check rides the same
-                        // machinery, so nothing extra is recorded here.
-                        solver.inout_calls.insert(id);
-                        // a `&binding` loans through a cell: the call writes
-                        // `__cell[0]` back into the binding when it returns.
-                        // r[impl mimas.inout.binding]
-                        if let Some(&writeback) = solver.binding_borrows.get(&arg.value.id()) {
-                            solver.inout_writebacks.entry(id).or_default().push(writeback);
-                        }
-                    }
-                    None => {
-                        // a `&` here was never claimed by an inout slot, so the
-                        // borrow errors inside `fulfill_ty` -- only plain args
-                        // reach the roots below.
-                        arg.value.fulfill_ty(params[slot].ty.clone(), solver)?;
-                        if let Some((root, path)) = crate::root_and_path(&arg.value)
-                            && let Some(dec) = solver.ribs.resolve(root)
-                        {
-                            plain_roots.push((
-                                dec,
-                                path,
-                                slot,
-                                root.lexeme.clone(),
-                                root.location(),
-                            ));
-                        }
-                    }
-                }
-            }
-            // r[impl mimas.inout.exclusive]
-            let callee_dec = solver.node_decs.get(&this.left.id()).copied();
-            for (i, (dec, path, name, at)) in lent.iter().enumerate() {
-                // two `&` loans must name disjoint places: `swap(&x, &x)`
-                // is out, `f(&w.tour, &w.other)` is in.
-                if lent[..i].iter().any(|(d, p, ..)| {
-                    d == dec
-                        && (p.starts_with(path.as_slice()) || path.starts_with(p.as_slice()))
-                }) {
-                    Err(crate::errors::InoutAlias {
+                match callee_dec {
+                    Some(callee) => solver.deferred_inout.push(crate::DeferredInout {
+                        at: *pat,
+                        callee: Some(callee),
+                        slot: *slot,
+                        lent_path: path.clone(),
+                        lent_name: name.clone(),
+                    }),
+                    None => Err(crate::errors::InoutAlias {
                         src: solver.src(*at),
                         at: (*at).into(),
                         root: name.clone(),
-                    })?
+                    })?,
                 }
-                // a plain sibling sharing the root is refused only when
-                // the callee might write it under the lent path -- the
-                // grades pass knows the callee's writes; an unresolvable
-                // callee can't prove it reads only, so it errors here.
-                for (d, ppath, slot, _pname, pat) in &plain_roots {
-                    if d != dec
-                        || !(ppath.starts_with(path.as_slice())
-                            || path.starts_with(ppath.as_slice()))
-                    {
-                        continue;
-                    }
-                    match callee_dec {
-                        Some(callee) => solver.deferred_inout.push(crate::DeferredInout {
-                            at: *pat,
-                            callee: Some(callee),
-                            slot: *slot,
-                            lent_path: path.clone(),
-                            lent_name: name.clone(),
-                        }),
-                        None => Err(crate::errors::InoutAlias {
-                            src: solver.src(*at),
-                            at: (*at).into(),
-                            root: name.clone(),
-                        })?,
-                    }
-                }
-            }
-            if params
-                .iter()
-                .zip(&filled)
-                .any(|(p, &f)| !f && !p.has_default)
-            {
-                Err(MissingArguments {
-                    src: solver.src(location),
-                    at: location.into(),
-                })?;
-            }
-
-            // a call under a `for` freeze could write the iterated place
-            // through a body the freeze can't see -- the callee's derived
-            // writes judge it after the grades fixpoint.
-            // r[impl mimas.for.inplace-freeze]
-            if !solver.iter_guards.is_empty() {
-                let mut arg_roots: Vec<Option<(DecId, Vec<GuardSeg>)>> =
-                    vec![None; params.len()];
-                if fn_data.is_method
-                    && let ExprKind::Access(Access::Dot { left, .. }) = this.left.kind()
-                {
-                    arg_roots[0] = crate::root_and_path(left)
-                        .and_then(|(r, p)| solver.ribs.resolve(r).map(|d| (d, p)));
-                }
-                for (slot, arg) in &args_by_slot {
-                    let e = solver
-                        .place_sources
-                        .get(&arg.value.id())
-                        .unwrap_or(&arg.value);
-                    arg_roots[*slot] = crate::root_and_path(e)
-                        .and_then(|(r, p)| solver.ribs.resolve(r).map(|d| (d, p)));
-                }
-                solver.guarded_calls.push(crate::GuardedCall {
-                    at: location,
-                    callee: callee_dec,
-                    arg_roots,
-                    guards: solver.iter_guards.clone(),
-                });
-            }
-
-            // `where` predicates on the callee: prove what the call site's args can
-            // prove -- a predicate that's false-forever fails here, anything unknown
-            // defers to the callee's entry check (see lens.rs).
-            if let Some(&dec) = solver.node_decs.get(&this.left.id()) {
-                let receiver = match this.left.kind() {
-                    ExprKind::Access(Access::Dot { left, .. }) if fn_data.is_method => Some(left),
-                    _ => None,
-                };
-                solver.check_call_wheres(dec, &params, &args_by_slot, receiver, location)?;
-            }
-
-            let ty = fn_data.return_ty.as_ref().clone().normalized(solver);
-            // dataframe schemas ride beside the type system: `pull` gets the column's
-            // concrete element type here, and `schema`/`table{}`/`__q_*` calls record
-            // column maps for downstream calls (see frames.rs)
-            let ty = solver.frame_call(id, this, ty)?;
-            if let ExprKind::Access(Access::Dot {
-                kind: AccessKind::Option,
-                ..
-            }) = this.left.kind()
-            {
-                Ok(Ty::Option(Box::new(ty)))
-            } else {
-                Ok(ty)
             }
         }
+        if params
+            .iter()
+            .zip(&filled)
+            .any(|(p, &f)| !f && !p.has_default)
+        {
+            Err(MissingArguments {
+                src: solver.src(location),
+                at: location.into(),
+            })?;
+        }
+
+        // a call under a `for` freeze could write the iterated place
+        // through a body the freeze can't see -- the callee's derived
+        // writes judge it after the grades fixpoint.
+        // r[impl mimas.for.inplace-freeze]
+        if !solver.iter_guards.is_empty() {
+            let mut arg_roots: Vec<Option<(DecId, Vec<GuardSeg>)>> = vec![None; params.len()];
+            if fn_data.is_method
+                && let ExprKind::Access(Access::Dot { left, .. }) = this.left.kind()
+            {
+                arg_roots[0] = crate::root_and_path(left)
+                    .and_then(|(r, p)| solver.ribs.resolve(r).map(|d| (d, p)));
+            }
+            for (slot, arg) in &args_by_slot {
+                let e = solver
+                    .place_sources
+                    .get(&arg.value.id())
+                    .unwrap_or(&arg.value);
+                arg_roots[*slot] = crate::root_and_path(e)
+                    .and_then(|(r, p)| solver.ribs.resolve(r).map(|d| (d, p)));
+            }
+            solver.guarded_calls.push(crate::GuardedCall {
+                at: location,
+                callee: callee_dec,
+                arg_roots,
+                guards: solver.iter_guards.clone(),
+            });
+        }
+
+        // `where` predicates on the callee: prove what the call site's args can
+        // prove -- a predicate that's false-forever fails here, anything unknown
+        // defers to the callee's entry check (see lens.rs).
+        if let Some(&dec) = solver.node_decs.get(&this.left.id()) {
+            let receiver = match this.left.kind() {
+                ExprKind::Access(Access::Dot { left, .. }) if fn_data.is_method => Some(left),
+                _ => None,
+            };
+            solver.check_call_wheres(dec, &params, &args_by_slot, receiver, location)?;
+        }
+
+        let ty = fn_data.return_ty.as_ref().clone().normalized(solver);
+        // dataframe schemas ride beside the type system: `pull` gets the column's
+        // concrete element type here, and `schema`/`table{}`/`__q_*` calls record
+        // column maps for downstream calls (see frames.rs)
+        let ty = solver.frame_call(id, this, ty)?;
+        if let ExprKind::Access(Access::Dot {
+            kind: AccessKind::Option,
+            ..
+        }) = this.left.kind()
+        {
+            Ok(Ty::Option(Box::new(ty)))
+        } else {
+            Ok(ty)
+        }
+    }
 }
 
 impl Solve for Closure {
@@ -2762,11 +2897,24 @@ impl Solve for Equality {
                 )
             };
             let lt = |l: Expr, r: Expr| {
-                Expr::new(ExprKind::Equality(Equality { left: l, op: EqualityOp::Less, right: r }), at)
+                Expr::new(
+                    ExprKind::Equality(Equality {
+                        left: l,
+                        op: EqualityOp::Less,
+                        right: r,
+                    }),
+                    at,
+                )
             };
             let int = |v: i64| Expr::new(ExprKind::Literal(Literal::Int(v)), at);
             let block = |e: Expr| {
-                Expr::new(ExprKind::Block(parse::Block { body: vec![], yielded_expr: Some(e) }), at)
+                Expr::new(
+                    ExprKind::Block(parse::Block {
+                        body: vec![],
+                        yielded_expr: Some(e),
+                    }),
+                    at,
+                )
             };
             let mut chain = int(0);
             for i in (0..a.len()).rev() {
@@ -2791,17 +2939,29 @@ impl Solve for Equality {
             }
             let bind = |n: &str, v: Expr| {
                 Stmt::new(
-                    Let { left: Ident::new(n, at).into(), annotation: None, right: v, else_branch: None }
-                        .into(),
+                    Let {
+                        left: Ident::new(n, at).into(),
+                        annotation: None,
+                        right: v,
+                        else_branch: None,
+                    }
+                    .into(),
                     NodeId::new(),
                     at,
                 )
             };
             let rewritten = Expr::new(
                 ExprKind::Block(parse::Block {
-                    body: vec![bind("__ta", self.left.clone()), bind("__tb", self.right.clone())],
+                    body: vec![
+                        bind("__ta", self.left.clone()),
+                        bind("__tb", self.right.clone()),
+                    ],
                     yielded_expr: Some(Expr::new(
-                        ExprKind::Equality(Equality { left: chain, op: self.op, right: int(0) }),
+                        ExprKind::Equality(Equality {
+                            left: chain,
+                            op: self.op,
+                            right: int(0),
+                        }),
                         at,
                     )),
                 }),
@@ -2848,7 +3008,10 @@ impl Solve for Equality {
                             }),
                             at,
                         ),
-                        arguments: vec![Argument { name: None, value: self.right.clone() }],
+                        arguments: vec![Argument {
+                            name: None,
+                            value: self.right.clone(),
+                        }],
                     }),
                     at,
                 );
@@ -2985,7 +3148,11 @@ impl Solve for Evaluation {
             // operators: point at `&&`/`||`
             let plain = |t: &Ty| matches!(t, Ty::Bool | Ty::Int | Ty::Float);
             if matches!(op, EvaluationOp::Wedge | EvaluationOp::Vee) && plain(lhs) && plain(rhs) {
-                let keyboard = if op == EvaluationOp::Wedge { "&&" } else { "||" };
+                let keyboard = if op == EvaluationOp::Wedge {
+                    "&&"
+                } else {
+                    "||"
+                };
                 return Err(crate::errors::LogicGlyph {
                     src: solver.src(location),
                     at: location.into(),
@@ -3220,7 +3387,10 @@ fn solve_pow(ev: &Evaluation, id: NodeId, location: Location, solver: &mut Solve
     let lit = |e: &Expr| -> Option<i64> {
         match e.kind() {
             ExprKind::Literal(Literal::Int(n)) => Some(*n),
-            ExprKind::Unary(Unary { op: UnaryOp::Negative, right }) => match right.kind() {
+            ExprKind::Unary(Unary {
+                op: UnaryOp::Negative,
+                right,
+            }) => match right.kind() {
                 ExprKind::Literal(Literal::Int(n)) => Some(-*n),
                 _ => None,
             },
@@ -3264,7 +3434,10 @@ fn solve_pow(ev: &Evaluation, id: NodeId, location: Location, solver: &mut Solve
                 }),
                 at,
             ),
-            arguments: vec![Argument { name: None, value: exp }],
+            arguments: vec![Argument {
+                name: None,
+                value: exp,
+            }],
         }),
         at,
     );
@@ -3456,8 +3629,7 @@ impl Solve for For {
                         path,
                         inplace: true,
                         iterated_at: self.iterator.location(),
-                        name: produced_name
-                            .unwrap_or_else(|| self.iterator.to_string()),
+                        name: produced_name.unwrap_or_else(|| self.iterator.to_string()),
                     })
             }
             _ => None,
@@ -3470,11 +3642,7 @@ impl Solve for For {
             // lend would. A plain `for` snapshots values and never conflicts.
             // r[impl mimas.inout.exclusive]
             if guard.inplace {
-                solver.check_iter_lend(
-                    guard.dec,
-                    &guard.path,
-                    self.iterator.location(),
-                )?;
+                solver.check_iter_lend(guard.dec, &guard.path, self.iterator.location())?;
             }
             solver.iter_guards.push(guard);
         }
@@ -3711,14 +3879,20 @@ impl Solve for Ident {
 
         let ty = if let Some((dec_id, ref crossed)) = resolved
             && crossed.is_empty()
-            && let Some((_, narrowed)) = solver.active_narrows.iter().rev().find(|(d, _)| *d == dec_id)
+            && let Some((_, narrowed)) = solver
+                .active_narrows
+                .iter()
+                .rev()
+                .find(|(d, _)| *d == dec_id)
         {
             narrowed.clone()
         } else {
             ty
         };
 
-        if let Some(value) = solver.place_read(id, self, &ty)? { return Ok(value); }
+        if let Some(value) = solver.place_read(id, self, &ty)? {
+            return Ok(value);
+        }
 
         // mark this usage; every closure boundary crossed on the way to the binding captures it
         if let Some((dec_id, crossed)) = resolved {
@@ -3812,7 +3986,10 @@ impl Solve for If {
         }
 
         let narrow = match self.condition.kind() {
-            ExprKind::Is(_) => solver.is_narrows.get(&self.condition.id()).map(|n| (n.dec, n.positive.clone(), n.negative.clone())),
+            ExprKind::Is(_) => solver
+                .is_narrows
+                .get(&self.condition.id())
+                .map(|n| (n.dec, n.positive.clone(), n.negative.clone())),
             _ => None,
         };
         if let Some((dec, positive, _)) = &narrow {
@@ -3864,6 +4041,17 @@ impl Solve for If {
         solver
             .control_flow
             .push(Flow::Potential { positive, negative });
+
+        // Early-exit narrowing: when the proven branch cannot finish and
+        // there is no else, reaching the rest of this block means the test
+        // failed. Keep the negative narrowing until the enclosing block
+        // truncates its narrowing region.
+        if self.else_expr.is_none()
+            && solver.control_flow.quantify(&positive) == Quantification::Universal
+            && let Some((dec, _, negative)) = &narrow
+        {
+            solver.active_narrows.push((*dec, negative.clone()));
+        }
 
         if self.binding.is_some() {
             solver.ribs.pop();
@@ -3927,7 +4115,10 @@ impl Solve for Impl {
                 .iter()
                 .filter_map(|(name, _)| {
                     let key = (*pid, aid, name.lexeme.clone());
-                    solver.assoc_bindings.get(&key).map(|t| (name.lexeme.clone(), t.clone()))
+                    solver
+                        .assoc_bindings
+                        .get(&key)
+                        .map(|t| (name.lexeme.clone(), t.clone()))
                 })
                 .collect(),
             None => Default::default(),
@@ -4190,12 +4381,13 @@ impl Solve for Is {
             let stable = matches!(solver.decs[dec].kind, DecKind::Local | DecKind::LoopVar)
                 || ident.lexeme == "self";
             if stable {
+                let positive = solver.narrow_in(&scrut, &ty);
                 let negative = solver.narrow_out(&scrut, &ty);
                 solver.is_narrows.insert(
                     id,
                     crate::unions::IsNarrow {
                         dec,
-                        positive: ty.clone(),
+                        positive,
                         negative,
                     },
                 );
@@ -4710,34 +4902,136 @@ impl Solve for Loop {
     }
 }
 
+/// The type a pattern proves about its scrutinee at runtime. A literal only
+/// proves its primitive kind (stage 1 has no literal types); a path-led
+/// struct/variant pattern knows its exact layout type from `solve_match_pat`.
+fn pattern_test_type(solver: &Solver, pat: &Pat) -> Option<Ty> {
+    match pat.kind() {
+        PatKind::Literal(lit) => Some(match lit {
+            Literal::True | Literal::False => Ty::Bool,
+            Literal::Null => Ty::Null,
+            Literal::Unit => Ty::Unit,
+            Literal::String(_) => Ty::Str,
+            Literal::Int(_) | Literal::Hex(_) => Ty::Int,
+            Literal::Float(_) => Ty::Float,
+            _ => return None,
+        }),
+        PatKind::Ident(_)
+        | PatKind::Variant(_)
+        | PatKind::TupleVariant(_, _)
+        | PatKind::Struct(_, _) => solver.pat_type_tests.get(&pat.id()).cloned(),
+        PatKind::Or(alts) => alts
+            .iter()
+            .map(|alt| pattern_test_type(solver, alt))
+            .collect::<Option<Vec<_>>>()
+            .map(Ty::union),
+        _ => None,
+    }
+}
+
+/// The union members an unguarded pattern covers completely. Literals test
+/// only some values of their primitive member, so they narrow inside the arm
+/// but do not remove the member for later arms.
+fn pattern_cover_type(solver: &Solver, pat: &Pat) -> Option<Ty> {
+    match pat.kind() {
+        PatKind::Literal(_) | PatKind::NullBind(_) | PatKind::Tuple(_) => None,
+        PatKind::Or(alts) => alts
+            .iter()
+            .map(|alt| pattern_cover_type(solver, alt))
+            .collect::<Option<Vec<_>>>()
+            .map(Ty::union),
+        PatKind::Ident(_)
+        | PatKind::Variant(_)
+        | PatKind::TupleVariant(_, _)
+        | PatKind::Struct(_, _) => pattern_test_type(solver, pat),
+        _ => None,
+    }
+}
+
+fn pattern_is_catchall(solver: &Solver, pat: &Pat) -> bool {
+    match pat.kind() {
+        PatKind::Ident(ident) => solver.bare_type_pat_adt(ident).is_none(),
+        PatKind::Or(alts) => alts.iter().any(|alt| pattern_is_catchall(solver, alt)),
+        _ => false,
+    }
+}
+
+fn stable_match_scrutinee(expr: &Expr, solver: &Solver) -> Option<DecId> {
+    let ident = expr.as_ident()?;
+    let (dec, crossed) = solver.ribs.resolve_with_closures(ident)?;
+    if !crossed.is_empty() {
+        return None;
+    }
+    (matches!(solver.decs[dec].kind, DecKind::Local | DecKind::LoopVar) || ident.lexeme == "self")
+        .then_some(dec)
+}
+
 impl Solve for Match {
     fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         let scrut_ty = self.identity.query(solver)?.normalized(solver);
+        let scrut_dec = stable_match_scrutinee(&self.identity, solver);
+        let mut remaining = scrut_ty.clone();
 
         let mut result: Option<Ty> = None;
         for case in self.cases.iter() {
             solver.ribs.push_block();
-            solver.solve_match_pat(case.pat(), scrut_ty.clone(), false)?;
-            if let Some(guard) = case.guard() {
-                guard.fulfill_ty(Ty::Bool, solver)?;
+            // Each unguarded type arm removes what it covers from the type a
+            // later arm can see. In particular a plain binding after type
+            // arms binds the rest of the union, not the original union.
+            let pat_input = if pattern_is_catchall(solver, case.pat()) {
+                remaining.clone()
+            } else {
+                scrut_ty.clone()
+            };
+            solver.solve_match_pat(case.pat(), pat_input, false)?;
+
+            // Entering the arm proves its pattern. Narrow a stable scrutinee
+            // for the guard and body; the rib still owns any explicit pattern
+            // bindings, so this costs no runtime representation.
+            let arm_ty = match pattern_test_type(solver, case.pat()) {
+                Some(test) => solver.narrow_in(&remaining, &test),
+                None => remaining.clone(),
+            };
+            let narrowed = scrut_dec.map(|dec| (dec, arm_ty));
+            if let Some((dec, ty)) = &narrowed {
+                solver.active_narrows.push((*dec, ty.clone()));
             }
-            let body = case.body();
-            result = Some(match result.take() {
-                None => body.query(solver)?,
-                Some(acc) => {
-                    // an error *inside* the arm is real -- only a failure to unify the arm's
-                    // type with the earlier arms' may fall back to option coercion (otherwise
-                    // the retry below re-reads a half-solved cache and swallows the error,
-                    // leaving unresolved nodes for the emitter to panic on)
-                    body.query(solver)?;
-                    if let Err(e) = body.fulfill_ty(acc.clone(), solver) {
-                        Ty::coerce_option(body.query(solver)?, acc, solver).ok_or(e)?
-                    } else {
-                        acc
-                    }
+
+            let solve_arm = (|| {
+                if let Some(guard) = case.guard() {
+                    guard.fulfill_ty(Ty::Bool, solver)?;
                 }
-            });
+                let body = case.body();
+                result = Some(match result.take() {
+                    None => body.query(solver)?,
+                    Some(acc) => {
+                        // an error *inside* the arm is real -- only a failure to unify the arm's
+                        // type with the earlier arms' may fall back to option coercion (otherwise
+                        // the retry below re-reads a half-solved cache and swallows the error,
+                        // leaving unresolved nodes for the emitter to panic on)
+                        body.query(solver)?;
+                        if let Err(e) = body.fulfill_ty(acc.clone(), solver) {
+                            Ty::coerce_option(body.query(solver)?, acc, solver).ok_or(e)?
+                        } else {
+                            acc
+                        }
+                    }
+                });
+                Ok::<(), Error>(())
+            })();
+            if narrowed.is_some() {
+                solver.active_narrows.pop();
+            }
+            solve_arm?;
             solver.ribs.pop();
+
+            if case.guard().is_none() {
+                if pattern_is_catchall(solver, case.pat()) {
+                    remaining = Ty::Never;
+                } else if let Some(covered) = pattern_cover_type(solver, case.pat()) {
+                    remaining = solver.narrow_out(&remaining, &covered);
+                }
+            }
         }
 
         let body_ty = result.unwrap_or(Ty::Unit);
@@ -5052,11 +5346,24 @@ impl Solve for parse::Range {
                 ExprKind::Call(Call {
                     left: Expr::new(ExprKind::Ident(Ident::new("__range", at)), at),
                     arguments: vec![
-                        Argument { name: None, value: self.start.clone() },
-                        Argument { name: None, value: self.end.clone() },
                         Argument {
                             name: None,
-                            value: Expr::new(ExprKind::Literal(if self.inclusive { Literal::True } else { Literal::False }), at),
+                            value: self.start.clone(),
+                        },
+                        Argument {
+                            name: None,
+                            value: self.end.clone(),
+                        },
+                        Argument {
+                            name: None,
+                            value: Expr::new(
+                                ExprKind::Literal(if self.inclusive {
+                                    Literal::True
+                                } else {
+                                    Literal::False
+                                }),
+                                at,
+                            ),
                         },
                     ],
                 }),
@@ -5395,7 +5702,14 @@ fn pick_source_overload(
             _ => None,
         })
         .collect();
-    ambiguous_impls(solver, aid, name, &arg.value, &headers, call.left.location())?;
+    ambiguous_impls(
+        solver,
+        aid,
+        name,
+        &arg.value,
+        &headers,
+        call.left.location(),
+    )?;
     for (dec, sig) in &candidates {
         let Ty::Fn(f) = sig else { continue };
         let [_, operand] = f.parameters.as_slice() else {

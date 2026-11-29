@@ -148,6 +148,9 @@ pub struct Resolutions {
     /// field each argument fills, so the emitter builds the instance in field
     /// order after evaluating the arguments in source order.
     pub ctor_slots: FxHashMap<NodeId, Vec<usize>>,
+    /// Union field reads: access node -> `(member layout, field slot)` in
+    /// runtime-test order (mimas.union.field).
+    pub union_field_accesses: FxHashMap<NodeId, Vec<(AdtId, u32)>>,
     /// Each atom literal's layout (`mimas.atom.literal`): the `atom` variant,
     /// or the declared enum's variant it fits. Emit builds an instance of it.
     pub atom_layouts: FxIndexMap<NodeId, AdtId>,
@@ -573,7 +576,11 @@ impl From<Solver> for Resolutions {
                     Some(_) => continue,
                     None => name.clone(),
                 };
-                if solver.member_pact.get(&field.dec).is_some_and(|p| *p != pid) {
+                if solver
+                    .member_pact
+                    .get(&field.dec)
+                    .is_some_and(|p| *p != pid)
+                {
                     continue;
                 }
                 if let Some(&member) = solver.pact_members.get(&(pid, base))
@@ -604,14 +611,24 @@ impl From<Solver> for Resolutions {
             .filter(|(id, _)| solver.dec_to_native.contains_key(id))
             .find(|(_, dec)| dec.name == "__contract_fail")
             .map(|(id, _)| solver.dec_to_native[&id].id);
-        let cleanup_natives = solver.decs.iter()
-            .find(|(id, dec)| matches!(dec.name.as_str(), "__cleanup_register" | "__cleanup_promote")
-                && solver.dec_to_native.contains_key(id)
-                && solver.node_decs.values().any(|used| used == id))
+        let cleanup_natives = solver
+            .decs
+            .iter()
+            .find(|(id, dec)| {
+                matches!(
+                    dec.name.as_str(),
+                    "__cleanup_register" | "__cleanup_promote"
+                ) && solver.dec_to_native.contains_key(id)
+                    && solver.node_decs.values().any(|used| used == id)
+            })
             .and_then(|_| {
-                let native = |name: &str| solver.decs.iter()
-                    .find(|(id, dec)| dec.name == name && solver.dec_to_native.contains_key(id))
-                    .map(|(id, _)| solver.dec_to_native[&id].id);
+                let native = |name: &str| {
+                    solver
+                        .decs
+                        .iter()
+                        .find(|(id, dec)| dec.name == name && solver.dec_to_native.contains_key(id))
+                        .map(|(id, _)| solver.dec_to_native[&id].id)
+                };
                 Some((native("__cleanup_mark")?, native("__cleanup_take")?))
             });
         let echo_native = solver
@@ -824,6 +841,7 @@ impl From<Solver> for Resolutions {
                 .collect(),
             field_hints: solver.field_hints,
             ctor_slots: solver.ctor_slots,
+            union_field_accesses: solver.union_field_accesses,
             atom_layouts: solver.atoms.layouts,
             pact_ops: solver.pact_ops,
             multis,

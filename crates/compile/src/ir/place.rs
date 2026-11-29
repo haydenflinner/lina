@@ -1,11 +1,12 @@
 use crate::ir::{InstId, Ir, Local, Lower};
 use parse::{Access, AccessKind, Expr, ExprKind};
+use solve::components::AdtId;
 
 pub(crate) trait Place {
     fn place(&self, ir: &mut Ir) -> Option<PlaceTarget>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PlaceTarget {
     Variable(Local),
     /// A top-level `let` slot: an entry-body local, reachable from any body.
@@ -17,6 +18,11 @@ pub(crate) enum PlaceTarget {
     Field {
         receiver: InstId,
         slot: u32,
+    },
+    /// A common field on a union. Each member layout owns its own slot.
+    UnionField {
+        receiver: InstId,
+        accesses: Vec<(AdtId, u32)>,
     },
 }
 
@@ -31,6 +37,9 @@ impl PlaceTarget {
             PlaceTarget::Field { receiver, slot } => {
                 ir.current().get_field(receiver, slot, AccessKind::Direct)
             }
+            PlaceTarget::UnionField { receiver, accesses } => {
+                union_field_load(ir, receiver, &accesses)
+            }
         }
     }
 
@@ -40,8 +49,82 @@ impl PlaceTarget {
             PlaceTarget::Entry(variable) => ir.current().set_entry(variable, value),
             PlaceTarget::Index { array, index } => ir.current().set_index(array, index, value),
             PlaceTarget::Field { receiver, slot } => ir.current().set_field(receiver, slot, value),
+            PlaceTarget::UnionField { receiver, accesses } => {
+                union_field_store(ir, receiver, &accesses, value)
+            }
         }
     }
+}
+
+fn union_field_cases(
+    ir: &mut Ir,
+    accesses: &[(AdtId, u32)],
+    receiver: InstId,
+    mut on_match: impl FnMut(&mut crate::ir::BlockWriter<'_>, u32),
+) {
+    let merge = ir.push_block("union_field_place_merge");
+    let fallthrough = ir.push_block("union_field_place_fallback");
+    let cases: Vec<_> = accesses
+        .iter()
+        .enumerate()
+        .map(|(i, _)| ir.push_block(&format!("union_field_place_{i}")))
+        .collect();
+    ir.current()
+        .jump(*cases.first().expect("a union has a member"));
+    for (i, ((layout, slot), block)) in accesses.iter().zip(&cases).enumerate() {
+        let next = cases.get(i + 1).copied().unwrap_or(fallthrough);
+        ir.in_block(*block, |b| {
+            let tag = b.is_instance(receiver, *layout);
+            b.jump_if_false(tag, next);
+            on_match(b, *slot);
+            b.jump(merge);
+        });
+    }
+    ir.target(fallthrough);
+    ir.current().panic();
+    ir.target(merge);
+}
+
+fn union_field_load(ir: &mut Ir, receiver: InstId, accesses: &[(AdtId, u32)]) -> InstId {
+    // The branch helper above is statement-shaped. A load needs phi inputs, so
+    // spell the same dispatch with the values carried out.
+    let merge = ir.push_block("union_field_load_merge");
+    let fallthrough = ir.push_block("union_field_load_fallback");
+    let cases: Vec<_> = accesses
+        .iter()
+        .enumerate()
+        .map(|(i, _)| ir.push_block(&format!("union_field_load_{i}")))
+        .collect();
+    ir.current()
+        .jump(*cases.first().expect("a union has a member"));
+    let mut branches = Vec::new();
+    for (i, ((layout, slot), block)) in accesses.iter().zip(&cases).enumerate() {
+        let next = cases.get(i + 1).copied().unwrap_or(fallthrough);
+        ir.in_block(*block, |b| {
+            let tag = b.is_instance(receiver, *layout);
+            b.jump_if_false(tag, next);
+            let value = b.get_field(receiver, *slot, AccessKind::Direct);
+            let end = b.id();
+            b.jump(merge);
+            branches.push((end, value));
+        });
+    }
+    ir.target(fallthrough);
+    ir.current().panic();
+    ir.target(merge);
+    ir.current().phi(branches)
+}
+
+fn union_field_store(
+    ir: &mut Ir,
+    receiver: InstId,
+    accesses: &[(AdtId, u32)],
+    value: InstId,
+) -> InstId {
+    union_field_cases(ir, accesses, receiver, |b, slot| {
+        b.set_field(receiver, slot, value);
+    });
+    value
 }
 
 impl Place for Access {
@@ -93,6 +176,21 @@ impl Place for Expr {
                 return Some(PlaceTarget::Index { array, index });
             }
             return Some(PlaceTarget::Variable(local));
+        }
+        if let ExprKind::Access(Access::Dot { left, right, .. }) = self.kind() {
+            let recv = left.id();
+            let receiver = left.lower(ir)?;
+            if let Some(accesses) = ir.resolutions.union_field_accesses.get(&self.id()).cloned() {
+                return Some(PlaceTarget::UnionField { receiver, accesses });
+            }
+            let slot = match right.kind() {
+                ExprKind::Literal(parse::Literal::Int(i)) => u32::try_from(*i).unwrap(),
+                ExprKind::Ident(ident) => {
+                    u32::try_from(ir.field_index(recv, &ident.lexeme)).unwrap()
+                }
+                _ => unreachable!(),
+            };
+            return Some(PlaceTarget::Field { receiver, slot });
         }
         self.kind().place(ir)
     }

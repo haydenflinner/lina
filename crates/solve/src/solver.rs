@@ -1,18 +1,16 @@
 use crate::{
-    Error, Result, Unification, UnificationError,
+    Error, FxHashMap, FxHashSet, FxIndexMap, FxIndexSet, Result, Unification, UnificationError,
     components::*,
     errors::{
         AssignToConst, AssignToLoopVar, AssignToStringIndex, BareNullBinding, BoundNotSatisfied,
-        CheckIsNotCallable, ExtraTupleMembers, FieldNotFound, InvalidAssignTarget, InvalidPattern,
-        InvalidUseTarget, IteratingHere, MissingTupleMembers, MultipleConstDeclarations,
-        MultipleFnDeclarations,
-        MutateWhileIterating, NonConstantValue, NotAPact, NotFound, PactRequires, SelfOutOfContext,
-        ViaRequiresImpl, ViaSignatureMismatch, ExpectedUnitValue,
+        CheckIsNotCallable, ExpectedUnitValue, ExtraTupleMembers, FieldNotFound,
+        InvalidAssignTarget, InvalidPattern, InvalidUseTarget, IteratingHere, MissingTupleMembers,
+        MultipleConstDeclarations, MultipleFnDeclarations, MutateWhileIterating,
+        NarrowedAssignment, NonConstantValue, NotAPact, NotFound, PactRequires, SelfOutOfContext,
+        ViaRequiresImpl, ViaSignatureMismatch,
     },
     traits::*,
 };
-use crate::{FxHashMap, FxHashSet};
-use crate::{FxIndexMap, FxIndexSet};
 use api::{ApiAdt, ApiAdtKind, ApiEntry, ApiVariantFields, Library, NativeId};
 use miette::NamedSource;
 use parse::{
@@ -332,6 +330,14 @@ pub struct Solver {
     /// `Name(args…)` on a named-field struct: the field each argument fills,
     /// by the call's node (r[impl mimas.struct.positional]).
     pub(crate) ctor_slots: FxHashMap<NodeId, Vec<usize>>,
+    /// Expected types propagated to enum constructor expressions. A constructor
+    /// still widens to its enum by default; in a slot that names the variant
+    /// (directly or as a union member) it reads as the variant type.
+    pub(crate) constructor_hints: FxHashMap<NodeId, Ty>,
+    /// Union field reads: access node -> `(member layout, field slot)` in the
+    /// order emission tests them. Members store one named field at different
+    /// slots, so emit lowers the read to a short tag dispatch.
+    pub(crate) union_field_accesses: FxHashMap<NodeId, Vec<(AdtId, u32)>>,
     /// The same calls' field names, by argument: folding builds the struct
     /// literal from them (r[impl mimas.struct.positional]).
     pub(crate) ctor_names: FxHashMap<NodeId, Vec<String>>,
@@ -477,6 +483,10 @@ pub struct Solver {
     pub(crate) is_tests: FxHashMap<NodeId, Vec<AdtId>>,
     pub(crate) is_narrows: FxHashMap<NodeId, crate::unions::IsNarrow>,
     pub(crate) active_narrows: Vec<(DecId, Ty)>,
+    /// The head type a refutable pattern proves on its scrutinee (`Car` for
+    /// `Car { .. }`, `E::V` for that variant path), keyed by the pattern node.
+    /// Match solving uses it to narrow a stable scrutinee inside the arm.
+    pub(crate) pat_type_tests: FxHashMap<NodeId, Ty>,
     /// In-scope declared type params (`fn map<T, U>`, `impl Pair` re-entering `Pair<A, B>`),
     /// innermost last. `Ty::from_annotation` resolves a bare `T` through these before ribs,
     /// units, or builtins. Entries persist only for the duration of one item's solve.
@@ -605,6 +615,8 @@ impl Solver {
             dec_literals: FxHashSet::default(),
             dec_texts: FxHashMap::default(),
             ctor_slots: FxHashMap::default(),
+            constructor_hints: FxHashMap::default(),
+            union_field_accesses: FxHashMap::default(),
             ctor_names: FxHashMap::default(),
             field_hints: Vec::new(),
             computed_consts: Vec::new(),
@@ -640,6 +652,7 @@ impl Solver {
             is_tests: FxHashMap::default(),
             is_narrows: FxHashMap::default(),
             active_narrows: vec![],
+            pat_type_tests: FxHashMap::default(),
             alias_decs: FxHashMap::default(),
             alias_resolving: vec![],
             alias_ctor_depth: 0,
@@ -742,10 +755,10 @@ impl Solver {
         // slot write anywhere below the root breaks the walk the same
         // way `xs[i] =` does under `for r in &xs`.
         // r[impl mimas.for.place-iter-freeze]
-        if let Some(guard) = self.iter_guards.iter().find(|g| {
-            g.dec == dec
-                && (g.path == *path || (g.inplace && path.starts_with(&g.path)))
-        })
+        if let Some(guard) = self
+            .iter_guards
+            .iter()
+            .find(|g| g.dec == dec && (g.path == *path || (g.inplace && path.starts_with(&g.path))))
         {
             Err(MutateWhileIterating {
                 src: self.src(at),
@@ -814,7 +827,9 @@ impl Solver {
             }
             ExprKind::Ident(name) => {
                 let dec = self.ribs.resolve(name)?;
-                self.producer_roots.get(&dec).map(|(d, p, _)| (*d, p.clone()))
+                self.producer_roots
+                    .get(&dec)
+                    .map(|(d, p, _)| (*d, p.clone()))
             }
             _ => None,
         }
@@ -931,7 +946,10 @@ impl Solver {
                     let file = ast.own_stmts().first()?.location().file_id();
                     Some((
                         file,
-                        ast.page_marks().into_iter().map(|(s, n)| (s, n.to_string())).collect(),
+                        ast.page_marks()
+                            .into_iter()
+                            .map(|(s, n)| (s, n.to_string()))
+                            .collect(),
                     ))
                 })
                 .collect(),
@@ -1026,8 +1044,9 @@ impl Solver {
         lap("solve_bodies");
         // a bare name two included pages define, used where neither is the
         // use's own: name both spellings. r[impl mimas.region.bare]
-        if let Some((name, at, regions)) =
-            crate::components::regions::take_ambiguous().into_iter().next()
+        if let Some((name, at, regions)) = crate::components::regions::take_ambiguous()
+            .into_iter()
+            .next()
         {
             let spellings = regions
                 .iter()
@@ -2079,7 +2098,10 @@ impl Solver {
             Some(b) => b,
             None => {
                 let ty = owner.clone().normalized(self);
-                let sib = self.sibling_impls(pid, aid, &args, &ty).into_iter().next()?;
+                let sib = self
+                    .sibling_impls(pid, aid, &args, &ty)
+                    .into_iter()
+                    .next()?;
                 self.assoc_bindings.get(&(sib, aid, name)).cloned()?
             }
         };
@@ -2130,7 +2152,10 @@ impl Solver {
         // a fresh node id keeps it clear of every declared param's id
         // (and small: param names live in a vector indexed by id)
         let fresh = ParamId::from(parse::NodeId::new().index() as u32);
-        shared::name_param(fresh.index(), &format!("{owner}::{name}", owner = Ty::Param(owner)));
+        shared::name_param(
+            fresh.index(),
+            &format!("{owner}::{name}", owner = Ty::Param(owner)),
+        );
         self.assoc_of_param.insert((owner, item), fresh);
         self.assoc_owner.insert(fresh, (owner, item));
         fresh
@@ -2147,12 +2172,18 @@ impl Solver {
         match t {
             Ty::Anon(n) => Ty::Vid(*memo.entry(*n).or_insert_with(|| self.vid())),
             Ty::Array(v, len) => Ty::Array(Box::new(self.substitute_anons(v, memo)), *len),
-            Ty::Dict(k, v) => {
-                Ty::dict_of(self.substitute_anons(k, memo), self.substitute_anons(v, memo))
-            }
+            Ty::Dict(k, v) => Ty::dict_of(
+                self.substitute_anons(k, memo),
+                self.substitute_anons(v, memo),
+            ),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.substitute_anons(t, memo)).collect()),
             Ty::Union(ts) => Ty::union(ts.iter().map(|t| self.substitute_anons(t, memo)).collect()),
-            Ty::Alias(id, args) => Ty::Alias(*id, args.iter().map(|t| self.substitute_anons(t, memo)).collect()),
+            Ty::Alias(id, args) => Ty::Alias(
+                *id,
+                args.iter()
+                    .map(|t| self.substitute_anons(t, memo))
+                    .collect(),
+            ),
             Ty::Option(inner) => Ty::Option(Box::new(self.substitute_anons(inner, memo))),
             Ty::Result(inner) => Ty::Result(Box::new(self.substitute_anons(inner, memo))),
             Ty::Fn(h) => Ty::Fn(FnHeader::new(
@@ -2658,9 +2689,10 @@ impl Solver {
                         })
                         .collect();
                     let name = adt.name.clone();
-                    field_tys.iter().find_map(|t| walk(s, t, seen)).map(|why| {
-                        format!("a `{name}` holds a value that cannot be a key ({why})")
-                    })
+                    field_tys
+                        .iter()
+                        .find_map(|t| walk(s, t, seen))
+                        .map(|why| format!("a `{name}` holds a value that cannot be a key ({why})"))
                 }
                 _ => None,
             }
@@ -2809,7 +2841,9 @@ impl Solver {
             .collect();
         // a bound's arguments may name any param of the list, itself
         // included (`T: Add<Out = T>`)
-        let any_args = params.iter().any(|p| p.bounds.iter().any(|b| !b.is_plain()));
+        let any_args = params
+            .iter()
+            .any(|p| p.bounds.iter().any(|b| !b.is_plain()));
         if any_args {
             self.type_params.push(declared.iter().cloned().collect());
         }
@@ -2943,7 +2977,10 @@ impl Solver {
             Ty::Param(p) => self.param_bounds.get(p).is_some_and(|bounds| {
                 bounds.iter().any(|b| {
                     self.pact_closure(*b).into_iter().any(|q| {
-                        self.pacts[q].functions.get("iter").is_some_and(|(h, _)| one_receiver(h))
+                        self.pacts[q]
+                            .functions
+                            .get("iter")
+                            .is_some_and(|(h, _)| one_receiver(h))
                     })
                 })
             }),
@@ -3008,7 +3045,12 @@ impl Solver {
                     let me = Ty::Skolem(i);
                     let pins = pins
                         .iter()
-                        .map(|(n, t)| (n.clone(), Self::subst_pact_ty(t, &FxHashMap::default(), pid, &me)))
+                        .map(|(n, t)| {
+                            (
+                                n.clone(),
+                                Self::subst_pact_ty(t, &FxHashMap::default(), pid, &me),
+                            )
+                        })
                         .collect();
                     self.require_assoc.insert((i, req), pins);
                 }
@@ -3028,7 +3070,12 @@ impl Solver {
                     .filter_map(|c| self.require_assoc.get(&(c, req)).map(|p| (c, p.clone())))
                     .flat_map(|(c, p)| {
                         p.into_iter()
-                            .map(|(n, t)| (n, Self::subst_pact_ty(&t, &FxHashMap::default(), c, &target)))
+                            .map(|(n, t)| {
+                                (
+                                    n,
+                                    Self::subst_pact_ty(&t, &FxHashMap::default(), c, &target),
+                                )
+                            })
                             .collect::<Vec<_>>()
                     })
                     .collect();
@@ -3275,7 +3322,12 @@ impl Solver {
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(n, t)| (n, Self::subst_pact_ty(&t, &map, PactId::from(u32::MAX), &Ty::Unit)))
+                .map(|(n, t)| {
+                    (
+                        n,
+                        Self::subst_pact_ty(&t, &map, PactId::from(u32::MAX), &Ty::Unit),
+                    )
+                })
                 .collect();
             self.bound_obligations.push((ty.clone(), pact, at, pins));
         }
@@ -3292,7 +3344,12 @@ impl Solver {
             // a post is the one type std leaves out of `AbelianGroup` on
             // purpose: say why, and what a stream of posts is
             // r[impl mimas.group.affine.posts]
-            if !ok && matches!(crate::affine::kind(self, &ty), Some(crate::affine::Kind::Post)) {
+            if !ok
+                && matches!(
+                    crate::affine::kind(self, &ty),
+                    Some(crate::affine::Kind::Post)
+                )
+            {
                 return Err(crate::errors::AffineMisuse {
                     src: self.src(at),
                     at: at.into(),
@@ -3533,8 +3590,7 @@ impl Solver {
                     Err(crate::errors::MultiMethodAmbiguous {
                         src: self.src(mloc),
                         at: mloc.into(),
-                        earlier_at: (ploc.file_id == mloc.file_id)
-                            .then(|| (*ploc).into()),
+                        earlier_at: (ploc.file_id == mloc.file_id).then(|| (*ploc).into()),
                         name: self.decs[gdec].name.clone(),
                     })?
                 }
@@ -3580,7 +3636,10 @@ impl Solver {
     // r[impl mimas.impl.builtin-shape]
     pub(crate) fn enter_impl_shape(
         &mut self,
-        shape: &Option<(parse::components::Annotation, Vec<parse::components::TypeParam>)>,
+        shape: &Option<(
+            parse::components::Annotation,
+            Vec<parse::components::TypeParam>,
+        )>,
     ) -> Result<Option<Ty>> {
         let Some((ann, params)) = shape else {
             self.impl_shape = None;
@@ -3694,12 +3753,18 @@ impl Solver {
                 }
             },
             Ty::Array(v, len) => Ty::Array(Box::new(self.substitute_params(v, map)), *len),
-            Ty::Dict(k, v) => {
-                Ty::dict_of(self.substitute_params(k, map), self.substitute_params(v, map))
-            }
+            Ty::Dict(k, v) => Ty::dict_of(
+                self.substitute_params(k, map),
+                self.substitute_params(v, map),
+            ),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.substitute_params(t, map)).collect()),
             Ty::Union(ts) => Ty::union(ts.iter().map(|t| self.substitute_params(t, map)).collect()),
-            Ty::Alias(id, args) => Ty::Alias(*id, args.iter().map(|t| self.substitute_params(t, map)).collect()),
+            Ty::Alias(id, args) => Ty::Alias(
+                *id,
+                args.iter()
+                    .map(|t| self.substitute_params(t, map))
+                    .collect(),
+            ),
             Ty::Option(inner) => Ty::Option(Box::new(self.substitute_params(inner, map))),
             Ty::Result(inner) => Ty::Result(Box::new(self.substitute_params(inner, map))),
             Ty::Adt(aid, args) => Ty::Adt(
@@ -3860,6 +3925,53 @@ impl Solver {
         out
     }
 
+    /// A bare struct-name pattern (`Car =>`) is a type test when the name
+    /// resolves to a non-enum adt. This is the one place a pattern position
+    /// prefers a type reading over introducing a binding: lowercase names do
+    /// not resolve this way, and a local/type shadow keeps its ordinary meaning.
+    pub(crate) fn bare_type_pat_adt(&self, ident: &Ident) -> Option<AdtId> {
+        let dec = self.ribs.resolve(ident)?;
+        let DecKind::Adt(adt) = self.decs[dec].kind else {
+            return None;
+        };
+        (!self.adts[adt].flags.contains(AdtFlags::IS_ENUM)).then_some(adt)
+    }
+
+    fn solve_bare_type_pat(&mut self, pat: &Pat, adt: AdtId, ty: Ty, dynamic: bool) -> Result<()> {
+        let pat_src = self.src(pat.location());
+        let bad = |ty: &Ty| InvalidPattern {
+            src: pat_src.clone(),
+            at: pat.location().into(),
+            pattern: pat.to_string(),
+            ty: ty.to_string(),
+        };
+        let unify = |solver: &mut Solver, mut a: Ty, mut b: Ty, loc: Location| -> Result<()> {
+            a.fulfill_ty(&mut b, solver)
+                .map_err(|e| e.into_type_mismatch(solver, loc))
+        };
+        let ctor_ty = self.instantiated_adt(adt);
+        if !dynamic {
+            // On a union or option the pattern is a test for part of the
+            // value space, not a claim about the whole scrutinee. On one
+            // concrete struct this narrow is the type itself, so the ordinary
+            // exact case keeps the same unify.
+            let test = Ty::adt(adt);
+            let covered = self.narrow_in(&ty, &test);
+            if matches!(covered, Ty::Never) {
+                Err(bad(&ty))?
+            }
+            unify(self, covered, ctor_ty.clone(), pat.location())?;
+        }
+        let ctor_args = match ctor_ty.normalized(self) {
+            Ty::Adt(_, args) => args,
+            _ => vec![],
+        };
+        self.pat_type_tests
+            .insert(pat.id(), Ty::Adt(adt, ctor_args));
+        self.is_tests.insert(pat.id(), vec![adt]);
+        self.shadow_expr_ty(pat.id(), Ty::adt(adt), pat.location())
+    }
+
     /// Solves a match-arm pattern against the scrutinee type. Binds any names the pattern
     /// introduces into the current scope. Unifies literal/variant patterns with the scrutinee
     /// type.
@@ -3888,6 +4000,12 @@ impl Solver {
         };
 
         match pat.kind() {
+            PatKind::Ident(ident)
+                if ident.lexeme != "_" && self.bare_type_pat_adt(ident).is_some() =>
+            {
+                let adt = self.bare_type_pat_adt(ident).unwrap();
+                self.solve_bare_type_pat(pat, adt, ty, dynamic)
+            }
             PatKind::Ident(ident) if reuse && ident.lexeme != "_" => {
                 // the or-pattern already checked every alternative binds the same names, so the
                 // first alternative's dec is guaranteed present in this arm's rib.
@@ -3906,10 +4024,8 @@ impl Solver {
                 let _ = lit;
                 Ok(())
             }
-            PatKind::Literal(lit) => unify(
-                self,
-                ty,
-                match lit {
+            PatKind::Literal(lit) => {
+                let lit_ty = match lit {
                     parse::Literal::True | parse::Literal::False => Ty::Bool,
                     parse::Literal::Null => Ty::Null,
                     parse::Literal::Unit => Ty::Unit,
@@ -3917,9 +4033,21 @@ impl Solver {
                     parse::Literal::Int(_) | parse::Literal::Hex(_) => Ty::Int,
                     parse::Literal::Float(_) => Ty::Float,
                     _ => Ty::Vid(crate::components::Vid::UNKNOWN),
-                },
-                pat.location(),
-            ),
+                };
+                // On a union a literal is a runtime probe into the member of
+                // its own kind. It need not cover that whole member: `0` is a
+                // valid arm on `int | str`, while exhaustiveness still asks
+                // for the rest of `int`.
+                if matches!(ty.clone().normalized(self), Ty::Union(_)) {
+                    if matches!(self.narrow_in(&ty, &lit_ty), Ty::Never) {
+                        Err(bad(&ty))?
+                    }
+                    self.pat_type_tests.insert(pat.id(), lit_ty);
+                    Ok(())
+                } else {
+                    unify(self, ty, lit_ty, pat.location())
+                }
+            }
             PatKind::Tuple(pats) => {
                 let normalized = ty.normalized(self);
                 let Ty::Tuple(tys) = normalized else {
@@ -4033,24 +4161,12 @@ impl Solver {
                     })?,
                 };
 
-                // the pattern's own instantiation of the adt: unifying it against the scrutinee
+                // The pattern's own instantiation of the adt: unifying it against the scrutinee
                 // binds these fresh arg vids to the scrutinee's actual args (e.g. `int`), and
                 // `specialize` then plugs them into the variant's declared member types.
-                // a dynamic scrutinee (`any`) skips the unify — the pattern is a
+                // A dynamic scrutinee (`any`) skips the unify — the pattern is a
                 // runtime probe and the args stay the variant's declared types.
                 let ctor_ty = self.instantiated_adt(adt);
-                if !dynamic {
-                    unify(self, ty, ctor_ty.clone(), pat.location())?;
-                }
-                let ctor_args: Vec<Ty> = match &ctor_ty {
-                    // a dynamic scrutinee pins none of the adt's args — the
-                    // probe proves the variant, not its parameters, so bound
-                    // members stay `any` rather than lingering as vids
-                    Ty::Adt(_, args) if dynamic => vec![Ty::Any; args.len()],
-                    Ty::Adt(_, args) => args.clone(),
-                    _ => vec![],
-                };
-                let ctor_ty = ctor_ty.normalized(self);
                 let variant_key = variant_name
                     .unwrap_or_else(|| self.adts[adt].variants.keys().next().unwrap().clone());
                 let variant = self.adts[adt]
@@ -4061,6 +4177,30 @@ impl Solver {
                 // shadow the path with the layout adt id (per-variant for enums, the parent for
                 // non-enum structs) so IR can read it to emit IsInstance / GetField.
                 let layout = variant.layout().unwrap_or(adt);
+                if !dynamic {
+                    // On a union or option the pattern is a test for part of
+                    // the value space, not a claim about the whole scrutinee.
+                    // On one concrete adt this narrow is the variant/type
+                    // itself, and a variant layout fulfills its enum, so the
+                    // ordinary exact case keeps the same rule.
+                    let test = Ty::adt(layout);
+                    let covered = self.narrow_in(&ty, &test);
+                    if matches!(covered, Ty::Never) {
+                        Err(bad(&ty))?
+                    }
+                    unify(self, covered, ctor_ty.clone(), pat.location())?;
+                }
+                let ctor_ty = ctor_ty.normalized(self);
+                let ctor_args: Vec<Ty> = match &ctor_ty {
+                    // a dynamic scrutinee pins none of the adt's args — the
+                    // probe proves the variant, not its parameters, so bound
+                    // members stay `any` rather than lingering as vids
+                    Ty::Adt(_, args) if dynamic => vec![Ty::Any; args.len()],
+                    Ty::Adt(_, args) => args.clone(),
+                    _ => vec![],
+                };
+                self.pat_type_tests
+                    .insert(pat.id(), Ty::Adt(layout, ctor_args.clone()));
                 self.shadow_expr_ty(path.id(), Ty::adt(layout), path.location())?;
                 match (pat.kind(), variant) {
                     (PatKind::Variant(_), _) => Ok(()),
@@ -4098,6 +4238,37 @@ impl Solver {
 
 // Internal impls
 impl Solver {
+    /// Remember the slot type a constructor expression is checked against.
+    /// Only the constructor arm reads the hint; other expressions ignore it.
+    pub(crate) fn hint_constructor(&mut self, expr: &parse::Expr, ty: &Ty) {
+        match expr.kind() {
+            ExprKind::Call(call)
+                if matches!(
+                    call.left.kind(),
+                    ExprKind::Access(Access::DoubleColon { .. })
+                ) =>
+            {
+                self.constructor_hints.insert(expr.id(), ty.clone());
+            }
+            ExprKind::Access(Access::DoubleColon { .. }) => {
+                self.constructor_hints.insert(expr.id(), ty.clone());
+            }
+            ExprKind::Grouping(grouping) => self.hint_constructor(&grouping.inner, ty),
+            _ => {}
+        }
+    }
+
+    /// Does a slot type admit this variant layout as the value the expression
+    /// itself produces? Options look through their non-null half.
+    pub(crate) fn slot_names_layout(&self, ty: &Ty, layout: AdtId) -> bool {
+        match ty.clone().normalized(self) {
+            Ty::Option(inner) => self.slot_names_layout(&inner, layout),
+            other => self.closed_members(&other).into_iter().any(|member| {
+                matches!(member.normalized(self), Ty::Adt(adt, _) | Ty::Identity(adt, _) if adt == layout)
+            }),
+        }
+    }
+
     /// The locals that live in a capture cell: each one an assignment
     /// re-stores by name and a closure captures. A closure the generator
     /// desugar builds runs once, so its capture alone does not count. Every
@@ -4120,7 +4291,16 @@ impl Solver {
         println!("{}", crate::utils::Printer::stmt(stmt));
         match stmt.kind() {
             StmtKind::Assignment(Assignment { left, right, op }) => {
-                if self.subscript_assignment(stmt.id(), &Assignment { left: left.clone(), right: right.clone(), op: *op })? { return Ok(()); }
+                if self.subscript_assignment(
+                    stmt.id(),
+                    &Assignment {
+                        left: left.clone(),
+                        right: right.clone(),
+                        op: *op,
+                    },
+                )? {
+                    return Ok(());
+                }
                 fn find_root(left: &Expr) -> std::result::Result<&Ident, Location> {
                     match left.kind() {
                         ExprKind::Ident(ident) => Ok(ident),
@@ -4153,6 +4333,20 @@ impl Solver {
                 // `x = v` doesn't *read* x, but the grades pass needs the target's dec to
                 // count the store -- same lookup as every other ident site
                 self.node_decs.insert(root.id, dec_id);
+
+                // A branch that narrowed `x` type-checks later reads against
+                // the narrower type. Rebinding the whole name inside that
+                // region would either break those reads or silently end the
+                // narrowing, so stage 1 refuses it outright.
+                if matches!(left.kind(), ExprKind::Ident(_))
+                    && self.active_narrows.iter().any(|(dec, _)| *dec == dec_id)
+                {
+                    Err(NarrowedAssignment {
+                        src: self.src(left.location()),
+                        at: left.location().into(),
+                        name: root.lexeme.clone(),
+                    })?
+                }
 
                 // `t[0] = 7` on a tuple: a tuple is not written in place, so
                 // say how to build the new one instead of a list mismatch
@@ -4206,7 +4400,10 @@ impl Solver {
                     self.assigned_locals.insert(dec_id);
                     if let Some((_, crossed)) = self.ribs.resolve_with_closures(root) {
                         for closure in crossed {
-                            self.closure_captures.entry(closure).or_default().insert(dec_id);
+                            self.closure_captures
+                                .entry(closure)
+                                .or_default()
+                                .insert(dec_id);
                         }
                     }
                 }
@@ -4356,13 +4553,23 @@ impl Solver {
                                     // `p += q` on two posts, `p *= k` on one
                                     // r[impl mimas.group.affine.add-posts]
                                     if let Some(op) = op.or(match *op_orig {
-                                        parse::AssignmentOp::StarEqual => Some(parse::EvaluationOp::Multiply),
-                                        parse::AssignmentOp::SlashEqual => Some(parse::EvaluationOp::Divide),
+                                        parse::AssignmentOp::StarEqual => {
+                                            Some(parse::EvaluationOp::Multiply)
+                                        }
+                                        parse::AssignmentOp::SlashEqual => {
+                                            Some(parse::EvaluationOp::Divide)
+                                        }
                                         _ => None,
                                     }) {
                                         let place_n = place.clone().normalized(self);
                                         let right_n = right.query(self)?.normalized(self);
-                                        if let Some(e) = crate::affine::binary(self, op, &place_n, &right_n, left.location()) {
+                                        if let Some(e) = crate::affine::binary(
+                                            self,
+                                            op,
+                                            &place_n,
+                                            &right_n,
+                                            left.location(),
+                                        ) {
                                             return Err(e);
                                         }
                                     }
@@ -4612,7 +4819,8 @@ impl Solver {
                             expected_ty: expected.clone(),
                         });
                         self.control_flow.enter();
-                        // r[impl mimas.record.context] a literal the body yields fills the return type
+                        // r[impl mimas.record.context] a literal the body yields fills the return
+                        // type
                         self.hint_records(body, &expected);
                         let body_ty = body.query(self)?;
                         self.fn_stack.pop();
@@ -4689,7 +4897,10 @@ impl Solver {
                 }) =>
             {
                 let is_value = |d: DecId| {
-                    matches!(self.decs[d].kind, DecKind::Local | DecKind::Global | DecKind::LoopVar)
+                    matches!(
+                        self.decs[d].kind,
+                        DecKind::Local | DecKind::Global | DecKind::LoopVar
+                    )
                 };
                 if let Some(d) = self.ribs.resolve_skipping(ident, is_value) {
                     self.check_vis(d, expr.location())?;
@@ -4703,7 +4914,10 @@ impl Solver {
                     src: self.src(expr.location()),
                     at: expr.location().into(),
                     name: ident.lexeme.clone(),
-                    help: Some(format!("`{}` is a value here; a `::` path starts at a module or a type", ident.lexeme)),
+                    help: Some(format!(
+                        "`{}` is a value here; a `::` path starts at a module or a type",
+                        ident.lexeme
+                    )),
                 }
                 .into())
             }
@@ -5618,8 +5832,7 @@ impl Solver {
                     DecKind::Item { .. } => match solver.const_items.get(&dec) {
                         Some(item) => {
                             if self.seen.insert(dec) {
-                                let (fx, reasons) =
-                                    solver.computed_effects(&item.body, self.seen);
+                                let (fx, reasons) = solver.computed_effects(&item.body, self.seen);
                                 self.fx |= fx;
                                 self.reasons.extend(reasons);
                             }
@@ -5989,8 +6202,7 @@ impl Solver {
         // below fixes `self` to `__Place<Self>`, so the `Self` fix would fight
         // it. `Self` resolves to the impl target inside the annotation either
         // way. r[impl mimas.inout.self]
-        let inout_self =
-            ident.is_receiver() && matches!(annotation, Some(Annotation::Inout(..)));
+        let inout_self = ident.is_receiver() && matches!(annotation, Some(Annotation::Inout(..)));
         if ident.is_receiver()
             && !inout_self
             && let Some(mut target) = self.impl_target_ty()
@@ -6015,10 +6227,7 @@ impl Solver {
                 let inner = if ident.is_receiver()
                     && let Some(aid) = self.impl_target()
                 {
-                    Annotation::Ty(Ident::new(
-                        self.adts[aid].name.clone(),
-                        kw.location,
-                    ))
+                    Annotation::Ty(Ident::new(self.adts[aid].name.clone(), kw.location))
                 } else {
                     *inner
                 };
@@ -6623,11 +6832,9 @@ fn is_int_literal(expr: &Expr) -> bool {
 /// after (`50px@word` for a direction with no glyph). An unresolved
 /// name that is a direction word gets that note as its help.
 fn direction_help(name: &str) -> Option<String> {
-    shared::units::direction(name).map(|_| {
-        match shared::units::builtin_direction_glyph(name) {
-            Some(g) => format!("directions follow their operand — write `x{g}`, not `{name} x`"),
-            None => format!("directions follow their operand — write `x@{name}`, not `{name} x`"),
-        }
+    shared::units::direction(name).map(|_| match shared::units::builtin_direction_glyph(name) {
+        Some(g) => format!("directions follow their operand — write `x{g}`, not `{name} x`"),
+        None => format!("directions follow their operand — write `x@{name}`, not `{name} x`"),
     })
 }
 

@@ -21,6 +21,7 @@ pub trait Query: Located {
         // r[impl mimas.record.context]
         if let Some(expr) = self.contract_expr() {
             solver.hint_records(expr, &ty);
+            solver.hint_constructor(expr, &ty);
         }
         let mut found = self.query(solver)?.normalized(solver);
         let mut ty = ty.normalized(solver);
@@ -146,11 +147,7 @@ impl Query for Expr {
                             let place_member = match self.kind() {
                                 ExprKind::Access(access @ Access::Dot { .. }) => Some(access),
                                 ExprKind::Access(access @ Access::Square { .. })
-                                    if solver
-                                        .subscript_target(self)
-                                        .ok()
-                                        .flatten()
-                                        .is_none() =>
+                                    if solver.subscript_target(self).ok().flatten().is_none() =>
                                 {
                                     Some(access)
                                 }
@@ -162,8 +159,12 @@ impl Query for Expr {
                                     .is_place_type(&ty.clone().normalized(solver))
                                     .is_some()
                             {
-                                return solver
-                                    .place_field_read(self.id(), access, ty, self.location());
+                                return solver.place_field_read(
+                                    self.id(),
+                                    access,
+                                    ty,
+                                    self.location(),
+                                );
                             }
                             Ok(ty)
                         })

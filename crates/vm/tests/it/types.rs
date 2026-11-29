@@ -188,3 +188,235 @@ test_vm!(
      fn gcount(x: GMaybeCars<GCar>) -> int { if x == null { 0 } else { 1 } }",
     "gcount(null)" => Int(0),
 );
+
+// Type arms narrow the scrutinee inside their own arm, and the named members
+// together exhaust the union. r[verify mimas.union.match]
+test_vm!(
+    union_match_type_arms_narrow_and_exhaust,
+    "struct MACar { wheels: int }
+     struct MATruck { axles: int }
+     type MAVehicle = MACar | MATruck
+     fn mawheels(v: MAVehicle) -> int {
+       match v {
+         MACar => v.wheels,
+         MATruck => v.axles,
+       }
+     }",
+    "mawheels(MACar { wheels = 4 })" => Int(4),
+    "mawheels(MATruck { axles = 2 })" => Int(2),
+);
+
+// A plain binding after a type arm binds the union difference that remains.
+// r[verify mimas.union.match]
+test_vm!(
+    union_match_binder_after_type_arm_gets_difference,
+    "struct MBCar { wheels: int }
+     struct MBTruck { axles: int }
+     struct MBBike { bells: int }
+     type MBVehicle = MBCar | MBTruck | MBBike
+     type MBHeavy = MBVehicle - MBBike
+     fn mbheavy(h: MBHeavy) -> int { if h is MBCar { 10 } else { 20 } }
+     fn mbrest(v: MBVehicle) -> int {
+       match v {
+         MBBike => 0,
+         rest => mbheavy(rest),
+       }
+     }",
+    "mbrest(MBBike { bells = 1 })" => Int(0),
+    "mbrest(MBCar { wheels = 4 })" => Int(10),
+    "mbrest(MBTruck { axles = 2 })" => Int(20),
+);
+
+// A named-member match with no catch-all must cover every union member.
+// r[verify mimas.union.match-exhaustive]
+test_fail!(
+    union_match_reports_missing_member,
+    "struct MCCar { wheels: int }
+     struct MCTruck { axles: int }
+     struct MCBike { bells: int }
+     type MCVehicle = MCCar | MCTruck | MCBike
+     fn mcmissing(v: MCVehicle) -> int {
+       match v {
+         MCCar => 1,
+         MCTruck => 2,
+       }
+     }"
+);
+
+// A type arm outside the scrutinee union is a type error, not an unreachable
+// runtime branch. r[verify mimas.union.match]
+test_fail!(
+    union_match_rejects_unrelated_type_arm,
+    "struct MDCar { wheels: int }
+     struct MDTruck { axles: int }
+     struct MDBike { bells: int }
+     type MDVehicle = MDCar | MDTruck
+     fn mdimpossible(v: MDVehicle) -> int {
+       match v {
+         MDBike => 0,
+         MDCar => 1,
+         MDTruck => 2,
+       }
+     }"
+);
+
+// Struct patterns test their type before reading fields on a union.
+// r[verify mimas.union.match]
+test_vm!(
+    union_match_struct_patterns_test_then_bind_fields,
+    "struct MSCar { wheels: int }
+     struct MSTruck { axles: int }
+     type MSVehicle = MSCar | MSTruck
+     fn msread(v: MSVehicle) -> int {
+       match v {
+         MSCar { wheels } => wheels,
+         MSTruck { axles } => axles,
+       }
+     }",
+    "msread(MSCar { wheels = 4 })" => Int(4),
+    "msread(MSTruck { axles = 2 })" => Int(2),
+);
+
+// `T | null` is an option outside the match, while its member arms still
+// narrow the non-null value inside the arm. r[verify mimas.union.match]
+test_vm!(
+    union_option_match_takes_null_and_member_arms,
+    "struct MOCar { wheels: int }
+     struct MOTruck { axles: int }
+     type MOVehicle = MOCar | MOTruck | null
+     fn moread(v: MOVehicle) -> int {
+       match v {
+         null => 0,
+         MOCar => v.wheels,
+         MOTruck => v.axles,
+       }
+     }",
+    "moread(null)" => Int(0),
+    "moread(MOCar { wheels = 4 })" => Int(4),
+    "moread(MOTruck { axles = 2 })" => Int(2),
+);
+
+// Enum variants are union members and variant arms exhaust them.
+// r[verify mimas.union.exhaustive]
+test_vm!(
+    union_of_enum_variants_matches_variant_arms,
+    "enum MEKind { MEA(int), MEB(int) }
+     type MEOne = MEKind::MEA | MEKind::MEB
+     fn mevalue(v: MEOne) -> int {
+       match v {
+         MEKind::MEA(n) => n,
+         MEKind::MEB(n) => n + 10,
+       }
+     }",
+    "mevalue(MEKind::MEA(2))" => Int(2),
+    "mevalue(MEKind::MEB(2))" => Int(12),
+);
+
+// A literal arm is a probe on its primitive member, not a type error on the
+// whole union. r[verify mimas.union.match]
+test_vm!(
+    union_match_literal_arms_probe_primitive_members,
+    "type MLVal = int | str
+     fn mlread(v: MLVal) -> int {
+       match v {
+         0 => 10,
+         1 => 11,
+         _ => 12,
+       }
+     }",
+    "mlread(0)" => Int(10),
+    "mlread(1)" => Int(11),
+    "mlread(\"x\")" => Int(12),
+);
+
+// When the proven branch returns, the rest of the block sees the negative
+// narrow. r[verify mimas.union.narrow.exit]
+test_vm!(
+    union_early_return_narrows_rest_of_block,
+    "type MXVal = int | str
+     fn mxread(x: MXVal) -> int {
+       if x is str { return 0 }
+       x
+     }",
+    "mxread(7)" => Int(7),
+    "mxread(\"x\")" => Int(0),
+);
+
+// Rebinding the narrowed name inside the proven region would make later
+// narrowed reads unsound. r[verify mimas.union.narrow.stable]
+test_fail!(
+    union_narrowed_binding_cannot_be_reassigned,
+    "type MAVal = int | str
+     fn mutatenarrow(x: MAVal) -> int {
+       if x is int { x = 4; }
+       0
+     }"
+);
+
+// `#A | #B` is a closed atom set. Literals in that slot carry their one
+// atom's type, and atom arms exhaust the set. r[verify mimas.union.atoms]
+test_vm!(
+    union_atom_set_injects_matches_and_narrows,
+    "type AInCall = #In | #Call
+     fn aclass(x: AInCall) -> int {
+       match x {
+         #In => 1,
+         #Call => 2,
+       }
+     }
+     fn anarrow(x: AInCall) -> int { if x is #In { 1 } else { 2 } }",
+    "aclass(#In)" => Int(1),
+    "aclass(#Call)" => Int(2),
+    "anarrow(#Call)" => Int(2),
+);
+
+// An atom outside a closed set is not a member merely because every atom
+// shares the open `atom` enum at runtime. r[verify mimas.union.atoms]
+test_fail!(
+    union_atom_set_rejects_atom_outside_set,
+    "type AInCall2 = #In | #Call
+     fn aclass2(x: AInCall2) -> int { if x is #In { 1 } else { 2 } }
+     aclass2(#None)"
+);
+
+// A common field reads through each member's own slot; the layouts chosen
+// here put `x` in different positions. r[verify mimas.union.field]
+test_vm!(
+    union_common_field_reads_each_member_slot,
+    "struct FCar { wheels: int, x: int }
+     struct FTruck { x: int, axles: int }
+     type FVehicle = FCar | FTruck
+     fn fx(v: FVehicle) -> int { v.x }",
+    "fx(FCar { wheels = 4, x = 10 })" => Int(10),
+    "fx(FTruck { x = 20, axles = 2 })" => Int(20),
+);
+
+// The same common-field rule reaches struct enum variants once narrowing or
+// injection has put their layouts in the union. r[verify mimas.union.field]
+test_vm!(
+    union_common_field_reads_variant_layouts,
+    "enum VImg { VRect { x: int, w: int }, VEllipse { x: int, h: int }, VCam }
+     type VHolder = VImg::VRect | VImg::VEllipse
+     fn vx(h: VHolder) -> int { h.x }
+     fn vroute(img: VImg) -> int {
+       match img {
+         VImg::VRect { x, .. } => vx(img),
+         VImg::VEllipse { x, .. } => vx(img),
+         VImg::VCam => 0,
+       }
+     }",
+    "vroute(VImg::VRect { x = 3, w = 4 })" => Int(3),
+    "vroute(VImg::VEllipse { x = 5, h = 6 })" => Int(5),
+);
+
+// A common-field write stores through the member layout the value actually
+// carries. r[verify mimas.union.field]
+test_vm!(
+    union_common_field_writes_each_member_slot,
+    "struct WCar { wheels: int, x: int }
+     struct WTruck { x: int, axles: int }
+     type WVehicle = WCar | WTruck
+     fn wset(v: WVehicle) -> int { v.x = 7; v.x }",
+    "wset(WCar { wheels = 4, x = 10 })" => Int(7),
+    "wset(WTruck { x = 20, axles = 2 })" => Int(7),
+);

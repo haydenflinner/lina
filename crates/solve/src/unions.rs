@@ -9,7 +9,7 @@ use crate::{
     errors::{InvalidUnionMember, RecursiveAlias, UnionArity, UnionOverlap},
     traits::HoistCtx,
 };
-use parse::{components::Annotation, Ident};
+use parse::{Ident, components::Annotation};
 use shared::{AliasId, Location};
 
 /// One transparent `type` declaration. The stored expansion keeps the alias's
@@ -48,14 +48,20 @@ pub(crate) fn hoist_alias(alias: &parse::item::TypeAlias, mut ctx: HoistCtx<'_>)
     );
     ctx.solver.alias_decs.insert(dec, aid);
     ctx.solver.ribs.module_mut().insert(alias.name.clone(), dec);
-    ctx.solver.export_item(&alias.name.lexeme, &crate::components::regions::of(alias.name.location), dec);
+    ctx.solver.export_item(
+        &alias.name.lexeme,
+        &crate::components::regions::of(alias.name.location),
+        dec,
+    );
     ctx.note_dec(dec)?;
     Ok(())
 }
 
 impl Solver {
     pub(crate) fn alias_of_ident(&self, ident: &Ident) -> Option<AliasId> {
-        self.ribs.resolve(ident).and_then(|d| self.alias_decs.get(&d).copied())
+        self.ribs
+            .resolve(ident)
+            .and_then(|d| self.alias_decs.get(&d).copied())
     }
 
     pub(crate) fn alias_of_dec(&self, dec: DecId) -> Option<AliasId> {
@@ -88,13 +94,17 @@ impl Solver {
                 }
                 .into());
             }
-            return Ok(Ty::Alias(aid, args.unwrap_or_else(|| self.alias_param_args(aid))));
+            return Ok(Ty::Alias(
+                aid,
+                args.unwrap_or_else(|| self.alias_param_args(aid)),
+            ));
         }
 
         if self.type_aliases[aid].expansion.is_none() {
             let rec = self.type_aliases[aid].clone();
             self.alias_resolving.push(aid);
-            self.type_params.push(rec.type_params.iter().cloned().collect());
+            self.type_params
+                .push(rec.type_params.iter().cloned().collect());
             let annotation = rec.annotation.clone();
             let found = Ty::from_annotation(annotation, self);
             self.type_params.pop();
@@ -104,7 +114,11 @@ impl Solver {
         }
 
         let template = self.type_aliases[aid].expansion.clone().unwrap();
-        let params: Vec<_> = self.type_aliases[aid].type_params.iter().map(|(_, p)| *p).collect();
+        let params: Vec<_> = self.type_aliases[aid]
+            .type_params
+            .iter()
+            .map(|(_, p)| *p)
+            .collect();
         let args = args.unwrap_or_else(|| self.alias_param_args(aid));
         if args.len() != params.len() {
             return Err(UnionArity {
@@ -196,7 +210,10 @@ impl Solver {
             }
         }
         for (i, member) in dedup.iter().enumerate() {
-            if matches!(member, Ty::Any | Ty::Pacts(_) | Ty::Param(_) | Ty::Result(_) | Ty::Never | Ty::Unit) {
+            if matches!(
+                member,
+                Ty::Any | Ty::Pacts(_) | Ty::Param(_) | Ty::Result(_) | Ty::Never | Ty::Unit
+            ) {
                 return Err(InvalidUnionMember {
                     src: self.src(at),
                     at: at.into(),
@@ -227,13 +244,22 @@ impl Solver {
             }
         }
         let union = Ty::union(dedup);
-        Ok(if optional { Ty::Option(Box::new(union)) } else { union })
+        Ok(if optional {
+            Ty::Option(Box::new(union))
+        } else {
+            union
+        })
     }
-    /// Expand an enum into its variant layout types; every other type is its
-    /// own closed member set. This is the stage-1 difference-type domain.
-    fn closed_members(&self, ty: &Ty) -> Vec<Ty> {
+    /// Expand a closed type into the runtime-distinguishable members narrowing
+    /// can remove one at a time. A union member that is itself an enum expands
+    /// to that enum's variant layouts; every other type is its own member set.
+    /// This is the stage-1 difference-type domain too.
+    pub(crate) fn closed_members(&self, ty: &Ty) -> Vec<Ty> {
         match ty.clone().normalized(self) {
-            Ty::Union(ms) => ms,
+            Ty::Union(ms) => ms
+                .into_iter()
+                .flat_map(|member| self.closed_members(&member))
+                .collect(),
             Ty::Adt(aid, args) | Ty::Identity(aid, args)
                 if self.adts[aid].flags.contains(AdtFlags::IS_ENUM) =>
             {
@@ -274,7 +300,10 @@ impl Solver {
                     };
                     name == ident.lexeme
                         || name.rsplit("::").next() == Some(ident.lexeme.as_str())
-                        || left_ident.as_deref().and_then(|l| name.strip_prefix(&format!("{l}::"))) == Some(ident.lexeme.as_str())
+                        || left_ident
+                            .as_deref()
+                            .and_then(|l| name.strip_prefix(&format!("{l}::")))
+                            == Some(ident.lexeme.as_str())
                 })
                 .cloned()
                 .map(Ok)
@@ -305,26 +334,59 @@ impl Solver {
         Ok(Ty::union(members))
     }
 
-    /// Remove values answering `test` from `scrut`. Runtime tags are the
-    /// stage-1 discrimination mechanism, so this works for primitives,
-    /// nominal adts, enum layouts, and unions of them.
-    pub(crate) fn narrow_out(&self, scrut: &Ty, test: &Ty) -> Ty {
+    /// Keep only the values of `scrut` that can answer `test`. Runtime tags
+    /// are the stage-1 discrimination mechanism. An option's positive half is
+    /// its inner type: the successful test already proves the value non-null.
+    pub(crate) fn narrow_in(&self, scrut: &Ty, test: &Ty) -> Ty {
+        let scrut = scrut.clone().normalized(self);
+        if let Ty::Option(inner) = scrut {
+            return self.narrow_in(&inner, test);
+        }
+        if matches!(scrut, Ty::Any) {
+            return test.clone();
+        }
         let test_ids = self.runtime_ids(test);
-        let members = match scrut.clone().normalized(self) {
-            Ty::Union(ms) => ms,
-            other => vec![other],
-        };
-        let kept: Vec<_> = members
+        let kept: Vec<_> = self
+            .closed_members(&scrut)
+            .into_iter()
+            .filter(|m| {
+                let ids = self.runtime_ids(m);
+                ids.iter().any(|id| test_ids.contains(id))
+            })
+            .collect();
+        if kept.is_empty() {
+            Ty::Never
+        } else {
+            Ty::union(kept)
+        }
+    }
+
+    /// Remove values answering `test` from `scrut`. Null remains possible on
+    /// an option: `(Car | Truck)?` minus `Car` is `Truck?`, not `Never`.
+    pub(crate) fn narrow_out(&self, scrut: &Ty, test: &Ty) -> Ty {
+        let scrut = scrut.clone().normalized(self);
+        if let Ty::Option(inner) = scrut {
+            return match self.narrow_out(&inner, test) {
+                Ty::Never => Ty::Null,
+                inner => Ty::Option(Box::new(inner)),
+            };
+        }
+        if matches!(scrut, Ty::Any) {
+            return scrut;
+        }
+        let test_ids = self.runtime_ids(test);
+        let kept: Vec<_> = self
+            .closed_members(&scrut)
             .into_iter()
             .filter(|m| {
                 let ids = self.runtime_ids(m);
                 !ids.iter().any(|id| test_ids.contains(id))
             })
             .collect();
-        if kept.len() == 1 && !matches!(scrut, Ty::Union(_)) {
-            return Ty::Never;
+        if kept.is_empty() {
+            Ty::Never
+        } else {
+            Ty::union(kept)
         }
-        Ty::union(kept)
     }
-
 }
