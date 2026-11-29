@@ -3973,6 +3973,44 @@ impl Solve for Ident {
     }
 }
 
+/// Read `x == null` / `x != null` as a narrowing test on a stable local.
+/// Null is not a union member, so this stays separate from `is`: the useful
+/// fact is whether an option's outer null half remains possible.
+fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)> {
+    let ExprKind::Equality(eq) = condition.kind() else {
+        return None;
+    };
+    if !matches!(eq.op, EqualityOp::Equal | EqualityOp::NotEqual) {
+        return None;
+    }
+    let left_null = matches!(eq.left.kind(), ExprKind::Literal(Literal::Null));
+    let right_null = matches!(eq.right.kind(), ExprKind::Literal(Literal::Null));
+    let value = match (left_null, right_null) {
+        (true, false) => &eq.right,
+        (false, true) => &eq.left,
+        _ => return None,
+    };
+    let ident = value.as_ident()?;
+    let dec = solver.ribs.resolve(ident)?;
+    let stable = matches!(solver.decs[dec].kind, DecKind::Local | DecKind::LoopVar)
+        || ident.lexeme == "self";
+    if !stable {
+        return None;
+    }
+    let scrut = solver.node_ty(value.id())?.normalized(solver);
+    let nonnull = match scrut.clone() {
+        Ty::Option(inner) => *inner,
+        Ty::Null => Ty::Never,
+        other => other,
+    };
+    let (positive, negative) = if matches!(eq.op, EqualityOp::Equal) {
+        (Ty::Null, nonnull)
+    } else {
+        (nonnull, Ty::Null)
+    };
+    Some((dec, positive, negative))
+}
+
 impl Solve for If {
     fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         if let Some(binding) = self.binding.as_ref() {
@@ -3990,6 +4028,7 @@ impl Solve for If {
                 .is_narrows
                 .get(&self.condition.id())
                 .map(|n| (n.dec, n.positive.clone(), n.negative.clone())),
+            ExprKind::Equality(_) => null_test_narrow(solver, &self.condition),
             _ => None,
         };
         if let Some((dec, positive, _)) = &narrow {
@@ -4042,15 +4081,18 @@ impl Solve for If {
             .control_flow
             .push(Flow::Potential { positive, negative });
 
-        // Early-exit narrowing: when the proven branch cannot finish and
-        // there is no else, reaching the rest of this block means the test
-        // failed. Keep the negative narrowing until the enclosing block
-        // truncates its narrowing region.
-        if self.else_expr.is_none()
-            && solver.control_flow.quantify(&positive) == Quantification::Universal
-            && let Some((dec, _, negative)) = &narrow
-        {
-            solver.active_narrows.push((*dec, negative.clone()));
+        // Early-exit narrowing: when one branch cannot finish, reaching the
+        // rest of this block means execution came through the other branch.
+        // This holds with or without an `else`; the join's flow facts say
+        // which side can still fall through.
+        if let Some((dec, positive_ty, negative_ty)) = &narrow {
+            let positive_exits = solver.control_flow.quantify(&positive) == Quantification::Universal;
+            let negative_exits = solver.control_flow.quantify(&negative) == Quantification::Universal;
+            if positive_exits && !negative_exits {
+                solver.active_narrows.push((*dec, negative_ty.clone()));
+            } else if negative_exits && !positive_exits {
+                solver.active_narrows.push((*dec, positive_ty.clone()));
+            }
         }
 
         if self.binding.is_some() {

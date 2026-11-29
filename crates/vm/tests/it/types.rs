@@ -353,6 +353,41 @@ test_fail!(
      }"
 );
 
+// An exiting branch narrows the continuation to the other side of the
+// test even when the test had an `else`. r[verify mimas.union.narrow.flow]
+test_vm!(
+    union_if_else_exit_narrows_after_join,
+    "type JVal = int | str
+     fn wantsstr(s: str) -> int { 1 }
+     fn negflow(x: JVal) -> int {
+       if x is str { return 0 } else { 10 }
+       x
+     }
+     fn posflow(x: JVal) -> int {
+       if x is int { return 0 } else { 10 }
+       wantsstr(x)
+     }",
+    "negflow(7)" => Int(7),
+    "negflow(\"x\")" => Int(0),
+    "posflow(7)" => Int(0),
+    "posflow(\"x\")" => Int(1),
+);
+
+// Equality with null narrows a stable option binding in both directions.
+// r[verify mimas.union.narrow.null]
+test_vm!(
+    union_null_equality_narrows_option,
+    "fn nonnull(x: int?) -> int { if x != null { x + 1 } else { 0 } }
+     fn afterreturn(x: int?) -> int {
+       if x == null { return 0 }
+       x + 1
+     }",
+    "nonnull(4)" => Int(5),
+    "nonnull(null)" => Int(0),
+    "afterreturn(4)" => Int(5),
+    "afterreturn(null)" => Int(0),
+);
+
 // `#A | #B` is a closed atom set. Literals in that slot carry their one
 // atom's type, and atom arms exhaust the set. r[verify mimas.union.atoms]
 test_vm!(
