@@ -1578,3 +1578,53 @@ fn use_page_granting_must_share_the_line() {
     };
     assert!(host.grants.is_none());
 }
+
+// r[verify mimas.use.page.embed]
+#[test]
+fn embed_page_is_a_host_include_in_place() {
+    let (ast, errors) = crate::tests::utils::parse("embed \"slide-2\" granting { rng };");
+    assert!(errors.is_empty(), "{errors:?}");
+    let StmtKind::Item(item) = super::utils::file_stmts(&ast)[0].kind() else {
+        panic!("expected an item")
+    };
+    let ItemKind::Use(Use::Host(host)) = item.kind() else {
+        panic!("expected a host use")
+    };
+    assert!(host.embed);
+    assert_eq!(host.name, "slide-2");
+    assert_eq!(host.grants_fx(), Some(shared::Fx::RNG));
+    assert_eq!(
+        format!("{}", Use::Host(host.clone())),
+        "embed \"slide-2\" granting { rng };"
+    );
+    let (ast, errors) = crate::tests::utils::parse("use \"kit\";");
+    assert!(errors.is_empty(), "{errors:?}");
+    let StmtKind::Item(item) = super::utils::file_stmts(&ast)[0].kind() else {
+        panic!("expected an item")
+    };
+    let ItemKind::Use(Use::Host(host)) = item.kind() else {
+        panic!("expected a host use")
+    };
+    assert!(!host.embed, "a `use` line imports");
+}
+
+// r[verify mimas.use.page.embed]
+#[test]
+fn embed_stays_an_ordinary_name_elsewhere() {
+    // contextual: no quoted name right after it, no include
+    for src in [
+        "let embed = 1\nembed + 2",
+        "fn embed(s: str) -> str { s }\nembed(\"x\")",
+        "let embed = 1\nembed\n\"x\"",
+    ] {
+        let (ast, errors) = crate::tests::utils::parse(src);
+        assert!(errors.is_empty(), "{src}: {errors:?}");
+        assert!(
+            !super::utils::file_stmts(&ast).iter().any(|s| matches!(
+                s.kind(),
+                StmtKind::Item(i) if matches!(i.kind(), ItemKind::Use(_))
+            )),
+            "{src}"
+        );
+    }
+}
