@@ -274,6 +274,27 @@ test_fail!(
      let u: (int?, int?) = t;"
 );
 
+// and a list literal takes each entry into the slot's element type —
+// `[u]` of `u: T::New` fills `[T]` (mimas.union.invariant's literal
+// clause), even though a *named* `[T::New]` must not fit `[T]`.
+test_success!(
+    list_literal_injects_each_entry,
+    "enum T { New { x: int }, Old { x: int } }
+     fn f(u: T::New) -> [T] {
+        let a: [T] = [u];
+        a
+     }"
+);
+test_fail!(
+    named_list_does_not_inject_entries,
+    "enum T { New { x: int }, Old { x: int } }
+     fn f(u: T::New) -> [T] {
+        let xs = [u];
+        let a: [T] = xs;
+        a
+     }"
+);
+
 // a `.member` on a `T?` names the unwrap spellings, not "has no fields"
 // r[verify mimas.option.access]
 #[test]

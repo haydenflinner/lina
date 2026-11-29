@@ -4839,10 +4839,46 @@ impl Solve for Literal {
             };
             Ok(ty)
         }
+        // a literal member taken into its slot's own position: hints flow in
+        // and the member's type must fulfill the position's — but the length
+        // contract is the *owning* slot's, so a ragged `[float; 2]` row inside
+        // a `[[..]]` literal defers to runtime exactly as it did when the
+        // whole literal unified at once (`fulfill_ty` would check the member's
+        // own contract and error early)
+        fn inject_member(v: &Expr, want: &Ty, solver: &mut Solver) -> Result<()> {
+            solver.hint_records(v, want);
+            solver.hint_constructor(v, want);
+            let mut found = v.query(solver)?.normalized(solver);
+            let mut want = want.clone().normalized(solver);
+            Unification::unify(&mut found, &mut want, solver)
+                .and_then(|s| s.commit(solver))
+                .map_err(|e| e.into_type_mismatch(solver, v.location()))
+        }
         Ok(match self {
             // literals stay growable `[T]` in the type; their exact length is a
             // `lens` fact consulted where a sized slot wants it
-            Literal::Array(exprs) => Ty::array(assemble(exprs.iter().collect(), solver)?),
+            Literal::Array(exprs) => {
+                // a list literal in a list-typed slot takes each entry into
+                // the element type — `[u]` of `u: T::New` fills `[T]` by
+                // injecting `u` at its own position, the way a tuple literal
+                // fills `(T, …)` per member. Only the literal gets this: a
+                // named `[T::New]` still does not fit `[T]`, same
+                // per-element rule as tuples (mimas.union.invariant).
+                let elem_hint = solver
+                    .record_hints
+                    .get(&_id)
+                    .cloned()
+                    .map(|t| t.normalized(solver));
+                match elem_hint {
+                    Some(inner) => {
+                        for item in exprs {
+                            inject_member(item, &inner, solver)?;
+                        }
+                        Ty::array(inner)
+                    }
+                    None => Ty::array(assemble(exprs.iter().collect(), solver)?),
+                }
+            }
             Literal::Struct(StructLiteral { name, fields, base }) => {
                 let (adt, variant, layout) = match name.kind() {
                     ExprKind::Access(Access::DoubleColon { left, right }) => {
@@ -5107,7 +5143,7 @@ impl Solve for Literal {
                     && elems.len() == members.len()
                 {
                     for (v, e) in members.iter().zip(elems) {
-                        v.fulfill_ty(e.clone(), solver)?;
+                        inject_member(v, e, solver)?;
                     }
                     return Ok(Ty::Tuple(elems.clone()));
                 }

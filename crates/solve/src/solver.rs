@@ -5229,6 +5229,13 @@ impl Solver {
                     },
                     _ => return,
                 };
+                // the literal's own node learns the slot's element type so
+                // `Literal::Array` can take each entry into it (a named
+                // `[U]` still must not fit `[T]` -- only the literal's
+                // per-member injection is allowed)
+                self.record_hints
+                    .entry(expr.id())
+                    .or_insert_with(|| inner.clone());
                 for item in items {
                     self.hint_records(item, &inner);
                 }
