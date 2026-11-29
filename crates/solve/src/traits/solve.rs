@@ -526,8 +526,15 @@ fn unary_dispatch(
     // `x: T`, a law's `__Law`): the pact's `neg` owns the operator, as for
     // binary ops
     // r[impl mimas.pact.unary]
+    let union_pacts = match ty {
+        Ty::Union(members) => {
+            let pids = union_common_pacts(solver, members);
+            (!pids.is_empty()).then_some(pids)
+        }
+        _ => None,
+    };
     if !is_primitive(ty)
-        && let Some(pids) = solver.pacts_of(ty)
+        && let Some(pids) = solver.pacts_of(ty).or(union_pacts)
     {
         return Ok(pact_unary_dispatch(solver, id, name, ty, &pids));
     }
@@ -4115,6 +4122,48 @@ fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)
     Some((dec, positive, negative))
 }
 
+/// The narrowing facts a boolean condition proves when it has outcome
+/// `truth`. Composite short-circuit operators are asymmetric: `&&` proves
+/// both sides when true but nothing single-sided when false, while `||`
+/// proves both sides false when false but nothing single-sided when true.
+/// Negation swaps the outcome. r[impl mimas.union.narrow]
+fn condition_narrows(solver: &Solver, condition: &Expr, truth: bool) -> Vec<(DecId, Ty)> {
+    match condition.kind() {
+        ExprKind::Grouping(group) => condition_narrows(solver, &group.inner, truth),
+        ExprKind::Unary(unary) if unary.op == UnaryOp::Not => {
+            condition_narrows(solver, &unary.right, !truth)
+        }
+        ExprKind::Logical(logical) => match (logical.op, truth) {
+            (LogicalOp::And, true) => {
+                let mut out = condition_narrows(solver, &logical.left, true);
+                out.extend(condition_narrows(solver, &logical.right, true));
+                out
+            }
+            (LogicalOp::Or, false) => {
+                let mut out = condition_narrows(solver, &logical.left, false);
+                out.extend(condition_narrows(solver, &logical.right, false));
+                out
+            }
+            _ => Vec::new(),
+        },
+        _ => {
+            let narrow = match condition.kind() {
+                ExprKind::Is(_) => solver
+                    .is_narrows
+                    .get(&condition.id())
+                    .map(|n| (n.dec, n.positive.clone(), n.negative.clone())),
+                ExprKind::Equality(_) => null_test_narrow(solver, condition),
+                _ => None,
+            };
+            narrow
+                .map(|(dec, positive, negative)| {
+                    vec![(dec, if truth { positive } else { negative })]
+                })
+                .unwrap_or_default()
+        }
+    }
+}
+
 impl Solve for If {
     fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         if let Some(binding) = self.binding.as_ref() {
@@ -4127,28 +4176,24 @@ impl Solve for If {
             self.condition.fulfill_ty(Ty::Bool, solver)?;
         }
 
-        let narrow = match self.condition.kind() {
-            ExprKind::Is(_) => solver
-                .is_narrows
-                .get(&self.condition.id())
-                .map(|n| (n.dec, n.positive.clone(), n.negative.clone())),
-            ExprKind::Equality(_) => null_test_narrow(solver, &self.condition),
-            _ => None,
-        };
-        if let Some((dec, positive, _)) = &narrow {
-            solver.active_narrows.push((*dec, positive.clone()));
+        let positive_narrows = condition_narrows(solver, &self.condition, true);
+        let negative_narrows = condition_narrows(solver, &self.condition, false);
+        let positive_narrow_len = solver.active_narrows.len();
+        for (dec, ty) in &positive_narrows {
+            solver.active_narrows.push((*dec, ty.clone()));
         }
         solver.control_flow.enter();
         let positive_ty = self.main_body.query(solver)?;
         let positive = solver.control_flow.exit();
-        if narrow.is_some() {
-            solver.active_narrows.pop();
-        }
+        solver
+            .active_narrows
+            .truncate(positive_narrow_len);
 
         // Ensure the branches match, or coercse an option.
         let (ty, negative) = if let Some(else_expr) = self.else_expr.as_ref() {
-            if let Some((dec, _, negative)) = &narrow {
-                solver.active_narrows.push((*dec, negative.clone()));
+            let negative_narrow_len = solver.active_narrows.len();
+            for (dec, ty) in &negative_narrows {
+                solver.active_narrows.push((*dec, ty.clone()));
             }
             solver.control_flow.enter();
             // an error *inside* the else arm is real -- only a failure to unify the
@@ -4166,9 +4211,9 @@ impl Solve for If {
                 positive_ty.clone()
             };
             let flow = solver.control_flow.exit();
-            if narrow.is_some() {
-                solver.active_narrows.pop();
-            }
+            solver
+                .active_narrows
+                .truncate(negative_narrow_len);
             (ty, flow)
         } else {
             // If there's no else then the main body must be ()
@@ -4189,14 +4234,17 @@ impl Solve for If {
         // rest of this block means execution came through the other branch.
         // This holds with or without an `else`; the join's flow facts say
         // which side can still fall through.
-        if let Some((dec, positive_ty, negative_ty)) = &narrow {
-            let positive_exits = solver.control_flow.quantify(&positive) == Quantification::Universal;
-            let negative_exits = solver.control_flow.quantify(&negative) == Quantification::Universal;
-            if positive_exits && !negative_exits {
-                solver.active_narrows.push((*dec, negative_ty.clone()));
-            } else if negative_exits && !positive_exits {
-                solver.active_narrows.push((*dec, positive_ty.clone()));
-            }
+        let positive_exits = solver.control_flow.quantify(&positive) == Quantification::Universal;
+        let negative_exits = solver.control_flow.quantify(&negative) == Quantification::Universal;
+        let carry: &[(DecId, Ty)] = if positive_exits && !negative_exits {
+            negative_narrows.as_slice()
+        } else if negative_exits && !positive_exits {
+            positive_narrows.as_slice()
+        } else {
+            &[]
+        };
+        for (dec, ty) in carry {
+            solver.active_narrows.push((*dec, ty.clone()));
         }
 
         if self.binding.is_some() {
@@ -5022,7 +5070,18 @@ pub(crate) fn struct_fields(
 impl Solve for Logical {
     fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
         self.left.fulfill_ty(Ty::Bool, solver)?;
-        self.right.fulfill_ty(Ty::Bool, solver)?;
+        // The right side runs only on one truth outcome of the left: true
+        // for `&&`, false for `||`. Carry those proven narrows while solving
+        // it, so `x != null && x > 0` reads the second `x` as non-null.
+        let truth = self.op == LogicalOp::And;
+        let proven = condition_narrows(solver, &self.left, truth);
+        let narrow_len = solver.active_narrows.len();
+        for (dec, ty) in proven {
+            solver.active_narrows.push((dec, ty));
+        }
+        let result = self.right.fulfill_ty(Ty::Bool, solver);
+        solver.active_narrows.truncate(narrow_len);
+        result?;
         Ok(Ty::Bool)
     }
 }
@@ -5897,7 +5956,17 @@ fn pact_binary_dispatch(
     location: Location,
 ) -> Result<Option<Ty>> {
     for (recv_ty, name, arg, swap) in [(lhs, names.0, right, false), (rhs, names.1, left, true)] {
-        let Some(pids) = solver.pacts_of(recv_ty) else {
+        // A union operator dispatches when every runtime member shares the
+        // operator pact. The unwrapped value then uses the same implementer
+        // chain as a pact-typed operand. r[impl mimas.union.method]
+        let common = match recv_ty {
+            Ty::Union(members) => {
+                let pids = union_common_pacts(solver, members);
+                (!pids.is_empty()).then_some(pids)
+            }
+            _ => None,
+        };
+        let Some(pids) = solver.pacts_of(recv_ty).or(common) else {
             continue;
         };
         // each pact that declares the name, with its overload group: `T:
@@ -5920,6 +5989,20 @@ fn pact_binary_dispatch(
             .flat_map(|(pid, keys)| keys.into_iter().map(move |k| (pid, k)))
         {
             let (header, _) = solver.pacts[&pid].functions[&key].clone();
+            // `Self` as a later parameter would mean `A + A` for one member
+            // and `B + B` for another, while the union only proves that the
+            // two operands are each *some* member. Skip that overload; a
+            // `Self` return is sound because every such result remains in
+            // the receiver union.
+            if matches!(recv_ty, Ty::Union(_))
+                && header
+                    .parameters
+                    .iter()
+                    .skip(usize::from(header.is_method))
+                    .any(|p| p.ty.contains_skolem())
+            {
+                continue;
+            }
             let Ty::Fn(f) = solver.instantiate_pact_fn(&header, recv_ty) else {
                 continue;
             };

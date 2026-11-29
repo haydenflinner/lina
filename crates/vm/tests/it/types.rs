@@ -520,3 +520,90 @@ test_fail!(
      fn announce(x: PL) -> str { x.label() }
      fn forward(u: PU) -> str { announce(u) }"
 );
+
+// `&&` carries the left test's proven truth into the right operand and
+// into the branch. r[verify mimas.union.narrow]
+test_vm!(
+    union_null_and_narrows_right_operand,
+    "fn andread(x: int?) -> int {
+       if x != null && x > 0 { x } else { 0 }
+     }
+     fn orread(x: int?) -> int {
+       if x == null || x < 0 { 0 } else { x }
+     }",
+    "andread(3)" => Int(3),
+    "andread(null)" => Int(0),
+    "orread(-2)" => Int(0),
+    "orread(4)" => Int(4),
+);
+
+// An `||` whose proven branch exits leaves both tests false, so the
+// remaining union is the difference of both. r[verify mimas.union.narrow]
+test_vm!(
+    union_or_exit_narrows_both_false,
+    "type LNVal = int | str | bool
+     fn lnread(x: LNVal) -> bool {
+       if x is int || x is str { return false }
+       x
+     }",
+    "lnread(true)" => Bool(true),
+    "lnread(3)" => Bool(false),
+    "lnread(\"x\")" => Bool(false),
+);
+
+// Negation swaps the narrowing branches of a type test.
+// r[verify mimas.union.narrow]
+test_vm!(
+    union_not_is_swaps_narrowing,
+    "type NTVal = int | str
+     fn ntread(x: NTVal) -> int {
+       if !(x is int) { return 0 }
+       x
+     }",
+    "ntread(4)" => Int(4),
+    "ntread(\"x\")" => Int(0),
+);
+
+// An operator whose pact every member implements dispatches to the runtime
+// member. r[verify mimas.union.method]
+test_vm!(
+    union_operator_dispatches_shared_pact,
+    "pact Scalable { fn mul(self, n: int) -> int; }
+     struct OA { x: int }
+     struct OB { x: int }
+     impl Scalable for OA { fn mul(self, n: int) -> int { self.x * n + 1 } }
+     impl Scalable for OB { fn mul(self, n: int) -> int { self.x * n + 2 } }
+     type OU = OA | OB
+     fn scale(u: OU, n: int) -> int { u * n }",
+    "scale(OA { x = 3 }, 4)" => Int(13),
+    "scale(OB { x = 3 }, 4)" => Int(14),
+);
+
+// A unary operator uses the same shared-pact dispatch.
+// r[verify mimas.union.method]
+test_vm!(
+    union_unary_operator_dispatches_shared_pact,
+    "pact Negable { fn neg(self) -> int; }
+     struct NA { x: int }
+     struct NB { x: int }
+     impl Negable for NA { fn neg(self) -> int { 0 - self.x } }
+     impl Negable for NB { fn neg(self) -> int { 0 - (self.x * 2) } }
+     type NU = NA | NB
+     fn negate(u: NU) -> int { -u }",
+    "negate(NA { x = 3 })" => Int(-3),
+    "negate(NB { x = 3 })" => Int(-6),
+);
+
+// A `Self` operand would let different runtime members meet inside one
+// member's implementation, so the union operator does not apply.
+// r[verify mimas.union.method]
+test_fail!(
+    union_operator_rejects_a_self_typed_operand,
+    "pact AddSelf { fn add(self, rhs: Self) -> int; }
+     struct SA { x: int }
+     struct SB { x: int }
+     impl AddSelf for SA { fn add(self, rhs: SA) -> int { self.x + rhs.x } }
+     impl AddSelf for SB { fn add(self, rhs: SB) -> int { self.x + rhs.x } }
+     type SU = SA | SB
+     fn add(u: SU, v: SU) -> int { u + v }"
+);
