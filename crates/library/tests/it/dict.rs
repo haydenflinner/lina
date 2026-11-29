@@ -483,6 +483,24 @@ fn checker_refuses_mutable_and_function_keys() {
     }
 }
 
+// r[verify mimas.union.equality]
+test_run!(
+    union_keys_use_their_member_values,
+    r#"type Keyu = int | str
+       let d: {Keyu: int} = {:}
+       d[1] = 10
+       d["one"] = 11"#,
+    "d[1]!" => "10",
+    r#"d["one"]!"# => "11",
+);
+
+// r[verify mimas.union.equality]
+#[test]
+fn a_union_key_is_refused_when_one_member_is_mutable() {
+    let e = error_text("type Keyu = [int] | str\nlet d: {Keyu: int} = {:};");
+    assert!(e.contains("cannot be a dict key") && e.contains("use a tuple"), "{e}");
+}
+
 // r[verify mimas.dict.key.runtime]
 #[test]
 fn run_time_refuses_nan_keys() {

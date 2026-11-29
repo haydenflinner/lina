@@ -2678,6 +2678,10 @@ impl Solver {
                 Ty::Fn(_) => Some("a function has no equality a key could use".into()),
                 Ty::Unit => Some("`()` holds no value to key by".into()),
                 Ty::Tuple(members) => members.iter().find_map(|m| walk(s, m, seen)),
+                // A union key is only as stable as its least stable member:
+                // the value enters unwrapped, so the dict cannot tell which
+                // member type the writer meant. r[impl mimas.union.equality]
+                Ty::Union(members) => members.iter().find_map(|m| walk(s, m, seen)),
                 Ty::Option(inner) => walk(s, &inner, seen),
                 // `Self` in an impl is the adt itself
                 Ty::Adt(aid, _) | Ty::Identity(aid, _) => {
