@@ -255,7 +255,7 @@ fn init() -> W {
 // One-way platforms: you fall onto tops, never bump a side or a head —
 // which is exactly the world the solver models.
 fn tick(w: W, inp: Input, evs: [Ev]) -> W {
-    cov::hit(256); if cov::dec(20, cov::begin(20) && (cov::cond(20, 0, cov::pass(257, inp.held.contains("r"))))) { cov::hit(258); return cov::pass(259, init()); }
+    cov::hit(256); if cov::dec(20, cov::begin(20) && (cov::cond(20, 0, cov::pass(257, inp.held.contains(Key::R))))) { cov::hit(258); return cov::pass(259, init()); }
     cov::hit(260); let dt = inp.dt;
     cov::hit(261); let lv = cov::pass(262, w.lv);
     cov::hit(263); let px = cov::pass(264, w.px); cov::hit(265); let py = cov::pass(266, w.py);
@@ -265,15 +265,15 @@ fn tick(w: W, inp: Input, evs: [Ev]) -> W {
     cov::hit(275); let t = cov::pass(276, w.t) + dt;
 
     // run
-    cov::hit(277); if cov::dec(21, cov::begin(21) && (cov::cond(21, 0, cov::pass(278, inp.held.contains("arrowleft"))) || cov::cond(21, 1, cov::pass(279, inp.held.contains("a"))))) {
+    cov::hit(277); if cov::dec(21, cov::begin(21) && (cov::cond(21, 0, cov::pass(278, inp.held.contains(Key::ArrowLeft))) || cov::cond(21, 1, cov::pass(279, inp.held.contains(Key::A))))) {
         cov::hit(280); vx = (vx - ACCEL * dt).max(-RUN); cov::hit(281); face = -1.0;
-    } else if cov::dec(22, cov::begin(22) && (cov::cond(22, 0, cov::pass(282, inp.held.contains("arrowright"))) || cov::cond(22, 1, cov::pass(283, inp.held.contains("d"))))) {
+    } else if cov::dec(22, cov::begin(22) && (cov::cond(22, 0, cov::pass(282, inp.held.contains(Key::ArrowRight))) || cov::cond(22, 1, cov::pass(283, inp.held.contains(Key::D))))) {
         cov::hit(284); vx = (vx + ACCEL * dt).min(RUN); cov::hit(285); face = 1.0;
     } else {
         cov::hit(286); vx = vx * (1.0 - 10.0Hz * dt);
     }
     // jump
-    cov::hit(287); if cov::dec(23, cov::begin(23) && (cov::cond(23, 0, grounded) && (cov::cond(23, 1, cov::pass(288, inp.held.contains("arrowup"))) || cov::cond(23, 2, cov::pass(289, inp.held.contains(" "))) || cov::cond(23, 3, cov::pass(290, inp.held.contains("w")))))) {
+    cov::hit(287); if cov::dec(23, cov::begin(23) && (cov::cond(23, 0, grounded) && (cov::cond(23, 1, cov::pass(288, inp.held.contains(Key::ArrowUp))) || cov::cond(23, 2, cov::pass(289, inp.held.contains(Key::Space))) || cov::cond(23, 3, cov::pass(290, inp.held.contains(Key::W)))))) {
         cov::hit(291); vy = -JUMP_V; cov::hit(292); grounded = false;
         cov::hit(293); music::sfx(cov::pass(294, sfxJump()));
     }

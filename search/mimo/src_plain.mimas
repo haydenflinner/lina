@@ -255,7 +255,7 @@ fn init() -> W {
 // One-way platforms: you fall onto tops, never bump a side or a head —
 // which is exactly the world the solver models.
 fn tick(w: W, inp: Input, evs: [Ev]) -> W {
-    if inp.held.contains("r") { return init(); }
+    if inp.held.contains(Key::R) { return init(); }
     let dt = inp.dt;
     let lv = w.lv;
     let px = w.px; let py = w.py;
@@ -265,15 +265,15 @@ fn tick(w: W, inp: Input, evs: [Ev]) -> W {
     let t = w.t + dt;
 
     // run
-    if inp.held.contains("arrowleft") || inp.held.contains("a") {
+    if inp.held.contains(Key::ArrowLeft) || inp.held.contains(Key::A) {
         vx = (vx - ACCEL * dt).max(-RUN); face = -1.0;
-    } else if inp.held.contains("arrowright") || inp.held.contains("d") {
+    } else if inp.held.contains(Key::ArrowRight) || inp.held.contains(Key::D) {
         vx = (vx + ACCEL * dt).min(RUN); face = 1.0;
     } else {
         vx = vx * (1.0 - 10.0Hz * dt);
     }
     // jump
-    if grounded && (inp.held.contains("arrowup") || inp.held.contains(" ") || inp.held.contains("w")) {
+    if grounded && (inp.held.contains(Key::ArrowUp) || inp.held.contains(Key::Space) || inp.held.contains(Key::W)) {
         vy = -JUMP_V; grounded = false;
         music::sfx(sfxJump());
     }

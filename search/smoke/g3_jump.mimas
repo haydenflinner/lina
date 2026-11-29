@@ -43,14 +43,14 @@ fn tick(w: W, inp: Input, evs: [Ev]) -> W {
     let face = w.face;
     let t = w.t + dt;
 
-    if inp.held.contains("arrowleft") || inp.held.contains("a") {
+    if inp.held.contains(Key::ArrowLeft) || inp.held.contains(Key::A) {
         vx = (vx - ACCEL * dt).max(-RUN); face = -1.0;
-    } else if inp.held.contains("arrowright") || inp.held.contains("d") {
+    } else if inp.held.contains(Key::ArrowRight) || inp.held.contains(Key::D) {
         vx = (vx + ACCEL * dt).min(RUN); face = 1.0;
     } else {
         vx = vx * (1.0 - 10.0Hz * dt);
     }
-    if grounded && (inp.held.contains("arrowup") || inp.held.contains(" ") || inp.held.contains("w")) {
+    if grounded && (inp.held.contains(Key::ArrowUp) || inp.held.contains(Key::Space) || inp.held.contains(Key::W)) {
         vy = -JUMP_V; grounded = false;
     }
     vy = (vy + GRAV * dt).min(TERM);
