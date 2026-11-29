@@ -143,6 +143,12 @@ pub struct Solver {
     /// lives in a capture cell (`Solver::capture_cells`).
     /// r[impl mimas.closure.capture-cell]
     pub(crate) assigned_locals: FxHashSet<DecId>,
+    /// Locals lent whole by `&x`: the write-back's position is the call, so
+    /// a captured one always gets a cell.
+    pub(crate) lent_locals: FxHashSet<DecId>,
+    /// What the grades walk learned about captures and writes (`None` before
+    /// it runs). r[impl mimas.closure.capture-cell]
+    pub(crate) capture_flow: Option<crate::grades::CaptureFlow>,
     /// The pact whose `impl` block is hoisting its members, if any (C3).
     pub(crate) hoisting_pact: Option<PactId>,
     /// `S::default()` calls a field-default rewrite made: the memberwise
@@ -554,6 +560,8 @@ impl Solver {
             closure_captures: FxIndexMap::default(),
             run_once_closures: FxHashSet::default(),
             assigned_locals: FxHashSet::default(),
+            lent_locals: FxHashSet::default(),
+            capture_flow: None,
             hoisting_pact: None,
             plain_default_calls: FxHashSet::default(),
             for_ranges: FxHashSet::default(),
@@ -4285,19 +4293,46 @@ impl Solver {
         }
     }
 
-    /// The locals that live in a capture cell: each one an assignment
-    /// re-stores by name and a closure captures. A closure the generator
-    /// desugar builds runs once, so its capture alone does not count. Every
-    /// other local, captured or not, stays a plain register, so reading it
-    /// costs what it did before closures captured by reference.
+    /// The locals that live in a capture cell: each one a closure captures
+    /// and a write to it can run after that closure was made (see
+    /// `grades::CaptureFlow`). A closure the generator desugar builds runs
+    /// once, so its capture alone does not count. Every other local stays a
+    /// plain register, so reading it costs what it did before closures
+    /// captured by reference: a local written only before any closure
+    /// captures it is copied into the closure with its final value.
     /// r[impl mimas.closure.capture-cell]
     pub(crate) fn capture_cells(&self) -> FxHashSet<DecId> {
+        self.capture_cells_with(self.capture_flow.as_ref())
+    }
+
+    /// `capture_cells` against `flow`. With no flow (the walk did not run),
+    /// every written capture gets a cell.
+    pub(crate) fn capture_cells_with(
+        &self,
+        flow: Option<&crate::grades::CaptureFlow>,
+    ) -> FxHashSet<DecId> {
         let mut out = FxHashSet::default();
         for (closure, decs) in &self.closure_captures {
             if self.run_once_closures.contains(closure) {
                 continue;
             }
-            out.extend(decs.iter().filter(|d| self.assigned_locals.contains(d)));
+            for &d in decs {
+                if !self.assigned_locals.contains(&d) {
+                    continue;
+                }
+                let boxed = match flow {
+                    None => true,
+                    Some(f) => {
+                        self.lent_locals.contains(&d)
+                            || !f.seen_closures.contains(closure)
+                            || !f.seen_writes.contains(&d)
+                            || f.boxed.contains(&d)
+                    }
+                };
+                if boxed {
+                    out.insert(d);
+                }
+            }
         }
         out
     }

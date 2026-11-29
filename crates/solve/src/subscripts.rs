@@ -1004,6 +1004,7 @@ impl Solver {
                 // r[impl mimas.closure.capture-inout]
                 if matches!(self.decs[dec].kind, DecKind::Local) {
                     self.assigned_locals.insert(dec);
+                    self.lent_locals.insert(dec);
                     for closure in crossed {
                         self.closure_captures.entry(closure).or_default().insert(dec);
                     }

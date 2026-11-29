@@ -47,6 +47,8 @@ pub struct Ir {
     /// The shapes f-string holes render by (`__shown(value, i)` names the
     /// `i`th), shipped on `Program::hole_shapes` (r[impl mimas.display.one]).
     pub hole_shapes: Vec<shared::units::Shape>,
+    /// The builtin `__Cell<T>` struct a capture cell is an instance of.
+    pub(crate) cell_adt: Option<solve::components::AdtId>,
 }
 
 impl Ir {
@@ -54,7 +56,9 @@ impl Ir {
         let root = Body::new();
         let mut bodies = IdVec::new();
         bodies.push(root);
+        let cell_adt = resolutions.cell_adt;
         Self {
+            cell_adt,
             bodies,
             resolutions,
             intrinsics,
@@ -358,15 +362,14 @@ impl Ir {
         }
         let value = self.current().get_local(local);
         if self.is_cell(dec) {
-            let zero = self.current().constant(crate::Constant::Int(0));
-            return self.current().get_index(value, zero, parse::AccessKind::Direct);
+            return self.current().get_field(value, 0, parse::AccessKind::Direct);
         }
         value
     }
 
-    /// Does `dec` live in a capture cell: a local that some assignment writes and a closure
-    /// captures. Its register holds a one-slot list, the cell, and every body that names
-    /// `dec` (its home and each closure that captures it) holds the same list.
+    /// Does `dec` live in a capture cell (`Resolutions::capture_cells`). Its register holds
+    /// the cell, an instance of the builtin `__Cell<T>`, and every body that names `dec`
+    /// (its home and each closure that captures it) holds the same instance.
     /// r[impl mimas.closure.capture-cell]
     pub(crate) fn is_cell(&self, dec: DecId) -> bool {
         self.resolutions.capture_cells.contains(&dec)
@@ -381,11 +384,11 @@ impl Ir {
         self.current().set_local(local, value);
     }
 
-    /// A capture cell holding `value`: a one-slot list.
+    /// A capture cell holding `value`: a `__Cell` instance, so its reads and writes are the
+    /// struct field ops std's `Cell` uses, with no bound check.
     pub(crate) fn new_cell(&mut self, value: InstId) -> InstId {
-        let cell = self.current().new_array();
-        self.current().push(cell, value);
-        cell
+        let adt = self.cell_adt.expect("builtin.mim declares `__Cell`");
+        self.current().new_instance(adt, vec![value])
     }
 
     pub(crate) fn synthetic_local(&mut self, name: &str) -> Local {

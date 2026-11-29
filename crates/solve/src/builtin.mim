@@ -78,6 +78,11 @@ struct FnGraph { name: str, ins: [str], outs: [str], nodes: [FnNode], rets: [int
 struct __Place<T> { read: () -> T, write: (T) -> () }
 struct __RemovablePlace<T> { read: () -> T, write: (T) -> (), remove: () -> () }
 
+// A capture cell: the heap box a captured local lives in when a write to it
+// can follow the capture. Codegen builds and reads it; no program names it.
+// r[impl mimas.closure.capture-cell]
+struct __Cell<T> { value: T }
+
 // A nominal entity id: `Id<Thing>` and `Id<Hand>` are distinct types even
 // though both wrap an `int`, so a grip on one store can't index another.
 // `Id<T>?` is the empty handle. r[impl mimas.id.newtype]

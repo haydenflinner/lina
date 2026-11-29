@@ -1911,9 +1911,9 @@ fn ty_of(
             return None;
         }
         let ty = res.decs[dec].ty.clone();
-        // a local in a capture cell holds the cell: a one-slot list of its type
+        // a local in a capture cell holds the cell, a `__Cell<T>`
         if res.capture_cells.contains(&dec) {
-            return Some(Ty::Array(Box::new(ty), shared::Len::Const(1)));
+            return res.cell_adt.map(|adt| Ty::Adt(adt, vec![ty]));
         }
         Some(ty)
     };

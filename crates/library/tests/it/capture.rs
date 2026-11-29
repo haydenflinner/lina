@@ -340,3 +340,68 @@ test_run!(
 }",
     "mk(1)()" => "5",
 );
+
+#[test]
+// r[verify mimas.closure.capture-cell]
+// a cell only where a write can follow a capture: `after` is written after
+// the closure is made, `looped` on the loop's next pass; `before` is written
+// only before any capture, and `k` is bound inside the loop and written
+// before the capture in its own pass, so both stay plain
+fn a_cell_only_where_a_write_can_follow_a_capture() {
+    let mut vm = vm::Vm::new();
+    let library = vm.install_library(library::std);
+    let loaded = solve::load_files(
+        [(
+            "test",
+            "fn f() -> int {
+    let before = 1;
+    before += 1;
+    let after = 1;
+    let looped = 0;
+    let g = || before + after;
+    after = 5;
+    for _i in 0..2 { let h = || looped; looped += h() + 1; }
+    let inner = 0;
+    for i in 0..2 { let k = i; k += 1; let m = || k; inner += m(); }
+    g() + inner + looped
+}",
+        )],
+        &library,
+    );
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let r = solve::Resolutions::from(loaded.solver);
+    let mut names: Vec<&str> = r
+        .capture_cells
+        .iter()
+        .map(|&d| r.decs[d].name.as_str())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["after", "looped"]);
+}
+
+test_run!(
+    // r[verify mimas.closure.capture-cell]
+    // the write comes before the capture in each pass, but the next pass
+    // writes after the last pass's closure was made: one shared cell
+    a_write_on_the_next_pass_follows_the_capture,
+    "fn f() -> [int] {
+    let n = 0;
+    let fs: [() -> int] = [];
+    for _i in 0..3 { n += 1; fs.push(|| n); }
+    [fs[0](), fs[1](), fs[2]()]
+}",
+    "f()" => "[3, 3, 3]",
+);
+
+test_run!(
+    // r[verify mimas.closure.capture-cell]
+    // written only before the closure is made: the closure holds the final value
+    a_write_before_the_capture_is_kept,
+    "fn f() -> int {
+    let s = 1;
+    s += 4;
+    let get = || s;
+    get()
+}",
+    "f()" => "5",
+);

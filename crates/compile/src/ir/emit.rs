@@ -1412,8 +1412,7 @@ impl Lower for Expr {
                             // a captured `c` writes back into its capture cell
                             // r[impl mimas.closure.capture-inout]
                             let c = ir.current().get_local(local);
-                            let zero = ir.current().constant(Constant::Int(0));
-                            ir.current().set_index(c, zero, v);
+                            ir.current().set_field(c, 0, v);
                         } else {
                             ir.current().set_local(local, v);
                         }

@@ -91,6 +91,9 @@ pub struct Resolutions {
     /// each one where it is bound and reads it through the box.
     /// r[impl mimas.closure.capture-cell]
     pub capture_cells: rustc_hash::FxHashSet<DecId>,
+    /// The builtin `__Cell<T>` struct (`builtin.mim`) a capture cell is an
+    /// instance of.
+    pub cell_adt: Option<AdtId>,
     /// The derived write sets: fn dec -> `(param position, path segments)`
     /// pairs the body may write through, calls included. `[]` names the
     /// param's whole storage; a path holds `Field` names and `Index`
@@ -508,6 +511,11 @@ impl ResolvedAdt {
 impl From<Solver> for Resolutions {
     fn from(solver: Solver) -> Self {
         let capture_cells = solver.capture_cells();
+        let cell_adt = solver
+            .adts
+            .iter()
+            .find(|(_, a)| a.name == "__Cell")
+            .map(|(id, _)| id);
         // `MIMAS_DUMP_CAPTURE_CELLS=1` lists each local that moved to a capture
         // cell, by name and source line: the audit for a slow hot loop
         if std::env::var_os("MIMAS_DUMP_CAPTURE_CELLS").is_some() {
@@ -802,6 +810,7 @@ impl From<Solver> for Resolutions {
             module_paths: paths,
             closure_captures,
             capture_cells,
+            cell_adt,
             fn_writes: solver
                 .fn_writes
                 .into_iter()

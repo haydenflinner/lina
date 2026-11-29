@@ -385,6 +385,45 @@ struct Pass<'a> {
     /// The dec the closure body about to be walked gets bound to --
     /// set by the `let` arm when its right is a `Closure` expr.
     pending_closure_dec: Option<DecId>,
+    /// Which captured locals a write can follow a capture of: the ones that
+    /// need a capture cell. r[impl mimas.closure.capture-cell]
+    cap: CaptureFlow,
+    /// `scope_decs.len()` at the entry of each open closure body that is not
+    /// a generator's run-once closure, innermost last.
+    cap_floors: Vec<usize>,
+    /// One frame per open loop: the locals a closure made in it captured,
+    /// and the locals its home body wrote in it.
+    cap_loops: Vec<(FxHashSet<DecId>, FxHashSet<DecId>)>,
+    /// `cap_loops.len()` where each local was bound.
+    decl_loop: FxHashMap<DecId, usize>,
+    /// Locals a closure made in their home body has captured so far.
+    home_captured: FxHashSet<DecId>,
+}
+
+/// What the grades walk learns about captures and writes, for
+/// `Solver::capture_cells`. A local needs a capture cell when a write to it
+/// can run after a closure that captured it was made: the write is in a
+/// closure, or it comes later in the home body than the closure, or a loop
+/// that holds both repeats it (and the local was bound outside that loop).
+/// r[impl mimas.closure.capture-cell]
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CaptureFlow {
+    /// Locals some write can follow a capture of.
+    pub(crate) boxed: FxHashSet<DecId>,
+    /// Closures the walk reached. A closure it never saw (one a desugar
+    /// built) boxes every written local it captures.
+    pub(crate) seen_closures: FxHashSet<parse::NodeId>,
+    /// Locals the walk saw a by-name write of. A written local whose write
+    /// the walk never saw is boxed.
+    pub(crate) seen_writes: FxHashSet<DecId>,
+}
+
+impl CaptureFlow {
+    fn extend(&mut self, other: &CaptureFlow) {
+        self.boxed.extend(other.boxed.iter().copied());
+        self.seen_closures.extend(other.seen_closures.iter().copied());
+        self.seen_writes.extend(other.seen_writes.iter().copied());
+    }
 }
 
 /// The expensive-precision lints — `loop-call` today — run unless the
@@ -472,6 +511,11 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             closure_writes: FxHashMap::default(),
             closure_stack: Vec::new(),
             pending_closure_dec: None,
+            cap: CaptureFlow::default(),
+            cap_floors: Vec::new(),
+            cap_loops: Vec::new(),
+            decl_loop: FxHashMap::default(),
+            home_captured: FxHashSet::default(),
         };
         pass.push_scope();
         pass.run_top(ast.stmts());
@@ -528,9 +572,11 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             uses,
             warnings,
             errors: errs,
+            cap,
             ..
         } = pass;
         errors.extend(errs);
+        solver.capture_flow.get_or_insert_with(CaptureFlow::default).extend(&cap);
         for (dec, info) in uses {
             let entry = solver.dec_uses.entry(dec).or_default();
             for _ in 0..info.reads as usize {
@@ -1428,6 +1474,64 @@ impl<'a> Pass<'a> {
     /// `pend` for a real store (`let x = v`) -- the write lands in pending until a read
     /// consumes it. Params, `for` bindings and pattern binds count as written but never pend:
     /// nothing can sit between their declaration and a read.
+    /// Is the walk inside a closure (not a generator's run-once one) that
+    /// `dec` was bound outside of? Then `dec` is a capture here.
+    fn cap_outside(&self, dec: DecId) -> bool {
+        match self.cap_floors.last() {
+            Some(&floor) => self.dec_scope.get(&dec).copied().unwrap_or(0) <= floor,
+            None => false,
+        }
+    }
+
+    /// The closure `id` is made here. Each local it captures from its home
+    /// body counts as captured from this point on, and in every loop open
+    /// since the local was bound. A closure inside another closure that
+    /// already captured the local adds nothing: the outer one was made first.
+    fn capture_made(&mut self, id: parse::NodeId, run_once: bool) {
+        self.cap.seen_closures.insert(id);
+        if run_once {
+            return;
+        }
+        let Some(caps) = self.solver.closure_captures.get(&id) else {
+            return;
+        };
+        for &dec in caps {
+            if self.cap_outside(dec) {
+                continue;
+            }
+            self.home_captured.insert(dec);
+            let from = self.decl_loop.get(&dec).copied().unwrap_or(0);
+            for frame in self.cap_loops.iter_mut().skip(from) {
+                frame.0.insert(dec);
+            }
+        }
+    }
+
+    /// A by-name write of `dec`. Inside a closure that captured it, or after
+    /// a closure in its home body captured it, the write needs a cell. Else
+    /// it may still follow a capture on a loop's next pass.
+    fn capture_write(&mut self, dec: DecId) {
+        self.cap.seen_writes.insert(dec);
+        if self.cap_outside(dec) || self.home_captured.contains(&dec) {
+            self.cap.boxed.insert(dec);
+            return;
+        }
+        let from = self.decl_loop.get(&dec).copied().unwrap_or(0);
+        for frame in self.cap_loops.iter_mut().skip(from) {
+            frame.1.insert(dec);
+        }
+    }
+
+    /// A loop ends: a local it both wrote and captured (bound outside the
+    /// loop) may be written on the next pass after the capture.
+    fn capture_loop_end(&mut self) {
+        if let Some((captured, written)) = self.cap_loops.pop() {
+            for d in captured.intersection(&written) {
+                self.cap.boxed.insert(*d);
+            }
+        }
+    }
+
     fn bind(&mut self, pat: &Pat, site: Site, pend: bool) {
         match pat.kind() {
             PatKind::Ident(ident) => {
@@ -1436,6 +1540,7 @@ impl<'a> Pass<'a> {
                 };
                 self.lint_targets.push((dec, site));
                 self.dec_scope.insert(dec, self.scope_decs.len());
+                self.decl_loop.insert(dec, self.cap_loops.len());
                 if let Some(scope) = self.scope_decs.last_mut() {
                     scope.push(dec);
                 }
@@ -1503,7 +1608,7 @@ impl<'a> Pass<'a> {
         // a store to a local in a capture cell reaches every closure that
         // shares the cell, and one of them may read it later
         // r[impl mimas.lint.capture-store]
-        let cells = self.solver.capture_cells();
+        let cells = self.solver.capture_cells_with(Some(&self.cap));
         for &(dec, at) in &self.dead_candidates {
             let reads = self.uses.get(&dec).map_or(Use::Never, |u| u.reads);
             if reads == Use::Never {
@@ -1750,6 +1855,7 @@ impl<'a> Pass<'a> {
                         if let Some(dec) = dec {
                             self.write(dec, ident.location, true);
                             self.binding_write(dec);
+                            self.capture_write(dec);
                             // `x = v` re-roots x to v's params (`x = []`
                             // clears them); `x += v` only adds.
                             match a.op {
@@ -2259,10 +2365,15 @@ impl<'a> Pass<'a> {
                         }
                     }
                 }
+                let run_once = self.solver.run_once_closures.contains(&e.id());
+                self.capture_made(e.id(), run_once);
                 let saved_retired = std::mem::take(&mut self.retired);
                 let saved_breaks = std::mem::take(&mut self.breaks);
                 let diverged = self.flow.diverged;
                 self.closure_floors.push(self.scope_decs.len());
+                if !run_once {
+                    self.cap_floors.push(self.scope_decs.len());
+                }
                 self.closure_stack.push(self.pending_closure_dec.take());
                 self.push_scope();
                 for p in &c.parameters {
@@ -2271,6 +2382,9 @@ impl<'a> Pass<'a> {
                 self.expr(&c.body);
                 self.pop_scope();
                 self.closure_stack.pop();
+                if !run_once {
+                    self.cap_floors.pop();
+                }
                 self.closure_floors.pop();
                 self.flow.diverged = diverged;
                 self.retired = saved_retired;
@@ -2294,6 +2408,7 @@ impl<'a> Pass<'a> {
                         .extend(roots.iter().copied());
                 }
                 self.expr(&f.iterator);
+                self.cap_loops.push(Default::default());
                 let pre = self.flow.clone();
                 // the body may run zero times: its kills need the merge's arbitration
                 self.flow.born.clear();
@@ -2310,6 +2425,7 @@ impl<'a> Pass<'a> {
                 self.expr(&f.body);
                 self.pop_scope();
                 self.loop_floors.pop();
+                self.capture_loop_end();
                 let body_end = std::mem::take(&mut self.flow);
                 // a `for` may run zero times: the pre-loop state exits too
                 self.end_loop(Some(pre), body_end);
@@ -2328,6 +2444,7 @@ impl<'a> Pass<'a> {
                 // the header re-evaluates per pass, so its reads count
                 // toward the back-edge set too
                 self.loop_reads.push(FxHashSet::default());
+                self.cap_loops.push(Default::default());
                 self.expr(&w.header);
                 let pre = self.flow.clone();
                 self.flow.born.clear();
@@ -2345,6 +2462,7 @@ impl<'a> Pass<'a> {
                 self.expr(&w.body);
                 self.pop_scope();
                 self.loop_floors.pop();
+                self.capture_loop_end();
                 let body_end = std::mem::take(&mut self.flow);
                 self.end_loop(Some(pre), body_end);
             }
@@ -2353,7 +2471,9 @@ impl<'a> Pass<'a> {
                 self.breaks.push(Vec::new());
                 self.loop_floors.push(self.scope_decs.len());
                 self.loop_reads.push(FxHashSet::default());
+                self.cap_loops.push(Default::default());
                 self.expr(&l.body);
+                self.capture_loop_end();
                 self.loop_floors.pop();
                 let mut body_end = self.flow.clone();
                 let mut exits = self.breaks.pop().unwrap_or_default();
