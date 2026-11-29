@@ -36,6 +36,15 @@ test_fail!(
     "let xs: [int; 2] = [1, 2]; xs += 3;",
 );
 
+// `rows += [[]]` type checks (where `rows + [[]]` is refused) and runs
+// as an elementwise add, which met a 1-item row against a 0-item one.
+// That was an unwrap panic in the VM (panic_fuzz found it); it is a
+// runtime error that names the two lengths now.
+test_fail!(
+    ragged_elementwise_is_an_error_not_a_panic,
+    "let rows = [[2]]; rows += [[]];",
+);
+
 // A spaced `!` never reads as postfix unwrap (it hugs like `x%`), so a
 // fresh element starting with `!` parses as a negation, not as
 // `(!a)!`-applied-to-`b`. The Zig rule: adjacency with two readings

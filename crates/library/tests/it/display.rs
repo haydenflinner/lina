@@ -108,3 +108,12 @@ fn an_int_quantity_shows_its_number() {
                print([a.to_int(), a.to_int()])\n";
     assert_eq!(printed(src), ["1600 spx", "2 s", "1600 spx", "[1600, 1600] spx"]);
 }
+
+// A native generic hands its argument's unit to the display: a coverage
+// probe around a quantity must not change what the page prints.
+// r[verify mimas.unit.generic-native]
+#[test]
+fn a_native_generic_keeps_the_unit_shown() {
+    let src = "unit elixir;\nlet e = deep_clone(3.0elixir)\nprint(e)\nprint(f\"{deep_clone(3.0elixir)}\")\nprint(deep_clone([1.0px]))\n";
+    assert_eq!(printed(src), ["3 elixir", "3 elixir", "[1] px"]);
+}

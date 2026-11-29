@@ -2272,6 +2272,14 @@ pub fn bin<'gc>(this: Val<'gc>, ctx: Ctx<'gc>, other: Val<'gc>, op: BinOp) -> Rt
         // exactly like the `Vec<Val>` it replaces.
         (op, a, b) if a.is_seq() && b.is_seq() => {
             let n = a.seq_len().unwrap();
+            // a ragged pair is the program's error, not an unwrap: the
+            // checker types `[[int]] op [[int]]` without the lengths
+            let m = b.seq_len().unwrap();
+            if n != m {
+                Err(RtErr::Custom(format!(
+                    "cannot apply `{op}` to lists of {n} and {m} items: an elementwise operator needs equal lengths"
+                )))?
+            }
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
                 let l = a.seq_get(i).unwrap();

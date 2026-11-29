@@ -517,16 +517,19 @@ impl TyNames for ThreadNames {
 
     fn param(&self, id: ParamId) -> Option<String> {
         TY_NAMES
-            .with_borrow(|(_, _, params, _)| params.get(id.index()).filter(|n| !n.is_empty()).cloned())
+            .with_borrow(|(_, _, params, _)| params.get(&id.index()).filter(|n| !n.is_empty()).cloned())
     }
 }
 
 // `Display` has no way to reach the solver's tables, so the solver mirrors adt/pact/param names
 // into this thread-local as it allocates them -- the alternative is `<adt>` placeholders in
-// every type error
+// every type error. Adt and pact ids are small dense indices. A param id is its ident's
+// `NodeId`, which a process-wide counter mints and never resets, so params are keyed sparsely:
+// a dense `Vec` indexed by it grew to the counter's value (24 bytes per node ever parsed on
+// any thread), 3 GB per thread after a few thousand compiles in one process.
 thread_local! {
-    static TY_NAMES: std::cell::RefCell<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> =
-        const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new())) };
+    static TY_NAMES: std::cell::RefCell<(Vec<String>, Vec<String>, std::collections::HashMap<usize, String>, Vec<String>)> =
+        std::cell::RefCell::new((Vec::new(), Vec::new(), std::collections::HashMap::new(), Vec::new()));
 }
 
 pub fn name_adt(index: usize, name: &str) {
@@ -558,10 +561,7 @@ pub fn name_alias(index: usize, name: &str) {
 
 pub fn name_param(index: usize, name: &str) {
     TY_NAMES.with_borrow_mut(|(_, _, params, _)| {
-        if params.len() <= index {
-            params.resize(index + 1, String::new());
-        }
-        params[index] = name.to_string();
+        params.insert(index, name.to_string());
     });
 }
 
@@ -653,5 +653,23 @@ impl Ty {
 impl std::fmt::Display for Ty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.pad(&self.display(&ThreadNames))
+    }
+}
+
+#[cfg(test)]
+mod thread_names_tests {
+    use super::*;
+
+    /// A param id is a `NodeId`, minted by a counter that only grows in a
+    /// long-lived process (an eval worker, a fuzzer). Naming one must cost
+    /// its own entry, not a table as long as the id.
+    #[test]
+    fn a_param_name_at_a_huge_node_id_is_one_entry() {
+        // a dense table indexed by this id is 1.2 GB of `String`s; panic_fuzz
+        // reached ids past 100 million in one process
+        let id: u32 = 50_000_000;
+        name_param(id as usize, "T");
+        assert_eq!(ThreadNames.param(ParamId::from(id)).as_deref(), Some("T"));
+        TY_NAMES.with_borrow(|(_, _, params)| assert!(params.len() < 1000, "{} entries", params.len()));
     }
 }
