@@ -241,3 +241,56 @@ fn a_recursive_type_generates_through_its_option() {
     assert!(r[0].1.is_none(), "{r:?}");
 }
 
+
+// Every `impl Add for T` checks `Add`'s laws on samples of `T`; float
+// fields compare up to rounding, so a float vector passes associativity.
+// r[verify mimas.std.ops.laws] r[verify mimas.pact.law.float]
+#[test]
+fn an_operator_impl_checks_its_laws_up_to_rounding() {
+    let r = results(
+        "struct V { x: float, y: float }
+        impl Add for V { type Out = V; fn add(self, o: V) -> V { V { x: self.x + o.x, y: self.y + o.y } } }
+        impl Mul for V { type Out = V; fn mul(self, o: V) -> V { V { x: self.x * o.x, y: self.y * o.y } } }",
+    );
+    let laws: Vec<_> = r.iter().filter(|(n, _)| n.starts_with("law ")).collect();
+    assert_eq!(laws.len(), 3, "{r:?}");
+    assert!(laws.iter().all(|(_, e)| e.is_none()), "{r:?}");
+    assert!(laws.iter().any(|(n, _)| n.starts_with("law Add for V: associative, ")), "{r:?}");
+    assert!(laws.iter().any(|(n, _)| n.starts_with("law Mul for V: associative, ")), "{r:?}");
+}
+
+// A law the impl breaks fails; `#[skip_law(name, "why")]` takes that one
+// law out for that impl, and the others still run.
+// r[verify mimas.pact.law.named] r[verify mimas.pact.law.skip]
+#[test]
+fn an_impl_skips_a_named_law_with_a_reason() {
+    let cat = "struct Cat { s: str }
+        impl Cat { fn samples() -> [Cat] { [Cat { s: \"a\" }, Cat { s: \"b\" }] } }";
+    let broken = results(&format!(
+        "{cat}\nimpl Add for Cat {{ type Out = Cat; fn add(self, o: Cat) -> Cat {{ Cat {{ s: self.s + o.s }} }} }}"
+    ));
+    let failed: Vec<_> = broken.iter().filter(|(n, e)| n.starts_with("law ") && e.is_some()).collect();
+    assert_eq!(failed.len(), 1, "{broken:?}");
+    assert!(failed[0].0.contains("commutative"), "{broken:?}");
+    let skipped = results(&format!(
+        "{cat}\n#[skip_law(commutative, \"joining keeps the order\")]\nimpl Add for Cat {{ type Out = Cat; fn add(self, o: Cat) -> Cat {{ Cat {{ s: self.s + o.s }} }} }}"
+    ));
+    let laws: Vec<_> = skipped.iter().filter(|(n, _)| n.starts_with("law ")).collect();
+    assert_eq!(laws.len(), 1, "{skipped:?}");
+    assert!(laws[0].0.contains("associative") && laws[0].1.is_none(), "{skipped:?}");
+}
+
+// r[verify mimas.pact.law.skip]
+#[test]
+fn a_skip_needs_a_named_law_and_a_reason() {
+    let bad = |attr: &str| {
+        let src = format!(
+            "struct C {{ n: int }}\nimpl C {{ fn samples() -> [C] {{ [C {{ n: 1 }}] }} }}\n{attr}\nimpl Add for C {{ type Out = C; fn add(self, o: C) -> C {{ C {{ n: self.n + o.n }} }} }}"
+        );
+        let err = Vm::compile(&src, |api| library::std(api)).err().expect("refused");
+        format!("{err:?}")
+    };
+    assert!(bad("#[skip_law(commutative)]").contains("says why"));
+    assert!(bad("#[skip_law(commutative, \"\")]").contains("says why"));
+    assert!(bad("#[skip_law(closed, \"no such law\")]").contains("no law named `closed`"));
+}

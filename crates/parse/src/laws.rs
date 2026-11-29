@@ -744,6 +744,55 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
                 continue;
             }
             let Some(pact_laws) = laws.get(&pact.lexeme) else { continue };
+            // the laws speak of the closed case: an impl that fixes an
+            // associated type to another type (`type Out = Area;` on a
+            // length) is a different relation, and its laws would not type
+            // (r[impl mimas.pact.law.assoc])
+            let target = imp.target.lexeme.as_str();
+            let closed = imp.assoc.iter().all(|(_, ann)| {
+                let t = ann.to_string();
+                t == target || t == "Self" || t.starts_with(&format!("{target}<"))
+            });
+            if !closed {
+                continue;
+            }
+            // `#[skip_law(name, "why")]`: the impl opts out of one named law,
+            // with a reason; a name the pact has no law for is an error
+            // (r[impl mimas.pact.law.skip])
+            let skipped: Vec<String> = item
+                .attrs()
+                .iter()
+                .filter(|a| a.name.lexeme == "skip_law")
+                .filter_map(|a| a.args.first().cloned())
+                .collect();
+            for name in &skipped {
+                if !pact_laws.iter().any(|l| l.name.as_deref() == Some(name.as_str())) {
+                    let named: Vec<String> =
+                        pact_laws.iter().filter_map(|l| l.name.clone()).collect();
+                    out.errors.push(
+                        Misdirection {
+                            src: ast.src(),
+                            at: item.location().into(),
+                            msg: format!("`{}` has no law named `{name}`", pact.lexeme),
+                            label: if named.is_empty() {
+                                "its laws have no names, so none can be skipped".to_string()
+                            } else {
+                                format!("its named laws are {}", named.join(", "))
+                            },
+                        }
+                        .into(),
+                    );
+                }
+            }
+            let kept: Vec<Law> = pact_laws
+                .iter()
+                .filter(|l| !l.name.as_ref().is_some_and(|n| skipped.contains(n)))
+                .cloned()
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let pact_laws = &kept;
             let ty = imp.target.lexeme.as_str();
             let ty_ann = Annotation::Ty(imp.target.clone());
             // how a witness of `ty` shrinks — `x.shrink()` where `ty`
@@ -811,7 +860,11 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
             };
             for law in pact_laws {
                 let k = names.len();
-                names.push(format!("law {} for {ty}: {}", pact.lexeme, law.text));
+                let shown = match &law.name {
+                    Some(n) => format!("{n}, {}", law.text),
+                    None => law.text.clone(),
+                };
+                names.push(format!("law {} for {ty}: {shown}", pact.lexeme));
                 // the law's body typed for this impl: `x ≈ x` on a `float`
                 // is `float`'s `approx`, chosen now, not by a runtime test of
                 // each implementer (which wasmgen can't make on a primitive)

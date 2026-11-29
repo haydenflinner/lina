@@ -239,6 +239,27 @@ pub(crate) fn op_dispatch(
     rhs: &Ty,
     location: Location,
 ) -> Result<Option<Ty>> {
+    // an impl's own params, freshened per use, owe their bounds here
+    // (`impl<T: B> Mul<Box<T>> for int`; r[impl mimas.impl.generic]). A
+    // candidate the operand does not fit leaves its vars open, which owe
+    // nothing.
+    let prev = solver.obligation_at.replace(location);
+    let r = op_dispatch_at(solver, id, names, left, right, lhs, rhs, location);
+    solver.obligation_at = prev;
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn op_dispatch_at(
+    solver: &mut Solver,
+    id: NodeId,
+    names: (&'static str, &'static str),
+    left: &Expr,
+    right: &Expr,
+    lhs: &Ty,
+    rhs: &Ty,
+    location: Location,
+) -> Result<Option<Ty>> {
     for (recv_ty, name, arg, swap) in [(lhs, names.0, right, false), (rhs, names.1, left, true)] {
         // a primitive's `+` is built in; a named operator has no built-in
         // meaning, so on a primitive it is the method an impl gives it
@@ -1701,7 +1722,71 @@ fn grouped_number_hint(call: &Call, solver: &Solver, e: Error) -> Error {
     }
 }
 
+/// The arguments of `f(…)` packed as one `Args` when `f`'s type implements
+/// std's `Callable` (its `call` is a `Callable` member) or is a param a
+/// `Callable` bounds: none is `()`, one is itself, more are a tuple. `None`
+/// leaves the plain `call` rewrite (L12) or an ordinary call.
+fn callable_args(solver: &Solver, ty: &Ty, call: &Call, location: Location) -> Option<Expr> {
+    let is_callable = |p: &shared::PactId| {
+        let base = solver.inst_of.get(p).map(|(b, _)| *b).unwrap_or(*p);
+        solver.pacts[base].name == "Callable"
+    };
+    let ok = match ty {
+        Ty::Adt(aid, _) | Ty::Identity(aid, _) => solver.adts[*aid]
+            .impls
+            .get("call")
+            .and_then(|f| solver.member_pact.get(&f.dec))
+            .is_some_and(is_callable),
+        Ty::Param(p) => solver
+            .param_bounds
+            .get(p)
+            .is_some_and(|bs| bs.iter().any(|b| solver.pact_closure(*b).iter().any(is_callable))),
+        _ => false,
+    };
+    if !ok || call.arguments.iter().any(|a| a.name.is_some()) {
+        return None;
+    }
+    let mut args: Vec<Expr> = call.arguments.iter().map(|a| a.value.clone()).collect();
+    Some(match args.len() {
+        0 => Expr::new(ExprKind::Literal(Literal::Unit), location),
+        1 => args.pop().unwrap(),
+        _ => Expr::new(ExprKind::Literal(Literal::Tuple(args)), location),
+    })
+}
+
+/// The enum a bare capitalized name at `id` fills, when its slot expects an
+/// enum with that variant (r[impl mimas.enum.bare]).
+fn bare_variant_slot(solver: &Solver, id: NodeId, name: &str) -> Option<AdtId> {
+    let hint = solver.record_hints.get(&id)?;
+    solver.enum_with_variant(hint, name)
+}
+
 fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+    // `Note(s)` where enum `Op` is expected: `Op::Note(s)`, the arguments
+    // as the variant's payload (r[impl mimas.enum.bare])
+    if let Some(ident) = this.left.as_ident()
+        && let Some(eid) = bare_variant_slot(solver, id, &ident.lexeme)
+    {
+        solver.refuse_bare_clash(ident, eid)?;
+        let named = this.arguments.iter().filter(|a| a.name.is_some()).count();
+        let payload = if this.arguments.is_empty() {
+            parse::AtomPayload::None
+        } else if named == this.arguments.len() {
+            parse::AtomPayload::Named(
+                this.arguments
+                    .iter()
+                    .map(|a| (a.name.clone().unwrap(), a.value.clone()))
+                    .collect(),
+            )
+        } else {
+            parse::AtomPayload::Positional(this.arguments.iter().map(|a| a.value.clone()).collect())
+        };
+        let atom = Expr::new(ExprKind::Atom(parse::Atom::new(ident.clone(), payload)), location);
+        solver.record_hints.insert(atom.id(), Ty::adt(eid));
+        let ty = atom.query(solver)?;
+        solver.rewrites.insert(id, atom);
+        return Ok(ty);
+    }
     // `v(…)` on a value whose type has `fn call(this, …)` is `v.call(…)`;
     // a type name called stays its constructor (r[impl mimas.call.call-method])
     if let Some(ident) = this.left.as_ident()
@@ -1712,6 +1797,29 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         )
     {
         let ty = this.left.query(solver)?.normalized(solver);
+        // `f(a, b)` on a value whose type implements `Callable<(A, B)>`, or
+        // on `f: F` under `F: Callable<…>`: `f.call((a, b))`, the arguments
+        // packed as the pact's one `Args` (r[impl mimas.callable])
+        if let Some(packed) = callable_args(solver, &ty, this, location) {
+            let at = location;
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(
+                        ExprKind::Access(Access::Dot {
+                            left: this.left.clone(),
+                            right: Expr::new(ExprKind::Ident(Ident::new("call", at)), at),
+                            kind: parse::AccessKind::Direct,
+                        }),
+                        at,
+                    ),
+                    arguments: vec![Argument { name: None, value: packed }],
+                }),
+                at,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
         if let Ty::Adt(aid, _) | Ty::Identity(aid, _) = ty
             && solver.adts[aid]
                 .impls
@@ -3097,7 +3205,29 @@ impl Solve for Equality {
         solver.dec_literal_beside(&self.left, &self.right)?;
         // `d == #Wed` with `d: Day`: the atom fits the other side's enum
         // (r[impl mimas.atom.enum])
+        // and so does a bare variant, `d == Wed` (r[impl mimas.enum.bare])
+        let bare = |e: &Expr| match e.kind() {
+            ExprKind::Atom(_) => true,
+            ExprKind::Ident(i) => {
+                i.lexeme.starts_with(|c: char| c.is_uppercase()) && solver.ribs.resolve(i).is_none()
+            }
+            ExprKind::Call(c) => c.left.as_ident().is_some_and(|i| {
+                i.lexeme.starts_with(|ch: char| ch.is_uppercase()) && solver.ribs.resolve(i).is_none()
+            }),
+            _ => false,
+        };
+        let (lb, rb) = (bare(&self.left), bare(&self.right));
         let (lhs, rhs) = match (self.left.kind(), self.right.kind()) {
+            _ if rb && !lb => {
+                let lhs = self.left.query(solver)?;
+                solver.hint_records(&self.right, &lhs);
+                (lhs, self.right.query(solver)?)
+            }
+            _ if lb && !rb => {
+                let rhs = self.right.query(solver)?;
+                solver.hint_records(&self.left, &rhs);
+                (self.left.query(solver)?, rhs)
+            }
             (l, ExprKind::Atom(_)) if !matches!(l, ExprKind::Atom(_)) => {
                 let lhs = self.left.query(solver)?;
                 solver.hint_records(&self.right, &lhs);
@@ -4118,7 +4248,20 @@ impl Solve for Grouping {
 }
 
 impl Solve for Ident {
-    fn solve(&self, id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // `Down` where enum `Dir` is expected: `Dir::Down`, through the atom
+        // that fits its slot (r[impl mimas.enum.bare])
+        if let Some(eid) = bare_variant_slot(solver, id, &self.lexeme) {
+            solver.refuse_bare_clash(self, eid)?;
+            let atom = Expr::new(
+                ExprKind::Atom(parse::Atom::new(self.clone(), parse::AtomPayload::None)),
+                location,
+            );
+            solver.record_hints.insert(atom.id(), Ty::adt(eid));
+            let ty = atom.query(solver)?;
+            solver.rewrites.insert(id, atom);
+            return Ok(ty);
+        }
         let ty = self.query(solver)?;
         let resolved = solver.ribs.resolve_with_closures(self);
         // a unit constant (`kWh` reads as `1kWh`) resolved through `resolve_name`'s
@@ -4411,7 +4554,38 @@ impl Solve for If {
 }
 
 impl Solve for Impl {
-    fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // the impl's own params, in scope as at hoist (r[impl mimas.impl.generic])
+        if self.generics.is_empty() {
+            return solve_impl(self, id, location, solver);
+        }
+        if self.pact.is_none() {
+            let at = self.target.location();
+            return Err(crate::errors::PactArgs {
+                src: solver.src(at),
+                at: at.into(),
+                msg: "an impl's own type parameters belong to a pact impl".into(),
+                label: "write `impl<T> P<…> for Type`, or drop the `<…>`".into(),
+            }
+            .into());
+        }
+        solver.push_type_params(&self.generics);
+        let r = solve_impl(self, id, location, solver);
+        solver.pop_type_params();
+        r
+    }
+}
+
+fn solve_impl(this: &Impl, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    this.solve_plain(solver)
+}
+
+trait SolvePlain {
+    fn solve_plain(&self, solver: &mut Solver) -> Result<Ty>;
+}
+
+impl SolvePlain for Impl {
+    fn solve_plain(&self, solver: &mut Solver) -> Result<Ty> {
         // Find our target -- a pact impl may name a primitive (`impl Opp for
         // bool`), which lands on that primitive's library adt
         let primitive = match self.target.lexeme.as_str() {

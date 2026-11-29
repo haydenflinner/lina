@@ -549,6 +549,13 @@ impl Ctor {
             {
                 Some(Ctor::Variant(adt, atom.name.lexeme.clone()))
             }
+            // a bare variant arm (r[impl mimas.enum.bare])
+            parse::ExprKind::Ident(i)
+                if solver.adts[adt].flags.contains(AdtFlags::IS_ENUM)
+                    && solver.adts[adt].variants.contains_key(&i.lexeme) =>
+            {
+                Some(Ctor::Variant(adt, i.lexeme.clone()))
+            }
             parse::ExprKind::Ident(_) => Some(Ctor::Single(adt)),
             _ => None,
         }

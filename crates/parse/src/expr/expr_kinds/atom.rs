@@ -37,7 +37,7 @@ impl AtomPayload {
 }
 
 impl Atom {
-    pub(crate) fn new(name: Ident, payload: AtomPayload) -> Self {
+    pub fn new(name: Ident, payload: AtomPayload) -> Self {
         Self { name, payload }
     }
 }

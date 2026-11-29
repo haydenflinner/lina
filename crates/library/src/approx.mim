@@ -8,8 +8,8 @@
 pact Approx {
     /// Whether this value equals `o`, allowing for rounding.
     fn approx(self, o: Self) -> bool;
-    check |x| x ≈ x
-    check |a, b| (a ≈ b) == (b ≈ a)
+    check reflexive |x| x ≈ x
+    check symmetric |a, b| (a ≈ b) == (b ≈ a)
 }
 
 impl Approx for float {

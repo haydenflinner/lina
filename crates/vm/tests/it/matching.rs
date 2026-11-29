@@ -232,3 +232,15 @@ test_vm!(
      let l = Light::On {}.flip();",
     "l.is_on()" => Bool(false),
 );
+
+// a bare variant, in an arm, an argument and a return
+// r[verify mimas.enum.bare]
+test_vm!(
+    match_bare_variant,
+    "enum Dir { Up, Down, Left(int) }
+fn f(d: Dir) -> int { match d { Up => 1, Down => 2, Left(k) => k } }
+fn g() -> Dir { Down }",
+    "f(Left(7))" => Int(7),
+    "f(g())" => Int(2),
+    "{ let d: Dir = Up; f(d) }" => Int(1),
+);

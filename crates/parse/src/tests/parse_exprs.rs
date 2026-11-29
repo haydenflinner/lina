@@ -2389,3 +2389,14 @@ fn owner_alone_is_not_a_path() {
     let (_, errors) = crate::tests::utils::parse("let p = @devon;");
     assert!(!errors.is_empty(), "@devon alone should not parse as a value");
 }
+
+// in an arm, a bare capitalized name is a variant pattern, never a binding;
+// a lowercase name still binds (r[verify mimas.enum.bare])
+#[test]
+fn bare_capital_in_an_arm_is_a_variant() {
+    let lexer = crate::lex::Lexer::new("match d { Up => 1, x => 2 }", 0, "test".into());
+    let expr = crate::Parser::new(lexer).expr();
+    let crate::ExprKind::Match(m) = expr.kind() else { panic!("{expr}") };
+    assert!(matches!(m.cases[0].pat().kind(), crate::components::PatKind::Variant(_)));
+    assert!(matches!(m.cases[1].pat().kind(), crate::components::PatKind::Ident(_)));
+}
