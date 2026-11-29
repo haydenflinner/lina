@@ -1,6 +1,6 @@
 use crate::{
     Error, Solver,
-    components::{Len, Ty, TyExt, Vid},
+    components::{AdtFlags, Len, Ty, TyExt, Vid},
     errors::{NullMismatch, OptionMismatch, TypeMismatch},
 };
 use shared::Location;
@@ -64,18 +64,25 @@ impl Unification {
         }
     }
 
-    fn union_fits(found: &Ty, expected: &[Ty], solver: &Solver) -> bool {
+    /// Every member of `found` fits one member of the expected union. The
+    /// independent member proofs still return their substitutions: a generic
+    /// union member (`Box<T>` in `Box<T> | str`) otherwise accepted the value
+    /// while leaving `T` unbound.
+    fn union_fits(found: &Ty, expected: &[Ty], solver: &Solver) -> Option<Substitution> {
         let found_members: Vec<Ty> = match found {
             Ty::Union(ms) => ms.clone(),
             other => vec![other.clone()],
         };
-        found_members.iter().all(|f| {
-            expected.iter().any(|e| {
-                let mut f = f.clone();
+        let mut out = Substitution::None;
+        for found in found_members {
+            let member = expected.iter().find_map(|e| {
+                let mut f = found.clone();
                 let mut e = e.clone();
-                Self::unify_mode(&mut f, &mut e, solver, Mode::Inject).is_ok()
-            })
-        })
+                Self::unify_mode(&mut f, &mut e, solver, Mode::Inject).ok()
+            })?;
+            out = out.combo(member);
+        }
+        Some(out)
     }
 
     fn unify_inner(ty: &mut Ty, rule: &mut Ty, solver: &Solver) -> Result<Substitution, ()> {
@@ -119,12 +126,26 @@ impl Unification {
         solver: &Solver,
         mode: Mode,
     ) -> Result<Substitution, ()> {
-        if mode == Mode::Inject
-            && !matches!(ty, Ty::Vid(_))
-            && let Ty::Union(expected) = rule
-            && Self::union_fits(ty, expected, solver)
-        {
-            return Ok(Substitution::None);
+        if mode == Mode::Inject && !matches!(ty, Ty::Vid(_)) {
+            // A union slot reads as its members. So does an enum slot when the
+            // found side is a union: `E` is the union of its variant types, so
+            // `E::A | E::B` injects back into `E` when those are the union's
+            // only members. r[impl mimas.enum.variant-type]
+            let expected_members = match &*rule {
+                Ty::Union(expected) => Some(expected.clone()),
+                Ty::Adt(aid, _) | Ty::Identity(aid, _)
+                    if matches!(ty, Ty::Union(_))
+                        && solver.adts[*aid].flags.contains(AdtFlags::IS_ENUM) =>
+                {
+                    Some(solver.closed_members(rule))
+                }
+                _ => None,
+            };
+            if let Some(expected) = expected_members
+                && let Some(sub) = Self::union_fits(ty, &expected, solver)
+            {
+                return Ok(sub);
+            }
         }
         match (ty, rule) {
             // Directly equal types
@@ -166,8 +187,11 @@ impl Unification {
             // a variant's layout is-a its enum: a `V::Num`-typed value (`x:
             // V::Num`, what a `method` arm's param carries) fulfills `V`, but
             // `V` never fulfills `V::Num` -- direction matters, so this arm
-            // fires on the found side only. r[impl mimas.multi]
+            // fires on the found side only. The expected side is an Identity
+            // when a recursive enum member mentions the enum itself (`filter_adt`
+            // rewrites that self-reference). r[impl mimas.multi]
             (Ty::Adt(lhs_adt, lhs_args), Ty::Adt(rhs_adt, rhs_args))
+            | (Ty::Adt(lhs_adt, lhs_args), Ty::Identity(rhs_adt, rhs_args))
             | (Ty::Identity(lhs_adt, lhs_args), Ty::Adt(rhs_adt, rhs_args))
             | (Ty::Identity(lhs_adt, lhs_args), Ty::Identity(rhs_adt, rhs_args))
                 if lhs_args.len() == rhs_args.len()

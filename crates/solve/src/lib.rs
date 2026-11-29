@@ -86,6 +86,7 @@ mod tests {
     mod solve_pacts;
     mod solve_results;
     mod solve_structs;
+    mod solve_unions;
     mod solve_variables;
 }
 
