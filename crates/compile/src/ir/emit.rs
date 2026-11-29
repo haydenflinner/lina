@@ -2570,7 +2570,7 @@ impl Emit for While {
 /// `b.rsub(a)` when the right operand owns the impl (`swap`). Emits the method
 /// call the solver's `op_dispatch` already vetted: source `fn`s go `call_direct`
 /// like any method, `#[native]`s `call_native` with the receiver first.
-/// Runtime dispatch over the implementers of `pids` for `method`: an
+/// Runtime dispatch over the implementers of `pids` for `method`: r[impl mimas.union.runtime] an
 /// `IsInstance` chain, each arm `CallDirect`-ing that adt's body (one
 /// implementer skips the test). `args` already holds the receiver first.
 /// Shared by method calls through a pact and operators on pact-typed values.

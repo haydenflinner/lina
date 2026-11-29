@@ -592,7 +592,8 @@ fn pact_unary_dispatch(
     Some(f.return_ty.as_ref().clone())
 }
 
-/// Read a named field every member of a union carries at one type. The
+/// Read a named field every member of a union carries at one type.
+/// r[impl mimas.union.field] The
 /// emitter receives each member layout's own slot because the union has no
 /// wrapper and the field need not sit in the same position.
 fn union_field_access(
@@ -3974,6 +3975,7 @@ impl Solve for Ident {
 }
 
 /// Read `x == null` / `x != null` as a narrowing test on a stable local.
+/// r[impl mimas.union.narrow.null]
 /// Null is not a union member, so this stays separate from `is`: the useful
 /// fact is whether an option's outer null half remains possible.
 fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)> {
@@ -4081,7 +4083,7 @@ impl Solve for If {
             .control_flow
             .push(Flow::Potential { positive, negative });
 
-        // Early-exit narrowing: when one branch cannot finish, reaching the
+        // Early-exit narrowing: r[impl mimas.union.narrow.exit] when one branch cannot finish, reaching the
         // rest of this block means execution came through the other branch.
         // This holds with or without an `else`; the join's flow facts say
         // which side can still fall through.
@@ -5009,6 +5011,7 @@ fn stable_match_scrutinee(expr: &Expr, solver: &Solver) -> Option<DecId> {
 }
 
 impl Solve for Match {
+    // r[impl mimas.union.match] r[impl mimas.union.match.narrow]
     fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         let scrut_ty = self.identity.query(solver)?.normalized(solver);
         let scrut_dec = stable_match_scrutinee(&self.identity, solver);

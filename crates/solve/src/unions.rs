@@ -86,6 +86,7 @@ impl Solver {
     ) -> Result<Ty> {
         if self.alias_resolving.contains(&aid) {
             // A self-reference is legal only underneath a type constructor.
+            // r[impl mimas.union.alias.cycle]
             if self.alias_ctor_depth == 0 {
                 return Err(RecursiveAlias {
                     src: self.src(at),
@@ -135,6 +136,7 @@ impl Solver {
     }
 
     /// One expansion step of a recursive alias marker. Other types return unchanged.
+    /// r[impl mimas.union.alias.generic]
     pub(crate) fn dealias(&mut self, ty: &Ty, at: Location) -> Result<Ty> {
         match ty {
             Ty::Alias(aid, args) => self.expand_alias(*aid, Some(args.clone()), at),
@@ -179,6 +181,7 @@ impl Solver {
 
     /// Validate and build a union. Members must be pairwise distinguishable
     /// through the runtime tags `IsInstance` already knows.
+    /// r[impl mimas.union.disjoint] r[impl mimas.union.option]
     pub(crate) fn make_union(&self, members: Vec<Ty>, at: Location) -> Result<Ty> {
         let mut flat = Vec::new();
         for member in members {
@@ -251,7 +254,8 @@ impl Solver {
         })
     }
     /// Expand a closed type into the runtime-distinguishable members narrowing
-    /// can remove one at a time. A union member that is itself an enum expands
+    /// can remove one at a time. r[impl mimas.enum.variant-type] A union member
+    /// that is itself an enum expands
     /// to that enum's variant layouts; every other type is its own member set.
     /// This is the stage-1 difference-type domain too.
     pub(crate) fn closed_members(&self, ty: &Ty) -> Vec<Ty> {
@@ -274,6 +278,7 @@ impl Solver {
         }
     }
 
+    // r[impl mimas.union.difference]
     pub(crate) fn make_difference(
         &mut self,
         left: Annotation,
@@ -334,7 +339,8 @@ impl Solver {
         Ok(Ty::union(members))
     }
 
-    /// Keep only the values of `scrut` that can answer `test`. Runtime tags
+    /// Keep only the values of `scrut` that can answer `test`. r[impl mimas.union.narrow]
+    /// Runtime tags
     /// are the stage-1 discrimination mechanism. An option's positive half is
     /// its inner type: the successful test already proves the value non-null.
     pub(crate) fn narrow_in(&self, scrut: &Ty, test: &Ty) -> Ty {

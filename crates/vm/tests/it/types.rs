@@ -129,7 +129,7 @@ test_fail!(
     "struct S { a: int } let s = S::default(1);"
 );
 
-// r[verify mimas.union.injection]
+// r[verify mimas.union.inject]
 test_vm!(
     union_members_inject_and_is_tests_runtime_tags,
     "struct UCar { wheels: int }
@@ -163,7 +163,7 @@ test_vm!(
 );
 
 // strict list invariance: `[Car]` is not `[Car | Truck]` merely because Car
-// is a member. r[verify mimas.union.list-invariant]
+// is a member. r[verify mimas.union.invariant]
 test_fail!(
     union_list_invariance,
     "struct LCar { wheels: int }
@@ -180,7 +180,7 @@ test_fail!(
     "type BadUnion = [int] | (int, int)"
 );
 
-// r[verify mimas.union.alias-generic]
+// r[verify mimas.union.alias.generic]
 test_vm!(
     generic_alias_expands_and_null_normalizes_to_option,
     "struct GCar { wheels: int }
@@ -228,7 +228,7 @@ test_vm!(
 );
 
 // A named-member match with no catch-all must cover every union member.
-// r[verify mimas.union.match-exhaustive]
+// r[verify mimas.union.exhaustive]
 test_fail!(
     union_match_reports_missing_member,
     "struct MCCar { wheels: int }
@@ -354,7 +354,7 @@ test_fail!(
 );
 
 // An exiting branch narrows the continuation to the other side of the
-// test even when the test had an `else`. r[verify mimas.union.narrow.flow]
+// test even when the test had an `else`. r[verify mimas.union.narrow.exit]
 test_vm!(
     union_if_else_exit_narrows_after_join,
     "type JVal = int | str

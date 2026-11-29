@@ -403,7 +403,7 @@ impl Ctor {
         Some(())
     }
 
-    /// The constructors that together cover every value of `ty`, or `None if `ty`'s signature
+    /// The constructors that together cover every value of `ty`, or `None` if `ty`'s signature
     /// can't be enumerated (int / float / str / unresolved type vars).
     fn signature_for(ty: &Ty, solver: &Solver) -> Option<Vec<Self>> {
         match ty {
@@ -610,6 +610,7 @@ impl DerefMut for Matrix {
     }
 }
 
+// r[impl mimas.union.exhaustive]
 fn pat_is_wildcard(solver: &Solver, pat: &Pat) -> bool {
     match pat.kind() {
         PatKind::Ident(ident) => solver.bare_type_pat_adt(ident).is_none(),
