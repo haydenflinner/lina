@@ -88,9 +88,8 @@ impl Place for Expr {
             // a local in a capture cell is the cell's one slot
             // r[impl mimas.closure.capture-ref]
             if ir.is_cell(dec) {
-                let array = ir.current().get_local(local);
-                let index = ir.current().constant(crate::Constant::Int(0));
-                return Some(PlaceTarget::Index { array, index });
+                let receiver = ir.current().get_local(local);
+                return Some(PlaceTarget::Field { receiver, slot: 0 });
             }
             return Some(PlaceTarget::Variable(local));
         }

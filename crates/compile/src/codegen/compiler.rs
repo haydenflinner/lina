@@ -1170,7 +1170,7 @@ fn local_kinds(body: &Body, res: &solve::Resolutions) -> IdVec<Local, OperandKin
         .values()
         .map(|&dec| {
             if dec == DecId::DANGLING || res.capture_cells.contains(&dec) {
-                // a capture cell's register holds the cell, a list
+                // a capture cell's register holds the cell, an instance
                 OperandKind::Generic
             } else {
                 ty_kind(&res.decs[dec].ty)

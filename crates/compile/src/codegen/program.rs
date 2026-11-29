@@ -317,8 +317,8 @@ pub struct Chunk {
     /// Named struct locals the optimizer dissolved, by name: the registers to
     /// rebuild each from (`locals` still maps the name to its unwritten slot).
     pub shadows: HashMap<String, crate::Shadow<Reg>>,
-    /// Registers of named locals that hold a capture cell, a one-slot list: a
-    /// frame view reads the local's value out of slot 0.
+    /// Registers of named locals that hold a capture cell, a `__Cell`
+    /// instance: a frame view reads the local's value out of its one field.
     /// r[impl mimas.closure.capture-cell]
     pub cells: Vec<Reg>,
     // chunk-relative byte offset -> loc that applies from that offset up to the next entry.

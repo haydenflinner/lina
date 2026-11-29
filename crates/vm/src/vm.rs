@@ -2468,8 +2468,10 @@ pub(crate) fn frame_local<'gc>(
 /// cell's one slot. r[impl mimas.closure.capture-cell]
 fn slot_val<'gc>(chunk: &Chunk, reg: Reg, window: &[Val<'gc>]) -> Val<'gc> {
     let v = window[reg.index()];
-    if chunk.cells.contains(&reg) {
-        return v.seq_get(0).unwrap_or(v);
+    if chunk.cells.contains(&reg)
+        && let Val::Instance(i) = v
+    {
+        return i.0.borrow().fields.as_slice().first().copied().unwrap_or(v);
     }
     v
 }
