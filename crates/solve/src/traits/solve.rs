@@ -5033,11 +5033,11 @@ impl Solve for Match {
             // Entering the arm proves its pattern. Narrow a stable scrutinee
             // for the guard and body; the rib still owns any explicit pattern
             // bindings, so this costs no runtime representation.
-            let arm_ty = match pattern_test_type(solver, case.pat()) {
-                Some(test) => solver.narrow_in(&remaining, &test),
-                None => remaining.clone(),
-            };
-            let narrowed = scrut_dec.map(|dec| (dec, arm_ty));
+            let narrowed = pattern_test_type(solver, case.pat()).map(|test| {
+                let arm_ty = solver.narrow_in(&remaining, &test);
+                scrut_dec.map(|dec| (dec, arm_ty))
+            });
+            let narrowed = narrowed.flatten();
             if let Some((dec, ty)) = &narrowed {
                 solver.active_narrows.push((*dec, ty.clone()));
             }

@@ -559,7 +559,7 @@ impl<'a> Gen<'a> {
             Annotation::Option(inner) => {
                 // toward `null` first, then whatever the payload can lose
                 let inner_loop = self
-                    .shrink_expr(inner, "v!")
+                    .shrink_expr(inner, "v")
                     .map(|c| {
                         format!(
                             "for __c in {c} {{ let __w: {ann} = __c; out.push(__w); }}"

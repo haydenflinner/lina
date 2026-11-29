@@ -205,7 +205,7 @@ fn __list_pull<T>(xs: [T]) -> () -> T? {
 fn __pull_map<T, U>(g: () -> T?, f: (T) -> U) -> () -> U? {
     || -> U? {
         let x = g();
-        if x == null { null } else { f(x!) }
+        if x == null { null } else { f(x) }
     }
 }
 
@@ -214,7 +214,7 @@ fn __pull_filter<T>(g: () -> T?, p: (T) -> bool) -> () -> T? {
         loop {
             let x = g();
             if x == null { return null; }
-            if p(x!) { return x; }
+            if p(x) { return x; }
         }
     }
 }
@@ -249,7 +249,7 @@ fn __pull_enumerate<T>(g: () -> T?) -> () -> (int, T)? {
         } else {
             let i = n[0];
             n[0] += 1;
-            (i, x!)
+            (i, x)
         }
     }
 }
@@ -258,7 +258,13 @@ fn __pull_zip<T, U>(g: () -> T?, h: () -> U?) -> () -> (T, U)? {
     || -> (T, U)? {
         let a = g();
         let b = h();
-        if a == null || b == null { null } else { (a!, b!) }
+        if a == null {
+            null
+        } else if b == null {
+            null
+        } else {
+            (a, b)
+        }
     }
 }
 
@@ -274,7 +280,7 @@ fn __pull_flat_map<T, U>(g: () -> T?, f: (T) -> [U]) -> () -> U? {
             }
             let x = g();
             if x == null { return null; }
-            buf[0] = f(x!);
+            buf[0] = f(x);
             at[0] = 0;
         }
     }

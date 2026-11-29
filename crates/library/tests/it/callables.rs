@@ -34,7 +34,7 @@ test_run!(
 test_run!(
     // r[verify mimas.call.optional-fn]
     an_optional_function_type,
-    "fn maybe(f: ((int) -> int)?, x: int) -> int { if f == null { x } else { f!(x) } }",
+    "fn maybe(f: ((int) -> int)?, x: int) -> int { if f == null { x } else { f(x) } }",
     "maybe(null, 5)" => "5",
     "maybe(|x: int| x * 10, 5)" => "50",
 );
