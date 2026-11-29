@@ -477,7 +477,16 @@ impl Ctor {
             PatKind::TupleVariant(_, ps) => {
                 Some((Ctor::from_path_pat(pat, ty, solver)?, ps.clone()))
             }
-            PatKind::Variant(_) => Some((Ctor::from_path_pat(pat, ty, solver)?, vec![])),
+            PatKind::Variant(_) => {
+                let ctor = Ctor::from_path_pat(pat, ty, solver)?;
+                // A bare `MACar`/`Dir::Pos` binds nothing, but the variant may
+                // carry a payload: the arm covers every field, so each payload
+                // column is a wildcard (arity 0 for a unit variant).
+                let subs = (0..ctor.subtypes(ty, solver).len())
+                    .map(|_| wildcard_pat(pat.location()))
+                    .collect();
+                Some((ctor, subs))
+            }
             PatKind::Struct(_, fields) => {
                 let ctor = Ctor::from_path_pat(pat, ty, solver)?;
                 let (adt, variant_key) = ctor.variant_key(solver)?;
