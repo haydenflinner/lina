@@ -21,9 +21,12 @@ test_vm!(
     "a[1]?[0]" => Null,
 );
 
+// the element carries the option annotation, not the list: `[int]` is not
+// a `[int]?` under the shared-container element check (mimas.union.invariant)
 test_vm!(
     array_access_unwrap,
-    "let a: [[int]?] = [[1]];",
+    "let inner: [int]? = [1];
+     let a: [[int]?] = [inner];",
     "a[0]![0] * 5" => Int(5),
 );
 

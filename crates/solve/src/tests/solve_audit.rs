@@ -7,15 +7,15 @@
 // `[int]` cell.
 // NB: xs.push(null) on an [int?] is itself rejected — use index assignment as
 // the write instead.
+// fixed 2026-11-30: `T <= T?` is value injection and Inject-mode only now;
+// exact positions (container args, fn params) match nominally
 test_fail!(
-    #[ignore = "known unsound: [int] as [int?] + arr[0]=null writes null into int array"]
     covariant_array_write_null,
     "let xs: [int] = [1, 2];
      fn poison(arr: [int?]) { arr[0] = null; }
      poison(xs);"
 );
 test_fail!(
-    #[ignore = "known unsound: mutable [int] widens to [int?] -- unify.rs Option arm recurses under Array"]
     covariant_array_alias_only,
     "let xs: [int] = [1, 2];
      fn take(arr: [int?]) { }
@@ -26,7 +26,6 @@ test_fail!(
 // `(int) -> int` must NOT be accepted where `(int?) -> int` is expected — the
 // stored function will be *called with* null.
 test_fail!(
-    #[ignore = "known unsound: T->T? coercion fires inside fn param (contravariant) position -- unify.rs"]
     contravariant_fn_param,
     "fn need_int(x: int) -> int { x }
      let f: (int?) -> int = need_int;
@@ -35,7 +34,6 @@ test_fail!(
 
 // same shape through Result (`T` fulfills `T!` is also stripped inside args)
 test_fail!(
-    #[ignore = "known unsound: T->T! coercion inside fn param position -- unify.rs"]
     contravariant_fn_param_result,
     "fn need_int(x: int) -> int { x }
      let f: (int!) -> int = need_int;
@@ -104,15 +102,15 @@ test_fail!(
 );
 
 // ---- covariant containers, take 2: dict + generic adt -------------------------------
+// fixed 2026-11-30 with the array cases above: the dict-value and generic-adt
+// argument checks recurse under `Exact`, where `T <= T?` no longer fires
 test_fail!(
-    #[ignore = "known unsound: {int} widens to {int?} -- dict value is invariant, unify recurses covariantly"]
     covariant_dict,
     "let d: {int} = { x : 1 };
      fn poison(m: {int?}) { m[\"k\"] = null; }
      poison(d);"
 );
 test_fail!(
-    #[ignore = "known unsound: Box<int> widens to Box<int?> -- adt arg position must be invariant"]
     covariant_generic_field,
     "struct Box<T> { v: T }
      let b: Box<int> = Box { v = 1 };

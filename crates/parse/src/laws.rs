@@ -569,7 +569,8 @@ impl<'a> Gen<'a> {
                 out.push_str(&format!(
                     "fn __arb_shrinkshape_{i}_{here}(v: {ann}) -> [{ann}] {{
                         if v == null {{ return []; }}
-                        let out: [{ann}] = [null];
+                        let out: [{ann}] = [];
+                        out.push(null);
                         {inner_loop}
                         out
                     }}\n"

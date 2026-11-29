@@ -4057,7 +4057,11 @@ impl Solver {
                     self.pat_type_tests.insert(pat.id(), lit_ty);
                     Ok(())
                 } else {
-                    unify(self, ty, lit_ty, pat.location())
+                    // the literal's type must be a possible inhabitant of the
+                    // scrutinee: `null` on `int?` checks `null <= int?`, not
+                    // `int? <= null` (that direction went through the removed
+                    // `(Option, Null)` unify arm)
+                    unify(self, lit_ty, ty, pat.location())
                 }
             }
             PatKind::Tuple(pats) => {
@@ -6500,7 +6504,14 @@ impl Solver {
         if let Some(break_ty) = target_option
             && let Err(e) = ty.fulfill_ty(break_ty, self)
         {
-            ty = Ty::coerce_option(ty, break_ty.clone(), self).ok_or(e)?;
+            // the join is directional but sound in whichever direction it
+            // closes: retry the accumulated type fitting this break's before
+            // the `null`/`?` rescue
+            ty = if break_ty.clone().fulfill_ty(&mut ty.clone(), self).is_ok() {
+                ty
+            } else {
+                Ty::coerce_option(ty, break_ty.clone(), self).ok_or(e)?
+            };
         }
 
         *target_option = Some(ty);

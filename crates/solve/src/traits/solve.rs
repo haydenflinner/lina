@@ -4346,7 +4346,18 @@ impl Solve for If {
             // the error, leaving unresolved nodes for the emitter to panic on)
             else_expr.query(solver)?;
             let ty = if let Err(e) = else_expr.fulfill_ty(positive_ty.clone(), solver) {
-                if let Some(ty) = Ty::coerce_option(else_expr.query(solver)?, positive_ty, solver) {
+                let else_ty = else_expr.query(solver)?;
+                // the join is directional but sound in whichever direction it
+                // closes: when the else arm doesn't fit the main arm's type,
+                // retry the other way (the main arm fitting the else's, join
+                // the else type) before the `null`/`?` rescues
+                if positive_ty
+                    .clone()
+                    .fulfill_ty(&mut else_ty.clone(), solver)
+                    .is_ok()
+                {
+                    else_ty
+                } else if let Some(ty) = Ty::coerce_option(else_ty, positive_ty, solver) {
                     ty
                 } else {
                     Err(e)?
@@ -4797,7 +4808,18 @@ impl Solve for Literal {
                     expr.query(solver)?;
                     first_ty = if let Err(e) = expr.fulfill_ty(first_ty.clone(), solver) {
                         let found = expr.query(solver)?;
-                        if let Some(ty) = Ty::coerce_option(found.clone(), first_ty.clone(), solver)
+                        // the join is directional but sound in whichever
+                        // direction it closes: when the element doesn't fit the
+                        // accumulated type, retry the accumulator fitting the
+                        // element's (`[u, t]` of `u: E::V`, `t: E` joins on `E`)
+                        if first_ty
+                            .clone()
+                            .fulfill_ty(&mut found.clone(), solver)
+                            .is_ok()
+                        {
+                            found
+                        } else if let Some(ty) =
+                            Ty::coerce_option(found.clone(), first_ty.clone(), solver)
                         {
                             ty
                         } else if let Some(ty) = Ty::coerce_pacts(found, first_ty, solver) {
@@ -5361,7 +5383,15 @@ impl Solve for Match {
                         // leaving unresolved nodes for the emitter to panic on)
                         body.query(solver)?;
                         if let Err(e) = body.fulfill_ty(acc.clone(), solver) {
-                            Ty::coerce_option(body.query(solver)?, acc, solver).ok_or(e)?
+                            let arm_ty = body.query(solver)?;
+                            // the join is directional but sound in whichever
+                            // direction it closes: retry the earlier arms' type
+                            // fitting this arm's before the `null`/`?` rescues
+                            if acc.clone().fulfill_ty(&mut arm_ty.clone(), solver).is_ok() {
+                                arm_ty
+                            } else {
+                                Ty::coerce_option(arm_ty, acc, solver).ok_or(e)?
+                            }
                         } else {
                             acc
                         }

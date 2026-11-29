@@ -223,6 +223,35 @@ test_fail!(null_mismatch_argument, "fn f(a: int) {} f(null);");
 test_success!(null_eq_option_ok, "let a: int? = null; let c = a == null;");
 test_success!(null_eq_null_ok, "let c = null == null;");
 
+// An `int?` must not fulfill a `null` slot: `null` is meant to be an
+// unboxable singleton, and a smuggled tagged value would break that
+// representation. The `(Option, Null)` unify arm that let it through is
+// gone — only the `null` literal (type `null`) fulfills `null` now.
+test_fail!(
+    option_does_not_fulfill_null_slot,
+    "let o: int? = 1;
+     let x: null = o;"
+);
+
+// The literal pattern `null` still matches an option scrutinee — the
+// pattern's type fulfills the scrutinee (`null <= int?`), the direction
+// the check always meant; it no longer needs `opt <= null`.
+test_success!(
+    null_literal_pattern_still_matches_option,
+    "let o: int? = 1;
+     let x = match o { null => 0, n? => n };"
+);
+
+// `if c { null } else { o }` used to join to `null` through the removed
+// arm (which then tripped `BareNullBinding` on a `let`). The join now
+// retries swapped and lands on `int?`.
+test_success!(
+    null_arm_joins_option_else,
+    "fn f(c: bool, o: int?) -> int? {
+        if c { null } else { o }
+    }"
+);
+
 // a `.member` on a `T?` names the unwrap spellings, not "has no fields"
 // r[verify mimas.option.access]
 #[test]

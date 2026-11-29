@@ -190,11 +190,17 @@ impl Unification {
             // fires on the found side only. The expected side is an Identity
             // when a recursive enum member mentions the enum itself (`filter_adt`
             // rewrites that self-reference). r[impl mimas.multi]
+            //
+            // Value injection, so Inject-only: under `Exact` (the element of a
+            // shared `[T]`/`{K: T}`, tuple slots, fn params) `[V::Num]` must not
+            // alias as `[V]` -- `push(V::Other)` through the wide name corrupts
+            // the narrow one's element invariant. r[impl mimas.union.invariant]
             (Ty::Adt(lhs_adt, lhs_args), Ty::Adt(rhs_adt, rhs_args))
             | (Ty::Adt(lhs_adt, lhs_args), Ty::Identity(rhs_adt, rhs_args))
             | (Ty::Identity(lhs_adt, lhs_args), Ty::Adt(rhs_adt, rhs_args))
             | (Ty::Identity(lhs_adt, lhs_args), Ty::Identity(rhs_adt, rhs_args))
                 if lhs_args.len() == rhs_args.len()
+                    && mode == Mode::Inject
                     && solver.enum_parent(*lhs_adt) == Some(*rhs_adt) =>
             {
                 lhs_args
@@ -257,6 +263,9 @@ impl Unification {
 
             // fn types unify structurally -- param names and the synthesized is_ctor flag
             // don't affect compatibility, only the per-position param types + return type.
+            // Params stay `Exact` (an `fn(T::New)` must not serve an `fn(T)` slot — the
+            // caller can hand it `T::Old`); the return is covariant — a function value
+            // is immutable, so `|_| null` legitimately serves an `(any) -> T?` slot.
             (Ty::Fn(lhs), Ty::Fn(rhs)) if lhs.parameters.len() == rhs.parameters.len() => {
                 let mut sub = Substitution::None;
                 for (l, r) in lhs.parameters.iter_mut().zip(rhs.parameters.iter_mut()) {
@@ -264,7 +273,7 @@ impl Unification {
                         sub.combo(Self::unify_mode(&mut l.ty, &mut r.ty, solver, Mode::Exact).map_err(|_| ())?);
                 }
                 sub = sub.combo(
-                    Self::unify_mode(lhs.return_ty.as_mut(), rhs.return_ty.as_mut(), solver, Mode::Exact)
+                    Self::unify_mode(lhs.return_ty.as_mut(), rhs.return_ty.as_mut(), solver, Mode::Inject)
                         .map_err(|_| ())?,
                 );
                 Ok(sub)
@@ -294,17 +303,36 @@ impl Unification {
                     Self::unify_mode(l, r, solver, Mode::Exact).map(|v| sub.combo(v))
                 })
                 .map_err(|_| ()),
-            (Ty::Option(ty), Ty::Option(exp)) => Self::unify_inner(ty, exp, solver).or(Err(())),
-            (Ty::Result(ty), Ty::Result(exp)) => Self::unify_inner(ty, exp, solver).or(Err(())),
+            // `opt`/`result` propagate the caller's mode into their payload:
+            // an option of `V::Num` may read as an option of `V` (options are
+            // values, the read is covariant), but inside a shared container's
+            // `Exact` argument the payloads must match exactly, or the same
+            // aliasing hole as `[V::Num]` -> `[V]` reopens one level down.
+            (Ty::Option(ty), Ty::Option(exp)) => {
+                Self::unify_mode(ty, exp, solver, mode).or(Err(()))
+            }
+            (Ty::Result(ty), Ty::Result(exp)) => {
+                Self::unify_mode(ty, exp, solver, mode).or(Err(()))
+            }
 
-            // ? fulfills T?
-            (Ty::Null, Ty::Option(_)) | (Ty::Option(_), Ty::Null) => Ok(Substitution::None),
+            // `null` fulfills `T?` -- value injection, so Inject-only (the
+            // shared-container argument above applies to `[null]` vs `[T?]`).
+            // The converse is deliberately absent: `null` is meant to be an
+            // unboxable singleton, so a `T?` value must not fulfill a `null`
+            // slot. `o == null` and `match o { null => }` keep working through
+            // their own paths (the equality arms and the literal pattern's
+            // `pattern <= scrutinee` direction in `solve_match_pat`).
+            (Ty::Null, Ty::Option(_)) if mode == Mode::Inject => Ok(Substitution::None),
 
-            // T fulfills T?
-            (ty, Ty::Option(rule)) => Self::unify_inner(ty, rule.as_mut(), solver),
+            // T fulfills T? -- value injection, Inject-only.
+            (ty, Ty::Option(rule)) if mode == Mode::Inject => {
+                Self::unify_inner(ty, rule.as_mut(), solver)
+            }
 
-            // T fulfills T! (auto-wrap as ok)
-            (ty, Ty::Result(rule)) => Self::unify_inner(ty, rule.as_mut(), solver),
+            // T fulfills T! (auto-wrap as ok) -- value injection, Inject-only.
+            (ty, Ty::Result(rule)) if mode == Mode::Inject => {
+                Self::unify_inner(ty, rule.as_mut(), solver)
+            }
 
             // Anything else is a mismatch
             _ => Err(()),
