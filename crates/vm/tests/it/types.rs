@@ -163,14 +163,29 @@ test_vm!(
 );
 
 // strict list invariance: `[Car]` is not `[Car | Truck]` merely because Car
-// is a member. r[verify mimas.union.invariant]
+// is a member — a *named* `[LCar]` must not serve a `[LVehicle]` slot, or a
+// push through the wide name lands a `LTruck` in the narrow one's storage.
+// r[verify mimas.union.invariant]
 test_fail!(
     union_list_invariance,
     "struct LCar { wheels: int }
      struct LTruck { axles: int }
      type LVehicle = LCar | LTruck
      fn ltakes(vs: [LVehicle]) -> int { 1 }
-     ltakes([LCar { wheels = 4 }])"
+     let xs: [LCar] = [LCar { wheels = 4 }];
+     ltakes(xs)"
+);
+
+// …but a list *literal* still takes each entry into the union — the literal
+// is freshly made in the slot, so per-entry injection is safe.
+// r[verify mimas.union.invariant]
+test_vm!(
+    union_list_literal_injects_per_entry,
+    "struct LCar { wheels: int }
+     struct LTruck { axles: int }
+     type LVehicle = LCar | LTruck
+     fn ltakes(vs: [LVehicle]) -> int { 1 }",
+    "ltakes([LCar { wheels = 4 }, LTruck { axles = 2 }])" => Int(1),
 );
 
 // two sequence types share one runtime tag, so they cannot both be union
