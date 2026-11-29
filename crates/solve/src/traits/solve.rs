@@ -5097,6 +5097,20 @@ impl Solve for Literal {
                     }
                     _ => None,
                 };
+                // a tuple literal in a tuple-typed slot injects each member at
+                // its own position — `return (null, null)` into `(Node?, int?)`
+                // takes `null` into each `?` the way a list literal takes each
+                // entry into the element. Only the literal gets this: a named
+                // `(null, null)` value still does not fit `(Node?, int?)`,
+                // same per-element rule as lists (mimas.union.invariant).
+                if let Some(Ty::Tuple(elems)) = &hint
+                    && elems.len() == members.len()
+                {
+                    for (v, e) in members.iter().zip(elems) {
+                        v.fulfill_ty(e.clone(), solver)?;
+                    }
+                    return Ok(Ty::Tuple(elems.clone()));
+                }
                 match target {
                     Some((adt, variant)) => {
                         let names: Vec<String> = variant

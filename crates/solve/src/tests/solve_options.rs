@@ -252,6 +252,28 @@ test_success!(
     }"
 );
 
+// a tuple literal in a tuple-typed slot injects each member at its own
+// position — the same per-element rule a list literal gets in a list
+// slot. `return (null, null)` into `(Node?, int?)` takes each `null`
+// into its `?` (mimas.union.invariant's literal clause).
+test_success!(
+    tuple_literal_injects_each_member,
+    "enum T { New { x: int }, Old { x: int } }
+     fn f(c: bool) -> (T?, int?) {
+        if c { return (T::New { x = 1 }, null); }
+        (null, 2)
+     }"
+);
+
+// a *named* `(null, null)` still does not fit `(int?, int?)` — the
+// tuple type's members are an exact position, so the literal-only
+// injection above does not apply through a binding.
+test_fail!(
+    named_tuple_does_not_inject_members,
+    "let t = (null, null);
+     let u: (int?, int?) = t;"
+);
+
 // a `.member` on a `T?` names the unwrap spellings, not "has no fields"
 // r[verify mimas.option.access]
 #[test]
