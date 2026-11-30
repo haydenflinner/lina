@@ -468,9 +468,6 @@ impl TokKind<'_> {
                     | TokKind::Dollar
                     // `#1.10`, an exact literal; the parser checks a number follows
                     | TokKind::Hash
-                    // `.Down`, a variant of the expected enum; the parser checks
-                    // a name hugs the `.` (r[impl mimas.enum.dot])
-                    | TokKind::Dot
                     | TokKind::Pipe
                     | TokKind::DoublePipe
                     | TokKind::Loop
@@ -507,11 +504,10 @@ impl TokKind<'_> {
         Literal::try_from(self).is_ok()
             || matches!(
                 self,
-                // `#` opens an atom arm (`#EmptyList =>`), `.` a variant arm (`.Down =>`)
+                // `#` opens an atom arm (`#EmptyList =>`)
                 TokKind::Ident(_) | TokKind::LeftParenthesis | TokKind::Minus | TokKind::Hash
                     // `str =>`, a member arm on a union (r[impl mimas.union.match])
                     | TokKind::TyKw(_)
-                    | TokKind::Dot
             )
     }
 
