@@ -126,6 +126,21 @@ pub fn codegen<'gc>(api: &mut Api<'_, 'gc>) {
     methods::generator::install(api);
 }
 
+/// The natives that straight-line numeric code needs, and nothing more:
+/// [`codegen`], the scalar methods (`float`, `int`, `bool`) and the
+/// prelude's fns (`print`, `check`'s hooks). It adds none of std's
+/// Mimas sources. A host that compiles generated code at run time, such
+/// as the SDF flattener (`tools/sdfflatten`), installs this in place of
+/// [`std`]: each compile then skips solving and lowering the ~75 KB of
+/// std source, which is most of a small program's compile time.
+pub fn scalar<'gc>(api: &mut Api<'_, 'gc>) {
+    prelude::install(api);
+    codegen(api);
+    methods::float::install(api);
+    methods::int::install(api);
+    methods::bool::install(api);
+}
+
 pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::opp>", OPP_SRC);
     api.library.add_source("<std::approx>", APPROX_SRC);
