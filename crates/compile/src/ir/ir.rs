@@ -52,6 +52,13 @@ pub struct Ir {
 }
 
 impl Ir {
+    /// How many fields each adt's instances carry, indexed by adt id. A
+    /// backend that compares instances by value (wasmgen's `__key_eq`)
+    /// reads it, since an instance in its heap does not store its length.
+    pub fn adt_field_counts(&self) -> Vec<u32> {
+        self.resolutions.adts.iter().map(|(_, a)| a.fields.len() as u32).collect()
+    }
+
     pub fn new(resolutions: Resolutions, intrinsics: HashMap<NativeId, Intrinsic>) -> Self {
         let root = Body::new();
         let mut bodies = IdVec::new();

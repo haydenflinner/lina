@@ -69,22 +69,11 @@ fn main() {
         };
         let k = id.index() as u32;
         match name.as_str() {
-            "float::abs" => {
-                math.insert(k, mimas_wasmgen::MathOp::Abs);
+            n => {
+                if let Some(op) = mimas_wasmgen::math_op(n) {
+                    math.insert(k, op);
+                }
             }
-            "float::min" => {
-                math.insert(k, mimas_wasmgen::MathOp::Min);
-            }
-            "float::max" => {
-                math.insert(k, mimas_wasmgen::MathOp::Max);
-            }
-            "float::floor" => {
-                math.insert(k, mimas_wasmgen::MathOp::Floor);
-            }
-            "float::to" => {
-                math.insert(k, mimas_wasmgen::MathOp::Identity);
-            }
-            _ => {}
         }
         names.insert(k, name);
     }

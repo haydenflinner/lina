@@ -20,6 +20,8 @@
 //! - `x % 0` / `x / 0` trap in wasm where the interpreter raises
 //!   `ModByZero`/`DivByZero` — same control transfer, no `RtErr`.
 //! - `i64::MIN % -1` returns 0 in wasm; the interpreter raises overflow.
+//! - an inline `x.clamp(lo, hi)` with a NaN bound or `lo > hi` traps where
+//!   the interpreter raises `InvalidArgument` ([`MathOp::Clamp`]).
 
 pub mod wfull;
 pub mod wrt;
@@ -136,21 +138,59 @@ pub enum SinkKind {
 /// native id -> sink kind; see [`SinkKind`].
 pub type CovSink = std::collections::HashMap<u32, SinkKind>;
 
-/// Pure math natives that map 1:1 onto wasm float ops — emitted inline
-/// instead of as `env` imports (a JS boundary call is ~100x an f64.abs).
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Pure math natives emitted inline as wasm float ops instead of as
+/// `env` imports (a JS boundary call is ~100x an f64.abs). Each op keeps
+/// the VM's result bit for bit, NaN and signed zero included. Where a
+/// wasm op disagrees with the Rust native, the emitter adds the compare
+/// and select that make it agree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MathOp {
     /// `Float::abs` (f64 -> f64)
     Abs,
-    /// `Float::min` (f64 f64 -> f64)
+    /// `Float::min` (f64 f64 -> f64). Rust `f64::min`: a NaN operand gives
+    /// the other operand. Wasm `f64.min` gives NaN, so the emitter selects.
     Min,
-    /// `Float::max` (f64 f64 -> f64)
+    /// `Float::max` (f64 f64 -> f64), NaN handled as for [`MathOp::Min`].
     Max,
     /// `Float::floor` (f64 -> f64)
     Floor,
     /// identity passthrough — `Float::to` (units are advisory; `x.to(m) = x`)
     Identity,
+    /// `Float::clamp` (f64 f64 f64 -> f64). Rust `f64::clamp`: a NaN `x`
+    /// stays NaN and `-0.0` stays `-0.0`, so this is two compares and two
+    /// selects, not `f64.min(f64.max(..))` (which turns `-0.0` into `0.0`).
+    /// A NaN bound or `lo > hi` is an error in the VM; here it traps.
+    Clamp,
+}
+
+impl MathOp {
+    /// Whether a call with `n` args inlines. `Float::to` passes its unit
+    /// as a second arg and returns the first unchanged. A call with any
+    /// other count stays an import.
+    pub fn takes(self, n: usize) -> bool {
+        match self {
+            MathOp::Identity => n >= 1,
+            MathOp::Abs | MathOp::Floor => n == 1,
+            MathOp::Min | MathOp::Max => n == 2,
+            MathOp::Clamp => n == 3,
+        }
+    }
 }
 
 /// native id -> inline math op, keyed by `NativeId.index()`.
 pub type MathNatives = std::collections::HashMap<u32, MathOp>;
+
+/// The inline op for a native named as the hosts name it
+/// (`"float::clamp"`: receiver type, then method). One table for every
+/// host, so a new op reaches `wgame`, the benches and the bake at once.
+pub fn math_op(name: &str) -> Option<MathOp> {
+    Some(match name {
+        "float::abs" => MathOp::Abs,
+        "float::min" => MathOp::Min,
+        "float::max" => MathOp::Max,
+        "float::floor" => MathOp::Floor,
+        "float::to" => MathOp::Identity,
+        "float::clamp" => MathOp::Clamp,
+        _ => return None,
+    })
+}

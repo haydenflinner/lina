@@ -152,6 +152,12 @@ pub(crate) struct Statics {
     pub call_scratch: u32,
     /// 32B digit buffer for i64->ascii
     pub i64_scratch: u32,
+    /// u32 per adt id: how many field words its instances carry. The VM
+    /// compares instances field by field; `__key_eq` reads this to do the
+    /// same.
+    pub adt_nf: u32,
+    /// entries in `adt_nf`; an adt id at or past it has no entry
+    pub adt_n: u32,
     /// cursor for lazily-baked const-array objects, past the fixed statics
     pub arr_cur: std::cell::Cell<u32>,
     /// end of the statics hole — const arrays must stay under this
@@ -1585,19 +1591,88 @@ pub(crate) fn emit_helpers(
         push!(H_STR_OR_OBJ, &[V::I64], &[V::I32], f);
     }
 
-    // ---- __key_eq(ka i64, kb i64) -> i32: word eq, str eq by content ----
+    // ---- __key_eq(ka i64, kb i64) -> i32: the VM's `Val` equality ----
+    // The same word is equal. Two strs compare by content. Two instances
+    // of one adt compare field by field, and two arrays of one length
+    // element by element, through this helper again (the VM compares
+    // `Instance` and `Array` structurally: a host-built `Key::ArrowRight`
+    // equals the one the program builds). An object word is aligned, >= 16
+    // and below __hp, the `__switch_key` test. Fields compare as words, so
+    // `1 == 1.0` and `-0.0 == 0.0` inside a struct are false here, and
+    // NaN equals itself.
+    // locals: 2=pa 3=pb 4=n 5=i 6=da 7=db
     {
-        let mut f = Function::new(vec![]);
-        for i in [
+        let adt_nf = ctx.adt_nf as i32;
+        let adt_n = ctx.adt_n as i32;
+        let mut f = Function::new(vec![(6, V::I32)]);
+        let is_obj = |w: u32| -> Vec<I<'static>> {
+            vec![
+                I::LocalGet(w),
+                I::I64Const(7),
+                I::I64And,
+                I::I64Eqz,
+                I::LocalGet(w),
+                I::I64Const(16),
+                I::I64GeU,
+                I::I32And,
+                I::LocalGet(w),
+                I::GlobalGet(hp_g),
+                I::I64ExtendI32U,
+                I::I64LtU,
+                I::I32And,
+            ]
+        };
+        // compare `n` (local 4) words at bases da/db (locals 6/7); return
+        // 0 at the first unequal pair, 1 when all match
+        let words_eq = || -> Vec<I<'static>> {
+            vec![
+                I::I32Const(0),
+                I::LocalSet(5),
+                I::Loop(BlockType::Empty),
+                I::LocalGet(5),
+                I::LocalGet(4),
+                I::I32GeU,
+                I::If(BlockType::Empty),
+                I::I32Const(1),
+                I::Return,
+                I::End,
+                I::LocalGet(6),
+                I::LocalGet(5),
+                I::I32Const(3),
+                I::I32Shl,
+                I::I32Add,
+                I::I64Load(mem_arg(0, 3)),
+                I::LocalGet(7),
+                I::LocalGet(5),
+                I::I32Const(3),
+                I::I32Shl,
+                I::I32Add,
+                I::I64Load(mem_arg(0, 3)),
+                I::Call(helpers[H_KEY_EQ]),
+                I::I32Eqz,
+                I::If(BlockType::Empty),
+                I::I32Const(0),
+                I::Return,
+                I::End,
+                I::LocalGet(5),
+                I::I32Const(1),
+                I::I32Add,
+                I::LocalSet(5),
+                I::Br(0),
+                I::End,
+            ]
+        };
+        let mut body: Vec<I<'static>> = vec![
             I::LocalGet(0),
             I::LocalGet(1),
             I::I64Eq,
-            I::If(BlockType::Result(V::I32)),
+            I::If(BlockType::Empty),
             I::I32Const(1),
-            I::Else,
+            I::Return,
+            I::End,
             I::LocalGet(0),
             I::Call(helpers[H_IS_STR]),
-            I::If(BlockType::Result(V::I32)),
+            I::If(BlockType::Empty),
             I::LocalGet(1),
             I::Call(helpers[H_IS_STR]),
             I::If(BlockType::Result(V::I32)),
@@ -1609,12 +1684,101 @@ pub(crate) fn emit_helpers(
             I::Else,
             I::I32Const(0),
             I::End,
-            I::Else,
+            I::Return,
+            I::End,
+        ];
+        body.extend(is_obj(0));
+        body.extend(is_obj(1));
+        body.extend([
+            I::I32And,
+            I::I32Eqz,
+            I::If(BlockType::Empty),
             I::I32Const(0),
+            I::Return,
             I::End,
+            I::LocalGet(0),
+            I::I32WrapI64,
+            I::LocalSet(2),
+            I::LocalGet(1),
+            I::I32WrapI64,
+            I::LocalSet(3),
+            // one tag on both sides
+            I::LocalGet(2),
+            I::I32Load(mem_arg(0, 2)),
+            I::LocalGet(3),
+            I::I32Load(mem_arg(0, 2)),
+            I::I32Ne,
+            I::If(BlockType::Empty),
+            I::I32Const(0),
+            I::Return,
             I::End,
-        ] {
-            f.instruction(&i);
+            // instance: one adt, then its fields after the 8-byte header
+            I::LocalGet(2),
+            I::I32Load(mem_arg(0, 2)),
+            I::I32Const(TAG_INSTANCE as i32),
+            I::I32Eq,
+            I::If(BlockType::Empty),
+            I::LocalGet(2),
+            I::I32Load(mem_arg(4, 2)),
+            I::LocalGet(3),
+            I::I32Load(mem_arg(4, 2)),
+            I::I32Ne,
+            I::LocalGet(2),
+            I::I32Load(mem_arg(4, 2)),
+            I::I32Const(adt_n),
+            I::I32GeU,
+            I::I32Or,
+            I::If(BlockType::Empty),
+            I::I32Const(0),
+            I::Return,
+            I::End,
+            I::LocalGet(2),
+            I::I32Load(mem_arg(4, 2)),
+            I::I32Const(2),
+            I::I32Shl,
+            I::I32Const(adt_nf),
+            I::I32Add,
+            I::I32Load(mem_arg(0, 2)),
+            I::LocalSet(4),
+            I::LocalGet(2),
+            I::I32Const(8),
+            I::I32Add,
+            I::LocalSet(6),
+            I::LocalGet(3),
+            I::I32Const(8),
+            I::I32Add,
+            I::LocalSet(7),
+        ]);
+        body.extend(words_eq());
+        body.extend([
+            I::End,
+            // array: one length, then the elements at the data pointer
+            I::LocalGet(2),
+            I::I32Load(mem_arg(0, 2)),
+            I::I32Const(TAG_ARRAY as i32),
+            I::I32Eq,
+            I::If(BlockType::Empty),
+            I::LocalGet(2),
+            I::I32Load(mem_arg(8, 2)),
+            I::LocalTee(4),
+            I::LocalGet(3),
+            I::I32Load(mem_arg(8, 2)),
+            I::I32Ne,
+            I::If(BlockType::Empty),
+            I::I32Const(0),
+            I::Return,
+            I::End,
+            I::LocalGet(2),
+            I::I32Load(mem_arg(4, 2)),
+            I::LocalSet(6),
+            I::LocalGet(3),
+            I::I32Load(mem_arg(4, 2)),
+            I::LocalSet(7),
+        ]);
+        body.extend(words_eq());
+        body.extend([I::End, I::I32Const(0)]);
+        for i in &body {
+            f.instruction(i);
         }
         push!(H_KEY_EQ, &[V::I64, V::I64], &[V::I32], f);
     }

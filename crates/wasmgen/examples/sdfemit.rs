@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use mimas::Vm;
-use mimas_wasmgen::{MathNatives, MathOp, Opts, wfull::emit_waffle_ir};
+use mimas_wasmgen::{MathNatives, Opts, math_op, wfull::emit_waffle_ir};
 
 fn main() {
     let mut a = std::env::args().skip(1);
@@ -27,15 +27,7 @@ fn main() {
             _ => format!("native {id:?}"),
         };
         let k = id.index() as u32;
-        let op = match name.as_str() {
-            "float::abs" => Some(MathOp::Abs),
-            "float::min" => Some(MathOp::Min),
-            "float::max" => Some(MathOp::Max),
-            "float::floor" => Some(MathOp::Floor),
-            "float::to" => Some(MathOp::Identity),
-            _ => None,
-        };
-        if let Some(op) = op {
+        if let Some(op) = math_op(&name) {
             math.insert(k, op);
         }
         natives.insert(k, name);

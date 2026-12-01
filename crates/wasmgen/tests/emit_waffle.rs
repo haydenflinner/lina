@@ -58,6 +58,33 @@ fn emits_valid_wasm() {
     wasmparser::validate(&w.bytes).expect("invalid wasm");
 }
 
+/// The skips among the bodies the test source defines: the functions in
+/// `names` and the entry body. A body that calls a skipped body skips too,
+/// so this also catches a prelude body the source needs. The std
+/// prelude's own skips do not count (its functions share the root module,
+/// so the caller names its own). Its pact dispatchers (`__min_ord`,
+/// `__sorted_by`, the `__stream_*` family) test a value's primitive kind
+/// with `IsInstance`, and a wasm word does not carry that kind, so those
+/// bodies stay on the VM.
+fn own_skips(program: &compile::Program, w: &mimas_wasmgen::Wasmgen, names: &[&str]) -> Vec<String> {
+    let mut own: Vec<(usize, String)> = program
+        .root
+        .functions
+        .iter()
+        .filter(|(n, _)| names.contains(&n.as_str()))
+        .map(|(n, f)| (f.body.index(), n.to_string()))
+        .collect();
+    assert_eq!(own.len(), names.len(), "a named function is missing: {names:?}");
+    own.push((program.entry.index(), "<top>".into()));
+    w.skipped
+        .iter()
+        .filter_map(|s| {
+            let (_, n) = own.iter().find(|(b, _)| *b == s.body)?;
+            Some(format!("{n}: {}", s.reason))
+        })
+        .collect()
+}
+
 /// Heap/word-ops source: arrays, push, index, struct fields, `in`, string
 /// identity, raise/unwrap — every body must emit (nothing unsupported left).
 const HEAP_SRC: &str = r#"
@@ -101,11 +128,8 @@ fn heap_ops_emit_valid_wasm() {
             .expect("compile");
     let w = emit_waffle_ir(&ir, &_program.strs, &Opts::default(), None, None, 0, 0)
         .expect("emit_waffle_ir");
-    assert!(
-        w.skipped.is_empty(),
-        "heap-ops bodies must all emit; skipped: {:?}",
-        w.skipped.iter().map(|s| &s.reason).collect::<Vec<_>>()
-    );
+    let mine = own_skips(&_program, &w, &["arr", "pt", "inside", "streq", "risky", "dbl"]);
+    assert!(mine.is_empty(), "heap-ops bodies must all emit; skipped: {mine:?}");
     wasmparser::validate(&w.bytes).expect("invalid wasm");
 }
 
@@ -140,11 +164,8 @@ fn entry_ops_emit_valid_wasm() {
             .expect("compile");
     let w = emit_waffle_ir(&ir, &_program.strs, &Opts::default(), None, None, 0, 0)
         .expect("emit_waffle_ir");
-    assert!(
-        w.skipped.is_empty(),
-        "entry-ops bodies must all emit; skipped: {:?}",
-        w.skipped.iter().map(|s| &s.reason).collect::<Vec<_>>()
-    );
+    let mine = own_skips(&_program, &w, &["use_shared", "bump", "items_sum"]);
+    assert!(mine.is_empty(), "entry-ops bodies must all emit; skipped: {mine:?}");
     wasmparser::validate(&w.bytes).expect("invalid wasm");
 }
 
@@ -152,6 +173,15 @@ fn entry_ops_emit_valid_wasm() {
 /// to `echo` (each top-level expression statement echoes), as f64.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_echoes(src: &str) -> Vec<f64> {
+    run_echoes_with(src, false).expect("run")
+}
+
+/// [`run_echoes`], optionally with the hosts' inline math table
+/// ([`mimas_wasmgen::math_op`]). A trap comes back as `Err`. Every other
+/// import is a stub that returns 0, so a math native that is not inlined
+/// echoes 0, not its value.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_echoes_with(src: &str, inline_math: bool) -> Result<Vec<f64>, String> {
     use std::sync::{Arc, Mutex};
     use wasmtime::{Engine, Global, Linker, Module, Store, Val, ValType};
     let lib = Vm::new().install_library(mimas::library::std);
@@ -162,8 +192,17 @@ fn run_echoes(src: &str) -> Vec<f64> {
             _ => None,
         })
         .expect("echo native");
+    let mut math = mimas_wasmgen::MathNatives::new();
+    for (id, e) in lib.natives() {
+        if let api::ApiEntry::Method(m) = e {
+            if let Some(op) = mimas_wasmgen::math_op(&format!("{}::{}", m.recv_ty, m.name)) {
+                math.insert(id.index() as u32, op);
+            }
+        }
+    }
+    let math = inline_math.then_some(&math);
     let (program, ir, _s) = Vm::compile_parts_ir(&[("<t>", src)], mimas::library::std).expect("compile");
-    let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0).expect("emit");
+    let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, math, 0, 0).expect("emit");
     assert!(!w.skipped.iter().any(|s| s.body == 0), "{:?}", w.skipped);
     let engine = Engine::default();
     let module = Module::new(&engine, &w.bytes[..]).expect("wasm");
@@ -208,8 +247,9 @@ fn run_echoes(src: &str) -> Vec<f64> {
     let inst = linker.instantiate(&mut store, &module).expect("instantiate");
     let b0 = inst.get_func(&mut store, "b0").expect("b0");
     let mut res: Vec<Val> = b0.ty(&store).results().map(|_| Val::I32(0)).collect();
-    b0.call(&mut store, &[], &mut res).expect("run");
-    seen.lock().unwrap().clone()
+    b0.call(&mut store, &[], &mut res).map_err(|e| format!("{e:?}"))?;
+    let got = seen.lock().unwrap().clone();
+    Ok(got)
 }
 
 /// Tuples lower to arrays (`NewArray` + pushes) but `t.0` / `t.1` lower to
@@ -299,4 +339,129 @@ fn warm_cache_sum(n: int) -> float {
     let cold = shape(&emit());
     let warm = shape(&emit());
     assert_eq!(cold, warm, "the warm compile emitted different code");
+}
+
+/// `float::clamp` inlines (it was a JS import, 4.3x slower on the sdf-kit
+/// tree walk) and keeps Rust `f64::clamp`'s answers: a NaN `x` stays NaN
+/// and `-0.0` stays `-0.0` (`f64.min(f64.max(x, lo), hi)` would give
+/// `0.0`). `min`/`max` keep Rust's NaN rule: a NaN operand gives the other
+/// operand, where wasm's `f64.min`/`f64.max` give NaN.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn inline_float_math_keeps_the_vm_answers() {
+    let src = "fn c(x: float, lo: float, hi: float) -> float { x.clamp(lo, hi) }\n\
+               fn mn(a: float, b: float) -> float { a.min(b) }\n\
+               fn mx(a: float, b: float) -> float { a.max(b) }\n\
+               c(1.5, 0.0, 1.0)\n\
+               c(-0.2, 0.0, 1.0)\n\
+               c(0.25, 0.0, 1.0)\n\
+               c(float::NAN, 0.0, 1.0)\n\
+               1.0 / c(-0.0, 0.0, 1.0)\n\
+               1.0 / c(0.0, -0.0, 1.0)\n\
+               0.5.clamp(0.0, 1.0)\n\
+               mn(1.0, float::NAN)\n\
+               mn(float::NAN, 2.0)\n\
+               mx(1.0, float::NAN)\n\
+               mx(float::NAN, 2.0)\n\
+               mn(-1.0, 3.0)\n\
+               mx(-1.0, 3.0)\n\
+               fn mx0(a: float) -> float { a.max(0.0) }\n\
+               fn mn0(a: float) -> float { a.min(0.0) }\n\
+               fn mxn0(a: float) -> float { a.max(-0.0) }\n\
+               fn mnn0(a: float) -> float { a.min(-0.0) }\n\
+               1.0 / mx(0.0, -0.0)\n\
+               1.0 / mx(-0.0, 0.0)\n\
+               1.0 / mn(0.0, -0.0)\n\
+               1.0 / mn(-0.0, 0.0)\n\
+               1.0 / mx0(-0.0)\n\
+               mx0(float::NAN)\n\
+               1.0 / mn0(-0.0)\n\
+               1.0 / mnn0(0.0)\n\
+               1.0 / mxn0(0.0)\n\
+               1.0 / mxn0(-0.0)\n\
+               mx0(-3.0)\n\
+               mn0(-3.0)\n\
+               mn0(float::NAN)\n\
+               fn tm(q: m) -> float { q.to(1.0m) }\n\
+               tm(2.5m)\n";
+    let got = run_echoes_with(src, true).expect("run");
+    let want = [
+        1.0,
+        0.0,
+        0.25,
+        f64::NAN,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        0.5,
+        1.0,
+        2.0,
+        1.0,
+        2.0,
+        -1.0,
+        3.0,
+        // signed zeros, as `mimas run` prints them: max picks +0.0 and
+        // min picks -0.0 in either order; a constant operand too
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        0.0,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        0.0,
+        -3.0,
+        0.0,
+        // `q.to(1.0m)` passes the unit as a second arg (it once made the
+        // inline path bail, and every body that strips a unit skipped)
+        2.5,
+    ];
+    let tail = &got[got.len() - want.len()..];
+    // bit for bit (so -0.0 != 0.0), any NaN matches NaN
+    let same = tail
+        .iter()
+        .zip(&want)
+        .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+    assert!(same, "got {tail:?}, want {want:?}");
+}
+
+/// A NaN bound or `lo > hi` is an error in the VM (`clamp requires
+/// lo <= hi`). The inline clamp traps, also when both bounds are literals.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn inline_clamp_traps_on_bad_bounds() {
+    let f = "fn c(x: float, lo: float, hi: float) -> float { x.clamp(lo, hi) }\n";
+    for call in ["c(0.5, 1.0, 0.0)", "c(0.5, float::NAN, 1.0)", "c(0.5, 0.0, float::NAN)", "0.5.clamp(1.0, 0.0)"] {
+        let r = run_echoes_with(&format!("{f}{call}\n"), true);
+        assert!(r.is_err(), "{call} should trap, got {r:?}");
+    }
+    let r = run_echoes_with(&format!("{f}c(0.5, 1.0, 1.0)\n"), true).expect("lo == hi is fine");
+    assert_eq!(r.last(), Some(&1.0));
+}
+
+/// `in`/`contains` compare like the VM's `Val` equality: two instances of
+/// one adt with equal fields are equal, and so are two arrays with equal
+/// elements, though each is its own heap object. The lane compared the
+/// words, so `inp.held.contains(Key::ArrowRight)` was false for the key
+/// the host built (found running `wgame_smoke`: the racer never moved).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn in_compares_instances_and_arrays_by_value() {
+    let src = "enum E { A, B, C { r: float } }\n\
+               struct Pt { x: int, y: int }\n\
+               fn has_e(xs: [E], e: E) -> float { if xs.contains(e) { 1.0 } else { 0.0 } }\n\
+               fn has_p(xs: [Pt], p: Pt) -> float { if p in xs { 1.0 } else { 0.0 } }\n\
+               fn has_a(xs: [[int]], a: [int]) -> float { if xs.contains(a) { 1.0 } else { 0.0 } }\n\
+               has_e([E::A, E::B], E::B)\n\
+               has_e([E::A], E::B)\n\
+               has_e([E::C { r = 2.5 }], E::C { r = 2.5 })\n\
+               has_e([E::C { r = 2.5 }], E::C { r = 3.5 })\n\
+               has_p([Pt { x = 1, y = 2 }], Pt { x = 1, y = 2 })\n\
+               has_p([Pt { x = 1, y = 2 }], Pt { x = 1, y = 3 })\n\
+               has_a([[1, 2], [3]], [3])\n\
+               has_a([[1, 2]], [1, 2, 3])\n";
+    let got = run_echoes(src);
+    assert_eq!(&got[got.len() - 8..], &[1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0], "{got:?}");
 }

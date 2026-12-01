@@ -362,6 +362,21 @@ pub fn emit_waffle_ir(
     off += (max_call_args * 8 + 15) & !15;
     let i64_scratch = off;
     off += 32;
+    // field count per adt id, for `__key_eq`'s structural compare
+    let nf = ir.adt_field_counts();
+    let adt_n = nf.len() as u32;
+    let adt_nf = off;
+    {
+        let mut b: Vec<u8> = nf.iter().flat_map(|n| n.to_le_bytes()).collect();
+        while b.len() % 8 != 0 {
+            b.push(0);
+        }
+        off += b.len() as u32;
+        statics.push(MemorySegment {
+            offset: adt_nf as usize,
+            data: b,
+        });
+    }
     if off > sp_init + STACK_CAP {
         return Err("static data overflows the 1MB stack hole".into());
     }
@@ -379,6 +394,8 @@ pub fn emit_waffle_ir(
         null_obj,
         call_scratch,
         i64_scratch,
+        adt_nf,
+        adt_n,
         // const arrays bake lazily past the fixed statics, capped at cov0
         arr_cur: std::cell::Cell::new(off),
         arr_cap: cov0,
@@ -1910,6 +1927,89 @@ impl<'a> WFx<'a> {
         Ok(())
     }
 
+    /// A float constant operand, for folding a check at emit time.
+    fn const_f(&self, iid: InstId) -> Option<f64> {
+        match &self.body.instructions[iid] {
+            Inst::Constant(Constant::Float(f)) => Some(*f),
+            Inst::Constant(Constant::Int(v)) => Some(*v as f64),
+            _ => None,
+        }
+    }
+
+    /// One inline [`crate::MathOp`]. Each arm returns what the Rust native
+    /// returns, NaN and signed zero included (see the op's doc).
+    fn emit_math(&mut self, mop: crate::MathOp, args: &[InstId], k: K) -> Result<(Value, K), Bail> {
+        use crate::MathOp::*;
+        if mop == Identity {
+            return Ok((self.get(args[0], k)?, k));
+        }
+        let a = self.get(args[0], K::Float)?;
+        let r = match mop {
+            Abs => self.emit(WOp::F64Abs, &[a], &[WTy::F64]),
+            Floor => self.emit(WOp::F64Floor, &[a], &[WTy::F64]),
+            Min | Max => {
+                // Rust `f64::min`/`max`: a NaN operand yields the other one
+                // (aarch64 `fminnm`/`fmaxnm`). wasm's `f64.min`/`f64.max`
+                // yield NaN. Both order -0.0 below +0.0.
+                let lit = |x: Option<f64>| x.filter(|f| !f.is_nan());
+                let (ka, kb) = (lit(self.const_f(args[0])), lit(self.const_f(args[1])));
+                match (ka, kb) {
+                    (Some(x), Some(y)) => self.kf(if mop == Min { x.min(y) } else { x.max(y) }),
+                    // `x.max(k)`: one compare and one select, no f64.max.
+                    // A NaN `x` fails the compare and gives `k`. On a tie of
+                    // zeros the compare picks the zero `fmaxnm` picks.
+                    (None, Some(k)) | (Some(k), None) => {
+                        let x = if kb.is_some() { a } else { self.get(args[1], K::Float)? };
+                        let kv = self.kf(k);
+                        let zero = k == 0.0;
+                        let op = match mop {
+                            Max if zero && k.is_sign_negative() => WOp::F64Ge,
+                            Max => WOp::F64Gt,
+                            _ if zero && k.is_sign_positive() => WOp::F64Le,
+                            _ => WOp::F64Lt,
+                        };
+                        let keep = self.emit(op, &[x, kv], &[WTy::I32]);
+                        self.emit(WOp::Select, &[x, kv, keep], &[WTy::F64])
+                    }
+                    (None, None) => {
+                        let b = self.get(args[1], K::Float)?;
+                        let op = if mop == Min { WOp::F64Min } else { WOp::F64Max };
+                        let m = self.emit(op, &[a, b], &[WTy::F64]);
+                        let b_nan = self.emit(WOp::F64Ne, &[b, b], &[WTy::I32]);
+                        let m = self.emit(WOp::Select, &[a, m, b_nan], &[WTy::F64]);
+                        let a_nan = self.emit(WOp::F64Ne, &[a, a], &[WTy::I32]);
+                        self.emit(WOp::Select, &[b, m, a_nan], &[WTy::F64])
+                    }
+                }
+            }
+            Clamp => {
+                // the VM errors on a NaN bound or lo > hi: `!(lo <= hi)`
+                match (self.const_f(args[1]), self.const_f(args[2])) {
+                    (Some(lo), Some(hi)) if lo <= hi => {}
+                    (Some(_), Some(_)) => {
+                        self.emit(WOp::Unreachable, &[], &[]);
+                    }
+                    _ => {
+                        let lo = self.get(args[1], K::Float)?;
+                        let hi = self.get(args[2], K::Float)?;
+                        let ok = self.emit(WOp::F64Le, &[lo, hi], &[WTy::I32]);
+                        let bad = self.emit(WOp::I32Eqz, &[ok], &[WTy::I32]);
+                        self.trap_if(bad);
+                    }
+                }
+                // Rust f64::clamp: `if x < lo { lo }; if x > hi { hi }`
+                let lo = self.get(args[1], K::Float)?;
+                let hi = self.get(args[2], K::Float)?;
+                let lt = self.emit(WOp::F64Lt, &[a, lo], &[WTy::I32]);
+                let t = self.emit(WOp::Select, &[lo, a, lt], &[WTy::F64]);
+                let gt = self.emit(WOp::F64Gt, &[t, hi], &[WTy::I32]);
+                self.emit(WOp::Select, &[hi, t, gt], &[WTy::F64])
+            }
+            Identity => unreachable!(),
+        };
+        Ok((r, K::Float))
+    }
+
     fn emit_native(&mut self, iid: InstId, ni: u32, args: &[InstId]) -> Result<(), Bail> {
         let ix = iid.index() as u32;
         let dk = self
@@ -1920,39 +2020,8 @@ impl<'a> WFx<'a> {
             .or_else(|| self.ana.wused.contains(&ix).then_some(K::Word));
         // pure float natives inline
         if let Some(&mop) = self.math.get(&ni) {
-            use crate::MathOp::*;
-            if dk.is_some() && (mop == Identity || args.len() <= 2) {
-                let k = dk.unwrap();
-                let (v, pk) = match mop {
-                    Identity => (self.get(args[0], k)?, k),
-                    _ => {
-                        let a = self.get(args[0], K::Float)?;
-                        let mut r = a;
-                        if args.len() > 1 {
-                            let b = self.get(args[1], K::Float)?;
-                            r = self.emit(
-                                match mop {
-                                    Min => WOp::F64Min,
-                                    Max => WOp::F64Max,
-                                    Abs | Floor | Identity => unreachable!(),
-                                },
-                                &[a, b],
-                                &[WTy::F64],
-                            );
-                        } else {
-                            r = self.emit(
-                                match mop {
-                                    Abs => WOp::F64Abs,
-                                    Floor => WOp::F64Floor,
-                                    _ => unreachable!(),
-                                },
-                                &[r],
-                                &[WTy::F64],
-                            );
-                        }
-                        (r, K::Float)
-                    }
-                };
+            if let Some(k) = dk.filter(|_| mop.takes(args.len())) {
+                let (v, pk) = self.emit_math(mop, args, k)?;
                 self.store_dst(iid, v, pk)?;
                 return Ok(());
             }
