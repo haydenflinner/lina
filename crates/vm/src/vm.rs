@@ -4712,7 +4712,7 @@ impl Vm {
         let mut vm = Self::new();
         let library = vm.install_library(install_lib);
         lap("install library");
-        let built = Self::build_program(files, &library, allowed, debug)?;
+        let built = Self::build_program(files, &library, allowed, debug, false)?;
         lap("build program");
 
         vm.warnings = built.warnings;
@@ -4792,7 +4792,7 @@ impl Vm {
     {
         let mut probe = Self::new();
         let library = probe.install_library(install_lib);
-        let built = Self::build_program(files, &library, None, false)?;
+        let built = Self::build_program(files, &library, None, false, false)?;
         Ok((built.program, built.sources))
     }
 
@@ -4808,7 +4808,8 @@ impl Vm {
     {
         let mut probe = Self::new();
         let library = probe.install_library(install_lib);
-        let built = Self::build_program(files, &library, None, false)?;
+        // the caller lowers the IR (wasmgen): every body leaves optimized
+        let built = Self::build_program(files, &library, None, false, true)?;
         Ok((built.program, built.ir, built.sources))
     }
 
@@ -4832,6 +4833,7 @@ impl Vm {
         library: &::api::Library<()>,
         allowed: Option<shared::Fx>,
         debug: bool,
+        ir_out: bool,
     ) -> std::result::Result<BuiltProgram, ExecuteError> {
         use solve::Resolutions;
 
@@ -4902,6 +4904,7 @@ impl Vm {
             .with_frame_natives(frame_natives)
             .with_mutating_natives(mutating_natives)
             .with_shadows(debug)
+            .with_ir_out(ir_out)
             .compile(&mut ir);
         lap("  codegen");
         Ok(BuiltProgram {

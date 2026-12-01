@@ -34,6 +34,9 @@ pub struct Compiler {
     /// copies, see `codegen::opt`): on for a VM a step debugger will read,
     /// off for a program that only runs -- the copies cost the interpreter.
     shadows: bool,
+    /// The caller reads the IR after this compile (wasmgen lowers it to
+    /// wasm): every body must leave optimized, cache hit or not.
+    ir_out: bool,
     srcs: HashMap<FileId, Arc<str>>,
     /// Natives that read the live call stack: a body calling one is never
     /// inlined, so its frame stays real. See `opt`.
@@ -64,6 +67,7 @@ impl Compiler {
             chunks: IdVec::new(),
             disasm: false,
             shadows: false,
+            ir_out: false,
             srcs: HashMap::new(),
             frame_natives: Default::default(),
             mutating_natives: Default::default(),
@@ -84,6 +88,18 @@ impl Compiler {
     /// Emit the debugger's shadow copies of dissolved struct locals.
     pub fn with_shadows(mut self, on: bool) -> Self {
         self.shadows = on;
+        self
+    }
+
+    /// The caller will read the IR after [`compile`](Self::compile), as
+    /// `Vm::compile_parts_ir` does for wasmgen. A body cache hit skips
+    /// `optimize_body` and `clean`, and those passes rewrite the IR in
+    /// place, so without this a hit leaves its body unoptimized in the IR:
+    /// a warm cache then gives wasmgen different, larger code for the same
+    /// source. With it, a hit still runs both passes on its body and skips
+    /// only register allocation and encoding.
+    pub fn with_ir_out(mut self, on: bool) -> Self {
+        self.ir_out = on;
         self
     }
 
@@ -310,6 +326,12 @@ impl Compiler {
             if let Some(hit) = &cached {
                 hits += 1;
                 if cache == bodycache::Mode::On {
+                    if self.ir_out {
+                        if per_body_opt {
+                            opt::optimize_body(body, &global, &ir.resolutions, self.shadows, &mut opt_times);
+                        }
+                        clean::clean(body);
+                    }
                     let (ops, chunk) = hit.at(bytes.len());
                     self.chunks.push(chunk);
                     for op in ops.iter().cloned() {

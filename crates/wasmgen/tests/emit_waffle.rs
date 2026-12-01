@@ -252,3 +252,51 @@ fn an_enum_match_takes_its_variant_arm() {
     let got = run_echoes(src);
     assert_eq!(&got[got.len() - 6..], &[1.5, 3.0, 7.0, 2.0, 11.0, 12.0], "{got:?}");
 }
+
+/// The body cache keeps a body's compiled ops across compiles in one
+/// process, and a hit used to skip `optimize_body`, which rewrites the IR
+/// in place. wasmgen reads that IR, so the second compile of the same
+/// source gave it unoptimized bodies: different, larger wasm (the SDF
+/// flattener's 8,416-byte module grew to 9,757 bytes on every edit after
+/// the first). `compile_parts_ir` now asks the compiler to optimize every
+/// body it hands out, hit or miss, so the module does not depend on what
+/// the process compiled before.
+#[test]
+fn a_warm_body_cache_emits_the_same_module() {
+    // a source no other test compiles, so the first compile misses
+    let src = r#"
+fn warm_cache_probe(x: float, y: float) -> float {
+    let a = (x * x + y * y).sqrt() - 0.7
+    let b = (x - 0.45).abs().max(0.0)
+    a.max(-b).min(1.0) + 0.0 * 3.0
+}
+fn warm_cache_sum(n: int) -> float {
+    let t = 0.0
+    for i in 0 .. n { t += warm_cache_probe(i.to_float() * 0.01, 0.5) }
+    t
+}
+"#;
+    let emit = || {
+        let (program, ir, _s) =
+            Vm::compile_parts_ir(&[("<warm>", src)], |api| mimas::library::std(api)).expect("compile");
+        emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0)
+            .expect("emit_waffle_ir")
+            .bytes
+    };
+    // the emit's order is not stable from one call to the next (same
+    // length, items reordered), so compare each function body's size,
+    // sorted: an unoptimized body is a different size
+    let shape = |bytes: &[u8]| {
+        let mut sizes = Vec::new();
+        for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+            if let wasmparser::Payload::CodeSectionEntry(body) = payload.expect("parse") {
+                sizes.push(body.range().len());
+            }
+        }
+        sizes.sort_unstable();
+        (bytes.len(), sizes)
+    };
+    let cold = shape(&emit());
+    let warm = shape(&emit());
+    assert_eq!(cold, warm, "the warm compile emitted different code");
+}
