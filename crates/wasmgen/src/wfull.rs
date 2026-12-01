@@ -2723,7 +2723,15 @@ fn wbody_full(
             continue;
         }
         if let Some((scrut, base, table, default)) = switch {
-            let mut s = cx.get(scrut, K::Int)?;
+            // an enum scrutinee is an instance pointer; its key is the adt id
+            // in the header, as the VM's `Switch` reads `struct_id`. A value
+            // the analysis classed as a scalar int is its own key.
+            let w = cx.get(scrut, K::Int)?;
+            let mut s = if cx.ana.class.get(&(scrut.index() as u32)) == Some(&K::Int) {
+                w
+            } else {
+                cx.call_h("__switch_key", &[w], &[WTy::I64])
+            };
             if base != 0 {
                 let k = cx.k64(base as i64);
                 s = cx.emit(WOp::I64Sub, &[s, k], &[WTy::I64]);

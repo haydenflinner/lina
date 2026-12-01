@@ -61,6 +61,7 @@ const H_KEY_HASH: &str = "__key_hash";
 const H_DICT_FIND: &str = "__dict_find";
 const H_DICT_SET: &str = "__dict_set";
 const H_DICT_ENTRY: &str = "__dict_entry";
+const H_SWITCH_KEY: &str = "__switch_key";
 pub(crate) const HELPER_NAMES: &[&str] = &[
     H_ALLOC,
     H_IS_STR,
@@ -77,6 +78,7 @@ pub(crate) const HELPER_NAMES: &[&str] = &[
     H_DICT_FIND,
     H_DICT_SET,
     H_DICT_ENTRY,
+    H_SWITCH_KEY,
 ];
 
 // ---- Go-Explore coverage sink (the resumable lane's contract) ----
@@ -305,7 +307,10 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>]) -> Result<AnaI, Bai
                     };
                 }
                 Inst::JumpIfFalse { condition, .. } => need[condition.index()] |= K_BOOL,
-                Inst::Switch { scrut, .. } => need[scrut.index()] |= K_INT,
+                // a word, not an int: an enum scrutinee is an instance
+                // pointer that `__switch_key` reads the adt id from; an int
+                // scrutinee keeps its own Int class and skips the helper
+                Inst::Switch { scrut, .. } => need[scrut.index()] |= K_WORD,
                 Inst::ForNext { idx, bound, .. } => {
                     if let Inst::GetLocal(l) = &body.instructions[*idx] {
                         lneed[l.index()] |= K_INT;
@@ -2083,6 +2088,51 @@ pub(crate) fn emit_helpers(
             f.instruction(&i);
         }
         push!(H_DICT_ENTRY, &[V::I32, V::I32], &[V::I32], f);
+    }
+
+    // ---- __switch_key(w i64) -> i64: the key a `Switch` indexes by ----
+    // The VM's `Switch` reads an instance's struct id and an int as
+    // itself. An instance word is a pointer (aligned, >= 16, < __hp, tag
+    // TAG_INSTANCE, the `__is_str` test); its key is the adt id at +4.
+    // Anything else (an int literal arm, a unit-only enum's id) is its own
+    // key. A small int lands in the zeroed pc_table and fails the tag test.
+    {
+        let mut f = Function::new(vec![]);
+        for i in [
+            I::LocalGet(0),
+            I::I64Const(7),
+            I::I64And,
+            I::I64Eqz,
+            I::If(BlockType::Empty),
+            I::LocalGet(0),
+            I::I64Const(16),
+            I::I64GeU,
+            I::If(BlockType::Empty),
+            I::LocalGet(0),
+            I::GlobalGet(hp_g),
+            I::I64ExtendI32U,
+            I::I64LtU,
+            I::If(BlockType::Empty),
+            I::LocalGet(0),
+            I::I32WrapI64,
+            I::I32Load(mem_arg(0, 2)),
+            I::I32Const(TAG_INSTANCE as i32),
+            I::I32Eq,
+            I::If(BlockType::Empty),
+            I::LocalGet(0),
+            I::I32WrapI64,
+            I::I32Load(mem_arg(4, 2)),
+            I::I64ExtendI32U,
+            I::Return,
+            I::End,
+            I::End,
+            I::End,
+            I::End,
+            I::LocalGet(0),
+        ] {
+            f.instruction(&i);
+        }
+        push!(H_SWITCH_KEY, &[V::I64], &[V::I64], f);
     }
 
     // ---- cov::* sink helpers (emitted only when the sink is live) ----

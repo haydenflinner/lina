@@ -148,21 +148,12 @@ fn entry_ops_emit_valid_wasm() {
     wasmparser::validate(&w.bytes).expect("invalid wasm");
 }
 
-/// Tuples lower to arrays (`NewArray` + pushes) but `t.0` / `t.1` lower to
-/// slotted `GetField`, which read the struct-instance layout: `.0` came back
-/// as the array's len|cap word and `.1` as element 0 (found baking the
-/// hear-the-zeros page, whose prime-power weights all read wrong). Run the
-/// module under wasmtime and read the echoed values back.
+/// Emit `src`, run body 0 under wasmtime and return the values it handed
+/// to `echo` (each top-level expression statement echoes), as f64.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_tuple_reads_its_own_fields() {
+fn run_echoes(src: &str) -> Vec<f64> {
     use std::sync::{Arc, Mutex};
     use wasmtime::{Engine, Global, Linker, Module, Store, Val, ValType};
-    let src = "fn pick(t: (float, float), i: int) -> float { if i == 0 { t.0 } else { t.1 } }\n\
-               let p = (2.5, 7.25)\n\
-               pick(p, 0)\n\
-               pick(p, 1)\n\
-               p.1\n";
     let lib = Vm::new().install_library(mimas::library::std);
     let echo_id = lib
         .natives()
@@ -173,7 +164,7 @@ fn a_tuple_reads_its_own_fields() {
         .expect("echo native");
     let (program, ir, _s) = Vm::compile_parts_ir(&[("<t>", src)], mimas::library::std).expect("compile");
     let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0).expect("emit");
-    assert!(w.skipped.is_empty(), "{:?}", w.skipped);
+    assert!(!w.skipped.iter().any(|s| s.body == 0), "{:?}", w.skipped);
     let engine = Engine::default();
     let module = Module::new(&engine, &w.bytes[..]).expect("wasm");
     let mut linker: Linker<()> = Linker::new(&engine);
@@ -218,7 +209,46 @@ fn a_tuple_reads_its_own_fields() {
     let b0 = inst.get_func(&mut store, "b0").expect("b0");
     let mut res: Vec<Val> = b0.ty(&store).results().map(|_| Val::I32(0)).collect();
     b0.call(&mut store, &[], &mut res).expect("run");
-    let got = seen.lock().unwrap().clone();
+    seen.lock().unwrap().clone()
+}
+
+/// Tuples lower to arrays (`NewArray` + pushes) but `t.0` / `t.1` lower to
+/// slotted `GetField`, which read the struct-instance layout: `.0` came back
+/// as the array's len|cap word and `.1` as element 0 (found baking the
+/// hear-the-zeros page, whose prime-power weights all read wrong). Run the
+/// module under wasmtime and read the echoed values back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_tuple_reads_its_own_fields() {
+    let src = "fn pick(t: (float, float), i: int) -> float { if i == 0 { t.0 } else { t.1 } }\n\
+               let p = (2.5, 7.25)\n\
+               pick(p, 0)\n\
+               pick(p, 1)\n\
+               p.1\n";
+    let got = run_echoes(src);
     // the echoes end with pick(p, 0), pick(p, 1), p.1
     assert_eq!(&got[got.len() - 3..], &[2.5, 7.25, 7.25], "{got:?}");
+}
+
+/// A `match` on an enum with payload variants lowers to `Switch`, whose
+/// scrutinee is an instance pointer: the key is the adt id in its header,
+/// as the VM's `Switch` reads `struct_id`. The lane once indexed the jump
+/// table by the pointer itself, so every such match took the default arm
+/// (found timing the sdf-kit tree walk: every distance came back 0).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_enum_match_takes_its_variant_arm() {
+    let src = "enum E { A { r: float }, B { x: float, y: float }, C }\n\
+               enum U { P, Q }\n\
+               fn f(e: E) -> float { match e { E::A { r } => r, E::B { x, y } => x + y, E::C => 7.0 } }\n\
+               fn g(u: U) -> float { match u { U::P => 1.0, U::Q => 2.0 } }\n\
+               fn n(i: int) -> float { match i { 0 => 10.0, 1 => 11.0, _ => 12.0 } }\n\
+               f(E::A { r = 1.5 })\n\
+               f(E::B { x = 1.0, y = 2.0 })\n\
+               f(E::C)\n\
+               g(U::Q)\n\
+               n(1)\n\
+               n(1048576)\n";
+    let got = run_echoes(src);
+    assert_eq!(&got[got.len() - 6..], &[1.5, 3.0, 7.0, 2.0, 11.0, 12.0], "{got:?}");
 }
