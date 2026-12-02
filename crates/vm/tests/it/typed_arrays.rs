@@ -70,6 +70,10 @@ fn make_ints(ctx: Ctx<'_>) -> Val<'_> {
     vec![1i64, 2, 3].into_value(ctx)
 }
 
+fn make_long_floats(ctx: Ctx<'_>) -> Val<'_> {
+    (0..1500).map(|i| i as f64 + 0.5).collect::<Vec<_>>().into_value(ctx)
+}
+
 fn install(api: &mut vm::api::Api<'_, '_>) {
     api.add(seq_kind);
     api.add(seq_eq);
@@ -78,6 +82,7 @@ fn install(api: &mut vm::api::Api<'_, '_>) {
     api.add(set_val);
     api.add(sum_ints);
     api.add(make_ints);
+    api.add(make_long_floats);
 }
 
 #[track_caller]
@@ -336,4 +341,88 @@ let TEST_VALUE = 0;
     // `mixed` demoted to `Vals` before the snapshot, so its node is the
     // inner array — a `SnapNode::Array`, not a primitive store
     assert!(has(|n| matches!(n, vm::SnapNode::Array(_))));
+}
+
+// ---- inspect: packed snapshots ------------------------------------------
+
+/// A short typed sequence keeps the old tree shape; only a long one packs.
+/// Equality with the array shape is still semantic: tests and hosts that
+/// write the old tree compare equal.
+#[test]
+fn small_typed_arrays_stay_tree_and_packed_compares_semantic() {
+    let mut vm = vm::Vm::compile("let xs = [1, 2, 3]; let fs = [1.5, 2.5];", |_| {}).unwrap();
+    vm.run().unwrap();
+    assert_eq!(
+        vm.local_inspect("xs"),
+        Some(vm::Inspect::Array(vec![
+            vm::Inspect::Int(1),
+            vm::Inspect::Int(2),
+            vm::Inspect::Int(3)
+        ]))
+    );
+    assert_eq!(
+        vm.local_inspect("fs"),
+        Some(vm::Inspect::Array(vec![
+            vm::Inspect::Float(1.5),
+            vm::Inspect::Float(2.5)
+        ]))
+    );
+    assert_eq!(
+        vm::Inspect::Ints(std::sync::Arc::new(vec![1, 2, 3])),
+        vm::Inspect::Array(vec![
+            vm::Inspect::Int(1),
+            vm::Inspect::Int(2),
+            vm::Inspect::Int(3)
+        ])
+    );
+    assert_eq!(
+        vm::Inspect::Floats(std::sync::Arc::new(vec![1.5, 2.5])),
+        vm::Inspect::Array(vec![vm::Inspect::Float(1.5), vm::Inspect::Float(2.5)])
+    );
+}
+
+/// A long packed list keeps its length and contents in one snapshot. This
+/// is the raster-pixel shape a page's env carries.
+#[test]
+fn long_typed_array_inspects_packed() {
+    let mut vm = vm::Vm::compile("let xs = for i in 0 .. 1500 collect i;", |_| {}).unwrap();
+    vm.run().unwrap();
+    let Some(vm::Inspect::Ints(xs)) = vm.local_inspect("xs") else {
+        panic!(
+            "long xs did not inspect as packed ints: {:?}",
+            vm.local_inspect("xs")
+        );
+    };
+    assert_eq!(xs.len(), 1500);
+    assert_eq!(xs[0], 0);
+    assert_eq!(xs[1499], 1499);
+}
+
+/// The float form packs too.
+#[test]
+fn long_float_array_inspects_packed() {
+    let mut vm = vm::Vm::execute("let fs = make_long_floats();", install).unwrap();
+    let Some(vm::Inspect::Floats(fs)) = vm.local_inspect("fs") else {
+        panic!(
+            "long fs did not inspect as packed floats: {:?}",
+            vm.local_inspect("fs")
+        );
+    };
+    assert_eq!(fs.len(), 1500);
+    assert_eq!(fs[0], 0.5);
+    assert_eq!(fs[1499], 1499.5);
+}
+
+/// Demotion to mixed values still snapshots as the heterogeneous tree.
+#[test]
+fn demoted_array_inspects_as_tree() {
+    let mut vm = vm::Vm::execute("let xs = [1, 2]; push_val(xs, \"x\");", install).unwrap();
+    assert_eq!(
+        vm.local_inspect("xs"),
+        Some(vm::Inspect::Array(vec![
+            vm::Inspect::Int(1),
+            vm::Inspect::Int(2),
+            vm::Inspect::Str("x".into()),
+        ]))
+    );
 }

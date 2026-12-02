@@ -169,6 +169,60 @@ impl<'gc> PartialEq for Val<'gc> {
     }
 }
 
+/// Lists pack for snapshots at this length. Shorter lists keep the boxed
+/// tree shape every structured reader already understands; the bulk-feed
+/// threshold is the point where the packed representation wins.
+const INSPECT_PACK_MIN: usize = 1024;
+
+fn inspect_ints_eq(xs: &[Inspect], ys: &[i64]) -> bool {
+    xs.len() == ys.len()
+        && xs.iter()
+            .zip(ys)
+            .all(|(x, y)| matches!(x, Inspect::Int(i) if i == y))
+}
+
+fn inspect_floats_eq(xs: &[Inspect], ys: &[f64]) -> bool {
+    xs.len() == ys.len()
+        && xs.iter()
+            .zip(ys)
+            .all(|(x, y)| matches!(x, Inspect::Float(f) if f == y))
+}
+
+impl PartialEq for Inspect {
+    /// Equality is semantic across the two array representations: packing a
+    /// homogeneous list is an implementation detail, so `Ints([1, 2])`
+    /// compares equal to `Array([Int(1), Int(2)])` as the language's own
+    /// cross-representation equality does.
+    fn eq(&self, other: &Self) -> bool {
+        use Inspect::*;
+        match (self, other) {
+            (Null, Null) => true,
+            (Bool(a), Bool(b)) => a == b,
+            (Int(a), Int(b)) => a == b,
+            (Float(a), Float(b)) => a == b,
+            (Dec(a), Dec(b)) | (Str(a), Str(b)) => a == b,
+            (Array(a), Array(b)) => a == b,
+            (Ints(a), Ints(b)) => a == b,
+            (Floats(a), Floats(b)) => a == b,
+            (Array(a), Ints(b)) | (Ints(b), Array(a)) => inspect_ints_eq(a, b),
+            (Array(a), Floats(b)) | (Floats(b), Array(a)) => inspect_floats_eq(a, b),
+            (Dict(a), Dict(b)) => a == b,
+            (
+                Instance { type_name: an, fields: af, variant: av },
+                Instance { type_name: bn, fields: bf, variant: bv },
+            ) => an == bn && af == bf && av == bv,
+            (Fn(a), Fn(b)) => a == b,
+            (Raised(a), Raised(b)) => a == b,
+            (
+                Table { cols: ac, rows: ar, dropped: ad },
+                Table { cols: bc, rows: br, dropped: bd },
+            ) => ac == bc && ar == br && ad == bd,
+            (Other, Other) | (Cycle, Cycle) => true,
+            _ => false,
+        }
+    }
+}
+
 impl<'gc> Val<'gc> {
     #[inline]
     pub fn as_int(self) -> Option<i64> {
@@ -1639,7 +1693,7 @@ impl<'gc> Val<'gc> {
 /// `Captured` is compared for equality by the test suite, which should stay indifferent to what
 /// a struct's fields happen to be named. `PartialEq`, like `Captured` and for the same reason
 /// (a `Float` can't be `Eq`): check results that carry `Inspect` trees compare them in tests.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Inspect {
     Null,
     Bool(bool),
@@ -1649,6 +1703,11 @@ pub enum Inspect {
     Dec(String),
     Str(String),
     Array(Vec<Inspect>),
+    /// A long homogeneous int list in the packed shape its runtime store
+    /// already has. Semantically this is the array of those ints.
+    Ints(Arc<Vec<i64>>),
+    /// The float form of [`Inspect::Ints`].
+    Floats(Arc<Vec<f64>>),
     Dict(Vec<(String, Inspect)>),
     Instance {
         type_name: String,
@@ -1800,6 +1859,12 @@ impl<'gc> Val<'gc> {
                     // inspecting that, made a second list as long as this one
                     // for every snapshot of a long list (a raster's pixels).
                     match &*a.0.borrow() {
+                        ArrayStore::Ints(v) if v.len() >= INSPECT_PACK_MIN => {
+                            Inspect::Ints(Arc::new(v.clone()))
+                        }
+                        ArrayStore::Floats(v) if v.len() >= INSPECT_PACK_MIN => {
+                            Inspect::Floats(Arc::new(v.clone()))
+                        }
                         ArrayStore::Ints(v) => Inspect::Array(v.iter().map(|&x| Inspect::Int(x)).collect()),
                         ArrayStore::Floats(v) => Inspect::Array(v.iter().map(|&x| Inspect::Float(x)).collect()),
                         store => Inspect::Array(
@@ -1945,9 +2010,15 @@ impl<'gc> Val<'gc> {
                     Gc::as_ptr(a.0) as *const (),
                     seen,
                     budget,
-                    |seen, budget| {
-                        Inspect::Array(
-                            a.0.borrow()
+                    |seen, budget| match &*a.0.borrow() {
+                        ArrayStore::Ints(v) if v.len() >= INSPECT_PACK_MIN => {
+                            Inspect::Ints(Arc::new(v.clone()))
+                        }
+                        ArrayStore::Floats(v) if v.len() >= INSPECT_PACK_MIN => {
+                            Inspect::Floats(Arc::new(v.clone()))
+                        }
+                        store => Inspect::Array(
+                            store
                                 .to_vals()
                                 .iter()
                                 .map(|v| {
@@ -1961,7 +2032,7 @@ impl<'gc> Val<'gc> {
                                     )
                                 })
                                 .collect(),
-                        )
+                        ),
                     },
                 ),
                 Val::Dict(d) => guarded(
