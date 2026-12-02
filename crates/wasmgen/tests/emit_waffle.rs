@@ -427,6 +427,51 @@ fn inline_float_math_keeps_the_vm_answers() {
     assert!(same, "got {tail:?}, want {want:?}");
 }
 
+/// `a ~/ b` on floats is the floored quotient, in compiled code as in
+/// the VM. The emitter gave the bare quotient (`7.5 ~/ 2.0` was 3.75).
+/// No test or page saw it: a mutation run found it, when `*` written
+/// `~/` gave one answer in the VM and another in wasm
+/// (dsa `tools/mutant`, `docs/devlog/mutantspike-2026-12-01.md`).
+/// `half` has a constant divisor: that form had no arm at all, and the
+/// emitter skipped the body.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn float_floor_division_floors_as_the_vm_does() {
+    let src = "fn fd(a: float, b: float) -> float { a ~/ b }\n\
+               fn half(a: float) -> float { a ~/ 2.0 }\n\
+               fd(7.5, 2.0)\n\
+               fd(-7.5, 2.0)\n\
+               fd(7.5, -2.0)\n\
+               fd(0.3, 0.1)\n\
+               fd(6.0, 2.0)\n\
+               fd(1.0, 0.0)\n\
+               fd(0.0, 0.0)\n\
+               1.0 / fd(-0.0, 2.0)\n\
+               half(7.5)\n\
+               half(-7.5)\n";
+    let got = run_echoes_with(src, true).expect("run");
+    // what `BinOp::eval_float` gives: `(a / b).floor()`
+    let want = [
+        (7.5f64 / 2.0).floor(),
+        (-7.5f64 / 2.0).floor(),
+        (7.5f64 / -2.0).floor(),
+        (0.3f64 / 0.1).floor(),
+        3.0,
+        f64::INFINITY,
+        f64::NAN,
+        f64::NEG_INFINITY,
+        3.0,
+        -4.0,
+    ];
+    assert_eq!(want[..4], [3.0, -4.0, -4.0, 2.0]);
+    let tail = &got[got.len() - want.len()..];
+    let same = tail
+        .iter()
+        .zip(&want)
+        .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+    assert!(same, "got {tail:?}, want {want:?}");
+}
+
 /// A NaN bound or `lo > hi` is an error in the VM (`clamp requires
 /// lo <= hi`). The inline clamp traps, also when both bounds are literals.
 #[cfg(not(target_arch = "wasm32"))]

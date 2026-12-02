@@ -2283,6 +2283,13 @@ impl<'a> WFx<'a> {
                         BinOp::Add => self.cmp_imm(nc, c, K::Float, K::Float, WOp::F64Add)?,
                         BinOp::Sub => self.cmp_imm(nc, c, K::Float, K::Float, WOp::F64Sub)?,
                         BinOp::Mult => self.cmp_imm(nc, c, K::Float, K::Float, WOp::F64Mul)?,
+                        BinOp::IDiv => {
+                            // `a ~/ 2.0`: the floored quotient, as below. This
+                            // arm was missing, so a constant divisor made the
+                            // whole body bail to the VM.
+                            let q = self.cmp_imm(nc, c, K::Float, K::Float, WOp::F64Div)?;
+                            self.emit(WOp::F64Floor, &[q], &[WTy::F64])
+                        }
                         BinOp::Mod => {
                             let f = f64::from_bits(c as u64);
                             let a = self.get(nc, K::Float)?;
@@ -2309,8 +2316,13 @@ impl<'a> WFx<'a> {
                         BinOp::Add => self.cmp(l, r, K::Float, K::Float, WOp::F64Add)?,
                         BinOp::Sub => self.cmp(l, r, K::Float, K::Float, WOp::F64Sub)?,
                         BinOp::Mult => self.cmp(l, r, K::Float, K::Float, WOp::F64Mul)?,
-                        BinOp::Div | BinOp::IDiv => {
-                            self.cmp(l, r, K::Float, K::Float, WOp::F64Div)?
+                        BinOp::Div => self.cmp(l, r, K::Float, K::Float, WOp::F64Div)?,
+                        BinOp::IDiv => {
+                            // `a ~/ b` on floats is the floored quotient, as the
+                            // VM gives it (`BinOp::eval_float`). A bare `f64.div`
+                            // here made `7.5 ~/ 2.0` 3.75 in compiled code.
+                            let q = self.cmp(l, r, K::Float, K::Float, WOp::F64Div)?;
+                            self.emit(WOp::F64Floor, &[q], &[WTy::F64])
                         }
                         BinOp::Mod => {
                             let a = self.get(l, K::Float)?;
