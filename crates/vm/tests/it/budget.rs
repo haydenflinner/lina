@@ -154,3 +154,36 @@ fn a_faulting_probe_leaves_the_depth_unchanged() {
     // and the session still answers
     assert!(vm.resolve_name("s").is_some());
 }
+
+// a host that asks only "does this value draw itself?" gets the drawing or
+// nothing, and the value's text is not written; `resolve_for_scene` still
+// answers the text where the value does not draw. A packed list snapshots
+// to the same `Inspect` as a boxed one.
+#[test]
+fn resolve_draw_answers_a_drawing_or_nothing() {
+    use vm::{Inspect, SceneResult};
+    let mut vm = Vm::compile(
+        "pact Draw { fn draw(self) -> int; }
+         struct Dot { n: int }
+         impl Draw for Dot { fn draw(self) -> int { self.n + 1 } }
+         struct Plain { n: int }
+         let d = Dot { n = 4 };
+         let p = Plain { n = 4 };
+         let xs = [1, 2, 3];
+         let fs = [0.5, 1.5];",
+        |_| {},
+    )
+    .unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.resolve_draw("d", "draw"), Some(Inspect::Int(5)));
+    assert_eq!(vm.resolve_draw("p", "draw"), None);
+    assert_eq!(vm.resolve_draw("xs", "draw"), None);
+    assert_eq!(vm.resolve_draw("nope", "draw"), None);
+    assert!(matches!(vm.resolve_for_scene("d", "draw"), Some(SceneResult::Drawn(Inspect::Int(5)))));
+    assert!(matches!(vm.resolve_for_scene("xs", "draw"), Some(SceneResult::Fallback(t)) if t == "[1, 2, 3]"));
+    assert_eq!(
+        vm.local_inspect("xs"),
+        Some(Inspect::Array(vec![Inspect::Int(1), Inspect::Int(2), Inspect::Int(3)]))
+    );
+    assert_eq!(vm.local_inspect("fs"), Some(Inspect::Array(vec![Inspect::Float(0.5), Inspect::Float(1.5)])));
+}

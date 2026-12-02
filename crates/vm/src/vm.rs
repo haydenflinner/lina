@@ -4003,6 +4003,22 @@ impl Vm {
     /// form (the same text `print` would show), so hovering *any* identifier shows something
     /// instead of nothing. Returns `None` only when `name` isn't a live top-level local at all.
     pub fn resolve_for_scene(&mut self, name: &str, draw_method: &str) -> Option<SceneResult> {
+        self.resolve_scene(name, draw_method, true)
+    }
+
+    /// [`Vm::resolve_for_scene`] for a caller that wants the drawing and
+    /// nothing else: `None` when the value's type has no `draw_method`, or
+    /// the call faults. It does not write the value's text. That text is the
+    /// whole value, and for a list of 65,536 pixels a caller that only asked
+    /// "does it draw itself?" paid for 600 KB of it and threw it away.
+    pub fn resolve_draw(&mut self, name: &str, draw_method: &str) -> Option<Inspect> {
+        match self.resolve_scene(name, draw_method, false) {
+            Some(SceneResult::Drawn(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn resolve_scene(&mut self, name: &str, draw_method: &str, fallback: bool) -> Option<SceneResult> {
         shared::units::install(&self.units);
         let Vm {
             code,
@@ -4063,6 +4079,9 @@ impl Vm {
                     }
                     Err(_) => {}
                 }
+            }
+            if !fallback {
+                return None;
             }
             ctx.to_string(receiver).ok().map(SceneResult::Fallback)
         })

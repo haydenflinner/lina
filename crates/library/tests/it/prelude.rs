@@ -70,6 +70,38 @@ fn top_level_expressions_echo() {
     assert!(vm.fixture::<vm::fixtures::Echoes>().take().is_empty());
 }
 
+// with a host's limit set, a value that holds more items than the limit
+// echoes as a stub and is not formatted; a value at the limit, and every
+// value with no limit set, echoes whole
+// r[verify mimas.echo.heavy]
+#[test]
+fn a_heavy_value_echoes_as_a_stub() {
+    let src = "let small = [1, 2, 3];\nlet big = [i for i in 0 .. 9];\nstruct P { xs: [int] }\nlet held = P { xs = [i for i in 0 .. 9] };\nlet flat = [[1, 2], [3, 4, 5, 6, 7, 8]];\nlet edge = [i for i in 0 .. 8];";
+    let run = |max: usize| {
+        let mut vm = vm::Vm::compile(src, library::std).expect("compiles");
+        vm.fixture::<vm::fixtures::Echoes>().on.set(true);
+        vm.fixture::<vm::fixtures::Echoes>().max_items.set(max);
+        vm.run().expect("runs");
+        vm.fixture::<vm::fixtures::Echoes>()
+            .take()
+            .into_iter()
+            .map(|(_, t, v)| (t, matches!(v, vm::Inspect::Other)))
+            .collect::<Vec<_>>()
+    };
+    // no limit: every value whole
+    let whole = run(0);
+    assert_eq!(whole[1], ("[0, 1, 2, 3, 4, 5, 6, 7, 8]".to_string(), false));
+    assert!(whole.iter().all(|(_, stub)| !stub), "{whole:?}");
+    // a limit of 8 items: 9 in a list, 9 in a struct's field, and 2 + 2 + 6
+    // across nested lists are heavy; 3 and 8 are not
+    let cut = run(8);
+    assert_eq!(cut[0], ("[1, 2, 3]".to_string(), false));
+    assert_eq!(cut[1], ("[… 9 items]".to_string(), true));
+    assert_eq!(cut[2], ("…".to_string(), true));
+    assert_eq!(cut[3], ("[… 2 items]".to_string(), true));
+    assert_eq!(cut[4], ("[0, 1, 2, 3, 4, 5, 6, 7]".to_string(), false));
+}
+
 // an echo carries its unit, a `let`'s and a bare expression's alike — the
 // value a host shows beside the line reads `28.0 usd`, not `28.0`
 // r[verify mimas.echo.let]

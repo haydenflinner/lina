@@ -1682,6 +1682,72 @@ pub enum Inspect {
 }
 
 impl<'gc> Val<'gc> {
+    /// Whether `self` holds more than `max` items in all: the elements of
+    /// every list and the entries of every dict it reaches, through struct
+    /// fields too, each container counted once. It stops at the first count
+    /// past `max`, so a long list answers in the time it takes to read its
+    /// length. `echo` asks before it formats a value (see
+    /// [`Echoes::max_items`](crate::fixtures::Echoes)).
+    pub fn holds_more_than(self, max: usize) -> bool {
+        let mut n = 0usize;
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![self];
+        while let Some(v) = stack.pop() {
+            match v {
+                Val::IntArray(a) | Val::FloatArray(a) => {
+                    if !seen.insert(Gc::as_ptr(a.0) as *const ()) {
+                        continue;
+                    }
+                    let store = a.0.borrow();
+                    n = n.saturating_add(store.len());
+                    if n > max {
+                        return true;
+                    }
+                    // a store demoted to boxed values may hold containers
+                    if let ArrayStore::Vals(inner) = &*store {
+                        stack.push(Val::Array(*inner));
+                        // its items are counted above; do not count them twice
+                        n -= store.len();
+                    }
+                }
+                Val::Array(a) => {
+                    if !seen.insert(Gc::as_ptr(a.0) as *const ()) {
+                        continue;
+                    }
+                    let items = a.0.borrow();
+                    n = n.saturating_add(items.len());
+                    if n > max {
+                        return true;
+                    }
+                    stack.extend(items.iter().copied());
+                }
+                Val::Dict(d) => {
+                    if !seen.insert(Gc::as_ptr(d.0) as *const ()) {
+                        continue;
+                    }
+                    let entries = d.0.borrow();
+                    n = n.saturating_add(entries.len());
+                    if n > max {
+                        return true;
+                    }
+                    stack.extend(entries.iter().map(|(_, v)| *v));
+                }
+                Val::Instance(inst) => {
+                    if seen.insert(Gc::as_ptr(inst.0) as *const ()) {
+                        stack.extend(inst.0.borrow().fields.iter().copied());
+                    }
+                }
+                Val::Raised(s) => {
+                    if seen.insert(Gc::as_ptr(s) as *const ()) {
+                        stack.push(*s);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Recursively snapshot `self` into a gc-free, name-labeled [`Inspect`] tree. Must be called
     /// inside the arena's `mutate` scope, like [`Val::capture`]. `struct_names`/`field_names` are
     /// `Vm`'s tables, indexed by `struct_id`; an id past either's end (shouldn't happen, but
@@ -1729,13 +1795,21 @@ impl<'gc> Val<'gc> {
             }),
             Val::IntArray(a) | Val::FloatArray(a) => {
                 guarded(Gc::as_ptr(a.0) as *const (), seen, |seen| {
-                    Inspect::Array(
-                        a.0.borrow()
-                            .to_vals()
-                            .iter()
-                            .map(|v| v.inspect(struct_names, field_names, variant_ordinals, seen))
-                            .collect(),
-                    )
+                    // A packed store's elements are plain numbers: write
+                    // them straight out. Boxing each to a `Val` first, then
+                    // inspecting that, made a second list as long as this one
+                    // for every snapshot of a long list (a raster's pixels).
+                    match &*a.0.borrow() {
+                        ArrayStore::Ints(v) => Inspect::Array(v.iter().map(|&x| Inspect::Int(x)).collect()),
+                        ArrayStore::Floats(v) => Inspect::Array(v.iter().map(|&x| Inspect::Float(x)).collect()),
+                        store => Inspect::Array(
+                            store
+                                .to_vals()
+                                .iter()
+                                .map(|v| v.inspect(struct_names, field_names, variant_ordinals, seen))
+                                .collect(),
+                        ),
+                    }
                 })
             }
             Val::Dict(d) => guarded(Gc::as_ptr(d.0) as *const (), seen, |seen| {

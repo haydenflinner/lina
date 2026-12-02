@@ -185,6 +185,20 @@ fn echo<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>) -> Result<(), RtErr> {
         return Ok(());
     }
     if let Some(loc) = ctx.fixture::<DebugInfo>().top_loc() {
+        // A value heavier than the host's limit is bulk data: its echo is a
+        // stub, and nothing here walks its items.
+        // r[impl mimas.echo.heavy]
+        let max = echoes.max_items.get();
+        if max != 0 && val.0.holds_more_than(max) {
+            let text = match val.0 {
+                Val::Array(a) => format!("[… {} items]", a.0.borrow().len()),
+                Val::IntArray(a) | Val::FloatArray(a) => format!("[… {} items]", a.0.borrow().len()),
+                Val::Dict(d) => format!("{{… {} entries}}", d.0.borrow().len()),
+                _ => "…".to_string(),
+            };
+            echoes.push(loc, text, vm::Inspect::Other);
+            return Ok(());
+        }
         // r[impl mimas.echo.unit]
         let text = match ctx.fixture::<PrintDims>().shown(loc) {
             Some(shown) => shown_text(ctx, val.0, &shown)?,

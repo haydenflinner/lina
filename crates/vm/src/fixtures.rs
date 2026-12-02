@@ -757,6 +757,15 @@ pub struct Echoes {
     pub on: Cell<bool>,
     pub lines: RefCell<Vec<(Location, String, crate::Inspect)>>,
     pub dropped: Cell<usize>,
+    /// The most list items and dict entries a value may hold and still be
+    /// echoed whole; 0, the default, is no limit. A heavier value is bulk
+    /// data, not a line for a reader: its echo is a short stub
+    /// (`[… 65536 items]`) with [`Inspect::Other`](crate::Inspect::Other) for
+    /// its structure, and the value is neither formatted nor snapshotted. A
+    /// host sets this where a page's pixels or samples sit in a top-level
+    /// `let`: formatting 65,536 numbers on every run, to drop the text,
+    /// cost more than computing them.
+    pub max_items: Cell<usize>,
 }
 
 impl Echoes {
