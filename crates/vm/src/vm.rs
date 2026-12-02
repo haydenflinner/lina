@@ -231,6 +231,26 @@ impl TestResult {
 
 /// What `build_program` produces: the runnable program plus the
 /// grades-pass artifacts a host surfaces (lint warnings, effect footprint).
+/// A compiled program and what its compile reported, kept so that more
+/// than one [`Vm`] can load it ([`Vm::compile_files_kept`],
+/// [`Vm::from_kept`]). A host runs one text several times for one edit
+/// (its live pass, then a probe of the same text, then a message
+/// dispatch): it compiles the text once and loads this for the rest.
+///
+/// A Vm loaded from it is the Vm a fresh compile of the same files gives:
+/// the program is a copy, and no Vm writes to what it shares (the
+/// warnings).
+pub struct Kept {
+    /// [`::api::Library::fingerprint`] of the library the compile had
+    library: u64,
+    program: Program,
+    sources: Sources,
+    warnings: Rc<Vec<miette::Report>>,
+    script_fx: Vec<(String, shared::Fx)>,
+    script_segments: Vec<(String, shared::Location, shared::Fx)>,
+    field_hints: Vec<(shared::Location, String)>,
+}
+
 struct BuiltProgram {
     program: Program,
     /// The compiler IR the program was lowered from — `compile` only drains
@@ -292,8 +312,9 @@ pub struct Vm {
     pub(crate) bc: Option<Vec<Option<crate::bc::BodyFn>>>,
     /// Lint warnings the grades pass emitted while loading this program
     /// (unused bindings, dead stores, `must_use` discards). Compile used to
-    /// drop them; a host renders them on the source cells instead.
-    pub(crate) warnings: Vec<miette::Report>,
+    /// drop them; a host renders them on the source cells instead. Shared
+    /// with every other Vm loaded from the same [`Kept`] program.
+    pub(crate) warnings: Rc<Vec<miette::Report>>,
     /// `(file, inferred top-level Fx)` from the same load — the program's
     /// effect footprint, for hosts that badge a page with what it may do.
     pub(crate) script_fx: Vec<(String, shared::Fx)>,
@@ -338,7 +359,7 @@ impl Vm {
             root: Rc::default(),
             registry: Registry::new(),
             bc: None,
-            warnings: Vec::new(),
+            warnings: Rc::default(),
             script_fx: Vec::new(),
             script_segments: Vec::new(),
             field_hints: Vec::new(),
@@ -4734,7 +4755,7 @@ impl Vm {
         let built = Self::build_program(files, &library, allowed, debug, false)?;
         lap("build program");
 
-        vm.warnings = built.warnings;
+        vm.warnings = Rc::new(built.warnings);
         vm.script_fx = built.script_fx;
         vm.script_segments = built.script_segments;
         vm.field_hints = built.field_hints;
@@ -4743,6 +4764,66 @@ impl Vm {
         vm.set_sources(built.sources);
         vm.registry = library.into_registry();
         Ok(vm)
+    }
+
+    /// [`Self::compile_files_opts`], and the compiled program to keep: a
+    /// host hands it to [`Self::from_kept`] for each further Vm it wants
+    /// on the same files, and that Vm costs no compile.
+    // r[impl mimas.kept]
+    pub fn compile_files_kept<F>(
+        files: &[(&str, &str)],
+        install_lib: F,
+        allowed: Option<shared::Fx>,
+        debug: bool,
+    ) -> std::result::Result<(Self, Rc<Kept>), ExecuteError>
+    where
+        F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
+    {
+        let mut vm = Self::new();
+        let library = vm.install_library(install_lib);
+        let built = Self::build_program(files, &library, allowed, debug, false)?;
+        let kept = Rc::new(Kept {
+            library: library.fingerprint(),
+            program: built.program,
+            sources: built.sources,
+            warnings: Rc::new(built.warnings),
+            script_fx: built.script_fx,
+            script_segments: built.script_segments,
+            field_hints: built.field_hints,
+        });
+        vm.load_kept(&kept);
+        vm.registry = library.into_registry();
+        Ok((vm, kept))
+    }
+
+    /// A fresh Vm on a program [`Self::compile_files_kept`] kept: what
+    /// `compile_files_opts` would build from the same files, with no parse,
+    /// solve or codegen. `install_lib` must install the library the compile
+    /// had. `None` when it installs another one (the program's native ids
+    /// would name other natives): compile again then.
+    // r[impl mimas.kept]
+    pub fn from_kept<F>(kept: &Kept, install_lib: F) -> Option<Self>
+    where
+        F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
+    {
+        let mut vm = Self::new();
+        let library = vm.install_library(install_lib);
+        if library.fingerprint() != kept.library {
+            return None;
+        }
+        vm.load_kept(kept);
+        vm.registry = library.into_registry();
+        Some(vm)
+    }
+
+    /// What `compile_files_opts` does with a built program, from a kept copy.
+    fn load_kept(&mut self, kept: &Kept) {
+        self.warnings = kept.warnings.clone();
+        self.script_fx = kept.script_fx.clone();
+        self.script_segments = kept.script_segments.clone();
+        self.field_hints = kept.field_hints.clone();
+        self.load_program(kept.program.clone());
+        self.set_sources(kept.sources.clone());
     }
 
     /// The lint warnings the grades pass emitted while this program loaded

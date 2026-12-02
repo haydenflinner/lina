@@ -116,6 +116,13 @@ impl Compiler {
 
     pub fn compile(&mut self, ir: &mut Ir) -> Program {
         let mut bytes = Encoder::new();
+        // `MIMAS_COMPILE_TIMING=1`: where codegen's time goes, to stderr.
+        // The clock is read only when asked (`Instant::now` panics on wasm32).
+        let timing = std::env::var_os("MIMAS_COMPILE_TIMING").is_some();
+        let clock = || timing.then(std::time::Instant::now);
+        let since = |t: Option<std::time::Instant>| t.map_or(std::time::Duration::ZERO, |t| t.elapsed());
+        let t_start = clock();
+        let (mut t_keys, mut t_hits, mut t_misses) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
 
         // body -> source name, for the --disasm dump only
         let names: HashMap<BodyId, String> = if self.disasm {
@@ -274,6 +281,8 @@ impl Compiler {
         // need it to turn a global's `Local` into its absolute (base-0) entry-frame register.
         let mut entry_to_reg: IdVec<Local, Reg> = IdVec::new();
 
+        let t_export = since(t_start);
+        let t_global = clock();
         // the optimizer's whole-program half here; its per-body half runs
         // body by body in the loop below, where `bodycache` can skip it
         let optimizing = opt::enabled();
@@ -303,6 +312,7 @@ impl Compiler {
             }
             eprintln!("{ir}");
         }
+        let t_global = since(t_global);
         let per_body_opt = optimizing && !dump_opt;
         // what changes the passes, for the cache key
         let config = u8::from(optimizing) | u8::from(opt::ssa_enabled()) << 1 | u8::from(self.shadows) << 2;
@@ -320,9 +330,12 @@ impl Compiler {
         for (body_id, body) in ir.bodies.iter_mut() {
             // the entry body changes with nearly every edit, and its
             // registers are every other body's globals: always compiled
+            let t = clock();
             let key = (cache != bodycache::Mode::Off && body_id != BodyId::ZERO)
                 .then(|| bodycache::key(body, &ir.resolutions, &global, config));
             let cached = key.as_ref().and_then(bodycache::get);
+            t_keys += since(t);
+            let t_body = clock();
             if let Some(hit) = &cached {
                 hits += 1;
                 if cache == bodycache::Mode::On {
@@ -338,6 +351,7 @@ impl Compiler {
                         op.encode(&mut bytes);
                     }
                     self.ops.extend(ops);
+                    t_hits += since(t_body);
                     continue;
                 }
             } else if key.is_some() {
@@ -899,7 +913,9 @@ impl Compiler {
                 op.encode(&mut bytes);
             }
             self.ops.extend(body_ops);
+            t_misses += since(t_body);
         }
+        let t_post = clock();
         opt_times.report();
         bodycache::record(hits, misses);
         if cache != bodycache::Mode::Off {
@@ -1044,6 +1060,12 @@ impl Compiler {
         let echo_units = std::mem::take(&mut ir.resolutions.echo_units)
             .into_iter()
             .collect();
+        if timing {
+            eprintln!(
+                "CODEGEN export {t_export:?} | global opt {t_global:?} | keys {t_keys:?} | hits {t_hits:?} | misses {t_misses:?} | tables {:?}",
+                since(t_post)
+            );
+        }
 
         Program {
             entry: BodyId::ZERO,

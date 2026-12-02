@@ -33,7 +33,7 @@ mod codegen {
     mod op;
     mod program;
     mod render;
-    pub use bodycache::body_cache_stats;
+    pub use bodycache::{body_cache_off, body_cache_stats, body_cache_verified};
     pub use compiler::*;
     pub use op::*;
     pub use program::*;

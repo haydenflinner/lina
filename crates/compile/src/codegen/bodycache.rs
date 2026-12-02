@@ -55,12 +55,49 @@ pub(crate) enum Mode {
     Check,
 }
 
+// r[impl mimas.bodycache.modes]
 pub(crate) fn mode() -> Mode {
+    if let Some(m) = MODE.get() {
+        return m;
+    }
     match std::env::var("MIMAS_BODYCACHE").as_deref() {
         Ok("0") => Mode::Off,
         Ok("check") => Mode::Check,
         _ => Mode::On,
     }
+}
+
+thread_local! {
+    /// This thread's mode, over the environment's (`body_cache_verified`,
+    /// `body_cache_off`).
+    static MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+}
+
+fn with_mode<R>(m: Mode, f: impl FnOnce() -> R) -> R {
+    struct Back(Option<Mode>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            MODE.set(self.0);
+        }
+    }
+    let _back = Back(MODE.replace(Some(m)));
+    f()
+}
+
+/// Run `f` with every cache hit on this thread compiled again and
+/// compared (`MIMAS_BODYCACHE=check`, for one closure): a compile inside
+/// `f` panics when a body's cached form differs from its fresh one. A
+/// test runs a sequence of edits under it to prove the key covers what
+/// those edits change. The store is the process's: bodies other threads
+/// compiled are hits here too, and are verified the same way.
+pub fn body_cache_verified<R>(f: impl FnOnce() -> R) -> R {
+    with_mode(Mode::Check, f)
+}
+
+/// Run `f` with the cache off on this thread (`MIMAS_BODYCACHE=0`, for
+/// one closure): the compiles inside read and write no kept body.
+pub fn body_cache_off<R>(f: impl FnOnce() -> R) -> R {
+    with_mode(Mode::Off, f)
 }
 
 /// A body's key: a SipHash of what its compile reads, plus its shape as a
@@ -178,6 +215,7 @@ pub(crate) fn key(body: &Body, res: &Resolutions, g: &Global, config: u8) -> Key
 
 /// The key, and with `text` the text it hashes (a miss's, for
 /// `MIMAS_BODYCACHE_DUMP`: diff two compiles' to see what moved).
+// r[impl mimas.bodycache.key]
 pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, text: bool) -> (Key, String) {
     let mut h = H(DefaultHasher::new(), text.then(String::new));
     h.0.write_u32(VERSION);
@@ -473,6 +511,7 @@ pub(crate) fn begin() {
     s.generation += 1;
 }
 
+// r[impl mimas.bodycache]
 pub(crate) fn get(k: &Key) -> Option<Entry> {
     let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let s = s.as_mut()?;

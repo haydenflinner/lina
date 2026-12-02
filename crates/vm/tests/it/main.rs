@@ -22,6 +22,7 @@ mod functions;
 mod globals;
 mod graph;
 mod img_inspect;
+mod kept;
 mod matching;
 mod modules;
 mod natives;
