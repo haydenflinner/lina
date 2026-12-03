@@ -772,7 +772,7 @@ impl<'a> Pass<'a> {
     /// slot: `cell(g, 1col, 0row)` against `cell(g: Grid, r: row, c: col)`.
     /// One error names both slots and says to swap them, in place of two
     /// "expected row, found col" errors that each read like a conversion
-    /// problem (r[impl mimas.unit.integer.apart]).
+    /// problem (r[impl mimas.unit.swapped]).
     fn swapped_args(
         &mut self,
         c: &parse::Call,

@@ -543,7 +543,7 @@ test_run!(
 #[test]
 fn row_and_col_never_meet() {
     let swapped = format!("{GRID}\nlet x = cell(g, 1col, 0row);");
-    // one error names both slots and says to swap them
+    // one error names both slots and says to swap them (r[verify mimas.unit.swapped])
     rejected(&swapped, "`r` and `c` look swapped");
     rejected(&swapped, "`r` takes row");
     rejected(&swapped, "swap the two arguments");
@@ -567,6 +567,7 @@ fn row_and_col_never_meet() {
 }
 
 // a swapped call of any two units reads the same way
+// r[verify mimas.unit.swapped]
 #[test]
 fn swapped_quantities_say_swap() {
     rejected(
