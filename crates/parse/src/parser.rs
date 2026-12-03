@@ -1520,8 +1520,49 @@ impl<'s> Parser<'s> {
                 label: "unit names are one word — letters, digits, `_`".into(),
             });
         }
+        // `unit node: int;` -- an integer unit: `3node` is the int 3, and a
+        // `node` never meets another unit (r[impl mimas.unit.int-decl])
+        let mut int = false;
+        if self.at(TokKind::Colon) && !self.at_line_start() {
+            self.advance();
+            if matches!(self.peek(), TokKind::TyKw(lex::TyKw::Int)) {
+                self.advance();
+                int = true;
+            } else {
+                self.error_here(Misdirection {
+                    src: self.src(),
+                    at: self.next_location().into(),
+                    msg: format!("`unit {}:` takes `int`", name.lexeme),
+                    label: "a unit counts in floats unless it says `: int`, as in `unit node: int;`"
+                        .into(),
+                });
+                // skip the bad kind so the decl still ends where it should
+                if !self.at_line_start() && !self.at(TokKind::SemiColon) && !self.at(TokKind::Eof) {
+                    self.advance();
+                }
+            }
+        }
         let mut spec_text = None;
-        if self.at(TokKind::Equal) && !self.at_line_start() {
+        if int && self.at(TokKind::Equal) && !self.at_line_start() {
+            self.error_here(Misdirection {
+                src: self.src(),
+                at: self.next_location().into(),
+                msg: format!("`unit {}: int` is a unit of its own", name.lexeme),
+                label: "drop `= …`: a scaled unit takes its kind from the unit it scales".into(),
+            });
+            while !self.at_line_start() && !self.at(TokKind::SemiColon) && !self.at(TokKind::Eof) {
+                self.advance();
+            }
+        } else if int {
+            if let Err(msg) = shared::units::declare_int(&name.lexeme) {
+                self.error(Misdirection {
+                    src: self.src(),
+                    at: name_loc.into(),
+                    msg,
+                    label: name.lexeme.clone(),
+                });
+            }
+        } else if self.at(TokKind::Equal) && !self.at_line_start() {
             self.advance();
             let rhs_start = self.next_start();
             let mut rhs = vec![];
@@ -1565,7 +1606,7 @@ impl<'s> Parser<'s> {
                 label: name.lexeme.clone(),
             });
         }
-        let stmt = self.new_stmt(Unit::new(name, spec_text), start);
+        let stmt = self.new_stmt(Unit::new(name, spec_text, int), start);
         self.end_stmt(stmt.location());
         stmt
     }
@@ -1611,7 +1652,7 @@ impl<'s> Parser<'s> {
                 label: name.lexeme.clone(),
             });
         }
-        let stmt = self.new_stmt(Unit::new(name, spec), start);
+        let stmt = self.new_stmt(Unit::new(name, spec, false), start);
         self.end_stmt(stmt.location());
         stmt
     }
@@ -8028,9 +8069,9 @@ fn direction_word<'a>(tok: &'a Tok<TokKind<'a>>) -> Option<&'a str> {
 /// gained a new name — that's what calls for a relex.
 fn declare_units(source: &str, tokens: &[Tok<TokKind<'_>>]) -> bool {
     let toks: Vec<&Tok<TokKind>> = tokens.iter().filter(|t| !t.kind().is_comment()).collect();
-    // (name, spec tokens) at each top-level `unit` decl site; `None` for a
-    // bare `unit name;`.
-    let mut sites: Vec<(&str, Option<Vec<TokKind>>)> = vec![];
+    // (name, spec tokens, `: int`) at each top-level `unit` decl site; `None`
+    // for a bare `unit name;`.
+    let mut sites: Vec<(&str, Option<Vec<TokKind>>, bool)> = vec![];
     let mut fresh_axes = false;
     let mut i = 0;
     let mut depth = 0usize;
@@ -8078,6 +8119,14 @@ fn declare_units(source: &str, tokens: &[Tok<TokKind<'_>>]) -> bool {
             unreachable!()
         };
         i += 2;
+        // `unit node: int;` claims an integer base
+        let int = i + 1 < toks.len()
+            && matches!(toks[i].kind(), TokKind::Colon)
+            && matches!(toks[i + 1].kind(), TokKind::TyKw(lex::TyKw::Int))
+            && !source[toks[i - 1].span().end()..toks[i + 1].span().start()].contains('\n');
+        if int {
+            i += 2;
+        }
         let mut spec = None;
         if i < toks.len()
             && matches!(toks[i].kind(), TokKind::Equal)
@@ -8095,7 +8144,7 @@ fn declare_units(source: &str, tokens: &[Tok<TokKind<'_>>]) -> bool {
             spec = Some(rhs);
         }
         if valid_unit_name(name) {
-            sites.push((name, spec));
+            sites.push((name, spec, int));
         }
     }
     // Base decls first so a spec can name a `unit` declared after it
@@ -8105,11 +8154,15 @@ fn declare_units(source: &str, tokens: &[Tok<TokKind<'_>>]) -> bool {
     // the bad spec.
     let mut fresh = false;
     let mut pending = vec![];
-    for (name, spec) in sites {
+    for (name, spec, int) in sites {
         match spec {
             None => {
                 fresh |= shared::units::lookup(name).is_none();
-                let _ = shared::units::declare(name, None);
+                let _ = if int {
+                    shared::units::declare_int(name)
+                } else {
+                    shared::units::declare(name, None)
+                };
             }
             Some(rhs) => pending.push((name, rhs)),
         }

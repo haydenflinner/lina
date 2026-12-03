@@ -1422,10 +1422,10 @@ impl Solver {
     ) -> Result<()> {
         if Ty::is_unit_annotation(annotation, self) {
             right.fulfill_ty(ty.clone(), self)?;
-            // `index` is the integer unit: an index that isn't an `int` can't index
-            // anything, so a float rhs gets the ordinary int mismatch
+            // an integer unit (`index`, `row`, `col`): a position that isn't an `int`
+            // can't index anything, so a float rhs gets the ordinary int mismatch
             let integer_unit = matches!(annotation, Annotation::Ty(ident)
-                if shared::units::lookup(&ident.lexeme).is_some_and(|(d, _)| d == shared::units::INDEX));
+                if shared::units::lookup(&ident.lexeme).is_some_and(|(d, _)| d.is_integer()));
             return match ty.clone().normalized(self) {
                 Ty::Int => Ok(()),
                 _ if integer_unit => right.fulfill_ty(Ty::Int, self),
@@ -2806,8 +2806,8 @@ impl Solver {
 
     /// `kWh` where nothing binds it: the quantity `1kWh`, as a synthetic `Constant` dec —
     /// codegen folds it like `PI`, `reduce_const_expr` proves it literal, and the dims
-    /// pass reads its dimension from `unit_consts`. Deduped by name; an `index` unit is
-    /// an `int`, everything else a `float`.
+    /// pass reads its dimension from `unit_consts`. Deduped by name; an integer unit
+    /// (`index`, `row`, `col`) is an `int`, everything else a `float`.
     fn unit_const(
         &mut self,
         ident: &Ident,
@@ -2819,8 +2819,9 @@ impl Solver {
             self.note(ident, ty.clone(), Some(dec));
             return (ty, Some(dec));
         }
-        let (ty, lit) = if dim == shared::units::INDEX {
-            (Ty::Int, Literal::Int(1))
+        // a whole scale of an integer unit (`unit dozen = 12row;`) stays an int
+        let (ty, lit) = if dim.is_integer() && scale.fract() == 0.0 {
+            (Ty::Int, Literal::Int(scale as i64))
         } else {
             (Ty::Float, Literal::Float(scale))
         };

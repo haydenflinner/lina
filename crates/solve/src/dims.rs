@@ -76,12 +76,14 @@ impl D {
     }
 }
 
-/// An `index` and a plain number interconvert freely -- `i += 1`, `i <
-/// xs.len()`, `let i: index = 0` are the whole point of writing indexes
-/// down. What the dimension is for is keeping *quantities* out: `i + 3px`
-/// still clashes.
+/// An integer unit (`index`, `row`, `col`, a `unit node: int;`) and a plain
+/// number interconvert freely -- `i += 1`, `i < xs.len()`, `let i: index =
+/// 0` are the whole point of writing indexes down. What the dimension is
+/// for is keeping *other* units out: `i + 3px` still clashes, and so does
+/// `r + c` between a `row` and a `col`.
+// r[impl mimas.unit.integer] r[impl mimas.unit.integer.plain]
 fn index_plain(x: Dim, y: Dim) -> bool {
-    (x == units::INDEX && y.is_none()) || (y == units::INDEX && x.is_none())
+    (x.is_integer() && y.is_none()) || (y.is_integer() && x.is_none())
 }
 
 /// A `rad` and a plain number interconvert freely -- radians are
@@ -476,7 +478,7 @@ impl<'a> Pass<'a> {
             d => d,
         };
         let q = |d: &D| match d {
-            D::Q(dim) if !dim.is_none() && *dim != units::INDEX => Shape::Q(*dim),
+            D::Q(dim) if !dim.is_none() && !dim.is_integer() => Shape::Q(*dim),
             _ => Shape::Plain,
         };
         match ty {
@@ -526,7 +528,7 @@ impl<'a> Pass<'a> {
             },
             _ => return None,
         };
-        if dim.is_none() || dim == units::INDEX {
+        if dim.is_none() || dim.is_integer() {
             return None;
         }
         let pick = || -> (String, f64) {
@@ -744,13 +746,72 @@ impl<'a> Pass<'a> {
     /// Both known and different -> the error every mismatch shares.
     fn expect(&mut self, want: &D, got: &D, at: Location, what: &str) {
         if let Some((w, g)) = clash(want, got) {
+            // two integer units (`row` into a `col` slot) name positions of
+            // different things: no `.to` converts one into the other
+            // (r[impl mimas.unit.integer.apart])
+            let help = if w.is_integer() && g.is_integer() {
+                format!(
+                    "a {} and a {} never mix: pass a {} here, or a plain number",
+                    w.name(),
+                    g.name(),
+                    w.name()
+                )
+            } else {
+                "convert with `.to(unit)`, or multiply/divide to change the dimension; a plain `float` means a number with no unit".into()
+            };
             self.fail(
                 at,
                 format!("{what}: expected {}, found {}", Self::describe(&w), Self::describe(&g)),
                 format!("this is {}", Self::describe(&g)),
-                "convert with `.to(unit)`, or multiply/divide to change the dimension; a plain `float` means a number with no unit",
+                &help,
             );
         }
+    }
+
+    /// Two positional arguments whose units each belong in the other's
+    /// slot: `cell(g, 1col, 0row)` against `cell(g: Grid, r: row, c: col)`.
+    /// One error names both slots and says to swap them, in place of two
+    /// "expected row, found col" errors that each read like a conversion
+    /// problem (r[impl mimas.unit.integer.apart]).
+    fn swapped_args(
+        &mut self,
+        c: &parse::Call,
+        slots: &[Option<(String, D, D)>],
+        what: &str,
+    ) -> Option<(usize, usize)> {
+        for i in 0..slots.len() {
+            for j in i + 1..slots.len() {
+                let Some((pi, wi, gi)) = &slots[i] else { continue };
+                let Some((pj, wj, gj)) = &slots[j] else { continue };
+                let (Some((wa, ga)), Some((wb, gb))) = (clash(wi, gi), clash(wj, gj)) else {
+                    continue;
+                };
+                if clash(wi, gj).is_some()
+                    || clash(wj, gi).is_some()
+                    || !Dim::agree(wa, gb)
+                    || !Dim::agree(wb, ga)
+                {
+                    continue;
+                }
+                let (Some(ai), Some(aj)) = (c.arguments.get(i), c.arguments.get(j)) else {
+                    continue;
+                };
+                let (s, e) = (ai.value.location(), aj.value.location());
+                let at = Location::new(s.file_id, shared::Span::new(s.span.start(), e.span.end()));
+                self.fail(
+                    at,
+                    format!(
+                        "{what}: `{pi}` and `{pj}` look swapped: `{pi}` takes {}, `{pj}` takes {}",
+                        Self::describe(&wa),
+                        Self::describe(&wb)
+                    ),
+                    format!("this is {}, then {}", Self::describe(&ga), Self::describe(&gb)),
+                    "swap the two arguments",
+                );
+                return Some((i, j));
+            }
+        }
+        None
     }
 
     /// `expect` for a value the caller has in hand, with the scalar
@@ -1852,12 +1913,13 @@ impl<'a> Pass<'a> {
                         };
                         // `~/` (and `÷`'s quotient half) is integer division:
                         // a quotient of indexes stays an `index` even though
-                        // the dim algebra cancels it to a plain number.
+                        // the dim algebra cancels it to a plain number, and
+                        // a quotient of rows stays a `row`.
                         // r[impl mimas.index.div]
-                        let d = if op == EvaluationOp::Div
-                            && (a.bare() == units::INDEX || b.bare() == units::INDEX)
-                        {
-                            units::INDEX
+                        let d = if op == EvaluationOp::Div && a.bare().is_integer() {
+                            a.bare()
+                        } else if op == EvaluationOp::Div && b.bare().is_integer() {
+                            b.bare()
                         } else {
                             d
                         };
@@ -2288,6 +2350,10 @@ impl<'a> Pass<'a> {
         let tps: Vec<String> = f.type_params.iter().map(|i| i.lexeme.clone()).collect();
         let mut tmap: FxHashMap<String, D> = FxHashMap::default();
         self.with_ty_params(scope, |s| {
+            // each argument's slot: its parameter's name, the dim it wants,
+            // the dim it got. `tparam_want` binds type parameters in
+            // argument order, so it runs once per argument, here.
+            let mut slots: Vec<Option<(String, D, D)>> = vec![];
             for (i, (arg, got)) in c.arguments.iter().zip(args).enumerate() {
                 let param = match &arg.name {
                     Some(n) => params
@@ -2295,22 +2361,33 @@ impl<'a> Pass<'a> {
                         .find(|p| p.left.as_ident().is_some_and(|id| id.lexeme == n.lexeme)),
                     None => params.get(i),
                 };
-                let Some(p) = param else { continue };
-                let Some(ann) = &p.annotation else { continue };
+                let ann = param.and_then(|p| p.annotation.as_ref());
+                let (Some(p), Some(ann)) = (param, ann) else {
+                    slots.push(None);
+                    continue;
+                };
                 let want = s.tparam_want(ann, got, &mut tmap, &tps);
+                let pname = p.left.as_ident().map_or("argument", |i| i.lexeme.as_str());
+                slots.push(Some((pname.to_string(), want, got.clone())));
+            }
+            let what = format!("arguments of `{}`", f.name.lexeme);
+            let swapped = s.swapped_args(c, &slots, &what);
+            for (k, (arg, slot)) in c.arguments.iter().zip(&slots).enumerate() {
+                let Some((pname, want, got)) = slot else { continue };
                 if let Some(d) = want.dim()
                     && !d.is_none()
                 {
                     s.want_dims.insert(arg.value.id(), d);
                 }
-                let pname = p.left.as_ident().map_or("argument", |i| i.lexeme.as_str());
-                s.expect_conv(
-                    &want,
-                    got,
-                    &arg.value,
-                    &format!("argument `{pname}` of `{}`", f.name.lexeme),
-                );
-                s.range_check(&arg.value, &want);
+                if swapped.is_none_or(|(i, j)| k != i && k != j) {
+                    s.expect_conv(
+                        want,
+                        got,
+                        &arg.value,
+                        &format!("argument `{pname}` of `{}`", f.name.lexeme),
+                    );
+                }
+                s.range_check(&arg.value, want);
             }
             f.return_type.as_ref().map_or(D::Any, |a| s.tparam_subst(a, &tmap, &tps))
         })

@@ -500,6 +500,110 @@ fn index_stays_int_or_nothing() {
     rejected("let xs = [1];\nlet a = xs[2.5index];", "cannot be indexed");
 }
 
+// ---- integer units: `row`, `col`, `unit node: int;` ------------------------------------
+// A grid position is a whole number in a unit of its own: `3row`, `2col`. Like `index`
+// it is an `int` (`g.cells[r][c]` needs no unwrap) and a plain number mixes freely
+// (`r + 1`, `r < rows`), but a `col` never sits in a `row` slot. Not axes: a row
+// counts down a grid and never meets `px↑`.
+
+const GRID: &str = "struct Grid { cells: [[int]] }
+     fn cell(g: Grid, r: row, c: col) -> int { g.cells[r][c] }
+     fn below(r: row) -> row { r + 1 }
+     let g = Grid { cells = [[1, 2], [3, 4]] }
+     let r = 0row
+     let c: col = 1";
+
+test_run!(
+    // r[verify mimas.unit.row-col] r[verify mimas.unit.integer]
+    row_and_col_index_a_grid,
+    GRID,
+    "cell(g, 0row, 1col)" => "2",
+    "cell(g, r, c)" => "2",
+    "cell(g, below(r), c)" => "4",
+    "g.cells[1row][0col]" => "3",
+    "g.cells[r][c]" => "2",
+    // `~/` keeps the unit, so a halved row still fills a row slot
+    "cell(g, 3row ~/ 2, c)" => "4",
+    // a position shows as its number
+    "f\"{below(r)}\"" => "\"1\"",
+);
+
+test_run!(
+    // r[verify mimas.unit.integer.plain]
+    plain_numbers_mix_with_rows,
+    GRID,
+    // a plain number makes no claim, so it passes for either
+    "cell(g, 1, 0)" => "3",
+    "r + 1 < g.cells.len()" => "true",
+    "{ let n: int = c; n }" => "1",
+    "{ let k: row = 1; cell(g, k, c) }" => "4",
+);
+
+// r[verify mimas.unit.integer.apart]
+#[test]
+fn row_and_col_never_meet() {
+    let swapped = format!("{GRID}\nlet x = cell(g, 1col, 0row);");
+    // one error names both slots and says to swap them
+    rejected(&swapped, "`r` and `c` look swapped");
+    rejected(&swapped, "`r` takes row");
+    rejected(&swapped, "swap the two arguments");
+    rejected(
+        &format!("{GRID}\nlet x = cell(g, 1col, 1col);"),
+        "argument `r` of `cell`: expected row, found col",
+    );
+    rejected(
+        &format!("{GRID}\nlet x = cell(g, 1col, 1col);"),
+        "a row and a col never mix",
+    );
+    rejected("let a = 1row + 2col;", "cannot add");
+    rejected("let a = 1row < 2col;", "cannot order");
+    rejected("let a = [1row, 2col];", "a list mixes");
+    rejected("let a: row = 2col;", "declared type doesn't match");
+    rejected("let a: row = 2index;", "declared type doesn't match");
+    rejected("let a = 1row + 3px.to_int();", "cannot add");
+    rejected("fn f(i: index) -> int { i }\nlet a = f(2row);", "argument `i` of `f`");
+    // a row is an `int`: a fractional one can't index
+    rejected("let a: row = 1.5;", "expected int but found float");
+}
+
+// a swapped call of any two units reads the same way
+#[test]
+fn swapped_quantities_say_swap() {
+    rejected(
+        "fn cost(p: kW, t: h) -> kWh { p * t }\nlet a = cost(2h, 5kW);",
+        "`p` and `t` look swapped",
+    );
+}
+
+test_run!(
+    // r[verify mimas.unit.int-decl]
+    a_page_declares_an_integer_unit,
+    "unit node: int;
+     unit edge: int;
+     let names = [\"a\", \"b\", \"c\"]
+     fn name(n: node) -> str { names[n] }
+     let n = 2node",
+    "name(n)" => "\"c\"",
+    "name(n - 1)" => "\"b\"",
+    "names[0node]" => "\"a\"",
+    "name(1)" => "\"b\"",
+);
+
+// r[verify mimas.unit.int-decl]
+#[test]
+fn declared_integer_units_stay_apart() {
+    rejected("unit node: int; unit edge: int; let a = 1node + 1edge;", "cannot add");
+    rejected(
+        "unit node: int; unit edge: int; fn f(n: node) -> int { n }\nlet a = f(2edge);",
+        "argument `n` of `f`: expected node, found edge",
+    );
+    rejected("unit node: int; let a: node = 1.5;", "expected int but found float");
+    rejected("unit node: int;\nunit node;", "already declared as a different unit");
+    rejected("unit node: int = 3row;", "is a unit of its own");
+    rejected("unit node: float;", "takes `int`");
+    rejected("unit row;", "builtin unit already");
+}
+
 // ---- user units: `unit` declarations -------------------------------------------------
 // `unit tile;` claims a base dimension of its own -- a quantity that can't mix with `m`
 // or `px` or `s`; `unit league = 3mi;` names a scale of units that already exist.

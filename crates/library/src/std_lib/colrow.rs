@@ -16,12 +16,12 @@
 //! names instead: `row.inner(col) -> float` and
 //! `col.outer(row) -> [[float]]`.
 //!
-//! Three more names round out the vocabulary, atom-first for tables
-//! and anywhere else an axis needs naming: `Axis::row`/`Axis::col`
-//! are the bare markers ("which way does this run"), while `Row` and
-//! `Col` are index newtypes — `Row { ix = 3 }` — so a table coordinate
-//! can never sit in the wrong slot. All nominal, all structural under
-//! `==`/`!=`, all usable wherever a type name goes.
+//! `Axis::row`/`Axis::col` round out the vocabulary, atom-first for
+//! tables and anywhere else an axis needs naming: the bare markers
+//! ("which way does this run"). A table *coordinate* is a unit instead,
+//! `3row` and `2col` (shared::units), so it can never sit in the wrong
+//! slot and needs no `.ix` to index a list. All nominal, all
+//! structural under `==`/`!=`, all usable wherever a type name goes.
 
 use macros::{MimasEnum, MimasStruct, native};
 use vm::conversion::MimasType;
@@ -268,17 +268,6 @@ pub enum Axis {
     /// The column axis.
     col,
 }
-/// A row position. Nominal — a `Col` can't sit in a `Row` slot.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
-pub struct Row {
-    pub ix: i64,
-}
-/// A column position.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
-pub struct Col {
-    pub ix: i64,
-}
-
 mod ax {
     use super::*;
 
@@ -302,20 +291,6 @@ mod ax {
         }
         .to_string()
     }
-
-    /// `Row::new(3)` — same as the `Row { ix = 3 }` literal.
-    #[native]
-    #[effects()]
-    pub fn new_row<'gc>(_ctx: Ctx<'gc>, ix: i64) -> Row {
-        Row { ix }
-    }
-
-    /// `Col::new(0)` — same as the `Col { ix = 0 }` literal.
-    #[native]
-    #[effects()]
-    pub fn new_col<'gc>(_ctx: Ctx<'gc>, ix: i64) -> Col {
-        Col { ix }
-    }
 }
 
 vecfam!(c2, col, Col2, Row2, (x, y));
@@ -338,10 +313,6 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_adt::<Row3>();
     api.add_adt::<Row4>();
     api.add_adt::<Axis>();
-    api.add_adt::<Row>();
-    api.add_adt::<Col>();
-    api.add_assoc_of::<Row, _, _>("new", ax::new_row);
-    api.add_assoc_of::<Col, _, _>("new", ax::new_col);
     api.add_method(ax::other);
     api.add_method(ax::name);
     macro_rules! reg {

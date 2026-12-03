@@ -253,13 +253,14 @@ impl TyExt for Ty {
             }
             // a unit written where a type goes (`kW`, `usd`) is a float whose dimension the
             // checker tracks -- unless the program declares a type by that name, which wins.
-            // `index` is the exception: indexes are ints, or `xs[i]` could never take one
+            // An integer unit (`index`, `row`, `col`, `unit node: int;`) is the exception:
+            // its numbers are ints, or `xs[i]` could never take one (r[impl mimas.unit.integer])
             Annotation::Ty(ident)
                 if !names_a_type(solver, &ident)
                     && shared::units::lookup(&ident.lexeme).is_some() =>
             {
                 Ok(
-                    if shared::units::lookup(&ident.lexeme).unwrap().0 == shared::units::INDEX {
+                    if shared::units::lookup(&ident.lexeme).unwrap().0.is_integer() {
                         Ty::Int
                     } else {
                         Ty::Float

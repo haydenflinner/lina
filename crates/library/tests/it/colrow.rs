@@ -78,28 +78,27 @@ test_fail!(
     "Col2::new(1.0, 2.0) + Col4::new(1.0, 2.0, 3.0, 4.0)",
 );
 
-// `Axis::row`/`Axis::col` are the bare atoms; `Row`/`Col` are index
-// newtypes. Same nominal story at table scale: `cell(c, r)` is a
-// compile error, and `==`/`!=` come free — structural on ADTs.
+// `Axis::row`/`Axis::col` are the bare atoms, and `==`/`!=` come free —
+// structural on ADTs. A table *position* is a unit, `3row` or `2col`
+// (units.rs), so the old `Row { ix }`/`Col { ix }` newtypes are gone.
 test_run!(
-    axes_atoms_and_handles,
-    "let a = Axis::row; let r = Row::new(3); let c = Col { ix = 0 };",
+    axes_atoms,
+    "let a = Axis::row;",
     "a.other() == Axis::col" => "true",
     "Axis::row.name()" => "\"row\"",
     "Axis::col.name()" => "\"col\"",
     "Axis::row == Axis::row" => "true",
     "Axis::row == Axis::col" => "false",
-    "r.ix" => "3",
-    "c.ix" => "0",
-    "r == Row { ix = 3 }" => "true",
-    "r == Row { ix = 2 }" => "false",
     "match a { Axis::row => 1, Axis::col => 2 }" => "1",
 );
 
 test_fail!(
     axes_keep_their_slots,
-    "fn cell(r: Row, c: Col) -> int { r.ix + c.ix } let _y = cell(Col::new(0), Row::new(3));",
-    "fn take_axis(a: Axis) -> str { a.name() } let _y = take_axis(Row::new(1));",
-    "Row::new(1) + Col::new(2)",
-    "Row::new(1) == Col::new(1)",
+    "fn cell(r: row, c: col) -> int { r + c } let _y = cell(0col, 3row);",
+    "fn take_axis(a: Axis) -> str { a.name() } let _y = take_axis(1row);",
+    "1row + 2col",
+    "1row == 1col",
+    // the newtypes are gone, and nothing answers to their old spelling
+    "let r = Row { ix = 3 };",
+    "let r = Row::new(3);",
 );

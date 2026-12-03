@@ -45,7 +45,11 @@ const NORMS: [(&str, usize); 2] = [("snorm", NORM0), ("unorm", NORM0 + 1)];
 
 /// Where a `unit tile;` declaration's base dimension sits in the [`Dim`]
 /// array -- the builtins occupy the slots before it.
-const FIRST_CUSTOM: usize = 18;
+const FIRST_CUSTOM: usize = 20;
+
+/// How many builtin slots the `d([..])` dim tables spell out. `row` and
+/// `col` sit after them; [`base`] builds those two.
+const TABLE_SLOTS: usize = 18;
 
 /// How many new base dimensions (`unit tile;`) one program may declare.
 /// Derived decls (`unit league = 3mi;`) don't spend a slot -- they share
@@ -57,7 +61,7 @@ pub const MAX_CUSTOM: usize = 8;
 /// a `Dim` that outlives its compilation.
 pub const BASES: [&str; N] = [
     "m", "kg", "s", "A", "K", "mol", "cd", "usd", "px", "frame", "beat", "st", "b", "index", "rad",
-    "spx", "wpx", "sheet",
+    "spx", "wpx", "sheet", "row", "col",
     "", "", "", "", "", "", "", "",
     "", "", "", "", "", "", "", "",
     "", "",
@@ -429,9 +433,13 @@ impl Dim {
         if self.is_none() {
             return "a plain number".into();
         }
-        // `unit tile;` -- the declared name is the whole story
+        // `unit tile;` -- the declared name is the whole story, and so is
+        // `row` or `col`: "expected row, found col" needs no family word
         if let Some(name) = self.custom_name() {
             return name;
+        }
+        if *self == ROW || *self == COL {
+            return self.name();
         }
         for (name, dim, scale) in NAMED {
             if dim == *self && scale == 1.0 {
@@ -485,11 +493,25 @@ impl Dim {
         if self.is_none() {
             return "a plain number".into();
         }
-        // `18tile` -- a custom base has no family name to add
-        if self.custom_name().is_some() {
+        // `18tile` -- a custom base has no family name to add, nor do
+        // `row` and `col`
+        if self.custom_name().is_some() || *self == ROW || *self == COL {
             return unit.to_string();
         }
         format!("{} ({unit})", family(*self))
+    }
+
+    /// Whether this is an integer unit: `index`, `row`, `col`, or a base a
+    /// page declared `unit node: int;`. A literal glued to one is an
+    /// `int`, an annotation with one types an `int`, and a plain number
+    /// mixes with it freely; two different integer units never meet.
+    // r[impl mimas.unit.integer]
+    pub fn is_integer(&self) -> bool {
+        let d = self.bare();
+        d == INDEX
+            || d == ROW
+            || d == COL
+            || d.custom_slot().is_some_and(|slot| CUSTOM.with(|c| c.borrow().ints.contains(&slot)))
     }
 }
 
@@ -589,7 +611,7 @@ impl Shape {
             },
             Ty::Tuple(ts) => Shape::Tuple(ts.iter().map(|t| Shape::of_field(t, None)).collect()),
             Ty::Float | Ty::Int => match dim {
-                Some(d) if !d.is_none() && d != INDEX => Shape::Q(d),
+                Some(d) if !d.is_none() && !d.is_integer() => Shape::Q(d),
                 _ => Shape::Plain,
             },
             _ => Shape::Plain,
@@ -663,14 +685,22 @@ fn family(dim: Dim) -> &'static str {
     }
 }
 
-/// The dim tables write just the builtin exponents — custom slots pad to 0.
-const fn d(e: [i8; FIRST_CUSTOM]) -> Dim {
+/// The dim tables write just the first [`TABLE_SLOTS`] builtin exponents —
+/// `row`, `col` and the custom slots pad to 0.
+const fn d(e: [i8; TABLE_SLOTS]) -> Dim {
     let mut out = [0i8; N];
     let mut i = 0;
-    while i < FIRST_CUSTOM {
+    while i < TABLE_SLOTS {
         out[i] = e[i];
         i += 1;
     }
+    Dim(out)
+}
+
+/// The builtin base dimension in slot `i` alone, exponent 1.
+const fn base(i: usize) -> Dim {
+    let mut out = [0i8; N];
+    out[i] = 1;
     Dim(out)
 }
 
@@ -725,6 +755,14 @@ pub const WORLD_PX: Dim = d([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 
 /// grows down, so a host native declares `sheet↓` for a card's y.
 // r[impl mimas.unit.sheet]
 pub const SHEET: Dim = d([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+/// A row of a grid or table: `3row` is the whole number 3, counted from
+/// the top. Its own base dimension, an integer unit like `index`, so a
+/// `col` never sits in a `row` slot (`cell(g, 1col, 0row)` is refused)
+/// while plain numbers still mix freely (`r + 1`, `r < g.cells.len()`).
+// r[impl mimas.unit.row-col]
+pub const ROW: Dim = base(TABLE_SLOTS);
+/// A column of a grid or table: `2col`, counted from the left. See [`ROW`].
+pub const COL: Dim = base(TABLE_SLOTS + 1);
 
 /// The pixel units: `PIXELS` (`px`) first — the family's *unspecified*
 /// member — then every specific pixel space. A render/backbuffer px
@@ -813,7 +851,9 @@ const SI: [(&str, Dim); 26] = [
 ];
 
 /// The coherent unit each family is kept in.
-const NAMED: [(&str, Dim, f64); 25] = [
+const NAMED: [(&str, Dim, f64); 27] = [
+    ("row", ROW, 1.0),
+    ("col", COL, 1.0),
     ("m", LENGTH, 1.0),
     ("kg", MASS, 1.0),
     ("s", TIME, 1.0),
@@ -868,6 +908,9 @@ pub struct CustomUnits {
     /// Declared base dims, in declaration order — entry `i` names the
     /// `Dim` slot `FIRST_CUSTOM + i`.
     bases: Vec<String>,
+    /// The base slots declared `unit node: int;` — integer units, as
+    /// [`Dim::is_integer`] answers.
+    ints: std::collections::HashSet<usize>,
     /// `axis flow (out, in);` decls: the axis name and its direction
     /// words, negative first. Slot `BUILTIN_AXES + i`.
     axes: Vec<(String, String, String)>,
@@ -886,6 +929,7 @@ impl CustomUnits {
         Self {
             names: std::collections::HashMap::new(),
             bases: Vec::new(),
+            ints: std::collections::HashSet::new(),
             axes: Vec::new(),
             renamed: std::collections::HashMap::new(),
         }
@@ -919,6 +963,17 @@ pub fn install(units: &std::rc::Rc<CustomUnits>) {
 /// Redeclaring a name *the same way* is a no-op; a different spec, a
 /// builtin name, or more than [`MAX_CUSTOM`] base dims is an error.
 pub fn declare(name: &str, spec: Option<(Dim, f64)>) -> Result<(Dim, f64), String> {
+    declare_kind(name, spec, false)
+}
+
+/// Register a `unit node: int;` declaration: a fresh base dimension whose
+/// numbers are whole, an integer unit like `row` (see [`Dim::is_integer`]).
+// r[impl mimas.unit.int-decl]
+pub fn declare_int(name: &str) -> Result<(Dim, f64), String> {
+    declare_kind(name, None, true)
+}
+
+fn declare_kind(name: &str, spec: Option<(Dim, f64)>, int: bool) -> Result<(Dim, f64), String> {
     if lookup_builtin(name).is_some() {
         return Err(format!("`{name}` is a builtin unit already"));
     }
@@ -929,8 +984,11 @@ pub fn declare(name: &str, spec: Option<(Dim, f64)>) -> Result<(Dim, f64), Strin
             let same = match spec {
                 Some(spec) => spec == existing,
                 // `unit tile;` again is the same decl iff tile's base slot
-                // still says `tile`
-                None => existing.0.custom_slot().is_some_and(|i| c.bases[i] == name),
+                // still says `tile`, and says it the same way (`: int` or not)
+                None => existing
+                    .0
+                    .custom_slot()
+                    .is_some_and(|i| c.bases[i] == name && c.ints.contains(&i) == int),
             };
             return if same {
                 Ok(existing)
@@ -946,9 +1004,12 @@ pub fn declare(name: &str, spec: Option<(Dim, f64)>) -> Result<(Dim, f64), Strin
                         "a program gets at most {MAX_CUSTOM} `unit` base dimensions"
                     ));
                 }
-                let spec = (Dim::custom(c.bases.len()), 1.0);
+                let slot = c.bases.len();
+                if int {
+                    c.ints.insert(slot);
+                }
                 c.bases.push(name.to_string());
-                spec
+                (Dim::custom(slot), 1.0)
             }
         };
         c.names.insert(name.to_string(), spec);
@@ -1310,6 +1371,12 @@ fn lookup_builtin(name: &str) -> Option<(Dim, f64)> {
         "idx" => (INDEX, 1.0),
         "index" => (INDEX, 1.0),
         "_i" => (INDEX, 1.0),
+        // a grid's row and column: whole numbers like `index`, but two
+        // dimensions of their own, so `cell(g, 1col, 0row)` is refused
+        // while `r + 1` and `r < rows` still work. Not axes: a row counts
+        // down from the top and never meets `px↑`/`px↓`.
+        "row" => (ROW, 1.0),
+        "col" => (COL, 1.0),
         // data: `b` is the bit — the base unit. Byte spellings follow IEC
         // (`B`=8b, `kB`=10³B, `KiB`=2¹⁰B). The music stdlib also abuses
         // `b` for beats in its mini-notation — although it is notation
