@@ -670,6 +670,6 @@ mod thread_names_tests {
         let id: u32 = 50_000_000;
         name_param(id as usize, "T");
         assert_eq!(ThreadNames.param(ParamId::from(id)).as_deref(), Some("T"));
-        TY_NAMES.with_borrow(|(_, _, params)| assert!(params.len() < 1000, "{} entries", params.len()));
+        TY_NAMES.with_borrow(|(_, _, params, _)| assert!(params.len() < 1000, "{} entries", params.len()));
     }
 }
