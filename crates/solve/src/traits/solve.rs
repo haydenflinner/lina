@@ -2331,12 +2331,45 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 solver.shadow_expr_ty(this.left.id(), Ty::adt(layout), this.left.location())?;
                 Ok(ty)
             }
-            v @ Variant::Struct(_) => Err(ExpectedTupleStruct {
-                src: solver.src(location),
-                at: location.into(),
-                ty: v.to_string(),
-                ctor: format!("construct it with braces: `{ctor_spelling}`"),
-            })?,
+            // r[impl mimas.enum.positional]
+            // `V::Num(3.0)`: a variant with named fields calls like a struct
+            // does -- the arguments fill its fields in declaration order (a
+            // named one by name). It means the braced literal, so it solves,
+            // checks and lowers as `V::Num { n = 3.0 }` with field defaults
+            // and the missing-field error that literal has.
+            Variant::Struct(variant) => {
+                let names: Vec<String> = variant
+                    .fields
+                    .0
+                    .iter()
+                    .filter(|(_, f)| !f.constant)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                let mut fields: Vec<(FieldKey, Expr)> = vec![];
+                for (i, arg) in this.arguments.iter().enumerate() {
+                    let key = match (&arg.name, names.get(i)) {
+                        (Some(name), _) => name.clone(),
+                        (None, Some(field)) => Ident::new(field.clone(), arg.value.location()),
+                        (None, None) => Err(ExtraTupleMembers {
+                            src: solver.src(location),
+                            at: location.into(),
+                            ctor: Some(format!("`{ctor_spelling}`")),
+                        })?,
+                    };
+                    fields.push((FieldKey::Ident(key), arg.value.clone()));
+                }
+                let rewritten = Expr::new(
+                    ExprKind::Literal(Literal::Struct(StructLiteral {
+                        name: this.left.clone(),
+                        fields,
+                        base: None,
+                    })),
+                    location,
+                );
+                let ty = rewritten.query(solver)?;
+                solver.rewrites.insert(id, rewritten);
+                Ok(ty)
+            }
         }
     } else {
         // methods win over same-named fields at call sites -- Access::Dot is field-first

@@ -48,3 +48,44 @@ test_fail!(
     "struct V { x: float, y: float } let v = V(z = 1, x = 2);",
     "struct V { x: float, y: float } let v: V = (1, 2, 3);",
 );
+
+// A variant with named fields calls the same way (`mimas.enum.positional`):
+// `V::Num(3.5)` is the literal `V::Num { n = 3.5 }`, defaults included.
+const VDECLS: &str = "enum V { Num { n: float }, Err { e: str }, Pair { a: int, b: int = 9 } }
+     fn num(v: V) -> float { match v { V::Num { n } => n, _ => -1.0 } }
+     fn pair(v: V) -> int { match v { V::Pair { a, b } => a * 10 + b, _ => -1 } }
+     fn err(v: V) -> str { match v { V::Err { e } => e, _ => \"\" } }";
+
+// r[verify mimas.enum.positional]
+test_run!(
+    a_variant_name_calls_like_a_function,
+    VDECLS,
+    "num(V::Num(3.5))" => "3.5",
+    "err(V::Err(\"bad\"))" => "\"bad\"",
+    "pair(V::Pair(1, 2))" => "12",
+    "pair(V::Pair(b = 2, a = 1))" => "12",
+    "pair(V::Pair(1))" => "19",
+    "V::Num(2.0) == V::Num { n = 2.0 }" => "true",
+    "[V::Num(1.0), V::Num(2.0)].map(num).sum()" => "3.0",
+);
+
+// r[verify mimas.enum.positional]
+test_fail!(
+    variant_call_mistakes_are_compile_errors,
+    "enum V { Num { n: float } } let v = V::Num(1.0, 2.0);",
+    "enum V { Pair { a: int, b: int } } let v = V::Pair(1);",
+    "enum V { Num { n: float } } let v = V::Num(\"x\");",
+    "enum V { Num { n: float } } let v = V::Num(z = 1.0);",
+);
+
+// r[verify mimas.enum.positional]
+test_run!(
+    variant_calls_fold_in_consts,
+    "enum V { Num { n: float }, Pair { a: int, b: int = 9 } }
+     fn num(v: V) -> float { match v { V::Num { n } => n, _ => -1.0 } }
+     const Z = V::Num(0.5)
+     const L = [V::Num(1.0), V::Pair(1)];",
+    "num(Z)" => "0.5",
+    "L.len()" => "2",
+    "num(L[0])" => "1.0",
+);

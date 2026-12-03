@@ -5370,6 +5370,13 @@ impl Solver {
         expr: &Expr,
         env: &ConstEnv,
     ) -> crate::utils::ReduceResult<Option<Literal>> {
+        // a call the solver rewrote (`V::Num(3.0)` is `V::Num { n = 3.0 }`)
+        // folds as what it means (r[impl mimas.enum.positional])
+        if matches!(expr.kind(), ExprKind::Call(_))
+            && let Some(rewritten) = self.rewrites.get(&expr.id())
+        {
+            return self.reduce_const_in(rewritten, env);
+        }
         match expr.kind() {
             ExprKind::Block(b) => return self.reduce_block(b, env),
             ExprKind::If(i) => return self.reduce_if(i, env),
@@ -5400,6 +5407,19 @@ impl Solver {
                 }
             }
             match e.kind() {
+                // a rewritten call folds through what it means
+                ExprKind::Call(_) if self.rewrites.contains_key(&e.id()) => {
+                    match self.reduce_const_in(e, env) {
+                        Ok(lit) => lit,
+                        Err(err) => {
+                            let mut slot = env.err.borrow_mut();
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                            None
+                        }
+                    }
+                }
                 ExprKind::Call(_) => self
                     .const_ctor_literal(e, env)
                     .or_else(|| self.const_struct_call(e, env))
@@ -6130,6 +6150,13 @@ impl Solver {
     fn is_const_expr_in(&self, expr: &Expr, scope: &mut ConstScope) -> bool {
         if self.is_unit_variant(expr) {
             return true;
+        }
+        // `V::Num(0.5)` is const when the literal it means is
+        // (r[impl mimas.enum.positional])
+        if matches!(expr.kind(), ExprKind::Call(_))
+            && let Some(rewritten) = self.rewrites.get(&expr.id())
+        {
+            return self.is_const_expr_in(rewritten, scope);
         }
         match expr.kind() {
             ExprKind::Ident(_) => self

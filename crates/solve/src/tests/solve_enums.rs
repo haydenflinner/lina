@@ -201,7 +201,7 @@ test_fail!(
     "struct S { x: int } let s = S::Foo {};"
 );
 
-// EnumNotConstructable / ExpectedTupleStruct
+// EnumNotConstructable
 test_fail!(enum_constructed_with_parens, "enum E { A } let e = E();");
 test_fail!(
     enum_constructed_with_struct_literal,

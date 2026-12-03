@@ -648,18 +648,6 @@ pub struct EnumNotConstructable {
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("expected tuple struct")]
-pub struct ExpectedTupleStruct {
-    #[source_code]
-    pub src: NamedSource<Arc<str>>,
-    #[label("'{ty}' cannot be constructed as a tuple struct")]
-    pub at: SourceSpan,
-    pub ty: String,
-    #[help]
-    pub ctor: String,
-}
-
-#[derive(Error, Debug, Diagnostic)]
 #[error("unrecognized field")]
 pub struct FieldNotFound {
     #[source_code]
