@@ -5373,8 +5373,14 @@ impl Solver {
         // a call the solver rewrote (`V::Num(3.0)` is `V::Num { n = 3.0 }`)
         // folds as what it means (r[impl mimas.enum.positional])
         if matches!(expr.kind(), ExprKind::Call(_))
-            && let Some(rewritten) = self.rewrites.get(&expr.id())
+            && let Some(mut rewritten) = self.rewrites.get(&expr.id())
         {
+            // the literal the call means is rewritten again when it leaves
+            // a field to its default (`__dflt_V_f()`): fold the last link,
+            // or the const would miss that field
+            while let Some(next) = self.rewrites.get(&rewritten.id()) {
+                rewritten = next;
+            }
             return self.reduce_const_in(rewritten, env);
         }
         match expr.kind() {
