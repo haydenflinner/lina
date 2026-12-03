@@ -1,0 +1,368 @@
+//! The adaptive-tiering loop end to end: hotness counting in the
+//! interpreter, threshold-triggered compilation at batch boundaries,
+//! mid-run installation, the knob policy seam, and the inertness
+//! refusal for generators. Correctness of the *mechanics* is the point
+//! — the compiled code itself is the same cranelift emission `parity`
+//! covers whole-program.
+
+use jit_test::natives;
+use vm::{Captured, Vm, tier};
+
+/// Compile `source`, return the parts every test Vm is built from.
+fn parts(source: &str) -> (compile::Program, vm::Sources) {
+    Vm::compile_parts(&[("main", source)], natives::install).expect("fixture compiles")
+}
+
+/// A fresh tiered Vm for `source` — cranelift compiler, `threshold` ops
+/// per chunk before it queues for compilation.
+fn tiered_vm(
+    program: &compile::Program,
+    sources: &vm::Sources,
+    threshold: u32,
+) -> Vm {
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering(
+        Box::new(jit::Compiler::new()),
+        tier::Config {
+            threshold,
+            ..Default::default()
+        },
+    );
+    vm
+}
+
+fn run_plain(program: &compile::Program, sources: &vm::Sources) -> (Option<Captured>, Vec<Captured>) {
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    assert!(vm.run().is_ok());
+    (vm.resolve_name("TEST_VALUE"), vm.fixture::<natives::Kept>().0.borrow().clone())
+}
+
+/// One long-running loop inside a single function — the canonical
+/// tier-up shape. `hot` runs about 6 ops per iteration, 100k iterations
+/// ≈ 600k ops interpreted if nothing ever tiered.
+const HOT: &str = "
+fn hot(n: int) -> int {
+    let s = 0;
+    for i in n {
+        s += i * 2;
+    }
+    s
+}
+let TEST_VALUE = hot(100000);
+";
+
+/// The central claim: a chunk that crosses the hotness threshold is
+/// compiled *while the program is still running* and the running frame
+/// goes native at the next batch boundary — with the result identical
+/// to the interpreter's.
+#[test]
+fn tier_up_mid_run() {
+    let (program, sources) = parts(HOT);
+    let (want, _) = run_plain(&program, &sources);
+
+    let threshold = 512u32;
+    let mut vm = tiered_vm(&program, &sources, threshold);
+    assert!(vm.run().is_ok(), "tiered run errored");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want, "tiered result diverged");
+
+    let report = vm.tier_report().expect("tiering was enabled");
+    assert!(
+        !report.compiled.is_empty(),
+        "nothing tiered up — the loop never compiled"
+    );
+    assert!(
+        report.failed.is_empty(),
+        "compile failures: {:?}",
+        report.failed
+    );
+    // the observable proof installation happened mid-run: counting stops
+    // when the body goes native, so the hot chunk's counter froze within
+    // one FUEL batch of the threshold — nowhere near the ~600k ops the
+    // loop actually executed
+    for record in &report.compiled {
+        let count = report.counts[record.body.index()];
+        assert!(
+            count <= threshold + 1024,
+            "body {} counted {count} ops — past threshold+FUEL, so it kept \
+             dispatching interpreted after tier-up (or never went native)",
+            record.body.index(),
+        );
+        assert!(record.code_size > 0, "compiled body {} has no code", record.body.index());
+    }
+}
+
+/// Everything the interpreter does must still be exactly what it does —
+/// the tiered lane and the never-tiered lane agree on `TEST_VALUE`, the
+/// `keep` log and the error outcome, on a fixture that exercises more
+/// than arithmetic: strings, formatting, lists, closures.
+#[test]
+fn tier_parity() {
+    let source = "
+fn fib(n: int) -> int {
+    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }
+}
+fn churn(n: int) -> int {
+    let s = 0;
+    for i in n {
+        let t = f\"{i}:{i mod 7}\";
+        if t == \"1000:4\" { s += 1; }
+        if t == f\"{i}:{i mod 7}\" { s += 2; }
+    }
+    s
+}
+keep(fib(15));
+let TEST_VALUE = churn(3000) + fib(12);
+";
+    let (program, sources) = parts(source);
+    let (want_value, want_kept) = run_plain(&program, &sources);
+
+    let mut vm = tiered_vm(&program, &sources, 256);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want_value);
+    assert_eq!(
+        *vm.fixture::<natives::Kept>().0.borrow(),
+        want_kept,
+    );
+    let report = vm.tier_report().unwrap();
+    assert!(!report.compiled.is_empty(), "nothing tiered up");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// Mutually recursive functions in different chunks: whichever compiles
+/// first bakes a table in which the other is still null, so its calls
+/// ride `Flow::Call` through the driver until the callee tiers too —
+/// the null-entry fallback path. The result must be exact either way.
+#[test]
+fn tier_cross_chunk_calls() {
+    let source = "
+fn is_even(n: int) -> bool {
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+fn is_odd(n: int) -> bool {
+    if n == 0 { false } else { is_even(n - 1) }
+}
+let s = 0;
+for i in 4000 {
+    if is_even(i) { s += 1; }
+}
+let TEST_VALUE = s;
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+
+    let mut vm = tiered_vm(&program, &sources, 256);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    // both halves of the recursion run hot — both should compile
+    assert!(
+        report.compiled.len() >= 2,
+        "expected both chunks of the mutual recursion to tier, got {:?}",
+        report.compiled.iter().map(|r| r.body.index()).collect::<Vec<_>>()
+    );
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// The knob-policy seam: the controller asks the policy per compile,
+/// and what it answers lands in cranelift's settings *and* the report.
+/// Proof the per-compile tuning vector is plumbed end to end — the
+/// hook a per-CPU-model profile hangs off.
+#[test]
+fn tier_knob_plumbing() {
+    let (program, sources) = parts(HOT);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering(
+        Box::new(jit::Compiler::new()),
+        tier::Config {
+            threshold: 256,
+            // even-indexed chunks compile fast+loose, odd ones optimized —
+            // arbitrary but distinguishable in the report
+            policy: Some(Box::new(|q: &tier::Query<'_>| tier::Knobs {
+                opt_level: if q.body.index() % 2 == 0 { "none" } else { "speed" }.into(),
+                tier: 1,
+            })),
+            ..Default::default()
+        },
+    );
+    assert!(vm.run().is_ok());
+    let report = vm.tier_report().unwrap();
+    assert!(!report.compiled.is_empty(), "nothing tiered up");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for record in &report.compiled {
+        let want = if record.body.index() % 2 == 0 { "none" } else { "speed" };
+        assert_eq!(
+            record.knobs.opt_level, want,
+            "body {} did not compile with the policy's knobs",
+            record.body.index(),
+        );
+    }
+}
+
+/// Per-CPU specialization as it stands: the compiler detects the host's
+/// features once and every module is built for exactly this machine
+/// (cranelift-native). The profile is the key a per-model tuning table
+/// would look up — the test proves the detection is plumbed and
+/// non-empty on any host.
+#[test]
+fn cpu_profile_detected() {
+    let compiler = jit::Compiler::new();
+    let cpu = compiler.cpu();
+    assert!(!cpu.desc.is_empty());
+    assert!(cpu.desc.starts_with(std::env::consts::ARCH), "{}", cpu.desc);
+    #[cfg(target_arch = "aarch64")]
+    assert!(cpu.features.iter().any(|f| f == "neon"), "{cpu:?}");
+}
+
+/// Generators make tiering inert for the whole program — the same
+/// refusal `install_bc` makes, because the compiled dynamic-call cache
+/// cannot tell a generator's register stack apart. Nothing compiles,
+/// nothing counts, the result is still correct.
+#[test]
+fn tier_inert_with_generators() {
+    let source = include_str!("../../fixtures/subscripts.mimas");
+    let (program, sources) = parts(source);
+    let (want, want_kept) = run_plain(&program, &sources);
+
+    let mut vm = tiered_vm(&program, &sources, 64);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    assert_eq!(*vm.fixture::<natives::Kept>().0.borrow(), want_kept);
+    let report = vm.tier_report().unwrap();
+    assert!(
+        report.compiled.is_empty() && report.failed.is_empty(),
+        "generator program must stay fully interpreted: {:?}",
+        report.compiled
+    );
+    assert!(
+        report.counts.is_empty(),
+        "inert tiering must not even count — the dispatch loop pays one branch"
+    );
+}
+
+/// Without `enable_tiering` nothing counts and nothing compiles — the
+/// VM's default shape is bit-identical to before the lane existed.
+#[test]
+fn untiered_vm_is_untouched() {
+    let (program, sources) = parts(HOT);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program, sources, natives::install);
+    assert!(vm.run().is_ok());
+    assert!(vm.tier_report().is_none());
+}
+
+/// Loading a second program into a tiered Vm resets the controller:
+/// chunks of the old program mean nothing in the new one, so counters
+/// restart and the old compiled modules are dropped — a stale `BodyFn`
+/// must never survive into the new program's table.
+#[test]
+fn tier_resets_on_load() {
+    let (program, sources) = parts(HOT);
+    let mut vm = tiered_vm(&program, &sources, 256);
+    assert!(vm.run().is_ok());
+    assert!(!vm.tier_report().unwrap().compiled.is_empty());
+
+    let cold = "let TEST_VALUE = 7;";
+    let (program2, sources2) = parts(cold);
+    vm.load_prebuilt(program2, sources2, natives::install);
+    assert!(vm.run().is_ok());
+    let report = vm.tier_report().unwrap();
+    assert!(report.compiled.is_empty(), "stale compiles survived a program load");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), Some(Captured::Int(7)));
+}
+
+// ---- timing probe (not a gate) ----
+//
+//     cargo test -p mimas-jit-test --test it -- tier::speed --ignored --nocapture
+//
+// The tiering payoff shape: the interpreted baseline against the same
+// program tiered (compile cost included — it happens inside the run),
+// and against upfront whole-program JIT for reference. Asserts nothing
+// about ratios — the machine decides — but prints them.
+
+#[cfg(test)]
+mod speed {
+    use super::*;
+    use std::time::Instant;
+
+    fn time_it(program: &compile::Program, sources: &vm::Sources, f: impl Fn(&mut Vm)) -> std::time::Duration {
+        let mut vm = Vm::new();
+        vm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
+        f(&mut vm);
+        let t = Instant::now();
+        vm.run().unwrap();
+        t.elapsed()
+    }
+
+    fn compare(name: &str, source: &str, threshold: u32) {
+        let (program, sources) = parts(source);
+        let j = jit::compile(&program).expect("jit compile");
+        let interp = time_it(&program, &sources, |_| {});
+        let mut tvm = Vm::new();
+        tvm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
+        tvm.enable_tiering(
+            Box::new(jit::Compiler::new()),
+            tier::Config { threshold, ..Default::default() },
+        );
+        let t = Instant::now();
+        tvm.run().unwrap();
+        let tiered = t.elapsed();
+        let report = tvm.tier_report().unwrap();
+        let upfront = time_it(&program, &sources, |vm| vm.install_bc(j.bodies()));
+        eprintln!(
+            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {}]",
+            interp.as_secs_f64() / tiered.as_secs_f64(),
+            interp.as_secs_f64() / upfront.as_secs_f64(),
+            report.compile_time_total,
+            report.compiled.len(),
+            report.compiled.iter().map(|r| format!("b{} {:?}/{}B", r.body.index(), r.compile_time, r.code_size)).collect::<Vec<_>>().join(" "),
+        );
+    }
+
+    #[test]
+    #[ignore = "timing probe, not a gate"]
+    fn tier_speed() {
+        compare(
+            "hot_loop",
+            "fn hot(n: int) -> int {
+                let s = 0;
+                for i in n { s += i * 2 - (i mod 3); }
+                s
+            }
+            let TEST_VALUE = hot(3000000);",
+            4096,
+        );
+        compare(
+            "fib_iter",
+            "fn fib(n: int) -> int {
+                let a = 0; let b = 1;
+                for i in n { let t = (a + b) mod 1000003; a = b; b = t; }
+                a
+            }
+            let r = 0;
+            for i in 300 { r = fib(300000) mod 1000; }
+            let TEST_VALUE = r;",
+            4096,
+        );
+        compare(
+            "fib_rec",
+            "fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+            let r = 0;
+            for i in 8 { r = fib(24); }
+            let TEST_VALUE = r;",
+            4096,
+        );
+        compare(
+            "floats",
+            "let z = 0.0; let s = 0;
+            for i in 600000 {
+                z = z * 0.9999 + 0.25;
+                if z * z > 3.0 { s += 1; z = z * 0.5; }
+            }
+            let TEST_VALUE = s;",
+            4096,
+        );
+    }
+}

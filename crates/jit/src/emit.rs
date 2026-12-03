@@ -26,7 +26,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::H;
-use compile::{AccessKind, BlockTarget, Constant, Op, OpFormatPart, Program, Reg};
+use compile::{AccessKind, BlockTarget, Constant, Decode, Op, OpFormatPart, Reg};
+use vm::bc::{BodyId, Chunk, IdVec};
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -397,9 +398,9 @@ struct Em<'a> {
     /// `Decoder` field offsets, `Vec` header order. Emitted code reads and
     /// writes these inline instead of FFI-ing per access.
     lyt: Layout,
-    /// The whole program — `CallDirect` needs the callee's `Chunk` (offset,
-    /// regs, param mapping) to emit the inline frame push.
-    prog: &'a Program,
+    /// Every chunk of the program — `CallDirect` needs the callee's `Chunk`
+    /// (offset, regs, param mapping) to emit the inline frame push.
+    chunks: &'a IdVec<BodyId, Chunk>,
     /// `FuncRef`s for `CallDirect` targets, so the fast path is a direct
     /// native `call`, not an FFI hop.
     call_refs: HashMap<u32, FuncRef>,
@@ -962,32 +963,68 @@ fn tgt(t: &BlockTarget) -> usize {
     *o
 }
 
-/// Compile `chunks[body]` into `ctx.func` and define it as `body_ids[body]`.
+/// `compile::Program::ops` over the pieces the Vm keeps — the tier compiler
+/// never holds a `Program`, just the chunk table and the byte stream.
+/// (Inherits the original's shape: the decoder owns a copy of the bytes.)
+pub(crate) fn decode_ops(
+    chunks: &IdVec<BodyId, Chunk>,
+    bytes: &[u8],
+    body: BodyId,
+) -> Vec<(usize, Op)> {
+    let chunk = &chunks[body];
+    let end = chunks
+        .iter()
+        .map(|(_, c)| c.offset)
+        .filter(|o| *o > chunk.offset)
+        .min()
+        .unwrap_or(bytes.len());
+    let mut decoder = vm::bc::Decoder {
+        bytes: bytes.to_vec(),
+        ip: chunk.offset,
+    };
+    let mut out = Vec::new();
+    while decoder.ip < end {
+        let offset = decoder.ip;
+        out.push((offset, Op::decode(&mut decoder)));
+    }
+    out
+}
+
+/// Compile `chunks[body]` into `ctx.func` and define it as `own_id`.
+///
+/// `direct` is the set of `CallDirect` targets the inline fast path may
+/// call as a native `call` — whole-program compiles pass every body, a
+/// single-chunk tier compile passes only the chunk itself (the others are
+/// not in its module); targets outside the set take the `mj_call_body`
+/// megashim, which enters them through the baked body-pointer table or —
+/// null there, a callee not yet compiled — returns `Flow::Call` for the
+/// driver. Same semantics either way.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_body(
     module: &mut JITModule,
-    program: &Program,
+    chunks: &IdVec<BodyId, Chunk>,
+    bytes: &[u8],
     body: usize,
     body_sig: &Signature,
     helper_ids: &[FuncId],
-    body_ids: &[FuncId],
+    own_id: FuncId,
+    direct: &HashMap<u32, FuncId>,
     bodies_data: DataId,
     lyt: &Layout,
     fbc: &mut FunctionBuilderContext,
     ctx: &mut Context,
 ) -> ModuleResult<()> {
     let body_id = compile::BodyId::from(body as u32);
-    let ops = program.ops(body_id);
-    let chunk = &program.chunks[body_id];
+    let ops = decode_ops(chunks, bytes, body_id);
+    let chunk = &chunks[body_id];
     let chunk_off = chunk.offset;
     // this chunk's byte span ends where the next chunk's stream begins
-    let end = program
-        .chunks
+    let end = chunks
         .iter()
         .map(|(_, c)| c.offset)
         .filter(|o| *o > chunk_off)
         .min()
-        .unwrap_or(program.bytes.len());
+        .unwrap_or(bytes.len());
     let span = end - chunk_off;
     let sh = analyze(&ops, chunk.regs as u32);
 
@@ -1015,7 +1052,7 @@ pub(crate) fn emit_body(
     let bodies_gv = module.declare_data_in_func(bodies_data, &mut ctx.func);
     let map_gv = module.declare_data_in_func(map_data, &mut ctx.func);
     // `CallDirect`'s inline fast path calls the callee's native body directly —
-    // one FuncRef per distinct target.
+    // one FuncRef per distinct target the caller said is in this module.
     let call_refs: HashMap<u32, FuncRef> = ops
         .iter()
         .filter_map(|(_, op)| match op {
@@ -1024,11 +1061,10 @@ pub(crate) fn emit_body(
         })
         .collect::<HashSet<_>>()
         .into_iter()
-        .map(|b| {
-            (
-                b.index() as u32,
-                module.declare_func_in_func(body_ids[b.index()], &mut ctx.func),
-            )
+        .filter_map(|b| {
+            direct
+                .get(&(b.index() as u32))
+                .map(|id| (b.index() as u32, module.declare_func_in_func(*id, &mut ctx.func)))
         })
         .collect();
 
@@ -1132,7 +1168,7 @@ pub(crate) fn emit_body(
         sh: &sh,
         ops: &ops,
         lyt: *lyt,
-        prog: program,
+        chunks,
         call_refs,
         blocks,
         off2idx,
@@ -1371,7 +1407,7 @@ pub(crate) fn emit_body(
     em.fb.seal_all_blocks();
     let fe_cfg = module.isa().frontend_config();
     em.fb.finalize(fe_cfg);
-    module.define_function(body_ids[body], ctx).map_err(|e| {
+    module.define_function(own_id, ctx).map_err(|e| {
         // surface verifier details — `ModuleError`'s Display hides them
         if let cranelift_module::ModuleError::Compilation(
             cranelift_codegen::CodegenError::Verifier(errs),
@@ -3228,15 +3264,18 @@ impl Em<'_> {
         body: compile::BodyId,
         args: &[Reg],
     ) {
-        let cchunk = &self.prog.chunks[body];
+        let cchunk = &self.chunks[body];
         // Compile-time gates: a static arity miss and a callee with captures
         // (only ever entered through `Val::Closure`) keep the megashim, which
         // reports `WrongArity` / hits the captures debug_assert exactly like
         // before. Large frames take the shim too — the unrolled Null fill
-        // isn't worth it there.
+        // isn't worth it there. A callee with no `call_refs` entry is outside
+        // this module (a tier-compiled single chunk holds only itself):
+        // the megashim reaches it through the baked body-pointer table.
         let fast_ok = args.len() == cchunk.args as usize
             && cchunk.captures.is_empty()
-            && (cchunk.regs as usize) <= 64;
+            && (cchunk.regs as usize) <= 64
+            && self.call_refs.contains_key(&(body.index() as u32));
         if fast_ok {
             return self.emit_call_direct_inline(i, off, next, dst, body, args, cchunk);
         }

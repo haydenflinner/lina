@@ -44,6 +44,22 @@ opt-level = 2
 [profile.dev.package.mimas-compile]
 opt-level = 2
 
+# The JIT compiler is part of the measured runtime now (adaptive tiering
+# compiles mid-run): unoptimized cranelift inflates tier-up compile times
+# ~5-10x, which distorts every dev-loop measurement of the tiering stall.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.cranelift-jit]
+opt-level = 2
+[profile.dev.package.cranelift-module]
+opt-level = 2
+[profile.dev.package.cranelift-native]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2
+
 [workspace.dependencies]
 glam = { version = "0.32", default-features = false, features = ["std"] }
 static_assertions = "1.1"

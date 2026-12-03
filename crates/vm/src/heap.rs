@@ -204,6 +204,10 @@ pub struct State<'gc> {
     /// The memory budget and the nested-call count — see [`crate::mem`].
     #[collect(require_static)]
     pub mem: crate::mem::MemBudget,
+    /// The tiering hot counters — see [`crate::tier`]. Plain data, empty
+    /// unless a compiler is installed.
+    #[collect(require_static)]
+    pub tier_hot: crate::tier::Hot,
 }
 
 impl<'gc> State<'gc> {
@@ -246,6 +250,7 @@ impl<'gc> State<'gc> {
             show_pending: Cell::new(false),
             any_show: Cell::new(false),
             mem: crate::mem::MemBudget::default(),
+            tier_hot: crate::tier::Hot::default(),
         }
     }
 

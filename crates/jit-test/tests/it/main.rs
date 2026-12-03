@@ -6,3 +6,4 @@
 mod parity;
 mod repro;
 mod speed;
+mod tier;

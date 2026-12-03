@@ -21,6 +21,7 @@ mod native;
 pub use native::*;
 pub mod fixtures;
 pub use fixtures::*;
+pub mod tier;
 mod snapshot;
 pub use snapshot::*;
 mod rebind;

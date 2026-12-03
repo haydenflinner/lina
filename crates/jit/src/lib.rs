@@ -29,8 +29,9 @@ use cranelift_codegen::ir::{AbiParam, types};
 use cranelift_codegen::settings::Configurable;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module, default_libcall_names};
+use std::collections::HashMap;
 use std::sync::LazyLock;
-use vm::bc::{BodyFn, jit};
+use vm::bc::{BodyFn, BodyId, jit};
 
 /// One compiled program: owns the JIT module (and therefore the code memory)
 /// plus the install table for `Vm::install_bc`.
@@ -279,9 +280,15 @@ impl H {
     }
 }
 
-/// Compile every chunk of `program` to native code. The returned [`Jit`] owns
-/// the code memory — keep it alive for as long as the bodies are installed.
-pub fn compile(program: &Program) -> Result<Jit, Error> {
+/// One cranelift module setup shared by the whole-program and tier
+/// compilers: native ISA at `opt_level`, helper symbols bound, the `BodyFn`
+/// signature and the helper imports declared. Cranelift reads `opt_level`
+/// from the ISA's flags at compile time, so distinct knob settings build
+/// distinct modules — which is exactly what a per-chunk compiler does
+/// anyway.
+fn module_with_helpers(
+    opt_level: &str,
+) -> Result<(JITModule, cranelift_codegen::ir::Signature, Vec<FuncId>), Error> {
     debug_assert_eq!(
         SPECS.len(),
         H::Format as usize + 1,
@@ -289,7 +296,7 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
     );
     let mut flags = cranelift_codegen::settings::builder();
     flags
-        .set("opt_level", "speed")
+        .set("opt_level", opt_level)
         .map_err(|e| Error(format!("cranelift flag: {e}")))?;
     let isa = cranelift_native::builder()
         .map_err(|e| Error(format!("native isa: {e}")))?
@@ -332,6 +339,13 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
             module.declare_function(s.name, Linkage::Import, &sig)
         })
         .collect::<Result<_, _>>()?;
+    Ok((module, body_sig, helper_ids))
+}
+
+/// Compile every chunk of `program` to native code. The returned [`Jit`] owns
+/// the code memory — keep it alive for as long as the bodies are installed.
+pub fn compile(program: &Program) -> Result<Jit, Error> {
+    let (mut module, body_sig, helper_ids) = module_with_helpers("speed")?;
 
     // Body decls — anonymous (called by FuncId/pointer, never by name).
     let nbodies = program.chunks.len();
@@ -351,6 +365,14 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
     }
     module.define_data(bodies_data, &dd)?;
 
+    // every body is in this module, so every `CallDirect` target may use
+    // the direct-call fast path
+    let direct: HashMap<u32, FuncId> = body_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (i as u32, *id))
+        .collect();
+
     let mut fbc = cranelift_frontend::FunctionBuilderContext::new();
     let mut ctx = module.make_context();
     // Probed layouts (`Val` tag/payload, `ThreadState`/`Frame`/`Decoder`
@@ -361,11 +383,13 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
         // errors to the offending chunk's CLIF).
         emit::emit_body(
             &mut module,
-            program,
+            &program.chunks,
+            &program.bytes,
             body,
             &body_sig,
             &helper_ids,
-            &body_ids,
+            body_ids[body],
+            &direct,
             bodies_data,
             &lyt,
             &mut fbc,
@@ -388,5 +412,187 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
     Ok(Jit {
         _module: module,
         bodies,
+    })
+}
+
+/// The tier-1 compiler for [`Vm::enable_tiering`](vm::Vm::enable_tiering) —
+/// one cranelift module per hot chunk, compiled synchronously at a dispatch
+/// batch boundary. Implements the [`vm::tier::Compiler`] seam; a
+/// pliron-backed compiler would implement the same trait.
+///
+/// Per-CPU specialization as it stands: `cranelift-native` detects the host
+/// ISA (and its feature flags) at every module build, so compiled code is
+/// always host-exact — the honest first step. [`Compiler::cpu`] reports what
+/// was detected; the [`vm::tier::Knobs`] vector is where a per-model profile
+/// (scheduling rules, opt level by workload) plugs in next.
+pub struct Compiler {
+    /// Detected host CPU features, recorded once at construction — proof
+    /// the detection is plumbed, and the key a per-model profile table
+    /// would look knobs up by.
+    cpu: CpuProfile,
+}
+
+/// What the host CPU answers to feature detection — recorded for the tier
+/// report. Detection itself is std's, independent of cranelift's own.
+#[derive(Clone, Debug, Default)]
+pub struct CpuProfile {
+    /// `cranelift_native` triple-ish ISA name plus the feature list std
+    /// detection reported, e.g. `aarch64+neon,lse,crc`.
+    pub desc: String,
+    pub features: Vec<String>,
+}
+
+impl CpuProfile {
+    /// Detect the host once. On aarch64 the interesting knobs are `lse`
+    /// (atomics), `crc`, `dotprod`; on x86 the `sse`/`avx` ladder. Whatever
+    /// the host lacks simply doesn't list — the point is the plumbing, not
+    /// the length of the vector.
+    pub fn detect() -> Self {
+        let mut features = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        {
+            for (name, probe) in [
+                ("neon", std::arch::is_aarch64_feature_detected!("neon")),
+                ("lse", std::arch::is_aarch64_feature_detected!("lse")),
+                ("crc", std::arch::is_aarch64_feature_detected!("crc")),
+                ("dotprod", std::arch::is_aarch64_feature_detected!("dotprod")),
+                ("fp16", std::arch::is_aarch64_feature_detected!("fp16")),
+            ] {
+                if probe {
+                    features.push(name.to_string());
+                }
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            for (name, probe) in [
+                ("sse4.2", std::arch::is_x86_feature_detected!("sse4.2")),
+                ("avx", std::arch::is_x86_feature_detected!("avx")),
+                ("avx2", std::arch::is_x86_feature_detected!("avx2")),
+                ("fma", std::arch::is_x86_feature_detected!("fma")),
+                ("bmi2", std::arch::is_x86_feature_detected!("bmi2")),
+            ] {
+                if probe {
+                    features.push(name.to_string());
+                }
+            }
+        }
+        let desc = format!("{}+{}", std::env::consts::ARCH, features.join(","));
+        CpuProfile { desc, features }
+    }
+}
+
+impl Compiler {
+    pub fn new() -> Self {
+        Compiler {
+            cpu: CpuProfile::detect(),
+        }
+    }
+
+    /// The detected host CPU profile — see [`CpuProfile`].
+    pub fn cpu(&self) -> &CpuProfile {
+        &self.cpu
+    }
+}
+
+impl Default for Compiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl vm::tier::Compiler for Compiler {
+    fn compile_chunk(
+        &mut self,
+        chunks: &vm::bc::IdVec<BodyId, vm::bc::Chunk>,
+        bytes: &[u8],
+        body: BodyId,
+        installed: &[Option<BodyFn>],
+        knobs: &vm::tier::Knobs,
+    ) -> std::result::Result<vm::tier::Compiled, String> {
+        compile_one(chunks, bytes, body, installed, knobs).map_err(|e| e.to_string())
+    }
+}
+
+/// Compile the single chunk `body` into its own module — see [`Compiler`].
+///
+/// The module's `bodies` call table is sized to the whole program and baked
+/// with the pointers of *already compiled* bodies (`installed`), so a call
+/// to a chunk that tiered up earlier still enters it inline through the
+/// megashim; entries not yet compiled are null, which `mj_call_body` /
+/// `mj_call_dyn` turn into the driver's `Flow::Call` — semantically
+/// identical, one round-trip slower. Chunks compiled later never appear in
+/// this module's table (cranelift modules are immutable once finalized);
+/// a shared runtime-owned table is the noted future optimization.
+fn compile_one(
+    chunks: &vm::bc::IdVec<BodyId, vm::bc::Chunk>,
+    bytes: &[u8],
+    body: BodyId,
+    installed: &[Option<BodyFn>],
+    knobs: &vm::tier::Knobs,
+) -> Result<vm::tier::Compiled, Error> {
+    let (mut module, body_sig, helper_ids) = module_with_helpers(&knobs.opt_level)?;
+    let nbodies = chunks.len();
+    let own_id = module.declare_anonymous_function(&body_sig)?;
+
+    // `bodies` table, sized like the whole-program one but baked from the
+    // controller's install table: real pointers where a body is already
+    // compiled, null elsewhere. The chunk's own entry is overwritten with
+    // its in-module function address below, so self-recursion always
+    // enters inline.
+    let bodies_data = module.declare_anonymous_data(false, false)?;
+    let mut raw = vec![0u8; nbodies * 8];
+    for (i, entry) in installed.iter().enumerate() {
+        if let Some(f) = entry {
+            let p = *f as usize;
+            raw[i * 8..i * 8 + 8].copy_from_slice(&p.to_ne_bytes());
+        }
+    }
+    let mut dd = DataDescription::new();
+    dd.define(raw.into());
+    dd.set_align(8);
+    let selfref = module.declare_func_in_data(own_id, &mut dd);
+    dd.write_function_addr((body.index() * 8) as u32, selfref);
+    module.define_data(bodies_data, &dd)?;
+
+    // only the chunk itself is in this module — self-recursive `CallDirect`
+    // keeps the direct-call fast path, everything else rides the megashim
+    let direct: HashMap<u32, FuncId> = [(body.index() as u32, own_id)].into_iter().collect();
+
+    let mut fbc = cranelift_frontend::FunctionBuilderContext::new();
+    let mut ctx = module.make_context();
+    let lyt = jit::layout();
+    emit::emit_body(
+        &mut module,
+        chunks,
+        bytes,
+        body.index(),
+        &body_sig,
+        &helper_ids,
+        own_id,
+        &direct,
+        bodies_data,
+        &lyt,
+        &mut fbc,
+        &mut ctx,
+    )?;
+    // the compiled-code size, read before finalization moves the memory
+    let code_size = ctx
+        .compiled_code()
+        .map(|c| c.code_buffer().len() as usize)
+        .unwrap_or(0);
+    module.finalize_definitions()?;
+
+    let p = module.get_finalized_function(own_id);
+    if p.is_null() {
+        return Err(Error(format!("body {} finalized null", body.index())));
+    }
+    // SAFETY: the emitted function implements exactly the extern "C" BodyFn
+    // signature; the module moves into the keepalive and outlives it.
+    let body_fn = unsafe { std::mem::transmute::<*const u8, BodyFn>(p) };
+    Ok(vm::tier::Compiled {
+        body: body_fn,
+        keepalive: Box::new(module),
+        code_size,
     })
 }

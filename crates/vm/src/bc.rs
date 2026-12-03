@@ -2381,6 +2381,12 @@ pub mod jit {
     /// through `tbl` (the JIT module's body-pointer table), and pops on
     /// `Flow::Return`. Returns the rebuilt caller-window base pointer, or
     /// null to propagate `out` to the driver.
+    ///
+    /// A *null* table entry — possible in tier-compiled modules, where the
+    /// callee was not yet compiled when the caller was — produces the same
+    /// `Flow::Call` the depth cap does: the driver enters the callee and
+    /// dispatches it interpreted or native by its own table, so a callee
+    /// that tiers up later still runs native, at one driver round-trip.
     pub unsafe extern "C" fn call_body<'gc>(
         env: *const BodyEnv<'gc>,
         tbl: *const usize,
@@ -2392,7 +2398,9 @@ pub mod jit {
         unsafe {
             let e = &*env;
             let t = &mut *e.thread;
-            if t.frames.len() >= INLINE_CALL_DEPTH {
+            // SAFETY: `tbl` is the JIT module's `BodyFn` table, indexed by body.
+            let entry = *tbl.add(body as usize);
+            if t.frames.len() >= INLINE_CALL_DEPTH || entry == 0 {
                 let caller_base = t.frames.last().unwrap().base;
                 let mut args = SmallVec::<[Val; 8]>::new();
                 for i in 0..nargs {
@@ -2405,8 +2413,7 @@ pub mod jit {
                 });
                 return std::ptr::null_mut();
             }
-            // SAFETY: `tbl` is the JIT module's `BodyFn` table, indexed by body.
-            let f: BodyFn = std::mem::transmute(*tbl.add(body as usize));
+            let f: BodyFn = std::mem::transmute(entry);
             enter_run_pop(env, BodyId::from(body), dst, args_idx, nargs, &[], f)
         }
     }
@@ -2446,7 +2453,11 @@ pub mod jit {
                     return std::ptr::null_mut();
                 }
             };
-            if t.frames.len() >= INLINE_CALL_DEPTH {
+            // SAFETY: `tbl` is the JIT module's `BodyFn` table, indexed by body.
+            let entry = *tbl.add(body.index());
+            // a null entry (tier-compiled caller, not-yet-compiled callee)
+            // takes the same driver path as the depth cap — see `call_body`
+            if t.frames.len() >= INLINE_CALL_DEPTH || entry == 0 {
                 let target = match cv {
                     Val::Fn(b) => CallTarget::Value(b),
                     Val::Closure(c) => CallTarget::Closure(c),
@@ -2463,8 +2474,7 @@ pub mod jit {
                 });
                 return std::ptr::null_mut();
             }
-            // SAFETY: `tbl` is the JIT module's `BodyFn` table, indexed by body.
-            let f: BodyFn = std::mem::transmute(*tbl.add(body.index()));
+            let f: BodyFn = std::mem::transmute(entry);
             enter_run_pop(env, body, dst, args_idx, nargs, captures, f)
         }
     }

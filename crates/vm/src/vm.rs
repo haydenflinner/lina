@@ -310,6 +310,10 @@ pub struct Vm {
     /// body, that chunk dispatches through `step_one` as usual). Installed via
     /// [`Vm::install_bc`].
     pub(crate) bc: Option<Vec<Option<crate::bc::BodyFn>>>,
+    /// The adaptive-tiering controller — see [`crate::tier`]. When `Some`,
+    /// it owns the `bc` table: entries appear as chunks compile, and a host
+    /// must not mix its own `install_bc` with tiering on one Vm.
+    pub(crate) tier: Option<crate::tier::Ctl>,
     /// Lint warnings the grades pass emitted while loading this program
     /// (unused bindings, dead stores, `must_use` discards). Compile used to
     /// drop them; a host renders them on the source cells instead. Shared
@@ -359,6 +363,7 @@ impl Vm {
             root: Rc::default(),
             registry: Registry::new(),
             bc: None,
+            tier: None,
             warnings: Rc::default(),
             script_fx: Vec::new(),
             script_segments: Vec::new(),
@@ -383,6 +388,161 @@ impl Vm {
         } else {
             Some(bodies)
         };
+    }
+
+    /// Turn on adaptive tiering — HotSpot's loop, reduced to its mechanics:
+    /// the dispatch loop counts ops per chunk, and a chunk whose count
+    /// crosses `config.threshold` is compiled synchronously at the next
+    /// dispatch-batch boundary and patched into the body table, mid-run
+    /// (see [`crate::tier`] for the semantics). The compiler owns the `bc`
+    /// table from here on: a host must not mix its own `install_bc` with
+    /// tiering on one Vm. Programs containing generators are inert, the
+    /// same refusal `install_bc` makes.
+    pub fn enable_tiering(
+        &mut self,
+        compiler: Box<dyn crate::tier::Compiler>,
+        config: crate::tier::Config,
+    ) {
+        self.tier = Some(crate::tier::Ctl::new(compiler, config));
+        self.tier_sync_program();
+    }
+
+    /// The tiering controller's state — compiled chunks, failures, counters.
+    /// `None` when tiering was never enabled.
+    pub fn tier_report(&self) -> Option<crate::tier::Report> {
+        let ctl = self.tier.as_ref()?;
+        let counts = self
+            .arena
+            .mutate(|_, state| state.tier_hot.counts.borrow().clone());
+        Some(crate::tier::Report {
+            compiled: ctl.compiled.clone(),
+            failed: ctl.failed.clone(),
+            counts,
+            compile_time_total: ctl.compile_time_total,
+        })
+    }
+
+    /// Size the controller and the counters to the program just loaded (or
+    /// to the program already loaded when tiering is enabled). Old compiled
+    /// modules are dropped — their `BodyId`s mean nothing in the new
+    /// program — so the body table goes first.
+    fn tier_sync_program(&mut self) {
+        let Some(ctl) = &mut self.tier else {
+            return;
+        };
+        if ctl.table.iter().any(Option::is_some) {
+            self.bc = None;
+        }
+        let n = self.chunks.len();
+        ctl.table = vec![None; n];
+        ctl.state = vec![crate::tier::SlotState::Cold; n];
+        ctl.keepalives.clear();
+        ctl.compiled.clear();
+        ctl.failed.clear();
+        ctl.compile_time_total = std::time::Duration::ZERO;
+        ctl.inert = self
+            .chunks
+            .iter()
+            .any(|(_, c)| c.locals.contains_key("__generator_type"));
+        let threshold = ctl.config.threshold;
+        let inert = ctl.inert;
+        self.arena.mutate(|_, state| {
+            // empty counts mark the inert state — the dispatch loop reads
+            // emptiness once per entry and never increments
+            *state.tier_hot.counts.borrow_mut() = if inert { Vec::new() } else { vec![0; n] };
+            state.tier_hot.dirty.set(false);
+            state.tier_hot.threshold.set(threshold);
+        });
+    }
+
+    /// The compile-and-install pass, called between dispatch batches (see
+    /// [`crate::tier`]). Quick-outs unless a counter crossed the threshold
+    /// since the last scan. Compiles are synchronous — HotSpot's compiler
+    /// threads are the missing piece, noted in the module docs — capped at
+    /// `max_compiles_per_boundary` per pass, hottest first.
+    fn tier_boundary(&mut self) {
+        if self.tier.is_none() {
+            return;
+        }
+        let counts = self.arena.mutate(|_, state| {
+            if !state.tier_hot.dirty.get() {
+                return None;
+            }
+            state.tier_hot.dirty.set(false);
+            Some(state.tier_hot.counts.borrow().clone())
+        });
+        let Some(counts) = counts else {
+            return;
+        };
+        let mut installed = false;
+        let mut remaining = false;
+        {
+            let ctl = self.tier.as_mut().unwrap();
+            let threshold = ctl.config.threshold;
+            // hot, still-cold chunks, hottest first
+            let mut pending: Vec<(u32, usize)> = counts
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| {
+                    **c >= threshold && ctl.state.get(*i) == Some(&crate::tier::SlotState::Cold)
+                })
+                .map(|(i, c)| (*c, i))
+                .collect();
+            pending.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            if pending.len() > ctl.config.max_compiles_per_boundary {
+                remaining = true;
+                pending.truncate(ctl.config.max_compiles_per_boundary);
+            }
+            for (ops, body) in pending {
+                let bid = BodyId::from(body as u32);
+                let knobs = match &mut ctl.config.policy {
+                    Some(policy) => policy(&crate::tier::Query {
+                        body: bid,
+                        ops,
+                        chunk: &self.chunks[bid],
+                    }),
+                    None => ctl.config.knobs.clone(),
+                };
+                let t0 = std::time::Instant::now();
+                let compiled = ctl.compiler.compile_chunk(
+                    &self.chunks,
+                    &self.code.bytes,
+                    bid,
+                    &ctl.table,
+                    &knobs,
+                );
+                let compile_time = t0.elapsed();
+                match compiled {
+                    Ok(compiled) => {
+                        ctl.table[body] = Some(compiled.body);
+                        ctl.state[body] = crate::tier::SlotState::Compiled;
+                        ctl.compiled.push(crate::tier::CompiledRecord {
+                            body: bid,
+                            code_size: compiled.code_size,
+                            compile_time,
+                            knobs,
+                        });
+                        ctl.keepalives.push(compiled.keepalive);
+                        ctl.compile_time_total += compile_time;
+                        installed = true;
+                    }
+                    Err(e) => {
+                        // a failed compile leaves the chunk interpreted,
+                        // which is always correct — record it and don't retry
+                        ctl.state[body] = crate::tier::SlotState::Failed;
+                        ctl.failed.push((bid, e));
+                    }
+                }
+            }
+        }
+        if installed {
+            let table = self.tier.as_ref().unwrap().table.clone();
+            self.install_bc(table);
+        }
+        if remaining {
+            self.arena
+                .mutate(|_, state| state.tier_hot.dirty.set(true));
+        }
     }
 
     /// Load `program`, replacing whatever this Vm was running.
@@ -526,6 +686,9 @@ impl Vm {
             trace.edge_ops.borrow_mut().clear();
             trace.reset_frames();
         });
+        // a new program's BodyIds mean new chunks: the tiering controller
+        // drops the old program's compiled modules and re-arms the counters
+        self.tier_sync_program();
         self.reset_to_entry();
     }
 
@@ -743,6 +906,7 @@ impl Vm {
                 self.top_level_ran = true;
                 return Ok(());
             }
+            self.tier_boundary();
             self.collect_boundary();
         }
     }
@@ -801,8 +965,12 @@ impl Vm {
                 // a 60 Hz game collects only when the budget's settle
                 // fires, after some hundred MB of garbage.
                 self.arena.collect_debt();
+                // the frame boundary is the natural tier-up point for a
+                // run_frame host: compile what this frame proved hot
+                self.tier_boundary();
                 return Ok(done);
             }
+            self.tier_boundary();
             self.collect_boundary();
         }
     }
@@ -1598,6 +1766,18 @@ fn run_dispatch_inner<'gc>(
 ) -> Result<bool, Error> {
     let (mut regs_ptr, mut regs_len) = window(thread, chunks);
     let trace = ctx.state().fixtures.get::<crate::fixtures::Trace>();
+    // Tiering hotness (see `crate::tier`): read once per dispatch entry —
+    // the counter vec never resizes mid-dispatch, so an empty check here
+    // keeps the untiered path at one branch per batch. 0 means inert: no
+    // real threshold is 0, since a chunk compiles on *reaching* it.
+    let tier_threshold = {
+        let hot = &ctx.state().tier_hot;
+        if hot.counts.borrow().is_empty() {
+            0
+        } else {
+            hot.threshold.get()
+        }
+    };
     loop {
         // Cooperative pause (`yield_frame` and friends) — the native set
         // `State::paused` rather than touching the thread, which the
@@ -1694,6 +1874,20 @@ fn run_dispatch_inner<'gc>(
             None => {
                 fuel -= 1;
                 thread.ops_left -= 1;
+                // one op of self-time for the top frame's chunk — the
+                // hotness profile tiering compiles from. The borrow ends
+                // with the block: `step_one` may re-enter dispatch (an
+                // injected call, a generator) and must never meet it live.
+                if tier_threshold != 0 {
+                    let idx = thread.frames.last().unwrap().chunk.index();
+                    let hot = &ctx.state().tier_hot;
+                    let mut counts = hot.counts.borrow_mut();
+                    let c = &mut counts[idx];
+                    *c = c.saturating_add(1);
+                    if *c == tier_threshold {
+                        hot.dirty.set(true);
+                    }
+                }
                 #[cfg(feature = "op-count")]
                 {
                     op_count::COUNTS[code.bytes[op_ip] as usize]
