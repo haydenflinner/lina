@@ -24,7 +24,11 @@ fn entry_names(vm: &mut Vm) -> Vec<String> {
 #[track_caller]
 fn assert_unbound(vm: &mut Vm, names: &[&str]) {
     for name in names {
-        assert_eq!(vm.resolve_name(name), None, "`{name}` leaked into the top level");
+        assert_eq!(
+            vm.resolve_name(name),
+            None,
+            "`{name}` leaked into the top level"
+        );
         assert!(
             vm.local_inspect(name).is_none(),
             "`{name}` leaked into the top level"
@@ -42,7 +46,10 @@ fn a_collect_loop_leaves_no_top_level_name() {
     )
     .expect("compiled and ran");
     assert_eq!(vm.resolve_name("xs"), Some(array!(Int(0), Int(2), Int(4))));
-    assert_eq!(vm.resolve_name("words"), Some(array!(str!("a"), str!("tv"))));
+    assert_eq!(
+        vm.resolve_name("words"),
+        Some(array!(str!("a"), str!("tv")))
+    );
     assert_unbound(&mut vm, &["j", "k", "$fidx"]);
     assert_eq!(entry_names(&mut vm), ["words", "xs"]);
 }
@@ -88,6 +95,43 @@ fn block_and_match_arm_locals_leave_no_top_level_name() {
     assert_eq!(vm.resolve_name("s"), Some(Int(3)));
     assert_unbound(&mut vm, &["t", "m", "inner"]);
     assert_eq!(entry_names(&mut vm), ["s", "v", "w"]);
+}
+
+// r[verify mimas.inspect.scoped]
+// The other forms that bind per pass or per branch: a comprehension (a
+// `for … collect` underneath), a walk over a dict's entries, a `while let`
+// and an `if let`. A top-level destructuring `let` is still top level.
+#[test]
+fn comprehensions_and_bound_conditions_leave_no_top_level_name() {
+    // `while let` unwraps an optional itself: `v` binds the int while
+    // `queue` is not null
+    let mut vm = Vm::execute(
+        "let ys = [x * 2 for x in [1, 2, 3] if x > 1];
+         let d = { a : 1, b : 2 };
+         let vals = 0;
+         for (key, val) in d { vals += val; }
+         let queue: int? = 3;
+         let drained = 0;
+         while let v = queue { drained += v; queue = if v > 1 { v - 1 } else { null }; }
+         let pair = (4, 5);
+         let sum = if let (a, b) = pair { a + b } else { 0 };
+         let (left, right) = pair;",
+        |_| {},
+    )
+    .expect("compiled and ran");
+    assert_eq!(vm.resolve_name("ys"), Some(array!(Int(4), Int(6))));
+    assert_eq!(vm.resolve_name("vals"), Some(Int(3)));
+    assert_eq!(vm.resolve_name("drained"), Some(Int(6)));
+    assert_eq!(vm.resolve_name("sum"), Some(Int(9)));
+    assert_eq!(vm.resolve_name("left"), Some(Int(4)));
+    assert_eq!(vm.resolve_name("right"), Some(Int(5)));
+    assert_unbound(&mut vm, &["x", "key", "val", "v", "a", "b", "$fidx"]);
+    assert_eq!(
+        entry_names(&mut vm),
+        [
+            "d", "drained", "left", "pair", "queue", "right", "sum", "vals", "ys"
+        ]
+    );
 }
 
 // r[verify mimas.inspect.by-name]
@@ -143,14 +187,17 @@ fn a_callee_frame_does_not_see_the_callers_loop_variable() {
 // runs. A local the compiler made (`$fidx`) never shows.
 #[test]
 fn a_step_debugger_still_shows_the_loop_variable() {
-    let mut vm = Vm::compile_debug("let xs = for k in [5, 6] collect k + 1;", |_| {})
-        .expect("compiled");
+    let mut vm =
+        Vm::compile_debug("let xs = for k in [5, 6] collect k + 1;", |_| {}).expect("compiled");
     let mut saw = Vec::new();
     loop {
         let (done, events) = vm.debug_step_events().expect("step should not fault");
         for e in events {
             if let DebugEvent::LocalChanged { name, value, .. } = e {
-                assert!(!name.starts_with('$'), "a compiler-made local showed: {name}");
+                assert!(
+                    !name.starts_with('$'),
+                    "a compiler-made local showed: {name}"
+                );
                 if name == "k" {
                     saw.push(value);
                 }

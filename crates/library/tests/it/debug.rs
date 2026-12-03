@@ -55,6 +55,47 @@ let view = {
     }
 }
 
+// r[verify mimas.inspect.scoped]
+// The hillbillies ledger page's own loops, with std: the page's env once
+// listed `i` and `k` as page values. A `for` over a generator binds per pass
+// as well.
+#[test]
+fn a_pages_loops_leave_no_top_level_name() {
+    let src = "let key = [\"radio\", \"tv\"];
+let total = key.len();
+let twice = for k in key collect if key.filter(|x| x == k).len() > 1 { 1 } else { 0 };
+let bare = for i in total collect i;
+subscript upto(n: int) -> int { let c = 0; while c < n { yield c; c += 1; } }
+let gen_sum = 0;
+for g in upto(3) { gen_sum += g; }
+";
+    let mut vm = vm::Vm::execute(src, library::std).expect("compiled");
+    assert_eq!(
+        vm.resolve_name_to_string("twice").unwrap().unwrap(),
+        "[0, 0]"
+    );
+    assert_eq!(
+        vm.resolve_name_to_string("bare").unwrap().unwrap(),
+        "[0, 1]"
+    );
+    assert_eq!(vm.resolve_name_to_string("gen_sum").unwrap().unwrap(), "3");
+    let names: Vec<String> = vm.frames()[0]
+        .locals
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    for name in ["k", "i", "g", "$fidx"] {
+        assert!(
+            vm.resolve_name(name).is_none(),
+            "`{name}` leaked into the top level"
+        );
+        assert!(
+            !names.iter().any(|n| n == name),
+            "`{name}` leaked: {names:?}"
+        );
+    }
+}
+
 // Two top-level `let`s of one name: the later one is the binding in scope at the end.
 #[test]
 fn a_later_let_wins_its_name() {
