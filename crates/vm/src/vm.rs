@@ -4477,9 +4477,11 @@ impl Vm {
             let struct_names = state.struct_names.borrow();
             let t = state.thread.borrow();
 
-            // the entry frame's named locals = the program's globals (top-level `let`s) --
-            // visible from every body, so deeper frames surface them too, sourced from
-            // `t.regs[0..]` rather than the frame's own window.
+            // the entry frame's named locals = the program's globals (top-level `let`s; a
+            // loop's or block's locals are in `Chunk::scoped`, out of every view, except
+            // that a debug compile keeps them here) -- visible from every body, so deeper
+            // frames surface them too, sourced from `t.regs[0..]` rather than the frame's
+            // own window.
             let entry_locals: Vec<(String, Val<'_>)> = t
                 .frames
                 .first()

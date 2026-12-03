@@ -812,10 +812,21 @@ impl Compiler {
             // name, the `let` is the one a host reading by name means; between two
             // locals, the later declaration (the shadowing one) wins.
             let named = named_locals(&body, &ir.resolutions);
-            let locals = named
-                .iter()
-                .map(|(name, local)| (name.clone(), local_to_reg[*local]))
-                .collect();
+            // r[impl mimas.inspect.scoped]
+            // A host reads the top level by name, so the entry body's
+            // `locals` are its top-level bindings only: a loop's variable,
+            // its `$fidx` and a block's `let` go to `scoped`, which only a
+            // live edit's rebind reads.
+            let mut locals: HashMap<String, Reg> = HashMap::new();
+            let mut scoped: HashMap<String, Reg> = HashMap::new();
+            for (name, &local) in &named {
+                let to = if scoped_local(&body, body_id, local, self.shadows, &ir.resolutions) {
+                    &mut scoped
+                } else {
+                    &mut locals
+                };
+                to.insert(name.clone(), local_to_reg[local]);
+            }
             let mut cells: Vec<Reg> = named
                 .values()
                 .filter(|l| {
@@ -830,7 +841,8 @@ impl Compiler {
                 .iter()
                 .filter_map(|(local, sh)| {
                     let name = body.artifacts.get(local)?;
-                    (named.get(name) == Some(local))
+                    // a frame view lists shadows too: none for a `scoped` name
+                    (named.get(name) == Some(local) && locals.contains_key(name))
                         .then(|| (name.clone(), sh.map(&|l| local_to_reg[*l])))
                 })
                 .collect();
@@ -884,6 +896,7 @@ impl Compiler {
                 params,
                 captures,
                 locals,
+                scoped,
                 shadows,
                 cells,
                 locs,
@@ -1266,6 +1279,27 @@ fn named_locals(body: &Body, res: &solve::Resolutions) -> HashMap<String, Local>
         }
     }
     out
+}
+
+/// Does named local `l` of `body` stay out of the names a host reads
+/// (`Chunk::scoped`)? A local the compiler made (`$fidx`) always does. In
+/// the entry body so does a block's, a loop's or a match arm's local: the
+/// solver makes each binding of the file's own top-level statements a
+/// global, so a `Local` dec there belongs to a construct. A debug compile
+/// keeps those, since the step debugger shows the locals of the code it
+/// stands in. r[impl mimas.inspect.scoped-debug]
+fn scoped_local(
+    body: &Body,
+    body_id: BodyId,
+    l: Local,
+    debug: bool,
+    res: &solve::Resolutions,
+) -> bool {
+    let dec = body.locals[l];
+    if dec == DecId::DANGLING {
+        return true;
+    }
+    body_id == BodyId::ZERO && !debug && matches!(res.decs[dec].kind, ResolvedDeclKind::Local)
 }
 
 fn fixed_kind(body: &Body, iid: InstId, locals: &IdVec<Local, OperandKind>) -> Option<OperandKind> {

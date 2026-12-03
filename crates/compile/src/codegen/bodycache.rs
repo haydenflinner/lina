@@ -419,7 +419,7 @@ impl Entry {
         let size = ops.len() * std::mem::size_of::<Op>()
             + chunk.locs.len() * 32
             + chunk.kinds.len()
-            + chunk.locals.len() * 48
+            + (chunk.locals.len() + chunk.scoped.len()) * 48
             + 256;
         Entry {
             ops,
@@ -448,11 +448,13 @@ impl Entry {
         let c = &self.chunk;
         let mut locals: Vec<_> = c.locals.iter().collect();
         locals.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let mut scoped: Vec<_> = c.scoped.iter().collect();
+        scoped.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let mut shadows: Vec<_> = c.shadows.iter().collect();
         shadows.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let _ = writeln!(
             s,
-            "args {} regs {} params {:?} captures {:?}\nlocals {locals:?}\nshadows {shadows:?}\ncells {:?}\nlocs {:?}\nkinds {:?}",
+            "args {} regs {} params {:?} captures {:?}\nlocals {locals:?}\nscoped {scoped:?}\nshadows {shadows:?}\ncells {:?}\nlocs {:?}\nkinds {:?}",
             c.args, c.regs, c.params, c.captures, c.cells, c.locs, c.kinds
         );
         s

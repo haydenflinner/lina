@@ -4,7 +4,8 @@
 //! or a register (constant folding `x * 0.0` away, a new `let`, a new field) makes it resume
 //! mid-instruction. Rebinding instead starts from the edited program paused at its own first
 //! yield (correct layout, fresh values) and overwrites every named local with the snapshot's
-//! value of the same name, translating the heap on the way:
+//! value of the same name (`Chunk::scoped` too: a loop's variable is not a top-level binding,
+//! but a paused loop resumes with it), translating the heap on the way:
 //!
 //! * struct instances are matched by struct name and their fields by field name — a field the edit
 //!   added keeps the value the edited program's first frame gave it, when the same local path has
@@ -121,7 +122,10 @@ impl Vm {
             let nb = BodyId::from(nf.chunk);
             let nc = &self.chunks[nb];
             let fname = self.chunk_name(nb).unwrap_or("<anon>");
-            let mut names: Vec<_> = nc.locals.iter().collect();
+            // r[impl mimas.inspect.scoped-carry]
+            // a paused frame's state includes the locals no host reads by name:
+            // a loop's variable and its `$fidx` resume where they stood
+            let mut names: Vec<_> = nc.locals.iter().chain(&nc.scoped).collect();
             names.sort_by_key(|(_, r)| r.index());
             for (name, nr) in names {
                 // a stored `const` is the edited program's own value, built and frozen
@@ -130,7 +134,7 @@ impl Vm {
                     continue;
                 }
                 let at = nf.base + nr.index();
-                match oc.locals.get(name) {
+                match oc.locals.get(name).or_else(|| oc.scoped.get(name)) {
                     Some(or) => {
                         let v = snap.regs[of.base + or.index()].clone();
                         regs[at] = tx.val(&v, fresh.regs.get(at), name)?;

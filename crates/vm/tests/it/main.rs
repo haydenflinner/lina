@@ -30,6 +30,7 @@ mod opt_semantics;
 mod optionals;
 mod pacts;
 mod scene;
+mod scoping;
 mod sheet_units;
 mod trace;
 mod typed_arrays;

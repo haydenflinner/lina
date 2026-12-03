@@ -313,7 +313,18 @@ pub struct Chunk {
     pub regs: u16,
     pub params: Vec<Reg>,
     pub captures: Vec<Reg>,
+    /// The names a host reads: in the entry body, the program's top-level
+    /// bindings, what `Vm::resolve_name` finds and what a page lists as its
+    /// values; in any other body, its own locals.
     pub locals: HashMap<String, Reg>,
+    /// Named locals that stay out of `locals`: a local the compiler made
+    /// (`$fidx`, the index a `for` over a list walks with) in any body, and
+    /// in the entry body a local of a block, a loop or a match arm, which
+    /// belongs to that construct and not to the top level. Only
+    /// `Vm::rebind` reads these, so a live edit still resumes a paused loop
+    /// in place. A debug compile keeps the entry body's source-named ones
+    /// in `locals` for the step debugger. r[impl mimas.inspect.scoped]
+    pub scoped: HashMap<String, Reg>,
     /// Named struct locals the optimizer dissolved, by name: the registers to
     /// rebuild each from (`locals` still maps the name to its unwritten slot).
     pub shadows: HashMap<String, crate::Shadow<Reg>>,
