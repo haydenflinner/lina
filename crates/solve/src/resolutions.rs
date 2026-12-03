@@ -60,6 +60,10 @@ pub struct Resolutions {
     /// `xs[i]` sites emit reads from the far edge, `xs[len - 1 - i]`: the
     /// index counts `↑` or `←` (r[impl mimas.index.arrow]).
     pub index_from_end: rustc_hash::FxHashSet<NodeId>,
+    /// The argument of a synthesized `xs.remove(k)` (from `xs[k].remove()`)
+    /// whose position counts from the far edge, with the list it indexes:
+    /// emit removes `xs[len - 1 - k]` (r[impl mimas.index.arrow.remove]).
+    pub flip_args: rustc_hash::FxHashMap<NodeId, parse::Expr>,
     pub node_decs: FxIndexMap<NodeId, DecId>,
     pub rewrites: FxIndexMap<NodeId, parse::Expr>,
     /// Read/write site counts per declaration -- the `{0,1,ω}` usage grades the
@@ -800,6 +804,7 @@ impl From<Solver> for Resolutions {
             dec_scales: solver.dec_scales,
             sign_negs: solver.sign_negs,
             index_from_end: solver.index_from_end,
+            flip_args: solver.flip_args,
             node_decs: solver.node_decs,
             rewrites: solver.rewrites,
             dec_uses: solver.dec_uses,

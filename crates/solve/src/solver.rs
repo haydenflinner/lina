@@ -314,6 +314,10 @@ pub struct Solver {
     pub(crate) sign_negs: FxHashSet<NodeId>,
     /// `xs[i]` sites whose index counts from the far edge (`0↑`, `0←`).
     pub(crate) index_from_end: FxHashSet<NodeId>,
+    /// The argument of a synthesized `xs.remove(k)` (from `xs[k].remove()`)
+    /// whose position counts from the far edge, with the list it indexes:
+    /// emit removes `xs[len - 1 - k]` (r[impl mimas.index.arrow.remove]).
+    pub(crate) flip_args: rustc_hash::FxHashMap<NodeId, parse::Expr>,
     /// The type each bare-brace literal's slot expects (`{ x: 1 }` passed where a
     /// `Pt` goes), noted by `fulfill_ty` before the literal is solved — a struct
     /// hint makes it that struct, anything else leaves it a dict.
@@ -554,6 +558,7 @@ impl Solver {
             rewrites: FxIndexMap::default(),
             sign_negs: FxHashSet::default(),
             index_from_end: FxHashSet::default(),
+            flip_args: Default::default(),
             raw_places: FxHashSet::default(),
             synth_removal: FxHashSet::default(),
             place_sources: FxIndexMap::default(),

@@ -295,6 +295,10 @@ struct Pass<'a> {
     /// `xs[i]` whose index counts from the far edge (`0↑`, `0←`): emit
     /// reads `xs[len - 1 - i]` (r[impl mimas.index.arrow]).
     index_from_end: rustc_hash::FxHashSet<NodeId>,
+    /// The argument of a synthesized `xs.remove(k)` (from `xs[k].remove()`)
+    /// whose position counts from the far edge, with the list it indexes:
+    /// emit removes `xs[len - 1 - k]` (r[impl mimas.index.arrow.remove]).
+    flip_args: rustc_hash::FxHashMap<NodeId, Expr>,
     report: bool,
     errors: Vec<miette::Report>,
 }
@@ -345,6 +349,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
             collects: Vec::new(),
             sign_negs: Default::default(),
             index_from_end: Default::default(),
+            flip_args: Default::default(),
             report: false,
             errors: Vec::new(),
         };
@@ -372,6 +377,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         let dims = std::mem::take(&mut pass.dims);
         let sign_negs = std::mem::take(&mut pass.sign_negs);
         let index_from_end = std::mem::take(&mut pass.index_from_end);
+        let flip_args = std::mem::take(&mut pass.flip_args);
         let want_dims = std::mem::take(&mut pass.want_dims);
         let print_dims = std::mem::take(&mut pass.print_dims);
         // a print site's unit as the page writes it, for a `dec` quantity,
@@ -458,6 +464,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         solver.node_dims.extend(dims);
         solver.sign_negs.extend(sign_negs);
         solver.index_from_end.extend(index_from_end);
+        solver.flip_args.extend(flip_args);
         solver.want_dims.extend(want_dims);
         solver.print_dims.extend(print_dims);
         solver.member_units.extend(member_units);
@@ -2198,6 +2205,24 @@ impl<'a> Pass<'a> {
     }
 
     fn call(&mut self, e: &'a Expr, c: &'a parse::Call) -> D {
+        let d = self.call_dims(e, c);
+        // `xs[0←].remove()` reached here as `xs.remove(0←)`: the read and
+        // write paths flip a from-end index at its `xs[k]` node, which the
+        // rewrite dropped, so mark the argument for emit to flip
+        // (r[impl mimas.index.arrow.remove])
+        if self.solver.synth_removal.contains(&e.id())
+            && let ExprKind::Access(Access::Dot { left, .. }) = c.left.kind()
+            && let Some(arg) = c.arguments.first()
+            && let Some(kd) = self.dims.get(&arg.value.id())
+            && kd.is_position()
+            && kd.from_end()
+        {
+            self.flip_args.insert(arg.value.id(), (*left).clone());
+        }
+        d
+    }
+
+    fn call_dims(&mut self, e: &'a Expr, c: &'a parse::Call) -> D {
         // methods on a value: `x.abs()`, `list.push(v)`, or a user `impl` method
         if let ExprKind::Access(Access::Dot { left, right, .. }) = c.left.kind()
             && let ExprKind::Ident(method) = right.kind()

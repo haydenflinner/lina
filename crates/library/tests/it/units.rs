@@ -751,6 +751,19 @@ test_run!(
     "{ let out: [int] = []; for i in 0← .. xs.len() { out.push(xs[i]); } out }" => "[40, 30, 20, 10]",
 );
 
+test_run!(
+    // `xs[k].remove()` is rewritten to `xs.remove(k)`; a from-end position
+    // still removes from the far edge, as a read or write at `xs[k]` does
+    // r[verify mimas.index.arrow.remove]
+    removing_at_an_arrow_counts_from_its_edge,
+    ARROWS,
+    "{ let ys = [1, 2, 3, 4]; ys[0←].remove(); ys }" => "[1, 2, 3]",
+    "{ let ys = [1, 2, 3, 4]; ys[1←].remove(); ys }" => "[1, 2, 4]",
+    "{ let ys = [1, 2, 3, 4]; let k = 2; ys[k←].remove(); ys }" => "[1, 3, 4]",
+    "{ let ys = [1, 2, 3, 4]; ys[0→].remove(); ys }" => "[2, 3, 4]",
+    "{ let h = [[1], [2], [3]]; h[0↑].remove(); h }" => "[[1], [2]]",
+);
+
 // r[verify mimas.index.arrow.edges] r[verify mimas.index.arrow.rows]
 #[test]
 fn arrows_keep_their_axes_and_edges() {

@@ -1507,6 +1507,19 @@ impl Lower for Expr {
             }
             _ => out,
         };
+        // the from-end position a synthesized `xs.remove(k)` carries:
+        // remove `xs[len - 1 - k]`, as a read or write at `xs[k]` would
+        // (r[impl mimas.index.arrow.remove])
+        let out = match (out, ir.resolutions.flip_args.get(&id).cloned()) {
+            (Some(k), Some(list)) => {
+                let xs = list.lower(ir)?;
+                let len = ir.current().len(xs);
+                let one = ir.current().constant(Constant::Int(1));
+                let last = ir.current().bin(BinOp::Sub, len, one, OperandKind::Int);
+                Some(ir.current().bin(BinOp::Sub, last, k, OperandKind::Int))
+            }
+            _ => out,
+        };
         if let Some(iid) = out {
             let kind = num_kind_of(ir, id);
             let slot = ir.current_body_mut().kinds.entry(iid).or_insert(kind);
