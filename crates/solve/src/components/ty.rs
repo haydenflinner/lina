@@ -260,7 +260,10 @@ impl TyExt for Ty {
                     && shared::units::lookup(&ident.lexeme).is_some() =>
             {
                 Ok(
-                    if shared::units::lookup(&ident.lexeme).unwrap().0.is_integer() {
+                    // `r: ↓` types an index position (r[impl mimas.index.arrow.param])
+                    if shared::units::lookup(&ident.lexeme).unwrap().0.is_integer()
+                        || shared::units::is_arrow(&ident.lexeme)
+                    {
                         Ty::Int
                     } else {
                         Ty::Float

@@ -721,3 +721,47 @@ fn unit_keyword_stays_contextual() {
         test_runner::try_execute(src).unwrap_or_else(|e| panic!("`{src}` should pass: {e:?}"));
     }
 }
+
+// ---- arrows on indexes: a position counted from an edge -----------------------------
+// `4↓` is 4 down from the top, `0↑` the last row, `6→` 6 from the left, `0←` the last
+// column. A list of lists is row-major: the vertical arrows index the outer list. A
+// position never converts by negation: `0↑` and `0↓` are different rows.
+
+const ARROWS: &str = "let xs = [10, 20, 30, 40]
+     let g = [[1, 2, 3], [4, 5, 6]]
+     fn cell(g: [[int]], r: ↓, c: →) -> int { g[r][c] }
+     fn bottom(g: [[int]], r: ↑) -> [int] { g[r] }";
+
+test_run!(
+    // r[verify mimas.index.arrow] r[verify mimas.index.arrow.param]
+    an_arrow_names_the_edge_an_index_counts_from,
+    ARROWS,
+    "xs[0↓]" => "10",
+    "xs[0↑]" => "40",
+    "xs[1←]" => "30",
+    "xs[2→]" => "30",
+    "g[0↑][0←]" => "6",
+    "g[1↓][0→]" => "4",
+    "cell(g, 1↓, 2→)" => "6",
+    "bottom(g, 0↑)" => "[4, 5, 6]",
+    // a plain number counts the way the position does
+    "{ let r = 0↑; xs[r + 1] }" => "30",
+    "{ let i = 0←; xs[i] = 99; xs[3] }" => "99",
+    // a loop names its edge once: from the end, no `len - 1 - i`
+    "{ let out: [int] = []; for i in 0← .. xs.len() { out.push(xs[i]); } out }" => "[40, 30, 20, 10]",
+);
+
+// r[verify mimas.index.arrow.edges] r[verify mimas.index.arrow.rows]
+#[test]
+fn arrows_keep_their_axes_and_edges() {
+    let pre = format!("{ARROWS}\n");
+    // a swapped call names both slots
+    rejected(&format!("{pre}let a = cell(g, 2→, 1↓);"), "`r` and `c` look swapped");
+    // a position from the other edge is refused, not negated
+    rejected(&format!("{pre}let a = cell(g, 0↑, 0→);"), "expected a position counted ↓");
+    rejected("let a = 4↓ + 1↑;", "positions counted from opposite edges");
+    rejected("let r = 0↑;\nlet s = (r)↓;", "cannot be re-read");
+    // row-major: the outer list holds rows
+    rejected(&format!("{pre}let a = g[0→][1↓];"), "the outer list of a list of lists holds rows");
+    rejected(&format!("{pre}let a = g[0↓][1↓];"), "a row of a list of lists holds columns");
+}

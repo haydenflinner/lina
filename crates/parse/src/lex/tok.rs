@@ -524,6 +524,13 @@ impl TokKind<'_> {
                 | TokKind::LeftBrace
                 // `#In`, an atom type (r[impl mimas.union.atoms])
                 | TokKind::Hash
+                // `r: ↓`, an index position (r[impl mimas.index.arrow])
+                | TokKind::UpArrow
+                | TokKind::DownArrow
+                | TokKind::LeftArrow
+                | TokKind::RightArrow
+                | TokKind::UpDownArrow
+                | TokKind::LeftRightArrow
         )
     }
 

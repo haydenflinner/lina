@@ -547,7 +547,15 @@ impl Emit for Access {
                     AccessKind::Direct
                 };
                 let left = left.lower(ir)?;
-                let key = key.lower(ir)?;
+                let mut key = key.lower(ir)?;
+                // `xs[0↑]`, `xs[0←]`: the index counts from the far edge
+                // (r[impl mimas.index.arrow])
+                if ir.resolutions.index_from_end.contains(&id) {
+                    let len = ir.current().len(left);
+                    let one = ir.current().constant(Constant::Int(1));
+                    let last = ir.current().bin(BinOp::Sub, len, one, OperandKind::Int);
+                    key = ir.current().bin(BinOp::Sub, last, key, OperandKind::Int);
+                }
                 Some(ir.current().get_index(left, key, kind))
             }
         }

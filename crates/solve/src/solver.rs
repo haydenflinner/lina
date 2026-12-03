@@ -312,6 +312,8 @@ pub struct Solver {
     /// Exprs whose value negates at emit — the dims pass marked them as
     /// crossing to the opposite axis convention where they land.
     pub(crate) sign_negs: FxHashSet<NodeId>,
+    /// `xs[i]` sites whose index counts from the far edge (`0↑`, `0←`).
+    pub(crate) index_from_end: FxHashSet<NodeId>,
     /// The type each bare-brace literal's slot expects (`{ x: 1 }` passed where a
     /// `Pt` goes), noted by `fulfill_ty` before the literal is solved — a struct
     /// hint makes it that struct, anything else leaves it a dict.
@@ -551,6 +553,7 @@ impl Solver {
             node_decs: FxIndexMap::default(),
             rewrites: FxIndexMap::default(),
             sign_negs: FxHashSet::default(),
+            index_from_end: FxHashSet::default(),
             raw_places: FxHashSet::default(),
             synth_removal: FxHashSet::default(),
             place_sources: FxIndexMap::default(),
@@ -1425,7 +1428,8 @@ impl Solver {
             // an integer unit (`index`, `row`, `col`): a position that isn't an `int`
             // can't index anything, so a float rhs gets the ordinary int mismatch
             let integer_unit = matches!(annotation, Annotation::Ty(ident)
-                if shared::units::lookup(&ident.lexeme).is_some_and(|(d, _)| d.is_integer()));
+                if shared::units::lookup(&ident.lexeme).is_some_and(|(d, _)| d.is_integer())
+                    || shared::units::is_arrow(&ident.lexeme));
             return match ty.clone().normalized(self) {
                 Ty::Int => Ok(()),
                 _ if integer_unit => right.fulfill_ty(Ty::Int, self),

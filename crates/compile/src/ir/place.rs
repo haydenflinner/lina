@@ -1,4 +1,5 @@
-use crate::ir::{InstId, Ir, Local, Lower};
+use crate::OperandKind;
+use crate::ir::{BinOp, Constant, InstId, Ir, Local, Lower};
 use parse::{Access, AccessKind, Expr, ExprKind};
 use solve::components::AdtId;
 
@@ -175,6 +176,19 @@ impl Place for Expr {
                 return Some(PlaceTarget::Field { receiver, slot: 0 });
             }
             return Some(PlaceTarget::Variable(local));
+        }
+        // `xs[0↑] = v`: the index counts from the far edge
+        // (r[impl mimas.index.arrow])
+        if let ExprKind::Access(Access::Square { left, key, .. }) = self.kind()
+            && ir.resolutions.index_from_end.contains(&self.id())
+        {
+            let array = left.lower(ir)?;
+            let index = key.lower(ir)?;
+            let len = ir.current().len(array);
+            let one = ir.current().constant(Constant::Int(1));
+            let last = ir.current().bin(BinOp::Sub, len, one, OperandKind::Int);
+            let index = ir.current().bin(BinOp::Sub, last, index, OperandKind::Int);
+            return Some(PlaceTarget::Index { array, index });
         }
         if let ExprKind::Access(Access::Dot { left, right, .. }) = self.kind() {
             let recv = left.id();

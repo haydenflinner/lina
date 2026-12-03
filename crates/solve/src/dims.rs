@@ -292,6 +292,9 @@ struct Pass<'a> {
     /// lands — `40px↓` into a `wpx↑` param, `x↓ + y↑`. Emit negates them
     /// (r[impl mimas.unit.direction.signed]).
     sign_negs: rustc_hash::FxHashSet<NodeId>,
+    /// `xs[i]` whose index counts from the far edge (`0↑`, `0←`): emit
+    /// reads `xs[len - 1 - i]` (r[impl mimas.index.arrow]).
+    index_from_end: rustc_hash::FxHashSet<NodeId>,
     report: bool,
     errors: Vec<miette::Report>,
 }
@@ -341,6 +344,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
                 .collect(),
             collects: Vec::new(),
             sign_negs: Default::default(),
+            index_from_end: Default::default(),
             report: false,
             errors: Vec::new(),
         };
@@ -367,6 +371,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         }
         let dims = std::mem::take(&mut pass.dims);
         let sign_negs = std::mem::take(&mut pass.sign_negs);
+        let index_from_end = std::mem::take(&mut pass.index_from_end);
         let want_dims = std::mem::take(&mut pass.want_dims);
         let print_dims = std::mem::take(&mut pass.print_dims);
         // a print site's unit as the page writes it, for a `dec` quantity,
@@ -452,6 +457,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         solver.dec_scales.extend(dec_scales);
         solver.node_dims.extend(dims);
         solver.sign_negs.extend(sign_negs);
+        solver.index_from_end.extend(index_from_end);
         solver.want_dims.extend(want_dims);
         solver.print_dims.extend(print_dims);
         solver.member_units.extend(member_units);
@@ -824,6 +830,25 @@ impl<'a> Pass<'a> {
     /// its own convention.
     // r[impl mimas.unit.direction.signed]
     fn expect_conv(&mut self, want: &D, got: &D, val: &'a Expr, what: &str) {
+        // an index position names an edge as well as a direction: `0↑` and
+        // `0↓` are different rows, so a position never re-reads by negation
+        // (r[impl mimas.index.arrow.edges])
+        if let (D::Q(w), D::Q(g)) = (want, got)
+            && (w.is_position() || g.is_position())
+        {
+            if Dim::sign_opposed(*w, *g) || Dim::sign_opposed(*g, *w) {
+                let (wg, gg) = (w.axis_suffix(), g.axis_suffix());
+                self.fail(
+                    val.location(),
+                    format!("{what}: expected a position counted {wg}, found one counted {gg}"),
+                    format!("this counts {gg}"),
+                    "counting from the other edge takes the list's length: pass `xs.len() - 1 - i`, or take the parameter the other way",
+                );
+                return;
+            }
+            self.expect(want, got, val.location(), what);
+            return;
+        }
         if let D::Place(inner) = got
             && let D::Q(w) | D::Iv(w) = want
             && let Some(g) = inner.dim()
@@ -976,9 +1001,23 @@ impl<'a> Pass<'a> {
             return Some((l.clone(), r.clone()));
         }
         // opposite ends: the program must write the conversion
-        // (r[impl mimas.unit.direction.refuse])
+        // (r[impl mimas.unit.direction.refuse]); two index positions from
+        // opposite edges have none to write (r[impl mimas.index.arrow])
         if let Some(at) = re.or(le).map(|e| e.location()) {
-            self.direction_clash(at, "mixed directions", *lq, *rq);
+            if lq.is_position() || rq.is_position() {
+                self.fail(
+                    at,
+                    format!(
+                        "positions counted from opposite edges: {} and {}",
+                        lq.axis_suffix(),
+                        rq.axis_suffix()
+                    ),
+                    format!("{} against {}", rq.axis_suffix(), lq.axis_suffix()),
+                    "counting from the other edge takes the list's length: write `xs.len() - 1 - i`",
+                );
+            } else {
+                self.direction_clash(at, "mixed directions", *lq, *rq);
+            }
         }
         let norm = |d: &D| match d {
             D::Q(q) => D::Q(q.pos_axes()),
@@ -1054,7 +1093,9 @@ impl<'a> Pass<'a> {
         {
             return None;
         }
-        units::lookup(&ident.lexeme).map(|(d, _)| d)
+        // `r: ↓`: an index position along that axis (r[impl mimas.index.arrow])
+        units::lookup(&ident.lexeme)
+            .map(|(d, _)| if units::is_arrow(&ident.lexeme) { units::INDEX.mul(d) } else { d })
     }
 
     /// Records the units an annotation spells (`lb`, `[usd/lb]`) as written
@@ -1416,7 +1457,28 @@ impl<'a> Pass<'a> {
             },
             ExprKind::Grouping(g) => self.expr(&g.inner),
             ExprKind::Unary(u) => {
-                let d = self.expr(&u.right);
+                let mut d = self.expr(&u.right);
+                // an `int` with an arrow is an index position: `4↓` counts
+                // down from the top edge (r[impl mimas.index.arrow])
+                if let (D::Q(q), Some(axis)) = (d.clone(), self.ast.direction(e.id()))
+                    && self.is_int(&u.right)
+                    && (q.bare().is_none() || q.is_position())
+                {
+                    if q.is_position()
+                        && (Dim::sign_opposed(axis, q) || Dim::sign_opposed(q, axis))
+                    {
+                        let (from, to) = (q.axis_suffix(), axis.axis_suffix());
+                        self.fail(
+                            e.location(),
+                            format!("a position counted {from} cannot be re-read {to}"),
+                            format!("this counts {from}"),
+                            "counting from the other edge takes the list's length: write `xs.len() - 1 - i`",
+                        );
+                        return D::Q(axis.with_axes(q));
+                    }
+                    let base = if q.bare().is_none() { q.mul(units::INDEX) } else { q };
+                    d = D::Q(base);
+                }
                 match u.op {
                     // a direction word's wrapper re-claims the axis's
                     // convention: an operand already signed the other way
@@ -1533,7 +1595,7 @@ impl<'a> Pass<'a> {
                 out.unwrap_or(D::Any)
             }
             ExprKind::Call(c) => self.call(e, c),
-            ExprKind::Access(a) => self.access(a),
+            ExprKind::Access(a) => self.access(e, a),
             // r[impl mimas.unit.closure] a closure's parameters take their
             // annotation, else the dims its slot expects (`ap(|w| …)` with
             // `f: (px) -> px`); its return is its annotation, else its body's
@@ -1571,6 +1633,10 @@ impl<'a> Pass<'a> {
                     // a dict walks `(key, value)` pairs (r[impl mimas.unit.dict])
                     (D::Arr(inner), _) if is_dict => D::Tuple(vec![D::Any, (**inner).clone()]),
                     (D::Arr(inner), _) => (**inner).clone(),
+                    // `for i in 0← .. n`: a range of positions walks
+                    // positions, so `xs[i]` counts from the named edge
+                    // (r[impl mimas.index.arrow])
+                    (D::Q(d), ExprKind::Range(_)) if d.bare().is_integer() => D::Q(*d),
                     (_, ExprKind::Range(_)) => PLAIN,
                     // a generator is a `() -> T?`: `for` walks its `T`s, so
                     // `subscript ws() -> px` gives `px` items
@@ -1640,9 +1706,14 @@ impl<'a> Pass<'a> {
                 D::Any
             }
             ExprKind::Range(r) => {
-                self.expr(&r.start);
-                self.expr(&r.end);
-                D::Any
+                let a = self.expr(&r.start);
+                let b = self.expr(&r.end);
+                // a range of an integer unit or position (`0← .. n`) walks
+                // values of that unit; anything else is not a value
+                match join(a, &b) {
+                    D::Q(d) if d.bare().is_integer() => D::Q(d),
+                    _ => D::Any,
+                }
             }
             ExprKind::In(i) => {
                 self.expr(&i.left);
@@ -1989,6 +2060,29 @@ impl<'a> Pass<'a> {
             .is_some_and(|v| self.solver.is_dec(&Ty::Vid(*v)))
     }
 
+    /// Whether `e` is an `int`: a literal, or a node the solver typed so.
+    fn is_int(&self, e: &Expr) -> bool {
+        match e.kind() {
+            ExprKind::Literal(Literal::Int(_)) => true,
+            ExprKind::Grouping(g) => self.is_int(&g.inner),
+            _ => self
+                .solver
+                .node_to_vid
+                .get(&e.id())
+                .is_some_and(|v| matches!(Ty::Vid(*v).normalized(self.solver), Ty::Int)),
+        }
+    }
+
+    /// Whether the solver typed `e` as a list of lists.
+    fn is_nested_list(&self, e: &Expr) -> bool {
+        self.solver.node_to_vid.get(&e.id()).is_some_and(|v| {
+            match Ty::Vid(*v).normalized(self.solver) {
+                Ty::Array(inner, _) => matches!((*inner).normalized(self.solver), Ty::Array(..)),
+                _ => false,
+            }
+        })
+    }
+
     /// Whether the solver typed `e` as a `float`.
     fn is_float(&self, e: &Expr) -> bool {
         self.solver
@@ -2005,7 +2099,7 @@ impl<'a> Pass<'a> {
         }
     }
 
-    fn access(&mut self, a: &'a Access) -> D {
+    fn access(&mut self, e: &'a Expr, a: &'a Access) -> D {
         match a {
             Access::Dot { left, right, .. } => {
                 let recv = self.expr(left);
@@ -2063,7 +2157,37 @@ impl<'a> Pass<'a> {
             }
             Access::Square { left, key, .. } => {
                 let l = self.expr(left);
-                self.expr(key);
+                let k = self.expr(key);
+                // r[impl mimas.index.arrow] r[impl mimas.index.arrow.rows] an
+                // arrow names the edge an index counts from; a list of lists
+                // is row-major, so its outer list takes the vertical arrows
+                // and each row the horizontal
+                if let D::Q(kd) = &k
+                    && kd.is_position()
+                {
+                    let vertical = kd.0[units::AXIS0 + 1] != 0;
+                    let horizontal = kd.0[units::AXIS0] != 0;
+                    let into_row = matches!(left.kind(), ExprKind::Access(Access::Square { left: outer, .. })
+                        if self.is_nested_list(outer));
+                    if horizontal && self.is_nested_list(left) {
+                        self.fail(
+                            key.location(),
+                            format!("the outer list of a list of lists holds rows, and `{}` counts columns", kd.describe()),
+                            format!("this counts {}", kd.describe()),
+                            "index the row first with ↓ or ↑, then the column with → or ←: `g[r↓][c→]`",
+                        );
+                    } else if vertical && into_row {
+                        self.fail(
+                            key.location(),
+                            format!("a row of a list of lists holds columns, and `{}` counts rows", kd.describe()),
+                            format!("this counts {}", kd.describe()),
+                            "index the row first with ↓ or ↑, then the column with → or ←: `g[r↓][c→]`",
+                        );
+                    }
+                    if kd.from_end() {
+                        self.index_from_end.insert(e.id());
+                    }
+                }
                 match l {
                     D::Arr(inner) => *inner,
                     _ => D::Any,

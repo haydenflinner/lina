@@ -6931,6 +6931,18 @@ impl<'s> Parser<'s> {
 
     fn annotation_atom(&mut self) -> Annotation {
         match self.peek() {
+            // `r: ↓`: an index position along an axis, counted from the edge
+            // the arrow leaves (r[impl mimas.index.arrow])
+            TokKind::UpArrow
+            | TokKind::DownArrow
+            | TokKind::LeftArrow
+            | TokKind::RightArrow
+            | TokKind::UpDownArrow
+            | TokKind::LeftRightArrow => {
+                let tok = self.advance();
+                let glyph = tok.kind().to_string();
+                Annotation::Ty(Ident::new(glyph, Location::from(tok.location())))
+            }
             TokKind::Ident(_) => {
                 let mut segments = vec![self.require_ident()];
                 while self.eat(TokKind::DoubleColon) {

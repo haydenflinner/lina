@@ -427,6 +427,10 @@ impl Dim {
     /// A reader-friendly name: a familiar unit when one fits (`kW`-ish things say `power (W)`),
     /// else the base composition (`kg*m^2/s^3`).
     pub fn describe(&self) -> String {
+        // an index position reads as its arrow: "expected ↓, found →"
+        if self.bare() == INDEX && self.axes() != 0 {
+            return self.axis_suffix();
+        }
         if self.axes() != 0 {
             return format!("{} along {}", self.bare().describe(), self.along());
         }
@@ -499,6 +503,21 @@ impl Dim {
             return unit.to_string();
         }
         format!("{} ({unit})", family(*self))
+    }
+
+    /// An index position counted from an edge: an integer unit with an
+    /// arrow, `4↓` (4 down from the top) or `0←` (the last column).
+    // r[impl mimas.index.arrow]
+    pub fn is_position(&self) -> bool {
+        self.bare().is_integer() && self.axes() != 0
+    }
+
+    /// A position counted from the far edge: `↑` (up from the bottom) or
+    /// `←` (left from the right edge). `xs[0↑]` and `xs[0←]` are the last
+    /// item. A list starts at its top or its left edge, so `↓` and `→`
+    /// count from the start (r[impl mimas.index.arrow]).
+    pub fn from_end(&self) -> bool {
+        self.is_position() && (self.0[AXIS0 + 1] == 2 || self.0[AXIS0] == -2)
     }
 
     /// Whether this is an integer unit: `index`, `row`, `col`, or a base a
@@ -1259,6 +1278,12 @@ pub fn dir_of_glyph(c: char) -> Option<Dim> {
 /// The declared name behind a custom base-dimension slot.
 fn custom_name(slot: usize) -> Option<String> {
     CUSTOM.with(|c| c.borrow().bases.get(slot).cloned())
+}
+
+/// A lone arrow in a type position, `r: ↓`: an index position along that
+/// axis, counted from the edge the arrow leaves (r[impl mimas.index.arrow]).
+pub fn is_arrow(name: &str) -> bool {
+    matches!(name, "↑" | "↓" | "←" | "→" | "↕" | "↔")
 }
 
 /// Every unit name: (dimension, scale to the coherent base unit).
