@@ -258,10 +258,12 @@ fn tier_inert_with_generators() {
         "generator program must stay fully interpreted: {:?}",
         report.compiled
     );
+    assert!(report.inert, "generator program must report tiering as inert");
     assert!(
-        report.counts.is_empty(),
+        report.counts.is_empty() && report.native_counts.is_empty(),
         "inert tiering must not even count — the dispatch loop pays one branch"
     );
+    assert_eq!(report.total_ops, 0, "an inert program has no counted work");
 }
 
 /// Without `enable_tiering` nothing counts and nothing compiles — the
