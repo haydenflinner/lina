@@ -57,13 +57,17 @@ pub struct Hot {
     /// cannot overflow. The `RefCell` borrow is held only for the
     /// increment — the `Trace::tick` discipline, because a nested dispatch
     /// (generators, cleanups) must never meet a live borrow.
-    pub(crate) counts: RefCell<Vec<u32>>,
+    pub(crate) counts: RefCell<Vec<u64>>,
+    /// Ops executed after tier-up per chunk. Compiled bodies write this
+    /// through a raw pointer in `BodyEnv`; the vector length is fixed for
+    /// the life of one loaded program, so the buffer address is stable.
+    pub(crate) native_counts: RefCell<Vec<u64>>,
     /// Some counter reached the threshold since the last scan. Read by the
     /// batch loop; cleared by the controller's scan.
     pub(crate) dirty: Cell<bool>,
     /// The op count that queues a chunk for compilation, copied from the
     /// controller config so the hot loop doesn't chase the `Vm`.
-    pub(crate) threshold: Cell<u32>,
+    pub(crate) threshold: Cell<u64>,
 }
 
 /// The per-compile tuning vector — what a per-CPU-model or per-workload
@@ -94,8 +98,23 @@ pub struct Query<'a> {
     pub body: BodyId,
     /// The op count that tripped the threshold (saturating — a lower bound
     /// past it).
-    pub ops: u32,
+    pub ops: u64,
     pub chunk: &'a Chunk,
+}
+
+/// Static shape diagnostics for one compiled chunk — the emission-cost
+/// inputs the economics policy reasons about.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Shape {
+    /// Decoded bytecode operations in this chunk.
+    pub chunk_ops: usize,
+    /// Register-window slots in this chunk.
+    pub registers: u16,
+    /// Scalar shadow-set sizes the emitter chose.
+    pub shadow_ints: usize,
+    pub shadow_floats: usize,
+    /// Observable boundaries where the emitter writes shadows back.
+    pub flush_sites: usize,
 }
 
 /// One compiled chunk: the body fn to install, plus the owner of its code
@@ -106,6 +125,9 @@ pub struct Compiled {
     pub keepalive: Box<dyn std::any::Any>,
     /// Machine-code bytes emitted, for the report.
     pub code_size: usize,
+    /// Emitter shape diagnostics: chunk size, register count, shadow-set
+    /// sizes and observable writeback-site count.
+    pub shape: Shape,
 }
 
 /// The tier-1 compiler seam. mimas-jit implements it over cranelift; a
@@ -165,6 +187,21 @@ pub struct CompiledRecord {
     pub code_size: usize,
     pub compile_time: Duration,
     pub knobs: Knobs,
+    /// Decoded bytecode operations in this chunk.
+    pub chunk_ops: usize,
+    /// Register-window slots in this chunk.
+    pub registers: u16,
+    /// Scalar shadow-set sizes the emitter chose.
+    pub shadow_ints: usize,
+    pub shadow_floats: usize,
+    /// Observable boundaries where the emitter writes shadows back.
+    pub flush_sites: usize,
+    /// Best source name the program table can prove, if any.
+    pub name: Option<String>,
+    /// First real source location in the chunk, when one exists.
+    pub source: Option<shared::Location>,
+    /// Name of that location's source file, when the VM knows it.
+    pub source_file: Option<String>,
 }
 
 /// What [`Vm::tier_report`] returns: the tiering controller's state for
@@ -176,7 +213,20 @@ pub struct Report {
     /// Chunks whose compile failed (they stay interpreted; not retried).
     pub failed: Vec<(BodyId, String)>,
     /// The hot counters as they now stand.
-    pub counts: Vec<u32>,
+    pub counts: Vec<u64>,
+    /// Post-tier-up op counters as they now stand.
+    pub native_counts: Vec<u64>,
+    /// Sum of `counts`: interpreted ops executed since tiering armed for
+    /// this program.
+    /// Unlike host rewind counters, this includes work a snapshot restore
+    /// later abandoned.
+    pub interpreted_ops: u64,
+    /// Sum of `native_counts`: post-tier-up ops executed since tiering
+    /// armed for this program, including work a snapshot restore later
+    /// abandoned.
+    pub native_ops: u64,
+    /// `interpreted_ops + native_ops` — cumulative VM work for this program.
+    pub total_ops: u64,
     /// Total time spent compiling inside batch boundaries.
     pub compile_time_total: Duration,
 }

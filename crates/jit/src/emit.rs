@@ -343,6 +343,7 @@ struct Env {
     nregs: Value,
     /// `mj_bodies` data-object address — `body_id`-indexed fn-ptr table.
     bodies_tbl: Value,
+    tier_counts: Value,
 }
 
 /// The body's mutable state as frontend `Variable`s — `def_var`/`use_var` and
@@ -410,6 +411,8 @@ struct Em<'a> {
     slot_f: StackSlot,
     slot_b: StackSlot,
     slot_c: StackSlot,
+    count_native: bool,
+    flush_sites: usize,
 }
 
 impl Em<'_> {
@@ -582,6 +585,7 @@ impl Em<'_> {
     /// authoritative, so the tag/payload stores rewrite the bytes just
     /// loaded — a `select` per field instead of a branch per reg.
     fn flush_seq(&mut self) {
+        self.flush_sites += 1;
         let mut ints: Vec<u32> = self.sh.int.iter().copied().collect();
         ints.sort_unstable();
         let mut floats: Vec<u32> = self.sh.float.iter().copied().collect();
@@ -872,6 +876,11 @@ impl Em<'_> {
         let ol = self.fb.ins().load(I64, tf(), self.env.opsleft_p, 0);
         let ol2 = self.fb.ins().isub(ol, spent);
         self.fb.ins().store(tf(), ol2, self.env.opsleft_p, 0);
+        if self.count_native {
+            let c = self.fb.ins().load(I64, tf(), self.env.tier_counts, 0);
+            let c2 = self.fb.ins().iadd(c, spent);
+            self.fb.ins().store(tf(), c2, self.env.tier_counts, 0);
+        }
         (f2, ol2)
     }
 
@@ -1013,7 +1022,8 @@ pub(crate) fn emit_body(
     lyt: &Layout,
     fbc: &mut FunctionBuilderContext,
     ctx: &mut Context,
-) -> ModuleResult<()> {
+    count_native: bool,
+) -> ModuleResult<(usize, usize, usize, usize)> {
     let body_id = compile::BodyId::from(body as u32);
     let ops = decode_ops(chunks, bytes, body_id);
     let chunk = &chunks[body_id];
@@ -1041,6 +1051,19 @@ pub(crate) fn emit_body(
         module.define_data(id, &dd)?;
         id
     };
+    // A tier body normally receives the live counter vector through
+    // `BodyEnv`. The ABI also permits null there (no tier controller), so
+    // the counter update needs a harmless sink rather than a null store.
+    let count_sink = if count_native {
+        let id = module.declare_anonymous_data(true, false)?;
+        let mut dd = DataDescription::new();
+        dd.define(vec![0; 8].into());
+        dd.set_align(8);
+        module.define_data(id, &dd)?;
+        Some(id)
+    } else {
+        None
+    };
 
     module.clear_context(ctx);
     ctx.func.signature = body_sig.clone();
@@ -1051,6 +1074,7 @@ pub(crate) fn emit_body(
         .collect();
     let bodies_gv = module.declare_data_in_func(bodies_data, &mut ctx.func);
     let map_gv = module.declare_data_in_func(map_data, &mut ctx.func);
+    let count_sink_gv = count_sink.map(|id| module.declare_data_in_func(id, &mut ctx.func));
     // `CallDirect`'s inline fast path calls the callee's native body directly —
     // one FuncRef per distinct target the caller said is in this module.
     let call_refs: HashMap<u32, FuncRef> = ops
@@ -1140,6 +1164,7 @@ pub(crate) fn emit_body(
         base: Value::from_u32(0),
         nregs: Value::from_u32(0),
         bodies_tbl: Value::from_u32(0),
+        tier_counts: envf!(tier_native_counts),
     };
     let mut em = Em {
         fb,
@@ -1176,6 +1201,8 @@ pub(crate) fn emit_body(
         slot_f: StackSlot::from_u32(0),
         slot_b: StackSlot::from_u32(0),
         slot_c: StackSlot::from_u32(0),
+        count_native,
+        flush_sites: 0,
     };
     let mk_slot = |fb: &mut FunctionBuilder, size: u32| {
         fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3))
@@ -1231,6 +1258,14 @@ pub(crate) fn emit_body(
     em.env.base = base;
     em.env.nregs = nregs;
     em.env.bodies_tbl = tbl;
+    if count_native {
+        let raw = em.env.tier_counts;
+        let z = em.iconst(0);
+        let isnull = em.fb.ins().icmp(IntCC::Equal, raw, z);
+        let sink = em.fb.ins().symbol_value(I64, count_sink_gv.unwrap());
+        let base = em.fb.ins().select(isnull, sink, raw);
+        em.env.tier_counts = em.fb.ins().iadd_imm_s(base, (body * 8) as i64);
+    }
     em.fb.def_var(v_regs, regs0);
     let z64 = em.iconst(0);
     em.fb.def_var(v_cur_ip, z64);
@@ -1407,6 +1442,7 @@ pub(crate) fn emit_body(
     em.fb.seal_all_blocks();
     let fe_cfg = module.isa().frontend_config();
     em.fb.finalize(fe_cfg);
+    let info = (ops.len(), sh.int.len(), sh.float.len(), em.flush_sites);
     module.define_function(own_id, ctx).map_err(|e| {
         // surface verifier details — `ModuleError`'s Display hides them
         if let cranelift_module::ModuleError::Compilation(
@@ -1419,7 +1455,8 @@ pub(crate) fn emit_body(
             );
         }
         e
-    })
+    })?;
+    Ok(info)
 }
 
 impl Em<'_> {

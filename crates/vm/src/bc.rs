@@ -98,6 +98,10 @@ pub struct BodyEnv<'gc> {
     pub fuel: *mut usize,
     pub op_ip: *mut usize,
     pub out: *mut RtResult<Flow<'gc>>,
+    /// `state.tier_hot.native_counts.as_mut_ptr()`, or null when tiering is
+    /// absent/inert. Tier-compiled bodies add their settled op spend at
+    /// their own `BodyId` index; whole-program AOT bodies ignore it.
+    pub tier_native_counts: *mut u64,
 }
 
 /// The driver-facing ABI — see the `BodyFn` contract above. One param:

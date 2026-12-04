@@ -414,10 +414,19 @@ impl Vm {
         let counts = self
             .arena
             .mutate(|_, state| state.tier_hot.counts.borrow().clone());
+        let native_counts = self
+            .arena
+            .mutate(|_, state| state.tier_hot.native_counts.borrow().clone());
+        let interpreted_ops = counts.iter().sum();
+        let native_ops = native_counts.iter().sum();
         Some(crate::tier::Report {
             compiled: ctl.compiled.clone(),
             failed: ctl.failed.clone(),
             counts,
+            native_counts,
+            interpreted_ops,
+            native_ops,
+            total_ops: interpreted_ops + native_ops,
             compile_time_total: ctl.compile_time_total,
         })
     }
@@ -450,8 +459,9 @@ impl Vm {
             // empty counts mark the inert state — the dispatch loop reads
             // emptiness once per entry and never increments
             *state.tier_hot.counts.borrow_mut() = if inert { Vec::new() } else { vec![0; n] };
+            *state.tier_hot.native_counts.borrow_mut() = if inert { Vec::new() } else { vec![0; n] };
             state.tier_hot.dirty.set(false);
-            state.tier_hot.threshold.set(threshold);
+            state.tier_hot.threshold.set(threshold as u64);
         });
     }
 
@@ -480,11 +490,11 @@ impl Vm {
             let ctl = self.tier.as_mut().unwrap();
             let threshold = ctl.config.threshold;
             // hot, still-cold chunks, hottest first
-            let mut pending: Vec<(u32, usize)> = counts
+            let mut pending: Vec<(u64, usize)> = counts
                 .iter()
                 .enumerate()
                 .filter(|(i, c)| {
-                    **c >= threshold && ctl.state.get(*i) == Some(&crate::tier::SlotState::Cold)
+                    **c >= threshold as u64 && ctl.state.get(*i) == Some(&crate::tier::SlotState::Cold)
                 })
                 .map(|(i, c)| (*c, i))
                 .collect();
@@ -516,11 +526,30 @@ impl Vm {
                     Ok(compiled) => {
                         ctl.table[body] = Some(compiled.body);
                         ctl.state[body] = crate::tier::SlotState::Compiled;
+                        let shape = compiled.shape;
+                        let source = self.chunks[bid]
+                            .locs
+                            .iter()
+                            .find(|(_, loc)| !loc.is_synthetic())
+                            .map(|(_, loc)| *loc);
+                        let source_file = source.and_then(|loc| {
+                            self.sources
+                                .get(&loc.file_id)
+                                .map(|src| src.name().to_string())
+                        });
                         ctl.compiled.push(crate::tier::CompiledRecord {
                             body: bid,
                             code_size: compiled.code_size,
                             compile_time,
                             knobs,
+                            chunk_ops: shape.chunk_ops,
+                            registers: shape.registers,
+                            shadow_ints: shape.shadow_ints,
+                            shadow_floats: shape.shadow_floats,
+                            flush_sites: shape.flush_sites,
+                            name: self.chunk_names.get(&bid).cloned(),
+                            source,
+                            source_file,
                         });
                         ctl.keepalives.push(compiled.keepalive);
                         ctl.compile_time_total += compile_time;
@@ -1863,6 +1892,10 @@ fn run_dispatch_inner<'gc>(
                     fuel: &mut fuel,
                     op_ip: &mut op_ip,
                     out: slot.as_mut_ptr(),
+                    tier_native_counts: {
+                        let mut c = ctx.state().tier_hot.native_counts.borrow_mut();
+                        if c.is_empty() { std::ptr::null_mut() } else { c.as_mut_ptr() }
+                    },
                 };
                 // SAFETY: all pointers borrow live driver state; the BodyFn
                 // contract requires `*env.out` to be written before return.

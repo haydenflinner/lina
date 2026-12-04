@@ -394,6 +394,7 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
             &lyt,
             &mut fbc,
             &mut ctx,
+            false,
         )?;
     }
     module.finalize_definitions()?;
@@ -562,7 +563,7 @@ fn compile_one(
     let mut fbc = cranelift_frontend::FunctionBuilderContext::new();
     let mut ctx = module.make_context();
     let lyt = jit::layout();
-    emit::emit_body(
+    let shape = emit::emit_body(
         &mut module,
         chunks,
         bytes,
@@ -575,6 +576,7 @@ fn compile_one(
         &lyt,
         &mut fbc,
         &mut ctx,
+        true,
     )?;
     // the compiled-code size, read before finalization moves the memory
     let code_size = ctx
@@ -590,9 +592,17 @@ fn compile_one(
     // SAFETY: the emitted function implements exactly the extern "C" BodyFn
     // signature; the module moves into the keepalive and outlives it.
     let body_fn = unsafe { std::mem::transmute::<*const u8, BodyFn>(p) };
+    let chunk = &chunks[body];
     Ok(vm::tier::Compiled {
         body: body_fn,
         keepalive: Box::new(module),
         code_size,
+        shape: vm::tier::Shape {
+            chunk_ops: shape.0,
+            registers: chunk.regs,
+            shadow_ints: shape.1,
+            shadow_floats: shape.2,
+            flush_sites: shape.3,
+        },
     })
 }

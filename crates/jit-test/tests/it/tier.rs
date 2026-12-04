@@ -84,13 +84,35 @@ fn tier_up_mid_run() {
     for record in &report.compiled {
         let count = report.counts[record.body.index()];
         assert!(
-            count <= threshold + 1024,
+            count <= threshold as u64 + 1024,
             "body {} counted {count} ops — past threshold+FUEL, so it kept \
              dispatching interpreted after tier-up (or never went native)",
             record.body.index(),
         );
         assert!(record.code_size > 0, "compiled body {} has no code", record.body.index());
+        assert!(record.chunk_ops > 0, "compiled body {} has no op metadata", record.body.index());
+        assert!(record.registers > 0, "compiled body {} has no register metadata", record.body.index());
+        assert!(record.flush_sites > 0, "compiled body {} has no flush metadata", record.body.index());
     }
+    assert!(
+        report
+            .compiled
+            .iter()
+            .any(|record| report.native_counts[record.body.index()] > 0),
+        "no compiled body counted post-compile ops: {:?}",
+        report.native_counts
+    );
+    assert!(
+        report.native_ops > 100_000,
+        "the tiered 100k-iteration loop counted only {} native ops",
+        report.native_ops
+    );
+    assert!(
+        report.total_ops > 100_000,
+        "cumulative accounting counted only {} total ops",
+        report.total_ops
+    );
+    assert_eq!(report.total_ops, report.interpreted_ops + report.native_ops);
 }
 
 /// Everything the interpreter does must still be exactly what it does —
