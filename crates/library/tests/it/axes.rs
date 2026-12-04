@@ -63,14 +63,10 @@ fn a_rename_flips_the_glyph_with_the_word() {
     assert_eq!(test_runner::render("let v: px↕ = 50.0px↓;", "v.to(\"px\")"), "50.0");
     // `axis y (down, up)` makes `down` the negative end — `↑` spells the
     // word, so `50↑` claims the positive end instead
-    assert_eq!(
-        test_runner::render("axis y (down, up);\nlet v: px↕ = 50.0px↑;", "v.to(\"px\")"),
-        "50.0"
-    );
-    assert_eq!(
-        test_runner::render("axis y (down, up);\nlet v: px↕ = 50.0px↓;", "v.to(\"px\")"),
-        "-50.0"
-    );
+    assert!(test_runner::try_execute(
+        "axis y (down, up);\nlet v: px↕ = 50.0px↑;\nlet w: px↕ = 50.0px↓;\ncheck v.to(\"px\") == 50.0\ncheck w.to(\"px\") == -50.0"
+    )
+    .is_ok());
     // a renamed word with no glyph spells `@word`
     assert_eq!(
         test_runner::render("axis y (south, north);", "(50.0px@north).to(\"px\")"),
@@ -86,7 +82,9 @@ test_run!(
     "((2.0px↑) / (4.0px↓))" => "-0.5",
     "((2.0px↓) * (3.0px←)).to(\"px*px\")" => "-6.0",   // axes xor away, factors read positive-end
     "((2.0px↑) * (3.0px←)).to(\"px*px\")" => "6.0",
-    "(460.0px/s↑ * 0.5s).to(\"px\")" => "230.0",
+    // a product reads its arrow at the positive end: `↓` on y
+    "(460.0px/s↓ * 0.5s).to(\"px\")" => "230.0",
+    "(460.0px/s↑ * 0.5s).to(\"px\")" => "-230.0",
 );
 
 test_run!(
@@ -300,7 +298,7 @@ fn a_direction_with_a_glyph_spells_the_glyph() {
 // r[verify mimas.unit.tuple]
 test_run!(
     tuples_keep_each_slots_axis,
-    "let p: (px↔, px↕) = (3.0px, 4.0px↑)
+    "let p: (px↔, px↕) = (3.0px, 4.0px↓)
      let (a, b) = p
      let pts: [(px↔, px↕)] = [(1.0px, 2.0px), (3.0px, 4.0px)]",
     "p.0.to(\"px\")" => "3.0",
@@ -356,7 +354,7 @@ fn norm_literals_out_of_range_reject() {
 // r[verify mimas.tuple.axis]
 test_run!(
     axis_names_spell_tuple_slots,
-    "let p: (px↔, px↕) = (3.0px, 4.0px↑)
+    "let p: (px↔, px↕) = (3.0px, 4.0px↓)
      let t = (1.0, 2.0, 3.0, 4.0)",
     "p.x.to(\"px\")" => "3.0",
     "p.y.to(\"px\")" => "4.0",
