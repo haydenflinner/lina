@@ -778,3 +778,52 @@ fn arrows_keep_their_axes_and_edges() {
     rejected(&format!("{pre}let a = g[0→][1↓];"), "the outer list of a list of lists holds rows");
     rejected(&format!("{pre}let a = g[0↓][1↓];"), "a row of a list of lists holds columns");
 }
+
+// ---- the three measurement axes: space, time, cost ---------------------
+// The axes-kit decls (`host/web/lessons/axes-kit.mimas`): work, order and
+// attention as integer dims of their own, residency as `B*s`. Nothing
+// crosses a boundary without a named rate — the refusals below are the
+// ones the `parts/three-axes` page quotes.
+// r[verify mimas.unit.dimension]
+
+const AXES: &str = "unit jiffy: int;
+     unit tick: int;
+     unit attn: int;
+     unit Bs = 1B*1s;
+     fn wall(work: jiffy, period: s/jiffy) -> s { work * period }
+     fn billed(time: s, wage: usd/h) -> usd { time * wage }
+     fn metered(energy: J, price: usd/kWh) -> usd { energy * price }
+     fn residency(cap: B, time: s) -> Bs { cap * time }";
+
+test_run!(
+    // r[verify mimas.unit.declared] r[verify mimas.unit.dimension]
+    measurement_axes_cross_only_through_rates,
+    AXES,
+    "wall(18jiffy, 0.25s/jiffy)" => "4.5",
+    "wall(18jiffy, 0.25s/jiffy).to(\"ms\")" => "4500.0",
+    "billed(4.5s, 3600usd/h)" => "4.5",
+    "(metered(4kWh, 0.25usd/kWh) - 1usd).abs() < 1e-9usd" => "true",
+    "residency(32kB, 15s).to(\"Bs\")" => "480000.0",
+    "(19tick * 32kB).to(\"kB*tick\")" => "608.0",
+    // a tick rate lands residency in wall-time units
+    "(19tick * 32kB * 0.5s/tick).to(\"Bs\")" => "304000.0",
+);
+
+#[test]
+fn measurement_axes_refuse_silent_conversion() {
+    let pre = format!("{AXES}\n");
+    // inside an axis, between dims
+    rejected(&format!("{pre}let a = 3jiffy + 2s;"), "cannot add jiffy and time (s)");
+    rejected(&format!("{pre}let a = (3jiffy).to(\"s\");"), "cannot express jiffy in s");
+    rejected(&format!("{pre}let a = 3tick + 2s;"), "cannot add tick and time (s)");
+    rejected(&format!("{pre}let a = 3tick + 2jiffy;"), "cannot add tick and jiffy");
+    // across axes
+    rejected(&format!("{pre}let a = 5usd + 3s;"), "cannot add money (usd) and time (s)");
+    rejected(&format!("{pre}let a = 3attn + 2usd;"), "cannot add attn and money (usd)");
+    rejected(&format!("{pre}let a = 5usd + 3J;"), "cannot add money (usd) and energy (J)");
+    rejected(&format!("{pre}let a = 3B + 4s;"), "cannot add data (B) and time (s)");
+    // a tick is an ordering, not an index and not a duration
+    rejected(&format!("{pre}let a = 2tick + 1index;"), "cannot add tick and index");
+    // a rate written the wrong way round can't accidentally invert
+    rejected(&format!("{pre}let a = wall(18jiffy, 0.25jiffy/s);"), "argument `period` of `wall`");
+}
