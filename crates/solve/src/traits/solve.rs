@@ -4417,8 +4417,8 @@ impl Solve for Ident {
     }
 }
 
-/// Look through the coverage probes' value argument. These probes return
-/// that argument unchanged; instrumentation injects them around decisions,
+/// Look through the coverage probes' value argument. `cov::dec` returns
+/// its decision value unchanged; instrumentation injects it around decisions,
 /// and the wrapper must not hide the null test used for narrowing.
 fn cov_probe_transparent(mut condition: &Expr) -> &Expr {
     loop {
@@ -4429,10 +4429,7 @@ fn cov_probe_transparent(mut condition: &Expr) -> &Expr {
             return condition;
         };
         let cov = matches!(left.kind(), ExprKind::Ident(id) if id.lexeme == "cov");
-        let identity = matches!(
-            right.lexeme.as_str(),
-            "pass" | "lhs" | "rhs" | "cond" | "cmp" | "dec"
-        );
+        let identity = matches!(right.lexeme.as_str(), "dec");
         if !cov || !identity {
             return condition;
         }
