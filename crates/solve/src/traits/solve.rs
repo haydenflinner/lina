@@ -847,7 +847,10 @@ fn union_pact_method(
         .into());
     }
     let ty = solver.instantiate_pact_fn(&header, lhs);
-    let member = solver.pact_members.get(&(pid, ident.lexeme.clone())).copied();
+    let member = solver
+        .pact_members
+        .get(&(pid, ident.lexeme.clone()))
+        .copied();
     solver.note(ident, ty.clone(), member);
     solver.union_method_calls.insert(
         call_id,
@@ -1737,10 +1740,10 @@ fn callable_args(solver: &Solver, ty: &Ty, call: &Call, location: Location) -> O
             .get("call")
             .and_then(|f| solver.member_pact.get(&f.dec))
             .is_some_and(is_callable),
-        Ty::Param(p) => solver
-            .param_bounds
-            .get(p)
-            .is_some_and(|bs| bs.iter().any(|b| solver.pact_closure(*b).iter().any(is_callable))),
+        Ty::Param(p) => solver.param_bounds.get(p).is_some_and(|bs| {
+            bs.iter()
+                .any(|b| solver.pact_closure(*b).iter().any(is_callable))
+        }),
         _ => false,
     };
     if !ok || call.arguments.iter().any(|a| a.name.is_some()) {
@@ -1781,7 +1784,10 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         } else {
             parse::AtomPayload::Positional(this.arguments.iter().map(|a| a.value.clone()).collect())
         };
-        let atom = Expr::new(ExprKind::Atom(parse::Atom::new(ident.clone(), payload)), location);
+        let atom = Expr::new(
+            ExprKind::Atom(parse::Atom::new(ident.clone(), payload)),
+            location,
+        );
         solver.record_hints.insert(atom.id(), Ty::adt(eid));
         let ty = atom.query(solver)?;
         solver.rewrites.insert(id, atom);
@@ -1812,7 +1818,10 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                         }),
                         at,
                     ),
-                    arguments: vec![Argument { name: None, value: packed }],
+                    arguments: vec![Argument {
+                        name: None,
+                        value: packed,
+                    }],
                 }),
                 at,
             );
@@ -2375,7 +2384,11 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         // methods win over same-named fields at call sites -- Access::Dot is field-first
         // for value reads, so short-circuit here to make the builder pattern work
         // (`s.power(5)` where `power` is also a field).
-        fn method_intercept(call: &Call, call_id: NodeId, solver: &mut Solver) -> Result<Option<Ty>> {
+        fn method_intercept(
+            call: &Call,
+            call_id: NodeId,
+            solver: &mut Solver,
+        ) -> Result<Option<Ty>> {
             let ExprKind::Access(Access::Dot { left, right, kind }) = call.left.kind() else {
                 return Ok(None);
             };
@@ -3245,7 +3258,8 @@ impl Solve for Equality {
                 i.lexeme.starts_with(|c: char| c.is_uppercase()) && solver.ribs.resolve(i).is_none()
             }
             ExprKind::Call(c) => c.left.as_ident().is_some_and(|i| {
-                i.lexeme.starts_with(|ch: char| ch.is_uppercase()) && solver.ribs.resolve(i).is_none()
+                i.lexeme.starts_with(|ch: char| ch.is_uppercase())
+                    && solver.ribs.resolve(i).is_none()
             }),
             _ => false,
         };
@@ -4403,6 +4417,32 @@ impl Solve for Ident {
     }
 }
 
+/// Look through the coverage probes' value argument. These probes return
+/// that argument unchanged; instrumentation injects them around decisions,
+/// and the wrapper must not hide the null test used for narrowing.
+fn cov_probe_transparent(mut condition: &Expr) -> &Expr {
+    loop {
+        let ExprKind::Call(call) = condition.kind() else {
+            return condition;
+        };
+        let ExprKind::Access(Access::DoubleColon { left, right }) = call.left.kind() else {
+            return condition;
+        };
+        let cov = matches!(left.kind(), ExprKind::Ident(id) if id.lexeme == "cov");
+        let identity = matches!(
+            right.lexeme.as_str(),
+            "pass" | "lhs" | "rhs" | "cond" | "cmp" | "dec"
+        );
+        if !cov || !identity {
+            return condition;
+        }
+        let Some(last) = call.arguments.last() else {
+            return condition;
+        };
+        condition = &last.value;
+    }
+}
+
 /// Read `x == null` / `x != null` as a narrowing test on a stable local.
 /// r[impl mimas.union.narrow.null]
 /// Null is not a union member, so this stays separate from `is`: the useful
@@ -4414,11 +4454,13 @@ fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)
     if !matches!(eq.op, EqualityOp::Equal | EqualityOp::NotEqual) {
         return None;
     }
-    let left_null = matches!(eq.left.kind(), ExprKind::Literal(Literal::Null));
-    let right_null = matches!(eq.right.kind(), ExprKind::Literal(Literal::Null));
+    let left = cov_probe_transparent(&eq.left);
+    let right = cov_probe_transparent(&eq.right);
+    let left_null = matches!(left.kind(), ExprKind::Literal(Literal::Null));
+    let right_null = matches!(right.kind(), ExprKind::Literal(Literal::Null));
     let value = match (left_null, right_null) {
-        (true, false) => &eq.right,
-        (false, true) => &eq.left,
+        (true, false) => right,
+        (false, true) => left,
         _ => return None,
     };
     let ident = value.as_ident()?;
@@ -4448,6 +4490,7 @@ fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)
 /// proves both sides false when false but nothing single-sided when true.
 /// Negation swaps the outcome. r[impl mimas.union.narrow]
 fn condition_narrows(solver: &Solver, condition: &Expr, truth: bool) -> Vec<(DecId, Ty)> {
+    let condition = cov_probe_transparent(condition);
     match condition.kind() {
         ExprKind::Grouping(group) => condition_narrows(solver, &group.inner, truth),
         ExprKind::Unary(unary) if unary.op == UnaryOp::Not => {
@@ -4505,9 +4548,7 @@ impl Solve for If {
         solver.control_flow.enter();
         let positive_ty = self.main_body.query(solver)?;
         let positive = solver.control_flow.exit();
-        solver
-            .active_narrows
-            .truncate(positive_narrow_len);
+        solver.active_narrows.truncate(positive_narrow_len);
 
         // Ensure the branches match, or coercse an option.
         let (ty, negative) = if let Some(else_expr) = self.else_expr.as_ref() {
@@ -4542,9 +4583,7 @@ impl Solve for If {
                 positive_ty.clone()
             };
             let flow = solver.control_flow.exit();
-            solver
-                .active_narrows
-                .truncate(negative_narrow_len);
+            solver.active_narrows.truncate(negative_narrow_len);
             (ty, flow)
         } else {
             // If there's no else then the main body must be ()
