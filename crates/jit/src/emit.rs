@@ -999,6 +999,14 @@ pub(crate) fn decode_ops(
     out
 }
 
+/// Static emission facts the tier report carries back to the controller.
+pub(crate) struct EmitShape {
+    pub(crate) chunk_ops: usize,
+    pub(crate) shadow_ints: usize,
+    pub(crate) shadow_floats: usize,
+    pub(crate) flush_sites: usize,
+}
+
 /// Compile `chunks[body]` into `ctx.func` and define it as `own_id`.
 ///
 /// `direct` is the set of `CallDirect` targets the inline fast path may
@@ -1023,7 +1031,7 @@ pub(crate) fn emit_body(
     fbc: &mut FunctionBuilderContext,
     ctx: &mut Context,
     count_native: bool,
-) -> ModuleResult<(usize, usize, usize, usize)> {
+) -> ModuleResult<EmitShape> {
     let body_id = compile::BodyId::from(body as u32);
     let ops = decode_ops(chunks, bytes, body_id);
     let chunk = &chunks[body_id];
@@ -1442,7 +1450,12 @@ pub(crate) fn emit_body(
     em.fb.seal_all_blocks();
     let fe_cfg = module.isa().frontend_config();
     em.fb.finalize(fe_cfg);
-    let info = (ops.len(), sh.int.len(), sh.float.len(), em.flush_sites);
+    let info = EmitShape {
+        chunk_ops: ops.len(),
+        shadow_ints: sh.int.len(),
+        shadow_floats: sh.float.len(),
+        flush_sites: em.flush_sites,
+    };
     module.define_function(own_id, ctx).map_err(|e| {
         // surface verifier details — `ModuleError`'s Display hides them
         if let cranelift_module::ModuleError::Compilation(

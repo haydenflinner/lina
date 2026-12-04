@@ -598,11 +598,11 @@ fn compile_one(
         keepalive: Box::new(module),
         code_size,
         shape: vm::tier::Shape {
-            chunk_ops: shape.0,
+            chunk_ops: shape.chunk_ops,
             registers: chunk.regs,
-            shadow_ints: shape.1,
-            shadow_floats: shape.2,
-            flush_sites: shape.3,
+            shadow_ints: shape.shadow_ints,
+            shadow_floats: shape.shadow_floats,
+            flush_sites: shape.flush_sites,
         },
     })
 }
