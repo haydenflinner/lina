@@ -420,6 +420,7 @@ impl Vm {
         let interpreted_ops = counts.iter().sum();
         let native_ops = native_counts.iter().sum();
         Some(crate::tier::Report {
+            inert: ctl.inert,
             compiled: ctl.compiled.clone(),
             failed: ctl.failed.clone(),
             counts,

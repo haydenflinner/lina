@@ -8,8 +8,10 @@
 //! - **Hotness detection** lives in the dispatch loop's interpreted lane:
 //!   one saturating increment of the top frame's per-chunk counter per op
 //!   (the same cost shape as the `Trace` fixture's per-op tick, which is
-//!   already unconditional). Compiled bodies never count — they no longer
-//!   dispatch per op, and they are already native.
+//!   already unconditional). Compiled bodies never increment those hotness
+//!   counters — they no longer dispatch per op, and they are already
+//!   native. They do settle a separate post-tier-up op count for the
+//!   economics report.
 //! - **The trigger** is a batch boundary. `run`/`run_frame` dispatch in
 //!   FUEL-sized batches; between batches the Vm scans the counters (only
 //!   when the dirty flag says one crossed), compiles the hot chunks
@@ -208,6 +210,9 @@ pub struct CompiledRecord {
 /// tests, benches and the devlog.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// Generator use made tiering inert for this program. In that state
+    /// the op totals are zero because dispatch deliberately skips counting.
+    pub inert: bool,
     /// Chunks compiled so far, in compile order.
     pub compiled: Vec<CompiledRecord>,
     /// Chunks whose compile failed (they stay interpreted; not retried).

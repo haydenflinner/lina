@@ -1263,8 +1263,8 @@ pub(crate) fn emit_body(
         let z = em.iconst(0);
         let isnull = em.fb.ins().icmp(IntCC::Equal, raw, z);
         let sink = em.fb.ins().symbol_value(I64, count_sink_gv.unwrap());
-        let base = em.fb.ins().select(isnull, sink, raw);
-        em.env.tier_counts = em.fb.ins().iadd_imm_s(base, (body * 8) as i64);
+        let indexed = em.fb.ins().iadd_imm_s(raw, (body * 8) as i64);
+        em.env.tier_counts = em.fb.ins().select(isnull, sink, indexed);
     }
     em.fb.def_var(v_regs, regs0);
     let z64 = em.iconst(0);
