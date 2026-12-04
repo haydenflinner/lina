@@ -326,15 +326,21 @@ fn cap_shadows(sh: &mut Sh, cap: Option<usize>) {
     let Some(cap) = cap else {
         return;
     };
-    let mut all: Vec<u32> = sh.int.iter().chain(sh.float.iter()).copied().collect();
-    all.sort_unstable();
-    all.dedup();
-    if all.len() <= cap {
+    if sh.int.len() + sh.float.len() <= cap {
         return;
     }
-    let keep: HashSet<u32> = all.into_iter().take(cap).collect();
-    sh.int.retain(|r| keep.contains(r));
-    sh.float.retain(|r| keep.contains(r));
+    // Cap writeback entries, not just distinct registers: a DynCheck register
+    // can in principle carry both shadow kinds and then costs two writebacks.
+    let mut all: Vec<(u32, bool)> = sh
+        .int
+        .iter()
+        .map(|r| (*r, true))
+        .chain(sh.float.iter().map(|r| (*r, false)))
+        .collect();
+    all.sort_unstable();
+    let keep: HashSet<(u32, bool)> = all.into_iter().take(cap).collect();
+    sh.int.retain(|r| keep.contains(&(*r, true)));
+    sh.float.retain(|r| keep.contains(&(*r, false)));
 }
 
 /// Immutable body-wide values: the `BodyFn` env pointer, the fields loaded
