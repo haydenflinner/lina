@@ -1016,7 +1016,7 @@ impl<'a> Pass<'a> {
             // `top = 240.0px`, `top + 34.0px↑` is 206 and `top + 34.0px↓`
             // is 274, and `300.0px + 50.0px↑` is 250. An index position
             // never re-reads by negation
-            // (r[impl mimas.unit.direction.endless])
+            // (r[impl mimas.unit.direction.endless-sum])
             let positions = lq.is_position() || rq.is_position();
             let neg_l = !positions && le.is_some() && Dim::neg_end_over_endless(*lq, *rq);
             let neg_r = !positions && re.is_some() && Dim::neg_end_over_endless(*rq, *lq);

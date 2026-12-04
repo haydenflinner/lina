@@ -178,7 +178,7 @@ fn a_computed_endless_value_names_its_direction() {
 // it converts: a `↓` displacement adds and a `↑` one subtracts. The old
 // rule let the end-less side adopt the arrow, and `top + 34.0px↓` (y up
 // then) read as −274 in a plain `px↕` slot, with no message.
-// r[verify mimas.unit.direction.endless]
+// r[verify mimas.unit.direction.endless-sum]
 test_run!(
     an_endless_position_takes_a_displacement_by_its_arrow,
     "fn at(y: px↕) -> px↕ { y }
