@@ -468,17 +468,16 @@ impl Vm {
 
     /// Exact decoded-op count for one chunk. Decoding one candidate at a
     /// batch boundary is cheap next to even a rejected cranelift compile.
-    fn chunk_op_count(&self, body: BodyId) -> usize {
-        let chunk = &self.chunks[body];
-        let end = self
-            .chunks
+    fn chunk_op_count(chunks: &IdVec<BodyId, compile::Chunk>, bytes: &[u8], body: BodyId) -> usize {
+        let chunk = &chunks[body];
+        let end = chunks
             .iter()
             .map(|(_, c)| c.offset)
             .filter(|o| *o > chunk.offset)
             .min()
-            .unwrap_or(self.code.bytes.len());
+            .unwrap_or(bytes.len());
         let mut decoder = compile::Decoder {
-            bytes: self.code.bytes.clone(),
+            bytes: bytes.to_vec(),
             ip: chunk.offset,
         };
         let mut n = 0;
@@ -529,7 +528,7 @@ impl Vm {
             }
             for (ops, body) in pending {
                 let bid = BodyId::from(body as u32);
-                let chunk_ops = self.chunk_op_count(bid);
+                let chunk_ops = Self::chunk_op_count(&self.chunks, &self.code.bytes, bid);
                 let chunk = &self.chunks[bid];
                 let mut refuse = Vec::new();
                 if let Some(max) = ctl.config.admission.max_chunk_ops {
