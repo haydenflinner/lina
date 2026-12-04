@@ -188,16 +188,16 @@ impl Dim {
 
     /// A dimensionless quantity along one axis slot -- what a direction word tags.
     /// Slot values: 0 absent, 1 an unsigned axis tag (`↔`/`↕`), +2 the positive
-    /// end (`→`/`↑`), −2 the negative end (`←`/`↓`).
+    /// end (`→`/`↓`), −2 the negative end (`←`/`↑`).
     pub const fn axis(slot: usize) -> Dim {
         let mut e = [0i8; N];
         e[AXIS0 + slot] = 1;
         Dim(e)
     }
 
-    /// The signed end of an axis slot: `→`/`↑`/`⊗`/`⏩` are +2, `←`/`↓`/`⊙`/`⏪`
-    /// are −2. A direction *claim* on a type — `wpx↓` is world y measured
-    /// down-positive — where `axis()`'s unsigned tag accepts either
+    /// The signed end of an axis slot: `→`/`↓`/`⊗`/`⏩` are +2, `←`/`↑`/`⊙`/`⏪`
+    /// are −2. A direction *claim* on a type — `wpx↑` is world y measured
+    /// up-positive — where `axis()`'s unsigned tag accepts either
     /// convention. Opposite-signed scalars convert by negating the value;
     /// unsigned and absent sides still adopt.
     // r[impl mimas.unit.direction.signed]
@@ -236,8 +236,8 @@ impl Dim {
     /// `got`'s value must negate to land in `want`'s convention: a
     /// value is stored reading its positive end wherever the slot
     /// doesn't claim the negative one, so the sign flips iff exactly
-    /// one side claims it — `40↓` under `wpx`, `wpx↕` or `wpx↑` is −40;
-    /// an unsigned value into a `wpx↓` slot is too.
+    /// one side claims it — `40↑` under `wpx`, `wpx↕` or `wpx↓` is −40;
+    /// an unsigned value into a `wpx↑` slot is too.
     pub fn sign_flip(want: Dim, got: Dim) -> bool {
         (0..MAX_AXES).any(|i| {
             let (w, g) = (want.0[AXIS0 + i], got.0[AXIS0 + i]);
@@ -246,7 +246,7 @@ impl Dim {
     }
 
     /// `want` claims the negative end of a slot where `got` claims no
-    /// end at all — an untagged or `↕` value bound for a `wpx↓` slot.
+    /// end at all — an untagged or `↕` value bound for a `wpx↑` slot.
     /// The checker lets a quantity literal adopt that end as written
     /// and refuses a computed value, which reads its positive end.
     pub fn neg_end_over_endless(want: Dim, got: Dim) -> bool {
@@ -343,7 +343,7 @@ impl Dim {
     }
 
     /// `x`, `y`, `x·y` -- the axes this is along, by name. A signed slot
-    /// names its end: `y↑` reads "up-positive y".
+    /// names its end: `y↓` reads "down-positive y".
     pub fn along(&self) -> String {
         (0..MAX_AXES)
             .filter(|i| self.0[AXIS0 + i] != 0)
@@ -517,7 +517,7 @@ impl Dim {
     /// item. A list starts at its top or its left edge, so `↓` and `→`
     /// count from the start (r[impl mimas.index.arrow]).
     pub fn from_end(&self) -> bool {
-        self.is_position() && (self.0[AXIS0 + 1] == 2 || self.0[AXIS0] == -2)
+        self.is_position() && (self.0[AXIS0 + 1] == -2 || self.0[AXIS0] == -2)
     }
 
     /// Whether this is an integer unit: `index`, `row`, `col`, or a base a
@@ -1037,12 +1037,14 @@ fn declare_kind(name: &str, spec: Option<(Dim, f64)>, int: bool) -> Result<(Dim,
 }
 
 /// The builtin axes: name, negative direction word, positive direction word,
-/// and the glyphs for the axis and its two directions. `y` is up-positive —
-/// every coordinate a Mimas program sees (game prims, mouse, squish) is —
+/// and the glyphs for the axis and its two directions. `y` is down-positive,
+/// as on a screen: every coordinate a Mimas program sees (game prims, the
+/// mouse, a touch, squish) has its origin at the top left and grows down.
 /// `z` is into the screen; `t` is time.
+// r[impl mimas.unit.direction.postfix]
 const BUILTIN_AXIS: [(&str, &str, &str, Option<&str>, &str, &str); BUILTIN_AXES] = [
     ("x", "left", "right", Some("↔"), "←", "→"),
-    ("y", "down", "up", Some("↕"), "↓", "↑"),
+    ("y", "up", "down", Some("↕"), "↑", "↓"),
     ("z", "outward", "inward", None, "⊙", "⊗"),
     ("t", "earlier", "later", None, "⏪", "⏩"),
 ];
@@ -1770,10 +1772,10 @@ mod dir_tests {
     #[test]
     fn directions_resolve() {
         // a direction is a signed claim on its axis's end
-        assert_eq!(direction("up"), Some((Dim::axis_dir(1, false), false)));
-        assert_eq!(direction("down"), Some((Dim::axis_dir(1, true), true)));
-        assert_eq!(direction("↑"), Some((Dim::axis_dir(1, false), false)));
-        assert_eq!(direction("↓"), Some((Dim::axis_dir(1, true), true)));
+        assert_eq!(direction("up"), Some((Dim::axis_dir(1, true), true)));
+        assert_eq!(direction("down"), Some((Dim::axis_dir(1, false), false)));
+        assert_eq!(direction("↑"), Some((Dim::axis_dir(1, true), true)));
+        assert_eq!(direction("↓"), Some((Dim::axis_dir(1, false), false)));
         assert_eq!(direction("→"), Some((Dim::axis_dir(0, false), false)));
         assert_eq!(direction("bogus"), None);
     }
@@ -1782,24 +1784,25 @@ mod dir_tests {
     #[test]
     fn signed_axes_agree_convert_and_print() {
         let (up, dn, any) = (
-            WORLD_PX.mul(Dim::axis_dir(1, false)),
             WORLD_PX.mul(Dim::axis_dir(1, true)),
+            WORLD_PX.mul(Dim::axis_dir(1, false)),
             WORLD_PX.mul(Dim::axis(1)),
         );
 
         // same end and unsigned-vs-signed meet; opposite ends don't —
-        // a scalar converts instead (`x↓ + y↑` negates the `↓` side)
+        // a scalar converts instead (`x↓ + y↑` negates the `↑` side:
+        // y is down-positive, so `↑` is the negative end)
         assert!(Dim::agree(up, up));
         assert!(Dim::agree(up, any));
         assert!(Dim::agree(any, dn));
         assert!(!Dim::agree(up, dn));
         assert!(Dim::sign_convertible(up, dn));
-        assert!(Dim::sign_opposed(dn, up));
-        assert!(!Dim::sign_opposed(up, dn));
+        assert!(Dim::sign_opposed(up, dn));
+        assert!(!Dim::sign_opposed(dn, up));
 
         // opposite ends are still *different* conventions, not just
         // different tags: `wpx↓` can't meet `spx↓` across the seam
-        let spx_dn = SCREEN_PX.mul(Dim::axis_dir(1, true));
+        let spx_dn = SCREEN_PX.mul(Dim::axis_dir(1, false));
         assert!(!Dim::sign_convertible(dn, spx_dn));
         // and the ends disagree cross-axis: `wpx↑` never meets `wpx→`
         let right = WORLD_PX.mul(Dim::axis_dir(0, false));
@@ -1809,27 +1812,27 @@ mod dir_tests {
         assert_eq!(Dim::absorb(any, dn), dn);
         assert_eq!(Dim::absorb(up, any), up);
         // an axis an end doesn't claim is kept (`x↕` + `y↓` claim ≠ clobber)
-        assert_eq!(Dim::axis_dir(1, true).with_axes(any), dn);
+        assert_eq!(Dim::axis_dir(1, false).with_axes(any), dn);
 
         // `sheet` is a base of its own, outside the pixel family
-        let sheet_dn = SHEET.mul(Dim::axis_dir(1, true));
+        let sheet_dn = SHEET.mul(Dim::axis_dir(1, false));
         assert_eq!(parse("sheet↓"), Some((sheet_dn, 1.0)));
         assert_eq!(sheet_dn.name(), "sheet↓");
         for px in PIXEL_UNITS {
             assert!(!Dim::agree(SHEET, px));
-            assert!(!Dim::sign_convertible(sheet_dn, px.mul(Dim::axis_dir(1, false))));
+            assert!(!Dim::sign_convertible(sheet_dn, px.mul(Dim::axis_dir(1, true))));
         }
         // a no-end value bound for a negative-end slot is its own case
-        assert!(Dim::neg_end_over_endless(dn, any));
-        assert!(Dim::neg_end_over_endless(dn, WORLD_PX));
-        assert!(!Dim::neg_end_over_endless(dn, up));
-        assert!(!Dim::neg_end_over_endless(up, any));
+        assert!(Dim::neg_end_over_endless(up, any));
+        assert!(Dim::neg_end_over_endless(up, WORLD_PX));
+        assert!(!Dim::neg_end_over_endless(up, dn));
+        assert!(!Dim::neg_end_over_endless(dn, any));
 
         // annotations and prose spell the end, not the axis
         assert_eq!(dn.name(), "wpx↓");
         assert_eq!(up.name(), "wpx↑");
         assert_eq!(parse("wpx↓"), Some((dn, 1.0)));
-        assert_eq!(parse("px@down"), Some((PIXELS.mul(Dim::axis_dir(1, true)), 1.0)));
+        assert_eq!(parse("px@down"), Some((PIXELS.mul(Dim::axis_dir(1, false)), 1.0)));
         assert_eq!(parse("spx↕"), Some((SCREEN_PX.mul(Dim::axis(1)), 1.0)));
     }
 }

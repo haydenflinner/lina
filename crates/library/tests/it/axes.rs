@@ -10,6 +10,9 @@
 //! unsigned; `x@word` spells a direction with no glyph (`5usd@in`).
 //! `+ - < ==` need agreeing axes (an untagged side adopts); `* /` xor them
 //! and read every signed factor at its positive end.
+//! y is down-positive, as on a screen: `↓` is its positive end and `↑`
+//! its negative end, so a `px↑` value negates where it lands in a plain
+//! `px↕` slot. A computed value with no end reads the positive end too.
 //! See the units book page and `plan.md` in the host repo.
 
 use crate::test_runner;
@@ -55,15 +58,18 @@ test_run!(
 // r[verify mimas.unit.axis]
 #[test]
 fn a_rename_flips_the_glyph_with_the_word() {
-    // `axis y (up, down)` makes `up` the negative end — `↑` spells the
-    // word, so `50↑` claims that end's convention instead
+    // y is down-positive: "50 up" in a plain `px↕` slot is −50
+    assert_eq!(test_runner::render("let v: px↕ = 50.0px↑;", "v.to(\"px\")"), "-50.0");
+    assert_eq!(test_runner::render("let v: px↕ = 50.0px↓;", "v.to(\"px\")"), "50.0");
+    // `axis y (down, up)` makes `down` the negative end — `↑` spells the
+    // word, so `50↑` claims the positive end instead
     assert_eq!(
-        test_runner::render("axis y (up, down);", "(50.0px↑).to(\"px↓\")"),
-        "-50.0"
+        test_runner::render("axis y (down, up);\nlet v: px↕ = 50.0px↑;", "v.to(\"px\")"),
+        "50.0"
     );
     assert_eq!(
-        test_runner::render("axis y (up, down);", "(50.0px↓).to(\"px\")"),
-        "50.0"
+        test_runner::render("axis y (down, up);\nlet v: px↕ = 50.0px↓;", "v.to(\"px\")"),
+        "-50.0"
     );
     // a renamed word with no glyph spells `@word`
     assert_eq!(
@@ -78,7 +84,8 @@ test_run!(
      let x: px↔ = 40.0px↔;",
     "(x + BALL).to(\"px\")" => "58.0",
     "((2.0px↑) / (4.0px↓))" => "-0.5",
-    "((2.0px↑) * (3.0px←)).to(\"px*px\")" => "-6.0",   // axes xor away, factors read positive-end
+    "((2.0px↓) * (3.0px←)).to(\"px*px\")" => "-6.0",   // axes xor away, factors read positive-end
+    "((2.0px↑) * (3.0px←)).to(\"px*px\")" => "6.0",
     "(460.0px/s↑ * 0.5s).to(\"px\")" => "230.0",
 );
 
@@ -88,7 +95,9 @@ test_run!(
      fn paddle(top: px↕) -> px↕ { top + 110.0px↓ }
      axis flow (out, in);
      fn pay(bal: usd@flow, amt: usd@flow) -> usd@flow { bal + amt }",
-    "drop(300.0px↕, 20.0px↑).to(\"px\")" => "320.0",
+    // y is down-positive: 20 up from 300 is 280
+    "drop(300.0px↕, 20.0px↑).to(\"px\")" => "280.0",
+    "drop(300.0px↕, 20.0px↓).to(\"px\")" => "320.0",
     "paddle(10.0px).to(\"px↓\")" => "120.0",
     "pay(10usd@in, 4usd@out).to(\"usd\")" => "6.0",
 );
@@ -106,10 +115,11 @@ test_run!(
     "rise((40.0wpx↓)↑).to(\"wpx\")" => "-40.0",
     "fall((40.0wpx↑)↓).to(\"wpx\")" => "-40.0",
     // an unsigned slot takes any convention, reading it positive-end:
-    // "40 down" arrives as −40
-    "slide(40.0wpx↓).to(\"wpx\")" => "-40.0",
-    // and a `↕`-written value claims an end at the boundary
-    "rise(u).to(\"wpx\")" => "8.0",
+    // "40 up" arrives as −40, "40 down" as 40
+    "slide(40.0wpx↑).to(\"wpx\")" => "-40.0",
+    "slide(40.0wpx↓).to(\"wpx\")" => "40.0",
+    // and a `↕`-written value claims the positive end at the boundary
+    "fall(u).to(\"wpx\")" => "8.0",
     "rise(base + (40.0wpx↓)↑).to(\"wpx\")" => "60.0",
 );
 
@@ -144,23 +154,53 @@ fn opposite_ends_never_mix_unwritten() {
 // r[verify mimas.unit.direction.endless]
 test_run!(
     a_literal_adopts_a_negative_end_slot,
-    "fn down(y: sheet↓) -> sheet↓ { y }
-     let h = 3.0sheet",
-    "down(20.0sheet).to(\"sheet↓\")" => "20.0",
-    "down(-20.0sheet).to(\"sheet↓\")" => "-20.0",
-    "down((h)↓).to(\"sheet↓\")" => "3.0",
-    "down((h↑)↓).to(\"sheet↓\")" => "-3.0",
+    "fn up(y: px↑) -> px↑ { y }
+     let h = 3.0px",
+    "up(20.0px).to(\"px↑\")" => "20.0",
+    "up(-20.0px).to(\"px↑\")" => "-20.0",
+    "up((h)↑).to(\"px↑\")" => "3.0",
+    "up((h↓)↑).to(\"px↑\")" => "-3.0",
 );
 
 // r[verify mimas.unit.direction.endless]
 #[test]
 fn a_computed_endless_value_names_its_direction() {
-    let src = "fn down(y: sheet↓) -> sheet↓ { y }\nlet h = 3.0sheet;\nlet a = down(h);";
+    let src = "fn up(y: px↑) -> px↑ { y }\nlet h = 3.0px;\nlet a = up(h);";
     rejected(src, "which claims no");
-    rejected(src, "`(v↑)↓`");
-    // an up-positive slot takes it as it stands: no end means `↑`
-    assert!(test_runner::try_execute("fn up(y: px↑) -> px↑ { y }\nlet h = 3.0px;\nlet a = up(h);").is_ok());
+    rejected(src, "`(v↓)↑`");
+    // a down-positive slot takes it as it stands: no end means `↓`
+    assert!(test_runner::try_execute("fn down(y: px↓) -> px↓ { y }\nlet h = 3.0px;\nlet a = down(h);").is_ok());
+    // the sheet's y grows down too, so a computed sheet y passes
+    assert!(test_runner::try_execute("fn down(y: sheet↓) -> sheet↓ { y }\nlet h = 3.0sheet;\nlet a = down(h);").is_ok());
 }
+
+// A computed value with no end reads its positive end, so an arrow beside
+// it converts: a `↓` displacement adds and a `↑` one subtracts. The old
+// rule let the end-less side adopt the arrow, and `top + 34.0px↓` (y up
+// then) read as −274 in a plain `px↕` slot, with no message.
+// r[verify mimas.unit.direction.endless]
+test_run!(
+    an_endless_position_takes_a_displacement_by_its_arrow,
+    "fn at(y: px↕) -> px↕ { y }
+     fn at_x(x: px↔) -> px↔ { x }
+     let top = 240.0px
+     let left = 100.0px
+     let lift = 34.0px↑",
+    "at(top + 34.0px↓).to(\"px\")" => "274.0",
+    "at(top + 34.0px↑).to(\"px\")" => "206.0",
+    "at(top - 34.0px↑).to(\"px\")" => "274.0",
+    "at(34.0px↑ + top).to(\"px\")" => "206.0",
+    "at(top + lift).to(\"px\")" => "206.0",
+    "at(top + 2.0 * lift).to(\"px\")" => "172.0",
+    "at_x(left + 5.0px←).to(\"px\")" => "95.0",
+    "at_x(left + 5.0px→).to(\"px\")" => "105.0",
+    // a literal with no end reads the positive end too: 5 down from 34 up
+    "(lift + 5.0px).to(\"px↑\")" => "29.0",
+    "at(300.0px + 50.0px↑).to(\"px\")" => "250.0",
+    // and an `if` whose arms disagree only that way converts the same way
+    "at(if true { top } else { lift }).to(\"px\")" => "240.0",
+    "at(if false { top } else { lift }).to(\"px\")" => "-34.0",
+);
 
 // r[verify mimas.unit.sheet]
 #[test]

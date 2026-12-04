@@ -884,10 +884,10 @@ impl<'a> Pass<'a> {
         }
         // a value that claims no end reads its positive end. A quantity
         // literal is written in the slot's own terms, so it adopts a
-        // negative-end slot as it stands (`20.0sheet` into `sheet↓` is
-        // 20 down); a computed one refuses there and names the claim to
+        // negative-end slot as it stands (`20.0px` into `px↑` is
+        // 20 up); a computed one refuses there and names the claim to
         // write. Into a slot that claims no end, a signed value reads at
-        // its positive end: `40↓` is −40 under `wpx↕` or `wpx`
+        // its positive end: `40↑` is −40 under `wpx↕` or `wpx`
         if let (D::Q(w) | D::Iv(w), D::Q(g) | D::Iv(g)) = (want, got)
             && Dim::sign_convertible(*w, *g)
             && Dim::sign_flip(*w, *g)
@@ -985,8 +985,10 @@ impl<'a> Pass<'a> {
         self.ast.quantity_unit(inner.id()).is_some()
     }
 
-    /// Two operands that agree but for their conventions. Same ends, or
-    /// one side that claims no end, add as they stand. Opposite ends
+    /// Two operands that agree but for their conventions. Same ends add
+    /// as they stand. A value with no end reads its positive end, so a
+    /// negative-end operand beside it converts: `top + 34.0px↑` is
+    /// `top − 34`, never `−(top + 34)`. Opposite ends
     /// (`x↓ + y↑`) are an error naming both; the joined dim then reports
     /// the positive end so one mistake gives one message.
     fn conv_pair(
@@ -1002,10 +1004,31 @@ impl<'a> Pass<'a> {
         if !Dim::sign_convertible(*lq, *rq) {
             return None;
         }
-        // no slot opposed: same conventions or an unsigned side adopting —
-        // the values add as they stand, keeping their shared convention
+        let norm = |d: &D| match d {
+            D::Q(q) => D::Q(q.pos_axes()),
+            D::Iv(q) => D::Iv(q.pos_axes()),
+            _ => d.clone(),
+        };
+        // no slot opposed: same conventions or an end-less side
         if !Dim::sign_opposed(*lq, *rq) && !Dim::sign_opposed(*rq, *lq) {
-            return Some((l.clone(), r.clone()));
+            // a value with no end reads its positive end, so the
+            // negative-end side beside it converts to that end: with
+            // `top = 240.0px`, `top + 34.0px↑` is 206 and `top + 34.0px↓`
+            // is 274, and `300.0px + 50.0px↑` is 250. An index position
+            // never re-reads by negation
+            // (r[impl mimas.unit.direction.endless])
+            let positions = lq.is_position() || rq.is_position();
+            let neg_l = !positions && le.is_some() && Dim::neg_end_over_endless(*lq, *rq);
+            let neg_r = !positions && re.is_some() && Dim::neg_end_over_endless(*rq, *lq);
+            if !neg_l && !neg_r {
+                return Some((l.clone(), r.clone()));
+            }
+            for (neg, e) in [(neg_l, le), (neg_r, re)] {
+                if neg && let Some(e) = e {
+                    self.sign_negs.insert(e.id());
+                }
+            }
+            return Some((norm(l), norm(r)));
         }
         // opposite ends: the program must write the conversion
         // (r[impl mimas.unit.direction.refuse]); two index positions from
@@ -1026,11 +1049,6 @@ impl<'a> Pass<'a> {
                 self.direction_clash(at, "mixed directions", *lq, *rq);
             }
         }
-        let norm = |d: &D| match d {
-            D::Q(q) => D::Q(q.pos_axes()),
-            D::Iv(q) => D::Iv(q.pos_axes()),
-            _ => d.clone(),
-        };
         Some((norm(l), norm(r)))
     }
 
@@ -1969,7 +1987,7 @@ impl<'a> Pass<'a> {
             }
             EvaluationOp::Multiply | EvaluationOp::Divide | EvaluationOp::Div => {
                 // a signed factor reads at its positive end in a product:
-                // `40↓ · 2` is −80 in ↑-terms, `x↓ · y↓` composes +80
+                // `40↑ · 2` is −80 in ↓-terms, `x↑ · y↑` composes +80
                 if let ExprKind::Evaluation(ev) = e.kind() {
                     if l.dim().is_some_and(Dim::has_neg_end) {
                         self.sign_negs.insert(ev.left.id());
@@ -2894,7 +2912,7 @@ impl<'a> Pass<'a> {
                         // `x↓.to("px↑")` — the strip reads in the named
                         // convention, so the number negates too. An
                         // unsigned value reads positive-end, so
-                        // `x↕.to("px↓")` flips as well.
+                        // `x↕.to("px↑")` flips as well.
                         Some((ud, _))
                             if Dim::sign_convertible(ud, *d)
                                 && Dim::read_flip(ud, *d) =>

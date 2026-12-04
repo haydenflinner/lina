@@ -107,13 +107,15 @@ unit_ty!(
     PxRight, "px→", units::PIXELS.mul(Dim::axis_dir(0, false))
 );
 unit_ty!(
-    /// Pixels, up-positive (`px↑`) — the y every coordinate a program
-    /// sees reads (the host flips at the boundary).
-    PxUp, "px↑", units::PIXELS.mul(Dim::axis_dir(1, false))
+    /// Pixels measured up (`px↑`) — a displacement toward the top of the
+    /// screen. y is down-positive, so a `px↑` value negates when it lands
+    /// in a plain `px↕` slot.
+    PxUp, "px↑", units::PIXELS.mul(Dim::axis_dir(1, true))
 );
 unit_ty!(
-    /// Pixels, down-positive (`px↓`) — a y-down space a page opts into.
-    PxDown, "px↓", units::PIXELS.mul(Dim::axis_dir(1, true))
+    /// Pixels, down-positive (`px↓`) — the y every coordinate a program
+    /// sees reads: the origin is the top left and y grows down.
+    PxDown, "px↓", units::PIXELS.mul(Dim::axis_dir(1, false))
 );
 unit_ty!(
     /// Screen pixels -- coordinates in a space the host owns (browser
@@ -152,26 +154,26 @@ unit_ty!(
     SpxRight, "spx→", units::SCREEN_PX.mul(Dim::axis_dir(0, false))
 );
 unit_ty!(
-    /// Screen pixels, up-positive (`spx↑`) — the y the host hands page
-    /// code today (input arrives already flipped into game space).
-    SpxUp, "spx↑", units::SCREEN_PX.mul(Dim::axis_dir(1, false))
+    /// Screen pixels measured up (`spx↑`) — the negative end of y.
+    SpxUp, "spx↑", units::SCREEN_PX.mul(Dim::axis_dir(1, true))
 );
 unit_ty!(
-    /// Screen pixels, down-positive (`spx↓`) — raw CSS-style y.
-    SpxDown, "spx↓", units::SCREEN_PX.mul(Dim::axis_dir(1, true))
+    /// Screen pixels, down-positive (`spx↓`) — the y the host hands page
+    /// code, the same way the browser measures it.
+    SpxDown, "spx↓", units::SCREEN_PX.mul(Dim::axis_dir(1, false))
 );
 unit_ty!(
     /// World pixels, right-positive (`wpx→`).
     WpxRight, "wpx→", units::WORLD_PX.mul(Dim::axis_dir(0, false))
 );
 unit_ty!(
-    /// World pixels, up-positive (`wpx↑`).
-    WpxUp, "wpx↑", units::WORLD_PX.mul(Dim::axis_dir(1, false))
+    /// World pixels measured up (`wpx↑`) — the negative end of y.
+    WpxUp, "wpx↑", units::WORLD_PX.mul(Dim::axis_dir(1, true))
 );
 unit_ty!(
-    /// World pixels, down-positive (`wpx↓`) — a world laid out the
-    /// sheet's way.
-    WpxDown, "wpx↓", units::WORLD_PX.mul(Dim::axis_dir(1, true))
+    /// World pixels, down-positive (`wpx↓`) — the world's y, which
+    /// grows down like the screen's and the sheet's.
+    WpxDown, "wpx↓", units::WORLD_PX.mul(Dim::axis_dir(1, false))
 );
 unit_ty!(
     /// Sheet units -- a card's position and size on its page's sheet.
@@ -193,8 +195,8 @@ unit_ty!(
 );
 unit_ty!(
     /// Sheet units, down-positive (`sheet↓`) -- a card's y. The sheet
-    /// grows down, so an up-positive (`↑`) y refuses here.
-    SheetDown, "sheet↓", units::SHEET.mul(Dim::axis_dir(1, true))
+    /// grows down, so a y measured up (`↑`) refuses here.
+    SheetDown, "sheet↓", units::SHEET.mul(Dim::axis_dir(1, false))
 );
 // r[impl mimas.unit.angle]
 unit_ty!(
