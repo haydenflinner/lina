@@ -466,6 +466,29 @@ impl Vm {
         });
     }
 
+    /// Exact decoded-op count for one chunk. Decoding one candidate at a
+    /// batch boundary is cheap next to even a rejected cranelift compile.
+    fn chunk_op_count(&self, body: BodyId) -> usize {
+        let chunk = &self.chunks[body];
+        let end = self
+            .chunks
+            .iter()
+            .map(|(_, c)| c.offset)
+            .filter(|o| *o > chunk.offset)
+            .min()
+            .unwrap_or(self.code.bytes.len());
+        let mut decoder = compile::Decoder {
+            bytes: self.code.bytes.clone(),
+            ip: chunk.offset,
+        };
+        let mut n = 0;
+        while decoder.ip < end {
+            let _ = <compile::Op as compile::Decode>::decode(&mut decoder);
+            n += 1;
+        }
+        n
+    }
+
     /// The compile-and-install pass, called between dispatch batches (see
     /// [`crate::tier`]). Quick-outs unless a counter crossed the threshold
     /// since the last scan. Compiles are synchronous — HotSpot's compiler
@@ -506,11 +529,30 @@ impl Vm {
             }
             for (ops, body) in pending {
                 let bid = BodyId::from(body as u32);
+                let chunk_ops = self.chunk_op_count(bid);
+                let chunk = &self.chunks[bid];
+                let mut refuse = Vec::new();
+                if let Some(max) = ctl.config.admission.max_chunk_ops {
+                    if chunk_ops > max {
+                        refuse.push(format!("{chunk_ops} ops over cap {max}"));
+                    }
+                }
+                if let Some(max) = ctl.config.admission.max_registers {
+                    if chunk.regs > max {
+                        refuse.push(format!("{} registers over cap {max}", chunk.regs));
+                    }
+                }
+                if !refuse.is_empty() {
+                    ctl.state[body] = crate::tier::SlotState::Failed;
+                    ctl.failed.push((bid, format!("admission refused: {}", refuse.join(", "))));
+                    continue;
+                }
                 let knobs = match &mut ctl.config.policy {
                     Some(policy) => policy(&crate::tier::Query {
                         body: bid,
                         ops,
-                        chunk: &self.chunks[bid],
+                        chunk_ops,
+                        chunk,
                     }),
                     None => ctl.config.knobs.clone(),
                 };

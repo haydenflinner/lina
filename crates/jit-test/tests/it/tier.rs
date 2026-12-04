@@ -187,6 +187,69 @@ let TEST_VALUE = s;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
+
+/// Admission is a static cost gate, never a correctness rule: an over-cap
+/// body stays interpreted, the result is exact, and the report says why.
+#[test]
+fn tier_admission_refuses_large_body() {
+    let (program, sources) = parts(HOT);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering(
+        Box::new(jit::Compiler::new()),
+        tier::Config {
+            threshold: 64,
+            admission: tier::Admission {
+                max_chunk_ops: Some(1),
+                max_registers: None,
+            },
+            ..Default::default()
+        },
+    );
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(report.compiled.is_empty(), "over-cap body compiled");
+    assert!(
+        report.failed.iter().any(|(_, e)| e.contains("admission refused")),
+        "missing admission refusal: {:?}",
+        report.failed
+    );
+}
+
+/// A shadow cap leaves most scalar registers canonical. Correctness is
+/// unchanged, and the report shows the cap reached the emitter.
+#[test]
+fn tier_shadow_cap_limits_shadow_metadata() {
+    let (program, sources) = parts(HOT);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering(
+        Box::new(jit::Compiler::new()),
+        tier::Config {
+            threshold: 64,
+            knobs: tier::Knobs {
+                shadow_cap: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(!report.compiled.is_empty(), "nothing tiered up");
+    for body in &report.compiled {
+        assert!(
+            body.shadow_ints + body.shadow_floats <= 1,
+            "body {} exceeded the shadow cap",
+            body.body.index()
+        );
+    }
+}
+
 /// The knob-policy seam: the controller asks the policy per compile,
 /// and what it answers lands in cranelift's settings *and* the report.
 /// Proof the per-compile tuning vector is plumbed end to end — the
@@ -205,6 +268,7 @@ fn tier_knob_plumbing() {
             policy: Some(Box::new(|q: &tier::Query<'_>| tier::Knobs {
                 opt_level: if q.body.index() % 2 == 0 { "none" } else { "speed" }.into(),
                 tier: 1,
+                ..Default::default()
             })),
             ..Default::default()
         },

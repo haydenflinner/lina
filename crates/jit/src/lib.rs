@@ -395,6 +395,7 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
             &mut fbc,
             &mut ctx,
             false,
+            None,
         )?;
     }
     module.finalize_definitions()?;
@@ -577,6 +578,7 @@ fn compile_one(
         &mut fbc,
         &mut ctx,
         true,
+        knobs.shadow_cap,
     )?;
     // the compiled-code size, read before finalization moves the memory
     let code_size = ctx

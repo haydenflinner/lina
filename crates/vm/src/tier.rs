@@ -84,13 +84,18 @@ pub struct Knobs {
     /// future (C1 fast+instrumented, then C2 aggressive) would recompile a
     /// hotter chunk at tier 2 with a longer compile budget.
     pub tier: u32,
+    /// Maximum combined int/float scalar shadows. `None` keeps the emitter's
+    /// full static set; a cap correctness-neutrally leaves the rest in
+    /// canonical register memory.
+    pub shadow_cap: Option<usize>,
 }
 
 impl Default for Knobs {
     fn default() -> Self {
         Knobs {
-            opt_level: "speed".into(),
+            opt_level: "none".into(),
             tier: 1,
+            shadow_cap: Some(32),
         }
     }
 }
@@ -101,6 +106,8 @@ pub struct Query<'a> {
     /// The op count that tripped the threshold (saturating — a lower bound
     /// past it).
     pub ops: u64,
+    /// Exact decoded bytecode-op count, also used by admission.
+    pub chunk_ops: usize,
     pub chunk: &'a Chunk,
 }
 
@@ -154,6 +161,26 @@ pub trait Compiler {
     ) -> std::result::Result<Compiled, String>;
 }
 
+/// Static admission limits for a compile candidate. These are policy
+/// guesses, not correctness rules: a refused body stays interpreted.
+#[derive(Clone, Debug)]
+pub struct Admission {
+    /// Most decoded bytecode ops the tier compiler may accept. The cap keeps
+    /// optimizer-produced mega-bodies out of a quadratic emission lane.
+    pub max_chunk_ops: Option<usize>,
+    /// Most register slots the tier compiler may accept.
+    pub max_registers: Option<u16>,
+}
+
+impl Default for Admission {
+    fn default() -> Self {
+        Admission {
+            max_chunk_ops: Some(2048),
+            max_registers: None,
+        }
+    }
+}
+
 /// Host configuration for [`Vm::enable_tiering`](crate::Vm::enable_tiering).
 pub struct Config {
     /// Ops in one chunk that queue it for compilation. The FUEL batch is
@@ -169,15 +196,18 @@ pub struct Config {
     /// that crosses many thresholds in one batch pays its compiles over
     /// several boundaries, hottest first.
     pub max_compiles_per_boundary: usize,
+    /// Static cost admission for compile candidates.
+    pub admission: Admission,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config {
-            threshold: 4096,
+            threshold: 16384,
             knobs: Knobs::default(),
             policy: None,
             max_compiles_per_boundary: 4,
+            admission: Admission::default(),
         }
     }
 }

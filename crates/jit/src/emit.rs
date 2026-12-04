@@ -320,6 +320,23 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
     Sh { int, float }
 }
 
+/// Correctness-neutral shadow-set cap. The first lever is deliberately
+/// simple: keep the lowest-numbered scalar slots, leave the rest canonical.
+fn cap_shadows(sh: &mut Sh, cap: Option<usize>) {
+    let Some(cap) = cap else {
+        return;
+    };
+    let mut all: Vec<u32> = sh.int.iter().chain(sh.float.iter()).copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    if all.len() <= cap {
+        return;
+    }
+    let keep: HashSet<u32> = all.into_iter().take(cap).collect();
+    sh.int.retain(|r| keep.contains(r));
+    sh.float.retain(|r| keep.contains(r));
+}
+
 /// Immutable body-wide values: the `BodyFn` env pointer, the fields loaded
 /// out of it once at entry, plus pointers hoisted into stable cells (the
 /// cells live in `State`/`ThreadState`, stable for the call).
@@ -1031,6 +1048,7 @@ pub(crate) fn emit_body(
     fbc: &mut FunctionBuilderContext,
     ctx: &mut Context,
     count_native: bool,
+    shadow_cap: Option<usize>,
 ) -> ModuleResult<EmitShape> {
     let body_id = compile::BodyId::from(body as u32);
     let ops = decode_ops(chunks, bytes, body_id);
@@ -1044,7 +1062,8 @@ pub(crate) fn emit_body(
         .min()
         .unwrap_or(bytes.len());
     let span = end - chunk_off;
-    let sh = analyze(&ops, chunk.regs as u32);
+    let mut sh = analyze(&ops, chunk.regs as u32);
+    cap_shadows(&mut sh, shadow_cap);
 
     // ip2idx blob: u32 dense index per byte of this chunk's span, MAX elsewhere
     let map_data = {
