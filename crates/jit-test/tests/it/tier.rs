@@ -335,13 +335,33 @@ mod speed {
         let tiered = t.elapsed();
         let report = tvm.tier_report().unwrap();
         let upfront = time_it(&program, &sources, |vm| vm.install_bc(j.bodies()));
+        let bodies = report
+            .compiled
+            .iter()
+            .map(|r| {
+                format!(
+                    "b{} {:?}/{}B ops={} regs={} shadow={}/{} flush={} frozen={} native={}",
+                    r.body.index(),
+                    r.compile_time,
+                    r.code_size,
+                    r.chunk_ops,
+                    r.registers,
+                    r.shadow_ints,
+                    r.shadow_floats,
+                    r.flush_sites,
+                    report.counts.get(r.body.index()).copied().unwrap_or(0),
+                    report.native_counts.get(r.body.index()).copied().unwrap_or(0),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         eprintln!(
             "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {}]",
             interp.as_secs_f64() / tiered.as_secs_f64(),
             interp.as_secs_f64() / upfront.as_secs_f64(),
             report.compile_time_total,
             report.compiled.len(),
-            report.compiled.iter().map(|r| format!("b{} {:?}/{}B", r.body.index(), r.compile_time, r.code_size)).collect::<Vec<_>>().join(" "),
+            bodies,
         );
     }
 
