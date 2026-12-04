@@ -1065,7 +1065,7 @@ pub(crate) fn emit_body(
     let count_sink = if count_native {
         let id = module.declare_anonymous_data(true, false)?;
         let mut dd = DataDescription::new();
-        dd.define(vec![0; 8].into());
+        dd.define(vec![0u8; 8].into());
         dd.set_align(8);
         module.define_data(id, &dd)?;
         Some(id)
@@ -1447,6 +1447,7 @@ pub(crate) fn emit_body(
         em.emit_op(i, *off, next, op);
     }
 
+    let flush_sites = em.flush_sites;
     em.fb.seal_all_blocks();
     let fe_cfg = module.isa().frontend_config();
     em.fb.finalize(fe_cfg);
@@ -1454,7 +1455,7 @@ pub(crate) fn emit_body(
         chunk_ops: ops.len(),
         shadow_ints: sh.int.len(),
         shadow_floats: sh.float.len(),
-        flush_sites: em.flush_sites,
+        flush_sites,
     };
     module.define_function(own_id, ctx).map_err(|e| {
         // surface verifier details — `ModuleError`'s Display hides them
