@@ -260,6 +260,53 @@ pub mod jit {
     use crate::State;
     use gc_arena::Mutation;
 
+    /// Flow-probe slots: outcome writes through this helper surface, indexed
+    /// by the small contracts below. The probe exists only with the
+    /// `flow-probe` feature; without it these functions are no-ops.
+    pub const FLOW_PROBE_NEXT: usize = 0;
+    pub const FLOW_PROBE_ERR: usize = 1;
+    pub const FLOW_PROBE_CALL: usize = 2;
+    pub const FLOW_PROBE_RET_NULL: usize = 3;
+    pub const FLOW_PROBE_RET_BOOL: usize = 4;
+    pub const FLOW_PROBE_RET_INT: usize = 5;
+    pub const FLOW_PROBE_RET_FLOAT: usize = 6;
+    pub const FLOW_PROBE_RET_FN: usize = 7;
+    pub const FLOW_PROBE_RET_STR: usize = 8;
+    pub const FLOW_PROBE_RET_CONTAINER: usize = 9;
+    pub const FLOW_PROBE_RET_CLOSURE: usize = 10;
+    pub const FLOW_PROBE_RET_OTHER: usize = 11;
+    pub const FLOW_PROBE_LEN: usize = 12;
+
+    #[cfg(feature = "flow-probe")]
+    static FLOW_PROBE: [std::sync::atomic::AtomicU64; FLOW_PROBE_LEN] =
+        [const { std::sync::atomic::AtomicU64::new(0) }; FLOW_PROBE_LEN];
+
+    #[inline]
+    fn flow_probe(slot: usize) {
+        #[cfg(feature = "flow-probe")]
+        FLOW_PROBE[slot].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "flow-probe"))]
+        let _ = slot;
+    }
+
+    /// Reset the compile-time-gated flow probe. No-op without `flow-probe`.
+    pub fn flow_probe_reset() {
+        #[cfg(feature = "flow-probe")]
+        for c in &FLOW_PROBE {
+            c.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Read the compile-time-gated flow probe. All zero without `flow-probe`.
+    pub fn flow_probe_snapshot() -> [u64; FLOW_PROBE_LEN] {
+        let mut out = [0; FLOW_PROBE_LEN];
+        #[cfg(feature = "flow-probe")]
+        for (d, c) in out.iter_mut().zip(&FLOW_PROBE) {
+            *d = c.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        out
+    }
+
     // ---- environment pointers (hoisted once per body invocation) ----
 
     /// `&ctx.state().paused` — the cooperative-pause cell. Stable for the life
@@ -1461,11 +1508,13 @@ pub mod jit {
 
     /// `*out = Ok(Flow::Next)` — pause/fuel exits and plain propagation.
     pub unsafe extern "C" fn out_next<'gc>(out: *mut RtResult<Flow<'gc>>) {
+        flow_probe(FLOW_PROBE_NEXT);
         unsafe { *out = Ok(Flow::Next) }
     }
 
     /// `*out = Err(<the payload-free RtErr for `kind`>)`.
     pub unsafe extern "C" fn out_err<'gc>(out: *mut RtResult<Flow<'gc>>, kind: u8) {
+        flow_probe(FLOW_PROBE_ERR);
         let e = match kind {
             0 => RtErr::MatchPanicReached,
             1 => RtErr::DivByZero,
@@ -1484,7 +1533,23 @@ pub mod jit {
 
     /// `*out = Ok(Flow::Return(*v))`.
     pub unsafe extern "C" fn out_return<'gc>(out: *mut RtResult<Flow<'gc>>, v: *const Val<'gc>) {
-        unsafe { *out = Ok(Flow::Return(*v)) }
+        unsafe {
+            let slot = match *v {
+                Val::Null => FLOW_PROBE_RET_NULL,
+                Val::Bool(_) => FLOW_PROBE_RET_BOOL,
+                Val::Int(_) => FLOW_PROBE_RET_INT,
+                Val::Float(_) => FLOW_PROBE_RET_FLOAT,
+                Val::Fn(_) => FLOW_PROBE_RET_FN,
+                Val::Str(_) => FLOW_PROBE_RET_STR,
+                Val::Array(_) | Val::IntArray(_) | Val::FloatArray(_) | Val::Dict(_) | Val::Instance(_) => {
+                    FLOW_PROBE_RET_CONTAINER
+                }
+                Val::Closure(_) => FLOW_PROBE_RET_CLOSURE,
+                _ => FLOW_PROBE_RET_OTHER,
+            };
+            flow_probe(slot);
+            *out = Ok(Flow::Return(*v));
+        }
     }
 
     /// The tag of the `RtResult<Flow>` in `out` — 0 `Next`, 1 `Call`,
@@ -1530,6 +1595,7 @@ pub mod jit {
                 dst: Reg::from(dst as u32),
                 args,
             });
+            flow_probe(FLOW_PROBE_CALL);
         }
     }
 
@@ -1553,6 +1619,7 @@ pub mod jit {
                 dst: Reg::from(dst as u32),
                 args,
             });
+            flow_probe(FLOW_PROBE_CALL);
         }
     }
 

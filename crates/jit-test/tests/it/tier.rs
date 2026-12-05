@@ -152,6 +152,46 @@ let TEST_VALUE = churn(3000) + fib(12);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
+/// Helper-dense torture before any ABI change: scalar state stays live across
+/// calls, container helpers, string formatting and a direct call on every
+/// iteration. The tiered run must be bit-exact against the interpreter — the
+/// failure mode this shape catches is a live shadow or context value silently
+/// clobbered across a helper boundary.
+#[test]
+fn tier_helper_dense_torture() {
+    let source = "
+fn leaf(x: int) -> int {
+    x * 3 + 1
+}
+fn churn(n: int) -> int {
+    let acc = 1;
+    let f = 0.5;
+    let arr = [0];
+    let d = { a: 0 };
+    for i in n {
+        arr.push(acc + i);
+        acc = (acc + leaf(i) + d[\"a\"]!) mod 1009;
+        f = f * 1.01 + 0.125;
+        if f > 1000.0 { f = f * 0.5; acc += 1; }
+        let s = f\"{acc}:{i mod 7}:{arr[0]}\";
+        if s == \"never\" { acc += 1; }
+        if i mod 5 == 0 { arr[0] = acc mod 17; }
+        d[\"a\"] = (d[\"a\"]! + arr[0] + acc) mod 89;
+    }
+    acc * 100000 + arr[0] * 1000 + d[\"a\"]! + arr[1] mod 97
+}
+let TEST_VALUE = churn(1800);
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = tiered_vm(&program, &sources, 128);
+    assert!(vm.run().is_ok(), "tiered torture errored");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want, "tiered torture diverged");
+    let report = vm.tier_report().unwrap();
+    assert!(!report.compiled.is_empty(), "nothing tiered up");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
 /// Mutually recursive functions in different chunks: whichever compiles
 /// first bakes a table in which the other is still null, so its calls
 /// ride `Flow::Call` through the driver until the callee tiers too —
@@ -394,11 +434,15 @@ mod speed {
             Box::new(jit::Compiler::new()),
             tier::Config { threshold, ..Default::default() },
         );
+        vm::bc::jit::flow_probe_reset();
         let t = Instant::now();
         tvm.run().unwrap();
         let tiered = t.elapsed();
+        let tier_probe = vm::bc::jit::flow_probe_snapshot();
         let report = tvm.tier_report().unwrap();
+        vm::bc::jit::flow_probe_reset();
         let upfront = time_it(&program, &sources, |vm| vm.install_bc(j.bodies()));
+        let upfront_probe = vm::bc::jit::flow_probe_snapshot();
         let bodies = report
             .compiled
             .iter()
@@ -420,12 +464,14 @@ mod speed {
             .collect::<Vec<_>>()
             .join(" ");
         eprintln!(
-            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {}]",
+            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {}] flow[tier {:?} upfront {:?}]",
             interp.as_secs_f64() / tiered.as_secs_f64(),
             interp.as_secs_f64() / upfront.as_secs_f64(),
             report.compile_time_total,
             report.compiled.len(),
             bodies,
+            tier_probe,
+            upfront_probe,
         );
     }
 
@@ -461,6 +507,15 @@ mod speed {
             for i in 8 { r = fib(24); }
             let TEST_VALUE = r;",
             4096,
+        );
+        compare(
+            "mutual_rec",
+            "fn even(n: int) -> int { if n == 0 { 0 } else { odd(n - 1) + 1 } }
+            fn odd(n: int) -> int { if n == 0 { 0 } else { even(n - 1) + 1 } }
+            let r = 0;
+            for i in 200 { r = (r + even(300)) mod 1000; }
+            let TEST_VALUE = r;",
+            1024,
         );
         compare(
             "floats",

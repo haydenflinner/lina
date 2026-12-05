@@ -1837,6 +1837,32 @@ fn run_dispatch_inner<'gc>(
 ) -> Result<bool, Error> {
     let (mut regs_ptr, mut regs_len) = window(thread, chunks);
     let trace = ctx.state().fixtures.get::<crate::fixtures::Trace>();
+    // The compiled-body dispatch bundle is constant for this whole dispatch
+    // entry: `fuel`, `op_ip` and the result slot are stable stack cells, and
+    // the thread/code/context pointers never change. Build it once instead of
+    // writing eleven pointer words on every body re-entry. The result slot is
+    // seeded because helper writers assign through `*out = …`, which drops the
+    // previous occupant; after each move out of the slot, reseed it with
+    // `ptr::write` so the moved value is never dropped twice.
+    let mut body_slot = std::mem::MaybeUninit::new(Ok(Flow::Next));
+    let mut op_ip = code.ip;
+    let tier_native_counts = {
+        let mut c = ctx.state().tier_hot.native_counts.borrow_mut();
+        if c.is_empty() { std::ptr::null_mut() } else { c.as_mut_ptr() }
+    };
+    let body_env = crate::bc::BodyEnv {
+        thread,
+        code,
+        mutation: ctx.mutation(),
+        state: ctx.state(),
+        strs,
+        chunks,
+        signatures,
+        fuel: &mut fuel,
+        op_ip: &mut op_ip,
+        out: body_slot.as_mut_ptr(),
+        tier_native_counts,
+    };
     // Tiering hotness (see `crate::tier`): read once per dispatch entry —
     // the counter vec never resizes mid-dispatch, so an empty check here
     // keeps the untiered path at one branch per batch. 0 means inert: no
@@ -1909,41 +1935,19 @@ fn run_dispatch_inner<'gc>(
                 .copied()
                 .flatten()
         });
-        let mut op_ip = code.ip;
+        op_ip = code.ip;
         trace.tick(op_ip);
         let res = match step {
             Some(f) => {
-                // The `BodyFn` ABI returns `RtResult<Flow>` through an out-slot
-                // (the enum has no stable/FFI-safe layout — JIT bodies fill it
-                // via `jit_*` shims, bcgen bodies via their extern-"C" shim).
-                // All other inputs are per-dispatch constants and ride the
-                // `BodyEnv` bundle — `out` is the only field refreshed per call.
-                // Seeded, not uninit: every writer stores via `*out = …`,
-                // which drops the previous occupant — the slot must always
-                // hold a valid `RtResult`. `Flow::Next` is payload-free, so
-                // those drops are free; `assume_init` reads the last write.
-                let mut slot = std::mem::MaybeUninit::new(Ok(Flow::Next));
-                let env = crate::bc::BodyEnv {
-                    thread,
-                    code,
-                    mutation: ctx.mutation(),
-                    state: ctx.state(),
-                    strs,
-                    chunks,
-                    signatures,
-                    fuel: &mut fuel,
-                    op_ip: &mut op_ip,
-                    out: slot.as_mut_ptr(),
-                    tier_native_counts: {
-                        let mut c = ctx.state().tier_hot.native_counts.borrow_mut();
-                        if c.is_empty() { std::ptr::null_mut() } else { c.as_mut_ptr() }
-                    },
-                };
-                // SAFETY: all pointers borrow live driver state; the BodyFn
-                // contract requires `*env.out` to be written before return.
+                // SAFETY: all pointers in the hoisted `body_env` borrow live
+                // driver state; the BodyFn contract requires `*env.out` to be
+                // written before return. Move the written value out, then
+                // reseed the slot without dropping the moved value.
                 unsafe {
-                    f(&env);
-                    slot.assume_init()
+                    f(&body_env);
+                    let r = body_slot.as_ptr().read();
+                    body_slot.as_mut_ptr().write(Ok(Flow::Next));
+                    r
                 }
             }
             None => {

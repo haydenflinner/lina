@@ -78,6 +78,9 @@ darkly = []
 # `tensor` feature adds the `std::tensor` native surface on top.
 tensor = ["dep:burn-backend", "dep:burn-flex"]
 op-count = []
+# Count the `RtResult<Flow>` shapes JIT bodies hand back through the helper
+# boundary. Compile-time gated so the production ABI path carries no probe cost.
+flow-probe = []
 
 [dev-dependencies]
 pretty_assertions.workspace = true
