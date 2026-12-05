@@ -299,12 +299,16 @@ pub mod jit {
 
     /// Read the compile-time-gated flow probe. All zero without `flow-probe`.
     pub fn flow_probe_snapshot() -> [u64; FLOW_PROBE_LEN] {
-        let mut out = [0; FLOW_PROBE_LEN];
         #[cfg(feature = "flow-probe")]
-        for (d, c) in out.iter_mut().zip(&FLOW_PROBE) {
-            *d = c.load(std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut out = [0; FLOW_PROBE_LEN];
+            for (d, c) in out.iter_mut().zip(&FLOW_PROBE) {
+                *d = c.load(std::sync::atomic::Ordering::Relaxed);
+            }
+            out
         }
-        out
+        #[cfg(not(feature = "flow-probe"))]
+        [0; FLOW_PROBE_LEN]
     }
 
     // ---- environment pointers (hoisted once per body invocation) ----
