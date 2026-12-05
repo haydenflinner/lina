@@ -424,6 +424,24 @@ mod speed {
         t.elapsed()
     }
 
+    fn probe_line(p: [u64; vm::bc::jit::FLOW_PROBE_LEN]) -> String {
+        format!(
+            "next={} err={} call={} ret[null={} bool={} int={} float={} fn={} str={} container={} closure={} other={}]",
+            p[vm::bc::jit::FLOW_PROBE_NEXT],
+            p[vm::bc::jit::FLOW_PROBE_ERR],
+            p[vm::bc::jit::FLOW_PROBE_CALL],
+            p[vm::bc::jit::FLOW_PROBE_RET_NULL],
+            p[vm::bc::jit::FLOW_PROBE_RET_BOOL],
+            p[vm::bc::jit::FLOW_PROBE_RET_INT],
+            p[vm::bc::jit::FLOW_PROBE_RET_FLOAT],
+            p[vm::bc::jit::FLOW_PROBE_RET_FN],
+            p[vm::bc::jit::FLOW_PROBE_RET_STR],
+            p[vm::bc::jit::FLOW_PROBE_RET_CONTAINER],
+            p[vm::bc::jit::FLOW_PROBE_RET_CLOSURE],
+            p[vm::bc::jit::FLOW_PROBE_RET_OTHER],
+        )
+    }
+
     fn compare(name: &str, source: &str, threshold: u32) {
         let (program, sources) = parts(source);
         let j = jit::compile(&program).expect("jit compile");
@@ -464,14 +482,14 @@ mod speed {
             .collect::<Vec<_>>()
             .join(" ");
         eprintln!(
-            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {}] flow[tier {:?} upfront {:?}]",
+            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {}] flow[tier {} upfront {}]",
             interp.as_secs_f64() / tiered.as_secs_f64(),
             interp.as_secs_f64() / upfront.as_secs_f64(),
             report.compile_time_total,
             report.compiled.len(),
             bodies,
-            tier_probe,
-            upfront_probe,
+            probe_line(tier_probe),
+            probe_line(upfront_probe),
         );
     }
 
