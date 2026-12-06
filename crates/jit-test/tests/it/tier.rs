@@ -1122,6 +1122,131 @@ mod speed {
         );
     }
 
+    fn lever_once(
+        program: &compile::Program,
+        sources: &vm::Sources,
+        bodies: &[vm::bc::BodyId],
+        opt: &str,
+    ) -> (std::time::Duration, std::time::Duration, usize) {
+        let mut compiler = jit::Compiler::new();
+        let shadow_cap = match std::env::var("MIMAS_TEST_SHADOW_CAP") {
+            Ok(v) if v == "off" => None,
+            Ok(v) => Some(v.parse::<usize>().expect("shadow cap")),
+            Err(_) => Some(32),
+        };
+        let knobs = tier::Knobs {
+            opt_level: opt.into(),
+            shadow_cap,
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let results = vm::tier::Compiler::compile_chunks(
+            &mut compiler,
+            &program.chunks,
+            &program.bytes,
+            bodies,
+            &[],
+            &knobs,
+        );
+        let compile_time = t0.elapsed();
+        let mut table = vec![None; program.chunks.len()];
+        let mut keepalives = Vec::new();
+        let mut code_bytes = 0;
+        for (body, result) in bodies.iter().zip(results) {
+            let compiled = result.expect("lever compile");
+            table[body.index()] = Some(compiled.body);
+            code_bytes += compiled.code_size;
+            keepalives.push(compiled.keepalive);
+        }
+        let mut vm = Vm::new();
+        vm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
+        vm.install_bc(table);
+        let t0 = Instant::now();
+        vm.run().unwrap();
+        let native = t0.elapsed();
+        drop(keepalives);
+        (compile_time, native, code_bytes)
+    }
+
+    fn lever_shape(name: &str, source: &str, bodies: &[u32]) {
+        let (program, sources) = parts(source);
+        let interp = time_it(&program, &sources, |_| {});
+        let bids = bodies
+            .iter()
+            .map(|n| vm::bc::BodyId::from(*n))
+            .collect::<Vec<_>>();
+        for round in 0..4 {
+            let order: [&str; 2] = if round % 2 == 0 {
+                ["none", "speed"]
+            } else {
+                ["speed", "none"]
+            };
+            for opt in order {
+                let (compile, native, code_bytes) = lever_once(&program, &sources, &bids, opt);
+                eprintln!(
+                    "lever {name}: opt={opt} round={round} compile_ms={:.3} native_ms={:.3} native_speedup={:.2}x code_bytes={code_bytes}",
+                    compile.as_secs_f64() * 1000.0,
+                    native.as_secs_f64() * 1000.0,
+                    interp.as_secs_f64() / native.as_secs_f64(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "compiler lever timing probe, not a gate"]
+    fn tier_compile_levers() {
+        lever_shape(
+            "hot_loop",
+            "fn hot(n: int) -> int {
+                let s = 0;
+                for i in n { s += i * 2 - (i mod 3); }
+                s
+            }
+            let TEST_VALUE = hot(3000000);",
+            &[1],
+        );
+        lever_shape(
+            "fib_iter",
+            "fn fib(n: int) -> int {
+                let a = 0; let b = 1;
+                for i in n { let t = (a + b) mod 1000003; a = b; b = t; }
+                a
+            }
+            let r = 0;
+            for i in 300 { r = fib(300000) mod 1000; }
+            let TEST_VALUE = r;",
+            &[1],
+        );
+        lever_shape(
+            "fib_rec",
+            "fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+            let r = 0;
+            for i in 8 { r = fib(24); }
+            let TEST_VALUE = r;",
+            &[1],
+        );
+        lever_shape(
+            "mutual_rec",
+            "fn even(n: int) -> int { if n == 0 { 0 } else { odd(n - 1) + 1 } }
+            fn odd(n: int) -> int { if n == 0 { 0 } else { even(n - 1) + 1 } }
+            let r = 0;
+            for i in 200 { r = (r + even(300)) mod 1000; }
+            let TEST_VALUE = r;",
+            &[1, 2],
+        );
+        lever_shape(
+            "floats",
+            "let z = 0.0; let s = 0;
+            for i in 600000 {
+                z = z * 0.9999 + 0.25;
+                if z * z > 3.0 { s += 1; z = z * 0.5; }
+            }
+            let TEST_VALUE = s;",
+            &[0],
+        );
+    }
+
     #[test]
     #[ignore = "timing probe, not a gate"]
     fn tier_speed() {
