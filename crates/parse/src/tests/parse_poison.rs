@@ -1211,25 +1211,125 @@ test_recover!(
     stmts: ["fn apply(f: <poison>, x: int) -> bool {f(x) }", "let x = 1;"],
 );
 
-// an infix operator leading a line names the two repairs
+// an infix operator leading a line continues the expression above, and the
+// statement after it still starts on its own line
 // r[verify mimas.line.infix]
 test_recover!(
-    infix_operator_starts_line,
+    infix_operator_continues_line,
     "let a = true
      && false
      let x = 1;",
-    errors: ["`&&` is an infix operator and cannot start a line; keep it on the line above or wrap the expression in parens"],
-    stmts: ["let a = true;", "let x = 1;"],
+    errors: [],
+    stmts: ["let a = true && false;", "let x = 1;"],
 );
 
-// a leading `+`/`-` after an expression gets the infix diagnostic too --
-// it used to pass `starts_stmt` as a unary and silently drop the line above
+// a leading `+`/`-` after an expression continues it -- it used to parse
+// as a unary and silently drop the line above
 // r[verify mimas.line.plusminus]
 test_recover!(
-    plus_minus_operator_starts_line,
+    plus_minus_operator_continues_line,
     "let a = 1
      + 2
+     - 3
      let x = 1;",
-    errors: ["`+` is an infix operator and cannot start a line; keep it on the line above or wrap the expression in parens"],
-    stmts: ["let a = 1;", "let x = 1;"],
+    errors: [],
+    stmts: ["let a = 1 + 2 - 3;", "let x = 1;"],
+);
+
+// r[verify mimas.line.infix]
+test_recover!(
+    leading_infix_continues_in_fn_body,
+    "fn f() -> int {
+       let s = 1
+         + 2
+       s
+         * 10
+     }",
+    errors: [],
+    stmts: ["fn f() -> int {let s = 1 + 2;s * 10 }"],
+);
+
+// with no expression above to continue, a leading infix names the repairs
+// r[verify mimas.line.infix]
+test_recover!(
+    leading_infix_with_nothing_to_continue,
+    "fn f() {}
+     && b
+     let x = 1;",
+    errors: ["`&&` is an infix operator with no expression above it to continue; move it next to its left operand or wrap the expression in parens"],
+    stmts: ["fn f() {}", "let x = 1;"],
+);
+
+// a token that can open a statement still does at a line start: prefix
+// `!`, `&`, a closure, `|| {`, and a `+`/`-` after `;` or a `}`
+// r[verify mimas.line.plusminus]
+test_recover!(
+    statement_openers_keep_their_line,
+    "let a = 1
+     !b
+     let c = 2
+     &d
+     let e = 3
+     |x| x
+     let g = 4
+     || { 1 }
+     let h = 5;
+     -6
+     x = if c { 1 } else { 2 }
+     -y",
+    errors: [],
+    stmts: [
+        "let a = 1;", "!b", "let c = 2;", "__borrow_place(d)", "let e = 3;", "|x| x",
+        "let g = 4;", "|| {1 }", "let h = 5;", "-6", "x = if c {1 }  else {2 }", "-y",
+    ],
+);
+
+// every infix spelling that cannot open a statement continues: the word
+// and glyph tokens too, while `xor`/`mod` lex as names and keep their line
+// r[verify mimas.line.infix]
+test_recover!(
+    leading_infix_spellings_continue,
+    "let a = x
+       !in xs
+     let b = x
+       in xs
+     let c = x
+       ⊕ y
+     let d = x
+       ∩ y
+     let e = x
+       ≠ y
+     let f = x
+       and y
+     let g = x
+     xor(y)",
+    errors: [],
+    stmts: [
+        "let a = x !in xs;", "let b = x in xs;", "let c = x ⊕ y;", "let d = x ∩ y;",
+        "let e = x != y;", "let f = x && y;", "let g = x;", "xor(y)",
+    ],
+);
+
+// a line-leading `+`/`-` stays a fresh operand outside a statement's own
+// expression: the next element, an unbraced branch, a match arm
+// r[verify mimas.line.plusminus]
+test_recover!(
+    plus_minus_keep_their_line_in_headers_and_arms,
+    "let xs = [10
+       -2];
+     let y = if c
+       -1
+     else
+       2;
+     let z = match v {
+       1 => 5,
+       -1 => 6,
+     };",
+    errors: [],
+    stmts: [
+        "let xs = [10, -2];",
+        "let y = if c -1  else 2;",
+        // a match prints as `<todo>`: no errors is what shows `-1` opened an arm
+        "let z = match<todo>;",
+    ],
 );

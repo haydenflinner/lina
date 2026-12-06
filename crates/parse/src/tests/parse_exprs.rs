@@ -610,6 +610,48 @@ expr_test!(
     )
 );
 
+// r[verify mimas.line.infix]
+expr_test!(
+    leading_infix_keeps_precedence,
+    "a
+        && b
+        == c",
+    Logical::new(
+        ident_expr!("a"),
+        LogicalOp::And,
+        Equality::new(ident_expr!("b"), EqualityOp::Equal, ident_expr!("c")).into_expr(),
+    )
+);
+
+// r[verify mimas.line.plusminus]
+expr_test!(
+    leading_plus_minus_keep_precedence,
+    "1
+        - 2
+        * 3
+        - 4",
+    Evaluation::new(
+        Evaluation::new(
+            int!(1),
+            EvaluationOp::Minus,
+            Evaluation::new(int!(2), EvaluationOp::Multiply, int!(3)).into_expr(),
+        )
+        .into_expr(),
+        EvaluationOp::Minus,
+        int!(4),
+    )
+);
+
+// r[verify mimas.line.infix]
+expr_test!(
+    leading_infix_crosses_comments_and_blank_lines,
+    "a // first
+        // why
+
+        && b",
+    Logical::new(ident_expr!("a"), LogicalOp::And, ident_expr!("b"))
+);
+
 expr_test!(
     infix_continues_when_operator_at_end_of_line,
     "1 +
