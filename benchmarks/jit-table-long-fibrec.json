@@ -1,0 +1,199 @@
+{
+  "created": "2026-12-06T13:58:56-0500",
+  "host": "macOS-26.4-arm64-arm-64bit-Mach-O",
+  "mimas_revision": "7a14b9ed9929c3a709c9bcc731d825bca197fba8",
+  "machine": "arm64",
+  "loadavg_start": [
+    13.625,
+    17.74951171875,
+    33.51708984375
+  ],
+  "suite": "long",
+  "n": 5,
+  "method": "fresh process per run; one warmup process per implementation; round-robin timing; exact stdout checksum; wall=perf_counter; cpu=RUSAGE_CHILDREN delta",
+  "rows": [
+    {
+      "bench": "fib_rec_long",
+      "impl": "nina-interp",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "off",
+        "fib_rec/fib_rec_long.mim"
+      ],
+      "wall_ms": [
+        17903.487624949776,
+        19109.1515829321,
+        18624.752667034045,
+        20128.075249958783,
+        19429.31416700594
+      ],
+      "cpu_ms": [
+        17444.021,
+        17773.067999999996,
+        18028.356000000003,
+        17918.018000000004,
+        17770.11300000001
+      ],
+      "wall_best_ms": 17903.487624949776,
+      "wall_mean_ms": 19038.95625837613,
+      "cpu_best_ms": 17444.021,
+      "cpu_mean_ms": 17786.715200000002,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 17607.50762501266,
+        "cpu_ms": 17330.458,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 1.0
+    },
+    {
+      "bench": "fib_rec_long",
+      "impl": "nina-tier-async",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_rec/fib_rec_long.mim"
+      ],
+      "wall_ms": [
+        3572.772708022967,
+        3853.7125419825315,
+        3535.1272920379415,
+        3545.080167008564,
+        3434.936666977592
+      ],
+      "cpu_ms": [
+        3522.6630000000014,
+        3550.68,
+        3460.8709999999974,
+        3505.9740000000093,
+        3424.3260000000078
+      ],
+      "wall_best_ms": 3434.936666977592,
+      "wall_mean_ms": 3588.325875205919,
+      "cpu_best_ms": 3424.3260000000078,
+      "cpu_mean_ms": 3492.902800000003,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.488,
+        "interpreted_ops": 114892.0,
+        "native_ops": 1211526722.0,
+        "total_ops": 1211641614.0,
+        "compile_ms_total": 1.488
+      },
+      "warmup": {
+        "wall_ms": 3440.068457974121,
+        "cpu_ms": 3427.837999999998,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 5.212174010970366
+    },
+    {
+      "bench": "fib_rec_long",
+      "impl": "nina-tier-async-speed",
+      "cmd": [
+        "env",
+        "MIMAS_TIER_OPT_LEVEL=speed",
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_rec/fib_rec_long.mim"
+      ],
+      "wall_ms": [
+        3564.740957925096,
+        3438.5716249234974,
+        3360.972417052835,
+        3394.276041071862,
+        3389.396792044863
+      ],
+      "cpu_ms": [
+        3415.2579999999944,
+        3387.7629999999926,
+        3353.857000000005,
+        3374.9129999999923,
+        3379.300999999998
+      ],
+      "wall_best_ms": 3360.972417052835,
+      "wall_mean_ms": 3429.591566603631,
+      "cpu_best_ms": 3353.857000000005,
+      "cpu_mean_ms": 3382.2183999999966,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.926,
+        "interpreted_ops": 151756.0,
+        "native_ops": 1211489858.0,
+        "total_ops": 1211641614.0,
+        "compile_ms_total": 1.926
+      },
+      "warmup": {
+        "wall_ms": 3379.210792016238,
+        "cpu_ms": 3356.2610000000036,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 5.32687728530928
+    },
+    {
+      "bench": "fib_rec_long",
+      "impl": "nina-tier-sync",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "sync",
+        "--report",
+        "fib_rec/fib_rec_long.mim"
+      ],
+      "wall_ms": [
+        3925.0472920248285,
+        3471.322999917902,
+        3912.4599170172587,
+        3455.0737920217216,
+        3459.4422499649227
+      ],
+      "cpu_ms": [
+        3540.120000000009,
+        3439.315000000008,
+        3506.9839999999886,
+        3442.8470000000007,
+        3444.1869999999994
+      ],
+      "wall_best_ms": 3455.0737920217216,
+      "wall_mean_ms": 3644.6692501893267,
+      "cpu_best_ms": 3439.315000000008,
+      "cpu_mean_ms": 3474.6906000000013,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.525,
+        "interpreted_ops": 17612.0,
+        "native_ops": 1211624002.0,
+        "total_ops": 1211641614.0,
+        "compile_ms_total": 1.525
+      },
+      "warmup": {
+        "wall_ms": 3449.6086250292137,
+        "cpu_ms": 3434.757000000001,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 5.181796020186772
+    }
+  ]
+}
