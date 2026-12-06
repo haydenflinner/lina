@@ -15,6 +15,7 @@ import argparse, hashlib, json, os, platform, re, resource, statistics, subproce
 HERE = os.path.dirname(os.path.abspath(__file__))
 MIM = os.path.join(HERE, '..', 'target', 'release', 'mimas-tier-runner')
 TIER = os.path.join(HERE, '..', 'target', 'release', 'mimas-tier-runner')
+PLIRON = os.path.abspath(os.path.join(HERE, '..', '..', 'tools', 'pliron-mimas', 'target', 'release', 'pliron-mimas'))
 
 def nina_impls(script):
     return [
@@ -22,6 +23,7 @@ def nina_impls(script):
         ('nina-tier-async', [TIER, '--mode', 'async', '--report', script]),
         ('nina-tier-async-speed', ['env', 'MIMAS_TIER_OPT_LEVEL=speed', TIER, '--mode', 'async', '--report', script]),
         ('nina-tier-sync', [TIER, '--mode', 'sync', '--report', script]),
+        ('nina-aot', [PLIRON, '--aot-run', script]),
     ]
 
 BENCHES = {

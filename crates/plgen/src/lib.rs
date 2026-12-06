@@ -915,6 +915,14 @@ pub fn emit_bodies_t(
             .enumerate()
             .map(|(i, t)| {
                 let mut h = FxHasher::default();
+                // Include the chunk index as a conservative uniqueness salt.
+                // The idealized two-level hash aliases isomorphic cycles, but
+                // emitted bodies still contain index-specific body_idx/off
+                // references; aliasing those distinct renames is not sound.
+                // Real benchmarks hit exactly that shape in duplicated stdlib
+                // bodies, so content dedup must not merge them until the
+                // emitter canonicalizes the whole isomorphism class.
+                i.hash(&mut h);
                 level2_key(t, i, &lvl1).hash(&mut h);
                 h.finish()
             })
