@@ -797,14 +797,6 @@ impl Em<'_> {
         }
     }
 
-    /// "Flush shadows, then jump to `cont`" — the inline writeback, used when
-    /// control must rejoin a *shared* block (e.g. `eret`) rather than continue
-    /// in the current chain.
-    fn flush_jump(&mut self, cont: Block) {
-        self.flush_seq();
-        self.fb.ins().jump(cont, &[]);
-    }
-
     /// The op-local shadow-writeback sequence. Branch-free: a dead shadow
     /// (`ok == 0`) means the window is already
     /// authoritative, so the tag/payload stores rewrite the bytes just
@@ -820,6 +812,11 @@ impl Em<'_> {
     fn flush_all_seq(&mut self) {
         self.flush_sites += 1;
         self.flush_selected(None);
+    }
+
+    fn flush_all_jump(&mut self, cont: Block) {
+        self.flush_all_seq();
+        self.fb.ins().jump(cont, &[]);
     }
 
     /// Emit writeback for a dirty set; `None` is the unconditional form.
@@ -1115,7 +1112,7 @@ impl Em<'_> {
         let ft = self.fb.create_block();
         self.fb.ins().brif(is_root, ft, &[], cont, &[]);
         self.fb.switch_to_block(ft);
-        self.flush_jump(cont);
+        self.flush_all_jump(cont);
     }
 
     /// `StepAt`-backed whole-op fallback: nothing is stored here — `estep`
