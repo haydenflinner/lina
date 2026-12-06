@@ -1,0 +1,18 @@
+const TARGET = 30;
+const REPEAT = 20;
+
+let calls = 0;
+fn fib(n: int) -> int {
+    calls += 1;
+    if n < 2 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+let result = 0;
+for i in REPEAT {
+    result += fib(TARGET);
+}
+print(f"{result},{calls}");

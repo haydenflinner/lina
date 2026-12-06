@@ -1,0 +1,15 @@
+const N = 100000000;
+const MOD = 1000000007;
+
+fn fib_iter(n: int) -> int {
+    let a = 0;
+    let b = 1;
+    for i in n {
+        let t = (a + b) mod MOD;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+print(fib_iter(N));

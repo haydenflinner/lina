@@ -5812,6 +5812,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimas-tier-runner"
+version = "0.0.0"
+dependencies = [
+ "mimas",
+ "mimas-jit",
+]
+
+[[package]]
 name = "mimas-vm"
 version = "0.2.0"
 dependencies = [

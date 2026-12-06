@@ -1,0 +1,10 @@
+[package]
+name = "mimas-tier-runner"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+mimas = { path = "../../crates/mimas" }
+mimas-jit = { path = "../../crates/jit", features = ["async-compile"] }
+
