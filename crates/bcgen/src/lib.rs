@@ -879,7 +879,7 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
     let _ = writeln!(
         w,
         "\n#[allow(clippy::all)]\n\
-         unsafe extern \"C\" fn body_{body}_abi<'gc>(env: *const BodyEnv<'gc>) {{\n\
+         unsafe extern \"C\" fn body_{body}_abi<'gc>(env: *const BodyEnv<'gc>) -> u64 {{\n\
          \x20   // SAFETY: the BodyFn contract — `env` borrows live driver\n\
          \x20   // state for the call's duration; `env.out` is a live slot.\n\
          \x20   // `inl = false`: every exit lands in `io.out` (tag is always 1).\n\
@@ -902,6 +902,7 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
          \x20           &mut io,\n\
          \x20       );\n\
          \x20       *e.out = io.out.assume_init();\n\
+         \x20       BODYRET_MEMORY\n\
          \x20   }}\n\
          }}"
     );

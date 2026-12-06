@@ -79,11 +79,11 @@ fn thin_bodies_do_not_dedup() {
     }
 }
 
-/// A thick body over `seg_ops` splits into a `void` outer dispatcher and
-/// `i8`-returning `mimas_body_x{h}s{k}` segment fns; an edge leaving a
-/// slice goes through an `xoff` trampoline (`code.ip = target; ret 0`),
-/// which the outer turns into the owning segment's call. Loop backedges
-/// out of a slice are what force the trampolines.
+/// A thick body over `seg_ops` splits into a `u64` outer dispatcher and
+/// `u64`-returning `mimas_body_x{h}s{k}` segment fns; an edge leaving a
+/// slice goes through an `xoff` trampoline (`code.ip = target`) returning
+/// the redispatch sentinel, which the outer turns into the owning segment's
+/// call. Loop backedges out of a slice are what force the trampolines.
 #[test]
 fn segmented_body_emits_segments_and_trampolines() {
     let (program, _sources) = Vm::compile_parts(
@@ -109,22 +109,22 @@ fn segmented_body_emits_segments_and_trampolines() {
     );
     let h = format!("{:016x}", hashes[big]);
     let blob = &texts[big];
-    // outer dispatcher keeps the body's own symbol, void (env) signature
+    // outer dispatcher keeps the body's own symbol, u64 (env) signature
     assert!(
         blob.contains(&format!(
-            "llvm.func @mimas_body_x{h}: llvm.func <llvm.void"
+            "llvm.func @mimas_body_x{h}: llvm.func <builtin.integer i64"
         )),
         "missing outer dispatcher"
     );
-    // at least two i8-returning segment fns under the body's hash
+    // at least two u64-returning segment fns under the body's hash
     assert!(
         blob.contains(&format!("llvm.func @mimas_body_x{h}s0:"))
             && blob.contains(&format!("llvm.func @mimas_body_x{h}s1:")),
         "missing segment fns"
     );
     assert!(
-        blob.contains("llvm.func <builtin.integer i8 (llvm.ptr (0)) variadic = false>"),
-        "segment fns must return i8"
+        blob.contains("llvm.func <builtin.integer i64 (llvm.ptr (0)) variadic = false>"),
+        "segment fns must return u64"
     );
     // a cross-slice edge emits an xoff trampoline in this blob
     assert!(blob.contains("^xoff"), "missing cross-segment trampoline");

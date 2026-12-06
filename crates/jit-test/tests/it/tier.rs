@@ -222,11 +222,43 @@ let TEST_VALUE = s;
     assert!(
         report.compiled.len() >= 2,
         "expected both chunks of the mutual recursion to tier, got {:?}",
-        report.compiled.iter().map(|r| r.body.index()).collect::<Vec<_>>()
+        report
+            .compiled
+            .iter()
+            .map(|r| r.body.index())
+            .collect::<Vec<_>>()
     );
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
+/// Payload-free error propagation through mixed compiled and interpreted
+/// frames: `hot_err` tiers up inside its loop and then faults with integer
+/// division by zero, while `mid` and `outer` stay cold interpreter frames.
+/// The error identity and location text must match the never-tiered lane.
+#[test]
+fn tier_error_propagates_through_mixed_frames() {
+    let source = "
+fn hot_err(z: int) -> int {
+    let s = 0;
+    for i in 4000 { s += (i mod 7) - z; }
+    if z == 0 { 1 ~/ z } else { s }
+}
+fn mid() -> int { hot_err(0) + 1 }
+fn outer() -> int { mid() + 1 }
+let TEST_VALUE = outer();
+";
+    let (program, sources) = parts(source);
+    let mut plain = Vm::new();
+    plain.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    let want = plain.run().unwrap_err().to_string();
+
+    let mut vm = tiered_vm(&program, &sources, 128);
+    let got = vm.run().unwrap_err().to_string();
+    assert_eq!(got, want);
+    let report = vm.tier_report().unwrap();
+    assert!(!report.compiled.is_empty(), "hot error body never tiered");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
 
 /// Admission is a static cost gate, never a correctness rule: an over-cap
 /// body stays interpreted, the result is exact, and the report says why.
@@ -426,10 +458,12 @@ mod speed {
 
     fn probe_line(p: [u64; vm::bc::jit::FLOW_PROBE_LEN]) -> String {
         format!(
-            "next={} err={} call={} ret[null={} bool={} int={} float={} fn={} str={} container={} closure={} other={}]",
+            "next={} err={} call={} mem={} memnext={} ret[null={} bool={} int={} float={} fn={} str={} container={} closure={} other={}]",
             p[vm::bc::jit::FLOW_PROBE_NEXT],
             p[vm::bc::jit::FLOW_PROBE_ERR],
             p[vm::bc::jit::FLOW_PROBE_CALL],
+            p[vm::bc::jit::FLOW_PROBE_MEMORY],
+            p[vm::bc::jit::FLOW_PROBE_MEMORY_NEXT],
             p[vm::bc::jit::FLOW_PROBE_RET_NULL],
             p[vm::bc::jit::FLOW_PROBE_RET_BOOL],
             p[vm::bc::jit::FLOW_PROBE_RET_INT],

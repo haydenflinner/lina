@@ -14,11 +14,16 @@
 //! exporting the `vm::bc::nat` symbols (`mimas-natrt`'s staticlib/cdylib) —
 //! no baked addresses, a real symbol seam.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write as _;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fmt::Write as _,
+};
 
 use compile::{AccessKind, BlockTarget, Constant, Op, OpFormatPart, Program, Reg};
-use vm::bc::{BodyEnv, INLINE_CALL_DEPTH, jit::Layout};
+use vm::bc::{
+    BODYRET_CALL_CONTINUE, BODYRET_ERR_BASE, BODYRET_INT_MAG_MASK, BODYRET_INT_SIGN,
+    BODYRET_MEMORY, BODYRET_NEXT, BodyEnv, INLINE_CALL_DEPTH, jit::Layout,
+};
 
 // `RtErr` codes, matching `jit/src/emit.rs` (vm::bc::RtErr discriminants).
 const ERR_PANIC: i64 = 0; // MatchPanicReached
@@ -175,6 +180,7 @@ enum Hr {
     Void,
     U8,
     P,
+    U64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -233,7 +239,7 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
     ),
     (H::OutNext, "mj_out_next", &[Pt::P], Hr::Void),
     (H::OutErr, "mj_out_err", &[Pt::P, Pt::I8], Hr::Void),
-    (H::OutReturn, "mj_out_return", &[Pt::P, Pt::P], Hr::Void),
+    (H::OutReturn, "mj_out_return", &[Pt::P, Pt::P], Hr::U64),
     (H::NewArray, "mj_new_array", &[Pt::P, Pt::P, Ctx], Hr::Void),
     (H::NewDict, "mj_new_dict", &[Pt::P, Pt::P, Ctx], Hr::Void),
     (
@@ -371,13 +377,13 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
         H::CallBody,
         "mj_call_body",
         &[Pt::P, Pt::P, Pt::P, Pt::P, Pt::P, Pt::P],
-        Hr::P,
+        Hr::U64,
     ),
     (
         H::CallDyn,
         "mj_call_dyn",
         &[Pt::P, Pt::P, Pt::P, Pt::P, Pt::P, Pt::P, Pt::P],
-        Hr::P,
+        Hr::U64,
     ),
 ];
 
@@ -702,9 +708,9 @@ struct Ex {
 
 /// Per-segment emitter state — present when this `Em` is emitting one
 /// op slice of a segmented body (`emit_body_seg`). A segment is a
-/// standalone `i8(env)` func: `0` = "edge left my range, `code.ip`
-/// holds the target — re-dispatch" (outer body loop), `1` = done (the
-/// body exits wrote `out`; propagate). `ret 0` edges keep the shadow
+/// standalone `u64(env)` func: `BODYRET_CALL_CONTINUE` = "edge left my
+/// range, `code.ip` holds the target — re-dispatch" (outer body loop);
+/// anything else is the body result word. Redispatch edges keep the shadow
 /// contract for free: every terminator already flushes dirty shadows,
 /// so memory is authoritative at every block boundary and the next
 /// segment re-seeds shadows on entry like any first-touch.
@@ -802,6 +808,7 @@ fn sig(params: &[Pt], ret: Hr, wasm: bool) -> (String, String) {
         Hr::Void => VOID,
         Hr::U8 => I8,
         Hr::P => PTR,
+        Hr::U64 => I64,
     };
     let mut ptys = String::new();
     for p in params.iter() {
@@ -1216,7 +1223,7 @@ pub fn assemble_module_ex(
                 )
             };
             members.push(format!(
-                "llvm.func @mimas_body_{i}: llvm.func <{VOID} ({PTR}) variadic = false>\n    [llvm_function_linkage: llvm.linkage ExternalLinkage]\n  {{\n^entry{i}(a_env: {PTR}):\n{adjust}    r{i} = llvm.call @{} (a_env) : llvm.func <{VOID} ({PTR}) variadic = false>;\n    llvm.return\n  }}",
+                "llvm.func @mimas_body_{i}: llvm.func <{I64} ({PTR}) variadic = false>\n    [llvm_function_linkage: llvm.linkage ExternalLinkage]\n  {{\n^entry{i}(a_env: {PTR}):\n{adjust}    r{i} = llvm.call @{} (a_env) : llvm.func <{I64} ({PTR}) variadic = false>;\n    llvm.return r{i}\n  }}",
                 body_sym(hashes[i])
             ));
         }
@@ -1291,7 +1298,7 @@ pub fn emit_body_tier(prog: &Program, body: usize, lyt: &Layout, wasm: bool, tie
     let mut em = Em::for_body(prog, body, lyt, wasm, &ops, &sh, chunk.offset, None);
     let nexts = op_nexts(&ops);
     fill_body_fn(&mut em, thin, &nexts);
-    serialize_fn(&em, &body_name(body), VOID)
+    serialize_fn(&em, &body_name(body), I64)
 }
 
 /// `nexts[i]` = the byte offset of `ops[i]`'s fallthrough successor.
@@ -1346,14 +1353,15 @@ fn emit_body_seg(
         // module members are `;`-separated — the segment fns are
         // extra members inside this chunk's body blob.
         out.push_str(";\n  ");
-        out.push_str(&serialize_fn(&em, &format!("mimas_body_{body}s{k}"), I8));
+        out.push_str(&serialize_fn(&em, &format!("mimas_body_{body}s{k}"), I64));
     }
     out
 }
 
 /// The dispatcher a segmented body exposes as `mimas_body_{i}`:
-/// `code.ip` → the segment owning it → `call seg(env)` → `0` loops
-/// back (the segment hit a cross-slice edge), anything else returns.
+/// `code.ip` → the segment owning it → `call seg(env)` →
+/// `BODYRET_CALL_CONTINUE` loops back (the segment hit a cross-slice edge),
+/// anything else is the body's result word and returns.
 /// The range chain is chunk-relative (`ip - @off_{self}`), the same
 /// index-free form the op dispatch's `llvm.switch` uses.
 fn emit_seg_outer(
@@ -1368,11 +1376,13 @@ fn emit_seg_outer(
 ) -> String {
     // segment k covers ops[k*seg_ops..]; its dispatch bound is the next
     // segment's first op's chunk-relative offset.
-    let bounds: Vec<usize> = (1..nseg)
-        .map(|k| ops[k * seg_ops].0 - chunk_off)
-        .collect();
+    let bounds: Vec<usize> = (1..nseg).map(|k| ops[k * seg_ops].0 - chunk_off).collect();
     let empty_sh = analyze(&[], 0);
     let mut em = Em::for_body(prog, body, lyt, wasm, &[], &empty_sh, chunk_off, None);
+    em.prelude.push(format!(
+        "a_one = llvm.constant <builtin.integer <1: i32>> : {I32}"
+    ));
+    let ret_slot = em.alloca(I64, "bodyret");
     em.start_block("entry");
     let env_p = "env".to_string();
     let envoff = |off: usize| off / std::mem::size_of::<usize>() * lyt.word_size;
@@ -1401,18 +1411,20 @@ fn emit_seg_outer(
     for k in 0..nseg {
         em.start_block(&format!("segcall{k}"));
         let rc = em.ev(format!(
-            "llvm.call @mimas_body_{body}s{k} (env) : llvm.func <{I8} ({PTR}) variadic = false>"
+            "llvm.call @mimas_body_{body}s{k} (env) : llvm.func <{I64} ({PTR}) variadic = false>"
         ));
-        let z = em.iconst8(0);
-        let isz = em.icmp(I8, "EQ", &rc, &z);
+        em.st(&ret_slot, &rc);
+        let cont = em.iconst(BODYRET_CALL_CONTINUE as i64);
+        let iscont = em.icmp(I64, "EQ", &rc, &cont);
         let d = disp.clone();
         let dn = done.clone();
-        em.cbr(&isz, &d, &dn);
+        em.cbr(&iscont, &d, &dn);
     }
     em.start_block(&done);
-    em.ret();
+    let rw = em.ld(I64, &ret_slot, 0, 8);
+    em.ret_word(&rw);
     em.finish();
-    serialize_fn(&em, &body_name(body), VOID)
+    serialize_fn(&em, &body_name(body), I64)
 }
 
 /// Shared one-function skeleton for [`emit_body_tier`]'s thick/thin
@@ -1665,17 +1677,16 @@ fn fill_body_fn(em: &mut Em, thin: bool, nexts: &[usize]) {
     em.flush_seq();
     let ip = em.cur_ip();
     em.store_ip(&ip);
-    em.hcall(H::OutNext, &[A::P(em.env.out.clone())]);
-    em.done_ret();
+    let nw = em.iconst(BODYRET_NEXT as i64);
+    em.ret_word(&nw);
 
     em.start_block(&em.ex.eoof.clone());
     em.settle_seq();
     em.flush_seq();
     let ip = em.cur_ip();
     em.store_opip(&ip);
-    let k = em.iconst8(ERR_OOF);
-    em.hcall(H::OutErr, &[A::P(em.env.out.clone()), A::I8(k)]);
-    em.done_ret();
+    let ow = em.iconst((BODYRET_ERR_BASE + ERR_OOF as u64) as i64);
+    em.ret_word(&ow);
 
     em.start_block(&em.ex.estep.clone());
     em.settle_seq();
@@ -1730,12 +1741,15 @@ fn fill_body_fn(em: &mut Em, thin: bool, nexts: &[usize]) {
     em.store_opip(&ip);
     let a = em.v_ekind.clone();
     let kk = em.ld(I8, &a, 0, 1);
-    em.hcall(H::OutErr, &[A::P(em.env.out.clone()), A::I8(kk)]);
-    em.done_ret();
+    let kk64 = em.zext64(&kk);
+    let eb = em.iconst(BODYRET_ERR_BASE as i64);
+    let ew = em.add(&kk64, &eb);
+    em.ret_word(&ew);
 
     em.start_block(&em.ex.eret.clone());
     em.settle_seq();
-    em.done_ret();
+    let mw = em.iconst(BODYRET_MEMORY as i64);
+    em.ret_word(&mw);
 
     if !thin {
         em.start_block(&em.ex.eend.clone());
@@ -2012,6 +2026,16 @@ impl<'a> Em<'a> {
         self.ev(format!("llvm.and {a}, {b} : {I1}"))
     }
 
+    /// `a | b` on `i1` flags (the fast-result propagation union).
+    fn bor1(&mut self, a: &str, b: &str) -> String {
+        self.ev(format!("llvm.or {a}, {b} : {I1}"))
+    }
+
+    /// `a & b` on `i64` result words.
+    fn band64(&mut self, a: &str, b: &str) -> String {
+        self.ev(format!("llvm.and {a}, {b} : {I64}"))
+    }
+
     /// Zero-extend to `i64` (`i32` fields like `Frame::return_reg`).
     fn zext64(&mut self, v: &str) -> String {
         self.ev(format!("llvm.zext <nneg=false> {v} to {I64}"))
@@ -2116,30 +2140,48 @@ impl<'a> Em<'a> {
         self.ln(format!("llvm.cond_br if {c} ^{t}() else ^{f}()"));
     }
 
-    fn ret(&mut self) {
+    /// Return one body-result word from this function. Whole bodies and
+    /// segments share the same `u64` ABI; a segment uses
+    /// `BODYRET_CALL_CONTINUE` as its internal redispatch sentinel.
+    fn ret_word(&mut self, word: &str) {
         self.flush_seq();
-        self.ln("llvm.return".into());
-    }
-
-    /// A body-finished exit (`eret`/`eerr`/`enext`/`eoof`): `out` is
-    /// written, propagate. In a segment the func returns `i8`, so this
-    /// is `return <1:i8>`; in a whole body it's `void`'s plain return.
-    fn done_ret(&mut self) {
-        if self.seg.is_some() {
-            self.flush_seq();
-            let one = self.iconst8(1);
-            self.ln(format!("llvm.return {one}"));
-        } else {
-            self.ret();
-        }
+        self.ln(format!("llvm.return {word}"));
     }
 
     /// "Edge left my slice" — `code.ip` already holds the target; the
     /// outer dispatcher re-enters the right segment.
     fn cross_ret(&mut self) {
         self.flush_seq();
-        let z = self.iconst8(0);
-        self.ln(format!("llvm.return {z}"));
+        let w = self.iconst(BODYRET_CALL_CONTINUE as i64);
+        self.ret_word(&w);
+    }
+
+    /// Rebuild the current top frame's window base after a callee may
+    /// have resized or truncated `thread.regs`.
+    fn rebuild_window(&mut self) -> String {
+        let thread = self.env.thread.clone();
+        let flen = self.frames_len();
+        let fptr = self.ld(
+            PTR,
+            &thread,
+            (self.lyt.frames_off + self.lyt.vec_ptr) as u32,
+            8,
+        );
+        let one = self.iconst(1);
+        let fm1 = self.sub(&flen, &one);
+        let fszc = self.iconst(self.lyt.frame_size as i64);
+        let foff = self.mul(&fm1, &fszc);
+        let faddr = self.gep_dyn(&fptr, &foff);
+        let base = self.ld_word(&faddr, self.lyt.frame_base as u32);
+        let rp = self.ld(
+            PTR,
+            &thread,
+            (self.lyt.regs_off + self.lyt.vec_ptr) as u32,
+            8,
+        );
+        let vs = self.iconst(self.lyt.val_size as i64);
+        let boff = self.mul(&base, &vs);
+        self.gep_dyn(&rp, &boff)
     }
 
     /// Call a `vm::bc::jit` helper as a direct `llvm.call @mj_*` symbol
@@ -2954,8 +2996,10 @@ impl<'a> Em<'a> {
                 self.root_flush(&do_ret);
                 self.start_block(&do_ret);
                 self.settle_seq();
-                self.hcall(H::OutReturn, &[A::P(self.env.out.clone()), A::P(vp)]);
-                self.done_ret();
+                let rw = self
+                    .hcall(H::OutReturn, &[A::P(self.env.out.clone()), A::P(vp)])
+                    .unwrap();
+                self.ret_word(&rw);
             }
             Op::Panic {} => {
                 let k = self.iconst8(ERR_PANIC);
@@ -4545,23 +4589,51 @@ impl<'a> Em<'a> {
         self.st_off(&nf, &rr, self.lyt.frame_ret as u32, 4);
         self.st_word(&nf, &rlen, self.lyt.frame_base as u32);
         let nfl = self.add(&flen, &one);
-        self.st_word(&thread, &nfl, (self.lyt.frames_off + self.lyt.vec_len) as u32);
+        self.st_word(
+            &thread,
+            &nfl,
+            (self.lyt.frames_off + self.lyt.vec_len) as u32,
+        );
         // code.ip = callee chunk offset
         self.store_ip(&cip);
         // the call itself — a direct native call, same `env` bundle (the
-        // callee reads its own fields out of it; `env.out` is shared)
+        // callee reads its own fields out of it; `env.out` is shared). Its
+        // result word either carries a fast outcome or selects the memory
+        // fallback in `env.out`.
         let rv = self.v();
         self.ln(format!(
-            "{rv} = llvm.call @{} ({}) : llvm.func <{VOID} ({PTR}) variadic = false>",
+            "{rv} = llvm.call @{} ({}) : llvm.func <{I64} ({PTR}) variadic = false>",
             body_name(body.index()),
             self.env.env
         ));
-        // driver's `Flow::Return` pop, inlined over the probed
-        // `RtResult<Flow>`/Frame layout: `*out == Ok(Flow::Return(v))` → pop
-        // the callee frame, truncate `regs`, restore the caller's saved ip,
-        // write `v` into the `return_reg` slot; anything else propagates
-        // `out` verbatim through `eret` (what `mj_pop_return`'s non-2 tags
-        // did).
+        let out = self.env.out.clone();
+        let zero = self.iconst(BODYRET_MEMORY as i64);
+        let is_mem = self.icmp(I64, "EQ", &rv, &zero);
+        let memcheck = self.create_block();
+        let fastclass = self.create_block();
+        let resumed = self.create_block();
+        self.cbr(&is_mem, &memcheck, &fastclass);
+
+        // A fast nonlocal outcome (Next or a payload-free error) propagates
+        // unchanged. Any other nonzero word is a fast integer return and is
+        // consumed by this call frame below.
+        self.start_block(&fastclass);
+        let nextw = self.iconst(BODYRET_NEXT as i64);
+        let isnext = self.icmp(I64, "EQ", &rv, &nextw);
+        let errbase = self.iconst(BODYRET_ERR_BASE as i64);
+        let errrel = self.sub(&rv, &errbase);
+        let errlim = self.iconst(256);
+        let iserr = self.icmp(I64, "ULT", &errrel, &errlim);
+        let isprop = self.bor1(&isnext, &iserr);
+        let propfast = self.create_block();
+        self.cbr(&isprop, &propfast, &resumed);
+        self.start_block(&propfast);
+        self.settle_seq();
+        self.ret_word(&rv);
+
+        // Memory fallback: only `Ok(Flow::Return(_))` is consumed here; all
+        // other wide outcomes propagate through the shared memory exit.
+        self.start_block(&memcheck);
         let oty = match self.lyt.out_tsz {
             1 => I8,
             2 => I16,
@@ -4569,15 +4641,16 @@ impl<'a> Em<'a> {
             8 => I64,
             d => unreachable!("bad out tag width {d}"),
         };
-        let out = self.env.out.clone();
         let otag = self.ld(oty, &out, self.lyt.out_tag as u32, self.lyt.out_tsz as u32);
         let orwant = self.iconst_ty(oty, self.lyt.out_ret as i64);
         let isret = self.icmp(oty, "EQ", &otag, &orwant);
-        let resumed = self.create_block();
         let er = self.ex.eret.clone();
         self.cbr(&isret, &resumed, &er);
+
+        // driver's `Flow::Return` pop, inlined over the probed Frame layout:
+        // pop the callee frame, truncate `regs`, restore the caller's saved
+        // ip, and write the return value into the `return_reg` slot.
         self.start_block(&resumed);
-        // popped = frames[flen-1]; frames.len -= 1; regs.len = popped.base
         let flen2 = self.frames_len();
         let fptr2 = self.ld(
             PTR,
@@ -4611,8 +4684,29 @@ impl<'a> Em<'a> {
         let widx = self.add(&cbase, &pret);
         let woff = self.mul(&widx, &vsc);
         let daddr = self.gep_dyn(&rp2, &woff);
+
+        let memwrite = self.create_block();
+        let fastwrite = self.create_block();
+        let writedone = self.create_block();
+        self.cbr(&is_mem, &memwrite, &fastwrite);
+        self.start_block(&memwrite);
         let retp = self.gep(&out, self.lyt.out_ret_pay as u32);
         self.cpy_val(&daddr, &retp);
+        self.br(&writedone);
+
+        self.start_block(&fastwrite);
+        let magmask = self.iconst(BODYRET_INT_MAG_MASK as i64);
+        let mag = self.band64(&rv, &magmask);
+        let signmask = self.iconst(BODYRET_INT_SIGN as i64);
+        let sign = self.band64(&rv, &signmask);
+        let zz = self.iconst(0);
+        let isneg = self.icmp(I64, "NE", &sign, &zz);
+        let neg = self.sub(&zz, &mag);
+        let iv = self.sel(I64, &isneg, &neg, &mag);
+        self.st_int(&daddr, &iv);
+        self.br(&writedone);
+
+        self.start_block(&writedone);
         let boff2 = self.mul(&cbase, &vsc);
         let regs2 = self.gep_dyn(&rp2, &boff2);
         let a = self.v_regs.clone();
@@ -4662,24 +4756,32 @@ impl<'a> Em<'a> {
         self.post_call(i, dst, &rp);
     }
 
-    /// After a megashim call: null means propagate `out` verbatim (`eret`);
-    /// otherwise the returned pointer is the caller's rebuilt window —
-    /// re-pin it, re-arm the quota (the callee consumed fuel/ops_left
-    /// through its own `bcn`), refresh dst's shadow, and resume.
-    fn post_call(&mut self, i: usize, dst: Reg, rp: &str) {
-        let np = {
-            let z = self.iconst(0);
-            self.i2p(&z)
-        };
-        let isz = self.icmp(PTR, "EQ", rp, &np);
+    /// After a megashim call. The result is `BODYRET_CALL_CONTINUE` when
+    /// the call completed, zero when `out` holds a wide outcome to
+    /// propagate, or a fast nonlocal word that returns unchanged.
+    fn post_call(&mut self, i: usize, dst: Reg, word: &str) {
+        let cont = self.iconst(BODYRET_CALL_CONTINUE as i64);
+        let iscont = self.icmp(I64, "EQ", word, &cont);
         let resumed = self.create_block();
+        let notcont = self.create_block();
+        self.cbr(&iscont, &resumed, &notcont);
+
+        self.start_block(&notcont);
+        let z = self.iconst(BODYRET_MEMORY as i64);
+        let ismem = self.icmp(I64, "EQ", word, &z);
+        let fastprop = self.create_block();
         let er = self.ex.eret.clone();
-        self.cbr(&isz, &er, &resumed);
+        self.cbr(&ismem, &er, &fastprop);
+        self.start_block(&fastprop);
+        self.settle_seq();
+        self.ret_word(word);
+
         self.start_block(&resumed);
         self.rearm_seq();
+        let rp = self.rebuild_window();
         let a = self.v_regs.clone();
-        self.st(&a, rp);
-        self.dst_refresh(i, dst, rp);
+        self.st(&a, &rp);
+        self.dst_refresh(i, dst, &rp);
     }
 
     /// Post-call tail: `regs[dst]` now holds the callee's return value —

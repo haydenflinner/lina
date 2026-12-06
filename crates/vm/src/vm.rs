@@ -1941,13 +1941,26 @@ fn run_dispatch_inner<'gc>(
             Some(f) => {
                 // SAFETY: all pointers in the hoisted `body_env` borrow live
                 // driver state; the BodyFn contract requires `*env.out` to be
-                // written before return. Move the written value out, then
-                // reseed the slot without dropping the moved value.
+                // written before returning BODYRET_MEMORY. Move the written value
+                // out, then reseed the slot without dropping the moved value.
                 unsafe {
-                    f(&body_env);
-                    let r = body_slot.as_ptr().read();
-                    body_slot.as_mut_ptr().write(Ok(Flow::Next));
-                    r
+                    let word = f(&body_env);
+                    if word == crate::bc::BODYRET_MEMORY {
+                        #[cfg(feature = "flow-probe")]
+                        {
+                            crate::bc::jit::flow_probe(crate::bc::jit::FLOW_PROBE_MEMORY);
+                            if matches!(&*body_slot.as_ptr(), Ok(Flow::Next)) {
+                                crate::bc::jit::flow_probe(
+                                    crate::bc::jit::FLOW_PROBE_MEMORY_NEXT,
+                                );
+                            }
+                        }
+                        let r = body_slot.as_ptr().read();
+                        body_slot.as_mut_ptr().write(Ok(Flow::Next));
+                        r
+                    } else {
+                        crate::bc::bodyret_fast(word).expect("nonzero body result decodes")
+                    }
                 }
             }
             None => {

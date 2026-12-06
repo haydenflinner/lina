@@ -142,15 +142,20 @@ fn generator_can_pause_a_game_frame_before_emitting() {
     assert_eq!(vm.resolve_name("result").unwrap().to_string(), "7");
 }
 
-unsafe extern "C" fn compiled_generator_must_fall_back(env: *const vm::bc::BodyEnv<'_>) {
-    unsafe { *(*env).out = Err(vm::RtErr::Custom("compiled generator path was used".into())); }
+unsafe extern "C" fn compiled_generator_must_fall_back(env: *const vm::bc::BodyEnv<'_>) -> u64 {
+    unsafe {
+        *(*env).out = Err(vm::RtErr::Custom("compiled generator path was used".into()));
+    }
+    vm::bc::BODYRET_MEMORY
 }
 
 #[test]
 fn generator_program_uses_the_interpreter_with_compiled_bodies_installed() {
     let mut vm = vm::Vm::compile(
         "subscript one() -> int { yield 1; } let result = for x in one() { collect x };",
-        library::std).unwrap();
+        library::std,
+    )
+    .unwrap();
     vm.install_bc(vec![Some(compiled_generator_must_fall_back); 512]);
     vm.run().unwrap();
     assert_eq!(vm.resolve_name("result").unwrap().to_string(), "[1]");

@@ -212,6 +212,104 @@ let TEST_VALUE = hits;
     assert_eq!(plain.0, 6);
 }
 
+/// Single-word integer returns through nested compiled frames: exact values at
+/// the fast sign/magnitude boundary, the first magnitudes that must use the
+/// memory fallback, and the matching negative cases. `keep` records each one
+/// independently so one bad decode cannot cancel against another.
+#[test]
+fn integer_boundary_nested_parity() {
+    let source = r#"
+fn leaf(x: int) -> int { x }
+fn nest3(x: int) -> int { leaf(x) }
+fn nest2(x: int) -> int { nest3(x) }
+fn nest1(x: int) -> int { nest2(x) }
+keep(nest1(4611686018427387903));
+keep(nest1(4611686018427387904));
+keep(nest1(-4611686018427387903));
+keep(nest1(-4611686018427387904));
+let TEST_VALUE = 0;
+"#;
+    let j = jit_bodies(source);
+    let (v, k, e) = run(source, Some(j.bodies()));
+    assert!(e.is_none(), "jit boundary run errored: {e:?}");
+    assert_eq!(
+        k,
+        vec![
+            Captured::Int(4611686018427387903),
+            Captured::Int(4611686018427387904),
+            Captured::Int(-4611686018427387903),
+            Captured::Int(-4611686018427387904),
+        ]
+    );
+    assert_eq!(run(source, None), (v, k, e));
+}
+
+/// A payload-free arithmetic error starts in a deeply inlined compiled callee
+/// and crosses several compiled caller boundaries unchanged. The exact error
+/// text — including its location — must match the interpreter lane.
+#[test]
+fn payload_free_error_crosses_inlined_calls_parity() {
+    let source = r#"
+fn leaf(z: int) -> int { 1 ~/ z }
+fn nest2(z: int) -> int { leaf(z) + 1 }
+fn nest1(z: int) -> int { nest2(z) + 1 }
+let TEST_VALUE = nest1(0);
+"#;
+    let j = jit_bodies(source);
+    let jit_result = run(source, Some(j.bodies()));
+    let plain_result = run(source, None);
+    assert_eq!(plain_result, jit_result);
+    assert!(jit_result.2.is_some(), "division by zero did not error");
+}
+
+/// A cooperative pause inside an inlined compiled callee produces `Next` in
+/// the callee, across the compiled caller boundary, and out to the driver.
+/// The post-pause native call forces a real op boundary inside the callee —
+/// a bare constant return can fold away the boundary this test exists for.
+/// Resuming must re-enter the callee frame and return the integer through the
+/// same boundary exactly — a corrupted `Next` would lose or finish the wrong
+/// frame.
+#[test]
+fn pause_next_crosses_inlined_call_parity() {
+    let source = r#"
+fn callee() -> int {
+    pause();
+    host_add(1, 40)
+}
+fn caller() -> int {
+    callee() + 1
+}
+let TEST_VALUE = caller();
+"#;
+    let j = jit_bodies(source);
+
+    let run_frames = |bodies: Option<Vec<Option<vm::bc::BodyFn>>>| {
+        let mut vm = vm_for(source, bodies);
+        assert!(
+            !vm.run_frame().expect("first frame runs"),
+            "pause did not yield"
+        );
+        assert!(vm.run_frame().expect("second frame runs"), "did not finish");
+        vm.resolve_name("TEST_VALUE")
+    };
+
+    let plain = run_frames(None);
+    vm::bc::jit::flow_probe_reset();
+    let jitted = run_frames(Some(j.bodies()));
+    let probe = vm::bc::jit::flow_probe_snapshot();
+    assert_eq!(plain, jitted);
+    assert!(matches!(jitted, Some(Captured::Int(42))), "{jitted:?}");
+    // With `vm/flow-probe` enabled this is the fast/word proof: a memory-
+    // degraded `Next` is counted when the driver reads the fallback slot.
+    // Without the feature the snapshot is always zero and the exactness check
+    // above is the correctness half of the pair.
+    assert_eq!(
+        probe[vm::bc::jit::FLOW_PROBE_MEMORY_NEXT],
+        0,
+        "inlined-call Next degraded to the memory round-trip"
+    );
+}
+
 /// A `Snapshot` taken mid-run (at a pause boundary) restores verbatim in the
 /// other lane's world-view: restore the jit-run snapshot into a fresh jit VM,
 /// run to completion, and the tail of the run must match the interpreter's.

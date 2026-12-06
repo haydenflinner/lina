@@ -27,17 +27,22 @@ use std::collections::{HashMap, HashSet};
 
 use crate::H;
 use compile::{AccessKind, BlockTarget, Constant, Decode, Op, OpFormatPart, Reg};
-use vm::bc::{BodyId, Chunk, IdVec};
-use cranelift_codegen::Context;
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{
-    self, Block, FuncRef, InstBuilder, JumpTableData, MemFlagsData, Signature, StackSlot,
-    StackSlotData, StackSlotKind, Value, types,
+use cranelift_codegen::{
+    Context,
+    ir::{
+        self, Block, FuncRef, InstBuilder, JumpTableData, MemFlagsData, Signature, StackSlot,
+        StackSlotData, StackSlotKind, Value,
+        condcodes::{FloatCC, IntCC},
+        types,
+    },
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::JITModule;
 use cranelift_module::{DataDescription, DataId, FuncId, Module, ModuleResult};
-use vm::bc::{BodyEnv, INLINE_CALL_DEPTH, jit::Layout};
+use vm::bc::{
+    BODYRET_CALL_CONTINUE, BODYRET_ERR_BASE, BODYRET_INT_MAG_MASK, BODYRET_INT_SIGN,
+    BODYRET_MEMORY, BODYRET_NEXT, BodyEnv, BodyId, Chunk, INLINE_CALL_DEPTH, IdVec, jit::Layout,
+};
 
 const I64: ir::Type = types::I64;
 const I32: ir::Type = types::I32;
@@ -468,6 +473,33 @@ impl Em<'_> {
             self.env.thread,
             (self.lyt.frames_off + self.lyt.vec_len) as i32,
         )
+    }
+
+    /// Rebuild the current top frame's window base after a callee may have
+    /// resized or truncated `thread.regs`.
+    fn rebuild_window(&mut self) -> Value {
+        let fptr = self.fb.ins().load(
+            I64,
+            tf(),
+            self.env.thread,
+            (self.lyt.frames_off + self.lyt.vec_ptr) as i32,
+        );
+        let flen = self.frames_len();
+        let fm1 = self.fb.ins().iadd_imm_s(flen, -1);
+        let foff = self.fb.ins().imul_imm_s(fm1, self.lyt.frame_size as i64);
+        let faddr = self.fb.ins().iadd(fptr, foff);
+        let base = self
+            .fb
+            .ins()
+            .load(I64, tf(), faddr, self.lyt.frame_base as i32);
+        let rp = self.fb.ins().load(
+            I64,
+            tf(),
+            self.env.thread,
+            (self.lyt.regs_off + self.lyt.vec_ptr) as i32,
+        );
+        let boff = self.fb.ins().imul_imm_s(base, self.lyt.val_size as i64);
+        self.fb.ins().iadd(rp, boff)
     }
 
     /// `regs + r*val_size` — `&regs[r]` for a window base `regs`.
@@ -1412,17 +1444,16 @@ pub(crate) fn emit_body(
     em.flush_seq();
     let ip = em.fb.use_var(v_cur_ip);
     em.store_ip(ip);
-    em.hcall(H::OutNext, &[em.env.out]);
-    em.fb.ins().return_(&[]);
+    let br = em.iconst(BODYRET_NEXT as i64);
+    em.fb.ins().return_(&[br]);
 
     em.fb.switch_to_block(eoof);
     em.settle_seq();
     em.flush_seq();
     let ip = em.fb.use_var(v_cur_ip);
     em.store_opip(ip);
-    let k = em.iconst8(ERR_OOF);
-    em.hcall(H::OutErr, &[em.env.out, k]);
-    em.fb.ins().return_(&[]);
+    let br = em.iconst((BODYRET_ERR_BASE + ERR_OOF as u64) as i64);
+    em.fb.ins().return_(&[br]);
 
     em.fb.switch_to_block(estep);
     em.settle_seq();
@@ -1454,12 +1485,14 @@ pub(crate) fn emit_body(
     let ip = em.fb.use_var(v_cur_ip);
     em.store_opip(ip);
     let kk = em.fb.use_var(v_ekind);
-    em.hcall(H::OutErr, &[em.env.out, kk]);
-    em.fb.ins().return_(&[]);
+    let kk64 = em.fb.ins().uextend(I64, kk);
+    let br = em.fb.ins().iadd_imm_s(kk64, BODYRET_ERR_BASE as i64);
+    em.fb.ins().return_(&[br]);
 
     em.fb.switch_to_block(eret);
     em.settle_seq();
-    em.fb.ins().return_(&[]);
+    let br = em.iconst(BODYRET_MEMORY as i64);
+    em.fb.ins().return_(&[br]);
 
     em.fb.switch_to_block(eend);
     let max = em.iconst(-1); // usize::MAX — garbage decode, same as bcgen's `_ =>`
@@ -1592,8 +1625,10 @@ impl Em<'_> {
                 self.root_flush(do_ret);
                 self.fb.switch_to_block(do_ret);
                 self.settle_seq();
-                self.hcall(H::OutReturn, &[self.env.out, vp]);
-                self.fb.ins().return_(&[]);
+                let br = self
+                    .hcall(H::OutReturn, &[self.env.out, vp])
+                    .expect("out_return returns the body-result word");
+                self.fb.ins().return_(&[br]);
             }
             Op::Panic {} => {
                 let k = self.iconst8(ERR_PANIC);
@@ -3327,9 +3362,9 @@ impl Em<'_> {
     /// `INLINE_CALL_DEPTH`, `thread.regs`/`thread.frames` capacity already
     /// sufficient, static arity match — then the `enter_call_regs` frame push
     /// is emitted inline over the probed layout, the callee runs as a direct
-    /// native `call`, and `mj_pop_return` runs the driver's `Flow::Return`
-    /// handling. Anything slower — capacity growth, depth cap (which must
-    /// produce `Flow::Call`), or a malformed arity — routes to the
+    /// native `call`, and the emitted post-call epilogue runs the driver's
+    /// `Flow::Return` handling. Anything slower — capacity growth, depth cap
+    /// (which must produce `Flow::Call`), or a malformed arity — routes to the
     /// `mj_call_body` megashim, unchanged.
     fn emit_call_direct(
         &mut self,
@@ -3528,15 +3563,39 @@ impl Em<'_> {
         // code.ip = callee chunk offset
         self.store_ip(cip);
         // the call itself — a direct native call, same `env` bundle (the
-        // callee reads its own fields out of it; `env.out` is shared)
+        // callee reads its own fields out of it; `env.out` is shared). Its
+        // result word either carries a fast outcome or selects the memory
+        // fallback in `env.out`.
         let fref = self.call_refs[&(body.index() as u32)];
-        self.fb.ins().call(fref, &[self.env.env]);
-        // driver's `Flow::Return` pop, inlined over the probed
-        // `RtResult<Flow>`/Frame layout: `*out == Ok(Flow::Return(v))` → pop
-        // the callee frame, truncate `regs`, restore the caller's saved ip,
-        // write `v` into the `return_reg` slot; anything else propagates
-        // `out` verbatim through `eret` (what `mj_pop_return`'s non-2 tags
-        // did).
+        let inst = self.fb.ins().call(fref, &[self.env.env]);
+        let br = self.fb.inst_results(inst)[0];
+        let z = self.iconst(BODYRET_MEMORY as i64);
+        let is_mem = self.fb.ins().icmp(IntCC::Equal, br, z);
+        let memcheck = self.fb.create_block();
+        let fastclass = self.fb.create_block();
+        let resumed = self.fb.create_block();
+        self.fb.ins().brif(is_mem, memcheck, &[], fastclass, &[]);
+
+        // A fast nonlocal outcome (Next or a payload-free error) propagates
+        // as the same word. Any other nonzero word is a fast integer return
+        // and is consumed by this call frame below.
+        self.fb.switch_to_block(fastclass);
+        let nextw = self.iconst(BODYRET_NEXT as i64);
+        let isnext = self.fb.ins().icmp(IntCC::Equal, br, nextw);
+        let errbase = self.iconst(BODYRET_ERR_BASE as i64);
+        let errrel = self.fb.ins().isub(br, errbase);
+        let errlim = self.iconst(256);
+        let iserr = self.fb.ins().icmp(IntCC::UnsignedLessThan, errrel, errlim);
+        let isprop = self.fb.ins().bor(isnext, iserr);
+        let propfast = self.fb.create_block();
+        self.fb.ins().brif(isprop, propfast, &[], resumed, &[]);
+        self.fb.switch_to_block(propfast);
+        self.settle_seq();
+        self.fb.ins().return_(&[br]);
+
+        // Memory fallback: only `Ok(Flow::Return(_))` is consumed here; all
+        // other wide outcomes propagate through the shared memory exit.
+        self.fb.switch_to_block(memcheck);
         let oty = match self.lyt.out_tsz {
             1 => I8,
             2 => types::I16,
@@ -3550,10 +3609,12 @@ impl Em<'_> {
             .load(oty, tf(), self.env.out, self.lyt.out_tag as i32);
         let orwant = self.fb.ins().iconst(oty, self.lyt.out_ret as i64);
         let isret = self.fb.ins().icmp(IntCC::Equal, otag, orwant);
-        let resumed = self.fb.create_block();
         self.fb.ins().brif(isret, resumed, &[], self.ex.eret, &[]);
+
+        // driver's `Flow::Return` pop, inlined over the probed Frame layout:
+        // pop the callee frame, truncate `regs`, restore the caller's saved
+        // ip, and write the return value into the `return_reg` slot.
         self.fb.switch_to_block(resumed);
-        // popped = frames[flen-1]; frames.len -= 1; regs.len = popped.base
         let flen2 = self.frames_len();
         let fptr2 = self.fb.ins().load(
             I64,
@@ -3603,11 +3664,32 @@ impl Em<'_> {
         let widx = self.fb.ins().iadd(cbase, pret);
         let woff = self.fb.ins().imul_imm_s(widx, vs);
         let daddr = self.fb.ins().iadd(rp2, woff);
+
+        let memwrite = self.fb.create_block();
+        let fastwrite = self.fb.create_block();
+        let writedone = self.fb.create_block();
+        self.fb.ins().brif(is_mem, memwrite, &[], fastwrite, &[]);
+        self.fb.switch_to_block(memwrite);
         let retp = self
             .fb
             .ins()
             .iadd_imm_s(self.env.out, self.lyt.out_ret_pay as i64);
         self.cpy_val(daddr, retp);
+        self.fb.ins().jump(writedone, &[]);
+
+        self.fb.switch_to_block(fastwrite);
+        let magmask = self.iconst(BODYRET_INT_MAG_MASK as i64);
+        let mag = self.fb.ins().band(br, magmask);
+        let signmask = self.iconst(BODYRET_INT_SIGN as i64);
+        let sign = self.fb.ins().band(br, signmask);
+        let zz = self.iconst(0);
+        let isneg = self.fb.ins().icmp(IntCC::NotEqual, sign, zz);
+        let neg = self.fb.ins().isub(zz, mag);
+        let iv = self.fb.ins().select(isneg, neg, mag);
+        self.st_int(daddr, iv);
+        self.fb.ins().jump(writedone, &[]);
+
+        self.fb.switch_to_block(writedone);
         let boff2 = self.fb.ins().imul_imm_s(cbase, vs);
         let regs2 = self.fb.ins().iadd(rp2, boff2);
         self.fb.def_var(self.v.regs, regs2);
@@ -3650,18 +3732,29 @@ impl Em<'_> {
         self.post_call(i, dst, rp);
     }
 
-    /// After an inlined callee returns through the megashim: null means
-    /// propagate `out` verbatim (`eret`); otherwise the returned pointer is
-    /// the caller's rebuilt window — re-pin it, re-arm the quota (the callee
-    /// consumed fuel/ops_left through its own `bcn`), refresh dst's shadow,
-    /// and resume at the next op.
-    fn post_call(&mut self, i: usize, dst: Reg, rp: Value) {
-        let z = self.iconst(0);
-        let isz = self.fb.ins().icmp(IntCC::Equal, rp, z);
+    /// After an inlined callee returns through the megashim. The shim's
+    /// result is `BODYRET_CALL_CONTINUE` when the call completed, zero when
+    /// `out` holds a wide outcome to propagate, or a fast nonlocal word that
+    /// must propagate without touching memory.
+    fn post_call(&mut self, i: usize, dst: Reg, word: Value) {
+        let cont = self.iconst(BODYRET_CALL_CONTINUE as i64);
+        let iscont = self.fb.ins().icmp(IntCC::Equal, word, cont);
         let resumed = self.fb.create_block();
-        self.fb.ins().brif(isz, self.ex.eret, &[], resumed, &[]);
+        let notcont = self.fb.create_block();
+        self.fb.ins().brif(iscont, resumed, &[], notcont, &[]);
+
+        self.fb.switch_to_block(notcont);
+        let z = self.iconst(BODYRET_MEMORY as i64);
+        let ismem = self.fb.ins().icmp(IntCC::Equal, word, z);
+        let fastprop = self.fb.create_block();
+        self.fb.ins().brif(ismem, self.ex.eret, &[], fastprop, &[]);
+        self.fb.switch_to_block(fastprop);
+        self.settle_seq();
+        self.fb.ins().return_(&[word]);
+
         self.fb.switch_to_block(resumed);
         self.rearm_seq();
+        let rp = self.rebuild_window();
         self.fb.def_var(self.v.regs, rp);
         self.dst_refresh(i, dst, rp);
     }

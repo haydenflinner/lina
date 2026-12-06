@@ -12,8 +12,7 @@
 //! interpreter's own code path, so a partially specialized module can never drift
 //! from the VM — only from not being faster yet.
 
-use crate::State;
-use crate::vm::step_one;
+use crate::{State, vm::step_one};
 use gc_arena::Mutation;
 
 /// Frame depth at which generated bodies still enter calls inline (push the
@@ -62,16 +61,18 @@ pub const INLINE_CALL_DEPTH: usize = 48;
 /// so the driver locates errors exactly as it does for `step_one`.
 /// The driver-facing ABI: `extern "C"` with raw pointers so a JIT-emitted
 /// function (mimas-jit/Cranelift) can be installed interchangeably with a
-/// bcgen Rust body. The `RtResult<Flow>` result goes through `out` — the enum
-/// has no stable layout, so generated/JIT code never *constructs* it: Rust-side
-/// trampolines (`bcgen`'s `body_N_abi`) and `jit_*` shims write the slot.
+/// bcgen Rust body. The result is one tagged word (`BODYRET_*` below). Wide
+/// outcomes use the memory fallback: the word is `BODYRET_MEMORY` and `out`
+/// contains the full `RtResult<Flow>`. The enum has no stable layout, so
+/// generated/JIT code never *constructs* it: Rust-side trampolines (`bcgen`'s
+/// `body_N_abi`) and `jit_*` shims write the slot.
 ///
 /// Contract for an implementation:
 /// - every pointer is valid for the call's duration and borrowed from the
 ///   driver's live structures; `thread`/`code`/`fuel`/`op_ip` may be written,
 ///   `strs`/`chunks`/`signatures` are read-only;
-/// - `out` must be fully written before returning (the driver `assume_init`s
-///   it unconditionally);
+/// - `out` must be fully written before returning `BODYRET_MEMORY`; fast
+///   result words leave it untouched;
 /// - all the semantic rules in the doc comment above apply unchanged.
 ///
 /// The dispatch-time driver-state bundle every `BodyFn` reads through.
@@ -104,9 +105,87 @@ pub struct BodyEnv<'gc> {
     pub tier_native_counts: *mut u64,
 }
 
+/// Single-word body result: the memory fallback. `env.out` holds the full
+/// `RtResult<Flow>`.
+pub const BODYRET_MEMORY: u64 = 0;
+/// Single-word body result: `Ok(Flow::Next)`.
+pub const BODYRET_NEXT: u64 = 1;
+/// Payload-free error words are `BODYRET_ERR_BASE + kind`, using the kind
+/// table shared with `jit::out_err`.
+pub const BODYRET_ERR_BASE: u64 = 2;
+/// High-bit tag for a fast integer return. Bit 62 is the sign bit and the low
+/// 62 bits are the magnitude, so integers with magnitude `2^62` or greater use
+/// the memory fallback.
+pub const BODYRET_INT_TAG: u64 = 1u64 << 63;
+pub const BODYRET_INT_SIGN: u64 = 1u64 << 62;
+pub const BODYRET_INT_MAG_MASK: u64 = BODYRET_INT_SIGN - 1;
+/// Internal megashim result: the callee returned normally, its frame was
+/// popped, and the caller may continue. This is not a valid body result word.
+pub const BODYRET_CALL_CONTINUE: u64 = BODYRET_INT_SIGN;
+
+/// Encode an integer return if it fits the fast sign/magnitude payload.
+pub fn bodyret_int(v: i64) -> u64 {
+    let mag = v.unsigned_abs();
+    if mag > BODYRET_INT_MAG_MASK {
+        return BODYRET_MEMORY;
+    }
+    BODYRET_INT_TAG | if v < 0 { BODYRET_INT_SIGN } else { 0 } | mag
+}
+
+/// Decode a fast integer result word. Call only when the tag bit is set.
+pub fn bodyret_int_decode(word: u64) -> i64 {
+    let mag = (word & BODYRET_INT_MAG_MASK) as i64;
+    if word & BODYRET_INT_SIGN != 0 {
+        -mag
+    } else {
+        mag
+    }
+}
+
+/// The payload-free error for a small ABI kind code.
+pub fn bodyret_err(kind: u8) -> RtErr {
+    match kind {
+        0 => RtErr::MatchPanicReached,
+        1 => RtErr::DivByZero,
+        2 => RtErr::ModByZero,
+        3 => RtErr::InvalidShift,
+        4 => RtErr::IndexOutOfBounds,
+        5 => RtErr::UnwrappedNull,
+        6 => RtErr::InvalidUnaryOperand,
+        7 => RtErr::IntegerOverflow,
+        8 => RtErr::DisplayTooDeep,
+        9 => RtErr::UserPanic,
+        _ => RtErr::OutOfFuel,
+    }
+}
+
+/// Decode a nonzero body-result word without touching the memory fallback.
+/// An invalid word is an ABI violation, not a fallback result.
+pub fn bodyret_fast<'gc>(word: u64) -> Option<RtResult<Flow<'gc>>> {
+    if word == BODYRET_MEMORY {
+        return None;
+    }
+    if word == BODYRET_NEXT {
+        return Some(Ok(Flow::Next));
+    }
+    if (BODYRET_ERR_BASE..BODYRET_ERR_BASE + 256).contains(&word) {
+        return Some(Err(bodyret_err((word - BODYRET_ERR_BASE) as u8)));
+    }
+    if word & BODYRET_INT_TAG != 0 {
+        return Some(Ok(Flow::Return(Val::Int(bodyret_int_decode(word)))));
+    }
+    panic!("invalid compiled-body result word {word:#x}")
+}
+
+/// Is this fast word a nonlocal outcome (`Next`/error) rather than a return?
+pub fn bodyret_fast_propagates(word: u64) -> bool {
+    word == BODYRET_NEXT || (BODYRET_ERR_BASE..BODYRET_ERR_BASE + 256).contains(&word)
+}
+
 /// The driver-facing ABI — see the `BodyFn` contract above. One param:
-/// the [`BodyEnv`] bundle.
-pub type BodyFn = for<'gc> unsafe extern "C" fn(env: *const BodyEnv<'gc>);
+/// the [`BodyEnv`] bundle. The result word is the tagged single-word encoding
+/// above; `BODYRET_MEMORY` means `env.out` holds the wide result.
+pub type BodyFn = for<'gc> unsafe extern "C" fn(env: *const BodyEnv<'gc>) -> u64;
 
 /// The ordinary Rust signature a specialized body's *inner* implementation
 /// uses — bcgen bodies call each other at this ABI (no trampoline round-trip
@@ -275,14 +354,22 @@ pub mod jit {
     pub const FLOW_PROBE_RET_CONTAINER: usize = 9;
     pub const FLOW_PROBE_RET_CLOSURE: usize = 10;
     pub const FLOW_PROBE_RET_OTHER: usize = 11;
-    pub const FLOW_PROBE_LEN: usize = 12;
+    /// Any body result that used the memory fallback. The ABI allows this
+    /// for wide/control results, so this slot is context, not a failure.
+    pub const FLOW_PROBE_MEMORY: usize = 12;
+    /// A memory-fallback result whose payload was plain `Flow::Next`. The ABI
+    /// permits it (bcgen's conservative shim uses memory for everything), but
+    /// in the cranelift inline-propagation test it is the correct-but-slow
+    /// signal: those bodies are expected to return `BODYRET_NEXT` directly.
+    pub const FLOW_PROBE_MEMORY_NEXT: usize = 13;
+    pub const FLOW_PROBE_LEN: usize = 14;
 
     #[cfg(feature = "flow-probe")]
     static FLOW_PROBE: [std::sync::atomic::AtomicU64; FLOW_PROBE_LEN] =
         [const { std::sync::atomic::AtomicU64::new(0) }; FLOW_PROBE_LEN];
 
     #[inline]
-    fn flow_probe(slot: usize) {
+    pub(crate) fn flow_probe(slot: usize) {
         #[cfg(feature = "flow-probe")]
         FLOW_PROBE[slot].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(feature = "flow-probe"))]
@@ -1519,24 +1606,16 @@ pub mod jit {
     /// `*out = Err(<the payload-free RtErr for `kind`>)`.
     pub unsafe extern "C" fn out_err<'gc>(out: *mut RtResult<Flow<'gc>>, kind: u8) {
         flow_probe(FLOW_PROBE_ERR);
-        let e = match kind {
-            0 => RtErr::MatchPanicReached,
-            1 => RtErr::DivByZero,
-            2 => RtErr::ModByZero,
-            3 => RtErr::InvalidShift,
-            4 => RtErr::IndexOutOfBounds,
-            5 => RtErr::UnwrappedNull,
-            6 => RtErr::InvalidUnaryOperand,
-            7 => RtErr::IntegerOverflow,
-            8 => RtErr::DisplayTooDeep,
-            9 => RtErr::UserPanic,
-            _ => RtErr::OutOfFuel,
-        };
-        unsafe { *out = Err(e) }
+        unsafe { *out = Err(crate::bc::bodyret_err(kind)) }
     }
 
-    /// `*out = Ok(Flow::Return(*v))`.
-    pub unsafe extern "C" fn out_return<'gc>(out: *mut RtResult<Flow<'gc>>, v: *const Val<'gc>) {
+    /// Return `Ok(Flow::Return(*v))` as a fast result word when it is a
+    /// small-enough integer; otherwise write `*out` and return the memory
+    /// fallback word.
+    pub unsafe extern "C" fn out_return<'gc>(
+        out: *mut RtResult<Flow<'gc>>,
+        v: *const Val<'gc>,
+    ) -> u64 {
         unsafe {
             let slot = match *v {
                 Val::Null => FLOW_PROBE_RET_NULL,
@@ -1545,14 +1624,23 @@ pub mod jit {
                 Val::Float(_) => FLOW_PROBE_RET_FLOAT,
                 Val::Fn(_) => FLOW_PROBE_RET_FN,
                 Val::Str(_) => FLOW_PROBE_RET_STR,
-                Val::Array(_) | Val::IntArray(_) | Val::FloatArray(_) | Val::Dict(_) | Val::Instance(_) => {
-                    FLOW_PROBE_RET_CONTAINER
-                }
+                Val::Array(_)
+                | Val::IntArray(_)
+                | Val::FloatArray(_)
+                | Val::Dict(_)
+                | Val::Instance(_) => FLOW_PROBE_RET_CONTAINER,
                 Val::Closure(_) => FLOW_PROBE_RET_CLOSURE,
                 _ => FLOW_PROBE_RET_OTHER,
             };
             flow_probe(slot);
+            if let Val::Int(x) = *v {
+                let fast = crate::bc::bodyret_int(x);
+                if fast != crate::bc::BODYRET_MEMORY {
+                    return fast;
+                }
+            }
             *out = Ok(Flow::Return(*v));
+            crate::bc::BODYRET_MEMORY
         }
     }
 
@@ -2384,9 +2472,10 @@ pub mod jit {
     /// Shared tail of `call_body`/`call_dyn`: the `enter_call_regs` frame
     /// push — args copied straight out of the caller window by register index
     /// — then invoke the callee's `BodyFn`, and on `Flow::Return` run the
-    /// driver's pop/truncate/ip-restore/`dst`-write. Returns the caller's
-    /// rebuilt window base so JIT code can re-pin it, or null to propagate
-    /// `out` verbatim (paused/`Flow::Call`/`Err`, or a failed arity check).
+    /// driver's pop/truncate/ip-restore/`dst`-write. Returns
+    /// `BODYRET_CALL_CONTINUE` when the caller may resume, a fast nonlocal
+    /// result word unchanged when the callee produced one, or
+    /// `BODYRET_MEMORY` when `out` holds the wide outcome to propagate.
     ///
     /// `code.ip` must already hold the caller's resume offset — it becomes
     /// the caller frame's saved ip exactly like `enter_call`.
@@ -2398,7 +2487,7 @@ pub mod jit {
         nargs: usize,
         captures: &[Val<'gc>],
         f: BodyFn,
-    ) -> *mut Val<'gc> {
+    ) -> u64 {
         unsafe {
             let e = &*env;
             let t = &mut *e.thread;
@@ -2411,7 +2500,7 @@ pub mod jit {
                     wanted: chunk.args as usize,
                     got: nargs,
                 });
-                return std::ptr::null_mut();
+                return BODYRET_MEMORY;
             }
             debug_assert_eq!(captures.len(), chunk.captures.len());
             let caller_base = t.frames.last().unwrap().base;
@@ -2434,18 +2523,26 @@ pub mod jit {
                 base: new_base,
             });
             (*e.code).ip = chunk.offset;
-            f(env);
-            let Ok(Flow::Return(v)) = &*out else {
-                return std::ptr::null_mut();
+            let word = f(env);
+            let v = if word == BODYRET_MEMORY {
+                let Ok(Flow::Return(v)) = &*out else {
+                    return BODYRET_MEMORY;
+                };
+                *v
+            } else if bodyret_fast_propagates(word) {
+                return word;
+            } else if word & BODYRET_INT_TAG != 0 {
+                Val::Int(bodyret_int_decode(word))
+            } else {
+                panic!("invalid compiled-body result word {word:#x}")
             };
-            let v = *v;
             let popped = t.frames.pop().unwrap();
             t.regs.truncate(popped.base);
             let caller = t.frames.last().unwrap();
             (*e.code).ip = caller.ip;
             let caller_base = caller.base;
             t.regs[caller_base + popped.return_reg as usize] = v;
-            t.regs.as_mut_ptr().add(caller_base)
+            BODYRET_CALL_CONTINUE
         }
     }
 
@@ -2454,8 +2551,9 @@ pub mod jit {
     /// driver (its `enter_call` then runs the arity check, so none here);
     /// below the cap, enters the callee frame, calls its body fn looked up
     /// through `tbl` (the JIT module's body-pointer table), and pops on
-    /// `Flow::Return`. Returns the rebuilt caller-window base pointer, or
-    /// null to propagate `out` to the driver.
+    /// `Flow::Return`. Returns `BODYRET_CALL_CONTINUE` when the caller may
+    /// resume, a fast nonlocal word unchanged, or `BODYRET_MEMORY` when
+    /// `out` holds the wide outcome to propagate.
     ///
     /// A *null* table entry — possible in tier-compiled modules, where the
     /// callee was not yet compiled when the caller was — produces the same
@@ -2469,7 +2567,7 @@ pub mod jit {
         dst: u32,
         args_idx: *const u32,
         nargs: usize,
-    ) -> *mut Val<'gc> {
+    ) -> u64 {
         unsafe {
             let e = &*env;
             let t = &mut *e.thread;
@@ -2486,7 +2584,8 @@ pub mod jit {
                     dst: Reg::from(dst),
                     args,
                 });
-                return std::ptr::null_mut();
+                flow_probe(FLOW_PROBE_CALL);
+                return BODYRET_MEMORY;
             }
             let f: BodyFn = std::mem::transmute(entry);
             enter_run_pop(env, BodyId::from(body), dst, args_idx, nargs, &[], f)
@@ -2506,7 +2605,7 @@ pub mod jit {
         dst: u32,
         args_idx: *const u32,
         nargs: usize,
-    ) -> *mut Val<'gc> {
+    ) -> u64 {
         unsafe {
             let e = &*env;
             let t = &mut *e.thread;
@@ -2515,7 +2614,7 @@ pub mod jit {
                 Val::Fn(b) => {
                     if (&*e.signatures).get(b).and_then(|o| o.as_ref()).is_none() {
                         *e.out = Err(not_callable(cv));
-                        return std::ptr::null_mut();
+                        return BODYRET_MEMORY;
                     }
                     (b, &[][..])
                 }
@@ -2525,7 +2624,7 @@ pub mod jit {
                 }
                 other => {
                     *e.out = Err(not_callable(other));
-                    return std::ptr::null_mut();
+                    return BODYRET_MEMORY;
                 }
             };
             // SAFETY: `tbl` is the JIT module's `BodyFn` table, indexed by body.
@@ -2547,7 +2646,8 @@ pub mod jit {
                     dst: Reg::from(dst),
                     args,
                 });
-                return std::ptr::null_mut();
+                flow_probe(FLOW_PROBE_CALL);
+                return BODYRET_MEMORY;
             }
             let f: BodyFn = std::mem::transmute(entry);
             enter_run_pop(env, body, dst, args_idx, nargs, captures, f)
@@ -2562,8 +2662,10 @@ pub mod jit {
 /// `mimas-natrt` (`crate-type = ["staticlib", "cdylib"]`) carries them.
 #[doc(hidden)]
 pub mod nat {
-    use super::jit::{self, FlushEnt};
-    use super::*;
+    use super::{
+        jit::{self, FlushEnt},
+        *,
+    };
 
     macro_rules! nat {
         ($( $mj:ident = $f:ident ( $($a:ident : $t:ty),* $(,)? ) $(-> $r:ty)? ;)*) => {$(
@@ -2597,7 +2699,7 @@ pub mod nat {
         mj_flush = flush(regs: *mut Val<'gc>, buf: *const FlushEnt, n: usize);
         mj_out_next = out_next(out: *mut RtResult<Flow<'gc>>);
         mj_out_err = out_err(out: *mut RtResult<Flow<'gc>>, kind: u8);
-        mj_out_return = out_return(out: *mut RtResult<Flow<'gc>>, v: *const Val<'gc>);
+        mj_out_return = out_return(out: *mut RtResult<Flow<'gc>>, v: *const Val<'gc>) -> u64;
         mj_out_kind = out_kind(out: *const RtResult<Flow<'gc>>) -> u8;
         mj_out_call = out_call(out: *mut RtResult<Flow<'gc>>, regs: *const Val<'gc>, callee: usize, dst: usize, args_idx: *const u32, nargs: usize);
         mj_out_call_direct = out_call_direct(out: *mut RtResult<Flow<'gc>>, regs: *const Val<'gc>, body: u32, dst: usize, args_idx: *const u32, nargs: usize);
@@ -2716,7 +2818,7 @@ pub mod nat {
         dst: u32,
         args_idx: *const u32,
         nargs: usize,
-    ) -> *mut Val<'gc> {
+    ) -> u64 {
         MJ_SLOW_CALL_BODY.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         unsafe { jit::call_body(env, tbl, body, dst, args_idx, nargs) }
     }
@@ -2730,7 +2832,7 @@ pub mod nat {
         dst: u32,
         args_idx: *const u32,
         nargs: usize,
-    ) -> *mut Val<'gc> {
+    ) -> u64 {
         MJ_SLOW_CALL_DYN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         unsafe { jit::call_dyn(env, tbl, regs, callee, dst, args_idx, nargs) }
     }

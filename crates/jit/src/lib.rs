@@ -25,12 +25,13 @@
 mod emit;
 
 use compile::Program;
-use cranelift_codegen::ir::{AbiParam, types};
-use cranelift_codegen::settings::Configurable;
+use cranelift_codegen::{
+    ir::{AbiParam, types},
+    settings::Configurable,
+};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module, default_libcall_names};
-use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::{collections::HashMap, sync::LazyLock};
 use vm::bc::{BodyFn, BodyId, jit};
 
 /// One compiled program: owns the JIT module (and therefore the code memory)
@@ -89,6 +90,8 @@ pub(crate) enum Hr {
     U8,
     /// pointer / `usize`.
     P,
+    /// A full `u64` result word (pointer-independent even where `usize` is narrower).
+    U64,
 }
 
 /// One row of the `vm::bc::jit` ABI contract: symbol name (as bound through
@@ -138,7 +141,7 @@ pub(crate) static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec!("mj_rval", jit::rval, [P, P], P),
         spec!("mj_out_next", jit::out_next, [P], Void),
         spec!("mj_out_err", jit::out_err, [P, I8], Void),
-        spec!("mj_out_return", jit::out_return, [P, P], Void),
+        spec!("mj_out_return", jit::out_return, [P, P], U64),
         spec!("mj_out_call", jit::out_call, [P, P, P, P, P, P], Void),
         spec!(
             "mj_out_call_direct",
@@ -204,8 +207,8 @@ pub(crate) static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             Void
         ),
         spec!("mj_flush", jit::flush, [P, P, P], Void),
-        spec!("mj_call_body", jit::call_body, [P, P, P, P, P, P], P),
-        spec!("mj_call_dyn", jit::call_dyn, [P, P, P, P, P, P, P], P),
+        spec!("mj_call_body", jit::call_body, [P, P, P, P, P, P], U64),
+        spec!("mj_call_dyn", jit::call_dyn, [P, P, P, P, P, P, P], U64),
         spec!("mj_format", jit::format, [P, P, P, Ctx, P, P], U8),
     ]
 });
@@ -310,9 +313,12 @@ fn module_with_helpers(
 
     // The BodyFn C ABI: one param, the `BodyEnv` bundle pointer — the body
     // loads the fields it uses at entry rather than pinning ten argument
-    // registers (and re-marshaling them before every nested call). No return.
+    // registers (and re-marshaling them before every nested call). The
+    // result is the single tagged `BODYRET_*` word; zero selects the memory
+    // fallback in `env.out`.
     let mut body_sig = module.make_signature();
     body_sig.params.push(AbiParam::new(types::I64));
+    body_sig.returns.push(AbiParam::new(types::I64));
 
     // Helper imports — named symbols resolved through JITBuilder.
     let helper_ids: Vec<FuncId> = SPECS
@@ -335,6 +341,7 @@ fn module_with_helpers(
                 Hr::Void => {}
                 Hr::U8 => sig.returns.push(AbiParam::new(types::I8)),
                 Hr::P => sig.returns.push(AbiParam::new(types::I64)),
+                Hr::U64 => sig.returns.push(AbiParam::new(types::I64)),
             }
             module.declare_function(s.name, Linkage::Import, &sig)
         })
