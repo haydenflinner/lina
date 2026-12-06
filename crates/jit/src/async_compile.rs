@@ -9,32 +9,42 @@
 
 use std::{
     collections::VecDeque,
-    sync::mpsc::{Receiver, Sender, channel},
-    thread::JoinHandle,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
     time::{Duration, Instant},
 };
 
 use vm::tier::{CompileCompletion, CompileRequest, CompileSink};
 
 /// A single background cranelift compiler behind two channels. Dropping the
-/// sink closes the request channel; the worker finishes work already accepted
-/// and then exits.
+/// sink is nonblocking: it closes the request channel and asks the worker to
+/// abandon queued work. Cranelift itself cannot be cancelled mid-compile, so
+/// at most the compile already in progress finishes detached and is dropped.
+/// That keeps even VM teardown on the interpreter-floor side of the protocol.
 pub struct CompileThread {
     requests: Option<Sender<CompileRequest>>,
     completions: Receiver<CompileCompletion>,
     local: VecDeque<CompileCompletion>,
-    worker: Option<JoinHandle<()>>,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl CompileThread {
     pub fn new() -> Self {
         let (request_tx, request_rx) = channel::<CompileRequest>();
         let (completion_tx, completions) = channel::<CompileCompletion>();
-        let worker = std::thread::Builder::new()
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let worker_shutdown = shutdown.clone();
+        let _worker = std::thread::Builder::new()
             .name("mimas-tier-compile".into())
             .spawn(move || {
                 let mut compiler = crate::Compiler::new();
                 while let Ok(request) = request_rx.recv() {
+                    if worker_shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let t0 = Instant::now();
                     let results = vm::tier::Compiler::compile_chunks(
                         &mut compiler,
@@ -48,6 +58,9 @@ impl CompileThread {
                         &request.knobs,
                     );
                     let compile_time = t0.elapsed();
+                    if worker_shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
                     if completion_tx
                         .send(CompileCompletion {
                             epoch: request.epoch,
@@ -69,7 +82,7 @@ impl CompileThread {
             requests: Some(request_tx),
             completions,
             local: VecDeque::new(),
-            worker: Some(worker),
+            shutdown,
         }
     }
 }
@@ -114,12 +127,10 @@ impl CompileSink for CompileThread {
 
 impl Drop for CompileThread {
     fn drop(&mut self) {
-        // Close the request side before joining. The worker owns every
-        // cranelift compile still in progress and drops completed modules
-        // whose completions could not be sent.
+        // Do not join: joining would reintroduce compile latency at VM
+        // teardown. Closing the channel plus the shutdown word bounds the
+        // detached tail to the compile already inside cranelift.
+        self.shutdown.store(true, Ordering::Relaxed);
         drop(self.requests.take());
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }

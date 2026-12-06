@@ -993,6 +993,19 @@ mod speed {
         let tiered = t.elapsed();
         let tier_probe = vm::bc::jit::flow_probe_snapshot();
         let report = tvm.tier_report().unwrap();
+        let mut nvm = Vm::new();
+        nvm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
+        nvm.enable_tiering_sink(
+            Box::new(super::NeverSink),
+            tier::Config {
+                threshold,
+                ..Default::default()
+            },
+        );
+        let t = Instant::now();
+        nvm.run().unwrap();
+        let never = t.elapsed();
+        let never_report = nvm.tier_report().unwrap();
         vm::bc::jit::flow_probe_reset();
         let upfront = time_it(&program, &sources, |vm| vm.install_bc(j.bodies()));
         let upfront_probe = vm::bc::jit::flow_probe_snapshot();
@@ -1022,12 +1035,16 @@ mod speed {
             .collect::<Vec<_>>()
             .join(" ");
         eprintln!(
-            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {}] flow[tier {} upfront {}]",
+            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  never-compile {never:?} ({:.2}x interp-floor)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {} requests={} inflight={} never-requests={}] flow[tier {} upfront {}]",
             interp.as_secs_f64() / tiered.as_secs_f64(),
+            interp.as_secs_f64() / never.as_secs_f64(),
             interp.as_secs_f64() / upfront.as_secs_f64(),
             report.compile_time_total,
             report.compiled.len(),
             bodies,
+            report.requests,
+            report.inflight_bodies,
+            never_report.requests,
             probe_line(tier_probe),
             probe_line(upfront_probe),
         );
