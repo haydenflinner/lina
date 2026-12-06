@@ -14,7 +14,7 @@ name = "jit_test"
 
 [dependencies]
 vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
-jit = { package = "mimas-jit", path = "../jit" }
+jit = { package = "mimas-jit", path = "../jit", features = ["async-compile"] }
 compile = { package = "mimas-compile", path = "../compile" }
 library = { package = "mimas-library", path = "../library", default-features = false }
 

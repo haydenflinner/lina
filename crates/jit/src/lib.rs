@@ -24,6 +24,11 @@
 
 mod emit;
 
+#[cfg(all(feature = "async-compile", not(target_arch = "wasm32")))]
+mod async_compile;
+#[cfg(all(feature = "async-compile", not(target_arch = "wasm32")))]
+pub use async_compile::CompileThread;
+
 use compile::Program;
 use cranelift_codegen::{
     ir::{AbiParam, types},
@@ -31,7 +36,10 @@ use cranelift_codegen::{
 };
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
-use std::{collections::HashMap, rc::Rc, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+};
 use vm::bc::{BodyFn, BodyId, jit};
 
 /// One compiled program: owns the JIT module (and therefore the code memory)
@@ -597,19 +605,31 @@ fn compile_batch(
         emitted.push((shape, code_size));
     }
     module.finalize_definitions()?;
-    let module = Rc::new(module);
+    // Read every body pointer before freezing the module. `JITModule` is
+    // Send but not Sync: its compile-time symbol cache uses `RefCell`. After
+    // `finalize_definitions` this lane never mutates or even reads through
+    // the module again; the Mutex is an ownership witness that lets one Arc
+    // cross the async compile boundary without pretending the unfrozen
+    // compiler state was shareable. No code ever locks it.
+    let ptrs: Vec<*const u8> = func_ids
+        .iter()
+        .map(|id| module.get_finalized_function(*id))
+        .collect();
+    let module = Arc::new(Mutex::new(module));
 
     let mut out = Vec::with_capacity(bodies.len());
-    for ((body, own_id), (shape, code_size)) in
-        bodies.iter().zip(func_ids.iter()).zip(emitted.into_iter())
+    for (((body, _own_id), p), (shape, code_size)) in bodies
+        .iter()
+        .zip(func_ids.iter())
+        .zip(ptrs.iter().copied())
+        .zip(emitted.into_iter())
     {
-        let p = module.get_finalized_function(*own_id);
         if p.is_null() {
             return Err(Error(format!("body {} finalized null", body.index())));
         }
         // SAFETY: the emitted function implements exactly the extern "C"
-        // BodyFn signature; every keepalive clones the module owner, so the
-        // code memory outlives every installed copy of this pointer.
+        // BodyFn signature; every keepalive clones the frozen module owner,
+        // so the code memory outlives every installed copy of this pointer.
         let body_fn = unsafe { std::mem::transmute::<*const u8, BodyFn>(p) };
         let chunk = &chunks[*body];
         out.push(vm::tier::Compiled {

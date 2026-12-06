@@ -398,20 +398,36 @@ impl Vm {
         };
     }
 
-    /// Turn on adaptive tiering — HotSpot's loop, reduced to its mechanics:
-    /// the dispatch loop counts ops per chunk, and a chunk whose count
-    /// crosses `config.threshold` is compiled synchronously at the next
-    /// dispatch-batch boundary and patched into the body table, mid-run
-    /// (see [`crate::tier`] for the semantics). The compiler owns the `bc`
-    /// table from here on: a host must not mix its own `install_bc` with
-    /// tiering on one Vm. Programs containing generators are inert, the
-    /// same refusal `install_bc` makes.
+    /// Turn on adaptive tiering with the original inline compiler seam —
+    /// HotSpot's loop, reduced to its mechanics. The dispatch loop counts
+    /// ops per chunk; a chunk whose count crosses `config.threshold` becomes
+    /// a compile request at the next dispatch-batch boundary. This adapter
+    /// compiles inline for backward compatibility. Hosts with a real compile
+    /// mechanism should use [`Vm::enable_tiering_sink`]. The tier controller
+    /// owns the `bc` table from here on: a host must not mix its own
+    /// `install_bc` with tiering on one Vm. Programs containing generators
+    /// are inert, the same refusal `install_bc` makes.
     pub fn enable_tiering(
         &mut self,
         compiler: Box<dyn crate::tier::Compiler>,
         config: crate::tier::Config,
     ) {
-        self.tier = Some(crate::tier::Ctl::new(compiler, config));
+        self.enable_tiering_sink(
+            Box::new(crate::tier::InlineCompileSink::new(compiler)),
+            config,
+        );
+    }
+
+    /// Turn on adaptive tiering with a host-provided compile sink. The VM
+    /// submits owned compile requests and drains completions only at
+    /// dispatch-batch safepoints; interpretation continues in between. See
+    /// [`crate::tier`] for the epoch, backpressure and installation rules.
+    pub fn enable_tiering_sink(
+        &mut self,
+        sink: Box<dyn crate::tier::CompileSink>,
+        config: crate::tier::Config,
+    ) {
+        self.tier = Some(crate::tier::Ctl::new(sink, config));
         self.tier_sync_program();
     }
 
@@ -437,6 +453,9 @@ impl Vm {
             native_ops,
             total_ops: interpreted_ops + native_ops,
             compile_time_total: ctl.compile_time_total,
+            requests: ctl.requests,
+            inflight_bodies: ctl.inflight_bodies(),
+            dropped_completions: ctl.dropped_completions,
         })
     }
 
@@ -458,6 +477,14 @@ impl Vm {
         ctl.compiled.clear();
         ctl.failed.clear();
         ctl.compile_time_total = std::time::Duration::ZERO;
+        ctl.program_epoch = ctl.program_epoch.wrapping_add(1);
+        ctl.input = Some(std::sync::Arc::new(crate::tier::CompileInput {
+            chunks: self.chunks.clone(),
+            bytes: self.code.bytes.clone(),
+        }));
+        ctl.inflight.clear();
+        ctl.requests = 0;
+        ctl.dropped_completions = 0;
         ctl.inert = self
             .chunks
             .iter()
@@ -497,15 +524,221 @@ impl Vm {
         n
     }
 
-    /// The compile-and-install pass, called between dispatch batches (see
-    /// [`crate::tier`]). Quick-outs unless a counter crossed the threshold
-    /// since the last scan. Compiles are synchronous — HotSpot's compiler
-    /// threads are the missing piece, noted in the module docs — capped at
-    /// `max_compiles_per_boundary` per pass, hottest first.
+    /// Drain every compile completion now available and install the valid
+    /// artifacts. This is the only installation path: artifacts never enter
+    /// the body table from a compile thread. Stale epochs, unknown request
+    /// ids, duplicate completions and bodies no longer in `Compiling` are
+    /// dropped; see the epoch rules in [`crate::tier`].
+    fn tier_drain_completions(&mut self) {
+        let Some(ctl) = self.tier.as_mut() else {
+            return;
+        };
+        let completions = ctl.sink.drain();
+        if completions.is_empty() {
+            return;
+        }
+        let mut installed = false;
+        for completion in completions {
+            if completion.epoch != ctl.program_epoch {
+                ctl.dropped_completions += 1;
+                continue;
+            }
+            let Some((bodies, knobs)) = ctl.inflight.remove(&completion.id) else {
+                ctl.dropped_completions += 1;
+                continue;
+            };
+            if completion.results.len() != bodies.len() {
+                let e = format!(
+                    "compiler returned {} results for a {}-body batch",
+                    completion.results.len(),
+                    bodies.len()
+                );
+                for bid in bodies {
+                    if ctl.state.get(bid.index()) == Some(&crate::tier::SlotState::Compiling) {
+                        ctl.state[bid.index()] = crate::tier::SlotState::Failed;
+                        ctl.failed.push((bid, e.clone()));
+                    }
+                }
+                continue;
+            }
+            let n = bodies.len() as u32;
+            let share = completion.compile_time / n;
+            let remainder = completion.compile_time - share * n;
+            for ((ix, result), bid) in completion.results.into_iter().enumerate().zip(bodies) {
+                let body = bid.index();
+                if ctl.state.get(body) != Some(&crate::tier::SlotState::Compiling) {
+                    ctl.dropped_completions += 1;
+                    continue;
+                }
+                // A batch has one wall-clock compile, while the report is
+                // per body. Amortize evenly and put rounding loss on the
+                // first member so their sum remains the measured total.
+                let compile_time = if ix == 0 { share + remainder } else { share };
+                match result {
+                    Ok(compiled) => {
+                        ctl.table[body] = Some(compiled.body);
+                        ctl.state[body] = crate::tier::SlotState::Compiled;
+                        let shape = compiled.shape;
+                        let source = self.chunks[bid]
+                            .locs
+                            .iter()
+                            .find(|(_, loc)| !loc.is_synthetic())
+                            .map(|(_, loc)| *loc);
+                        let source_file = source.and_then(|loc| {
+                            self.sources
+                                .get(&loc.file_id)
+                                .map(|src| src.name().to_string())
+                        });
+                        ctl.compiled.push(crate::tier::CompiledRecord {
+                            body: bid,
+                            code_size: compiled.code_size,
+                            compile_time,
+                            knobs: knobs.clone(),
+                            chunk_ops: shape.chunk_ops,
+                            registers: shape.registers,
+                            shadow_ints: shape.shadow_ints,
+                            shadow_floats: shape.shadow_floats,
+                            flush_sites: shape.flush_sites,
+                            flush_entries: shape.flush_entries,
+                            name: self.chunk_names.get(&bid).cloned(),
+                            source,
+                            source_file,
+                        });
+                        ctl.keepalives.push(compiled.keepalive);
+                        ctl.compile_time_total += compile_time;
+                        installed = true;
+                    }
+                    Err(e) => {
+                        // A failed compile leaves the chunk interpreted,
+                        // which is always correct — record it and don't retry.
+                        ctl.state[body] = crate::tier::SlotState::Failed;
+                        ctl.failed.push((bid, e));
+                    }
+                }
+            }
+        }
+        if installed {
+            let table = ctl.table.clone();
+            self.install_bc(table);
+        }
+    }
+
+    /// Build compile requests for hot cold bodies and submit them to the
+    /// sink. Returns true when backpressure or the per-boundary scan cap left
+    /// eligible work for a later boundary. No body is ever requested twice:
+    /// submission moves it from `Cold` to `Compiling` before the sink call.
+    fn tier_submit_requests(&mut self, counts: Vec<u64>) -> bool {
+        let Some(ctl) = self.tier.as_mut() else {
+            return false;
+        };
+        let threshold = ctl.config.threshold;
+        // hot, still-cold chunks, hottest first
+        let mut pending: Vec<(u64, usize)> = counts
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| {
+                **c >= threshold as u64 && ctl.state.get(*i) == Some(&crate::tier::SlotState::Cold)
+            })
+            .map(|(i, c)| (*c, i))
+            .collect();
+        pending.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        let capacity = ctl
+            .config
+            .max_inflight_bodies
+            .saturating_sub(ctl.inflight_bodies());
+        let allowed = ctl.config.max_compiles_per_boundary.min(capacity);
+        let mut remaining = false;
+        if pending.len() > allowed {
+            remaining = true;
+            pending.truncate(allowed);
+        }
+        struct Ready {
+            body: usize,
+            bid: BodyId,
+            knobs: crate::tier::Knobs,
+        }
+
+        let mut ready = Vec::new();
+        for (ops, body) in pending {
+            let bid = BodyId::from(body as u32);
+            let chunk_ops = Self::chunk_op_count(&self.chunks, &self.code.bytes, bid);
+            let chunk = &self.chunks[bid];
+            let mut refuse = Vec::new();
+            if let Some(max) = ctl.config.admission.max_chunk_ops {
+                if chunk_ops > max {
+                    refuse.push(format!("{chunk_ops} ops over cap {max}"));
+                }
+            }
+            if let Some(max) = ctl.config.admission.max_registers {
+                if chunk.regs > max {
+                    refuse.push(format!("{} registers over cap {max}", chunk.regs));
+                }
+            }
+            if !refuse.is_empty() {
+                ctl.state[body] = crate::tier::SlotState::Failed;
+                ctl.failed
+                    .push((bid, format!("admission refused: {}", refuse.join(", "))));
+                continue;
+            }
+            let knobs = match &mut ctl.config.policy {
+                Some(policy) => policy(&crate::tier::Query {
+                    body: bid,
+                    ops,
+                    chunk_ops,
+                    chunk,
+                }),
+                None => ctl.config.knobs.clone(),
+            };
+            ready.push(Ready { body, bid, knobs });
+        }
+
+        // Chunks that tier in at the same boundary with the same knobs form
+        // one backend batch. A backend can then share its module fixed costs
+        // and resolve static calls inside the batch directly; different knob
+        // vectors preserve the old one-at-a-time behavior.
+        let Some(input) = ctl.input.clone() else {
+            return remaining;
+        };
+        let mut at = 0;
+        while at < ready.len() {
+            let mut end = at + 1;
+            while end < ready.len() && ready[end].knobs == ready[at].knobs {
+                end += 1;
+            }
+            let group = &ready[at..end];
+            let bids: Vec<BodyId> = group.iter().map(|r| r.bid).collect();
+            let knobs = group[0].knobs.clone();
+            let id = ctl.next_request;
+            ctl.next_request = ctl.next_request.wrapping_add(1);
+            for r in group {
+                ctl.state[r.body] = crate::tier::SlotState::Compiling;
+            }
+            ctl.inflight.insert(id, (bids.clone(), knobs.clone()));
+            ctl.requests += 1;
+            ctl.sink.submit(crate::tier::CompileRequest {
+                epoch: ctl.program_epoch,
+                id,
+                bodies: bids,
+                input: input.clone(),
+                knobs,
+            });
+            at = end;
+        }
+        remaining
+    }
+
+    /// The compile-protocol safepoint, called between dispatch batches (see
+    /// [`crate::tier`]). Completions are drained even when no hotness scan is
+    /// due; that is the small fixed cost of asynchronous tiering on the
+    /// interpreted path. Requests are scanned only when the dirty flag says a
+    /// counter crossed. A second drain after submission installs an inline or
+    /// genuinely instant completion at the same safepoint, preserving the old
+    /// synchronous adapter's timing semantics.
     fn tier_boundary(&mut self) {
         if self.tier.is_none() {
             return;
         }
+        self.tier_drain_completions();
         let counts = self.arena.mutate(|_, state| {
             if !state.tier_hot.dirty.get() {
                 return None;
@@ -516,157 +749,8 @@ impl Vm {
         let Some(counts) = counts else {
             return;
         };
-        let mut installed = false;
-        let mut remaining = false;
-        {
-            let ctl = self.tier.as_mut().unwrap();
-            let threshold = ctl.config.threshold;
-            // hot, still-cold chunks, hottest first
-            let mut pending: Vec<(u64, usize)> = counts
-                .iter()
-                .enumerate()
-                .filter(|(i, c)| {
-                    **c >= threshold as u64
-                        && ctl.state.get(*i) == Some(&crate::tier::SlotState::Cold)
-                })
-                .map(|(i, c)| (*c, i))
-                .collect();
-            pending.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-            if pending.len() > ctl.config.max_compiles_per_boundary {
-                remaining = true;
-                pending.truncate(ctl.config.max_compiles_per_boundary);
-            }
-            struct Ready {
-                body: usize,
-                bid: BodyId,
-                knobs: crate::tier::Knobs,
-            }
-
-            let mut ready = Vec::new();
-            for (ops, body) in pending {
-                let bid = BodyId::from(body as u32);
-                let chunk_ops = Self::chunk_op_count(&self.chunks, &self.code.bytes, bid);
-                let chunk = &self.chunks[bid];
-                let mut refuse = Vec::new();
-                if let Some(max) = ctl.config.admission.max_chunk_ops {
-                    if chunk_ops > max {
-                        refuse.push(format!("{chunk_ops} ops over cap {max}"));
-                    }
-                }
-                if let Some(max) = ctl.config.admission.max_registers {
-                    if chunk.regs > max {
-                        refuse.push(format!("{} registers over cap {max}", chunk.regs));
-                    }
-                }
-                if !refuse.is_empty() {
-                    ctl.state[body] = crate::tier::SlotState::Failed;
-                    ctl.failed
-                        .push((bid, format!("admission refused: {}", refuse.join(", "))));
-                    continue;
-                }
-                let knobs = match &mut ctl.config.policy {
-                    Some(policy) => policy(&crate::tier::Query {
-                        body: bid,
-                        ops,
-                        chunk_ops,
-                        chunk,
-                    }),
-                    None => ctl.config.knobs.clone(),
-                };
-                ready.push(Ready { body, bid, knobs });
-            }
-
-            // Chunks that tier in at the same boundary with the same knobs
-            // form one backend batch. A backend can then share its module
-            // fixed costs and resolve static calls inside the batch directly;
-            // different knob vectors preserve the old one-at-a-time behavior.
-            let mut at = 0;
-            while at < ready.len() {
-                let mut end = at + 1;
-                while end < ready.len() && ready[end].knobs == ready[at].knobs {
-                    end += 1;
-                }
-                let group = &ready[at..end];
-                let bids: Vec<BodyId> = group.iter().map(|r| r.bid).collect();
-                let t0 = std::time::Instant::now();
-                let results = ctl.compiler.compile_chunks(
-                    &self.chunks,
-                    &self.code.bytes,
-                    &bids,
-                    &ctl.table,
-                    &group[0].knobs,
-                );
-                let elapsed = t0.elapsed();
-                if results.len() != group.len() {
-                    let e = format!(
-                        "compiler returned {} results for a {}-body batch",
-                        results.len(),
-                        group.len()
-                    );
-                    for r in group {
-                        ctl.state[r.body] = crate::tier::SlotState::Failed;
-                        ctl.failed.push((r.bid, e.clone()));
-                    }
-                    at = end;
-                    continue;
-                }
-                let n = group.len() as u32;
-                let share = elapsed / n;
-                let remainder = elapsed - share * n;
-                for ((ix, result), r) in results.into_iter().enumerate().zip(group.iter()) {
-                    // A batch has one wall-clock compile, while the report is
-                    // per body. Amortize evenly and put rounding loss on the
-                    // first member so their sum remains the measured total.
-                    let compile_time = if ix == 0 { share + remainder } else { share };
-                    match result {
-                        Ok(compiled) => {
-                            ctl.table[r.body] = Some(compiled.body);
-                            ctl.state[r.body] = crate::tier::SlotState::Compiled;
-                            let shape = compiled.shape;
-                            let source = self.chunks[r.bid]
-                                .locs
-                                .iter()
-                                .find(|(_, loc)| !loc.is_synthetic())
-                                .map(|(_, loc)| *loc);
-                            let source_file = source.and_then(|loc| {
-                                self.sources
-                                    .get(&loc.file_id)
-                                    .map(|src| src.name().to_string())
-                            });
-                            ctl.compiled.push(crate::tier::CompiledRecord {
-                                body: r.bid,
-                                code_size: compiled.code_size,
-                                compile_time,
-                                knobs: r.knobs.clone(),
-                                chunk_ops: shape.chunk_ops,
-                                registers: shape.registers,
-                                shadow_ints: shape.shadow_ints,
-                                shadow_floats: shape.shadow_floats,
-                                flush_sites: shape.flush_sites,
-                                flush_entries: shape.flush_entries,
-                                name: self.chunk_names.get(&r.bid).cloned(),
-                                source,
-                                source_file,
-                            });
-                            ctl.keepalives.push(compiled.keepalive);
-                            ctl.compile_time_total += compile_time;
-                            installed = true;
-                        }
-                        Err(e) => {
-                            // a failed compile leaves the chunk interpreted,
-                            // which is always correct — record it and don't retry
-                            ctl.state[r.body] = crate::tier::SlotState::Failed;
-                            ctl.failed.push((r.bid, e));
-                        }
-                    }
-                }
-                at = end;
-            }
-        }
-        if installed {
-            let table = self.tier.as_ref().unwrap().table.clone();
-            self.install_bc(table);
-        }
+        let remaining = self.tier_submit_requests(counts);
+        self.tier_drain_completions();
         if remaining {
             self.arena.mutate(|_, state| state.tier_hot.dirty.set(true));
         }

@@ -28,6 +28,94 @@ fn tiered_vm(program: &compile::Program, sources: &vm::Sources, threshold: u32) 
     vm
 }
 
+/// A tiered VM whose cranelift compiles run on the native compile-thread
+/// mechanism. This is the production async shape the protocol tests exercise.
+fn async_tiered_vm(program: &compile::Program, sources: &vm::Sources, threshold: u32) -> Vm {
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(jit::CompileThread::new()),
+        tier::Config {
+            threshold,
+            ..Default::default()
+        },
+    );
+    vm
+}
+
+/// The never-completing timing extreme. Requests are accepted and dropped;
+/// every body must simply keep interpreting.
+struct NeverSink;
+
+impl tier::CompileSink for NeverSink {
+    fn submit(&mut self, _request: tier::CompileRequest) {}
+
+    fn drain(&mut self) -> Vec<tier::CompileCompletion> {
+        Vec::new()
+    }
+}
+
+/// A test-controlled sink. Requests wait in plain sight until the test calls
+/// `complete_one`, which makes snapshot, epoch and backpressure assertions
+/// independent of worker scheduling.
+#[derive(Clone, Default)]
+struct ManualSink {
+    state: std::sync::Arc<
+        std::sync::Mutex<(
+            std::collections::VecDeque<tier::CompileRequest>,
+            std::collections::VecDeque<tier::CompileCompletion>,
+        )>,
+    >,
+}
+
+impl ManualSink {
+    fn complete_one(&self) -> bool {
+        let request = {
+            let mut state = self.state.lock().unwrap();
+            state.0.pop_front()
+        };
+        let Some(request) = request else {
+            return false;
+        };
+        let t0 = std::time::Instant::now();
+        let mut compiler = jit::Compiler::new();
+        let results = tier::Compiler::compile_chunks(
+            &mut compiler,
+            &request.input.chunks,
+            &request.input.bytes,
+            &request.bodies,
+            &[],
+            &request.knobs,
+        );
+        let compile_time = t0.elapsed();
+        self.state
+            .lock()
+            .unwrap()
+            .1
+            .push_back(tier::CompileCompletion {
+                epoch: request.epoch,
+                id: request.id,
+                results,
+                compile_time,
+            });
+        true
+    }
+
+    fn queued(&self) -> usize {
+        self.state.lock().unwrap().0.len()
+    }
+}
+
+impl tier::CompileSink for ManualSink {
+    fn submit(&mut self, request: tier::CompileRequest) {
+        self.state.lock().unwrap().0.push_back(request);
+    }
+
+    fn drain(&mut self) -> Vec<tier::CompileCompletion> {
+        self.state.lock().unwrap().1.drain(..).collect()
+    }
+}
+
 fn run_plain(
     program: &compile::Program,
     sources: &vm::Sources,
@@ -616,6 +704,229 @@ fn tier_resets_on_load() {
     assert_eq!(vm.resolve_name("TEST_VALUE"), Some(Captured::Int(7)));
 }
 
+/// Timing independence is the correctness bar: tiny thresholds make compile
+/// work genuinely overlap execution, and repeated runs must produce exactly
+/// the interpreter's value no matter where the worker happens to finish.
+#[test]
+fn tier_async_thread_results_are_timing_independent() {
+    let (program, sources) = parts(HOT);
+    let (want, _) = run_plain(&program, &sources);
+    let mut saw_native = false;
+    for _ in 0..12 {
+        let mut vm = async_tiered_vm(&program, &sources, 1);
+        assert!(vm.run().is_ok(), "async tiered run errored");
+        assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+        let report = vm.tier_report().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert!(report.requests > 0, "tiny threshold made no request");
+        saw_native |= !report.compiled.is_empty();
+    }
+    assert!(
+        saw_native,
+        "no async compile completed during twelve long overlapping runs"
+    );
+}
+
+/// The never-completing sink is the non-pessimality proof. Compilation may
+/// be in flight forever; the result and the worst-case execution lane are
+/// still just the interpreter.
+#[test]
+fn tier_async_never_completing_sink_keeps_interpreter_floor() {
+    let (program, sources) = parts(HOT);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(NeverSink),
+        tier::Config {
+            threshold: 32,
+            ..Default::default()
+        },
+    );
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(report.requests > 0, "nothing was requested");
+    assert!(
+        report.inflight_bodies > 0,
+        "the never sink completed somehow"
+    );
+    assert!(report.compiled.is_empty());
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// The opposite timing extreme: an inline sink has a completion ready at the
+/// same safepoint. The second drain in `tier_boundary` installs it there, so
+/// instant compilation is correct rather than a request-lifetime special case.
+#[test]
+fn tier_async_instant_sink_installs_at_same_safepoint() {
+    let (program, sources) = parts(HOT);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(tier::InlineCompileSink::new(Box::new(jit::Compiler::new()))),
+        tier::Config {
+            threshold: 32,
+            ..Default::default()
+        },
+    );
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(
+        !report.compiled.is_empty(),
+        "instant compile did not install"
+    );
+    assert_eq!(report.inflight_bodies, 0);
+    assert!(report.native_ops > 0, "installed body never ran natively");
+}
+
+/// Snapshot/restore is epoch-preserving: a compile in flight when the
+/// snapshot is taken may install after the restore, because it is a pure
+/// artifact of the same program bytes. The restored run remains exact.
+#[test]
+fn tier_async_snapshot_restore_completion_is_harmless() {
+    let source = "
+fn churn(n: int) -> int {
+    let x = 0;
+    for i in n {
+        x = (x + i * 3) mod 10007;
+        if i == 700 { pause(); }
+    }
+    x
+}
+let TEST_VALUE = churn(1600);
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+    let sink = ManualSink::default();
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(sink.clone()),
+        tier::Config {
+            threshold: 16,
+            ..Default::default()
+        },
+    );
+    assert!(!vm.run_frame().unwrap(), "fixture did not pause");
+    assert!(vm.tier_report().unwrap().requests > 0, "nothing in flight");
+    let snap = vm.snapshot().expect("snapshot at pause");
+    assert!(sink.complete_one(), "no queued request to complete");
+    vm.restore(&snap).expect("restore with compile in flight");
+    assert!(vm.run_frame().unwrap(), "restored run did not finish");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(
+        !report.compiled.is_empty(),
+        "same-program completion did not install after restore"
+    );
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// Program replacement is the epoch boundary. A completion compiled from the
+/// old program is drained and dropped after the load, never installed into
+/// the new body table.
+#[test]
+fn tier_async_drops_completion_from_old_program_epoch() {
+    let (program, sources) = parts(HOT);
+    let sink = ManualSink::default();
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(sink.clone()),
+        tier::Config {
+            threshold: 32,
+            ..Default::default()
+        },
+    );
+    assert!(vm.run().is_ok());
+    assert!(vm.tier_report().unwrap().requests > 0, "nothing in flight");
+    assert!(sink.complete_one(), "no old-program request to complete");
+
+    let (program2, sources2) = parts(
+        "
+fn spin(n: int) -> int {
+    let s = 0;
+    for i in n { s += i mod 17; }
+    s
+}
+let TEST_VALUE = spin(3000);
+",
+    );
+    vm.load_prebuilt(program2, sources2, natives::install);
+    assert!(vm.run().is_ok());
+    let report = vm.tier_report().unwrap();
+    assert!(
+        report.dropped_completions > 0,
+        "old-epoch completion was not dropped: {:?}",
+        report
+    );
+    assert!(
+        report.compiled.is_empty(),
+        "stale artifact installed into the new program"
+    );
+}
+
+/// Backpressure is bounded and non-duplicating. With capacity for one body,
+/// repeated scans keep the other hot bodies interpreted but do not queue them
+/// behind the sink or request the in-flight body again.
+#[test]
+fn tier_async_backpressure_never_requests_twice() {
+    let source = "
+fn spin_a(n: int) -> int {
+    let s = 0;
+    for i in n { s += (i * 3) mod 101; }
+    s
+}
+fn spin_b(n: int) -> int {
+    let s = 0;
+    for i in n { s += (i * 5) mod 103; }
+    s
+}
+fn spin_c(n: int) -> int {
+    let s = 0;
+    for i in n { s += (i * 7) mod 107; }
+    s
+}
+let x = 0;
+for r in 4 {
+    x += spin_a(120);
+    x += spin_b(120);
+    x += spin_c(120);
+    if r == 0 { pause(); }
+}
+let TEST_VALUE = x;
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+    let sink = ManualSink::default();
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(sink.clone()),
+        tier::Config {
+            threshold: 4,
+            max_compiles_per_boundary: 8,
+            max_inflight_bodies: 1,
+            ..Default::default()
+        },
+    );
+    assert!(!vm.run_frame().unwrap(), "fixture did not pause");
+    let report = vm.tier_report().unwrap();
+    assert_eq!(
+        report.requests, 1,
+        "backpressure queued extra bodies or duplicated one: {:?}",
+        report
+    );
+    assert_eq!(report.inflight_bodies, 1);
+    assert_eq!(sink.queued(), 1);
+    assert!(sink.complete_one());
+    assert!(vm.run_frame().unwrap(), "resumed run did not finish");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+}
+
 // ---- timing probe (not a gate) ----
 //
 //     cargo test -p mimas-jit-test --test it -- tier::speed --ignored --nocapture
@@ -669,8 +980,8 @@ mod speed {
         let interp = time_it(&program, &sources, |_| {});
         let mut tvm = Vm::new();
         tvm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
-        tvm.enable_tiering(
-            Box::new(jit::Compiler::new()),
+        tvm.enable_tiering_sink(
+            Box::new(jit::CompileThread::new()),
             tier::Config {
                 threshold,
                 ..Default::default()

@@ -20,3 +20,8 @@ cranelift-frontend = "0.135.2"
 cranelift-jit = "0.135.2"
 cranelift-module = "0.135.2"
 cranelift-native = "0.135.2"
+
+[features]
+default = []
+# Native compile-thread mechanism for the VM async-compile protocol.
+async-compile = []
