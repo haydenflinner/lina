@@ -119,6 +119,10 @@ pub struct Parser<'s> {
     /// Inside a `(...)` group (call args, tuples, `#[tests]` lists), where an infix operator
     /// may bind across a newline.
     group_depth: usize,
+    /// Whether a line-leading `+`/`-` may continue the expression just parsed: only in a
+    /// statement's own expression, never in a header, an arm or a block of its own, where
+    /// such a line is the next thing (`if c\n-1 else 2`, `1 => a\n-1 => b`).
+    sign_continues: bool,
     generator_type: Option<Annotation>,
     /// Whether the innermost generator body's `yield`s hand out places
     /// (`yield &e`) or values (`yield e`): `None` until its first `yield`
@@ -441,6 +445,7 @@ impl<'s> Parser<'s> {
             struct_literals: true,
             juxta: Juxta::Apply,
             group_depth: 0,
+            sign_continues: true,
             generator_type: None,
             generator_place: None,
             accessor_yield: false,
@@ -616,12 +621,14 @@ impl<'s> Parser<'s> {
     fn with_group_depth<T>(&mut self, depth: usize, body: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.group_depth;
         let saved_pct = self.pct_marker;
+        let saved_sign = std::mem::replace(&mut self.sign_continues, false);
         self.group_depth = depth;
         // `(50%)` inside a `±` tolerance is postfix percent, not the marker.
         self.pct_marker = false;
         let parsed = body(self);
         self.group_depth = saved;
         self.pct_marker = saved_pct;
+        self.sign_continues = saved_sign;
         parsed
     }
 
@@ -657,7 +664,7 @@ impl<'s> Parser<'s> {
     fn infix_continues(&self) -> bool {
         self.infix_binds()
             || match self.peek() {
-                TokKind::Plus | TokKind::Minus => self.after_expr_end(),
+                TokKind::Plus | TokKind::Minus => self.sign_continues && self.after_expr_end(),
                 kind => !kind.starts_stmt(),
             }
     }
@@ -674,6 +681,13 @@ impl<'s> Parser<'s> {
         let outer = std::mem::replace(&mut self.struct_literals, allowed);
         let parsed = body(self);
         self.struct_literals = outer;
+        parsed
+    }
+
+    fn with_sign_continues<T>(&mut self, on: bool, body: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.sign_continues, on);
+        let parsed = body(self);
+        self.sign_continues = outer;
         parsed
     }
 
@@ -725,6 +739,10 @@ impl<'s> Parser<'s> {
     /// statement) the caller decides. Assignments finish here as `Stmt`; only true bare exprs
     /// surface as `MaybeYield`.
     fn node(&mut self) -> BlockElement {
+        self.with_sign_continues(true, Self::node_inner)
+    }
+
+    fn node_inner(&mut self) -> BlockElement {
         // a macro declaration holds no statement: read past it to the next one
         if self.macro_intro() {
             let start = self.next_start();
@@ -3726,6 +3744,10 @@ impl<'s> Parser<'s> {
     /// `{` opens the body, not `P`'s fields). Shared by `for` loops and
     /// the clauses of a `[e for x in xs]` comprehension.
     fn iter_target(&mut self) -> Expr {
+        self.with_sign_continues(false, |p| p.iter_target_inner())
+    }
+
+    fn iter_target_inner(&mut self) -> Expr {
         self.with_juxta(Juxta::Off, |p| {
             p.struct_literals(false, |p| {
                 let iterator = p.expr();
@@ -3866,7 +3888,9 @@ impl<'s> Parser<'s> {
         });
         // what follows the condition is the body, never an argument —
         // `if c "heads" else "tails"` can't read `"heads"` as `c("heads")`
-        let condition = self.with_juxta(Juxta::Off, |p| p.struct_literals(false, Self::expr));
+        let condition = self.with_sign_continues(false, |p| {
+            p.with_juxta(Juxta::Off, |p| p.struct_literals(false, Self::expr))
+        });
 
         // a trailing `= 5` means the user reached for another language's syntax --
         // catch it before the body parse swallows the token. the rest of the condition gets
@@ -3910,6 +3934,10 @@ impl<'s> Parser<'s> {
     }
 
     fn match_expr(&mut self) -> Expr {
+        self.with_sign_continues(false, Self::match_inner)
+    }
+
+    fn match_inner(&mut self) -> Expr {
         let start = self.next_start();
         self.bump(TokKind::Match);
         let expr = self.struct_literals(false, Self::expr);

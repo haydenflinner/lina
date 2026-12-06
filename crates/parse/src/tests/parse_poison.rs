@@ -1283,3 +1283,53 @@ test_recover!(
         "let g = 4;", "|| {1 }", "let h = 5;", "-6", "x = if c {1 }  else {2 }", "-y",
     ],
 );
+
+// every infix spelling that cannot open a statement continues: the word
+// and glyph tokens too, while `xor`/`mod` lex as names and keep their line
+// r[verify mimas.line.infix]
+test_recover!(
+    leading_infix_spellings_continue,
+    "let a = x
+       !in xs
+     let b = x
+       in xs
+     let c = x
+       ⊕ y
+     let d = x
+       ∩ y
+     let e = x
+       ≠ y
+     let f = x
+       and y
+     let g = x
+     xor(y)",
+    errors: [],
+    stmts: [
+        "let a = x !in xs;", "let b = x in xs;", "let c = x ⊕ y;", "let d = x ∩ y;",
+        "let e = x != y;", "let f = x && y;", "let g = x;", "xor(y)",
+    ],
+);
+
+// a line-leading `+`/`-` stays a fresh operand outside a statement's own
+// expression: the next element, an unbraced branch, a match arm
+// r[verify mimas.line.plusminus]
+test_recover!(
+    plus_minus_keep_their_line_in_headers_and_arms,
+    "let xs = [10
+       -2];
+     let y = if c
+       -1
+     else
+       2;
+     let z = match v {
+       1 => 5,
+       -1 => 6,
+     };",
+    errors: [],
+    stmts: [
+        "let xs = [10, -2];",
+        "let y = if c -1  else 2;",
+        // a match prints as `<todo>`: no errors is what shows `-1` opened an arm
+        "let z = match<todo>;",
+    ],
+);
