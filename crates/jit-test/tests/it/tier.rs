@@ -674,3 +674,123 @@ mod speed {
         );
     }
 }
+
+/// Typed lists (`[float]` and `[int]` held as raw `f64`/`i64` stores) read
+/// and write inline in tiered code. The tiered run must match the
+/// interpreter bit for bit, including the writes that demote a store
+/// (an int into a float list, a string into an int list), which leave
+/// the inline path for the helper.
+#[test]
+fn tier_typed_lists() {
+    let source = "
+fn grid(n: int) -> float {
+    let w = [0.5];
+    let k = [3];
+    let i = 1;
+    while i < n {
+        w.push(i * 0.25);
+        k.push(i * 7);
+        i += 1;
+    }
+    let acc = 0.0;
+    let r = 0;
+    while r < 400 {
+        let j = 0;
+        while j < n {
+            w[j] = w[j] * 0.5 + w[(j + 1) mod n] * 0.25 + 1.0;
+            k[j] = (k[j] * 3 + j) mod 1009;
+            acc += w[j] + k[j];
+            j += 1;
+        }
+        r += 1;
+    }
+    acc
+}
+fn demote() -> int {
+    let f = [1.5, 2.5, 3.5];
+    let s = 0;
+    let r = 0;
+    while r < 300 {
+        let t = f[r mod 3];
+        if t > 2.0 { s += 1; }
+        if r == 150 { f[1] = 7; }
+        r += 1;
+    }
+    let q = [1, 2, 3];
+    let z = 0;
+    r = 0;
+    while r < 300 {
+        z += q[r mod 3];
+        if r == 200 { q[0] = 11; }
+        r += 1;
+    }
+    s * 1000 + z
+}
+keep(demote());
+let TEST_VALUE = grid(64);
+";
+    let (program, sources) = parts(source);
+    let (want_value, want_kept) = run_plain(&program, &sources);
+    let mut vm = tiered_vm(&program, &sources, 256);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want_value);
+    assert_eq!(*vm.fixture::<natives::Kept>().0.borrow(), want_kept);
+    let report = vm.tier_report().unwrap();
+    assert!(!report.compiled.is_empty(), "nothing tiered up");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// An index past the end of a typed list raises the interpreter's error
+/// in tiered code too: the inline read leaves for the helper.
+#[test]
+fn tier_typed_list_out_of_range() {
+    let source = "
+fn walk(n: int) -> float {
+    let w = [0.5, 1.5];
+    let i = 0;
+    let acc = 0.0;
+    while i < n {
+        acc += w[i mod 2];
+        i += 1;
+    }
+    acc + w[n]
+}
+let TEST_VALUE = walk(5000);
+";
+    let (program, sources) = parts(source);
+    let mut plain = Vm::new();
+    plain.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    let want = plain.run().err().map(|e| e.to_string());
+    assert!(want.is_some(), "the fixture must fail");
+    let mut vm = tiered_vm(&program, &sources, 256);
+    let got = vm.run().err().map(|e| e.to_string());
+    assert_eq!(got, want);
+}
+
+/// A float op on an int-written register (`acc += 0.5 + i` with an int
+/// counter) runs on the interpreter through `estep`, which promotes the
+/// int. Native code must then re-read its shadows from the registers:
+/// before the fix it kept `acc`'s older shadow, so the sum froze at its
+/// value when the loop tiered up (793,294 instead of 8,000,000).
+#[test]
+fn tier_mixed_int_float() {
+    let source = "
+fn g() -> float {
+    let acc = 0.0;
+    let r = 0;
+    while r < 4000 {
+        acc += 0.5 + r;
+        r += 1;
+    }
+    acc
+}
+let TEST_VALUE = g();
+";
+    let (program, sources) = parts(source);
+    let (want_value, _) = run_plain(&program, &sources);
+    assert_eq!(want_value, Some(Captured::Float(8000000.0)));
+    let mut vm = tiered_vm(&program, &sources, 256);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want_value);
+    assert!(!vm.tier_report().unwrap().compiled.is_empty(), "nothing tiered up");
+}

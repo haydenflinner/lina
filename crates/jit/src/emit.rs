@@ -701,6 +701,9 @@ impl Em<'_> {
             self.fb.switch_to_block(good);
             self.fb.use_var(sv)
         } else {
+            // a float shadow may hold the live value: write it back first,
+            // so the tag probe reads `regs[r]` as it is now
+            self.val_ptr(r);
             let regs = self.regs();
             self.ld_int(regs, r)
         }
@@ -714,6 +717,12 @@ impl Em<'_> {
             self.fb.switch_to_block(good);
             self.fb.use_var(sv)
         } else {
+            // an int-written register read as a float (`acc += 0.5 + i`
+            // reads the counter `i` this way): its live value may be in
+            // the int shadow, and `regs[r]` stale. Write it back first, so
+            // the probe misses on the Int tag and the interpreter promotes
+            // the current value (tier_mixed_int_float).
+            self.val_ptr(r);
             let regs = self.regs();
             self.ld_float(regs, r)
         }
@@ -722,6 +731,14 @@ impl Em<'_> {
     /// Scalar write into `dst`: shadow-var update when shadowed, else an
     /// inline `Val` store.
     fn wr_int_dst(&mut self, d: u32, v: Value) {
+        // A register can carry both shadows (an int writer and a float
+        // reader, as in `acc += 0.5 + i`). Writing one kind makes the other
+        // kind's shadow stale: without this, a later float read of `d`
+        // returned the float shadow's old value (tier_mixed_int_float).
+        if let Some(&(_, fok)) = self.v.float.get(&d) {
+            let zero = self.iconst8(0);
+            self.fb.def_var(fok, zero);
+        }
         if let Some(&(sv, ok)) = self.v.int.get(&d) {
             self.fb.def_var(sv, v);
             let one = self.iconst8(1);
@@ -734,6 +751,10 @@ impl Em<'_> {
     }
 
     fn wr_float_dst(&mut self, d: u32, v: Value) {
+        if let Some(&(_, iok)) = self.v.int.get(&d) {
+            let zero = self.iconst8(0);
+            self.fb.def_var(iok, zero);
+        }
         if let Some(&(sv, ok)) = self.v.float.get(&d) {
             self.fb.def_var(sv, v);
             let one = self.iconst8(1);
@@ -1320,39 +1341,7 @@ pub(crate) fn emit_body(
     em.rearm_seq();
 
     // shadow init: `(v, ok) = match regs[r] { Int(v) => (v, true), _ => (0,false) }`
-    let int_keys: Vec<u32> = {
-        let mut k: Vec<u32> = em.v.int.keys().copied().collect();
-        k.sort_unstable();
-        k
-    };
-    for r in int_keys {
-        let (sv, ok) = em.v.int[&r];
-        let a = em.vaddr(regs0, r);
-        let t = em.ld_tag(a);
-        let want = em.tconst(lyt.t_int);
-        let k = em.fb.ins().icmp(IntCC::Equal, t, want);
-        let v = em.fb.ins().load(I64, tf(), a, lyt.val_pay as i32);
-        let sv0 = em.fb.ins().select(k, v, z64);
-        em.fb.def_var(sv, sv0);
-        em.fb.def_var(ok, k);
-    }
-    let float_keys: Vec<u32> = {
-        let mut k: Vec<u32> = em.v.float.keys().copied().collect();
-        k.sort_unstable();
-        k
-    };
-    for r in float_keys {
-        let (sv, ok) = em.v.float[&r];
-        let a = em.vaddr(regs0, r);
-        let t = em.ld_tag(a);
-        let want = em.tconst(lyt.t_float);
-        let k = em.fb.ins().icmp(IntCC::Equal, t, want);
-        let v = em.fb.ins().load(F64, tf(), a, lyt.val_pay as i32);
-        let zf = em.fb.ins().f64const(0.0);
-        let sv0 = em.fb.ins().select(k, v, zf);
-        em.fb.def_var(sv, sv0);
-        em.fb.def_var(ok, k);
-    }
+    em.reload_shadows(regs0);
     em.fb.ins().jump(dispatch, &[]);
 
     // ---- dispatch: code.ip → dense index → op block ----
@@ -1455,7 +1444,16 @@ pub(crate) fn emit_body(
             ],
         )
         .unwrap();
-    em.fb.ins().brif(k, eret, &[], dispatch, &[]);
+    // The interpreter just ran the op on `regs`; every scalar shadow must be
+    // re-read from there before native code resumes, or the op's result is
+    // lost to the shadow's older value (tier_mixed_int_float: `acc += 0.5 +
+    // i` froze `acc` at its value when the loop tiered up).
+    let resume = em.fb.create_block();
+    em.fb.ins().brif(k, eret, &[], resume, &[]);
+    em.fb.switch_to_block(resume);
+    let regs_now = em.regs();
+    em.reload_shadows(regs_now);
+    em.fb.ins().jump(dispatch, &[]);
 
     em.fb.switch_to_block(eerr);
     em.settle_seq();
@@ -2865,6 +2863,216 @@ impl Em<'_> {
         self.fb.ins().jump(nb, &[]);
     }
 
+    /// `(v, ok) = match regs[r] { Int(v) => (v, true), _ => (0, false) }` for
+    /// every int shadow, and the same for every float shadow: the shadows
+    /// as the canonical registers at `regs` hold them now. Run at body
+    /// entry and after an op the interpreter ran (`estep`).
+    fn reload_shadows(&mut self, regs: Value) {
+        let z64 = self.iconst(0);
+        let mut int_keys: Vec<u32> = self.v.int.keys().copied().collect();
+        int_keys.sort_unstable();
+        for r in int_keys {
+            let (sv, ok) = self.v.int[&r];
+            let a = self.vaddr(regs, r);
+            let t = self.ld_tag(a);
+            let want = self.tconst(self.lyt.t_int);
+            let k = self.fb.ins().icmp(IntCC::Equal, t, want);
+            let v = self.fb.ins().load(I64, tf(), a, self.lyt.val_pay as i32);
+            let sv0 = self.fb.ins().select(k, v, z64);
+            self.fb.def_var(sv, sv0);
+            self.fb.def_var(ok, k);
+        }
+        let mut float_keys: Vec<u32> = self.v.float.keys().copied().collect();
+        float_keys.sort_unstable();
+        for r in float_keys {
+            let (sv, ok) = self.v.float[&r];
+            let a = self.vaddr(regs, r);
+            let t = self.ld_tag(a);
+            let want = self.tconst(self.lyt.t_float);
+            let k = self.fb.ins().icmp(IntCC::Equal, t, want);
+            let v = self.fb.ins().load(F64, tf(), a, self.lyt.val_pay as i32);
+            let zf = self.fb.ins().f64const(0.0);
+            let sv0 = self.fb.ins().select(k, v, zf);
+            self.fb.def_var(sv, sv0);
+            self.fb.def_var(ok, k);
+        }
+    }
+
+    /// The `ArrayStore` behind a typed-list `Val` at `sa` whose tag is
+    /// `st`: branches to `slow` unless the tag is `IntArray`/`FloatArray`
+    /// and the borrow flag allows the access, then returns a pointer to the
+    /// `ArrayStore` itself.
+    fn seq_store(&mut self, st: Value, sa: Value, mutable: bool, slow: Block) -> Value {
+        let tf_ = self.tconst(self.lyt.t_floatarray);
+        let ti_ = self.tconst(self.lyt.t_intarray);
+        let isf = self.fb.ins().icmp(IntCC::Equal, st, tf_);
+        let isi = self.fb.ins().icmp(IntCC::Equal, st, ti_);
+        let isseq = self.fb.ins().bor(isf, isi);
+        let seqb = self.fb.create_block();
+        self.fb.ins().brif(isseq, seqb, &[], slow, &[]);
+        self.fb.switch_to_block(seqb);
+        let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.seq_pay as i32);
+        let fok = self.borrow_ok(gc, self.lyt.rl_flag_s, mutable);
+        let okb = self.fb.create_block();
+        self.fb.ins().brif(fok, okb, &[], slow, &[]);
+        self.fb.switch_to_block(okb);
+        self.fb.ins().iadd_imm_s(gc, self.lyt.rl_seq as i64)
+    }
+
+    /// The `ArrayStore` discriminant at `store`, and the probed constants
+    /// for `Ints` and `Floats` at the same width.
+    fn seq_kind(&mut self, store: Value) -> (Value, Value, Value) {
+        let ty = match self.lyt.as_tsz {
+            1 => I8,
+            2 => types::I16,
+            4 => I32,
+            8 => I64,
+            d => unreachable!("bad ArrayStore tag width {d}"),
+        };
+        let tag = self.fb.ins().load(ty, tf(), store, self.lyt.as_tag as i32);
+        let ints = self.fb.ins().iconst(ty, self.lyt.as_ints as i64);
+        let floats = self.fb.ins().iconst(ty, self.lyt.as_floats as i64);
+        let isi = self.fb.ins().icmp(IntCC::Equal, tag, ints);
+        let isf = self.fb.ins().icmp(IntCC::Equal, tag, floats);
+        (tag, isi, isf)
+    }
+
+    /// `(len, data)` of the `Vec<i64>`/`Vec<f64>` at `store + vec_off`.
+    fn seq_vec(&mut self, store: Value, vec_off: usize) -> (Value, Value) {
+        let vp = self
+            .fb
+            .ins()
+            .load(I64, tf(), store, (vec_off + self.lyt.vec_ptr) as i32);
+        let vl = self
+            .fb
+            .ins()
+            .load(I64, tf(), store, (vec_off + self.lyt.vec_len) as i32);
+        (vl, vp)
+    }
+
+    /// `regs[dst] = list[idx]` for a typed list holding `Ints`/`Floats`: the
+    /// raw element is loaded and boxed straight into `dst` (and into its
+    /// scalar shadow, when it has one). Any other store kind, a borrowed
+    /// list or an index out of range goes to `slow`, where the helper
+    /// raises or demotes exactly as the interpreter does.
+    fn read_seq_elem(&mut self, i: usize, dst: Reg, st: Value, sa: Value, iv: Value, slow: Block) {
+        let store = self.seq_store(st, sa, false, slow);
+        let (_tag, isi, isf) = self.seq_kind(store);
+        let fb_ = self.fb.create_block();
+        let notf = self.fb.create_block();
+        self.fb.ins().brif(isf, fb_, &[], notf, &[]);
+        let d = dst.index() as u32;
+        // ---- Floats ----
+        self.fb.switch_to_block(fb_);
+        let (vl, vp) = self.seq_vec(store, self.lyt.as_floats_vec);
+        let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
+        let fgood = self.fb.create_block();
+        self.fb.ins().brif(inb, fgood, &[], slow, &[]);
+        self.fb.switch_to_block(fgood);
+        let off = self.fb.ins().imul_imm_s(iv, 8);
+        let ea = self.fb.ins().iadd(vp, off);
+        let fv = self.fb.ins().load(F64, tf(), ea, 0);
+        let regs = self.regs();
+        let da = self.vaddr(regs, d);
+        self.st_float(da, fv);
+        self.seq_shadows(d, Some(fv), None);
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
+        // ---- Ints ----
+        self.fb.switch_to_block(notf);
+        let ib_ = self.fb.create_block();
+        self.fb.ins().brif(isi, ib_, &[], slow, &[]);
+        self.fb.switch_to_block(ib_);
+        let (vl, vp) = self.seq_vec(store, self.lyt.as_ints_vec);
+        let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
+        let igood = self.fb.create_block();
+        self.fb.ins().brif(inb, igood, &[], slow, &[]);
+        self.fb.switch_to_block(igood);
+        let off = self.fb.ins().imul_imm_s(iv, 8);
+        let ea = self.fb.ins().iadd(vp, off);
+        let ivl = self.fb.ins().load(I64, tf(), ea, 0);
+        let regs = self.regs();
+        let da = self.vaddr(regs, d);
+        self.st_int(da, ivl);
+        self.seq_shadows(d, None, Some(ivl));
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
+    }
+
+    /// After a typed-list read wrote `regs[d]`: a scalar shadow of the
+    /// element's own kind takes the value; a shadow of the other kind is
+    /// marked stale, so `regs[d]` is what later ops read.
+    fn seq_shadows(&mut self, d: u32, fv: Option<Value>, iv: Option<Value>) {
+        if let Some(&(sv, ok)) = self.v.float.get(&d) {
+            let flag = if let Some(v) = fv {
+                self.fb.def_var(sv, v);
+                1
+            } else {
+                0
+            };
+            let k = self.iconst8(flag);
+            self.fb.def_var(ok, k);
+        }
+        if let Some(&(sv, ok)) = self.v.int.get(&d) {
+            let flag = if let Some(v) = iv {
+                self.fb.def_var(sv, v);
+                1
+            } else {
+                0
+            };
+            let k = self.iconst8(flag);
+            self.fb.def_var(ok, k);
+        }
+    }
+
+    /// `list[idx] = regs[value]` for a typed list: a `Val::Float` into
+    /// `Floats` or a `Val::Int` into `Ints` is a raw 8-byte store (no Gc
+    /// pointer, so no write barrier). Every other case, a store that would
+    /// demote among them, goes to `slow`.
+    fn write_seq_elem(&mut self, i: usize, st: Value, sa: Value, iv: Value, va: Value, slow: Block) {
+        let store = self.seq_store(st, sa, true, slow);
+        let (_tag, isi, isf) = self.seq_kind(store);
+        let vt = self.ld_tag(va);
+        let tfl = self.tconst(self.lyt.t_float);
+        let tin = self.tconst(self.lyt.t_int);
+        let vf = self.fb.ins().icmp(IntCC::Equal, vt, tfl);
+        let vi = self.fb.ins().icmp(IntCC::Equal, vt, tin);
+        let fcase = self.fb.ins().band(isf, vf);
+        let icase = self.fb.ins().band(isi, vi);
+        let fb_ = self.fb.create_block();
+        let notf = self.fb.create_block();
+        self.fb.ins().brif(fcase, fb_, &[], notf, &[]);
+        // ---- Floats ← Float ----
+        self.fb.switch_to_block(fb_);
+        let (vl, vp) = self.seq_vec(store, self.lyt.as_floats_vec);
+        let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
+        let fgood = self.fb.create_block();
+        self.fb.ins().brif(inb, fgood, &[], slow, &[]);
+        self.fb.switch_to_block(fgood);
+        let off = self.fb.ins().imul_imm_s(iv, 8);
+        let ea = self.fb.ins().iadd(vp, off);
+        let fv = self.fb.ins().load(F64, tf(), va, self.lyt.val_pay as i32);
+        self.fb.ins().store(tf(), fv, ea, 0);
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
+        // ---- Ints ← Int ----
+        self.fb.switch_to_block(notf);
+        let ib_ = self.fb.create_block();
+        self.fb.ins().brif(icase, ib_, &[], slow, &[]);
+        self.fb.switch_to_block(ib_);
+        let (vl, vp) = self.seq_vec(store, self.lyt.as_ints_vec);
+        let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
+        let igood = self.fb.create_block();
+        self.fb.ins().brif(inb, igood, &[], slow, &[]);
+        self.fb.switch_to_block(igood);
+        let off = self.fb.ins().imul_imm_s(iv, 8);
+        let ea = self.fb.ins().iadd(vp, off);
+        let ivl = self.fb.ins().load(I64, tf(), va, self.lyt.val_pay as i32);
+        self.fb.ins().store(tf(), ivl, ea, 0);
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
+    }
+
     /// `(len, data)` of an `Instance`'s `Fields` at `fp`, restricted to the
     /// `Inline` variant: returns the `(len, data, isinl)` triple so callers
     /// fold the tag check into the access `brif`; `Spilled` therefore routes
@@ -2939,7 +3147,8 @@ impl Em<'_> {
         let tarr = self.tconst(self.lyt.t_array);
         let isarr = self.fb.ins().icmp(IntCC::Equal, st, tarr);
         let arrb = self.fb.create_block();
-        self.fb.ins().brif(isarr, arrb, &[], slow, &[]);
+        let notarr = self.fb.create_block();
+        self.fb.ins().brif(isarr, arrb, &[], notarr, &[]);
         self.fb.switch_to_block(arrb);
         let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.arr_pay as i32);
         let fok = self.borrow_ok(gc, self.lyt.rl_flag, false);
@@ -2952,6 +3161,9 @@ impl Em<'_> {
             .ins()
             .load(I64, tf(), gc, (self.lyt.rl_vec + self.lyt.vec_len) as i32);
         self.read_elem(i, dst, iv, vl, vp, fok, slow);
+        // ---- a typed list (`IntArray`/`FloatArray` over `Ints`/`Floats`) ----
+        self.fb.switch_to_block(notarr);
+        self.read_seq_elem(i, dst, st, sa, iv, slow);
         // ---- slow: verbatim helper + DynCheck shadow refresh ----
         self.fb.switch_to_block(slow);
         let (regs, d, s, ii) = (
@@ -3001,12 +3213,17 @@ impl Em<'_> {
         let tarr = self.tconst(self.lyt.t_array);
         let isarr = self.fb.ins().icmp(IntCC::Equal, st, tarr);
         let arrb = self.fb.create_block();
-        self.fb.ins().brif(isarr, arrb, &[], slow, &[]);
+        let notarr = self.fb.create_block();
+        // the value is read on both paths; materialize it before the split
+        let va = self.val_ptr(value.index() as u32);
+        self.fb.ins().brif(isarr, arrb, &[], notarr, &[]);
+        // ---- a typed list: a raw `i64`/`f64` store of a same-kind scalar ----
+        self.fb.switch_to_block(notarr);
+        self.write_seq_elem(i, st, sa, iv, va, slow);
         self.fb.switch_to_block(arrb);
         let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.arr_pay as i32);
         let fok = self.borrow_ok(gc, self.lyt.rl_flag, true);
         // value must adopt no Gc pointer → the write barrier is a no-op
-        let va = self.val_ptr(value.index() as u32);
         let vt = self.ld_tag64(va);
         let ngc = self.is_non_gc_tag(vt);
         let pre = self.fb.ins().band(fok, ngc);
