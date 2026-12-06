@@ -6,9 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-
-#define N 200000
-#define NZ 265
+#include "../native_blackbox.h"
 
 static const char *BOROUGHS[5] = {"Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island"};
 
@@ -30,9 +28,13 @@ static int cmp_rev(const void *a, const void *b) {
 }
 
 int main(void) {
-    Trip *trips = malloc(sizeof(Trip) * N);
+    int n = 200000;
     int64_t s = 42;
-    for (int i = 0; i < N; i++) {
+    NATIVE_BLACKBOX(n);
+    NATIVE_BLACKBOX(s);
+
+    Trip *trips = malloc(sizeof(Trip) * (size_t)n);
+    for (int i = 0; i < n; i++) {
         s = (1103515245 * s + 12345) % 2147483648;
         trips[i].zone = 1 + s % 265;
         s = (1103515245 * s + 12345) % 2147483648;
@@ -48,12 +50,13 @@ int main(void) {
         trips[i].fare = fare_c / 100.0;
         trips[i].tip = tip_c / 100.0;
     }
+    NATIVE_BLACKBOX_MEMORY(trips, sizeof(Trip) * (size_t)n);
 
     // join + group by (borough, pay): only 5×4 slots, index directly
     Group g[20] = {0};
     int used[20] = {0};
     double total_tips = 0;
-    for (int i = 0; i < N; i++) {
+    for (int i = 0; i < n; i++) {
         int borough = (trips[i].zone - 1) % 5;
         int slot = borough * 4 + (trips[i].pay - 1);
         if (!used[slot]) {
@@ -74,6 +77,9 @@ int main(void) {
     for (int i = 0; i < 20; i++)
         if (used[i] && g[i].fare_sum / g[i].trips > 15) out[m++] = g[i];
     qsort(out, m, sizeof(Group), cmp_rev);
+    NATIVE_BLACKBOX(m);
+    NATIVE_BLACKBOX(total_tips);
+    NATIVE_BLACKBOX_MEMORY(out, sizeof(Group) * (size_t)m);
     for (int i = 0; i < m; i++)
         printf("%s|%d|%ld|%.2f|%.2f|%.2f|%.4f\n",
                BOROUGHS[out[i].borough], out[i].pay, out[i].trips,

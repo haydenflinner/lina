@@ -1,3 +1,7 @@
+#[path = "../native_blackbox.rs"]
+mod native_blackbox;
+use native_blackbox::native_black_box as bb;
+
 static mut CALLS: i64 = 0;
 
 fn fib(n: i64) -> i64 {
@@ -10,11 +14,14 @@ fn fib(n: i64) -> i64 {
 }
 
 fn main() {
-    const TARGET: i64 = 30;
-    const REPEAT: i64 = 20;
+    let target = bb(30i64);
+    let repeat = bb(20i64);
+    unsafe { CALLS = bb(CALLS) };
     let mut result = 0;
-    for _ in 0..REPEAT {
-        result += fib(TARGET);
+    for _ in 0..repeat {
+        result += fib(target);
     }
-    println!("{},{}", result, unsafe { CALLS });
+    let result = bb(result);
+    let calls = bb(unsafe { CALLS });
+    println!("{},{}", result, calls);
 }

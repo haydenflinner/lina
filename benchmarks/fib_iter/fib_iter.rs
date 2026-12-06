@@ -1,3 +1,7 @@
+#[path = "../native_blackbox.rs"]
+mod native_blackbox;
+use native_blackbox::native_black_box as bb;
+
 fn fib_iter(n: i64) -> i64 {
     const MOD: i64 = 1000000007;
     let (mut a, mut b) = (0i64, 1i64);
@@ -10,5 +14,7 @@ fn fib_iter(n: i64) -> i64 {
 }
 
 fn main() {
-    println!("{}", fib_iter(20_000_000));
+    let n = bb(20_000_000i64);
+    let result = bb(fib_iter(n));
+    println!("{}", result);
 }

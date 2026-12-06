@@ -1,3 +1,7 @@
+#[path = "../native_blackbox.rs"]
+mod native_blackbox;
+use native_blackbox::native_black_box as bb;
+
 fn fib(n: i64) -> i64 {
     if n < 2 {
         n
@@ -7,11 +11,11 @@ fn fib(n: i64) -> i64 {
 }
 
 fn main() {
-    const TARGET: i64 = 30;
-    const REPEAT: i64 = 20;
+    let target = bb(30i64);
+    let repeat = bb(20i64);
     let mut result = 0;
-    for _ in 0..REPEAT {
-        result = fib(TARGET);
+    for _ in 0..repeat {
+        result = bb(fib(target));
     }
-    println!("{}", result);
+    println!("{}", bb(result));
 }

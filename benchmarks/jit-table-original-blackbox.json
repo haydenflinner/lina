@@ -1,0 +1,1296 @@
+{
+  "created": "2026-12-06T14:24:04-0500",
+  "host": "macOS-26.4-arm64-arm-64bit-Mach-O",
+  "mimas_revision": "c914a8c77a09610d49ce4210900894e16b2aa678",
+  "machine": "arm64",
+  "loadavg_start": [
+    27.46044921875,
+    29.07421875,
+    30.72705078125
+  ],
+  "suite": "original",
+  "n": 5,
+  "method": "fresh process per run; one warmup process per implementation; round-robin timing; exact stdout checksum; wall=perf_counter; cpu=RUSAGE_CHILDREN delta",
+  "rows": [
+    {
+      "bench": "fib_rec",
+      "impl": "nina-interp",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "off",
+        "fib_rec/fib_rec.mim"
+      ],
+      "wall_ms": [
+        3473.3363749692217,
+        3487.764958059415,
+        3491.5842920308933,
+        3477.6607909007,
+        3481.386916944757
+      ],
+      "cpu_ms": [
+        3463.1109999999985,
+        3479.134,
+        3479.7730000000015,
+        3468.905000000003,
+        3465.4110000000032
+      ],
+      "wall_best_ms": 3473.3363749692217,
+      "wall_mean_ms": 3482.3466665809974,
+      "cpu_best_ms": 3463.1109999999985,
+      "cpu_mean_ms": 3471.2668000000012,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 3542.413291055709,
+        "cpu_ms": 3490.221,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 1.0
+    },
+    {
+      "bench": "fib_rec",
+      "impl": "nina-tier-async",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_rec/fib_rec.mim"
+      ],
+      "wall_ms": [
+        752.8996670152992,
+        742.5405419198796,
+        744.9998750817031,
+        756.1776669463143,
+        738.817207980901
+      ],
+      "cpu_ms": [
+        750.5400000000009,
+        740.7530000000015,
+        743.6159999999994,
+        752.3989999999969,
+        735.6139999999982
+      ],
+      "wall_best_ms": 738.817207980901,
+      "wall_mean_ms": 747.0869917888194,
+      "cpu_best_ms": 735.6139999999982,
+      "cpu_mean_ms": 744.5843999999994,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.479,
+        "interpreted_ops": 122924.0,
+        "native_ops": 242205410.0,
+        "total_ops": 242328334.0,
+        "compile_ms_total": 1.479
+      },
+      "warmup": {
+        "wall_ms": 761.130457976833,
+        "cpu_ms": 756.3459999999998,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 4.701212069033197
+    },
+    {
+      "bench": "fib_rec",
+      "impl": "nina-tier-async-speed",
+      "cmd": [
+        "env",
+        "MIMAS_TIER_OPT_LEVEL=speed",
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_rec/fib_rec.mim"
+      ],
+      "wall_ms": [
+        739.1736659919843,
+        728.2100829761475,
+        726.4284170232713,
+        755.757833016105,
+        726.5842909691855
+      ],
+      "cpu_ms": [
+        737.883,
+        727.0069999999969,
+        725.1909999999988,
+        749.5740000000026,
+        724.0529999999978
+      ],
+      "wall_best_ms": 726.4284170232713,
+      "wall_mean_ms": 735.2308579953387,
+      "cpu_best_ms": 724.0529999999978,
+      "cpu_mean_ms": 732.7415999999993,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 2.396,
+        "interpreted_ops": 158764.0,
+        "native_ops": 242169570.0,
+        "total_ops": 242328334.0,
+        "compile_ms_total": 2.396
+      },
+      "warmup": {
+        "wall_ms": 735.0345409940928,
+        "cpu_ms": 733.0700000000005,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 4.7813883564771835
+    },
+    {
+      "bench": "fib_rec",
+      "impl": "nina-tier-sync",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "sync",
+        "--report",
+        "fib_rec/fib_rec.mim"
+      ],
+      "wall_ms": [
+        749.0461670095101,
+        745.9685408975929,
+        744.4933329243213,
+        748.8283750135452,
+        749.8171250335872
+      ],
+      "cpu_ms": [
+        745.0949999999991,
+        742.0979999999986,
+        740.8380000000036,
+        745.3730000000007,
+        743.3460000000096
+      ],
+      "wall_best_ms": 744.4933329243213,
+      "wall_mean_ms": 747.6307081757113,
+      "cpu_best_ms": 740.8380000000036,
+      "cpu_mean_ms": 743.3500000000023,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.48,
+        "interpreted_ops": 17452.0,
+        "native_ops": 242310882.0,
+        "total_ops": 242328334.0,
+        "compile_ms_total": 1.48
+      },
+      "warmup": {
+        "wall_ms": 745.6497079692781,
+        "cpu_ms": 741.8719999999998,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 4.665369347669216
+    },
+    {
+      "bench": "fib_rec",
+      "impl": "c",
+      "cmd": [
+        "bin/fib_rec-c"
+      ],
+      "wall_ms": [
+        46.642875066027045,
+        45.778832980431616,
+        46.34804103989154,
+        48.73683303594589,
+        46.1748749949038
+      ],
+      "cpu_ms": [
+        45.154000000001915,
+        44.630000000005055,
+        44.4899999999997,
+        45.963999999997895,
+        44.63699999999449
+      ],
+      "wall_best_ms": 45.778832980431616,
+      "wall_mean_ms": 46.73629142343998,
+      "cpu_best_ms": 44.4899999999997,
+      "cpu_mean_ms": 44.97499999999981,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 45.425333082675934,
+        "cpu_ms": 43.96000000000022,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 75.87210395804358
+    },
+    {
+      "bench": "fib_rec",
+      "impl": "c++",
+      "cmd": [
+        "bin/fib_rec-cpp"
+      ],
+      "wall_ms": [
+        45.72766600176692,
+        46.59887496381998,
+        45.93687504529953,
+        45.98858405370265,
+        45.801165979355574
+      ],
+      "cpu_ms": [
+        44.392999999997684,
+        45.05399999999682,
+        44.43900000000056,
+        44.150999999999385,
+        44.31600000000202
+      ],
+      "wall_best_ms": 45.72766600176692,
+      "wall_mean_ms": 46.01063320878893,
+      "cpu_best_ms": 44.150999999999385,
+      "cpu_mean_ms": 44.470599999999294,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 46.03425005916506,
+        "cpu_ms": 44.444999999999624,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 75.95700106003686
+    },
+    {
+      "bench": "fib_rec",
+      "impl": "rust",
+      "cmd": [
+        "bin/fib_rec-rs"
+      ],
+      "wall_ms": [
+        49.81458408292383,
+        50.310209044255316,
+        48.59200003556907,
+        50.3373749088496,
+        49.20262494124472
+      ],
+      "cpu_ms": [
+        48.34700000000147,
+        48.28000000000188,
+        46.98799999999892,
+        48.51700000000392,
+        47.4659999999929
+      ],
+      "wall_best_ms": 48.59200003556907,
+      "wall_mean_ms": 49.65135860256851,
+      "cpu_best_ms": 46.98799999999892,
+      "cpu_mean_ms": 47.91959999999982,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 47.93995805084705,
+        "cpu_ms": 46.762999999999444,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 71.47959278125533
+    },
+    {
+      "bench": "fib_rec",
+      "impl": "python",
+      "cmd": [
+        "python3",
+        "fib_rec/fib_rec.py"
+      ],
+      "wall_ms": [
+        1004.2118330020458,
+        1030.9058330021799,
+        1006.2098749913275,
+        998.1375000206754,
+        997.88720801007
+      ],
+      "cpu_ms": [
+        998.4079999999996,
+        1016.728999999998,
+        999.9739999999981,
+        990.2259999999927,
+        992.2630000000013
+      ],
+      "wall_best_ms": 997.88720801007,
+      "wall_mean_ms": 1007.4704498052597,
+      "cpu_best_ms": 990.2259999999927,
+      "cpu_mean_ms": 999.5199999999979,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 997.0942920772359,
+        "cpu_ms": 992.8580000000009,
+        "code": 0
+      },
+      "stdout_sha256": "93a9b2b38d0ff170e51dfa05feafc9832ba25b87d3fabd8e4ffbb0778220cd50",
+      "stdout_len": 6,
+      "speedup_vs_interp": 3.4806903496594086
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "nina-interp",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "off",
+        "fib_rec/fib_rec_work.mim"
+      ],
+      "wall_ms": [
+        4368.88841597829,
+        4424.667833023705,
+        4395.932791987434,
+        4377.625208930112,
+        4334.645958035253
+      ],
+      "cpu_ms": [
+        4353.121000000002,
+        4395.348000000005,
+        4366.75799999999,
+        4353.654000000006,
+        4326.522999999995
+      ],
+      "wall_best_ms": 4334.645958035253,
+      "wall_mean_ms": 4380.352041590959,
+      "cpu_best_ms": 4326.522999999995,
+      "cpu_mean_ms": 4359.0808,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 4368.268415913917,
+        "cpu_ms": 4352.7699999999995,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 1.0
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "nina-tier-async",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_rec/fib_rec_work.mim"
+      ],
+      "wall_ms": [
+        922.7136250119656,
+        936.4864170784131,
+        932.8934999648482,
+        932.6655420009047,
+        912.8967920551077
+      ],
+      "cpu_ms": [
+        920.0480000000014,
+        931.8549999999988,
+        929.3230000000108,
+        928.1479999999931,
+        911.5670000000051
+      ],
+      "wall_best_ms": 912.8967920551077,
+      "wall_mean_ms": 927.5311752222478,
+      "cpu_best_ms": 911.5670000000051,
+      "cpu_mean_ms": 924.1882000000019,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.767,
+        "interpreted_ops": 184385.0,
+        "native_ops": 403696192.0,
+        "total_ops": 403880577.0,
+        "compile_ms_total": 1.767
+      },
+      "warmup": {
+        "wall_ms": 936.237582936883,
+        "cpu_ms": 934.4110000000044,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 4.748232216127219
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "nina-tier-async-speed",
+      "cmd": [
+        "env",
+        "MIMAS_TIER_OPT_LEVEL=speed",
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_rec/fib_rec_work.mim"
+      ],
+      "wall_ms": [
+        923.7332079792395,
+        929.2429169872776,
+        922.0225409371778,
+        909.4839999452233,
+        889.1283749835566
+      ],
+      "cpu_ms": [
+        920.9180000000003,
+        925.4349999999931,
+        917.8819999999916,
+        908.1410000000005,
+        888.3419999999944
+      ],
+      "wall_best_ms": 889.1283749835566,
+      "wall_mean_ms": 914.722208166495,
+      "cpu_best_ms": 888.3419999999944,
+      "cpu_mean_ms": 912.143599999996,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 2.224,
+        "interpreted_ops": 226369.0,
+        "native_ops": 403654208.0,
+        "total_ops": 403880577.0,
+        "compile_ms_total": 2.224
+      },
+      "warmup": {
+        "wall_ms": 924.3177078897133,
+        "cpu_ms": 920.5439999999996,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 4.875163227262225
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "nina-tier-sync",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "sync",
+        "--report",
+        "fib_rec/fib_rec_work.mim"
+      ],
+      "wall_ms": [
+        933.3685419987887,
+        933.7433340260759,
+        926.5794160310179,
+        921.9515000004321,
+        897.7547499816865
+      ],
+      "cpu_ms": [
+        928.528,
+        927.8019999999998,
+        921.6679999999968,
+        917.5110000000046,
+        895.2270000000055
+      ],
+      "wall_best_ms": 897.7547499816865,
+      "wall_mean_ms": 922.6795084076002,
+      "cpu_best_ms": 895.2270000000055,
+      "cpu_mean_ms": 918.1472000000014,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.733,
+        "interpreted_ops": 17473.0,
+        "native_ops": 403863104.0,
+        "total_ops": 403880577.0,
+        "compile_ms_total": 1.733
+      },
+      "warmup": {
+        "wall_ms": 929.1926249861717,
+        "cpu_ms": 922.8290000000002,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 4.828318600512753
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "c",
+      "cmd": [
+        "bin/fib_rec_work-c"
+      ],
+      "wall_ms": [
+        68.04945901967585,
+        68.52887501008809,
+        72.68741598818451,
+        71.53504202142358,
+        67.59383296594024
+      ],
+      "cpu_ms": [
+        66.05399999999406,
+        66.65499999999724,
+        70.51100000001043,
+        69.40300000000832,
+        65.81199999999399
+      ],
+      "wall_best_ms": 67.59383296594024,
+      "wall_mean_ms": 69.67892500106245,
+      "cpu_best_ms": 65.81199999999399,
+      "cpu_mean_ms": 67.68700000000081,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 66.89845805522054,
+        "cpu_ms": 65.26600000000116,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 64.12783190175695
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "c++",
+      "cmd": [
+        "bin/fib_rec_work-cpp"
+      ],
+      "wall_ms": [
+        69.81987494509667,
+        68.31066601444036,
+        69.61787503678352,
+        68.28875001519918,
+        65.00545796006918
+      ],
+      "cpu_ms": [
+        67.51400000000274,
+        66.4289999999994,
+        67.80499999999279,
+        66.50199999999984,
+        63.3150000000029
+      ],
+      "wall_best_ms": 65.00545796006918,
+      "wall_mean_ms": 68.20852479431778,
+      "cpu_best_ms": 63.3150000000029,
+      "cpu_mean_ms": 66.31299999999953,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 65.94308407511562,
+        "cpu_ms": 64.03699999999901,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 66.68126175955703
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "rust",
+      "cmd": [
+        "bin/fib_rec_work-rs"
+      ],
+      "wall_ms": [
+        68.90670792199671,
+        70.70629205554724,
+        70.78116701450199,
+        72.03508308157325,
+        66.1478330148384
+      ],
+      "cpu_ms": [
+        67.37900000000252,
+        68.87100000000146,
+        68.96999999999309,
+        69.65399999998567,
+        64.65000000000032
+      ],
+      "wall_best_ms": 66.1478330148384,
+      "wall_mean_ms": 69.71541661769152,
+      "cpu_best_ms": 64.65000000000032,
+      "cpu_mean_ms": 67.90479999999661,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 70.85666595958173,
+        "cpu_ms": 69.40300000000121,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 65.52967437441069
+    },
+    {
+      "bench": "fib_rec_work",
+      "impl": "python",
+      "cmd": [
+        "python3",
+        "fib_rec/fib_rec_work.py"
+      ],
+      "wall_ms": [
+        2378.5257920389995,
+        2430.5985829560086,
+        2371.845291927457,
+        2372.6625409908593,
+        2398.3848330099136
+      ],
+      "cpu_ms": [
+        2366.3760000000025,
+        2422.6090000000086,
+        2360.0210000000034,
+        2360.206000000005,
+        2390.619000000015
+      ],
+      "wall_best_ms": 2371.845291927457,
+      "wall_mean_ms": 2390.4034081846476,
+      "cpu_best_ms": 2360.0210000000034,
+      "cpu_mean_ms": 2379.966200000007,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 2379.02912509162,
+        "cpu_ms": 2365.1119999999964,
+        "code": 0
+      },
+      "stdout_sha256": "7fde752c342d5d7778d9da36ba6ad680094b2fc5aa89f0463c31484b5f9d0682",
+      "stdout_len": 17,
+      "speedup_vs_interp": 1.8275416077044153
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "nina-interp",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "off",
+        "fib_iter/fib_iter.mim"
+      ],
+      "wall_ms": [
+        544.9206669582054,
+        552.5347079383209,
+        544.9062919942662,
+        558.6992079624906,
+        560.8006250113249
+      ],
+      "cpu_ms": [
+        542.2849999999926,
+        549.8519999999871,
+        542.4519999999831,
+        555.7339999999868,
+        553.3600000000121
+      ],
+      "wall_best_ms": 544.9062919942662,
+      "wall_mean_ms": 552.3722999729216,
+      "cpu_best_ms": 542.2849999999926,
+      "cpu_mean_ms": 548.7365999999923,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 562.9966671112925,
+        "cpu_ms": 549.168999999992,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 1.0
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "nina-tier-async",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_iter/fib_iter.mim"
+      ],
+      "wall_ms": [
+        153.2489579403773,
+        152.8618329903111,
+        152.21416705753654,
+        157.87104098126292,
+        161.7090420331806
+      ],
+      "cpu_ms": [
+        152.82799999999952,
+        152.7449999999959,
+        151.89800000001696,
+        157.4250000000177,
+        161.3049999999987
+      ],
+      "wall_best_ms": 152.21416705753654,
+      "wall_mean_ms": 155.5810082005337,
+      "cpu_best_ms": 151.89800000001696,
+      "cpu_mean_ms": 155.24020000000576,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.976,
+        "interpreted_ops": 440323.0,
+        "native_ops": 99559690.0,
+        "total_ops": 100000013.0,
+        "compile_ms_total": 1.976
+      },
+      "warmup": {
+        "wall_ms": 155.33616696484387,
+        "cpu_ms": 154.93899999999883,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 3.579865807026314
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "nina-tier-async-speed",
+      "cmd": [
+        "env",
+        "MIMAS_TIER_OPT_LEVEL=speed",
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "fib_iter/fib_iter.mim"
+      ],
+      "wall_ms": [
+        151.48312493693084,
+        154.6147499466315,
+        151.66795800905675,
+        157.45541697833687,
+        155.37420799955726
+      ],
+      "cpu_ms": [
+        151.17200000001674,
+        154.14500000001397,
+        151.27099999999416,
+        156.97099999999864,
+        155.5060000000026
+      ],
+      "wall_best_ms": 151.48312493693084,
+      "wall_mean_ms": 154.11909157410264,
+      "cpu_best_ms": 151.17200000001674,
+      "cpu_mean_ms": 153.81300000000522,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 2.503,
+        "interpreted_ops": 542723.0,
+        "native_ops": 99457290.0,
+        "total_ops": 100000013.0,
+        "compile_ms_total": 2.503
+      },
+      "warmup": {
+        "wall_ms": 152.618124964647,
+        "cpu_ms": 152.4390000000011,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 3.597141874523218
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "nina-tier-sync",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "sync",
+        "--report",
+        "fib_iter/fib_iter.mim"
+      ],
+      "wall_ms": [
+        152.2670410340652,
+        155.01729201059788,
+        153.2369590131566,
+        159.8069170722738,
+        153.02750002592802
+      ],
+      "cpu_ms": [
+        150.0729999999919,
+        152.61599999999476,
+        150.9279999999933,
+        157.14399999998818,
+        150.4889999999932
+      ],
+      "wall_best_ms": 152.2670410340652,
+      "wall_mean_ms": 154.6711418312043,
+      "cpu_best_ms": 150.0729999999919,
+      "cpu_mean_ms": 152.24999999999227,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 1.959,
+        "interpreted_ops": 17411.0,
+        "native_ops": 99982602.0,
+        "total_ops": 100000013.0,
+        "compile_ms_total": 1.959
+      },
+      "warmup": {
+        "wall_ms": 152.65129099134356,
+        "cpu_ms": 150.35299999999552,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 3.5786227163392486
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "c",
+      "cmd": [
+        "bin/fib_iter-c"
+      ],
+      "wall_ms": [
+        62.735166982747614,
+        63.95195797085762,
+        62.04670900478959,
+        63.56062495615333,
+        63.507167040370405
+      ],
+      "cpu_ms": [
+        61.24499999998534,
+        62.434000000010315,
+        60.69999999999709,
+        61.99600000000771,
+        62.07000000000562
+      ],
+      "wall_best_ms": 62.04670900478959,
+      "wall_mean_ms": 63.16032519098371,
+      "cpu_best_ms": 60.69999999999709,
+      "cpu_mean_ms": 61.689000000001215,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 64.04424994252622,
+        "cpu_ms": 61.44100000000208,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 8.78219490984128
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "c++",
+      "cmd": [
+        "bin/fib_iter-cpp"
+      ],
+      "wall_ms": [
+        64.58483403548598,
+        64.35145810246468,
+        62.119250069372356,
+        63.754583010450006,
+        62.68800003454089
+      ],
+      "cpu_ms": [
+        62.96100000000138,
+        62.71699999999214,
+        60.7700000000051,
+        62.300999999990836,
+        61.34099999999876
+      ],
+      "wall_best_ms": 62.119250069372356,
+      "wall_mean_ms": 63.49962505046278,
+      "cpu_best_ms": 60.7700000000051,
+      "cpu_mean_ms": 62.01799999999764,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 62.92112497612834,
+        "cpu_ms": 61.03899999999385,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 8.771939316487822
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "rust",
+      "cmd": [
+        "bin/fib_iter-rs"
+      ],
+      "wall_ms": [
+        63.06499999482185,
+        63.056458020582795,
+        62.102749943733215,
+        64.21600002795458,
+        62.417250010184944
+      ],
+      "cpu_ms": [
+        61.53200000001391,
+        61.68399999999963,
+        60.7830000000007,
+        62.54500000000007,
+        61.05600000000777
+      ],
+      "wall_best_ms": 62.102749943733215,
+      "wall_mean_ms": 62.971491599455476,
+      "cpu_best_ms": 60.7830000000007,
+      "cpu_mean_ms": 61.520000000004416,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 64.5332089625299,
+        "cpu_ms": 61.78300000000547,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 8.774269939543196
+    },
+    {
+      "bench": "fib_iter",
+      "impl": "python",
+      "cmd": [
+        "python3",
+        "fib_iter/fib_iter.py"
+      ],
+      "wall_ms": [
+        679.7474999912083,
+        681.9332089507952,
+        700.0191659899428,
+        683.5251670563594,
+        682.9019170254469
+      ],
+      "cpu_ms": [
+        676.9350000000003,
+        678.5460000000114,
+        697.2250000000031,
+        679.317999999995,
+        679.6499999999952
+      ],
+      "wall_best_ms": 679.7474999912083,
+      "wall_mean_ms": 685.6253918027505,
+      "cpu_best_ms": 676.9350000000003,
+      "cpu_mean_ms": 682.334800000001,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 678.4755829721689,
+        "cpu_ms": 675.684000000004,
+        "code": 0
+      },
+      "stdout_sha256": "56c4a9a94d2695122b648e5345ac0b2367d707501bd12d6d49c65009d4f91e02",
+      "stdout_len": 9,
+      "speedup_vs_interp": 0.8016304466015894
+    },
+    {
+      "bench": "trips_query",
+      "impl": "nina-interp",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "off",
+        "trips_query/trips_query.mim"
+      ],
+      "wall_ms": [
+        283.2444169325754,
+        290.5490000266582,
+        267.9188339971006,
+        264.39495803788304,
+        268.0538750719279
+      ],
+      "cpu_ms": [
+        346.68599999999117,
+        359.60500000000195,
+        333.95799999999554,
+        325.1209999999958,
+        330.99699999999643
+      ],
+      "wall_best_ms": 264.39495803788304,
+      "wall_mean_ms": 274.832216813229,
+      "cpu_best_ms": 325.1209999999958,
+      "cpu_mean_ms": 339.2733999999962,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 348.54458400513977,
+        "cpu_ms": 388.5709999999989,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 1.0
+    },
+    {
+      "bench": "trips_query",
+      "impl": "nina-tier-async",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "trips_query/trips_query.mim"
+      ],
+      "wall_ms": [
+        270.9076249739155,
+        286.98370803613216,
+        266.4997079409659,
+        281.2997909495607,
+        262.5402919948101
+      ],
+      "cpu_ms": [
+        409.5580000000183,
+        417.74300000000153,
+        397.12300000000766,
+        421.945000000008,
+        391.5219999999948
+      ],
+      "wall_best_ms": 262.5402919948101,
+      "wall_mean_ms": 273.6462247790769,
+      "cpu_best_ms": 391.5219999999948,
+      "cpu_mean_ms": 407.57820000000606,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 70.093,
+        "interpreted_ops": 3557376.0,
+        "native_ops": 4044784.0,
+        "total_ops": 7602160.0,
+        "compile_ms_total": 70.093
+      },
+      "warmup": {
+        "wall_ms": 269.8786670807749,
+        "cpu_ms": 407.83799999999815,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 1.0070643101254324
+    },
+    {
+      "bench": "trips_query",
+      "impl": "nina-tier-async-speed",
+      "cmd": [
+        "env",
+        "MIMAS_TIER_OPT_LEVEL=speed",
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "trips_query/trips_query.mim"
+      ],
+      "wall_ms": [
+        275.6852500606328,
+        276.4001250034198,
+        278.15908391494304,
+        264.7112919948995,
+        266.07450004667044
+      ],
+      "cpu_ms": [
+        426.0049999999893,
+        426.30499999999927,
+        420.0609999999898,
+        391.6229999999956,
+        411.8740000000116
+      ],
+      "wall_best_ms": 264.7112919948995,
+      "wall_mean_ms": 272.2060502041131,
+      "cpu_best_ms": 391.6229999999956,
+      "cpu_mean_ms": 415.1735999999971,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 75.66,
+        "interpreted_ops": 3815424.0,
+        "native_ops": 3786736.0,
+        "total_ops": 7602160.0,
+        "compile_ms_total": 75.66
+      },
+      "warmup": {
+        "wall_ms": 267.9897079942748,
+        "cpu_ms": 411.33299999999906,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 0.9988049850286608
+    },
+    {
+      "bench": "trips_query",
+      "impl": "nina-tier-sync",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "sync",
+        "--report",
+        "trips_query/trips_query.mim"
+      ],
+      "wall_ms": [
+        350.35562491975725,
+        334.4059999799356,
+        326.83683291543275,
+        352.8750000987202,
+        343.5451249824837
+      ],
+      "cpu_ms": [
+        401.3440000000088,
+        395.3350000000029,
+        387.0720000000176,
+        409.7500000000025,
+        402.0620000000008
+      ],
+      "wall_best_ms": 326.83683291543275,
+      "wall_mean_ms": 341.6037165792659,
+      "cpu_best_ms": 387.0720000000176,
+      "cpu_mean_ms": 399.1126000000065,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 69.555,
+        "interpreted_ops": 16384.0,
+        "native_ops": 7585776.0,
+        "total_ops": 7602160.0,
+        "compile_ms_total": 69.555
+      },
+      "warmup": {
+        "wall_ms": 335.79487493261695,
+        "cpu_ms": 393.9330000000041,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 0.8089509241643331
+    },
+    {
+      "bench": "trips_query",
+      "impl": "c",
+      "cmd": [
+        "bin/trips_query-c"
+      ],
+      "wall_ms": [
+        6.30854198243469,
+        6.521124974824488,
+        6.133000017143786,
+        6.089417031034827,
+        6.246500066481531
+      ],
+      "cpu_ms": [
+        4.746999999980517,
+        5.023999999991702,
+        4.67700000000093,
+        4.555999999993787,
+        4.732000000004177
+      ],
+      "wall_best_ms": 6.089417031034827,
+      "wall_mean_ms": 6.259716814383864,
+      "cpu_best_ms": 4.555999999993787,
+      "cpu_mean_ms": 4.747199999994223,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 7.237875019200146,
+        "cpu_ms": 4.82900000000086,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 43.41876351880471
+    },
+    {
+      "bench": "trips_query",
+      "impl": "c++",
+      "cmd": [
+        "bin/trips_query-cpp"
+      ],
+      "wall_ms": [
+        6.542750052176416,
+        6.41112495213747,
+        5.385875003412366,
+        5.406957934610546,
+        6.167875020764768
+      ],
+      "cpu_ms": [
+        4.9640000000152895,
+        4.849000000007209,
+        4.2299999999926285,
+        4.255999999998039,
+        4.757999999995377
+      ],
+      "wall_best_ms": 5.385875003412366,
+      "wall_mean_ms": 5.982916592620313,
+      "cpu_best_ms": 4.2299999999926285,
+      "cpu_mean_ms": 4.611400000001709,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 5.893999943509698,
+        "cpu_ms": 4.290999999994938,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 49.090437091534525
+    },
+    {
+      "bench": "trips_query",
+      "impl": "rust",
+      "cmd": [
+        "bin/trips_query-rs"
+      ],
+      "wall_ms": [
+        9.285375010222197,
+        9.056417038664222,
+        8.21866700425744,
+        8.11304198578,
+        8.88499990105629
+      ],
+      "cpu_ms": [
+        7.660999999998808,
+        7.641999999989935,
+        6.960999999989781,
+        6.837000000004423,
+        7.372999999986973
+      ],
+      "wall_best_ms": 8.11304198578,
+      "wall_mean_ms": 8.71170018799603,
+      "cpu_best_ms": 6.837000000004423,
+      "cpu_mean_ms": 7.294799999993984,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 9.315332979895175,
+        "cpu_ms": 7.1619999999938955,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 32.58888078002023
+    },
+    {
+      "bench": "trips_query",
+      "impl": "python",
+      "cmd": [
+        "python3",
+        "trips_query/trips_query.py"
+      ],
+      "wall_ms": [
+        257.55041697993875,
+        263.2620829390362,
+        248.88458289206028,
+        250.5670830141753,
+        256.3837500056252
+      ],
+      "cpu_ms": [
+        254.8929999999956,
+        260.64200000000426,
+        246.40600000000745,
+        248.05000000000632,
+        253.2939999999968
+      ],
+      "wall_best_ms": 248.88458289206028,
+      "wall_mean_ms": 255.32958316616714,
+      "cpu_best_ms": 246.40600000000745,
+      "cpu_mean_ms": 252.65700000000209,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 254.36029105912894,
+        "cpu_ms": 251.56700000000853,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501,
+      "speedup_vs_interp": 1.0623195497510969
+    }
+  ]
+}
