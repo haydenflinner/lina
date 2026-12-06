@@ -33,8 +33,7 @@ mod op_count {
     /// last slot under the label `chunk>=cap`.
     pub const CHUNK_CAP: usize = 1 << 15;
 
-    pub static CHUNKS: [AtomicU64; CHUNK_CAP + 1] =
-        [const { AtomicU64::new(0) }; CHUNK_CAP + 1];
+    pub static CHUNKS: [AtomicU64; CHUNK_CAP + 1] = [const { AtomicU64::new(0) }; CHUNK_CAP + 1];
 
     pub fn note(body: compile::BodyId) {
         CHUNKS[body.index().min(CHUNK_CAP)].fetch_add(1, Relaxed);
@@ -306,10 +305,12 @@ pub struct Vm {
     pub(crate) value_adts: Vec<bool>,
     pub(crate) root: Rc<Module>,
     pub(crate) registry: Registry,
-    /// bcgen-specialized body fns, one slot per `BodyId` (`None` = no generated
-    /// body, that chunk dispatches through `step_one` as usual). Installed via
-    /// [`Vm::install_bc`].
-    pub(crate) bc: Option<Vec<Option<crate::bc::BodyFn>>>,
+    /// Compiled body fns as raw machine words, one slot per `BodyId` (zero =
+    /// no generated body, that chunk dispatches through `step_one` as usual).
+    /// Installed via [`Vm::install_bc`]. Generated callers index this same
+    /// table through `BodyEnv`, so a later tier-up is visible to modules
+    /// compiled before their callee.
+    pub(crate) bc: Option<Vec<usize>>,
     /// The adaptive-tiering controller — see [`crate::tier`]. When `Some`,
     /// it owns the `bc` table: entries appear as chunks compile, and a host
     /// must not mix its own `install_bc` with tiering on one Vm.
@@ -376,9 +377,16 @@ impl Vm {
     /// `Some` entry dispatch through the generated fn instead of `step_one`;
     /// generated code still produces the same `Flow`s, so calls, returns, fuel,
     /// pauses and snapshots ride the usual machinery.
-    pub fn install_bc(&mut self, bodies: Vec<Option<crate::bc::BodyFn>>) {
+    pub fn install_bc(&mut self, mut bodies: Vec<Option<crate::bc::BodyFn>>) {
         // A suspended generator owns a separate register stack. Compiled dynamic-call
         // caches do not yet distinguish it from an ordinary closure.
+        // Compiled callees index this table raw from generated code, so it must
+        // cover every BodyId even when a host hands in a sparse/shorter vector.
+        bodies.resize(self.chunks.len(), None);
+        let words = bodies
+            .into_iter()
+            .map(|f| f.map_or(0, |f| f as usize))
+            .collect::<Vec<_>>();
         self.bc = if self
             .chunks
             .iter()
@@ -386,7 +394,7 @@ impl Vm {
         {
             None
         } else {
-            Some(bodies)
+            Some(words)
         };
     }
 
@@ -460,7 +468,8 @@ impl Vm {
             // empty counts mark the inert state — the dispatch loop reads
             // emptiness once per entry and never increments
             *state.tier_hot.counts.borrow_mut() = if inert { Vec::new() } else { vec![0; n] };
-            *state.tier_hot.native_counts.borrow_mut() = if inert { Vec::new() } else { vec![0; n] };
+            *state.tier_hot.native_counts.borrow_mut() =
+                if inert { Vec::new() } else { vec![0; n] };
             state.tier_hot.dirty.set(false);
             state.tier_hot.threshold.set(threshold as u64);
         });
@@ -517,7 +526,8 @@ impl Vm {
                 .iter()
                 .enumerate()
                 .filter(|(i, c)| {
-                    **c >= threshold as u64 && ctl.state.get(*i) == Some(&crate::tier::SlotState::Cold)
+                    **c >= threshold as u64
+                        && ctl.state.get(*i) == Some(&crate::tier::SlotState::Cold)
                 })
                 .map(|(i, c)| (*c, i))
                 .collect();
@@ -526,6 +536,13 @@ impl Vm {
                 remaining = true;
                 pending.truncate(ctl.config.max_compiles_per_boundary);
             }
+            struct Ready {
+                body: usize,
+                bid: BodyId,
+                knobs: crate::tier::Knobs,
+            }
+
+            let mut ready = Vec::new();
             for (ops, body) in pending {
                 let bid = BodyId::from(body as u32);
                 let chunk_ops = Self::chunk_op_count(&self.chunks, &self.code.bytes, bid);
@@ -543,7 +560,8 @@ impl Vm {
                 }
                 if !refuse.is_empty() {
                     ctl.state[body] = crate::tier::SlotState::Failed;
-                    ctl.failed.push((bid, format!("admission refused: {}", refuse.join(", "))));
+                    ctl.failed
+                        .push((bid, format!("admission refused: {}", refuse.join(", "))));
                     continue;
                 }
                 let knobs = match &mut ctl.config.policy {
@@ -555,55 +573,93 @@ impl Vm {
                     }),
                     None => ctl.config.knobs.clone(),
                 };
+                ready.push(Ready { body, bid, knobs });
+            }
+
+            // Chunks that tier in at the same boundary with the same knobs
+            // form one backend batch. A backend can then share its module
+            // fixed costs and resolve static calls inside the batch directly;
+            // different knob vectors preserve the old one-at-a-time behavior.
+            let mut at = 0;
+            while at < ready.len() {
+                let mut end = at + 1;
+                while end < ready.len() && ready[end].knobs == ready[at].knobs {
+                    end += 1;
+                }
+                let group = &ready[at..end];
+                let bids: Vec<BodyId> = group.iter().map(|r| r.bid).collect();
                 let t0 = std::time::Instant::now();
-                let compiled = ctl.compiler.compile_chunk(
+                let results = ctl.compiler.compile_chunks(
                     &self.chunks,
                     &self.code.bytes,
-                    bid,
+                    &bids,
                     &ctl.table,
-                    &knobs,
+                    &group[0].knobs,
                 );
-                let compile_time = t0.elapsed();
-                match compiled {
-                    Ok(compiled) => {
-                        ctl.table[body] = Some(compiled.body);
-                        ctl.state[body] = crate::tier::SlotState::Compiled;
-                        let shape = compiled.shape;
-                        let source = self.chunks[bid]
-                            .locs
-                            .iter()
-                            .find(|(_, loc)| !loc.is_synthetic())
-                            .map(|(_, loc)| *loc);
-                        let source_file = source.and_then(|loc| {
-                            self.sources
-                                .get(&loc.file_id)
-                                .map(|src| src.name().to_string())
-                        });
-                        ctl.compiled.push(crate::tier::CompiledRecord {
-                            body: bid,
-                            code_size: compiled.code_size,
-                            compile_time,
-                            knobs,
-                            chunk_ops: shape.chunk_ops,
-                            registers: shape.registers,
-                            shadow_ints: shape.shadow_ints,
-                            shadow_floats: shape.shadow_floats,
-                            flush_sites: shape.flush_sites,
-                            name: self.chunk_names.get(&bid).cloned(),
-                            source,
-                            source_file,
-                        });
-                        ctl.keepalives.push(compiled.keepalive);
-                        ctl.compile_time_total += compile_time;
-                        installed = true;
+                let elapsed = t0.elapsed();
+                if results.len() != group.len() {
+                    let e = format!(
+                        "compiler returned {} results for a {}-body batch",
+                        results.len(),
+                        group.len()
+                    );
+                    for r in group {
+                        ctl.state[r.body] = crate::tier::SlotState::Failed;
+                        ctl.failed.push((r.bid, e.clone()));
                     }
-                    Err(e) => {
-                        // a failed compile leaves the chunk interpreted,
-                        // which is always correct — record it and don't retry
-                        ctl.state[body] = crate::tier::SlotState::Failed;
-                        ctl.failed.push((bid, e));
+                    at = end;
+                    continue;
+                }
+                let n = group.len() as u32;
+                let share = elapsed / n;
+                let remainder = elapsed - share * n;
+                for ((ix, result), r) in results.into_iter().enumerate().zip(group.iter()) {
+                    // A batch has one wall-clock compile, while the report is
+                    // per body. Amortize evenly and put rounding loss on the
+                    // first member so their sum remains the measured total.
+                    let compile_time = if ix == 0 { share + remainder } else { share };
+                    match result {
+                        Ok(compiled) => {
+                            ctl.table[r.body] = Some(compiled.body);
+                            ctl.state[r.body] = crate::tier::SlotState::Compiled;
+                            let shape = compiled.shape;
+                            let source = self.chunks[r.bid]
+                                .locs
+                                .iter()
+                                .find(|(_, loc)| !loc.is_synthetic())
+                                .map(|(_, loc)| *loc);
+                            let source_file = source.and_then(|loc| {
+                                self.sources
+                                    .get(&loc.file_id)
+                                    .map(|src| src.name().to_string())
+                            });
+                            ctl.compiled.push(crate::tier::CompiledRecord {
+                                body: r.bid,
+                                code_size: compiled.code_size,
+                                compile_time,
+                                knobs: r.knobs.clone(),
+                                chunk_ops: shape.chunk_ops,
+                                registers: shape.registers,
+                                shadow_ints: shape.shadow_ints,
+                                shadow_floats: shape.shadow_floats,
+                                flush_sites: shape.flush_sites,
+                                name: self.chunk_names.get(&r.bid).cloned(),
+                                source,
+                                source_file,
+                            });
+                            ctl.keepalives.push(compiled.keepalive);
+                            ctl.compile_time_total += compile_time;
+                            installed = true;
+                        }
+                        Err(e) => {
+                            // a failed compile leaves the chunk interpreted,
+                            // which is always correct — record it and don't retry
+                            ctl.state[r.body] = crate::tier::SlotState::Failed;
+                            ctl.failed.push((r.bid, e));
+                        }
                     }
                 }
+                at = end;
             }
         }
         if installed {
@@ -611,8 +667,7 @@ impl Vm {
             self.install_bc(table);
         }
         if remaining {
-            self.arena
-                .mutate(|_, state| state.tier_hot.dirty.set(true));
+            self.arena.mutate(|_, state| state.tier_hot.dirty.set(true));
         }
     }
 
@@ -747,7 +802,9 @@ impl Vm {
             *shapes.fields.borrow_mut() = field_shapes.into_values().collect();
             *shapes.units.borrow_mut() = shown_units;
             *shapes.show_bodies.borrow_mut() = show_bodies.into_values().collect();
-            state.any_show.set(shapes.show_bodies.borrow().iter().any(Option::is_some));
+            state
+                .any_show
+                .set(shapes.show_bodies.borrow().iter().any(Option::is_some));
             // fresh program = fresh trace: re-size the op counter to the
             // new code length and drop edges that named dead BodyIds
             let trace = state.fixtures.get::<crate::fixtures::Trace>();
@@ -1064,7 +1121,12 @@ impl Vm {
             let ctx = state.ctx(mc);
             let struct_names = state.struct_names.borrow();
             let mut seen = std::collections::HashSet::new();
-            Some(ctx.fetch(stashed).inspect(&struct_names, field_names, variant_ordinals, &mut seen))
+            Some(ctx.fetch(stashed).inspect(
+                &struct_names,
+                field_names,
+                variant_ordinals,
+                &mut seen,
+            ))
         })
     }
 
@@ -1142,8 +1204,7 @@ impl Vm {
         }
         let mut children: std::collections::HashMap<u32, Vec<(u32, u64)>> =
             std::collections::HashMap::new();
-        let mut outgoing: std::collections::HashMap<u32, u64> =
-            std::collections::HashMap::new();
+        let mut outgoing: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
         for (key, ops) in &edges {
             let (caller, callee) = ((key >> 32) as u32, *key as u32);
             children.entry(caller).or_default().push((callee, *ops));
@@ -1197,9 +1258,14 @@ impl Vm {
     /// without draining it; a fn called only through bcgen in-body
     /// calls misses the count, the same blind spot `calls` documents.
     pub fn call_histogram(&self) -> Vec<(String, u64)> {
-        let calls = self
-            .arena
-            .mutate(|_, state| state.fixtures.get::<crate::fixtures::Trace>().calls.borrow().clone());
+        let calls = self.arena.mutate(|_, state| {
+            state
+                .fixtures
+                .get::<crate::fixtures::Trace>()
+                .calls
+                .borrow()
+                .clone()
+        });
         let mut by_callee: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
         for (key, n) in calls {
             *by_callee.entry(key as u32).or_default() += n as u64;
@@ -1315,8 +1381,14 @@ impl Vm {
     /// the last take in run order, stored as taken jumps with loops
     /// folded. Empty while nothing has run.
     pub fn trace_path_take(&mut self) -> Vec<u32> {
-        self.arena
-            .mutate(|_, state| state.fixtures.get::<crate::fixtures::Trace>().path.borrow_mut().take())
+        self.arena.mutate(|_, state| {
+            state
+                .fixtures
+                .get::<crate::fixtures::Trace>()
+                .path
+                .borrow_mut()
+                .take()
+        })
     }
 
     /// The `next[ip]` fallthrough table a host needs to expand a
@@ -1338,7 +1410,12 @@ impl Vm {
     pub fn trace_path_expand(&mut self, path: &[u32]) -> Vec<u32> {
         self.arena.mutate(|_, state| {
             let mut out = Vec::new();
-            state.fixtures.get::<crate::fixtures::Trace>().path.borrow().expand(path, |ip| out.push(ip));
+            state
+                .fixtures
+                .get::<crate::fixtures::Trace>()
+                .path
+                .borrow()
+                .expand(path, |ip| out.push(ip));
             out
         })
     }
@@ -1670,7 +1747,7 @@ fn run_dispatch<'gc>(
     strs: &StrInterner,
     sources: &Sources,
     thread: &mut ThreadState<'gc>,
-    bc: Option<&[Option<crate::bc::BodyFn>]>,
+    bc: Option<&[usize]>,
     fuel: usize,
     stop_depth: usize,
 ) -> Result<bool, Error> {
@@ -1718,7 +1795,7 @@ fn unwind_cleanups<'gc>(
     strs: &StrInterner,
     sources: &Sources,
     thread: &mut ThreadState<'gc>,
-    bc: Option<&[Option<crate::bc::BodyFn>]>,
+    bc: Option<&[usize]>,
     floor: usize,
 ) {
     // One reserve covers the whole unwind, including nested cleanup faults.
@@ -1831,7 +1908,7 @@ fn run_dispatch_inner<'gc>(
     strs: &StrInterner,
     sources: &Sources,
     thread: &mut ThreadState<'gc>,
-    bc: Option<&[Option<crate::bc::BodyFn>]>,
+    bc: Option<&[usize]>,
     mut fuel: usize,
     stop_depth: usize,
 ) -> Result<bool, Error> {
@@ -1848,7 +1925,11 @@ fn run_dispatch_inner<'gc>(
     let mut op_ip = code.ip;
     let tier_native_counts = {
         let mut c = ctx.state().tier_hot.native_counts.borrow_mut();
-        if c.is_empty() { std::ptr::null_mut() } else { c.as_mut_ptr() }
+        if c.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            c.as_mut_ptr()
+        }
     };
     let body_env = crate::bc::BodyEnv {
         thread,
@@ -1861,6 +1942,7 @@ fn run_dispatch_inner<'gc>(
         fuel: &mut fuel,
         op_ip: &mut op_ip,
         out: body_slot.as_mut_ptr(),
+        bodies: bc.map(|t| t.as_ptr()).unwrap_or(std::ptr::null()),
         tier_native_counts,
     };
     // Tiering hotness (see `crate::tier`): read once per dispatch entry —
@@ -1930,11 +2012,14 @@ fn run_dispatch_inner<'gc>(
         // `Flow` contract, plus the in-body call fast path (see `bc::BodyFn`).
         // Looping bodies decrement fuel and ops_left themselves and report the
         // faulting ip via `op_ip`.
-        let step = bc.and_then(|t| {
-            t.get(thread.frames.last().unwrap().chunk.index())
-                .copied()
-                .flatten()
-        });
+        let step = bc
+            .and_then(|t| t.get(thread.frames.last().unwrap().chunk.index()).copied())
+            .filter(|&w| w != 0)
+            .map(|w| unsafe {
+                // SAFETY: nonzero words enter this table only by erasing a
+                // valid installed BodyFn in `install_bc`; zero is filtered above.
+                std::mem::transmute::<usize, crate::bc::BodyFn>(w)
+            });
         op_ip = code.ip;
         trace.tick(op_ip);
         let res = match step {
@@ -1950,9 +2035,7 @@ fn run_dispatch_inner<'gc>(
                         {
                             crate::bc::jit::flow_probe(crate::bc::jit::FLOW_PROBE_MEMORY);
                             if matches!(&*body_slot.as_ptr(), Ok(Flow::Next)) {
-                                crate::bc::jit::flow_probe(
-                                    crate::bc::jit::FLOW_PROBE_MEMORY_NEXT,
-                                );
+                                crate::bc::jit::flow_probe(crate::bc::jit::FLOW_PROBE_MEMORY_NEXT);
                             }
                         }
                         let r = body_slot.as_ptr().read();
@@ -2082,7 +2165,10 @@ fn run_dispatch_inner<'gc>(
                             }
                             nested.set(nested.get() + 1);
                             let parents = ctx.state().generator_parents.borrow().len();
-                            ctx.state().generator_parents.borrow_mut().extend(thread.frames.iter().cloned());
+                            ctx.state()
+                                .generator_parents
+                                .borrow_mut()
+                                .extend(thread.frames.iter().cloned());
                             let ran = run_dispatch(
                                 ctx,
                                 code,
@@ -2194,8 +2280,6 @@ fn run_dispatch_inner<'gc>(
     }
 }
 
-
-
 /// The ops one `show` call may spend before its value falls back to the
 /// built-in form (r[impl mimas.show.runtime]).
 const SHOW_OPS: u64 = 1_000_000;
@@ -2241,7 +2325,8 @@ fn run_shows<'gc>(
         let nested = &ctx.state().mem.nested;
         let text = if nested.get() >= crate::mem::MAX_NESTED_CALLS {
             crate::fixtures::ShowText::Failed("`show` nests too deep".into())
-        } else if let Err(e) = enter_call(&mut child, code, chunks, body, Reg::ZERO, &[value], &[]) {
+        } else if let Err(e) = enter_call(&mut child, code, chunks, body, Reg::ZERO, &[value], &[])
+        {
             crate::fixtures::ShowText::Failed(e.to_string())
         } else {
             nested.set(nested.get() + 1);
@@ -2249,7 +2334,16 @@ fn run_shows<'gc>(
             let previous_cleanups = ctx.state().active_cleanups.get();
             ctx.state().active_cleanups.set(&ctx, child.cleanups);
             let ran = run_dispatch(
-                ctx, code, chunks, signatures, strs, sources, &mut child, None, usize::MAX, 2,
+                ctx,
+                code,
+                chunks,
+                signatures,
+                strs,
+                sources,
+                &mut child,
+                None,
+                usize::MAX,
+                2,
             );
             ctx.state().active_cleanups.set(&ctx, previous_cleanups);
             calls.running.borrow_mut().pop();
@@ -2263,7 +2357,10 @@ fn run_shows<'gc>(
                 Err(e) => {
                     let trace = ctx.state().fixtures.get::<crate::fixtures::Trace>();
                     trace.pop_frames(
-                        &child.frames[1..].iter().map(|f| f.chunk.index() as u32).collect::<Vec<_>>(),
+                        &child.frames[1..]
+                            .iter()
+                            .map(|f| f.chunk.index() as u32)
+                            .collect::<Vec<_>>(),
                     );
                     ctx.fixture::<crate::fixtures::Rng>().reconcile(1);
                     let msg = e.to_string();
@@ -2460,7 +2557,9 @@ pub(crate) fn step_one<'gc>(
                 Val::Instance(i) => i.0.try_borrow_mut(&ctx).map_err(frozen)?.fields[slot] = value,
                 Val::Array(a) => a.0.try_borrow_mut(&ctx).map_err(frozen)?[slot] = value,
                 Val::IntArray(a) | Val::FloatArray(a) => {
-                    a.0.try_borrow_mut(&ctx).map_err(frozen)?.set(ctx, slot, value)
+                    a.0.try_borrow_mut(&ctx)
+                        .map_err(frozen)?
+                        .set(ctx, slot, value)
                 }
                 Val::Null => return Err(RtErr::UnwrappedNull),
                 other => {
@@ -2475,7 +2574,9 @@ pub(crate) fn step_one<'gc>(
             match rd!(regs, array_reg) {
                 Val::Array(a) => {
                     ctx.charge(std::mem::size_of::<Val>());
-                    a.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?.push(value)
+                    a.0.try_borrow_mut(&ctx)
+                        .map_err(|_| RtErr::const_write())?
+                        .push(value)
                 }
                 // `IntArray`/`FloatArray`/`Anything` — typed push + demote,
                 // or the old `unwrap` panic for non-sequences
@@ -2603,7 +2704,13 @@ pub(crate) fn step_one<'gc>(
             {
                 let mut stack = ctx.fixture::<DebugInfo>().stack.borrow_mut();
                 stack.clear();
-                stack.extend(ctx.state().generator_parents.borrow().iter().map(|f| (f.chunk, f.ip as u32)));
+                stack.extend(
+                    ctx.state()
+                        .generator_parents
+                        .borrow()
+                        .iter()
+                        .map(|f| (f.chunk, f.ip as u32)),
+                );
                 stack.extend(frames.iter().map(|f| (f.chunk, f.ip as u32)));
                 if let Some(top) = stack.last_mut() {
                     top.1 = code.ip as u32;
@@ -2774,7 +2881,10 @@ pub(crate) fn frame_local<'gc>(
     if let Some(sh) = chunk.shadows.get(name) {
         return Some(shadow_val(ctx, sh, window));
     }
-    chunk.locals.get(name).map(|reg| slot_val(chunk, *reg, window))
+    chunk
+        .locals
+        .get(name)
+        .map(|reg| slot_val(chunk, *reg, window))
 }
 
 /// A named local's value in its register: a local in a capture cell reads the
@@ -2999,7 +3109,7 @@ fn inject_call<'gc>(
     signatures: &IdVec<BodyId, Option<Function>>,
     strs: &StrInterner,
     sources: &Sources,
-    thread_bc: Option<&[Option<crate::bc::BodyFn>]>,
+    thread_bc: Option<&[usize]>,
     body: BodyId,
     values: &[Val<'gc>],
     captures: &[Val<'gc>],
@@ -3027,7 +3137,7 @@ fn inject_call_inner<'gc>(
     signatures: &IdVec<BodyId, Option<Function>>,
     strs: &StrInterner,
     sources: &Sources,
-    thread_bc: Option<&[Option<crate::bc::BodyFn>]>,
+    thread_bc: Option<&[usize]>,
     body: BodyId,
     values: &[Val<'gc>],
     captures: &[Val<'gc>],
@@ -3223,7 +3333,9 @@ pub fn set_index<'gc>(
             s.set(ctx, p, value);
         }
         (Val::Dict(d), Val::Str(key)) => {
-            d.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?.insert(key, value);
+            d.0.try_borrow_mut(&ctx)
+                .map_err(|_| RtErr::const_write())?
+                .insert(key, value);
         }
         (Val::Dict(d), key) => {
             let mut m = d.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
@@ -3237,7 +3349,10 @@ pub fn set_index<'gc>(
             }
         }
         (Val::Instance(inst), Val::Int(i)) => {
-            let mut inst = inst.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
+            let mut inst = inst
+                .0
+                .try_borrow_mut(&ctx)
+                .map_err(|_| RtErr::const_write())?;
             let p = pos(i, inst.fields.len())?;
             inst.fields[p] = value;
         }
@@ -3479,7 +3594,10 @@ pub fn cold_dispatch<'gc>(
             let dict = rd!(regs, dict_reg).as_dict().unwrap();
             let value = rd!(regs, value_reg);
             let key = ctx.intern(strs.get(key_id));
-            dict.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?.insert(key, value);
+            dict.0
+                .try_borrow_mut(&ctx)
+                .map_err(|_| RtErr::const_write())?
+                .insert(key, value);
         }
         OpCode::Format => {
             let dst = Reg::decode(code);
@@ -4123,24 +4241,39 @@ impl Vm {
             // with it, under the test's own name (r[impl check.block])
             let block_miss = self.fixture::<crate::fixtures::BlockChecks>().take_fresh();
             // a block check's entry whose check never ran (r[impl check.block.unreached])
-            let not_reached = self.fixture::<crate::fixtures::BlockChecks>().take_unreached();
+            let not_reached = self
+                .fixture::<crate::fixtures::BlockChecks>()
+                .take_unreached();
             let error = match ran {
                 Err(e) => Some(format!("{e}")),
                 Ok(Captured::Bool(false)) => Some("assertion failed".into()),
                 // `true` for a check case, unit for a `#[test]` fn (which asserts or panics)
-                Ok(Captured::Bool(true) | Captured::Null) => block_miss.map(|m| format!("panic: {m}")),
+                Ok(Captured::Bool(true) | Captured::Null) => {
+                    block_miss.map(|m| format!("panic: {m}"))
+                }
                 // anything else is a broken check, not a pass
                 Ok(other) => Some(format!("check produced {other:?}, expected a bool")),
             };
-            results.push(TestResult { name, error, operands, ops, not_reached });
+            results.push(TestResult {
+                name,
+                error,
+                operands,
+                ops,
+                not_reached,
+            });
         }
         // a block check whose entry ran before any test reached it may have
         // been reached by a later one: ask again once every test ran
         // (r[impl check.block.unreached])
         for r in results.iter_mut().filter(|r| r.not_reached) {
-            let _ = self.fixture::<crate::fixtures::BlockChecks>().take_unreached();
+            let _ = self
+                .fixture::<crate::fixtures::BlockChecks>()
+                .take_unreached();
             let ran = self.call_fn_result(&r.name);
-            if self.fixture::<crate::fixtures::BlockChecks>().take_unreached() {
+            if self
+                .fixture::<crate::fixtures::BlockChecks>()
+                .take_unreached()
+            {
                 continue;
             }
             r.not_reached = false;
@@ -4325,7 +4458,12 @@ impl Vm {
         }
     }
 
-    fn resolve_scene(&mut self, name: &str, draw_method: &str, fallback: bool) -> Option<SceneResult> {
+    fn resolve_scene(
+        &mut self,
+        name: &str,
+        draw_method: &str,
+        fallback: bool,
+    ) -> Option<SceneResult> {
         shared::units::install(&self.units);
         let Vm {
             code,

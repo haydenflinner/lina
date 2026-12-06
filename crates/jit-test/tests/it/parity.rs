@@ -68,7 +68,7 @@ fn deep_parity() {
     let j = jit_bodies(source);
     let (v, k, e) = run(source, Some(j.bodies()));
     assert!(e.is_none(), "jit deep run errored: {e:?}");
-    assert!(matches!(v, Some(Captured::Int(400))));
+    assert!(matches!(v, Some(Captured::Int(600))));
     assert_eq!(run(source, None), (v, k, e));
 }
 
@@ -395,6 +395,9 @@ fn pact_dispatch_on_built_ins_parity() {
     let source = include_str!("../../fixtures/pact_prim.mimas");
     let j = jit_bodies(source);
     let interpreted = run(source, None);
-    assert!(matches!(interpreted.0, Some(Captured::Int(111100))), "{interpreted:?}");
+    assert!(
+        matches!(interpreted.0, Some(Captured::Int(111100))),
+        "{interpreted:?}"
+    );
     assert_eq!(interpreted, run(source, Some(j.bodies())));
 }

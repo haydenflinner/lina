@@ -5,34 +5,28 @@
 //!
 //! # How the pieces fit
 //!
-//! - **Hotness detection** lives in the dispatch loop's interpreted lane:
-//!   one saturating increment of the top frame's per-chunk counter per op
-//!   (the same cost shape as the `Trace` fixture's per-op tick, which is
-//!   already unconditional). Compiled bodies never increment those hotness
-//!   counters — they no longer dispatch per op, and they are already
-//!   native. They do settle a separate post-tier-up op count for the
-//!   economics report.
-//! - **The trigger** is a batch boundary. `run`/`run_frame` dispatch in
-//!   FUEL-sized batches; between batches the Vm scans the counters (only
-//!   when the dirty flag says one crossed), compiles the hot chunks
-//!   synchronously through the installed [`Compiler`], and rebuilds the
-//!   `install_bc` table. Synchronous compile-at-boundary is the stub's
-//!   stand-in for HotSpot's compiler threads: the seam is exactly here.
-//! - **Installation is mid-body safe.** The body table is consulted per
-//!   dispatch iteration, not at frame entry; a compiled body enters at
-//!   whatever `code.ip` the frame is at (the ip2idx dispatcher — fuel
-//!   batches already force mid-body re-entry); register state is canonical
-//!   at every observable boundary because shadow writeback flushes there.
-//!   So a frame that is *inside* a hot loop when its chunk tiers up goes
-//!   native at the next batch — the limited form of on-stack-replacement
-//!   this interpreter gets for free. What it does not do: mid-batch
-//!   patching (a batch is at most FUEL ops) and frames entered with
-//!   `usize::MAX` fuel (host-injected calls), which never batch-break.
-//! - **The compiler is a trait object** ([`Compiler`]) so a different
-//!   backend — the pliron lane — can plug in without the VM changing.
-//!   [`Knobs`] is the per-compile tuning vector a per-CPU-model or
-//!   per-workload policy would compute; the default policy hands every
-//!   chunk the same knobs.
+//! - **Hotness detection** lives in the dispatch loop's interpreted lane: one saturating increment
+//!   of the top frame's per-chunk counter per op (the same cost shape as the `Trace` fixture's
+//!   per-op tick, which is already unconditional). Compiled bodies never increment those hotness
+//!   counters — they no longer dispatch per op, and they are already native. They do settle a
+//!   separate post-tier-up op count for the economics report.
+//! - **The trigger** is a batch boundary. `run`/`run_frame` dispatch in FUEL-sized batches; between
+//!   batches the Vm scans the counters (only when the dirty flag says one crossed), compiles the
+//!   hot chunks synchronously through the installed [`Compiler`], and rebuilds the `install_bc`
+//!   table. Synchronous compile-at-boundary is the stub's stand-in for HotSpot's compiler threads:
+//!   the seam is exactly here.
+//! - **Installation is mid-body safe.** The body table is consulted per dispatch iteration, not at
+//!   frame entry; a compiled body enters at whatever `code.ip` the frame is at (the ip2idx
+//!   dispatcher — fuel batches already force mid-body re-entry); register state is canonical at
+//!   every observable boundary because shadow writeback flushes there. So a frame that is *inside*
+//!   a hot loop when its chunk tiers up goes native at the next batch — the limited form of
+//!   on-stack-replacement this interpreter gets for free. What it does not do: mid-batch patching
+//!   (a batch is at most FUEL ops) and frames entered with `usize::MAX` fuel (host-injected calls),
+//!   which never batch-break.
+//! - **The compiler is a trait object** ([`Compiler`]) so a different backend — the pliron lane —
+//!   can plug in without the VM changing. [`Knobs`] is the per-compile tuning vector a
+//!   per-CPU-model or per-workload policy would compute; the default policy hands every chunk the
+//!   same knobs.
 //!
 //! Tiering is opt-in ([`Vm::enable_tiering`](crate::Vm::enable_tiering));
 //! with no compiler installed the counting is a branch on an empty vec per
@@ -40,8 +34,10 @@
 //! refuses them (the compiled dynamic-call cache cannot tell a generator's
 //! register stack apart), so the controller never starts.
 
-use std::cell::{Cell, RefCell};
-use std::time::Duration;
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 use compile::{BodyId, Chunk};
 use shared::IdVec;
@@ -75,7 +71,7 @@ pub struct Hot {
 /// The per-compile tuning vector — what a per-CPU-model or per-workload
 /// policy computes. The cranelift backend reads `opt_level`; everything
 /// else is carried for backends that can use it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Knobs {
     /// Backend optimization level — cranelift's `opt_level` setting
     /// (`"none"`, `"size"`, `"speed"`).
@@ -144,12 +140,10 @@ pub struct Compiled {
 /// implements the same trait — the VM neither knows nor cares.
 ///
 /// `installed` is the controller's current body table, one entry per
-/// `BodyId`: backends that bake cross-call targets into the compiled code
-/// (mimas-jit's body-pointer table) use it so calls to already-compiled
-/// callees enter them inline. Entries are raw pointers into memory the
-/// controller keeps alive — valid at compile time, but a chunk compiled
-/// later does not appear in earlier modules' baked tables; those calls ride
-/// the driver's `Flow::Call` path instead, which is semantically identical.
+/// `BodyId`, for backends that bake cross-call targets into compiled code.
+/// Entries are raw pointers into memory the controller keeps alive. The
+/// cranelift backend instead reads the live install table through `BodyEnv`,
+/// so chunks compiled later become visible to modules that already tiered in.
 pub trait Compiler {
     fn compile_chunk(
         &mut self,
@@ -159,6 +153,24 @@ pub trait Compiler {
         installed: &[Option<BodyFn>],
         knobs: &Knobs,
     ) -> std::result::Result<Compiled, String>;
+
+    /// Compile one batch-boundary group with the same knobs. Backends may
+    /// share module construction and make the group's static calls direct;
+    /// the default keeps the original one-module-per-chunk behavior. The
+    /// returned vector is one result per requested body, in request order.
+    fn compile_chunks(
+        &mut self,
+        chunks: &IdVec<BodyId, Chunk>,
+        bytes: &[u8],
+        bodies: &[BodyId],
+        installed: &[Option<BodyFn>],
+        knobs: &Knobs,
+    ) -> Vec<std::result::Result<Compiled, String>> {
+        bodies
+            .iter()
+            .map(|body| self.compile_chunk(chunks, bytes, *body, installed, knobs))
+            .collect()
+    }
 }
 
 /// Static admission limits for a compile candidate. These are policy

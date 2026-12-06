@@ -31,6 +31,16 @@ pub const INLINE_CALL_DEPTH: usize = 256;
 #[cfg(debug_assertions)]
 pub const INLINE_CALL_DEPTH: usize = 48;
 
+/// Native-code inline-call depth for the cranelift/plgen lanes. Their frames
+/// are backend-emitted machine code, not the unoptimized Rust interpreter
+/// bodies `INLINE_CALL_DEPTH` protects in debug bcgen builds, so the native
+/// lanes use one depth in every cargo profile. 512 is a small-power-of-two
+/// host-stack budget for those narrow frames; the cap remains a semantic no-op
+/// because deeper frames use the driver's heap-side `Flow::Call` path. The
+/// megashims share this cap: emitted pre-gates and the slow path must agree
+/// exactly.
+pub const JIT_INLINE_CALL_DEPTH: usize = 512;
+
 /// One bcgen-specialized body — a chunk-local `step_one`. The driver invokes it
 /// with `code.ip` at the body's next unexecuted op and the body's frame on top
 /// of `thread.frames`.
@@ -68,11 +78,10 @@ pub const INLINE_CALL_DEPTH: usize = 48;
 /// `body_N_abi`) and `jit_*` shims write the slot.
 ///
 /// Contract for an implementation:
-/// - every pointer is valid for the call's duration and borrowed from the
-///   driver's live structures; `thread`/`code`/`fuel`/`op_ip` may be written,
-///   `strs`/`chunks`/`signatures` are read-only;
-/// - `out` must be fully written before returning `BODYRET_MEMORY`; fast
-///   result words leave it untouched;
+/// - every pointer is valid for the call's duration and borrowed from the driver's live structures;
+///   `thread`/`code`/`fuel`/`op_ip` may be written, `strs`/`chunks`/`signatures` are read-only;
+/// - `out` must be fully written before returning `BODYRET_MEMORY`; fast result words leave it
+///   untouched;
 /// - all the semantic rules in the doc comment above apply unchanged.
 ///
 /// The dispatch-time driver-state bundle every `BodyFn` reads through.
@@ -99,6 +108,14 @@ pub struct BodyEnv<'gc> {
     pub fuel: *mut usize,
     pub op_ip: *mut usize,
     pub out: *mut RtResult<Flow<'gc>>,
+    /// The dispatch entry's installed body table as raw machine words — the
+    /// same table `run_dispatch` consults, passed here so a module compiled
+    /// before another hot callee still sees that callee once it tiers in.
+    /// Entries are zero where no compiled body exists. Null when no table is
+    /// installed; megashim calls then take the ordinary `Flow::Call` path.
+    /// The vector itself is stable for a dispatch entry and can only be
+    /// replaced at a batch boundary, when no native body activation is live.
+    pub bodies: *const usize,
     /// `state.tier_hot.native_counts.as_mut_ptr()`, or null when tiering is
     /// absent/inert. Tier-compiled bodies add their settled op spend at
     /// their own `BodyId` index; whole-program AOT bodies ignore it.
@@ -119,8 +136,8 @@ pub const BODYRET_ERR_BASE: u64 = 2;
 pub const BODYRET_INT_TAG: u64 = 1u64 << 63;
 pub const BODYRET_INT_SIGN: u64 = 1u64 << 62;
 pub const BODYRET_INT_MAG_MASK: u64 = BODYRET_INT_SIGN - 1;
-/// Internal megashim result: the callee returned normally, its frame was
-/// popped, and the caller may continue. This is not a valid body result word.
+/// Internal segmented-body redispatch sentinel (plgen). This is not a valid
+/// body result word.
 pub const BODYRET_CALL_CONTINUE: u64 = BODYRET_INT_SIGN;
 
 /// Encode an integer return if it fits the fast sign/magnitude payload.
@@ -226,12 +243,11 @@ pub type InnerBodyFn = for<'gc> fn(
 /// stack-arg marshaling.
 ///
 /// - `out`: the tag-1 `RtResult<Flow>` payload slot (see `InnerBodyFn`);
-/// - `fuel`/`op_ip`: the driver's counters — written at body exits exactly
-///   where `run_dispatch` would have read them;
+/// - `fuel`/`op_ip`: the driver's counters — written at body exits exactly where `run_dispatch`
+///   would have read them;
 /// - `qp`: the `[bcn0, bcn]` quota chain handed to `inl` callees;
-/// - `inl`: `true` when a generated caller pushed the frame (the body's own
-///   entry mode — a caller re-arms it to `true` before each inline call;
-///   bodies cache it into a local at entry).
+/// - `inl`: `true` when a generated caller pushed the frame (the body's own entry mode — a caller
+///   re-arms it to `true` before each inline call; bodies cache it into a local at entry).
 #[doc(hidden)]
 pub struct GenIo<'a, 'gc> {
     /// Tag-1 payload slot.
@@ -311,8 +327,8 @@ pub use crate::{
 };
 pub use api::NativeId;
 pub use compile::{
-    AccessKind, BinOp, BlockTarget, BodyId, Chunk, Constant, Decode, Decoder, Function, Op,
-    OpCode, OpFormatPart, Reg, UnaryOp,
+    AccessKind, BinOp, BlockTarget, BodyId, Chunk, Constant, Decode, Decoder, Function, Op, OpCode,
+    OpFormatPart, Reg, UnaryOp,
 };
 pub use gc_arena::Gc;
 pub use shared::{IdVec, StrId, StrInterner};
@@ -325,14 +341,13 @@ pub use smallvec::SmallVec;
 /// `JITBuilder::symbol`, so the names/signatures here are the ABI contract.
 ///
 /// Conventions:
-/// - `regs` parameters are the *current frame's window base* — `regs[i]` is a
-///   relative register index, matching `rd`/`wr` above. JIT bodies must flush
-///   their scalar shadows to the window before calling anything that reads it.
-/// - `u8` returns: `0` = the op completed like `Flow::Next` (the body may
-///   continue to the next op), `1` = `out` holds a `Flow`/`Err` to propagate
-///   (return immediately).
-/// - `Frame`/`ThreadState`/`Decoder` internals are only ever touched here —
-///   JIT code keeps pointers, never layouts.
+/// - `regs` parameters are the *current frame's window base* — `regs[i]` is a relative register
+///   index, matching `rd`/`wr` above. JIT bodies must flush their scalar shadows to the window
+///   before calling anything that reads it.
+/// - `u8` returns: `0` = the op completed like `Flow::Next` (the body may continue to the next op),
+///   `1` = `out` holds a `Flow`/`Err` to propagate (return immediately).
+/// - `Frame`/`ThreadState`/`Decoder` internals are only ever touched here — JIT code keeps
+///   pointers, never layouts.
 #[doc(hidden)]
 pub mod jit {
     use super::*;
@@ -1751,16 +1766,13 @@ pub mod jit {
     /// `call_body`/`call_dyn`. Two cases make the plain `Flow::Next`
     /// check alone wrong:
     ///
-    /// - `step` may have run a nested call that resized `thread.regs`,
-    ///   so the caller's saved window pointer can dangle — rebuild it
-    ///   from `frames.last().base` like `post_call` does.
-    /// - A callee that exits mid-call with `Flow::Next` (pause/fuel
-    ///   gate) leaves *its* frame on top. That's indistinguishable from
-    ///   an ordinary op's `Next` in `out`, but looping would steal the
-    ///   callee's dispatch — stepping its ops with our `nregs` and
-    ///   returning its `Flow::Return` to the wrong frame. The caller
-    ///   must propagate instead (exactly what `post_call`'s null branch
-    ///   does), so the driver re-enters the callee frame itself.
+    /// - `step` may have run a nested call that resized `thread.regs`, so the caller's saved window
+    ///   pointer can dangle — rebuild it from `frames.last().base` like `post_call` does.
+    /// - A callee that exits mid-call with `Flow::Next` (pause/fuel gate) leaves *its* frame on
+    ///   top. That's indistinguishable from an ordinary op's `Next` in `out`, but looping would
+    ///   steal the callee's dispatch — stepping its ops with our `nregs` and returning its
+    ///   `Flow::Return` to the wrong frame. The caller must propagate instead (exactly what
+    ///   `post_call`'s null branch does), so the driver re-enters the callee frame itself.
     pub unsafe extern "C" fn step_at_w<'gc>(
         thread: *mut ThreadState<'gc>,
         regs: *mut Val<'gc>,
@@ -1838,9 +1850,7 @@ pub mod jit {
                 text.clear();
                 for _ in 0..len {
                     match OpFormatPart::decode(code) {
-                        OpFormatPart::Literal(str_id) => {
-                            text.push_str((*strs).get(str_id))
-                        }
+                        OpFormatPart::Literal(str_id) => text.push_str((*strs).get(str_id)),
                         OpFormatPart::Value(reg) => {
                             ctx.to_string_into(&mut text, *regs.add(reg.index()))?
                         }
@@ -2467,19 +2477,18 @@ pub mod jit {
         }
     }
 
-    // ---- inline calls: resolve + enter + run + pop in one FFI hop ----
+    // ---- inline calls: resolve + enter + run in one FFI hop ----
 
     /// Shared tail of `call_body`/`call_dyn`: the `enter_call_regs` frame
     /// push — args copied straight out of the caller window by register index
-    /// — then invoke the callee's `BodyFn`, and on `Flow::Return` run the
-    /// driver's pop/truncate/ip-restore/`dst`-write. Returns
-    /// `BODYRET_CALL_CONTINUE` when the caller may resume, a fast nonlocal
-    /// result word unchanged when the callee produced one, or
-    /// `BODYRET_MEMORY` when `out` holds the wide outcome to propagate.
+    /// — then invoke the callee's `BodyFn` and hand its result word back
+    /// unchanged. The emitted caller epilogue owns the return/pop classify:
+    /// keeping that half out of Rust is what lets a fast integer reach its
+    /// consumer without a Rust-memory-Rust round-trip here.
     ///
     /// `code.ip` must already hold the caller's resume offset — it becomes
     /// the caller frame's saved ip exactly like `enter_call`.
-    unsafe fn enter_run_pop<'gc>(
+    unsafe fn enter_run<'gc>(
         env: *const BodyEnv<'gc>,
         body: BodyId,
         dst: u32,
@@ -2523,43 +2532,27 @@ pub mod jit {
                 base: new_base,
             });
             (*e.code).ip = chunk.offset;
-            let word = f(env);
-            let v = if word == BODYRET_MEMORY {
-                let Ok(Flow::Return(v)) = &*out else {
-                    return BODYRET_MEMORY;
-                };
-                *v
-            } else if bodyret_fast_propagates(word) {
-                return word;
-            } else if word & BODYRET_INT_TAG != 0 {
-                Val::Int(bodyret_int_decode(word))
-            } else {
-                panic!("invalid compiled-body result word {word:#x}")
-            };
-            let popped = t.frames.pop().unwrap();
-            t.regs.truncate(popped.base);
-            let caller = t.frames.last().unwrap();
-            (*e.code).ip = caller.ip;
-            let caller_base = caller.base;
-            t.regs[caller_base + popped.return_reg as usize] = v;
-            BODYRET_CALL_CONTINUE
+            // The frame stays on the thread exactly as the callee left it:
+            // the emitted caller epilogue classifies this word and performs
+            // the return pop only for a return outcome. Keeping that half in
+            // emitted code is what lets a fast integer reach its consumer
+            // without a Rust-memory-Rust round-trip here.
+            f(env)
         }
     }
 
     /// `Op::CallDirect`'s whole call path in one FFI hop: at/over
-    /// `INLINE_CALL_DEPTH` produces `Flow::Call{CallTarget::Fn}` for the
+    /// `JIT_INLINE_CALL_DEPTH` produces `Flow::Call{CallTarget::Fn}` for the
     /// driver (its `enter_call` then runs the arity check, so none here);
     /// below the cap, enters the callee frame, calls its body fn looked up
-    /// through `tbl` (the JIT module's body-pointer table), and pops on
-    /// `Flow::Return`. Returns `BODYRET_CALL_CONTINUE` when the caller may
-    /// resume, a fast nonlocal word unchanged, or `BODYRET_MEMORY` when
-    /// `out` holds the wide outcome to propagate.
+    /// through `tbl` (the live installed-body table from `BodyEnv`), and returns
+    /// the callee's result word unchanged for the emitted caller epilogue.
     ///
-    /// A *null* table entry — possible in tier-compiled modules, where the
-    /// callee was not yet compiled when the caller was — produces the same
-    /// `Flow::Call` the depth cap does: the driver enters the callee and
-    /// dispatches it interpreted or native by its own table, so a callee
-    /// that tiers up later still runs native, at one driver round-trip.
+    /// A zero table entry means the callee has no installed compiled body.
+    /// It produces the same `Flow::Call` the depth cap does: the driver
+    /// enters the callee and dispatches it interpreted or native by its own
+    /// table, so a callee that tiers up later still runs native, at one
+    /// driver round-trip.
     pub unsafe extern "C" fn call_body<'gc>(
         env: *const BodyEnv<'gc>,
         tbl: *const usize,
@@ -2571,9 +2564,10 @@ pub mod jit {
         unsafe {
             let e = &*env;
             let t = &mut *e.thread;
-            // SAFETY: `tbl` is the JIT module's `BodyFn` table, indexed by body.
+            // SAFETY: `tbl` is the dispatch entry's installed-body word table,
+            // indexed by body; `install_bc` pads it to every BodyId.
             let entry = *tbl.add(body as usize);
-            if t.frames.len() >= INLINE_CALL_DEPTH || entry == 0 {
+            if t.frames.len() >= JIT_INLINE_CALL_DEPTH || entry == 0 {
                 let caller_base = t.frames.last().unwrap().base;
                 let mut args = SmallVec::<[Val; 8]>::new();
                 for i in 0..nargs {
@@ -2588,14 +2582,14 @@ pub mod jit {
                 return BODYRET_MEMORY;
             }
             let f: BodyFn = std::mem::transmute(entry);
-            enter_run_pop(env, BodyId::from(body), dst, args_idx, nargs, &[], f)
+            enter_run(env, BodyId::from(body), dst, args_idx, nargs, &[], f)
         }
     }
 
     /// `Op::Call`'s whole call path in one FFI hop: resolve `regs[callee]`
     /// (`Val::Fn` gets the `CallTarget::Value` signature check, `Val::Closure`
     /// unpacks its `ClosureData`, anything else is `not_callable` into `out`),
-    /// then the same cap/enter/run/pop as `call_body`. `regs` is the caller's
+    /// then the same cap/enter/run as `call_body`. `regs` is the caller's
     /// (flushed) window — read before any `thread.regs` resize.
     pub unsafe extern "C" fn call_dyn<'gc>(
         env: *const BodyEnv<'gc>,
@@ -2627,11 +2621,12 @@ pub mod jit {
                     return BODYRET_MEMORY;
                 }
             };
-            // SAFETY: `tbl` is the JIT module's `BodyFn` table, indexed by body.
+            // SAFETY: `tbl` is the dispatch entry's installed-body word table,
+            // indexed by body; `install_bc` pads it to every BodyId.
             let entry = *tbl.add(body.index());
-            // a null entry (tier-compiled caller, not-yet-compiled callee)
+            // a zero entry (a callee with no installed compiled body)
             // takes the same driver path as the depth cap — see `call_body`
-            if t.frames.len() >= INLINE_CALL_DEPTH || entry == 0 {
+            if t.frames.len() >= JIT_INLINE_CALL_DEPTH || entry == 0 {
                 let target = match cv {
                     Val::Fn(b) => CallTarget::Value(b),
                     Val::Closure(c) => CallTarget::Closure(c),
@@ -2650,7 +2645,7 @@ pub mod jit {
                 return BODYRET_MEMORY;
             }
             let f: BodyFn = std::mem::transmute(entry);
-            enter_run_pop(env, body, dst, args_idx, nargs, captures, f)
+            enter_run(env, body, dst, args_idx, nargs, captures, f)
         }
     }
 }
@@ -2768,8 +2763,7 @@ pub mod nat {
     /// How many ops a generated body handed back to the interpreter through
     /// `mj_step_at` — the estep path. Nonzero means the body isn't covering
     /// the op stream itself.
-    pub static MJ_ESTEP: core::sync::atomic::AtomicU64 =
-        core::sync::atomic::AtomicU64::new(0);
+    pub static MJ_ESTEP: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
     /// See [`MJ_ESTEP`].
     #[unsafe(no_mangle)]

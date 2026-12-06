@@ -30,8 +30,8 @@ use cranelift_codegen::{
     settings::Configurable,
 };
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{DataDescription, FuncId, Linkage, Module, default_libcall_names};
-use std::{collections::HashMap, sync::LazyLock};
+use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
+use std::{collections::HashMap, rc::Rc, sync::LazyLock};
 use vm::bc::{BodyFn, BodyId, jit};
 
 /// One compiled program: owns the JIT module (and therefore the code memory)
@@ -292,11 +292,7 @@ impl H {
 fn module_with_helpers(
     opt_level: &str,
 ) -> Result<(JITModule, cranelift_codegen::ir::Signature, Vec<FuncId>), Error> {
-    debug_assert_eq!(
-        SPECS.len(),
-        H::Format as usize + 1,
-        "H/SPECS order drifted"
-    );
+    debug_assert_eq!(SPECS.len(), H::Format as usize + 1, "H/SPECS order drifted");
     let mut flags = cranelift_codegen::settings::builder();
     flags
         .set("opt_level", opt_level)
@@ -360,18 +356,6 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
         .map(|_| module.declare_anonymous_function(&body_sig))
         .collect::<Result<_, _>>()?;
 
-    // `bodies` table: fn pointers for dynamic `Call` (the callee body index is
-    // only known at runtime), mirroring bcgen's `static BODIES`.
-    let bodies_data = module.declare_anonymous_data(false, false)?;
-    let mut dd = DataDescription::new();
-    dd.define(vec![0u8; nbodies * 8].into());
-    dd.set_align(8);
-    for (i, id) in body_ids.iter().enumerate() {
-        let fref = module.declare_func_in_data(*id, &mut dd);
-        dd.write_function_addr((i * 8) as u32, fref);
-    }
-    module.define_data(bodies_data, &dd)?;
-
     // every body is in this module, so every `CallDirect` target may use
     // the direct-call fast path
     let direct: HashMap<u32, FuncId> = body_ids
@@ -397,7 +381,6 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
             &helper_ids,
             body_ids[body],
             &direct,
-            bodies_data,
             &lyt,
             &mut fbc,
             &mut ctx,
@@ -464,7 +447,10 @@ impl CpuProfile {
                 ("neon", std::arch::is_aarch64_feature_detected!("neon")),
                 ("lse", std::arch::is_aarch64_feature_detected!("lse")),
                 ("crc", std::arch::is_aarch64_feature_detected!("crc")),
-                ("dotprod", std::arch::is_aarch64_feature_detected!("dotprod")),
+                (
+                    "dotprod",
+                    std::arch::is_aarch64_feature_detected!("dotprod"),
+                ),
                 ("fp16", std::arch::is_aarch64_feature_detected!("fp16")),
             ] {
                 if probe {
@@ -519,99 +505,125 @@ impl vm::tier::Compiler for Compiler {
         installed: &[Option<BodyFn>],
         knobs: &vm::tier::Knobs,
     ) -> std::result::Result<vm::tier::Compiled, String> {
-        compile_one(chunks, bytes, body, installed, knobs).map_err(|e| e.to_string())
+        compile_batch(chunks, bytes, &[body], installed, knobs)
+            .and_then(|mut batch| {
+                batch
+                    .pop()
+                    .ok_or_else(|| Error("empty single-body compile batch".into()))
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn compile_chunks(
+        &mut self,
+        chunks: &vm::bc::IdVec<BodyId, vm::bc::Chunk>,
+        bytes: &[u8],
+        bodies: &[BodyId],
+        installed: &[Option<BodyFn>],
+        knobs: &vm::tier::Knobs,
+    ) -> Vec<std::result::Result<vm::tier::Compiled, String>> {
+        match compile_batch(chunks, bytes, bodies, installed, knobs) {
+            Ok(batch) => batch.into_iter().map(Ok).collect(),
+            // A batch shares one module, so a verifier/codegen failure has no
+            // honest partial success to report. Every member stays interpreted
+            // and is marked failed by the controller; compiling it again alone
+            // would only repeat the same emitter failure.
+            Err(e) => {
+                let e = e.to_string();
+                bodies.iter().map(|_| Err(e.clone())).collect()
+            }
+        }
     }
 }
 
-/// Compile the single chunk `body` into its own module — see [`Compiler`].
+/// Compile one batch-boundary group into one cranelift module — see [`Compiler`].
 ///
-/// The module's `bodies` call table is sized to the whole program and baked
-/// with the pointers of *already compiled* bodies (`installed`), so a call
-/// to a chunk that tiered up earlier still enters it inline through the
-/// megashim; entries not yet compiled are null, which `mj_call_body` /
-/// `mj_call_dyn` turn into the driver's `Flow::Call` — semantically
-/// identical, one round-trip slower. Chunks compiled later never appear in
-/// this module's table (cranelift modules are immutable once finalized);
-/// a shared runtime-owned table is the noted future optimization.
-fn compile_one(
+/// Cross-calls inside the batch are direct module calls. Calls leaving the
+/// batch reach callees through the live installed-body table carried by
+/// `BodyEnv`, so a chunk compiled later is visible to every module that
+/// already tiered in. `installed` remains part of the backend seam for
+/// compilers that bake their own tables; this backend no longer needs it.
+fn compile_batch(
     chunks: &vm::bc::IdVec<BodyId, vm::bc::Chunk>,
     bytes: &[u8],
-    body: BodyId,
+    bodies: &[BodyId],
     installed: &[Option<BodyFn>],
     knobs: &vm::tier::Knobs,
-) -> Result<vm::tier::Compiled, Error> {
-    let (mut module, body_sig, helper_ids) = module_with_helpers(&knobs.opt_level)?;
-    let nbodies = chunks.len();
-    let own_id = module.declare_anonymous_function(&body_sig)?;
-
-    // `bodies` table, sized like the whole-program one but baked from the
-    // controller's install table: real pointers where a body is already
-    // compiled, null elsewhere. The chunk's own entry is overwritten with
-    // its in-module function address below, so self-recursion always
-    // enters inline.
-    let bodies_data = module.declare_anonymous_data(false, false)?;
-    let mut raw = vec![0u8; nbodies * 8];
-    for (i, entry) in installed.iter().enumerate() {
-        if let Some(f) = entry {
-            let p = *f as usize;
-            raw[i * 8..i * 8 + 8].copy_from_slice(&p.to_ne_bytes());
-        }
+) -> Result<Vec<vm::tier::Compiled>, Error> {
+    let _ = installed;
+    if bodies.is_empty() {
+        return Ok(Vec::new());
     }
-    let mut dd = DataDescription::new();
-    dd.define(raw.into());
-    dd.set_align(8);
-    let selfref = module.declare_func_in_data(own_id, &mut dd);
-    dd.write_function_addr((body.index() * 8) as u32, selfref);
-    module.define_data(bodies_data, &dd)?;
+    let (mut module, body_sig, helper_ids) = module_with_helpers(&knobs.opt_level)?;
+    let func_ids: Vec<FuncId> = bodies
+        .iter()
+        .map(|_| module.declare_anonymous_function(&body_sig))
+        .collect::<Result<_, _>>()?;
 
-    // only the chunk itself is in this module — self-recursive `CallDirect`
-    // keeps the direct-call fast path, everything else rides the megashim
-    let direct: HashMap<u32, FuncId> = [(body.index() as u32, own_id)].into_iter().collect();
+    // Every member of the batch is in this module, so static calls between
+    // them keep the direct-call fast path. Calls leaving the batch use the
+    // live-table indirect path emitted by `emit_call_direct`.
+    let direct: HashMap<u32, FuncId> = bodies
+        .iter()
+        .zip(func_ids.iter())
+        .map(|(body, id)| (body.index() as u32, *id))
+        .collect();
 
     let mut fbc = cranelift_frontend::FunctionBuilderContext::new();
     let mut ctx = module.make_context();
     let lyt = jit::layout();
-    let shape = emit::emit_body(
-        &mut module,
-        chunks,
-        bytes,
-        body.index(),
-        &body_sig,
-        &helper_ids,
-        own_id,
-        &direct,
-        bodies_data,
-        &lyt,
-        &mut fbc,
-        &mut ctx,
-        true,
-        knobs.shadow_cap,
-    )?;
-    // the compiled-code size, read before finalization moves the memory
-    let code_size = ctx
-        .compiled_code()
-        .map(|c| c.code_buffer().len() as usize)
-        .unwrap_or(0);
-    module.finalize_definitions()?;
-
-    let p = module.get_finalized_function(own_id);
-    if p.is_null() {
-        return Err(Error(format!("body {} finalized null", body.index())));
+    let mut emitted = Vec::with_capacity(bodies.len());
+    for (body, own_id) in bodies.iter().zip(func_ids.iter()) {
+        let shape = emit::emit_body(
+            &mut module,
+            chunks,
+            bytes,
+            body.index(),
+            &body_sig,
+            &helper_ids,
+            *own_id,
+            &direct,
+            &lyt,
+            &mut fbc,
+            &mut ctx,
+            true,
+            knobs.shadow_cap,
+        )?;
+        // the compiled-code size, read before the next body replaces it
+        let code_size = ctx
+            .compiled_code()
+            .map(|c| c.code_buffer().len() as usize)
+            .unwrap_or(0);
+        emitted.push((shape, code_size));
     }
-    // SAFETY: the emitted function implements exactly the extern "C" BodyFn
-    // signature; the module moves into the keepalive and outlives it.
-    let body_fn = unsafe { std::mem::transmute::<*const u8, BodyFn>(p) };
-    let chunk = &chunks[body];
-    Ok(vm::tier::Compiled {
-        body: body_fn,
-        keepalive: Box::new(module),
-        code_size,
-        shape: vm::tier::Shape {
-            chunk_ops: shape.chunk_ops,
-            registers: chunk.regs,
-            shadow_ints: shape.shadow_ints,
-            shadow_floats: shape.shadow_floats,
-            flush_sites: shape.flush_sites,
-        },
-    })
+    module.finalize_definitions()?;
+    let module = Rc::new(module);
+
+    let mut out = Vec::with_capacity(bodies.len());
+    for ((body, own_id), (shape, code_size)) in
+        bodies.iter().zip(func_ids.iter()).zip(emitted.into_iter())
+    {
+        let p = module.get_finalized_function(*own_id);
+        if p.is_null() {
+            return Err(Error(format!("body {} finalized null", body.index())));
+        }
+        // SAFETY: the emitted function implements exactly the extern "C"
+        // BodyFn signature; every keepalive clones the module owner, so the
+        // code memory outlives every installed copy of this pointer.
+        let body_fn = unsafe { std::mem::transmute::<*const u8, BodyFn>(p) };
+        let chunk = &chunks[*body];
+        out.push(vm::tier::Compiled {
+            body: body_fn,
+            keepalive: Box::new(module.clone()),
+            code_size,
+            shape: vm::tier::Shape {
+                chunk_ops: shape.chunk_ops,
+                registers: chunk.regs,
+                shadow_ints: shape.shadow_ints,
+                shadow_floats: shape.shadow_floats,
+                flush_sites: shape.flush_sites,
+            },
+        });
+    }
+    Ok(out)
 }

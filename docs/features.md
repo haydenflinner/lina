@@ -905,7 +905,9 @@ Second Futamura projection: `jit::compile(&program)` emits one native function
 per bytecode chunk with Cranelift (`FunctionBuilder`, dense op dispatch through
 `br_table` on a byte-offset→op-index map) and returns a `Vec<Option<BodyFn>>`
 for `Vm::install_bc`, the same slot bcgen bodies use, so interpreter/JIT
-bodies interleave freely.
+bodies interleave freely. At a tier boundary, chunks that cross together with
+the same knobs compile as one cranelift module batch: module fixed costs are
+shared and static calls inside the batch are direct native calls.
 
 - Scalar int/float registers live in SSA vars ("shadows" with ok-flags) inside
   a body; they flush to the register window before any call that observes it.
@@ -918,10 +920,14 @@ bodies interleave freely.
   while a flat Cranelift signature would split it, so `call_native` (ctx at
   arg slot 7) takes `mc`/`st` as two pointers and rebuilds via
   `Ctx::from_parts`. Any new helper with `Ctx` past arg 6 must do the same.
-- Calls: `CallDirect`/dynamic `Call` run inline below `INLINE_CALL_DEPTH` via
-  `jit::enter` (=`enter_call`) + a direct/indirect call into the callee body
-  (fn-ptr table in JIT module data), `pop_return` on `Flow::Return`; deeper
-  frames return `Flow::Call` to the driver as before.
+- Calls: `CallDirect`/dynamic `Call` run inline below `JIT_INLINE_CALL_DEPTH`
+  (512) through the live installed-body table carried in `BodyEnv`: same-module
+  callees use a direct native call, tier-crossing `CallDirect` callees use an
+  indirect call through that table, and dynamic calls use the megashim. The
+  emitted caller epilogue pops a returned callee frame; deeper or not-yet-compiled
+  frames return `Flow::Call` to the driver as before. bcgen keeps its separate
+  `INLINE_CALL_DEPTH` (48 debug, 256 release) because unoptimized Rust body
+  frames are much larger than backend-emitted frames.
 - Parity: `mimas-jit-test` runs each fixture under both lanes and diffs
   `TEST_VALUE` + `keep` log + error. Including op-budget *counts*, fuel
   windows, pause/resume (`run_frame`), snapshot/restore, and GC pressure.

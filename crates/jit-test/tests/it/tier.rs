@@ -15,11 +15,7 @@ fn parts(source: &str) -> (compile::Program, vm::Sources) {
 
 /// A fresh tiered Vm for `source` — cranelift compiler, `threshold` ops
 /// per chunk before it queues for compilation.
-fn tiered_vm(
-    program: &compile::Program,
-    sources: &vm::Sources,
-    threshold: u32,
-) -> Vm {
+fn tiered_vm(program: &compile::Program, sources: &vm::Sources, threshold: u32) -> Vm {
     let mut vm = Vm::new();
     vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
     vm.enable_tiering(
@@ -32,11 +28,17 @@ fn tiered_vm(
     vm
 }
 
-fn run_plain(program: &compile::Program, sources: &vm::Sources) -> (Option<Captured>, Vec<Captured>) {
+fn run_plain(
+    program: &compile::Program,
+    sources: &vm::Sources,
+) -> (Option<Captured>, Vec<Captured>) {
     let mut vm = Vm::new();
     vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
     assert!(vm.run().is_ok());
-    (vm.resolve_name("TEST_VALUE"), vm.fixture::<natives::Kept>().0.borrow().clone())
+    (
+        vm.resolve_name("TEST_VALUE"),
+        vm.fixture::<natives::Kept>().0.borrow().clone(),
+    )
 }
 
 /// One long-running loop inside a single function — the canonical
@@ -65,7 +67,11 @@ fn tier_up_mid_run() {
     let threshold = 512u32;
     let mut vm = tiered_vm(&program, &sources, threshold);
     assert!(vm.run().is_ok(), "tiered run errored");
-    assert_eq!(vm.resolve_name("TEST_VALUE"), want, "tiered result diverged");
+    assert_eq!(
+        vm.resolve_name("TEST_VALUE"),
+        want,
+        "tiered result diverged"
+    );
 
     let report = vm.tier_report().expect("tiering was enabled");
     assert!(
@@ -89,10 +95,26 @@ fn tier_up_mid_run() {
              dispatching interpreted after tier-up (or never went native)",
             record.body.index(),
         );
-        assert!(record.code_size > 0, "compiled body {} has no code", record.body.index());
-        assert!(record.chunk_ops > 0, "compiled body {} has no op metadata", record.body.index());
-        assert!(record.registers > 0, "compiled body {} has no register metadata", record.body.index());
-        assert!(record.flush_sites > 0, "compiled body {} has no flush metadata", record.body.index());
+        assert!(
+            record.code_size > 0,
+            "compiled body {} has no code",
+            record.body.index()
+        );
+        assert!(
+            record.chunk_ops > 0,
+            "compiled body {} has no op metadata",
+            record.body.index()
+        );
+        assert!(
+            record.registers > 0,
+            "compiled body {} has no register metadata",
+            record.body.index()
+        );
+        assert!(
+            record.flush_sites > 0,
+            "compiled body {} has no flush metadata",
+            record.body.index()
+        );
     }
     assert!(
         report
@@ -143,10 +165,7 @@ let TEST_VALUE = churn(3000) + fib(12);
     let mut vm = tiered_vm(&program, &sources, 256);
     assert!(vm.run().is_ok());
     assert_eq!(vm.resolve_name("TEST_VALUE"), want_value);
-    assert_eq!(
-        *vm.fixture::<natives::Kept>().0.borrow(),
-        want_kept,
-    );
+    assert_eq!(*vm.fixture::<natives::Kept>().0.borrow(), want_kept,);
     let report = vm.tier_report().unwrap();
     assert!(!report.compiled.is_empty(), "nothing tiered up");
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -186,7 +205,11 @@ let TEST_VALUE = churn(1800);
     let (want, _) = run_plain(&program, &sources);
     let mut vm = tiered_vm(&program, &sources, 128);
     assert!(vm.run().is_ok(), "tiered torture errored");
-    assert_eq!(vm.resolve_name("TEST_VALUE"), want, "tiered torture diverged");
+    assert_eq!(
+        vm.resolve_name("TEST_VALUE"),
+        want,
+        "tiered torture diverged"
+    );
     let report = vm.tier_report().unwrap();
     assert!(!report.compiled.is_empty(), "nothing tiered up");
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -229,6 +252,46 @@ let TEST_VALUE = s;
             .collect::<Vec<_>>()
     );
     assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// Shallow mutual recursion stays below the native inline-depth cap, so once
+/// both chunks have tiered their cross-calls must enter through the live
+/// installed-body table rather than degrade to `Flow::Call`. The integer
+/// returns also exercise the fast-result epilogue across the indirect
+/// tier-crossing call. The flow probe is compile-time optional; without it
+/// the snapshot is zero and the parity half of the test still runs.
+#[test]
+fn tier_cross_chunk_calls_use_live_body_table() {
+    let source = "
+fn down_even(n: int) -> int {
+    if n == 0 { 0 } else { down_odd(n - 1) + 1 }
+}
+fn down_odd(n: int) -> int {
+    if n == 0 { 0 } else { down_even(n - 1) + 1 }
+}
+let s = 0;
+for i in 100 {
+    if down_even(20) == 20 { s += 1; }
+}
+pause();
+for i in 4000 {
+    if down_even(20) == 20 { s += 1; }
+}
+let TEST_VALUE = s;
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = tiered_vm(&program, &sources, 256);
+    assert!(!vm.run_frame().unwrap(), "warmup frame did not pause");
+    vm::bc::jit::flow_probe_reset();
+    assert!(vm.run_frame().unwrap(), "program did not finish");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let probe = vm::bc::jit::flow_probe_snapshot();
+    assert_eq!(
+        probe[vm::bc::jit::FLOW_PROBE_CALL],
+        0,
+        "shallow cross-chunk calls degraded to the driver after both sides tiered"
+    );
 }
 
 /// Payload-free error propagation through mixed compiled and interpreted
@@ -284,7 +347,10 @@ fn tier_admission_refuses_large_body() {
     let report = vm.tier_report().unwrap();
     assert!(report.compiled.is_empty(), "over-cap body compiled");
     assert!(
-        report.failed.iter().any(|(_, e)| e.contains("admission refused")),
+        report
+            .failed
+            .iter()
+            .any(|(_, e)| e.contains("admission refused")),
         "missing admission refusal: {:?}",
         report.failed
     );
@@ -338,7 +404,12 @@ fn tier_knob_plumbing() {
             // even-indexed chunks compile fast+loose, odd ones optimized —
             // arbitrary but distinguishable in the report
             policy: Some(Box::new(|q: &tier::Query<'_>| tier::Knobs {
-                opt_level: if q.body.index() % 2 == 0 { "none" } else { "speed" }.into(),
+                opt_level: if q.body.index() % 2 == 0 {
+                    "none"
+                } else {
+                    "speed"
+                }
+                .into(),
                 tier: 1,
                 ..Default::default()
             })),
@@ -350,9 +421,14 @@ fn tier_knob_plumbing() {
     assert!(!report.compiled.is_empty(), "nothing tiered up");
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     for record in &report.compiled {
-        let want = if record.body.index() % 2 == 0 { "none" } else { "speed" };
+        let want = if record.body.index() % 2 == 0 {
+            "none"
+        } else {
+            "speed"
+        };
         assert_eq!(
-            record.knobs.opt_level, want,
+            record.knobs.opt_level,
+            want,
             "body {} did not compile with the policy's knobs",
             record.body.index(),
         );
@@ -394,7 +470,10 @@ fn tier_inert_with_generators() {
         "generator program must stay fully interpreted: {:?}",
         report.compiled
     );
-    assert!(report.inert, "generator program must report tiering as inert");
+    assert!(
+        report.inert,
+        "generator program must report tiering as inert"
+    );
     assert!(
         report.counts.is_empty() && report.native_counts.is_empty(),
         "inert tiering must not even count — the dispatch loop pays one branch"
@@ -429,7 +508,10 @@ fn tier_resets_on_load() {
     vm.load_prebuilt(program2, sources2, natives::install);
     assert!(vm.run().is_ok());
     let report = vm.tier_report().unwrap();
-    assert!(report.compiled.is_empty(), "stale compiles survived a program load");
+    assert!(
+        report.compiled.is_empty(),
+        "stale compiles survived a program load"
+    );
     assert_eq!(vm.resolve_name("TEST_VALUE"), Some(Captured::Int(7)));
 }
 
@@ -447,7 +529,11 @@ mod speed {
     use super::*;
     use std::time::Instant;
 
-    fn time_it(program: &compile::Program, sources: &vm::Sources, f: impl Fn(&mut Vm)) -> std::time::Duration {
+    fn time_it(
+        program: &compile::Program,
+        sources: &vm::Sources,
+        f: impl Fn(&mut Vm),
+    ) -> std::time::Duration {
         let mut vm = Vm::new();
         vm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
         f(&mut vm);
@@ -484,7 +570,10 @@ mod speed {
         tvm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
         tvm.enable_tiering(
             Box::new(jit::Compiler::new()),
-            tier::Config { threshold, ..Default::default() },
+            tier::Config {
+                threshold,
+                ..Default::default()
+            },
         );
         vm::bc::jit::flow_probe_reset();
         let t = Instant::now();
@@ -510,7 +599,11 @@ mod speed {
                     r.shadow_floats,
                     r.flush_sites,
                     report.counts.get(r.body.index()).copied().unwrap_or(0),
-                    report.native_counts.get(r.body.index()).copied().unwrap_or(0),
+                    report
+                        .native_counts
+                        .get(r.body.index())
+                        .copied()
+                        .unwrap_or(0),
                 )
             })
             .collect::<Vec<_>>()

@@ -30,18 +30,18 @@ use compile::{AccessKind, BlockTarget, Constant, Decode, Op, OpFormatPart, Reg};
 use cranelift_codegen::{
     Context,
     ir::{
-        self, Block, FuncRef, InstBuilder, JumpTableData, MemFlagsData, Signature, StackSlot,
-        StackSlotData, StackSlotKind, Value,
+        self, Block, FuncRef, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature,
+        StackSlot, StackSlotData, StackSlotKind, Value,
         condcodes::{FloatCC, IntCC},
         types,
     },
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::JITModule;
-use cranelift_module::{DataDescription, DataId, FuncId, Module, ModuleResult};
+use cranelift_module::{DataDescription, FuncId, Module, ModuleResult};
 use vm::bc::{
-    BODYRET_CALL_CONTINUE, BODYRET_ERR_BASE, BODYRET_INT_MAG_MASK, BODYRET_INT_SIGN,
-    BODYRET_MEMORY, BODYRET_NEXT, BodyEnv, BodyId, Chunk, INLINE_CALL_DEPTH, IdVec, jit::Layout,
+    BODYRET_ERR_BASE, BODYRET_INT_MAG_MASK, BODYRET_INT_SIGN, BODYRET_MEMORY, BODYRET_NEXT,
+    BodyEnv, BodyId, Chunk, IdVec, JIT_INLINE_CALL_DEPTH, jit::Layout,
 };
 
 const I64: ir::Type = types::I64;
@@ -369,7 +369,8 @@ struct Env {
     ip_p: Value,
     base: Value,
     nregs: Value,
-    /// `mj_bodies` data-object address — `body_id`-indexed fn-ptr table.
+    /// Dispatch-entry live installed-body table — `body_id`-indexed raw
+    /// machine words, zero where no compiled body exists.
     bodies_tbl: Value,
     tier_counts: Value,
 }
@@ -430,9 +431,12 @@ struct Em<'a> {
     /// Every chunk of the program — `CallDirect` needs the callee's `Chunk`
     /// (offset, regs, param mapping) to emit the inline frame push.
     chunks: &'a IdVec<BodyId, Chunk>,
-    /// `FuncRef`s for `CallDirect` targets, so the fast path is a direct
-    /// native `call`, not an FFI hop.
+    /// `FuncRef`s for `CallDirect` targets in this module, so their fast
+    /// path is a direct native `call`. Tier-crossing targets use the same
+    /// signature indirectly through the live body table.
     call_refs: HashMap<u32, FuncRef>,
+    /// Imported copy of the `BodyFn` signature for `call_indirect`.
+    body_sigref: SigRef,
     blocks: Vec<Block>,
     off2idx: HashMap<usize, usize>,
     slot_i: StackSlot,
@@ -473,33 +477,6 @@ impl Em<'_> {
             self.env.thread,
             (self.lyt.frames_off + self.lyt.vec_len) as i32,
         )
-    }
-
-    /// Rebuild the current top frame's window base after a callee may have
-    /// resized or truncated `thread.regs`.
-    fn rebuild_window(&mut self) -> Value {
-        let fptr = self.fb.ins().load(
-            I64,
-            tf(),
-            self.env.thread,
-            (self.lyt.frames_off + self.lyt.vec_ptr) as i32,
-        );
-        let flen = self.frames_len();
-        let fm1 = self.fb.ins().iadd_imm_s(flen, -1);
-        let foff = self.fb.ins().imul_imm_s(fm1, self.lyt.frame_size as i64);
-        let faddr = self.fb.ins().iadd(fptr, foff);
-        let base = self
-            .fb
-            .ins()
-            .load(I64, tf(), faddr, self.lyt.frame_base as i32);
-        let rp = self.fb.ins().load(
-            I64,
-            tf(),
-            self.env.thread,
-            (self.lyt.regs_off + self.lyt.vec_ptr) as i32,
-        );
-        let boff = self.fb.ins().imul_imm_s(base, self.lyt.val_size as i64);
-        self.fb.ins().iadd(rp, boff)
     }
 
     /// `regs + r*val_size` — `&regs[r]` for a window base `regs`.
@@ -1068,9 +1045,9 @@ pub(crate) struct EmitShape {
 /// call as a native `call` — whole-program compiles pass every body, a
 /// single-chunk tier compile passes only the chunk itself (the others are
 /// not in its module); targets outside the set take the `mj_call_body`
-/// megashim, which enters them through the baked body-pointer table or —
-/// null there, a callee not yet compiled — returns `Flow::Call` for the
-/// driver. Same semantics either way.
+/// megashim, which enters them through the live body table carried by
+/// `BodyEnv` or — zero there, a callee not yet compiled — returns
+/// `Flow::Call` for the driver. Same semantics either way.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_body(
     module: &mut JITModule,
@@ -1081,7 +1058,6 @@ pub(crate) fn emit_body(
     helper_ids: &[FuncId],
     own_id: FuncId,
     direct: &HashMap<u32, FuncId>,
-    bodies_data: DataId,
     lyt: &Layout,
     fbc: &mut FunctionBuilderContext,
     ctx: &mut Context,
@@ -1137,7 +1113,6 @@ pub(crate) fn emit_body(
         .iter()
         .map(|id| module.declare_func_in_func(*id, &mut ctx.func))
         .collect();
-    let bodies_gv = module.declare_data_in_func(bodies_data, &mut ctx.func);
     let map_gv = module.declare_data_in_func(map_data, &mut ctx.func);
     let count_sink_gv = count_sink.map(|id| module.declare_data_in_func(id, &mut ctx.func));
     // `CallDirect`'s inline fast path calls the callee's native body directly —
@@ -1151,13 +1126,17 @@ pub(crate) fn emit_body(
         .collect::<HashSet<_>>()
         .into_iter()
         .filter_map(|b| {
-            direct
-                .get(&(b.index() as u32))
-                .map(|id| (b.index() as u32, module.declare_func_in_func(*id, &mut ctx.func)))
+            direct.get(&(b.index() as u32)).map(|id| {
+                (
+                    b.index() as u32,
+                    module.declare_func_in_func(*id, &mut ctx.func),
+                )
+            })
         })
         .collect();
 
     let mut fb = FunctionBuilder::new(&mut ctx.func, fbc);
+    let body_sigref = fb.func.import_signature(body_sig.clone());
 
     // ---- vars ----
     let v_regs = fb.declare_var(I64);
@@ -1228,7 +1207,7 @@ pub(crate) fn emit_body(
         ip_p: Value::from_u32(0),
         base: Value::from_u32(0),
         nregs: Value::from_u32(0),
-        bodies_tbl: Value::from_u32(0),
+        bodies_tbl: envf!(bodies),
         tier_counts: envf!(tier_native_counts),
     };
     let mut em = Em {
@@ -1260,6 +1239,7 @@ pub(crate) fn emit_body(
         lyt: *lyt,
         chunks,
         call_refs,
+        body_sigref,
         blocks,
         off2idx,
         slot_i: StackSlot::from_u32(0),
@@ -1315,14 +1295,12 @@ pub(crate) fn emit_body(
     let boff = em.fb.ins().imul_imm_s(base, lyt.val_size as i64);
     let regs0 = em.fb.ins().iadd(rp, boff);
     let nregs = em.iconst(chunk.regs as i64);
-    let tbl = em.fb.ins().symbol_value(I64, bodies_gv);
     let map_addr = em.fb.ins().symbol_value(I64, map_gv);
     em.env.paused_p = paused_p;
     em.env.opsleft_p = opsleft_p;
     em.env.ip_p = ip_p;
     em.env.base = base;
     em.env.nregs = nregs;
-    em.env.bodies_tbl = tbl;
     if count_native {
         let raw = em.env.tier_counts;
         let z = em.iconst(0);
@@ -3359,7 +3337,7 @@ impl Em<'_> {
     }
 
     /// `CallDirect`. Fast path (inline, no FFI): depth below
-    /// `INLINE_CALL_DEPTH`, `thread.regs`/`thread.frames` capacity already
+    /// `JIT_INLINE_CALL_DEPTH`, `thread.regs`/`thread.frames` capacity already
     /// sufficient, static arity match — then the `enter_call_regs` frame push
     /// is emitted inline over the probed layout, the callee runs as a direct
     /// native `call`, and the emitted post-call epilogue runs the driver's
@@ -3380,13 +3358,13 @@ impl Em<'_> {
         // (only ever entered through `Val::Closure`) keep the megashim, which
         // reports `WrongArity` / hits the captures debug_assert exactly like
         // before. Large frames take the shim too — the unrolled Null fill
-        // isn't worth it there. A callee with no `call_refs` entry is outside
-        // this module (a tier-compiled single chunk holds only itself):
-        // the megashim reaches it through the baked body-pointer table.
+        // isn't worth it there. A callee outside this module (a tier-compiled
+        // single chunk holds only itself) uses the same emitted frame push but
+        // an indirect call through the live installed-body table in `BodyEnv`;
+        // a zero table entry takes the megashim's ordinary `Flow::Call` path.
         let fast_ok = args.len() == cchunk.args as usize
             && cchunk.captures.is_empty()
-            && (cchunk.regs as usize) <= 64
-            && self.call_refs.contains_key(&(body.index() as u32));
+            && (cchunk.regs as usize) <= 64;
         if fast_ok {
             return self.emit_call_direct_inline(i, off, next, dst, body, args, cchunk);
         }
@@ -3437,11 +3415,11 @@ impl Em<'_> {
 
         // Runtime gates, all checked in the pre-branch block so the fast
         // block can reuse the loaded Vec headers:
-        //   frames.len() < INLINE_CALL_DEPTH    (else Flow::Call to driver)
+        //   frames.len() < JIT_INLINE_CALL_DEPTH    (else Flow::Call to driver)
         //   regs.cap - regs.len >= callee.regs  (else Vec grow → shim)
         //   frames.len() < frames.cap           (ditto for the push)
         let flen = self.frames_len();
-        let dcap = self.iconst(INLINE_CALL_DEPTH as i64);
+        let dcap = self.iconst(JIT_INLINE_CALL_DEPTH as i64);
         let depth_ok = self.fb.ins().icmp(IntCC::UnsignedLessThan, flen, dcap);
         let rlen = self.fb.ins().load(
             I64,
@@ -3468,8 +3446,31 @@ impl Em<'_> {
             (self.lyt.frames_off + self.lyt.vec_cap) as i32,
         );
         let frames_ok = self.fb.ins().icmp(IntCC::UnsignedLessThan, flen, fcap);
+        let direct_ref = self.call_refs.get(&(body.index() as u32)).copied();
+        // Cross-module callees are not linked into this cranelift module.
+        // Their fast path is the identical frame push plus a `call_indirect`
+        // through the dispatch entry's live body table; a zero entry means
+        // the callee has not tiered yet and must use the driver path.
+        let indirect_entry = if direct_ref.is_none() {
+            let entry = self.fb.ins().load(
+                I64,
+                tf(),
+                self.env.bodies_tbl,
+                (body.index() * std::mem::size_of::<usize>()) as i32,
+            );
+            Some(entry)
+        } else {
+            None
+        };
         let ok01 = self.fb.ins().band(depth_ok, regs_ok);
-        let ok = self.fb.ins().band(ok01, frames_ok);
+        let ok02 = self.fb.ins().band(ok01, frames_ok);
+        let ok = if let Some(entry) = indirect_entry {
+            let z = self.iconst(0);
+            let present = self.fb.ins().icmp(IntCC::NotEqual, entry, z);
+            self.fb.ins().band(ok02, present)
+        } else {
+            ok02
+        };
         let fast = self.fb.create_block();
         let slow = self.fb.create_block();
         self.fb.set_cold_block(slow);
@@ -3562,13 +3563,32 @@ impl Em<'_> {
         );
         // code.ip = callee chunk offset
         self.store_ip(cip);
-        // the call itself — a direct native call, same `env` bundle (the
-        // callee reads its own fields out of it; `env.out` is shared). Its
-        // result word either carries a fast outcome or selects the memory
-        // fallback in `env.out`.
-        let fref = self.call_refs[&(body.index() as u32)];
-        let inst = self.fb.ins().call(fref, &[self.env.env]);
+        // the call itself — direct when the callee linked into this module,
+        // indirect through the live body table when it did not. Same `env`
+        // bundle either way (the callee reads its own fields out of it;
+        // `env.out` is shared). Its result word either carries a fast outcome
+        // or selects the memory fallback in `env.out`.
+        let inst = if let Some(fref) = direct_ref {
+            self.fb.ins().call(fref, &[self.env.env])
+        } else {
+            self.fb.ins().call_indirect(
+                self.body_sigref,
+                indirect_entry.expect("indirect call has a table entry"),
+                &[self.env.env],
+            )
+        };
         let br = self.fb.inst_results(inst)[0];
+        self.finish_inlined_result(i, dst, br);
+    }
+
+    /// Shared result epilogue for a callee frame this body entered inline —
+    /// whether the callee was reached by a direct native call or through a
+    /// megashim. Fast nonlocal words propagate unchanged; memory outcomes
+    /// other than `Flow::Return` propagate through `eret`; returns pop the
+    /// callee frame and deliver the value to this call's destination.
+    fn finish_inlined_result(&mut self, i: usize, dst: Reg, br: Value) {
+        let vs = self.lyt.val_size as i64;
+        let fsz = self.lyt.frame_size as i64;
         let z = self.iconst(BODYRET_MEMORY as i64);
         let is_mem = self.fb.ins().icmp(IntCC::Equal, br, z);
         let memcheck = self.fb.create_block();
@@ -3686,8 +3706,36 @@ impl Em<'_> {
         let isneg = self.fb.ins().icmp(IntCC::NotEqual, sign, zz);
         let neg = self.fb.ins().isub(zz, mag);
         let iv = self.fb.ins().select(isneg, neg, mag);
-        self.st_int(daddr, iv);
-        self.fb.ins().jump(writedone, &[]);
+        let d = dst.index() as u32;
+        if let Some(&(sv, ok)) = self.v.int.get(&d) {
+            // The common recursive-call shape: the destination is already an
+            // integer-shadowed register, so the result word can become the
+            // shadow directly. Memory catches up at the next ordinary flush,
+            // exactly as it does after an integer arithmetic op.
+            self.fb.def_var(sv, iv);
+            let one = self.iconst8(1);
+            self.fb.def_var(ok, one);
+            if let Some(&(_, fok)) = self.v.float.get(&d) {
+                let zero = self.iconst8(0);
+                self.fb.def_var(fok, zero);
+            }
+            let fastdone = self.fb.create_block();
+            self.fb.ins().jump(fastdone, &[]);
+            self.fb.switch_to_block(fastdone);
+            let boff2 = self.fb.ins().imul_imm_s(cbase, vs);
+            let regs2 = self.fb.ins().iadd(rp2, boff2);
+            self.fb.def_var(self.v.regs, regs2);
+            self.rearm_seq();
+            let nb = self.next_blk(i);
+            self.fb.ins().jump(nb, &[]);
+        } else {
+            self.st_int(daddr, iv);
+            if let Some(&(_, fok)) = self.v.float.get(&d) {
+                let zero = self.iconst8(0);
+                self.fb.def_var(fok, zero);
+            }
+            self.fb.ins().jump(writedone, &[]);
+        }
 
         self.fb.switch_to_block(writedone);
         let boff2 = self.fb.ins().imul_imm_s(cbase, vs);
@@ -3698,7 +3746,7 @@ impl Em<'_> {
     }
 
     /// `Call` — one `mj_call_dyn` hop: callee resolution (incl. the
-    /// `CallTarget::Value` signature check), depth cap, enter/run/pop.
+    /// `CallTarget::Value` signature check), depth cap, enter/run.
     fn emit_call(
         &mut self,
         i: usize,
@@ -3732,31 +3780,11 @@ impl Em<'_> {
         self.post_call(i, dst, rp);
     }
 
-    /// After an inlined callee returns through the megashim. The shim's
-    /// result is `BODYRET_CALL_CONTINUE` when the call completed, zero when
-    /// `out` holds a wide outcome to propagate, or a fast nonlocal word that
-    /// must propagate without touching memory.
+    /// After an inlined callee returns through the megashim. The shim only
+    /// enters the frame and invokes the body; this emitted epilogue consumes
+    /// the same result-word contract a direct native callee returns.
     fn post_call(&mut self, i: usize, dst: Reg, word: Value) {
-        let cont = self.iconst(BODYRET_CALL_CONTINUE as i64);
-        let iscont = self.fb.ins().icmp(IntCC::Equal, word, cont);
-        let resumed = self.fb.create_block();
-        let notcont = self.fb.create_block();
-        self.fb.ins().brif(iscont, resumed, &[], notcont, &[]);
-
-        self.fb.switch_to_block(notcont);
-        let z = self.iconst(BODYRET_MEMORY as i64);
-        let ismem = self.fb.ins().icmp(IntCC::Equal, word, z);
-        let fastprop = self.fb.create_block();
-        self.fb.ins().brif(ismem, self.ex.eret, &[], fastprop, &[]);
-        self.fb.switch_to_block(fastprop);
-        self.settle_seq();
-        self.fb.ins().return_(&[word]);
-
-        self.fb.switch_to_block(resumed);
-        self.rearm_seq();
-        let rp = self.rebuild_window();
-        self.fb.def_var(self.v.regs, rp);
-        self.dst_refresh(i, dst, rp);
+        self.finish_inlined_result(i, dst, word);
     }
 
     /// Post-call tail: `regs[dst]` now holds the callee's return value —

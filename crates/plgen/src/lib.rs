@@ -22,7 +22,7 @@ use std::{
 use compile::{AccessKind, BlockTarget, Constant, Op, OpFormatPart, Program, Reg};
 use vm::bc::{
     BODYRET_CALL_CONTINUE, BODYRET_ERR_BASE, BODYRET_INT_MAG_MASK, BODYRET_INT_SIGN,
-    BODYRET_MEMORY, BODYRET_NEXT, BodyEnv, INLINE_CALL_DEPTH, jit::Layout,
+    BODYRET_MEMORY, BODYRET_NEXT, BodyEnv, JIT_INLINE_CALL_DEPTH, jit::Layout,
 };
 
 // `RtErr` codes, matching `jit/src/emit.rs` (vm::bc::RtErr discriminants).
@@ -937,9 +937,11 @@ pub fn emit_bodies_t(
                     .zip(b.bytes())
                     .position(|(x, y)| x != y)
                     .unwrap_or(a.len().min(b.len()));
-                eprintln!("COLLIDE {j} vs {i} @{p}:\n...{}...\n...{}...",
+                eprintln!(
+                    "COLLIDE {j} vs {i} @{p}:\n...{}...\n...{}...",
                     &a[p.saturating_sub(80)..(p + 160).min(a.len())],
-                    &b[p.saturating_sub(80)..(p + 160).min(b.len())]);
+                    &b[p.saturating_sub(80)..(p + 160).min(b.len())]
+                );
             }
             assert!(
                 renamed[i] == renamed[j],
@@ -963,7 +965,13 @@ pub fn body_hashes(prog: &Program, lyt: &Layout, wasm: bool) -> Vec<u64> {
 }
 
 /// [`body_hashes`], with a per-chunk emit tier.
-pub fn body_hashes_t(prog: &Program, lyt: &Layout, wasm: bool, tier: &dyn Fn(usize) -> Tier, seg_ops: usize) -> Vec<u64> {
+pub fn body_hashes_t(
+    prog: &Program,
+    lyt: &Layout,
+    wasm: bool,
+    tier: &dyn Fn(usize) -> Tier,
+    seg_ops: usize,
+) -> Vec<u64> {
     emit_bodies_t(prog, lyt, wasm, tier, seg_ops).0
 }
 
@@ -1010,10 +1018,7 @@ pub fn emit_module_t(
     seg_ops: usize,
 ) -> (Vec<u64>, String) {
     let (hashes, bodies) = emit_bodies_t(prog, lyt, wasm, tier, seg_ops);
-    let bodies: Vec<(usize, String)> = bodies
-        .into_iter()
-        .enumerate()
-        .collect();
+    let bodies: Vec<(usize, String)> = bodies.into_iter().enumerate().collect();
     let text = assemble_module(&chunk_spans(prog), lyt, wasm, &bodies, &hashes, nsig);
     (hashes, text)
 }
@@ -1206,8 +1211,7 @@ pub fn assemble_module_ex(
         for &i in &fill {
             let (off_i, end_i) = spans[i];
             let delta = spans[canon[&hashes[i]]].0 as i64 - off_i as i64;
-            let cw = std::mem::offset_of!(BodyEnv<'_>, code)
-                / std::mem::size_of::<usize>()
+            let cw = std::mem::offset_of!(BodyEnv<'_>, code) / std::mem::size_of::<usize>()
                 * lyt.word_size;
             let adjust = if wasm {
                 format!(
@@ -1286,7 +1290,14 @@ pub fn emit_body(prog: &Program, body: usize, lyt: &Layout, wasm: bool) -> Strin
 /// takes on a dispatch miss. No op blocks, no register shadows: the
 /// body's text is O(1) in op count. `seg_ops` splits thick bodies over
 /// N ops into segment fns (see [`emit_body_seg`]); 0 disables.
-pub fn emit_body_tier(prog: &Program, body: usize, lyt: &Layout, wasm: bool, tier: Tier, seg_ops: usize) -> String {
+pub fn emit_body_tier(
+    prog: &Program,
+    body: usize,
+    lyt: &Layout,
+    wasm: bool,
+    tier: Tier,
+    seg_ops: usize,
+) -> String {
     let thin = tier == Tier::Thin;
     let body_id = compile::BodyId::from(body as u32);
     let ops = prog.ops(body_id);
@@ -1503,6 +1514,7 @@ fn fill_body_fn(em: &mut Em, thin: bool, nexts: &[usize]) {
     env.fuel_p = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, fuel)));
     env.opip_p = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, op_ip)));
     env.out = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, out)));
+    env.bodies_tbl = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, bodies)));
     {
         let c = em.iconst(lyt.state_paused as i64);
         env.paused_p = em.gep_dyn(&env.ctx1, &c);
@@ -1542,11 +1554,6 @@ fn fill_body_fn(em: &mut Em, thin: bool, nexts: &[usize]) {
     let boff = em.mul(&env.base, &vs);
     let regs0 = em.gep_dyn(&rp, &boff);
     env.nregs = em.iconst(chunk.regs as i64);
-    env.bodies_tbl = {
-        let v = em.v();
-        em.ln(format!("{v} = llvm.addressof @{BODIES_GLOBAL} : {PTR}"));
-        v
-    };
     em.env = env;
     let a = em.v_regs.clone();
     em.st(&a, &regs0);
@@ -1783,10 +1790,9 @@ fn fill_body_fn(em: &mut Em, thin: bool, nexts: &[usize]) {
 /// `llvm.func @{name}: {ret_ty}(env) {em.done}` — one emitted
 /// function's text (a whole body, or one segment of a split body).
 fn serialize_fn(em: &Em, name: &str, ret_ty: &str) -> String {
-    
     // ops inside a block are `;`-separated (no trailing `;`); blocks and
     // module members are whitespace-separated.
-        let mut out = format!(
+    let mut out = format!(
         "llvm.func @{}: llvm.func <{ret_ty} ({PTR}) variadic = false>\n    [llvm_function_linkage: llvm.linkage ExternalLinkage]\n  {{",
         name
     );
@@ -1852,7 +1858,11 @@ impl<'a> Em<'a> {
                 eret: "eret".into(),
                 eend: "eend".into(),
             },
-            blocks: ops.iter().enumerate().map(|(i, _)| format!("op{i}")).collect(),
+            blocks: ops
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!("op{i}"))
+                .collect(),
             off2idx: ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect(),
             v_regs: String::new(),
             v_curip: String::new(),
@@ -2154,34 +2164,6 @@ impl<'a> Em<'a> {
         self.flush_seq();
         let w = self.iconst(BODYRET_CALL_CONTINUE as i64);
         self.ret_word(&w);
-    }
-
-    /// Rebuild the current top frame's window base after a callee may
-    /// have resized or truncated `thread.regs`.
-    fn rebuild_window(&mut self) -> String {
-        let thread = self.env.thread.clone();
-        let flen = self.frames_len();
-        let fptr = self.ld(
-            PTR,
-            &thread,
-            (self.lyt.frames_off + self.lyt.vec_ptr) as u32,
-            8,
-        );
-        let one = self.iconst(1);
-        let fm1 = self.sub(&flen, &one);
-        let fszc = self.iconst(self.lyt.frame_size as i64);
-        let foff = self.mul(&fm1, &fszc);
-        let faddr = self.gep_dyn(&fptr, &foff);
-        let base = self.ld_word(&faddr, self.lyt.frame_base as u32);
-        let rp = self.ld(
-            PTR,
-            &thread,
-            (self.lyt.regs_off + self.lyt.vec_ptr) as u32,
-            8,
-        );
-        let vs = self.iconst(self.lyt.val_size as i64);
-        let boff = self.mul(&base, &vs);
-        self.gep_dyn(&rp, &boff)
     }
 
     /// Call a `vm::bc::jit` helper as a direct `llvm.call @mj_*` symbol
@@ -2553,7 +2535,9 @@ impl<'a> Em<'a> {
     /// (`Chunk::offset`), read from the per-program global.
     fn chunk_off(&mut self, callee: usize) -> String {
         let v = self.v();
-        self.ln(format!("{v} = llvm.addressof @mimas_body_off_{callee} : {PTR}"));
+        self.ln(format!(
+            "{v} = llvm.addressof @mimas_body_off_{callee} : {PTR}"
+        ));
         self.ld_word(&v, 0)
     }
 
@@ -2561,7 +2545,9 @@ impl<'a> Em<'a> {
     /// read from the per-program global.
     fn body_idx(&mut self, callee: usize) -> String {
         let v = self.v();
-        self.ln(format!("{v} = llvm.addressof @mimas_body_idx_{callee} : {PTR}"));
+        self.ln(format!(
+            "{v} = llvm.addressof @mimas_body_idx_{callee} : {PTR}"
+        ));
         self.ld_word(&v, 0)
     }
 
@@ -3876,8 +3862,11 @@ impl<'a> Em<'a> {
             self.start_block(&b_nn);
         }
 
-        let (b_inst, b_arrq, b_slow) =
-            (self.create_block(), self.create_block(), self.create_block());
+        let (b_inst, b_arrq, b_slow) = (
+            self.create_block(),
+            self.create_block(),
+            self.create_block(),
+        );
         let ti = self.tconst(self.lyt.t_instance);
         let isi = self.icmp(ty, "EQ", &t, &ti);
         self.cbr(&isi, &b_inst, &b_arrq);
@@ -4407,7 +4396,7 @@ impl<'a> Em<'a> {
 
     /// `CallDirect` — one `mj_call_body` hop: the megashim enters the callee
     /// frame (Flow::Call at the depth cap / arity check), runs the callee
-    /// body through the same bodies table, and pops on `Flow::Return`. The
+    /// body through the same bodies table, and returns its result word. The
     /// jit tier's inline frame-push fast path is ported below; this arm is
     /// the slow half of its gate.
     fn emit_call_direct(
@@ -4487,12 +4476,12 @@ impl<'a> Em<'a> {
         self.settle_seq();
 
         // Runtime gates, all checked in the pre-branch block:
-        //   frames.len() < INLINE_CALL_DEPTH    (else Flow::Call to driver)
+        //   frames.len() < JIT_INLINE_CALL_DEPTH    (else Flow::Call to driver)
         //   regs.cap - regs.len >= callee.regs  (else Vec grow → shim)
         //   frames.len() < frames.cap           (ditto for the push)
         let thread = self.env.thread.clone();
         let flen = self.frames_len();
-        let dcap = self.iconst(INLINE_CALL_DEPTH as i64);
+        let dcap = self.iconst(JIT_INLINE_CALL_DEPTH as i64);
         let depth_ok = self.icmp(I64, "ULT", &flen, &dcap);
         let rlen = self.ld_word(&thread, (self.lyt.regs_off + self.lyt.vec_len) as u32);
         let rcap = self.ld_word(&thread, (self.lyt.regs_off + self.lyt.vec_cap) as u32);
@@ -4552,7 +4541,11 @@ impl<'a> Em<'a> {
         }
         let nregs_c = self.iconst(cchunk.regs as i64);
         let nlen = self.add(&rlen, &nregs_c);
-        self.st_word(&thread, &nlen, (self.lyt.regs_off + self.lyt.vec_len) as u32);
+        self.st_word(
+            &thread,
+            &nlen,
+            (self.lyt.regs_off + self.lyt.vec_len) as u32,
+        );
         // arg copies: `regs[new_base + param] = regs[caller_base + arg]` —
         // both indices are compile-time constants; the caller window is
         // `v_regs` (unmoved — capacity was checked).
@@ -4570,7 +4563,6 @@ impl<'a> Em<'a> {
             8,
         );
         let one = self.iconst(1);
-        let two = self.iconst(2);
         let fm1 = self.sub(&flen, &one);
         let fszc = self.iconst(fsz as i64);
         let cfo = self.mul(&fm1, &fszc);
@@ -4606,9 +4598,24 @@ impl<'a> Em<'a> {
             body_name(body.index()),
             self.env.env
         ));
+        self.finish_inlined_result(i, dst, &rv);
+    }
+
+    /// Shared result epilogue for a callee frame this body entered inline —
+    /// whether the callee was reached by a direct native call or through a
+    /// megashim. Fast nonlocal words propagate unchanged; memory outcomes
+    /// other than `Flow::Return` propagate through `eret`; returns pop the
+    /// callee frame and deliver the value to this call's destination.
+    fn finish_inlined_result(&mut self, i: usize, dst: Reg, rv: &str) {
+        let thread = self.env.thread.clone();
         let out = self.env.out.clone();
+        let one = self.iconst(1);
+        let two = self.iconst(2);
+        let fsz = self.lyt.frame_size as usize;
+        let fszc = self.iconst(fsz as i64);
+        let vsc = self.iconst(self.lyt.val_size as i64);
         let zero = self.iconst(BODYRET_MEMORY as i64);
-        let is_mem = self.icmp(I64, "EQ", &rv, &zero);
+        let is_mem = self.icmp(I64, "EQ", rv, &zero);
         let memcheck = self.create_block();
         let fastclass = self.create_block();
         let resumed = self.create_block();
@@ -4619,9 +4626,9 @@ impl<'a> Em<'a> {
         // consumed by this call frame below.
         self.start_block(&fastclass);
         let nextw = self.iconst(BODYRET_NEXT as i64);
-        let isnext = self.icmp(I64, "EQ", &rv, &nextw);
+        let isnext = self.icmp(I64, "EQ", rv, &nextw);
         let errbase = self.iconst(BODYRET_ERR_BASE as i64);
-        let errrel = self.sub(&rv, &errbase);
+        let errrel = self.sub(rv, &errbase);
         let errlim = self.iconst(256);
         let iserr = self.icmp(I64, "ULT", &errrel, &errlim);
         let isprop = self.bor1(&isnext, &iserr);
@@ -4629,7 +4636,7 @@ impl<'a> Em<'a> {
         self.cbr(&isprop, &propfast, &resumed);
         self.start_block(&propfast);
         self.settle_seq();
-        self.ret_word(&rv);
+        self.ret_word(rv);
 
         // Memory fallback: only `Ok(Flow::Return(_))` is consumed here; all
         // other wide outcomes propagate through the shared memory exit.
@@ -4664,8 +4671,16 @@ impl<'a> Em<'a> {
         let pbase = self.ld_word(&pf, self.lyt.frame_base as u32);
         let pret32 = self.ld(I32, &pf, self.lyt.frame_ret as u32, 4);
         let pret = self.zext64(&pret32);
-        self.st_word(&thread, &fm2, (self.lyt.frames_off + self.lyt.vec_len) as u32);
-        self.st_word(&thread, &pbase, (self.lyt.regs_off + self.lyt.vec_len) as u32);
+        self.st_word(
+            &thread,
+            &fm2,
+            (self.lyt.frames_off + self.lyt.vec_len) as u32,
+        );
+        self.st_word(
+            &thread,
+            &pbase,
+            (self.lyt.regs_off + self.lyt.vec_len) as u32,
+        );
         // caller = frames[flen-2]; code.ip = caller.ip
         let fm3 = self.sub(&flen2, &two);
         let cfo2 = self.mul(&fm3, &fszc);
@@ -4696,9 +4711,9 @@ impl<'a> Em<'a> {
 
         self.start_block(&fastwrite);
         let magmask = self.iconst(BODYRET_INT_MAG_MASK as i64);
-        let mag = self.band64(&rv, &magmask);
+        let mag = self.band64(rv, &magmask);
         let signmask = self.iconst(BODYRET_INT_SIGN as i64);
-        let sign = self.band64(&rv, &signmask);
+        let sign = self.band64(rv, &signmask);
         let zz = self.iconst(0);
         let isneg = self.icmp(I64, "NE", &sign, &zz);
         let neg = self.sub(&zz, &mag);
@@ -4716,7 +4731,7 @@ impl<'a> Em<'a> {
     }
 
     /// `Call` — one `mj_call_dyn` hop: callee resolution (incl. the
-    /// `CallTarget::Value` signature check), depth cap, enter/run/pop.
+    /// `CallTarget::Value` signature check), depth cap, enter/run.
     fn emit_call(
         &mut self,
         i: usize,
@@ -4756,32 +4771,11 @@ impl<'a> Em<'a> {
         self.post_call(i, dst, &rp);
     }
 
-    /// After a megashim call. The result is `BODYRET_CALL_CONTINUE` when
-    /// the call completed, zero when `out` holds a wide outcome to
-    /// propagate, or a fast nonlocal word that returns unchanged.
+    /// After a megashim call. The shim only enters the frame and invokes
+    /// the body; this emitted epilogue consumes the same result-word
+    /// contract a direct native callee returns.
     fn post_call(&mut self, i: usize, dst: Reg, word: &str) {
-        let cont = self.iconst(BODYRET_CALL_CONTINUE as i64);
-        let iscont = self.icmp(I64, "EQ", word, &cont);
-        let resumed = self.create_block();
-        let notcont = self.create_block();
-        self.cbr(&iscont, &resumed, &notcont);
-
-        self.start_block(&notcont);
-        let z = self.iconst(BODYRET_MEMORY as i64);
-        let ismem = self.icmp(I64, "EQ", word, &z);
-        let fastprop = self.create_block();
-        let er = self.ex.eret.clone();
-        self.cbr(&ismem, &er, &fastprop);
-        self.start_block(&fastprop);
-        self.settle_seq();
-        self.ret_word(word);
-
-        self.start_block(&resumed);
-        self.rearm_seq();
-        let rp = self.rebuild_window();
-        let a = self.v_regs.clone();
-        self.st(&a, &rp);
-        self.dst_refresh(i, dst, &rp);
+        self.finish_inlined_result(i, dst, word);
     }
 
     /// Post-call tail: `regs[dst]` now holds the callee's return value —
