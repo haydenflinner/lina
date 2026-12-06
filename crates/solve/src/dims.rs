@@ -1848,6 +1848,9 @@ impl<'a> Pass<'a> {
             Literal::Array(items) => {
                 let mut out: Option<D> = None;
                 for item in items {
+                    if matches!(item.kind(), ExprKind::Literal(Literal::Null)) {
+                        continue;
+                    }
                     let d = self.expr(item);
                     out = Some(match out {
                         None => d,

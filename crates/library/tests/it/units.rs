@@ -168,6 +168,19 @@ fn nonsense_arithmetic_is_rejected() {
     rejected("let a = f\"{5kW + 3s}\";", "cannot add");
 }
 
+#[test]
+fn null_list_items_preserve_units() {
+    rejected("let a: [s?] = [null, 12usd];", "declared type doesn't match");
+    rejected("let a = [500ms, null, 12usd];", "a list mixes");
+}
+
+test_run!(
+    optional_time_list_accepts_milliseconds,
+    "let a: [s?] = [null, 500ms];",
+    "a[0] == null" => "true",
+    "(a[1] ?? 0s).to(\"s\")" => "0.5",
+);
+
 // r[verify mimas.unit.graphics]
 #[test]
 fn mismatches_name_the_written_unit() {
