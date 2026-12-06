@@ -645,6 +645,28 @@ impl<'s> Parser<'s> {
         self.group_depth > 0 || !self.at_line_start()
     }
 
+    /// Whether an infix operator at the peek position continues the expression we just
+    /// finished: wherever `infix_binds` allows it, and also at a line start when the
+    /// operator could not open a statement there anyway. `a\n&& b` is `a && b`, since no
+    /// statement starts with `&&`; a `+`/`-` continues only after a token that can end an
+    /// expression (the line it would otherwise open is refused, `mimas.line.plusminus`), so
+    /// `x = if c { 1 } else { 2 }\n-y` keeps its unary statement. A token that opens a
+    /// statement (`|`, `&`, `!`, an operator word such as `xor`) never continues: the line
+    /// it starts is a statement of its own, as before.
+    // r[impl mimas.line.infix]
+    fn infix_continues(&self) -> bool {
+        self.infix_binds()
+            || match self.peek() {
+                TokKind::Plus | TokKind::Minus => self.after_expr_end(),
+                kind => !kind.starts_stmt(),
+            }
+    }
+
+    /// Whether the token just taken can close an expression.
+    fn after_expr_end(&self) -> bool {
+        self.next > 0 && self.tokens[self.next - 1].kind().ends_expr()
+    }
+
     /// Runs `body` with struct literals allowed or not, then puts that back as it was. A
     /// condition turns them off, and any brackets inside it turn them back on (nothing in
     /// there can be mistaken for the body).
@@ -3941,7 +3963,7 @@ impl<'s> Parser<'s> {
         let start = self.next_start();
         let mut expr = self.binary(0);
         loop {
-            if !self.infix_binds() {
+            if !self.infix_continues() {
                 return expr;
             }
             expr = if self.eat(TokKind::DoubleHook) {
@@ -3984,7 +4006,7 @@ impl<'s> Parser<'s> {
             // claimed by `plus_minus`.
             if self.at(TokKind::Percent)
                 && !self.pct_marker
-                && self.infix_binds()
+                && self.infix_continues()
                 && (min_power..max_power).contains(&7)
             {
                 self.advance();
@@ -4001,7 +4023,7 @@ impl<'s> Parser<'s> {
             // a page's own glyph, `infix ⊛ = combine;`: `a ⊛ b` is
             // `combine(a, b)`, binding like `*` (r[impl mimas.op.glyph-decl])
             if let TokKind::Invalid(g) = self.peek()
-                && self.infix_binds()
+                && self.infix_continues()
                 && (min_power..max_power).contains(&7)
                 && let Some(f) = user_glyph(g)
             {
@@ -4041,7 +4063,7 @@ impl<'s> Parser<'s> {
             // and so does a line that starts `|| {` or `|| ->`: a closure body or
             // its return type, never the right side of an OR (`let i = 0` then
             // `|| { 1 }` is a statement of its own).
-            let continues = self.infix_binds()
+            let continues = self.infix_continues()
                 || (self.at(TokKind::DoublePipe)
                     && !matches!(self.nth(1), TokKind::LeftBrace | TokKind::Arrow));
             if !(min_power..max_power).contains(&power) || !continues {
@@ -4119,7 +4141,7 @@ impl<'s> Parser<'s> {
         while let Some((op, power)) = BinaryOp::of(self.peek())
             && power >= 7
             && !matches!(op, BinaryOp::Eval(EvaluationOp::Modulo))
-            && self.infix_binds()
+            && self.infix_continues()
         {
             self.advance();
             let right = self.binary(power + 1);
@@ -4332,7 +4354,7 @@ impl<'s> Parser<'s> {
     /// The exponent is a unary operand, so `2^-1` reads. Two number
     /// literals fold now. r[impl mimas.op.pow]
     fn power(&mut self, base: Expr, start: usize) -> Expr {
-        if !self.at(TokKind::Caret) || !self.infix_binds() {
+        if !self.at(TokKind::Caret) || !self.infix_continues() {
             return base;
         }
         self.advance();
@@ -7331,10 +7353,11 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// The error for a token that can't lead a statement. An infix
-    /// operator at a line start is almost always a continued expression
-    /// the newline cut in two — `a` ended, `&&` opens the next line —
-    /// so the message names the two repairs.
+    /// The error for a token that can't lead a statement. A line-start
+    /// infix normally continues the expression above (`infix_continues`);
+    /// one that reaches here had nothing to continue — the first line, or
+    /// after a declaration or a `}`-ended statement — so the message names
+    /// the two repairs.
     // r[impl mimas.line.infix]
     fn stray_stmt_token(&self) -> shared::Error {
         let kind = self.peek();
@@ -7345,10 +7368,10 @@ impl<'s> Parser<'s> {
                 src: self.src(),
                 at: self.next_location().into(),
                 msg: format!(
-                    "`{kind}` is an infix operator and cannot start a line; \
-                     keep it on the line above or wrap the expression in parens"
+                    "`{kind}` is an infix operator with no expression above it to continue; \
+                     move it next to its left operand or wrap the expression in parens"
                 ),
-                label: "the expression above ended at the newline".into(),
+                label: "the line above ends no expression this can continue".into(),
             }
             .into();
         }
@@ -7356,13 +7379,11 @@ impl<'s> Parser<'s> {
     }
 
     /// The error for a `+`/`-` opening a line at statement depth right
-    /// after a token that can close an expression. `a\n+b` is the
-    /// continuation the writer meant, but `infix_binds` refuses an infix
-    /// at a line start, so the `+` used to parse as unary and the line
-    /// above was silently dropped (`a\n+b\n+c` yielded `c`). The
-    /// ambiguous read is refused with the same diagnostic the other
-    /// leading infixes get; a `+`/`-` after `;`, `{` or a keyword stays
-    /// a unary statement, and `||` keeps its line-start continuation.
+    /// after a token that can close an expression, which no expression
+    /// took as its continuation (`infix_continues` makes `a\n+ b` one sum).
+    /// Reading it as unary would silently drop the line above, so it is
+    /// refused like any stray infix; a `+`/`-` after `;`, `{`, `}` or a
+    /// keyword stays a unary statement.
     // r[impl mimas.line.plusminus]
     fn line_start_plusminus(&self) -> Option<shared::Error> {
         if self.group_depth != 0
@@ -7379,10 +7400,10 @@ impl<'s> Parser<'s> {
                 src: self.src(),
                 at: self.next_location().into(),
                 msg: format!(
-                    "`{kind}` is an infix operator and cannot start a line; \
-                     keep it on the line above or wrap the expression in parens"
+                    "`{kind}` is an infix operator with no expression above it to continue; \
+                     move it next to its left operand or wrap the expression in parens"
                 ),
-                label: "the expression above ended at the newline".into(),
+                label: "the line above ends no expression this can continue".into(),
             }
             .into(),
         )
