@@ -63,7 +63,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use compile::{BodyId, Chunk};
@@ -368,6 +368,10 @@ pub struct CompiledRecord {
     pub body: BodyId,
     pub code_size: usize,
     pub compile_time: Duration,
+    /// Time from the current program arming tiering to request submission.
+    pub submit_elapsed: Duration,
+    /// Time from the current program arming tiering to installation.
+    pub install_elapsed: Duration,
     pub knobs: Knobs,
     /// Decoded bytecode operations in this chunk.
     pub chunk_ops: usize,
@@ -423,6 +427,9 @@ pub struct Report {
     pub inflight_bodies: usize,
     /// Completions dropped as stale, duplicate, or no longer wanted.
     pub dropped_completions: u64,
+    /// Batch boundaries where hot work existed but the in-flight body cap
+    /// was the reason not all of it could be requested.
+    pub backpressure_boundaries: u64,
 }
 
 /// The controller, on the `Vm` (not the arena): the compile sink,
@@ -448,12 +455,14 @@ pub(crate) struct Ctl {
     /// Immutable compile input for the current program.
     pub(crate) input: Option<Arc<CompileInput>>,
     pub(crate) next_request: u64,
-    /// Request id -> bodies and shared knob vector. The map is the
-    /// backpressure accounting; a body enters it exactly once and leaves
-    /// exactly once.
-    pub(crate) inflight: HashMap<u64, (Vec<BodyId>, Knobs)>,
+    /// Request id -> bodies, shared knob vector, and submission time relative
+    /// to this program's tiering start. The map is the backpressure
+    /// accounting; a body enters it exactly once and leaves exactly once.
+    pub(crate) inflight: HashMap<u64, (Vec<BodyId>, Knobs, Duration)>,
     pub(crate) requests: u64,
     pub(crate) dropped_completions: u64,
+    pub(crate) backpressure_boundaries: u64,
+    pub(crate) armed_at: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -482,11 +491,13 @@ impl Ctl {
             inflight: HashMap::new(),
             requests: 0,
             dropped_completions: 0,
+            backpressure_boundaries: 0,
+            armed_at: Instant::now(),
         }
     }
 
     pub(crate) fn inflight_bodies(&self) -> usize {
-        self.inflight.values().map(|(bodies, _)| bodies.len()).sum()
+        self.inflight.values().map(|(bodies, _, _)| bodies.len()).sum()
     }
 }
 

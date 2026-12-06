@@ -456,6 +456,7 @@ impl Vm {
             requests: ctl.requests,
             inflight_bodies: ctl.inflight_bodies(),
             dropped_completions: ctl.dropped_completions,
+            backpressure_boundaries: ctl.backpressure_boundaries,
         })
     }
 
@@ -485,6 +486,8 @@ impl Vm {
         ctl.inflight.clear();
         ctl.requests = 0;
         ctl.dropped_completions = 0;
+        ctl.backpressure_boundaries = 0;
+        ctl.armed_at = std::time::Instant::now();
         ctl.inert = self
             .chunks
             .iter()
@@ -543,7 +546,7 @@ impl Vm {
                 ctl.dropped_completions += 1;
                 continue;
             }
-            let Some((bodies, knobs)) = ctl.inflight.remove(&completion.id) else {
+            let Some((bodies, knobs, submit_elapsed)) = ctl.inflight.remove(&completion.id) else {
                 ctl.dropped_completions += 1;
                 continue;
             };
@@ -593,6 +596,8 @@ impl Vm {
                             body: bid,
                             code_size: compiled.code_size,
                             compile_time,
+                            submit_elapsed,
+                            install_elapsed: ctl.armed_at.elapsed(),
                             knobs: knobs.clone(),
                             chunk_ops: shape.chunk_ops,
                             registers: shape.registers,
@@ -646,6 +651,9 @@ impl Vm {
             .config
             .max_inflight_bodies
             .saturating_sub(ctl.inflight_bodies());
+        if !pending.is_empty() && pending.len() > capacity {
+            ctl.backpressure_boundaries += 1;
+        }
         let allowed = ctl.config.max_compiles_per_boundary.min(capacity);
         let mut remaining = false;
         if pending.len() > allowed {
@@ -713,7 +721,9 @@ impl Vm {
             for r in group {
                 ctl.state[r.body] = crate::tier::SlotState::Compiling;
             }
-            ctl.inflight.insert(id, (bids.clone(), knobs.clone()));
+            let submit_elapsed = ctl.armed_at.elapsed();
+            ctl.inflight
+                .insert(id, (bids.clone(), knobs.clone(), submit_elapsed));
             ctl.requests += 1;
             ctl.sink.submit(crate::tier::CompileRequest {
                 epoch: ctl.program_epoch,

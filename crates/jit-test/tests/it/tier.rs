@@ -1006,6 +1006,22 @@ mod speed {
         nvm.run().unwrap();
         let never = t.elapsed();
         let never_report = nvm.tier_report().unwrap();
+        // Threshold zero disables the per-op counting lane in this VM while
+        // leaving the controller and completion safepoint installed. That
+        // separates the accounting increment from boundary polling without
+        // changing the implementation under test.
+        let mut cvm = Vm::new();
+        cvm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
+        cvm.enable_tiering_sink(
+            Box::new(super::NeverSink),
+            tier::Config {
+                threshold: 0,
+                ..Default::default()
+            },
+        );
+        let t = Instant::now();
+        cvm.run().unwrap();
+        let cold = t.elapsed();
         vm::bc::jit::flow_probe_reset();
         let upfront = time_it(&program, &sources, |vm| vm.install_bc(j.bodies()));
         let upfront_probe = vm::bc::jit::flow_probe_snapshot();
@@ -1035,9 +1051,10 @@ mod speed {
             .collect::<Vec<_>>()
             .join(" ");
         eprintln!(
-            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  never-compile {never:?} ({:.2}x interp-floor)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {} requests={} inflight={} never-requests={}] flow[tier {} upfront {}]",
+            "{name}: interp {interp:?}  tiered {tiered:?} ({:.2}x)  never-compile {never:?} ({:.2}x interp-floor)  poll-only {cold:?} ({:.2}x untiered)  upfront-jit {upfront:?} ({:.2}x)  [compile total {:?}, {} chunks: {} requests={} inflight={} never-requests={}] flow[tier {} upfront {}]",
             interp.as_secs_f64() / tiered.as_secs_f64(),
             interp.as_secs_f64() / never.as_secs_f64(),
+            interp.as_secs_f64() / cold.as_secs_f64(),
             interp.as_secs_f64() / upfront.as_secs_f64(),
             report.compile_time_total,
             report.compiled.len(),
