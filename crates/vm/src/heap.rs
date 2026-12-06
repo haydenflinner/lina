@@ -637,8 +637,15 @@ impl<'gc> Ctx<'gc> {
         crate::val::DarklyImage(Gc::new(self.mutation, gc_arena::Static(image)))
     }
 
+    /// A tensor's buffer lives outside the arena, and the collector paces itself by how many
+    /// objects it allocates, so each new tensor charges its elements as allocation debt (one
+    /// object per 8 elements, about a box's size in `f32`s). Without the charge a loop of large
+    /// temporaries outruns collection: 4,000 updates of cram-kit's N-Queens fit grew 8.7 GB a
+    /// minute until the host killed it (2026-12-05).
     #[cfg(feature = "tensor")]
     pub fn new_tensor(self, t: crate::tensor::Prim) -> crate::val::Tensor<'gc> {
+        let elems: usize = crate::tensor::dims(&t).iter().product();
+        self.mutation.metrics().adjust_debt(elems as f64 / 8.0);
         crate::val::Tensor(Gc::new(self.mutation, gc_arena::Static(t)))
     }
 

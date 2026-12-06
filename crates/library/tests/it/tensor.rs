@@ -297,3 +297,16 @@ test_fail!(
     // so this fails to unify like `1 == "x"` does.
     "use std::tensor::*; zeros([2])! == \"nope\"",
 );
+
+// -- memory -----------------------------------------------------------------------
+
+/// A loop of large temporary tensors must not outrun collection. Each new tensor charges its
+/// elements as allocation debt (`Mutation::new_tensor`), so the 4,000 dead 256 x 256 temporaries
+/// of this loop are collected along the way. Measured 2026-12-05: 875 live objects at the end
+/// with the charge, 1,328 without it (the arena alone counts each tensor as one small box).
+#[test]
+fn large_temporaries_are_collected() {
+    let src = "use std::tensor::*;\nlet k = 0;\nwhile k < 2000 {\n    let t = zeros([256, 256])! + 1.0;\n    k += 1;\n}\nlet TEST_VALUE = k;";
+    let vm = vm::Vm::execute(src, library::std).expect("compiled");
+    assert!(vm.gc_count() < 1100, "live objects after the loop: {}", vm.gc_count());
+}
