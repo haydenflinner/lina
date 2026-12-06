@@ -1,5 +1,3 @@
-build-lock: still waiting — held by pid 20360 (sh -c cd host/web && npm run wasm:py) since 15:16:20 — 84s, in /Users/wow/orca/workspaces/dsa/densepage
-build-lock: still waiting — held by pid 20360 (sh -c cd host/web && npm run wasm:py) since 15:16:20 — 143s, in /Users/wow/orca/workspaces/dsa/densepage
 op counts (7602160 total):
        2400265   31.57%  ModIntImm
        2000265   26.31%  AddIntImm
@@ -110,4 +108,6 @@ op counts (7602160 total):
              0    0.00%  StrNe
 MIMAS_TIER=hot: 1/250 chunks cover 99% of 7602160 ops
 MIMAS_TIER: 249/250 bodies thin
-aot-compile trips_query frontend_ms=82.024 profile_ms=199.604 emit_ms=23.545 lower_ms=927.284 link_ms=562.345 total_ms=1808.723 obj_bytes=349808 chunks=250
+ld: warning: object file (/Users/wow/orca/workspaces/dsa/jitbench/mimas/target/release/libmimas_natrt.a[155](722728aa2236e4a5-blake3_neon.o)) was built for newer 'macOS' version (26.4) than being linked (26.0)
+ld: warning: object file (/Users/wow/orca/workspaces/dsa/jitbench/mimas/target/release/libmimas_natrt.a[180](2759c6e58623ef3d-aarch_aapcs64.o)) was built for newer 'macOS' version (26.4) than being linked (26.0)
+aot-compile trips_query frontend_ms=87.661 profile_ms=215.344 emit_ms=25.739 lower_ms=980.147 link_ms=975.602 total_ms=2300.243 obj_bytes=349808 chunks=250

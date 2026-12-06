@@ -15,3 +15,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
+
+[features]
+default = []
+dataframe = ["vm/dataframe"]
+darkly = ["vm/darkly"]
+tensor = ["vm/tensor"]
