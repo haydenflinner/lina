@@ -215,6 +215,107 @@ let TEST_VALUE = churn(1800);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
+/// Dirty-writeback control-flow torture: scalar registers are written on one
+/// side of nested branches but not the other, across helper calls inside and
+/// outside those branches. A merge may keep a register dirty even when one
+/// predecessor synchronized it; a later boundary must still write exactly the
+/// live image. The values are chosen so a stale shadow changes the result.
+#[test]
+fn tier_dirty_writeback_control_flow_torture() {
+    let source = "
+fn churn(n: int) -> int {
+    let x = 7;
+    let y = 11;
+    let z = 3;
+    let w = 5;
+    let arr = [0];
+    for i in n {
+        arr.push(z);
+        if i mod 2 == 0 {
+            x = (x + i + 1) mod 101;
+            arr.push(y);
+            if i mod 4 == 0 {
+                w = (w + x) mod 59;
+                arr.push(w);
+            } else {
+                arr.push(z);
+            }
+        } else {
+            y = (y + i + 2) mod 103;
+            if i mod 3 == 0 {
+                arr.push(y);
+            }
+        }
+        if i mod 5 == 0 {
+            z = (z + y) mod 97;
+        }
+        arr.push(x + y + z + w);
+    }
+    x * 1000000 + y * 10000 + z * 100 + w + arr[0]
+}
+let TEST_VALUE = churn(900);
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = tiered_vm(&program, &sources, 96);
+    assert!(vm.run().is_ok(), "tiered dirty-control torture errored");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(!report.compiled.is_empty(), "nothing tiered up");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// A pause is a host-visible memory boundary. A register dirtied immediately
+/// before the native `pause()` call must be in the snapshot, while registers
+/// left clean across helper calls must already have been exact in memory.
+/// Restoring the tiered snapshot into the interpreter proves the snapshot saw
+/// the same register image the unconditional writeback would have produced.
+#[test]
+fn tier_dirty_writeback_snapshot_boundary() {
+    let source = "
+fn churn(n: int) -> int {
+    let clean_a = 17;
+    let clean_b = 23;
+    let x = 1;
+    let arr = [0];
+    for i in n {
+        arr.push(clean_a);
+        arr.push(clean_b);
+        if i mod 2 == 0 {
+            x = (x + i) mod 251;
+        }
+        if i == 420 {
+            x = x + 19;
+            pause();
+        }
+    }
+    x * 1000 + clean_a + clean_b + arr[0]
+}
+let TEST_VALUE = churn(800);
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+
+    let mut vm = tiered_vm(&program, &sources, 64);
+    assert!(!vm.run_frame().unwrap(), "tiered run did not pause");
+    let report = vm.tier_report().unwrap();
+    assert!(
+        !report.compiled.is_empty(),
+        "the pause happened before the loop tiered"
+    );
+    let snap = vm.snapshot().expect("snapshot at pause boundary");
+    assert!(vm.run_frame().unwrap(), "tiered run did not finish");
+    let tiered_tail = vm.resolve_name("TEST_VALUE");
+    assert_eq!(tiered_tail, want);
+
+    let mut plain = Vm::new();
+    plain.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    assert!(!plain.run_frame().unwrap(), "interpreter run did not pause");
+    plain.restore(&snap).expect("restore tiered snapshot");
+    assert!(plain.run_frame().unwrap(), "restored run did not finish");
+    assert_eq!(plain.resolve_name("TEST_VALUE"), want);
+}
+
 /// Mutually recursive functions in different chunks: whichever compiles
 /// first bakes a table in which the other is still null, so its calls
 /// ride `Flow::Call` through the driver until the callee tiers too —
@@ -671,6 +772,29 @@ mod speed {
             }
             let TEST_VALUE = s;",
             4096,
+        );
+        compare(
+            "helper_dense",
+            "fn dense(n: int) -> int {
+                let c0 = 1; let c1 = 2; let c2 = 3; let c3 = 4;
+                let c4 = 5; let c5 = 6; let c6 = 7; let c7 = 8;
+                let z = 0.5;
+                let acc = 0;
+                let arr = [0];
+                for i in n {
+                    arr.push(c0);
+                    arr.push(c1);
+                    arr.push(c2);
+                    arr.push(c3);
+                    arr.push(c4);
+                    arr.push(c5);
+                    if i mod 64 == 0 { acc += 1; }
+                }
+                if z * 2.0 > 0.5 { acc += 1; }
+                acc + c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + arr[0]
+            }
+            let TEST_VALUE = dense(30000);",
+            1024,
         );
     }
 }

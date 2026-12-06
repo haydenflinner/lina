@@ -23,10 +23,10 @@
 //! helper calls, inlined calls — routes through FLUSH so the window is
 //! authoritative exactly when the interpreter contract needs it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::H;
-use compile::{AccessKind, BlockTarget, Constant, Decode, Op, OpFormatPart, Reg};
+use compile::{AccessKind, BlockTarget, Constant, Decode, Op, Reg};
 use cranelift_codegen::{
     Context,
     ir::{
@@ -348,6 +348,199 @@ fn cap_shadows(sh: &mut Sh, cap: Option<usize>) {
     sh.float.retain(|r| keep.contains(&(*r, false)));
 }
 
+
+/// Compile-time dirtiness as a bitset over register indexes. A set bit means
+/// the register's memory slot may be stale because a scalar shadow write has
+/// happened since the last synchronization boundary. The lattice is the
+/// dirty-may union: control-flow merges union sets, while a boundary every
+/// continuation crosses clears them.
+#[derive(Clone, PartialEq, Eq)]
+struct Dirty {
+    bits: Vec<u64>,
+}
+
+impl Dirty {
+    fn new(nregs: u32) -> Self {
+        Self {
+            bits: vec![0; (nregs as usize).div_ceil(64)],
+        }
+    }
+
+    fn set(&mut self, r: u32) {
+        self.bits[(r / 64) as usize] |= 1u64 << (r % 64);
+    }
+
+    fn contains(&self, r: u32) -> bool {
+        self.bits
+            .get((r / 64) as usize)
+            .is_some_and(|w| (w & (1u64 << (r % 64))) != 0)
+    }
+
+    /// Union `other` into `self`; returns whether anything changed.
+    fn union_with(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (a, b) in self.bits.iter_mut().zip(&other.bits) {
+            let n = *a | *b;
+            changed |= n != *a;
+            *a = n;
+        }
+        changed
+    }
+}
+
+fn shadowed(sh: &Sh, r: u32) -> bool {
+    sh.int.contains(&r) || sh.float.contains(&r)
+}
+
+/// Registers this op may write through a scalar shadow without writing the
+/// memory slot immediately. Memory-and-shadow-together writes (typed-list
+/// reads, helper-result refreshes) are synchronization-preserving and are not
+/// dirty writes. Compare/branch destinations are dynamically typed and stay
+/// outside the shadow sets by `analyze`.
+fn dirty_writes(op: &Op, sh: &Sh, nregs: u32) -> Dirty {
+    let mut out = Dirty::new(nregs);
+    let mut put = |r: Reg| {
+        let r = r.index() as u32;
+        if shadowed(sh, r) {
+            out.set(r);
+        }
+    };
+    match op {
+        Op::Move { dst, .. }
+        | Op::Len { dst, .. }
+        | Op::ToFloat { dst, .. }
+        | Op::Sqrt { dst, .. }
+        | Op::Call { dst, .. }
+        | Op::CallDirect { dst, .. }
+        | Op::AddInt { dst, .. }
+        | Op::SubInt { dst, .. }
+        | Op::MultInt { dst, .. }
+        | Op::ModInt { dst, .. }
+        | Op::AddIntImm { dst, .. }
+        | Op::SubIntImm { dst, .. }
+        | Op::MultIntImm { dst, .. }
+        | Op::ModIntImm { dst, .. }
+        | Op::AddFloat { dst, .. }
+        | Op::SubFloat { dst, .. }
+        | Op::MultFloat { dst, .. }
+        | Op::DivFloat { dst, .. }
+        | Op::AddFloatImm { dst, .. }
+        | Op::SubFloatImm { dst, .. }
+        | Op::MultFloatImm { dst, .. }
+        | Op::ModFloatImm { dst, .. } => put(*dst),
+        Op::LoadConst { dst, constant } => {
+            if matches!(constant, Constant::Int(_) | Constant::Float(_)) {
+                put(*dst);
+            }
+        }
+        Op::ForNext { idx, .. } => put(*idx),
+        _ => {}
+    }
+    out
+}
+
+/// True when every normal continuation of this op crossed a boundary that
+/// first wrote the dirty shadow image back to memory. Inline fast/slow pairs
+/// are deliberately false: the slow helper synchronizes, but the fast path
+/// bypasses it, so their merge may not clear anything.
+fn syncs_on_every_continuation(op: &Op) -> bool {
+    match op {
+        Op::Format { .. }
+        | Op::StrEq { .. }
+        | Op::StrNe { .. }
+        | Op::NewArray { .. }
+        | Op::NewDict { .. }
+        | Op::NewInstance { .. }
+        | Op::NewClosure { .. }
+        | Op::Push { .. }
+        | Op::Insert { .. }
+        | Op::In { .. }
+        | Op::IsInstance { .. }
+        | Op::IsRaised { .. }
+        | Op::UnwrapRaised { .. }
+        | Op::Unwrap { .. }
+        | Op::UnwrapUnit { .. }
+        | Op::Len { .. }
+        | Op::Bin { .. }
+        | Op::Unary { .. }
+        | Op::CallNative { .. }
+        | Op::Call { .. }
+        | Op::CallDirect { .. }
+        | Op::Switch { .. } => true,
+        Op::LoadConst { constant, .. } => matches!(
+            constant,
+            Constant::Str(_) | Constant::Array(_) | Constant::Dec(_)
+        ),
+        Op::GetIndex { kind, .. } | Op::GetField { kind, .. } => {
+            *kind != AccessKind::Direct
+        }
+        _ => false,
+    }
+}
+
+fn falls_through(op: &Op) -> bool {
+    !matches!(
+        op,
+        Op::Jump { .. } | Op::Switch { .. } | Op::Return { .. } | Op::Panic {} | Op::Raise { .. }
+    )
+}
+
+/// Forward dirty-may dataflow over the decoded body. `out[i]` is the set of
+/// shadowed registers whose memory slots may be stale when op `i` starts.
+/// Entry starts clean because the body reloads shadows from authoritative
+/// memory; a batch re-entry does the same. Shared cold exits still flush
+/// unconditionally because they merge many unlike program points.
+fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh, nregs: u32) -> Vec<Dirty> {
+    let n = ops.len();
+    let writes: Vec<Dirty> = ops
+        .iter()
+        .map(|(_, op)| dirty_writes(op, sh, nregs))
+        .collect();
+    let sync: Vec<bool> = ops.iter().map(|(_, op)| syncs_on_every_continuation(op)).collect();
+    let off2idx: HashMap<usize, usize> =
+        ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
+    let mut succs: Vec<Vec<usize>> = Vec::with_capacity(n);
+    for (i, (_, op)) in ops.iter().enumerate() {
+        let mut out = Vec::new();
+        if falls_through(op) && i + 1 < n {
+            out.push(i + 1);
+        }
+        for target in op.targets() {
+            let BlockTarget::ByteOffset(off) = target else {
+                panic!("unresolved BlockTarget in dirty analysis")
+            };
+            if let Some(j) = off2idx.get(&off) {
+                out.push(*j);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        succs.push(out);
+    }
+
+    let mut input = vec![Dirty::new(nregs); n];
+    let mut queue: VecDeque<usize> = (0..n).collect();
+    let mut queued = vec![true; n];
+    while let Some(i) = queue.pop_front() {
+        queued[i] = false;
+        let mut out = if sync[i] {
+            writes[i].clone()
+        } else {
+            input[i].clone()
+        };
+        if !sync[i] {
+            out.union_with(&writes[i]);
+        }
+        for &j in &succs[i] {
+            if input[j].union_with(&out) && !queued[j] {
+                queued[j] = true;
+                queue.push_back(j);
+            }
+        }
+    }
+    input
+}
+
 /// Immutable body-wide values: the `BodyFn` env pointer, the fields loaded
 /// out of it once at entry, plus pointers hoisted into stable cells (the
 /// cells live in `State`/`ThreadState`, stable for the call).
@@ -445,6 +638,11 @@ struct Em<'a> {
     slot_c: StackSlot,
     count_native: bool,
     flush_sites: usize,
+    /// Per-op-entry dirty sets from `dirty_analysis`.
+    dirty_in: &'a [Dirty],
+    /// Dense op index currently being emitted. Shared exits are emitted
+    /// outside op emission and use `flush_all_seq` instead.
+    cur_op: usize,
 }
 
 impl Em<'_> {
@@ -618,6 +816,20 @@ impl Em<'_> {
     /// loaded — a `select` per field instead of a branch per reg.
     fn flush_seq(&mut self) {
         self.flush_sites += 1;
+        let dirty = self.dirty_in[self.cur_op].clone();
+        self.flush_selected(Some(&dirty));
+    }
+
+    /// The unconditional form, kept for shared cold exits whose incoming
+    /// control-flow edges carry unlike dirty states.
+    fn flush_all_seq(&mut self) {
+        self.flush_sites += 1;
+        self.flush_selected(None);
+    }
+
+    /// Emit writeback for a dirty set; `None` is the unconditional form.
+    fn flush_selected(&mut self, dirty: Option<&Dirty>) {
+        let unconditional = dirty.is_none();
         let mut ints: Vec<u32> = self.sh.int.iter().copied().collect();
         ints.sort_unstable();
         let mut floats: Vec<u32> = self.sh.float.iter().copied().collect();
@@ -628,6 +840,9 @@ impl Em<'_> {
         let regs = self.regs();
         let tint = self.tconst(self.lyt.t_int);
         for r in ints {
+            if !unconditional && !dirty.unwrap().contains(r) {
+                continue;
+            }
             let (sv, ok) = self.v.int[&r];
             let okv = self.fb.use_var(ok);
             let v = self.fb.use_var(sv);
@@ -641,6 +856,9 @@ impl Em<'_> {
         }
         let tflt = self.tconst(self.lyt.t_float);
         for r in floats {
+            if !unconditional && !dirty.unwrap().contains(r) {
+                continue;
+            }
             let (sv, ok) = self.v.float[&r];
             let okv = self.fb.use_var(ok);
             let v = self.fb.use_var(sv);
@@ -1099,6 +1317,7 @@ pub(crate) fn emit_body(
     let span = end - chunk_off;
     let mut sh = analyze(&ops, chunk.regs as u32);
     cap_shadows(&mut sh, shadow_cap);
+    let dirty_in = dirty_analysis(&ops, &sh, chunk.regs as u32);
 
     // ip2idx blob: u32 dense index per byte of this chunk's span, MAX elsewhere
     let map_data = {
@@ -1269,6 +1488,8 @@ pub(crate) fn emit_body(
         slot_c: StackSlot::from_u32(0),
         count_native,
         flush_sites: 0,
+        dirty_in: &dirty_in,
+        cur_op: 0,
     };
     let mk_slot = |fb: &mut FunctionBuilder, size: u32| {
         fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3))
@@ -1408,7 +1629,7 @@ pub(crate) fn emit_body(
 
     em.fb.switch_to_block(enext);
     em.settle_seq();
-    em.flush_seq();
+    em.flush_all_seq();
     let ip = em.fb.use_var(v_cur_ip);
     em.store_ip(ip);
     let br = em.iconst(BODYRET_NEXT as i64);
@@ -1416,7 +1637,7 @@ pub(crate) fn emit_body(
 
     em.fb.switch_to_block(eoof);
     em.settle_seq();
-    em.flush_seq();
+    em.flush_all_seq();
     let ip = em.fb.use_var(v_cur_ip);
     em.store_opip(ip);
     let br = em.iconst((BODYRET_ERR_BASE + ERR_OOF as u64) as i64);
@@ -1424,7 +1645,7 @@ pub(crate) fn emit_body(
 
     em.fb.switch_to_block(estep);
     em.settle_seq();
-    em.flush_seq();
+    em.flush_all_seq();
     let ip = em.fb.use_var(v_cur_ip);
     em.store_ip(ip);
     em.store_opip(ip);
@@ -1457,7 +1678,7 @@ pub(crate) fn emit_body(
 
     em.fb.switch_to_block(eerr);
     em.settle_seq();
-    em.flush_seq();
+    em.flush_all_seq();
     let ip = em.fb.use_var(v_cur_ip);
     em.store_opip(ip);
     let kk = em.fb.use_var(v_ekind);
@@ -1511,6 +1732,7 @@ impl Em<'_> {
     /// One op block: the driver's per-op bookkeeping as a batched-quota gate
     /// (bcgen's `gateq!`/`gatep!`), then semantics.
     fn emit_op(&mut self, i: usize, off: usize, next: usize, op: &Op) {
+        self.cur_op = i;
         self.fb.switch_to_block(self.blocks[i]);
         let (_cont, tramp) = self.gate(i, off);
         self.semantics(i, off, next, op);
@@ -1562,20 +1784,12 @@ impl Em<'_> {
                 self.fb.ins().brif(hit, tb, &[], fb, &[]);
             }
             Op::Switch { .. } => self.estep(),
-            Op::Format { parts, .. } => {
-                // selective materialization instead of `flush_seq` — only the
-                // value parts' regs are read by `mj_format`. `dst` is `W::Dyn`
-                // (never shadowed) so the helper's `regs[dst]` store needs no
-                // `refresh_shadow`.
-                let mut seen: Vec<usize> = Vec::new();
-                for part in parts {
-                    if let OpFormatPart::Value(r) = part
-                        && !seen.contains(&r.index())
-                    {
-                        seen.push(r.index());
-                        self.val_ptr(r.index() as u32);
-                    }
-                }
+            Op::Format { .. } => {
+                // `mj_format` can return through `out`, so this is an
+                // observable boundary for the whole frame, not only for the
+                // value parts it reads. Dirty writeback covers exactly the
+                // registers whose memory image may be stale.
+                self.flush_seq();
                 self.mark_op(off, next);
                 let (regs, o) = (self.regs(), self.iconst(off as i64));
                 let k = self
