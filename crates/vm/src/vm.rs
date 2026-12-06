@@ -1994,6 +1994,71 @@ fn unwind_cleanups<'gc>(
     ctx.state().unwinding_cleanup.set(nested);
 }
 
+struct HotSegment {
+    counts: *mut u64,
+    dirty: *const std::cell::Cell<bool>,
+    threshold: u64,
+    body: usize,
+    fuel0: usize,
+    fuel: *const usize,
+}
+
+impl HotSegment {
+    fn new(hot: &crate::tier::Hot, body: usize, fuel: *const usize) -> Self {
+        let threshold = hot.threshold.get();
+        let counts = {
+            let mut counts = hot.counts.borrow_mut();
+            if counts.is_empty() || threshold == 0 {
+                std::ptr::null_mut()
+            } else {
+                counts.as_mut_ptr()
+            }
+        };
+        HotSegment {
+            counts,
+            dirty: &hot.dirty,
+            threshold,
+            body,
+            fuel0: unsafe { *fuel },
+            fuel,
+        }
+    }
+
+    #[inline(always)]
+    fn rearm(&mut self, body: usize, fuel: usize) {
+        self.body = body;
+        self.fuel0 = fuel;
+    }
+
+    #[inline(always)]
+    fn flush(&mut self, fuel: usize) {
+        if self.counts.is_null() {
+            return;
+        }
+        let ops = self.fuel0.saturating_sub(fuel) as u64;
+        self.fuel0 = fuel;
+        if ops == 0 {
+            return;
+        }
+        unsafe {
+            let slot = self.counts.add(self.body);
+            let old = slot.read();
+            let new = old.saturating_add(ops);
+            slot.write(new);
+            if old < self.threshold && new >= self.threshold {
+                (*self.dirty).set(true);
+            }
+        }
+    }
+}
+
+impl Drop for HotSegment {
+    fn drop(&mut self) {
+        let fuel = unsafe { *self.fuel };
+        self.flush(fuel);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_dispatch_inner<'gc>(
     ctx: Ctx<'gc>,
@@ -2040,18 +2105,11 @@ fn run_dispatch_inner<'gc>(
         bodies: bc.map(|t| t.as_ptr()).unwrap_or(std::ptr::null()),
         tier_native_counts,
     };
-    // Tiering hotness (see `crate::tier`): read once per dispatch entry —
-    // the counter vec never resizes mid-dispatch, so an empty check here
-    // keeps the untiered path at one branch per batch. 0 means inert: no
-    // real threshold is 0, since a chunk compiles on *reaching* it.
-    let tier_threshold = {
-        let hot = &ctx.state().tier_hot;
-        if hot.counts.borrow().is_empty() {
-            0
-        } else {
-            hot.threshold.get()
-        }
-    };
+    let mut hot = HotSegment::new(
+        &ctx.state().tier_hot,
+        thread.frames.last().unwrap().chunk.index(),
+        &fuel,
+    );
     loop {
         // Cooperative pause (`yield_frame` and friends) — the native set
         // `State::paused` rather than touching the thread, which the
@@ -2123,7 +2181,7 @@ fn run_dispatch_inner<'gc>(
                 // driver state; the BodyFn contract requires `*env.out` to be
                 // written before returning BODYRET_MEMORY. Move the written value
                 // out, then reseed the slot without dropping the moved value.
-                unsafe {
+                let res = unsafe {
                     let word = f(&body_env);
                     if word == crate::bc::BODYRET_MEMORY {
                         #[cfg(feature = "flow-probe")]
@@ -2139,25 +2197,13 @@ fn run_dispatch_inner<'gc>(
                     } else {
                         crate::bc::bodyret_fast(word).expect("nonzero body result decodes")
                     }
-                }
+                };
+                hot.rearm(thread.frames.last().unwrap().chunk.index(), fuel);
+                res
             }
             None => {
                 fuel -= 1;
                 thread.ops_left -= 1;
-                // one op of self-time for the top frame's chunk — the
-                // hotness profile tiering compiles from. The borrow ends
-                // with the block: `step_one` may re-enter dispatch (an
-                // injected call, a generator) and must never meet it live.
-                if tier_threshold != 0 {
-                    let idx = thread.frames.last().unwrap().chunk.index();
-                    let hot = &ctx.state().tier_hot;
-                    let mut counts = hot.counts.borrow_mut();
-                    let c = &mut counts[idx];
-                    *c = c.saturating_add(1);
-                    if *c == tier_threshold {
-                        hot.dirty.set(true);
-                    }
-                }
                 #[cfg(feature = "op-count")]
                 {
                     op_count::COUNTS[code.bytes[op_ip] as usize]
@@ -2337,9 +2383,11 @@ fn run_dispatch_inner<'gc>(
                 };
                 let caller_chunk = thread.frames.last().unwrap().chunk.index() as u32;
                 trace.call(caller_chunk, body.index() as u32);
+                hot.flush(fuel);
                 if let Err(kind) = enter_call(thread, code, chunks, body, dst, &args, captures) {
                     Err(Error::msg(locate(kind, op_ip, thread, chunks, sources)))?;
                 }
+                hot.rearm(body.index(), fuel);
                 trace.push_frame(caller_chunk, body.index() as u32);
                 (regs_ptr, regs_len) = window(thread, chunks);
             }
@@ -2348,10 +2396,12 @@ fn run_dispatch_inner<'gc>(
                     thread.frames.last_mut().unwrap().ip = code.ip;
                     return Ok(true);
                 }
+                hot.flush(fuel);
                 let popped = thread.frames.pop().unwrap();
                 trace.pop_frame(popped.chunk.index() as u32);
                 thread.regs.truncate(popped.base);
                 let caller = thread.frames.last().unwrap();
+                hot.rearm(caller.chunk.index(), fuel);
                 code.ip = caller.ip;
                 let caller_base = caller.base;
                 thread.regs[caller_base + popped.return_reg as usize] = value;

@@ -225,6 +225,61 @@ fn tier_up_mid_run() {
     assert_eq!(report.total_ops, report.interpreted_ops + report.native_ops);
 }
 
+#[test]
+fn hot_counts_match_trace_exactly_across_calls() {
+    let source = "
+fn even(n: int) -> int { if n == 0 { 0 } else { odd(n - 1) + 1 } }
+fn odd(n: int) -> int { if n == 0 { 0 } else { even(n - 1) + 1 } }
+let r = 0;
+for i in 20 { r = (r + even(80)) mod 1000; }
+let TEST_VALUE = r;
+";
+    let (program, sources) = parts(source);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(NeverSink),
+        tier::Config {
+            threshold: u32::MAX,
+            ..Default::default()
+        },
+    );
+    vm.run().unwrap();
+    let report = vm.tier_report().unwrap();
+
+    let mut ranges: Vec<(usize, usize, usize)> = vm
+        .trace_map()
+        .into_iter()
+        .map(|chunk| (chunk.offset as usize, usize::MAX, chunk.body))
+        .collect();
+    ranges.sort_unstable();
+    for i in 0..ranges.len() {
+        if let Some(&(next, _, _)) = ranges.get(i + 1) {
+            ranges[i].1 = next;
+        }
+    }
+    let mut independent = vec![0; report.counts.len()];
+    let (flat, _) = vm.trace_take();
+    for hit in flat.chunks_exact(2) {
+        let ip = hit[0] as usize;
+        let (_, _, body) = ranges
+            .iter()
+            .copied()
+            .find(|(start, end, _)| ip >= *start && ip < *end)
+            .expect("trace hit belongs to a chunk");
+        independent[body] += hit[1] as u64;
+    }
+    assert_eq!(report.counts, independent);
+    assert!(
+        independent.iter().filter(|n| **n > 0).count() > 2,
+        "the fixture did not spread ops across entry, outer and helper: {independent:?}"
+    );
+    assert!(
+        independent.iter().any(|n| *n > 1024),
+        "the fixture did not cross a FUEL batch: {independent:?}"
+    );
+}
+
 /// Everything the interpreter does must still be exactly what it does —
 /// the tiered lane and the never-tiered lane agree on `TEST_VALUE`, the
 /// `keep` log and the error outcome, on a fixture that exercises more
@@ -1006,10 +1061,10 @@ mod speed {
         nvm.run().unwrap();
         let never = t.elapsed();
         let never_report = nvm.tier_report().unwrap();
-        // Threshold zero disables the per-op counting lane in this VM while
+        // Threshold zero disables the hotness accounting lane in this VM while
         // leaving the controller and completion safepoint installed. That
-        // separates the accounting increment from boundary polling without
-        // changing the implementation under test.
+        // separates counter settlement from boundary polling without changing
+        // the implementation under test.
         let mut cvm = Vm::new();
         cvm.load_prebuilt(program.clone(), sources.clone(), super::natives::install);
         cvm.enable_tiering_sink(

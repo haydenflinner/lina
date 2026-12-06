@@ -5,11 +5,13 @@
 //!
 //! # How the pieces fit
 //!
-//! - **Hotness detection** lives in the dispatch loop's interpreted lane: one saturating increment
-//!   of the top frame's per-chunk counter per op (the same cost shape as the `Trace` fixture's
-//!   per-op tick, which is already unconditional). Compiled bodies never increment those hotness
-//!   counters — they no longer dispatch per op, and they are already native. They do settle a
-//!   separate post-tier-up op count for the economics report.
+//! - **Hotness detection** lives in the dispatch loop's interpreted lane: the dispatch batch's
+//!   existing fuel countdown measures a contiguous interpreted segment in one body, and the
+//!   segment settles into that body's saturating counter when the body changes or the dispatch
+//!   exits. Counts remain exact interpreted-op counts, but tight loops pay no counter memory
+//!   traffic per op. Compiled bodies never increment those hotness counters — they no longer
+//!   dispatch per op, and they are already native. They do settle a separate post-tier-up op
+//!   count for the economics report.
 //! - **The trigger** is a batch boundary. `run`/`run_frame` dispatch in FUEL-sized batches; between
 //!   batches the Vm scans the counters (only when the dirty flag says one crossed). It does not
 //!   compile in the scan. It builds a [`CompileRequest`] — owned, immutable plain data — and
@@ -40,10 +42,11 @@
 //!
 //! Tiering is opt-in ([`Vm::enable_tiering`](crate::Vm::enable_tiering) for an
 //! inline compiler, [`Vm::enable_tiering_sink`](crate::Vm::enable_tiering_sink)
-//! for a host compile mechanism). With no compiler installed the counting is a
-//! branch on an empty vec per dispatch entry. Programs containing generators
-//! are inert: `install_bc` refuses them (the compiled dynamic-call cache cannot
-//! tell a generator's register stack apart), so the controller never starts.
+//! for a host compile mechanism). With no compiler installed the counter
+//! pointer is null, so no interpreted op pays hotness work. Programs
+//! containing generators are inert: `install_bc` refuses them (the compiled
+//! dynamic-call cache cannot tell a generator's register stack apart), so
+//! the controller never starts.
 //!
 //! # Epochs and staleness
 //!
@@ -75,13 +78,14 @@ use crate::bc::BodyFn;
 /// through `ctx`. All plain data — no `Gc` pointers.
 #[derive(Clone, Default)]
 pub struct Hot {
-    /// Ops executed per chunk, indexed by `BodyId`. Empty when tiering is
-    /// inert (no compiler, or no program loaded since enabling) — the
-    /// dispatch loop reads emptiness once per entry, so an untiered VM
-    /// pays one branch per batch. Saturating: a chunk that never tiers
-    /// cannot overflow. The `RefCell` borrow is held only for the
-    /// increment — the `Trace::tick` discipline, because a nested dispatch
-    /// (generators, cleanups) must never meet a live borrow.
+    /// Exact interpreted ops executed per chunk, indexed by `BodyId`. Empty
+    /// when tiering is inert (no compiler, or no program loaded since
+    /// enabling) — the dispatch loop then carries a null counter pointer and
+    /// its segment settles are no-ops. Saturating: a chunk that never tiers
+    /// cannot overflow. The `RefCell` borrow is held only long enough to
+    /// capture the stable vector pointer at dispatch entry — the vector never
+    /// resizes during one loaded program, and a nested dispatch (generators,
+    /// cleanups) must never meet a live borrow.
     pub(crate) counts: RefCell<Vec<u64>>,
     /// Ops executed after tier-up per chunk. Compiled bodies write this
     /// through a raw pointer in `BodyEnv`; the vector length is fixed for
