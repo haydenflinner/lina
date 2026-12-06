@@ -348,7 +348,6 @@ fn cap_shadows(sh: &mut Sh, cap: Option<usize>) {
     sh.float.retain(|r| keep.contains(&(*r, false)));
 }
 
-
 /// Compile-time dirtiness as a bitset over register indexes. A set bit means
 /// the register's memory slot may be stale because a scalar shadow write has
 /// happened since the last synchronization boundary. The lattice is the
@@ -397,8 +396,8 @@ fn shadowed(sh: &Sh, r: u32) -> bool {
 /// reads, helper-result refreshes) are synchronization-preserving and are not
 /// dirty writes. Compare/branch destinations are dynamically typed and stay
 /// outside the shadow sets by `analyze`.
-fn dirty_writes(op: &Op, sh: &Sh, nregs: u32) -> Dirty {
-    let mut out = Dirty::new(nregs);
+fn dirty_writes(op: &Op, sh: &Sh, domain: u32) -> Dirty {
+    let mut out = Dirty::new(domain);
     let mut put = |r: Reg| {
         let r = r.index() as u32;
         if shadowed(sh, r) {
@@ -485,16 +484,24 @@ fn falls_through(op: &Op) -> bool {
     )
 }
 
-/// Forward dirty-may dataflow over the decoded body. `out[i]` is the set of
-/// shadowed registers whose memory slots may be stale when op `i` starts.
+/// Forward dirty-may dataflow over the decoded body. The returned entry for
+/// op `i` is the set of shadowed registers whose memory slots may be stale
+/// when op `i` starts.
 /// Entry starts clean because the body reloads shadows from authoritative
 /// memory; a batch re-entry does the same. Shared cold exits still flush
 /// unconditionally because they merge many unlike program points.
-fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh, nregs: u32) -> Vec<Dirty> {
+fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh) -> Vec<Dirty> {
+    let domain = sh
+        .int
+        .iter()
+        .chain(sh.float.iter())
+        .max()
+        .map(|r| r + 1)
+        .unwrap_or(0);
     let n = ops.len();
     let writes: Vec<Dirty> = ops
         .iter()
-        .map(|(_, op)| dirty_writes(op, sh, nregs))
+        .map(|(_, op)| dirty_writes(op, sh, domain))
         .collect();
     let sync: Vec<bool> = ops.iter().map(|(_, op)| syncs_on_every_continuation(op)).collect();
     let off2idx: HashMap<usize, usize> =
@@ -518,7 +525,7 @@ fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh, nregs: u32) -> Vec<Dirty> {
         succs.push(out);
     }
 
-    let mut input = vec![Dirty::new(nregs); n];
+    let mut input = vec![Dirty::new(domain); n];
     let mut queue: VecDeque<usize> = (0..n).collect();
     let mut queued = vec![true; n];
     while let Some(i) = queue.pop_front() {
@@ -816,8 +823,8 @@ impl Em<'_> {
     /// loaded — a `select` per field instead of a branch per reg.
     fn flush_seq(&mut self) {
         self.flush_sites += 1;
-        let dirty = self.dirty_in[self.cur_op].clone();
-        self.flush_selected(Some(&dirty));
+        let dirty_in = self.dirty_in;
+        self.flush_selected(Some(&dirty_in[self.cur_op]));
     }
 
     /// The unconditional form, kept for shared cold exits whose incoming
@@ -1317,7 +1324,7 @@ pub(crate) fn emit_body(
     let span = end - chunk_off;
     let mut sh = analyze(&ops, chunk.regs as u32);
     cap_shadows(&mut sh, shadow_cap);
-    let dirty_in = dirty_analysis(&ops, &sh, chunk.regs as u32);
+    let dirty_in = dirty_analysis(&ops, &sh);
 
     // ip2idx blob: u32 dense index per byte of this chunk's span, MAX elsewhere
     let map_data = {
