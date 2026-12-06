@@ -643,6 +643,7 @@ impl Vm {
                                 shadow_ints: shape.shadow_ints,
                                 shadow_floats: shape.shadow_floats,
                                 flush_sites: shape.flush_sites,
+                                flush_entries: shape.flush_entries,
                                 name: self.chunk_names.get(&r.bid).cloned(),
                                 source,
                                 source_file,

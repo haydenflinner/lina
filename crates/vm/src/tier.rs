@@ -120,6 +120,8 @@ pub struct Shape {
     pub shadow_floats: usize,
     /// Observable boundaries where the emitter writes shadows back.
     pub flush_sites: usize,
+    /// Scalar writeback entries emitted across those sites.
+    pub flush_entries: usize,
 }
 
 /// One compiled chunk: the body fn to install, plus the owner of its code
@@ -240,6 +242,8 @@ pub struct CompiledRecord {
     pub shadow_floats: usize,
     /// Observable boundaries where the emitter writes shadows back.
     pub flush_sites: usize,
+    /// Scalar writeback entries emitted across those sites.
+    pub flush_entries: usize,
     /// Best source name the program table can prove, if any.
     pub name: Option<String>,
     /// First real source location in the chunk, when one exists.

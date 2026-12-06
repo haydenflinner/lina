@@ -690,7 +690,7 @@ mod speed {
             .iter()
             .map(|r| {
                 format!(
-                    "b{} {:?}/{}B ops={} regs={} shadow={}/{} flush={} frozen={} native={}",
+                    "b{} {:?}/{}B ops={} regs={} shadow={}/{} flush={}/{} frozen={} native={}",
                     r.body.index(),
                     r.compile_time,
                     r.code_size,
@@ -699,6 +699,7 @@ mod speed {
                     r.shadow_ints,
                     r.shadow_floats,
                     r.flush_sites,
+                    r.flush_entries,
                     report.counts.get(r.body.index()).copied().unwrap_or(0),
                     report
                         .native_counts

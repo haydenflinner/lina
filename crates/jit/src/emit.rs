@@ -518,7 +518,7 @@ fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh) -> Vec<Dirty> {
     while let Some(i) = queue.pop_front() {
         queued[i] = false;
         let mut out = if sync[i] {
-            writes[i].clone()
+            writes[i]
         } else {
             input[i].clone()
         };
@@ -632,6 +632,8 @@ struct Em<'a> {
     slot_c: StackSlot,
     count_native: bool,
     flush_sites: usize,
+    /// Scalar writeback entries emitted across those sites.
+    flush_entries: usize,
     /// Per-op-entry dirty sets from `dirty_analysis`.
     dirty_in: &'a [Dirty],
     /// Dense op index currently being emitted. Shared exits are emitted
@@ -833,6 +835,7 @@ impl Em<'_> {
         if ints.is_empty() && floats.is_empty() {
             return;
         }
+        self.flush_entries += ints.len() + floats.len();
         let regs = self.regs();
         let tint = self.tconst(self.lyt.t_int);
         for r in ints {
@@ -1266,6 +1269,7 @@ pub(crate) struct EmitShape {
     pub(crate) shadow_ints: usize,
     pub(crate) shadow_floats: usize,
     pub(crate) flush_sites: usize,
+    pub(crate) flush_entries: usize,
 }
 
 /// Compile `chunks[body]` into `ctx.func` and define it as `own_id`.
@@ -1478,6 +1482,7 @@ pub(crate) fn emit_body(
         slot_c: StackSlot::from_u32(0),
         count_native,
         flush_sites: 0,
+        flush_entries: 0,
         dirty_in: &dirty_in,
         cur_op: 0,
     };
@@ -1692,7 +1697,7 @@ pub(crate) fn emit_body(
         em.emit_op(i, *off, next, op);
     }
 
-    let flush_sites = em.flush_sites;
+    let (flush_sites, flush_entries) = (em.flush_sites, em.flush_entries);
     em.fb.seal_all_blocks();
     let fe_cfg = module.isa().frontend_config();
     em.fb.finalize(fe_cfg);
@@ -1701,6 +1706,7 @@ pub(crate) fn emit_body(
         shadow_ints: sh.int.len(),
         shadow_floats: sh.float.len(),
         flush_sites,
+        flush_entries,
     };
     module.define_function(own_id, ctx).map_err(|e| {
         // surface verifier details — `ModuleError`'s Display hides them
@@ -4327,6 +4333,14 @@ mod dirty_tests {
         let dirty = dirty_analysis(&ops, &sh);
         assert!(dirty[4].contains(0));
         assert!(dirty[4].contains(1));
+    }
+
+    #[test]
+    fn dirty_high_registers_are_conservative() {
+        let clean = Dirty::new();
+        assert!(clean.contains(128));
+        assert!(clean.contains(500));
+        assert!(!clean.contains(127));
     }
 
     #[test]

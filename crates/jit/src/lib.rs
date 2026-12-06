@@ -622,6 +622,7 @@ fn compile_batch(
                 shadow_ints: shape.shadow_ints,
                 shadow_floats: shape.shadow_floats,
                 flush_sites: shape.flush_sites,
+                flush_entries: shape.flush_entries,
             },
         });
     }
