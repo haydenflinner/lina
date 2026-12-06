@@ -352,37 +352,34 @@ fn cap_shadows(sh: &mut Sh, cap: Option<usize>) {
 /// the register's memory slot may be stale because a scalar shadow write has
 /// happened since the last synchronization boundary. The lattice is the
 /// dirty-may union: control-flow merges union sets, while a boundary every
-/// continuation crosses clears them.
-#[derive(Clone, PartialEq, Eq)]
+/// continuation crosses clears them. Registers at or above bit 128 are
+/// conservatively always dirty; shadow caps keep tiered bodies far below that
+/// limit, and the approximation costs writeback bytes rather than correctness.
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Dirty {
-    bits: Vec<u64>,
+    bits: u128,
 }
 
 impl Dirty {
-    fn new(nregs: u32) -> Self {
-        Self {
-            bits: vec![0; (nregs as usize).div_ceil(64)],
-        }
+    fn new() -> Self {
+        Self { bits: 0 }
     }
 
     fn set(&mut self, r: u32) {
-        self.bits[(r / 64) as usize] |= 1u64 << (r % 64);
+        if r < 128 {
+            self.bits |= 1u128 << r;
+        }
     }
 
     fn contains(&self, r: u32) -> bool {
-        self.bits
-            .get((r / 64) as usize)
-            .is_some_and(|w| (w & (1u64 << (r % 64))) != 0)
+        r >= 128 || (self.bits & (1u128 << r)) != 0
     }
 
     /// Union `other` into `self`; returns whether anything changed.
     fn union_with(&mut self, other: &Self) -> bool {
-        let mut changed = false;
-        for (a, b) in self.bits.iter_mut().zip(&other.bits) {
-            let n = *a | *b;
-            changed |= n != *a;
-            *a = n;
-        }
+        let n = self.bits | other.bits;
+        let changed = n != self.bits;
+        self.bits = n;
         changed
     }
 }
@@ -396,8 +393,8 @@ fn shadowed(sh: &Sh, r: u32) -> bool {
 /// reads, helper-result refreshes) are synchronization-preserving and are not
 /// dirty writes. Compare/branch destinations are dynamically typed and stay
 /// outside the shadow sets by `analyze`.
-fn dirty_writes(op: &Op, sh: &Sh, domain: u32) -> Dirty {
-    let mut out = Dirty::new(domain);
+fn dirty_writes(op: &Op, sh: &Sh) -> Dirty {
+    let mut out = Dirty::new();
     let mut put = |r: Reg| {
         let r = r.index() as u32;
         if shadowed(sh, r) {
@@ -491,18 +488,8 @@ fn falls_through(op: &Op) -> bool {
 /// memory; a batch re-entry does the same. Shared cold exits still flush
 /// unconditionally because they merge many unlike program points.
 fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh) -> Vec<Dirty> {
-    let domain = sh
-        .int
-        .iter()
-        .chain(sh.float.iter())
-        .max()
-        .map(|r| r + 1)
-        .unwrap_or(0);
     let n = ops.len();
-    let writes: Vec<Dirty> = ops
-        .iter()
-        .map(|(_, op)| dirty_writes(op, sh, domain))
-        .collect();
+    let writes: Vec<Dirty> = ops.iter().map(|(_, op)| dirty_writes(op, sh)).collect();
     let sync: Vec<bool> = ops.iter().map(|(_, op)| syncs_on_every_continuation(op)).collect();
     let off2idx: HashMap<usize, usize> =
         ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
@@ -525,7 +512,7 @@ fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh) -> Vec<Dirty> {
         succs.push(out);
     }
 
-    let mut input = vec![Dirty::new(domain); n];
+    let mut input = vec![Dirty::new(); n];
     let mut queue: VecDeque<usize> = (0..n).collect();
     let mut queued = vec![true; n];
     while let Some(i) = queue.pop_front() {
@@ -816,9 +803,8 @@ impl Em<'_> {
         self.fb.ins().jump(cont, &[]);
     }
 
-    /// The inline shadow-writeback sequence — used inside shared exits (which
-    /// are already merge points, so no `fret` dispatch needed there).
-    /// Branch-free: a dead shadow (`ok == 0`) means the window is already
+    /// The op-local shadow-writeback sequence. Branch-free: a dead shadow
+    /// (`ok == 0`) means the window is already
     /// authoritative, so the tag/payload stores rewrite the bytes just
     /// loaded — a `select` per field instead of a branch per reg.
     fn flush_seq(&mut self) {
@@ -836,20 +822,20 @@ impl Em<'_> {
 
     /// Emit writeback for a dirty set; `None` is the unconditional form.
     fn flush_selected(&mut self, dirty: Option<&Dirty>) {
-        let unconditional = dirty.is_none();
         let mut ints: Vec<u32> = self.sh.int.iter().copied().collect();
         ints.sort_unstable();
         let mut floats: Vec<u32> = self.sh.float.iter().copied().collect();
         floats.sort_unstable();
+        if let Some(dirty) = dirty {
+            ints.retain(|r| dirty.contains(*r));
+            floats.retain(|r| dirty.contains(*r));
+        }
         if ints.is_empty() && floats.is_empty() {
             return;
         }
         let regs = self.regs();
         let tint = self.tconst(self.lyt.t_int);
         for r in ints {
-            if !unconditional && !dirty.unwrap().contains(r) {
-                continue;
-            }
             let (sv, ok) = self.v.int[&r];
             let okv = self.fb.use_var(ok);
             let v = self.fb.use_var(sv);
@@ -863,9 +849,6 @@ impl Em<'_> {
         }
         let tflt = self.tconst(self.lyt.t_float);
         for r in floats {
-            if !unconditional && !dirty.unwrap().contains(r) {
-                continue;
-            }
             let (sv, ok) = self.v.float[&r];
             let okv = self.fb.use_var(ok);
             let v = self.fb.use_var(sv);
@@ -4281,5 +4264,95 @@ impl FOp {
                 fb.ins().fsub(a, p)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dirty_tests {
+    use super::*;
+
+    fn sh(regs: &[u32]) -> Sh {
+        Sh {
+            int: regs.iter().copied().collect(),
+            float: HashSet::new(),
+        }
+    }
+
+    fn int_const(dst: u32) -> Op {
+        Op::LoadConst {
+            dst: Reg::from(dst),
+            constant: Constant::Int(1),
+        }
+    }
+
+    fn push() -> Op {
+        Op::Push {
+            array: Reg::from(90),
+            value: Reg::from(91),
+        }
+    }
+
+    #[test]
+    fn dirty_helper_clears_prior_write() {
+        let ops = vec![(0, int_const(0)), (1, push()), (2, int_const(1))];
+        let sh = sh(&[0, 1]);
+        let dirty = dirty_analysis(&ops, &sh);
+        assert!(dirty[1].contains(0));
+        assert!(!dirty[2].contains(0));
+        assert!(!dirty[2].contains(1));
+    }
+
+    #[test]
+    fn dirty_merge_unions_unsynchronized_branches() {
+        let ops = vec![
+            (
+                0,
+                Op::JumpIf {
+                    cond: Reg::from(80),
+                    target: BlockTarget::ByteOffset(3),
+                    is_true: true,
+                },
+            ),
+            (1, int_const(0)),
+            (
+                2,
+                Op::Jump {
+                    target: BlockTarget::ByteOffset(4),
+                },
+            ),
+            (3, int_const(1)),
+            (4, push()),
+        ];
+        let sh = sh(&[0, 1]);
+        let dirty = dirty_analysis(&ops, &sh);
+        assert!(dirty[4].contains(0));
+        assert!(dirty[4].contains(1));
+    }
+
+    #[test]
+    fn dirty_loop_write_survives_to_exit() {
+        let ops = vec![
+            (
+                0,
+                Op::ForNext {
+                    idx: Reg::from(2),
+                    bound: Reg::from(81),
+                    target: BlockTarget::ByteOffset(3),
+                },
+            ),
+            (1, push()),
+            (
+                2,
+                Op::Jump {
+                    target: BlockTarget::ByteOffset(0),
+                },
+            ),
+            (3, int_const(0)),
+        ];
+        let sh = sh(&[0, 2]);
+        let dirty = dirty_analysis(&ops, &sh);
+        assert!(dirty[1].contains(2));
+        assert!(dirty[3].contains(2));
+        assert!(!dirty[3].contains(0));
     }
 }
