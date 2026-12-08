@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chompy::{
     define_error,
     diagnostics::{Builder, DiagBox, Result as ChompyResult},
@@ -63,6 +65,10 @@ pub struct Lexer<'s> {
     /// or, not])` per page of a spliced source (`shadow_table`), the last
     /// entry at or before a token's start applies.
     shadow: Vec<(usize, [bool; 3])>,
+    /// Tag names declared with `notation <tag>(<param>: Template)` (or
+    /// `fn __lit_<tag>(<param>: Template)`): those tagged literals lex with
+    /// f-string interpolation rules and pass a `Template` to `__lit_<tag>`.
+    template_notations: HashSet<String>,
 }
 
 /// Unescape a Mimas string literal body, supporting standard escapes (`\n`,
@@ -274,6 +280,71 @@ pub fn inherited_shadow(files: &[(&str, &str)]) -> Vec<[bool; 3]> {
 /// shadow set (`shadow_sets`), as `(byte start, set)`. A source without
 /// marks is one page.
 // r[impl mimas.op.shadow]
+/// Pre-scan `source` (outside prose islands and line comments) for
+/// `notation <name>(<param>: Template` or `fn __lit_<name>(<param>: Template`
+/// declarations so `name"…{expr}…"` lexes with interpolation rules while plain
+/// `str` notations (`re"{" + re"}"`, `pat"…"`) stay completely raw.
+pub fn scan_template_notations(source: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if !source.contains("Template") {
+        return out;
+    }
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut in_island = false;
+    for line in source.split_inclusive('\n') {
+        if line_in_island(line, &mut in_island) {
+            continue;
+        }
+        let code = line.split("//").next().unwrap_or(line).trim_start();
+        let code = code.strip_prefix("pub ").map(str::trim_start).unwrap_or(code);
+        let rest = if let Some(r) = code.strip_prefix("notation") {
+            if !r.starts_with(char::is_whitespace) {
+                continue;
+            }
+            r.trim_start()
+        } else if let Some(r) = code.strip_prefix("fn") {
+            if !r.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let r = r.trim_start();
+            let Some(after) = r.strip_prefix("__lit_") else {
+                continue;
+            };
+            after
+        } else {
+            continue;
+        };
+        let name_end = rest.find(|c: char| !is_ident(c)).unwrap_or(rest.len());
+        if name_end == 0 {
+            continue;
+        }
+        let tag = &rest[..name_end];
+        let after_name = rest[name_end..].trim_start();
+        let Some(after_lp) = after_name.strip_prefix('(') else {
+            continue;
+        };
+        let after_lp = after_lp.trim_start();
+        let param_end = after_lp
+            .find(|c: char| !is_ident(c))
+            .unwrap_or(after_lp.len());
+        if param_end == 0 {
+            continue;
+        }
+        let after_param = after_lp[param_end..].trim_start();
+        let Some(after_colon) = after_param.strip_prefix(':') else {
+            continue;
+        };
+        let ty = after_colon.trim_start();
+        let Some(after_ty) = ty.strip_prefix("Template") else {
+            continue;
+        };
+        if after_ty.is_empty() || !after_ty.starts_with(is_ident) {
+            out.insert(tag.to_string());
+        }
+    }
+    out
+}
+
 pub fn shadow_table(source: &str) -> Vec<(usize, [bool; 3])> {
     let mut starts: Vec<(usize, &str)> = vec![(0, "")];
     let mut at = 0;
@@ -426,7 +497,20 @@ impl<'s> Lexer<'s> {
             errors: vec![],
             cut_short: false,
             shadow: shadow_table(source),
+            template_notations: scan_template_notations(source),
         }
+    }
+
+    /// Override or extend the set of `Template`-taking notation tags (for
+    /// interpolation sublexers and incremental slices).
+    pub fn with_template_notations(mut self, mut tags: HashSet<String>) -> Self {
+        tags.extend(self.template_notations);
+        self.template_notations = tags;
+        self
+    }
+
+    pub(crate) fn template_notations(&self) -> &HashSet<String> {
+        &self.template_notations
     }
 
     /// Lex with one shadow set throughout: a file of a multi-file program
@@ -851,7 +935,14 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 {
                     self.match_chomp('"');
                     let body = &self.source[self.char_stream.position()..];
-                    TokKind::Tagged(tag, self.construct_quoted(start, body, string_end(body)))
+                    if self.template_notations.contains(tag) {
+                        TokKind::TaggedTemplate(
+                            tag,
+                            self.construct_quoted(start, body, fstring_end(body)),
+                        )
+                    } else {
+                        TokKind::Tagged(tag, self.construct_quoted(start, body, string_end(body)))
+                    }
                 }
                 kind => kind,
             }
@@ -1301,8 +1392,8 @@ fn fstring_end(text: &str) -> Option<usize> {
             '{' if rest.starts_with("{{") => at += 2,
             '{' => match interp_end(&rest[1..]) {
                 Some(end) => at += 1 + end + 1,
-                // an interpolation that never closes holds no strings, so the next quote is ours
-                None => return rest.find('"').map(|quote| at + quote),
+                // an interpolation that never closes holds no strings, so the next unescaped quote is ours
+                None => return string_end(rest).map(|quote| at + quote),
             },
             c => at += c.len_utf8(),
         }

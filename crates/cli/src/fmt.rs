@@ -289,6 +289,7 @@ fn is_ender(k: TokKind) -> bool {
             | TokKind::FString(_)
             | TokKind::TString(_)
             | TokKind::Tagged(..)
+            | TokKind::TaggedTemplate(..)
             | TokKind::Hex(_)
             | TokKind::True
             | TokKind::False
@@ -444,6 +445,7 @@ fn has_text(k: TokKind) -> bool {
             | TokKind::FString(_)
             | TokKind::TString(_)
             | TokKind::Tagged(..)
+            | TokKind::TaggedTemplate(..)
             | TokKind::Hex(_)
             | TokKind::Invalid(_)
             | TokKind::Comment(_)
@@ -1408,6 +1410,7 @@ impl<'s> Fmt<'s> {
                 | TokKind::FString(_)
                 | TokKind::TString(_)
                 | TokKind::Tagged(..)
+                | TokKind::TaggedTemplate(..)
                 | TokKind::Hex(_)
                 | TokKind::True
                 | TokKind::False

@@ -1013,6 +1013,16 @@ fn render_scoped(item_source: &str, st: &Scoped) -> Option<String> {
                     out.push_str(&rendered);
                 }
             }
+            TokKind::TaggedTemplate(tag, inner) => {
+                let rendered = fstring_text(item_source, span.end(), inner, &st.subs);
+                if let Some(rest) = rendered.strip_prefix("f\"") {
+                    out.push_str(tag);
+                    out.push('"');
+                    out.push_str(rest);
+                } else {
+                    out.push_str(&rendered);
+                }
+            }
             kind => out.push_str(&kind.to_string()),
         }
         after_fn = matches!(tok.kind, TokKind::Fn);

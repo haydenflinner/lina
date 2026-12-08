@@ -134,3 +134,62 @@ check t.exprs() == ["p", "d"]
 check t.render().contains("moved") && t.render().contains("3")
 "#);
 }
+
+#[test]
+fn typed_template_notations_and_raw_str_notations_coexist() {
+    run(r#"
+struct Html { raw: str }
+
+fn esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+notation html(t: Template) -> Html {
+    Html {
+        raw = t.join_with(|h| {
+            let v = h.value;
+            if v is Html {
+                v.raw
+            } else {
+                esc(h.render())
+            }
+        }),
+    }
+}
+
+notation raw(s: str) -> str { s }
+
+let title = "<script>alert(1)</script>";
+let note = "ok & \"fine\"";
+let inner = html"<b>{title}</b>";
+let outer = html"<div class=\"card\">{inner} {if true { html"<em>{note}</em>" } else { html"" }}</div>";
+check outer.raw == "<div class=\"card\"><b>&lt;script&gt;alert(1)&lt;/script&gt;</b> <em>ok &amp; &quot;fine&quot;</em></div>"
+
+// Plain str notations keep `{` and `}` completely raw — even across adjacent literals!
+check raw"{" + raw"}" == "{}"
+check raw"a{2,3}" == "a{2,3}"
+"#);
+}
+
+#[test]
+fn template_notation_sql_parameterized() {
+    run(r#"
+struct SqlQuery { text: str, params: [str], exprs: [str] }
+
+notation sql(t: Template) -> SqlQuery {
+    let params: [str] = [h.render() for h in t.holes()];
+    SqlQuery {
+        text = t.join_with(|_| "?"),
+        params,
+        exprs = t.exprs(),
+    }
+}
+
+let user = "O'Brien";
+let limit = 10;
+let q = sql"SELECT * FROM users WHERE name = {user} LIMIT {limit}";
+check q.text == "SELECT * FROM users WHERE name = ? LIMIT ?"
+check q.params == ["O'Brien", "10"]
+check q.exprs == ["user", "limit"]
+"#);
+}

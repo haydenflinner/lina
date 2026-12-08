@@ -329,10 +329,11 @@ impl<'s> Parser<'s> {
                         Err(msg) => return fail(self, msg),
                     }
                     i += 3;
-                } else if let TokKind::FString(content) | TokKind::TString(content) =
-                    self.tokens[i].kind()
+                } else if let TokKind::FString(content)
+                | TokKind::TString(content)
+                | TokKind::TaggedTemplate(_, content) = self.tokens[i].kind()
                 {
-                    let is_tstring = matches!(self.tokens[i].kind(), TokKind::TString(_));
+                    let orig_kind = self.tokens[i].kind();
                     let text =
                         match rewrite_fstring(content, binding, &property, file_id, &file_name) {
                             Ok(text) => text,
@@ -343,10 +344,10 @@ impl<'s> Parser<'s> {
                         meta.mark = mark;
                     }
                     let interned = macros::intern(&text);
-                    let kind = if is_tstring {
-                        TokKind::TString(interned)
-                    } else {
-                        TokKind::FString(interned)
+                    let kind = match orig_kind {
+                        TokKind::TString(_) => TokKind::TString(interned),
+                        TokKind::TaggedTemplate(tag, _) => TokKind::TaggedTemplate(tag, interned),
+                        _ => TokKind::FString(interned),
                     };
                     out.push((Tok::new(kind, call.into()), meta));
                     i += 1;

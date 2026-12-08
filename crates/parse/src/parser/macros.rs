@@ -521,6 +521,7 @@ fn needs_parens(tokens: &[(Tok<TokKind<'_>>, TokMeta)]) -> bool {
                 | TokKind::FString(_)
                 | TokKind::TString(_)
                 | TokKind::Tagged(..)
+                | TokKind::TaggedTemplate(..)
                 | TokKind::Hex(_)
                 | TokKind::True
                 | TokKind::False

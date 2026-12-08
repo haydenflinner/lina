@@ -188,6 +188,8 @@ pub enum TokKind<'s> {
     TString(&'s str),
     /// `tag"body"` -- an identifier glued to a string: a tagged literal (`pat"bd sd"`).
     Tagged(&'s str, &'s str),
+    /// `tag"a {x} b"` -- a tagged literal whose `notation tag(t: Template)` takes a `Template`.
+    TaggedTemplate(&'s str, &'s str),
     Hex(&'s str),
     Invalid(&'s str),
     /// `//` and `/* … */` — an ordinary comment. Whether it typesets as
@@ -349,6 +351,7 @@ impl Display for TokKind<'_> {
             TokKind::FString(s) => return f.pad(&format!("f\"{s}\"")),
             TokKind::TString(s) => return f.pad(&format!("t\"{s}\"")),
             TokKind::Tagged(t, s) => return f.pad(&format!("{t}\"{s}\"")),
+            TokKind::TaggedTemplate(t, s) => return f.pad(&format!("{t}\"{s}\"")),
             TokKind::Hex(hex) => hex,
             TokKind::Invalid(_) => "INVALID_TOKEN",
             TokKind::Comment(s) => return f.pad(s.as_ref()),
@@ -509,6 +512,7 @@ impl TokKind<'_> {
                     | TokKind::FString(_)
                     | TokKind::TString(_)
                     | TokKind::Tagged(..)
+                    | TokKind::TaggedTemplate(..)
                     | TokKind::LeftParenthesis
                     | TokKind::LeftSquare
                     | TokKind::LeftBrace
@@ -665,6 +669,7 @@ impl TokKind<'_> {
                     | TokKind::FString(_)
                     | TokKind::TString(_)
                     | TokKind::Tagged(..)
+                    | TokKind::TaggedTemplate(..)
             )
     }
 

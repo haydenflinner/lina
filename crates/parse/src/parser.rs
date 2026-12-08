@@ -251,6 +251,7 @@ fn parse_incremental_part(
 ) -> (Ast, Vec<shared::Error>, Vec<String>) {
     let lexer = Lexer::new(slice, file_id, file_name.to_string())
         .with_inherited(inherited)
+        .with_template_notations(crate::lex::scan_template_notations(source))
         .with_offset(offset);
     let mut parser = Parser::with_src(lexer, src.clone());
     // The slices are lexed separately, but region spelling is a property of
@@ -470,6 +471,9 @@ pub struct Parser<'s> {
     /// The source's per-page shadow table (`Lexer::shadow_table`) — an
     /// f-string interpolation sublexer takes its page's set.
     shadow: Vec<(usize, [bool; 3])>,
+    /// Tags declared with `notation <tag>(<p>: Template)` so nested
+    /// interpolations inside `html"…{html"…"}…"` keep the same tag set.
+    template_notations: std::collections::HashSet<String>,
     /// Top-level statements a declaration synthesized alongside itself
     /// (`opp`'s `impl Opp`), emitted right after it.
     pending: Vec<Stmt>,
@@ -664,12 +668,14 @@ impl<'s> Parser<'s> {
             declare_glyphs(&tokens);
         }
         if lexer.offset() == 0 && declare_units(lexer.source(), &tokens) {
+            let tpl_tags = lexer.template_notations().clone();
             lexer = Lexer::new(
                 lexer.source(),
                 lexer.file_id(),
                 lexer.file_name().to_string(),
             )
-            .with_shadow_table(lexer.shadow_table().to_vec());
+            .with_shadow_table(lexer.shadow_table().to_vec())
+            .with_template_notations(tpl_tags);
             tokens = lexer.by_ref().collect();
         }
         tokens.push(Tok::new(TokKind::Eof, lexer.end()));
@@ -721,6 +727,7 @@ impl<'s> Parser<'s> {
             last_error: None,
             cut_short: lexer.cut_short(),
             shadow: lexer.shadow_table().to_vec(),
+            template_notations: lexer.template_notations().clone(),
             pending: Vec::new(),
             pending_marks: Vec::new(),
             param_prologue: Vec::new(),
@@ -1909,6 +1916,7 @@ impl<'s> Parser<'s> {
             | TokKind::FString(_)
             | TokKind::TString(_)
             | TokKind::Tagged(..)
+            | TokKind::TaggedTemplate(..)
             | TokKind::Bang
             | TokKind::NotWord
             | TokKind::Match
@@ -5127,7 +5135,8 @@ impl<'s> Parser<'s> {
             template: Option<(Location, u32)>,
         ) -> Expr {
             let lexer = Lexer::new(body, outer.file_id, outer.file_name.clone())
-                .with_shadowed(crate::lex::shadow_at(&outer.shadow, offset));
+                .with_shadowed(crate::lex::shadow_at(&outer.shadow, offset))
+                .with_template_notations(outer.template_notations.clone());
             let relocate = template.map(|(at, _)| at);
             let mut parser = Parser::with_src_at(lexer.with_offset(offset), outer.src(), relocate);
             // nested f-strings would otherwise restart the depth guard
@@ -5183,16 +5192,26 @@ impl<'s> Parser<'s> {
             );
             return self.chain_accesses(expr);
         }
-        if let TokKind::TString(content) = self.peek() {
+        if matches!(self.peek(), TokKind::TString(_) | TokKind::TaggedTemplate(..)) {
             // r[impl mimas.str.template]
             // `t"a {x} b {y} c"` lowers to:
             //   `Template::of("a ").hole("x", x, " b ").hole("y", y, " c")`
+            // `tag"a {x} b"` (when `notation tag(t: Template)`) lowers to:
+            //   `__lit_tag(Template::of("a ").hole("x", x, " b "))`
             // Each `.hole` takes its own generic `T`, so holes of different
             // types coexist cleanly and nothing stringifies until rendered.
+            let (tag_opt, content) = match self.peek() {
+                TokKind::TString(c) => (None, c),
+                TokKind::TaggedTemplate(tag, c) => (Some(tag.to_string()), c),
+                _ => unreachable!(),
+            };
             let template =
                 (self.meta_at(0).mark != 0).then(|| (self.next_location(), self.meta_at(0).mark));
             self.advance();
-            let content_start = start + 2;
+            let content_start = match &tag_opt {
+                Some(t) => start + t.len() + 1,
+                None => start + 2,
+            };
 
             let mut head: Option<String> = None;
             let mut holes: Vec<(String, Expr, String)> = vec![];
@@ -5304,6 +5323,20 @@ impl<'s> Parser<'s> {
                             },
                         ],
                     ),
+                    start,
+                );
+            }
+            if let Some(tag) = tag_opt {
+                let quote = start + tag.len();
+                let callee = self.new_expr(
+                    Ident::new(
+                        format!("__lit_{tag}"),
+                        Location::new(self.file_id, Span::new(start, quote)),
+                    ),
+                    start,
+                );
+                acc = self.new_expr(
+                    Call::new(callee, vec![Argument { name: None, value: acc }]),
                     start,
                 );
             }
