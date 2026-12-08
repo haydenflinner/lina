@@ -73,6 +73,12 @@ impl NodeVids {
         self.base.iter().chain(self.local.iter())
     }
 
+    /// Entries minted after the checkpoint froze. User nodes are exactly
+    /// these entries because the shipped prefix is never solved again.
+    pub(crate) fn local_iter(&self) -> impl Iterator<Item = (&NodeId, &Vid)> {
+        self.local.iter()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.base.len()
             + self
@@ -398,6 +404,9 @@ pub struct Solver {
     pub(crate) expected_closures: FxIndexMap<NodeId, Vec<FnParam>>,
     vids: IdVec<Vid, ()>,
     subs: Subs,
+    /// Normalized shipped-prefix node types, computed once at freeze time.
+    /// Reuse is valid only while no user solve writes a base substitution.
+    pub(crate) frozen_node_tys: Option<Arc<FxIndexMap<NodeId, Ty>>>,
     node_visits: FxHashSet<NodeId>,
     pub(crate) library: Shared<FxHashMap<String, AdtId>>,
     pub(crate) root_modules: Shared<FxIndexMap<String, AdtId>>,
@@ -710,6 +719,7 @@ impl Solver {
         let mut solver = Self {
             vids: IdVec::new(),
             subs: Subs::default(),
+            frozen_node_tys: None,
             decs: IdVec::new(),
             adts: Shared::default(),
             pacts: Shared::new(IdVec::new()),
@@ -2918,6 +2928,12 @@ impl Solver {
     /// Freeze append-only checkpoint tables after the shipped prefix has
     /// solved, so clones of this solver share their std entries.
     pub(crate) fn freeze_checkpoint(&mut self) {
+        let node_tys = self
+            .node_to_vid
+            .iter()
+            .map(|(node_id, vid)| (*node_id, Ty::Vid(*vid).normalized(&*self)))
+            .collect();
+        self.frozen_node_tys = Some(Arc::new(node_tys));
         self.node_to_vid.freeze();
         self.subs.freeze();
     }

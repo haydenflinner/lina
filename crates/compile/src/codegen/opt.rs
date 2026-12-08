@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use api::NativeId;
-use parse::AccessKind;
+use parse::{AccessKind, NodeId};
 use shared::{Location, StrId};
 use solve::Resolutions;
 use solve::components::{AdtId, DecId, Ty};
@@ -228,6 +228,17 @@ struct InlineBodyCheckpoint {
     /// not semantic content; applying a checkpoint re-interns them in the
     /// current compile.
     strings: HashMap<StrId, String>,
+    /// Semantic identity of every lazy body this shape references. Numeric
+    /// lazy ids move with user discovery order; closure nodes, multi decs and
+    /// native decs do not.
+    lazy: HashMap<BodyId, LazyBodyKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LazyBodyKey {
+    Closure(NodeId),
+    Multi(DecId),
+    Native(DecId),
 }
 
 fn body_string_refs(body: &Body) -> HashSet<StrId> {
@@ -546,21 +557,114 @@ fn direct_calls(body: &Body) -> Vec<BodyId> {
 }
 
 /// Body ids embedded in an already optimized body, whether or not they are
-/// direct inline candidates. Lazily allocated closures and trampolines live
-/// outside the stable std prefix, so a checkpoint carrying one would name
-/// the wrong body in the next user-shaped compile.
-fn body_refs_within(body: &Body, end: usize) -> bool {
-    body.blocks.values().all(|block| {
-        block.stream.iter().all(|&iid| {
+/// direct inline candidates. Ids inside the reserved std prefix are already
+/// canonical. Ids outside it must have a semantic lazy identity; anything
+/// else is not checkpointable.
+fn lazy_body_refs(body: &Body, end: usize, ir: &Ir) -> Option<HashMap<BodyId, LazyBodyKey>> {
+    let mut out = HashMap::new();
+    for block in body.blocks.values() {
+        for &iid in &block.stream {
             let inst = body_inst(body, iid);
             let referenced = match inst {
                 Inst::RefBody(body) | Inst::MakeClosure { body, .. } => Some(*body),
                 Inst::CallDirect { body, .. } | Inst::TraceEdge { callee: body } => Some(*body),
                 _ => None,
             };
-            referenced.is_none_or(|body| body.index() < end)
-        })
-    })
+            let Some(referenced) = referenced else { continue };
+            if referenced.index() < end {
+                continue;
+            }
+            let key = lazy_body_key(ir, referenced)?;
+            out.insert(referenced, key);
+        }
+    }
+    Some(out)
+}
+
+fn lazy_body_key(ir: &Ir, bid: BodyId) -> Option<LazyBodyKey> {
+    if let Some(&node) = ir.closure_bodies.get(&bid) {
+        return Some(LazyBodyKey::Closure(node));
+    }
+    if let Some((&dec, _)) = ir.multi_tramps.iter().find(|(_, body)| **body == bid) {
+        return Some(LazyBodyKey::Multi(dec));
+    }
+    if let Some((&dec, _)) = ir.item_bodies.iter().find(|(_, body)| **body == bid)
+        && matches!(
+            &ir.resolutions.decs[dec].kind,
+            solve::ResolvedDeclKind::Item { native: Some(_), .. }
+        )
+    {
+        return Some(LazyBodyKey::Native(dec));
+    }
+    None
+}
+
+struct CurrentLazyBodies {
+    closures: HashMap<NodeId, BodyId>,
+    multis: HashMap<DecId, BodyId>,
+    natives: HashMap<DecId, BodyId>,
+}
+
+impl CurrentLazyBodies {
+    fn of(ir: &Ir) -> Self {
+        Self {
+            closures: ir
+                .closure_bodies
+                .iter()
+                .map(|(body, node)| (*node, *body))
+                .collect(),
+            multis: ir.multi_tramps.iter().map(|(dec, body)| (*dec, *body)).collect(),
+            natives: ir
+                .item_bodies
+                .iter()
+                .filter(|(dec, _)| {
+                    matches!(
+                        &ir.resolutions.decs[**dec].kind,
+                        solve::ResolvedDeclKind::Item { native: Some(_), .. }
+                    )
+                })
+                .map(|(dec, body)| (*dec, *body))
+                .collect(),
+        }
+    }
+    fn get(&self, key: LazyBodyKey) -> Option<BodyId> {
+        match key {
+            LazyBodyKey::Closure(node) => self.closures.get(&node).copied(),
+            LazyBodyKey::Multi(dec) => self.multis.get(&dec).copied(),
+            LazyBodyKey::Native(dec) => self.natives.get(&dec).copied(),
+        }
+    }
+}
+
+fn remap_lazy_bodies(
+    body: &mut Body,
+    lazy: &HashMap<BodyId, LazyBodyKey>,
+    current: &CurrentLazyBodies,
+) -> bool {
+    if lazy.is_empty() {
+        return true;
+    }
+    let mut remap = HashMap::new();
+    for (&old, &key) in lazy {
+        let Some(new) = current.get(key) else { return false };
+        remap.insert(old, new);
+    }
+    for (_, inst) in body.instructions.iter_mut() {
+        match inst {
+            Inst::RefBody(b) | Inst::MakeClosure { body: b, .. } => {
+                if let Some(new) = remap.get(b) {
+                    *b = *new;
+                }
+            }
+            Inst::CallDirect { body: b, .. } | Inst::TraceEdge { callee: b } => {
+                if let Some(new) = remap.get(b) {
+                    *b = *new;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 fn body_inst(body: &Body, iid: InstId) -> &Inst {
@@ -602,6 +706,7 @@ fn inline_small_calls(
                 cache.bodies.clear();
             }
             cache.std_end = end;
+            let current_lazy = CurrentLazyBodies::of(ir);
             for i in 1..end {
                 let bid = BodyId::from(i as u32);
                 if tainted.contains(&bid) {
@@ -609,6 +714,9 @@ fn inline_small_calls(
                 }
                 if let Some(saved) = cache.bodies.get(&bid) {
                     let mut body = saved.body.clone();
+                    if !remap_lazy_bodies(&mut body, &saved.lazy, &current_lazy) {
+                        continue;
+                    }
                     remap_body_strings(&mut body, &saved.strings, &mut ir.str_interner);
                     ir.bodies[bid] = body;
                     cached_callers.insert(bid);
@@ -678,15 +786,13 @@ fn inline_small_calls(
             let cache = store.entry(key).or_default();
             for i in 1..cache.std_end {
                 let bid = BodyId::from(i as u32);
-                if tainted.contains(&bid)
-                    || cached_callers.contains(&bid)
-                    || !body_refs_within(&ir.bodies[bid], end)
-                {
+                let Some(lazy) = lazy_body_refs(&ir.bodies[bid], end, ir) else {
+                    continue;
+                };
+                if tainted.contains(&bid) || cached_callers.contains(&bid) {
                     // A cached caller was not re-optimized; its checkpoint
                     // entry is already the body in `ir`, so cloning it back
-                    // would pay the whole cost we just avoided. A body naming
-                    // a lazy closure or trampoline outside the stable prefix
-                    // is not checkpointable at all.
+                    // would pay the whole cost we just avoided.
                     continue;
                 }
                 let body = ir.bodies[bid].clone();
@@ -700,6 +806,7 @@ fn inline_small_calls(
                         body,
                         small: pre_small.get(&bid).copied().unwrap_or(false),
                         strings,
+                        lazy,
                     },
                 );
             }

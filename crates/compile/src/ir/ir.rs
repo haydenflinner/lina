@@ -320,7 +320,7 @@ impl Ir {
     // access was an optional `?.` -- the solver typed it that way but the slot lookup needs the
     // inner adt.
     pub(crate) fn field_index(&self, receiver: NodeId, field: &str) -> usize {
-        let adt = match self.resolutions.node_tys.get(&receiver) {
+        let adt = match self.resolutions.node_ty(&receiver) {
             Some(Ty::Adt(adt, _)) | Some(Ty::Identity(adt, _)) => *adt,
             Some(Ty::Option(inner)) => match inner.as_ref() {
                 Ty::Adt(adt, _) | Ty::Identity(adt, _) => *adt,

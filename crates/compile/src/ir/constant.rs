@@ -177,7 +177,7 @@ impl Constant {
         // a tuple that is a struct (`const O: V = (0, 0)`) allocates the struct
         let struct_tuple = matches!(lit, Literal::Tuple(_))
             && matches!(
-                ir.resolutions.node_tys.get(&id),
+                ir.resolutions.node_ty(&id),
                 Some(solve::components::Ty::Adt(..) | solve::components::Ty::Identity(..))
             );
         // A const that is not stored (declared in a fn or an impl, or destructured)

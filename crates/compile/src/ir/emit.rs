@@ -131,8 +131,7 @@ impl Ir {
                         {
                             let display = match ir
                                 .resolutions
-                                .node_tys
-                                .get(&s.right.id())
+                                .node_ty(&s.right.id())
                                 .and_then(|ty| ty.applied())
                             {
                                 Some((aid, _))
@@ -426,7 +425,7 @@ impl Ir {
             }
             // `let P { x, y = b } = p` (C10) r[impl mimas.struct.let-pattern]
             PatKind::Struct(head, fields) => {
-                let adt = match ir.resolutions.node_tys.get(&head.id()) {
+                let adt = match ir.resolutions.node_ty(&head.id()) {
                     Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) => *adt,
                     _ => unreachable!("the solver typed a let struct pattern's head"),
                 };
@@ -956,7 +955,7 @@ impl Emit for Call {
                 // the `Iso` instance directly. Fields are [kind=1, do, undo] — see
                 // `std_lib::iso`'s layout doc.
                 api::Intrinsic::At => {
-                    let iso_adt = match ir.resolutions.node_tys.get(&call_id) {
+                    let iso_adt = match ir.resolutions.node_ty(&call_id) {
                         Some(Ty::Adt(id, _)) => *id,
                         other => panic!("`at`'s return type isn't an `Iso`: {other:?}"),
                     };
@@ -1102,7 +1101,7 @@ impl Emit for Call {
             return default_instance(ir, id);
         }
 
-        let callee_ty = ir.resolutions.node_tys.get(&self.left.id());
+        let callee_ty = ir.resolutions.node_ty(&self.left.id());
         if let Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) = callee_ty {
             let adt = *adt;
             let mut args = Vec::with_capacity(self.arguments.len());
@@ -1178,8 +1177,7 @@ impl Emit for Call {
             // its bounds are the pacts to search r[impl mimas.generic.bound]
             let pact_pids = ir
                 .resolutions
-                .node_tys
-                .get(&left.id())
+                .node_ty(&left.id())
                 .and_then(|ty| match ty {
                     Ty::Param(pid) => ir.resolutions.param_bounds.get(pid).cloned(),
                     Ty::App(head, _) => match head.as_ref() {
@@ -1641,7 +1639,7 @@ impl Emit for For {
         let collection = loop_collects(&self.body).then(|| ir.current().new_array());
         // r[impl mimas.generator.for]
         if matches!(
-            ir.resolutions.node_tys.get(&self.iterator.id()),
+            ir.resolutions.node_ty(&self.iterator.id()),
             Some(Ty::Fn(_))
         ) {
             let generator = self.iterator.lower(ir)?;
@@ -1684,7 +1682,7 @@ impl Emit for For {
         // a dict walks its entries by position, a kind of read its own (`d[i]` on a dict
         // looks up the key `i`)
         let walk = if matches!(
-            ir.resolutions.node_tys.get(&self.iterator.id()),
+            ir.resolutions.node_ty(&self.iterator.id()),
             Some(Ty::Dict(..))
         ) {
             AccessKind::Entry
@@ -1715,7 +1713,7 @@ impl Emit for For {
                 let int_iter = match self.iterator.kind() {
                     ExprKind::Literal(Literal::Int(_)) => true,
                     ExprKind::Literal(Literal::String(_)) => false,
-                    _ => ir.resolutions.node_tys[&self.iterator.id()] == Ty::Int,
+                    _ => matches!(ir.resolutions.node_ty(&self.iterator.id()), Some(Ty::Int)),
                 };
                 let target = self.iterator.lower(ir)?;
                 let zero = ir.current().constant(0);
@@ -1727,7 +1725,7 @@ impl Emit for For {
                     (var, zero, Some(target), None, false)
                 } else {
                     let dict_iter = matches!(
-                        ir.resolutions.node_tys.get(&self.iterator.id()),
+                        ir.resolutions.node_ty(&self.iterator.id()),
                         Some(Ty::Dict(..))
                     );
                     // the bound is always frozen at entry: a body that may
@@ -2072,14 +2070,14 @@ impl Emit for Literal {
             // in declaration order (r[impl mimas.struct.positional])
             Literal::Tuple(a)
                 if matches!(
-                    ir.resolutions.node_tys.get(&id).map(|t| match t {
+                    ir.resolutions.node_ty(&id).map(|t| match t {
                         Ty::Option(inner) => inner.as_ref(),
                         t => t,
                     }),
                     Some(Ty::Adt(..) | Ty::Identity(..))
                 ) =>
             {
-                let adt = match ir.resolutions.node_tys.get(&id) {
+                let adt = match ir.resolutions.node_ty(&id) {
                     Some(Ty::Option(inner)) => match inner.as_ref() {
                         Ty::Adt(adt, _) | Ty::Identity(adt, _) => *adt,
                         _ => unreachable!(),
@@ -2103,7 +2101,7 @@ impl Emit for Literal {
             // r[impl mimas.record.context] the solver typed a bare `{ … }` as
             // the struct its slot expects, or left it a dict
             Literal::Record(fields) => {
-                let struct_ty = match ir.resolutions.node_tys.get(&id) {
+                let struct_ty = match ir.resolutions.node_ty(&id) {
                     Some(Ty::Option(inner)) => Some(&**inner),
                     other => other,
                 };
@@ -2151,9 +2149,8 @@ impl Emit for Literal {
                 }
                 let adt = match ir
                     .resolutions
-                    .node_tys
-                    .get(&s.name.id())
-                    .or_else(|| ir.resolutions.node_tys.get(&id))
+                    .node_ty(&s.name.id())
+                    .or_else(|| ir.resolutions.node_ty(&id))
                 {
                     Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) => *adt,
                     // synthesized literals (const folds reified to exprs)
@@ -2328,7 +2325,7 @@ fn emit_match_dispatch(
     // kind-correct on any payload.
     let switched: Option<(u32, Vec<BlockId>, BlockId)> = 'plan: {
         if matches!(
-            ir.resolutions.node_tys.get(&m.identity.id()),
+            ir.resolutions.node_ty(&m.identity.id()),
             Some(Ty::Any | Ty::Union(_))
         ) {
             // A union's tags mix instance ids with primitive sentinels and
@@ -2351,7 +2348,7 @@ fn emit_match_dispatch(
                 PatKind::Variant(p) | PatKind::TupleVariant(p, _) | PatKind::Struct(p, _) => p,
                 _ => return None,
             };
-            let layout = match ir.resolutions.node_tys.get(&path.id())? {
+            let layout = match ir.resolutions.node_ty(&path.id())? {
                 Ty::Adt(adt, _) | Ty::Identity(adt, _) => *adt,
                 _ => return None,
             };
@@ -2559,7 +2556,7 @@ impl Emit for Unwrap {
         // `()!` unwraps against Null-as-unit: `()`'s repr is Val::Null, so the
         // ordinary null check would fault on success. Raised still faults.
         if matches!(
-            ir.resolutions.node_tys.get(&self.expr.id()),
+            ir.resolutions.node_ty(&self.expr.id()),
             Some(Ty::Result(inner)) if matches!(inner.as_ref(), Ty::Unit)
         ) {
             return Some(ir.current().unwrap_unit(value));
@@ -2587,7 +2584,7 @@ impl Emit for Propagate {
             .cloned()
             .expect("the checker decides every `?`");
         let raised = matches!(
-            ir.resolutions.node_tys.get(&self.expr.id()),
+            ir.resolutions.node_ty(&self.expr.id()),
             Some(Ty::Result(_))
         );
 
@@ -3074,7 +3071,7 @@ fn num_kind(ir: &Ir, id: NodeId, left: &Expr, right: &Expr) -> OperandKind {
     }
 }
 fn num_kind_of(ir: &Ir, id: NodeId) -> OperandKind {
-    match ir.resolutions.node_tys.get(&id) {
+    match ir.resolutions.node_ty(&id) {
         Some(Ty::Bool) => OperandKind::Bool,
         Some(Ty::Int) => OperandKind::Int,
         Some(Ty::Float) => OperandKind::Float,
@@ -3321,13 +3318,13 @@ fn match_unfold_call<'a>(ir: &Ir, expr: &'a Expr) -> Option<(&'a Expr, &'a Expr)
     if ir.resolutions.decs[dec].name != "unfold" {
         return None;
     }
-    let Ty::Fn(fn_ty) = ir.resolutions.node_tys.get(&call.left.id())? else {
+    let Ty::Fn(fn_ty) = ir.resolutions.node_ty(&call.left.id())? else {
         return None;
     };
     if fn_ty.is_method || fn_ty.parameters.len() != 2 {
         return None;
     }
-    if !matches!(ir.resolutions.node_tys.get(&expr.id()), Some(Ty::Array(_, _))) {
+    if !matches!(ir.resolutions.node_ty(&expr.id()), Some(Ty::Array(_, _))) {
         return None;
     }
     let mut slots: [Option<&Expr>; 2] = [None, None];
@@ -3350,7 +3347,7 @@ fn match_unfold_call<'a>(ir: &Ir, expr: &'a Expr) -> Option<(&'a Expr, &'a Expr)
         slots[slot] = Some(&arg.value);
     }
     let (seed_expr, step_expr) = (slots[0]?, slots[1]?);
-    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+    let Ty::Fn(step_fn) = ir.resolutions.node_ty(&step_expr.id())? else {
         return None;
     };
     if step_fn.parameters.len() != 1 {
@@ -3438,11 +3435,11 @@ fn peel_stream_chain<'a>(
             }
             None if right.as_ident().is_some_and(|i| i.lexeme == "zip")
                 && matches!(
-                    ir.resolutions.node_tys.get(&left.id()),
+                    ir.resolutions.node_ty(&left.id()),
                     Some(Ty::Array(_, _))
                 )
                 && matches!(
-                    ir.resolutions.node_tys.get(&call.arguments[0].value.id()),
+                    ir.resolutions.node_ty(&call.arguments[0].value.id()),
                     Some(Ty::Array(_, _))
                 ) =>
             {
@@ -3551,7 +3548,7 @@ fn all_tails_unfold_opt_pair(ir: &Ir, expr: &Expr) -> bool {
         }
         ExprKind::Literal(Literal::Null) => true,
         ExprKind::Literal(Literal::Tuple(es)) => {
-            es.len() == 2 && matches!(ir.resolutions.node_tys.get(&expr.id()), Some(Ty::Tuple(_)))
+            es.len() == 2 && matches!(ir.resolutions.node_ty(&expr.id()), Some(Ty::Tuple(_)))
         }
         _ => false,
     }
@@ -4157,7 +4154,7 @@ fn dec_used_in_tail(ir: &Ir, target: DecId, stmts: &[Stmt], yielded: Option<&Exp
 }
 
 fn ctor_layout(ir: &Ir, callee: &Expr) -> Option<AdtId> {
-    match ir.resolutions.node_tys.get(&callee.id()) {
+    match ir.resolutions.node_ty(&callee.id()) {
         Some(Ty::Adt(l, _) | Ty::Identity(l, _)) => Some(*l),
         Some(Ty::Fn(h)) if h.is_ctor => match h.return_ty.as_ref() {
             Ty::Adt(l, _) | Ty::Identity(l, _) => Some(*l),
@@ -4200,7 +4197,7 @@ fn all_tails_tuple_next_or_done(
                 Some(l) if l == next_layout => {
                     let arg = &c.arguments[0].value;
                     matches!(arg.kind(), ExprKind::Literal(Literal::Tuple(es)) if es.len() == arity)
-                        && matches!(ir.resolutions.node_tys.get(&arg.id()), Some(Ty::Tuple(_)))
+                        && matches!(ir.resolutions.node_ty(&arg.id()), Some(Ty::Tuple(_)))
                 }
                 _ => false,
             }
@@ -4386,7 +4383,7 @@ fn try_emit_fused_tail_recurse(
     }
 
     // Verify `step` returns `Recur<S, R>` with `Next(1)` and `Done(1)` variants.
-    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+    let Ty::Fn(step_fn) = ir.resolutions.node_ty(&step_expr.id())? else {
         return None;
     };
     let recur_adt = match step_fn.return_ty.as_ref() {
@@ -4422,7 +4419,7 @@ fn try_emit_fused_tail_recurse(
             return None;
         };
         if seed_elems.len() < 2
-            || !matches!(ir.resolutions.node_tys.get(&seed_expr.id()), Some(Ty::Tuple(_)))
+            || !matches!(ir.resolutions.node_ty(&seed_expr.id()), Some(Ty::Tuple(_)))
         {
             return None;
         }
@@ -4571,10 +4568,10 @@ fn try_emit_fused_fixpoint(
     }
     let (seed_expr, step_expr, done_expr) = (slots[0]?, slots[1]?, slots[2]?);
 
-    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+    let Ty::Fn(step_fn) = ir.resolutions.node_ty(&step_expr.id())? else {
         return None;
     };
-    let Ty::Fn(done_fn) = ir.resolutions.node_tys.get(&done_expr.id())? else {
+    let Ty::Fn(done_fn) = ir.resolutions.node_ty(&done_expr.id())? else {
         return None;
     };
     if step_fn.parameters.len() != 1
@@ -4651,7 +4648,7 @@ fn try_emit_fused_unfold(
         || fn_ty.parameters.len() != 2
         || arguments.len() != 2
         || ir.resolutions.decs[callee_dec].name != "unfold"
-        || !matches!(ir.resolutions.node_tys.get(&call_id), Some(Ty::Array(_, _)))
+        || !matches!(ir.resolutions.node_ty(&call_id), Some(Ty::Array(_, _)))
     {
         return None;
     }
@@ -4683,7 +4680,7 @@ fn try_emit_fused_unfold(
     if !can_inline_closure(ir, cl, 1) {
         return None;
     }
-    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+    let Ty::Fn(step_fn) = ir.resolutions.node_ty(&step_expr.id())? else {
         return None;
     };
     let returns_opt_pair = match step_fn.return_ty.as_ref() {
@@ -4773,7 +4770,7 @@ fn emit_under_apply(ir: &mut Ir, t: InstId, f: InstId, x: InstId) -> InstId {
 /// whether an `if let` / `while let` binding needs the implicit null short-circuit: true when the
 /// scrutinee is option-typed and the pattern doesn't already do its own null/raised test (`?`).
 fn implicit_null_test(ir: &Ir, scrut: NodeId, binding: &Pat) -> bool {
-    matches!(ir.resolutions.node_tys.get(&scrut), Some(Ty::Option(_)))
+    matches!(ir.resolutions.node_ty(&scrut), Some(Ty::Option(_)))
         && !matches!(binding.kind(), PatKind::NullBind(_))
 }
 
@@ -4851,7 +4848,7 @@ fn stmt_may_mutate_len(stmt: &Stmt, dict_iter: bool) -> bool {
 /// for those args. The solver already vetted every member for
 /// defaultability — a `None` here is an emit gap, not a user error.
 fn default_instance(ir: &mut Ir, call: NodeId) -> Option<InstId> {
-    let (adt, args) = match ir.resolutions.node_tys.get(&call) {
+    let (adt, args) = match ir.resolutions.node_ty(&call) {
         Some(Ty::Adt(adt, args)) | Some(Ty::Identity(adt, args)) => (*adt, args.clone()),
         _ => (ir.resolutions.default_ctors[&call], Vec::new()),
     };

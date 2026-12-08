@@ -257,7 +257,7 @@ impl Compiler {
             });
         }
         for (body, node) in std::mem::take(&mut ir.closure_bodies) {
-            let Some(Ty::Fn(header)) = ir.resolutions.node_tys.get(&node).cloned() else {
+            let Some(Ty::Fn(header)) = ir.resolutions.node_ty(&node).cloned() else {
                 continue;
             };
             let defaults = vec![None; header.parameters.len()];

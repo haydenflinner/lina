@@ -16,7 +16,14 @@ use crate::{
 };
 
 pub struct Resolutions {
+    /// User-node types when `std_node_tys` is populated; otherwise the whole
+    /// flat map. Read through [`Resolutions::node_ty`], never by assuming one
+    /// of the two representations.
     pub node_tys: FxIndexMap<NodeId, Ty>,
+    /// Normalized shipped-prefix node types shared from the prepared
+    /// checkpoint. Present only when user inference left every frozen
+    /// substitution cell untouched.
+    pub std_node_tys: Option<Arc<FxIndexMap<NodeId, Ty>>>,
     /// Runtime tags each `is` expression accepts.
     pub is_tests: rustc_hash::FxHashMap<NodeId, Vec<AdtId>>,
     /// The unit dimension the dims pass computed for each expr —
@@ -225,6 +232,14 @@ pub struct PactOp {
 }
 
 impl Resolutions {
+    /// The solved type of one expression node, regardless of whether the
+    /// resolutions are represented as frozen base plus user overlay or flat.
+    pub fn node_ty(&self, node: &NodeId) -> Option<&Ty> {
+        self.node_tys
+            .get(node)
+            .or_else(|| self.std_node_tys.as_ref()?.get(node))
+    }
+
     /// An adt's name qualified by the module it's declared in, e.g. `one::two::Foo`.
     pub fn adt_path(&self, aid: AdtId) -> String {
         let adt = &self.adts[aid];
@@ -544,11 +559,22 @@ impl From<Solver> for Resolutions {
         }
         laps.push(("capture", since(t0)));
         let t = clock();
-        let node_tys = solver
-            .node_to_vid
-            .iter()
-            .map(|(node_id, vid)| (*node_id, Ty::Vid(*vid).normalized(&solver)))
-            .collect();
+        let clean_std_types = (!solver.std_substitutions_dirty())
+            .then(|| solver.frozen_node_tys.clone())
+            .flatten();
+        let node_tys = if clean_std_types.is_some() {
+            solver
+                .node_to_vid
+                .local_iter()
+                .map(|(node_id, vid)| (*node_id, Ty::Vid(*vid).normalized(&solver)))
+                .collect()
+        } else {
+            solver
+                .node_to_vid
+                .iter()
+                .map(|(node_id, vid)| (*node_id, Ty::Vid(*vid).normalized(&solver)))
+                .collect()
+        };
         laps.push(("node_tys", since(t)));
 
         let t = clock();
@@ -817,6 +843,7 @@ impl From<Solver> for Resolutions {
         }
         Self {
             node_tys,
+            std_node_tys: clean_std_types,
             is_tests: solver.is_tests,
             node_dims: solver.node_dims,
             want_dims: solver.want_dims,

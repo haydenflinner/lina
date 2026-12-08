@@ -515,7 +515,7 @@ impl BlockWriter<'_> {
             }
             PatKind::NullBind(inner) => {
                 let cond = if matches!(
-                    self.ir.resolutions.node_tys.get(&pat.id()),
+                    self.ir.resolutions.node_ty(&pat.id()),
                     Some(Ty::Result(_))
                 ) {
                     let raised = self.is_raised(scrut_val);
@@ -593,7 +593,7 @@ impl BlockWriter<'_> {
 
     /// Reads the layout adt id that the solver shadowed onto a pattern's path expression.
     fn layout_adt(&self, path: &parse::Expr) -> AdtId {
-        match self.ir.resolutions.node_tys.get(&path.id()) {
+        match self.ir.resolutions.node_ty(&path.id()) {
             Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) => *adt,
             other => panic!("solver should have shadowed path with an adt type, got {other:?}",),
         }
