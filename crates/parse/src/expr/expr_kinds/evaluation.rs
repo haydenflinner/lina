@@ -31,9 +31,9 @@ op!(
         Slash => Divide,
         Star => Multiply,
         TildeSlash => Div,
-        // `÷` (and ASCII `div`, mapped in `BinaryOp::of`) is integer division:
-        // yields the quotient `int` normally, and desugars to `__op_quot_rem(a, b)`
-        // when destructured to a 2-tuple (`let (q, r) = a ÷ b`) or indexed via `.0`/`.1`.
+        // `÷` (and ASCII `div`, mapped in `BinaryOp::of`) is integer division —
+        // always returns the quotient (and works element-wise on tuples/shapes).
+        // Use `quot_rem(a, b)` when you want the `(quotient, remainder)` pair.
         Obelus => Obelus,
         Ident("mod") => Modulo,
         Ampersand => And,

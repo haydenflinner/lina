@@ -94,16 +94,17 @@ fn combinators_keep_units() {
     ));
 }
 
-// x08, u06: `⨅`/`⨆` keep the items' unit; `÷` gives a quotient worth
-// `a / b` and a remainder worth `a`.
+// x08, u06: `⨅`/`⨆` keep the items' unit; `quot_rem` gives a quotient worth
+// `a / b` and a remainder worth `a`, and `÷` gives the quotient directly.
 // r[verify mimas.unit.combinator]
 #[test]
 fn glyph_reductions_keep_units() {
     let src = "let ws: [px] = [3.0px, 1.0px]\nlet m = (⨅ ws)!\nlet bad = m + 1.0s\n";
     assert!(refused(src).contains(ADD_PX_S));
-    let src = "let (q, r) = 7.0px ÷ 2.0px\nlet bad = r + 1.0s\n";
+    let src = "let (q, r) = quot_rem(7.0px, 2.0px)\nlet bad = r + 1.0s\n";
     assert!(refused(src).contains(ADD_PX_S));
-    compiles("let (q, r) = 7.0px ÷ 2.0px\nlet ok = r + 1.0px\nlet n = q + 1.0\n");
+    compiles("let (q, r) = quot_rem(7.0px, 2.0px)\nlet ok = r + 1.0px\nlet n = q + 1.0\n");
+    compiles("let n = (7.0px ÷ 2.0px) + 1.0\n");
 }
 
 // leak05: a dict whose values share a unit keeps it through `d[k]`, as

@@ -266,7 +266,7 @@ mod own_stmts_tests {
     // span slices the file's own source.
     #[test]
     fn own_stmts_are_the_files_and_their_spans_slice_it() {
-        let src = "let a = 7 ÷ 2;\nfn f(b: int) -> int { b }\n";
+        let src = "let a = quot_rem(7, 2);\nfn f(b: int) -> int { b }\n";
         let (ast, errors) = Parser::new(Lexer::new(src, 0, "t".into())).into_ast();
         assert!(errors.is_empty(), "{errors:?}");
         assert!(ast.stmts().len() > ast.own_stmts().len(), "the prelude rides ahead");
@@ -278,7 +278,7 @@ mod own_stmts_tests {
                 src[sp.start()..sp.end()].trim()
             })
             .collect();
-        assert_eq!(texts, ["let a = 7 ÷ 2", "fn f(b: int) -> int { b }"]);
+        assert_eq!(texts, ["let a = quot_rem(7, 2)", "fn f(b: int) -> int { b }"]);
     }
 
     fn prelude_names(src: &str) -> Vec<String> {
@@ -300,11 +300,10 @@ mod own_stmts_tests {
     // r[verify mimas.prelude.shake]
     #[test]
     fn the_prelude_rides_only_as_far_as_the_file_reaches() {
-        // no prelude name, no prelude
+        // no prelude name, no prelude (and `÷` is direct integer division, no prelude needed)
         assert!(prelude_names("let a = 1;").is_empty());
-        // `÷` reaches `__op_quot_rem`, `∘` reaches `__op_compose` (the
-        // reserved names, L10), and only those
-        assert_eq!(prelude_names("let q = 7 ÷ 2;"), ["__op_quot_rem"]);
+        assert!(prelude_names("let q = 7 ÷ 2;").is_empty());
+        // `∘` reaches `__op_compose` (the reserved name, L10)
         assert_eq!(prelude_names("let h = f ∘ g;"), ["__op_compose"]);
         // a name reaches its item wherever it stands: a call, an f-string
         // hole, a method name, a shadowing fn of the same name
@@ -312,6 +311,6 @@ mod own_stmts_tests {
         assert_eq!(prelude_names("let s = f\"{quot_rem(7, 2)}\";"), ["quot_rem"]);
         assert_eq!(prelude_names("fn compose(a: int) -> int { a }"), ["compose"]);
         // both, in prelude order
-        assert_eq!(prelude_names("let h = f ∘ g;\nlet q = 7 ÷ 2;"), ["__op_quot_rem", "__op_compose"]);
+        assert_eq!(prelude_names("let h = f ∘ g;\nlet q = quot_rem(7, 2);"), ["quot_rem", "__op_compose"]);
     }
 }

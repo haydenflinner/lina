@@ -243,8 +243,9 @@ test_ty!(
     "7 ÷ 2" => Int,
     "7 div 2" => Int,
     "7 ~/ 2" => Int,
-    "{ let (q, r) = 7 ÷ 2; (q, r) }" => tuple!(Int, Int),
-    "{ let (q, r) = 7 div 2; (q, r) }" => tuple!(Int, Int),
+    "(16, 12) ÷ (2, 2)" => tuple!(Int, Int),
+    "{ let (h, w) = (16, 12) ÷ (2, 2); h }" => Int,
+    "{ let (q, r) = quot_rem(7, 2); (q, r) }" => tuple!(Int, Int),
 );
 
 #[test]

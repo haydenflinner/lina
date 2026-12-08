@@ -2174,21 +2174,19 @@ fn glued_percent_between_operands_is_infix_modulo() {
     assert_eq!(parse_expr("50% < 4"), "50 * 0.01 < 4");
 }
 
-// `÷` (and contextual `div`) is integer division by default, and desugars to
-// `__op_quot_rem(a, b)` when destructured to a 2-tuple or indexed with `.0`/`.1`.
+// `÷` (and contextual `div`) is unconditionally integer division — never
+// context-switched by destructuring or indexing, so tuple/shape math stays sound.
 #[test]
-fn obelus_is_quotient_remainder() {
+fn obelus_and_div_are_unconditional_integer_division() {
     // r[verify mimas.index.div]
     assert_eq!(parse_expr("a ÷ b"), "a ÷ b");
     assert_eq!(parse_expr("a div b"), "a ÷ b");
-    assert_eq!(parse_expr("(a ÷ b).0"), "(__op_quot_rem(a, b)).0");
-    assert_eq!(parse_expr("(a div b).1"), "(__op_quot_rem(a, b)).1");
-    let (ast, errs) = crate::tests::utils::parse("let (q, r) = a ÷ b; let (q2, r2) = a div b; let div = 1;");
+    assert_eq!(parse_expr("(a ÷ b).0"), "(a ÷ b).0");
+    let (ast, errs) = crate::tests::utils::parse("let (h, w) = (16, 12) ÷ (2, 2); let div = 1;");
     assert!(errs.is_empty(), "{errs:?}");
     let own = ast.own_stmts();
-    assert_eq!(format!("{}", own[0]), "let (q, r) = __op_quot_rem(a, b);");
-    assert_eq!(format!("{}", own[1]), "let (q2, r2) = __op_quot_rem(a, b);");
-    assert_eq!(format!("{}", own[2]), "let div = 1;");
+    assert_eq!(format!("{}", own[0]), "let (h, w) = (16, 12) ÷ (2, 2);");
+    assert_eq!(format!("{}", own[1]), "let div = 1;");
 }
 
 // r[verify mimas.struct.update]

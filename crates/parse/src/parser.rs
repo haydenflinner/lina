@@ -2295,10 +2295,7 @@ impl<'s> Parser<'s> {
         let left = self.pattern();
         let annotation = self.eat(TokKind::Colon).then(|| self.annotation());
         self.expect(TokKind::Equal);
-        let mut right = self.expr();
-        if Self::wants_quot_rem_pair(&left, annotation.as_ref()) {
-            right = self.desugar_obelus_quot_rem(right);
-        }
+        let right = self.expr();
         let else_branch = self.eat(TokKind::Else).then(|| self.expr());
         let stmt = self.new_stmt(
             Let {
@@ -2318,10 +2315,7 @@ impl<'s> Parser<'s> {
         let left = self.pattern();
         let annotation = self.eat(TokKind::Colon).then(|| self.annotation());
         self.expect(TokKind::Equal);
-        let mut right = self.expr();
-        if Self::wants_quot_rem_pair(&left, annotation.as_ref()) {
-            right = self.desugar_obelus_quot_rem(right);
-        }
+        let right = self.expr();
         Const {
             left,
             annotation,
@@ -6872,46 +6866,7 @@ impl<'s> Parser<'s> {
                 self.poison_expr(start)
             }
         };
-        let left = if matches!(right.kind(), ExprKind::Literal(Literal::Int(0 | 1))) {
-            self.desugar_obelus_quot_rem(left)
-        } else {
-            left
-        };
         self.new_expr(Access::Dot { left, right, kind }, start)
-    }
-
-    fn wants_quot_rem_pair(pat: &Pat, ann: Option<&Annotation>) -> bool {
-        matches!(pat.kind(), PatKind::Tuple(ps) if ps.len() == 2)
-            || matches!(ann, Some(Annotation::Tuple(ts)) if ts.len() == 2)
-    }
-
-    /// Rewrites `a ÷ b` / `a div b` (`EvaluationOp::Obelus`) to `__op_quot_rem(a, b)`
-    /// in 2-tuple contexts (`let (q, r) = a ÷ b`, `let p: (int, int) = a ÷ b`,
-    /// `(a ÷ b).0`, `(a ÷ b).1`), while leaving standalone `a ÷ b` as integer division.
-    fn desugar_obelus_quot_rem(&mut self, expr: Expr) -> Expr {
-        let loc = expr.location();
-        let start = loc.span().start();
-        match expr.into_kind() {
-            ExprKind::Grouping(g) => {
-                let inner = self.desugar_obelus_quot_rem(g.inner);
-                Expr::new(ExprKind::Grouping(Grouping { inner }), loc)
-            }
-            ExprKind::Evaluation(ev) if ev.op == EvaluationOp::Obelus => {
-                let f = self.new_expr(Ident::synthetic("__op_quot_rem"), start);
-                Expr::new(
-                    Call::new(
-                        f,
-                        vec![
-                            Argument { name: None, value: ev.left },
-                            Argument { name: None, value: ev.right },
-                        ],
-                    )
-                    .into(),
-                    loc,
-                )
-            }
-            other => Expr::new(other, loc),
-        }
     }
 
     fn colon_access(&mut self, left: Expr) -> Expr {
@@ -8654,7 +8609,6 @@ fn prelude_for(statements: &[Stmt], tokens: &[Tok<TokKind<'_>>]) -> Vec<Stmt> {
         match tok.kind() {
             TokKind::Ident(name) => reach.note(name),
             TokKind::Compose => reach.note("__op_compose"),
-            TokKind::Obelus => reach.note("__op_quot_rem"),
             _ => {}
         }
     }
