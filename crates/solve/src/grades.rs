@@ -444,6 +444,15 @@ fn deep_lints() -> bool {
 /// Runs after `dims::check` at the tail of `solve_all`. Lints only warn, but a
 /// `#[consumes]` violation is a real refusal: `Err` fails the solve like any other pass.
 pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result<()> {
+    let timing = std::env::var_os("MIMAS_SOLVE_TIMING").is_some();
+    let mut last = timing.then(std::time::Instant::now);
+    let mut lap = |phase: &str| {
+        if let Some(prev) = last {
+            let now = std::time::Instant::now();
+            eprintln!("GRADES {phase}: {:?}", now - prev);
+            last = Some(now);
+        }
+    };
     let mut errors: Vec<Report> = Vec::new();
     // call edges and per-caller effects gather across all asts before the fixpoint -- a fn in
     // file A can call a fn in file B
@@ -597,6 +606,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             .warnings
             .extend(warnings.into_iter().map(std::rc::Rc::new));
     }
+    lap("walk");
 
     // fixpoint: fn_effects[f] |= union fn_fx[callee] until stable. Each round only adds bits,
     // so this terminates in at most (edge count) rounds; recursive cycles settle on their own.
@@ -619,6 +629,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             *fn_fx.entry(caller).or_insert(Fx::empty()) |= acc;
         }
     }
+    lap("effects fixpoint");
     // r[impl mimas.lint.loop-call] -- a call under an enclosing loop to a
     // callee that iterates too is the Shlemiel shape: every outer pass
     // pays the inner collection's walk again. But the verdict has to hold
@@ -688,38 +699,66 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             writes.entry(*d).or_default().extend(set.iter().cloned());
         }
     }
-    loop {
-        let mut grown: Vec<(DecId, Vec<(u32, Vec<GuardSeg>)>)> = Vec::new();
-        for (caller, callee, args) in &call_write_args {
-            let Caller::Fn(f) = caller else { continue };
-            let Some(cw) = writes.get(callee) else { continue };
-            let mut add = Vec::new();
-            for (cp, cpath) in cw {
-                if let Some(argpaths) = args.get(*cp as usize) {
-                    for (ap, apath) in argpaths {
-                        let mut path = apath.clone();
-                        path.extend(cpath.iter().cloned());
-                        path.truncate(MAX_WRITE_DEPTH);
-                        if !add.contains(&(*ap, path.clone())) {
-                            add.push((*ap, path));
+    // Worklist the same monotone fixpoint. Facts are append-only, so each
+    // callee propagates only the writes minted since its last turn, and only
+    // to its callers — the round-based walk above rescanned every call edge
+    // once per fixpoint round, which cost milliseconds on page-sized programs.
+    let mut callers_of: FxHashMap<DecId, Vec<usize>> = FxHashMap::default();
+    for (i, (_, callee, _)) in call_write_args.iter().enumerate() {
+        callers_of.entry(*callee).or_default().push(i);
+    }
+    let mut propagated: FxHashMap<DecId, usize> = FxHashMap::default();
+    let mut stack: Vec<DecId> = writes.keys().copied().collect();
+    let mut queued: FxHashSet<DecId> = stack.iter().copied().collect();
+    while let Some(callee) = stack.pop() {
+        queued.remove(&callee);
+        let start = propagated.get(&callee).copied().unwrap_or(0);
+        let Some(cw) = writes.get(&callee).cloned() else {
+            continue;
+        };
+        if cw.len() <= start {
+            continue;
+        }
+        let mut additions: FxHashMap<DecId, Vec<(u32, Vec<GuardSeg>)>> = FxHashMap::default();
+        if let Some(edges) = callers_of.get(&callee) {
+            for &i in edges {
+                let (caller, _, args) = &call_write_args[i];
+                let Caller::Fn(f) = caller else { continue };
+                let have = writes.get(f).cloned().unwrap_or_default();
+                for (cp, cpath) in &cw[start..] {
+                    if let Some(argpaths) = args.get(*cp as usize) {
+                        for (ap, apath) in argpaths {
+                            let mut path = apath.clone();
+                            path.extend(cpath.iter().cloned());
+                            path.truncate(MAX_WRITE_DEPTH);
+                            let w = (*ap, path);
+                            if !have.contains(&w)
+                                && !additions.get(f).is_some_and(|add| add.contains(&w))
+                            {
+                                additions.entry(*f).or_default().push(w);
+                            }
                         }
                     }
                 }
             }
-            let have = writes.get(f).cloned().unwrap_or_default();
-            add.retain(|w| !have.contains(w));
-            if !add.is_empty() {
-                grown.push((*f, add));
+        }
+        propagated.insert(callee, cw.len());
+        for (f, add) in additions {
+            let entry = writes.entry(f).or_default();
+            let mut grew = false;
+            for w in add {
+                if !entry.contains(&w) {
+                    entry.push(w);
+                    grew = true;
+                }
             }
-        }
-        if grown.is_empty() {
-            break;
-        }
-        for (f, add) in grown {
-            writes.entry(f).or_default().extend(add);
+            if grew && queued.insert(f) {
+                stack.push(f);
+            }
         }
     }
     solver.fn_writes = writes;
+    lap("writes fixpoint");
 
     // `__fn_writes(f)` placeholders `sig!` emitted become the literal
     // write set: `sig!(f).writes` reads `["w.tour.step"]`, param names
@@ -847,6 +886,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             );
         }
     }
+    lap("guards");
     let seeds: FxHashSet<DecId> = own_loops
         .iter()
         .filter_map(|c| match c {
@@ -854,6 +894,25 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             Caller::Script(_) => None,
         })
         .collect();
+    // Reachability with no caller blocked first: removing a node can only
+    // shrink what iterates, so a callee missing here is missing under every
+    // blocked recompute too. Most loop calls take that early exit; the rare
+    // positive still pays the exact blocked-aware fixpoint below.
+    let mut global_iterates = seeds.clone();
+    loop {
+        let mut grown = Vec::new();
+        for (caller, callees) in &edges {
+            if !global_iterates.contains(caller)
+                && callees.iter().any(|g| global_iterates.contains(g))
+            {
+                grown.push(*caller);
+            }
+        }
+        if grown.is_empty() {
+            break;
+        }
+        global_iterates.extend(grown);
+    }
     let mut iterates_of: FxHashMap<Option<DecId>, FxHashSet<DecId>> = FxHashMap::default();
     let mut reported = FxHashSet::default();
     for (at, caller, callee, ambients) in loop_calls {
@@ -868,28 +927,30 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         {
             continue;
         }
-        let iterates = iterates_of.entry(blocked).or_insert_with(|| {
-            let mut set: FxHashSet<DecId> =
-                seeds.iter().copied().filter(|d| Some(*d) != blocked).collect();
-            loop {
-                let mut grown = Vec::new();
-                for (caller, callees) in &edges {
-                    if Some(*caller) == blocked || set.contains(caller) {
-                        continue;
+        let iterates = global_iterates.contains(&callee).then(|| {
+            iterates_of.entry(blocked).or_insert_with(|| {
+                let mut set: FxHashSet<DecId> =
+                    seeds.iter().copied().filter(|d| Some(*d) != blocked).collect();
+                loop {
+                    let mut grown = Vec::new();
+                    for (caller, callees) in &edges {
+                        if Some(*caller) == blocked || set.contains(caller) {
+                            continue;
+                        }
+                        if callees
+                            .iter()
+                            .any(|g| Some(*g) != blocked && set.contains(g))
+                        {
+                            grown.push(*caller);
+                        }
                     }
-                    if callees
-                        .iter()
-                        .any(|g| Some(*g) != blocked && set.contains(g))
-                    {
-                        grown.push(*caller);
+                    if grown.is_empty() {
+                        break;
                     }
+                    set.extend(grown);
                 }
-                if grown.is_empty() {
-                    break;
-                }
-                set.extend(grown);
-            }
-            set
+                set
+            })
         });
         // iterating is not enough — the callee must scan a shared
         // place, not the element the caller just handed it. `num(t)`
@@ -899,7 +960,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             cs.iter()
                 .any(|p| ambients.get(*p as usize).copied().unwrap_or(false))
         });
-        if !iterates.contains(&callee)
+        if !iterates.is_some_and(|set| set.contains(&callee))
             || Some(callee) == blocked
             || !scans_arg
             // `#[scans]` on the callee says its walks are deliberate;
@@ -921,6 +982,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             .into(),
         ));
     }
+    lap("loop lint");
     // this solve's own fns, for the grant check below: `fn_effects` may
     // still hold decs an earlier solve of the same session minted
     let solved_fns: Vec<(DecId, Fx)> = fn_fx.iter().map(|(d, fx)| (*d, *fx)).collect();
@@ -1072,6 +1134,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         }
     }
     // consume violations ride every other phase's convention: first error out
+    lap("fx export");
     if let Some(err) = errors.into_iter().next() {
         return Err(err);
     }
