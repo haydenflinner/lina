@@ -179,10 +179,19 @@ fn incremental_safe(source: &str, prefix: &str) -> bool {
     // strings: a string containing "unit" may still refuse the fast path,
     // while no inline declaration can hide inside one. False positives lose
     // speed; false negatives would be correctness bugs.
-    let words = words_outside_comments(source);
-    if words.windows(2).any(|w| {
-        w[0] == "fn" && matches!(w[1], "and" | "or" | "not")
-    }) {
+    // An operator-word shadow is a declaration, not merely the two words in
+    // order anywhere in prose: `fn and(` at line start. Keeping this gate
+    // textual is deliberately conservative, but the previous token-pair scan
+    // refused real kit prose such as "the init fn and pass ..." and so never
+    // ran on shipped browser splices at all.
+    let shadow_decl = |line: &str| {
+        let line = line.trim_start();
+        line.strip_prefix("fn").is_some_and(|rest| {
+            rest.chars().next().is_some_and(|c| c.is_whitespace())
+                && matches!(rest.trim_start().split(|c: char| !c.is_alphanumeric() && c != '_').next(), Some("and" | "or" | "not"))
+        })
+    };
+    if source.lines().any(shadow_decl) {
         return false;
     }
     // Unit and glyph declarations are lex-time pre-scans in a whole-file
