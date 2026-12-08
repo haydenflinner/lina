@@ -1,0 +1,120 @@
+//! Differential harness for pipeline checkpointing.
+//!
+//! For each program this compiles once through the process's reused prepared
+//! solver and once through a freshly built prepared solver, then compares the
+//! emitted byte stream and whole-program shape. It also measures what cloning
+//! the post-std solver checkpoint costs today. Run release:
+//! `cargo run -p mimas --release --no-default-features --example ckptdiff`.
+
+use std::hint::black_box;
+use std::time::Instant;
+
+use api::{ApiEntry, Library};
+use compile::{Compiler, Ir, Program};
+use mimas::{library, vm::Vm};
+use solve::{Prepared, Resolutions};
+
+fn compile_with(
+    prepared: &Prepared,
+    library: &Library<()>,
+    src: &str,
+) -> (Program, usize, Vec<String>) {
+    let loaded = prepared.solve([("page", src)]);
+    assert!(loaded.errors.is_empty(), "compile errors: {:?}", loaded.errors);
+    let warnings = loaded.warnings.len();
+    let stmts: Vec<_> = loaded
+        .asts
+        .into_iter()
+        .flat_map(|ast| ast.unpack())
+        .collect();
+    let resolutions = Resolutions::from(loaded.solver);
+    let mut fx: Vec<String> = resolutions
+        .script_effects
+        .iter()
+        .map(|(file, fx)| format!("{file}:{fx:?}"))
+        .collect();
+    fx.sort();
+    let mut ir = Ir::new(
+        resolutions,
+        library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
+    );
+    ir.lower(&stmts);
+    let frame_natives = library.natives().filter_map(|(id, entry)| match entry {
+        ApiEntry::Function(f)
+            if f.module.first().is_some_and(|m| m == "std")
+                && f.module.get(1).is_some_and(|m| m == "debug") =>
+        {
+            Some(id)
+        }
+        _ => None,
+    });
+    let mutating_natives = library.natives().filter_map(|(id, entry)| match entry {
+        ApiEntry::Method(m) if m.mutates_recv => Some(id),
+        _ => None,
+    });
+    let program = Compiler::new()
+        .with_frame_natives(frame_natives)
+        .with_mutating_natives(mutating_natives)
+        .compile(&mut ir);
+    (program, warnings, fx)
+}
+
+fn assert_same(label: &str, cached: &(Program, usize, Vec<String>), fresh: &(Program, usize, Vec<String>)) {
+    let (cp, cw, cf) = cached;
+    let (fp, fw, ff) = fresh;
+    assert_eq!(cp.bytes, fp.bytes, "{label}: emitted bytes differ");
+    assert_eq!(cp.chunks.len(), fp.chunks.len(), "{label}: chunk count differs");
+    assert_eq!(cp.signatures.len(), fp.signatures.len(), "{label}: signature count differs");
+    assert_eq!(cp.tests, fp.tests, "{label}: test list differs");
+    assert_eq!(cw, fw, "{label}: warning count differs");
+    assert_eq!(cf, ff, "{label}: script effects differ");
+    println!("DIFF {label}: identical ({} bytes, {} bodies)", cp.bytes.len(), cp.chunks.len());
+}
+
+fn main() {
+    let mut probe = Vm::new();
+    let lib = probe.install_library(library::std);
+    let prepared = Prepared::new(&lib).expect("std prepares");
+
+    for i in 0..5 {
+        let (clone, drop, stats) = prepared.measure_solver_clone();
+        black_box((clone, drop));
+        println!(
+            "CLONE solver[{i}]: clone {clone:?} drop {drop:?} counts decs={} adts={} node_tys={} node_decs={} rewrites={} pact_impls={} pact_members={} sources={}",
+            stats.decs,
+            stats.adts,
+            stats.node_tys,
+            stats.node_decs,
+            stats.rewrites,
+            stats.pact_impls,
+            stats.pact_members,
+            stats.sources
+        );
+    }
+
+    let cases = [
+        ("tiny", "let x = 1;"),
+        (
+            "user_show_impl",
+            "struct Dot { x: int }\nimpl Show for Dot { fn show(self) -> str { f\"dot {self.x}\" } }\nfn render(d: Show) -> str { d.show() }\nlet out = render(Dot { x = 7 });",
+        ),
+        (
+            "closure_units",
+            "fn scale(n: int) -> int { n * 2 }\nlet f = |x| scale(x) + 1;\nlet y = f(3);",
+        ),
+    ];
+    for (label, src) in cases {
+        // Prime the process bodycache so the timed checkpoint compile is the
+        // warm edit shape this lane cares about, not first-compile codegen.
+        let _ = compile_with(&prepared, &lib, src);
+        let c0 = Instant::now();
+        let cached = compile_with(&prepared, &lib, src);
+        let cached_t = c0.elapsed();
+        let f0 = Instant::now();
+        let fresh_prepared = Prepared::new(&lib).expect("std prepares fresh");
+        let fresh = compile_with(&fresh_prepared, &lib, src);
+        let fresh_t = f0.elapsed();
+        assert_same(label, &cached, &fresh);
+        println!("TIME {label}: checkpoint-compile {cached_t:?}, fresh-prepare-and-compile {fresh_t:?}");
+    }
+}

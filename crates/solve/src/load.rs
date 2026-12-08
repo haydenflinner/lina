@@ -106,6 +106,20 @@ pub struct Prepared {
     fingerprint: u64,
 }
 
+/// Counts of the large tables a clone of the prepared solver carries.
+/// This is measurement surface for pipeline checkpointing, not language API.
+#[derive(Debug, Clone, Copy)]
+pub struct PreparedStats {
+    pub decs: usize,
+    pub adts: usize,
+    pub node_tys: usize,
+    pub node_decs: usize,
+    pub rewrites: usize,
+    pub pact_impls: usize,
+    pub pact_members: usize,
+    pub sources: usize,
+}
+
 impl Prepared {
     /// Take in `library` and its shipped sources. `Err` carries the shipped
     /// sources' own parse or solve errors — a broken prelude has no program.
@@ -169,6 +183,30 @@ impl Prepared {
     /// The library this was prepared for, by [`Library::fingerprint`].
     pub fn fingerprint(&self) -> u64 {
         self.fingerprint
+    }
+
+    /// Clone the checkpoint once and report wall time plus table counts.
+    /// `wasm32` hosts do not call this measurement path (`Instant` panics
+    /// there); the compiler's production checkpoints do not either.
+    #[doc(hidden)]
+    pub fn measure_solver_clone(&self) -> (std::time::Duration, std::time::Duration, PreparedStats) {
+        let clone_start = std::time::Instant::now();
+        let solver = self.solver.clone();
+        let clone = clone_start.elapsed();
+        let drop_start = std::time::Instant::now();
+        drop(solver);
+        let drop = drop_start.elapsed();
+        let stats = PreparedStats {
+            decs: self.solver.decs.len(),
+            adts: self.solver.adts.len(),
+            node_tys: self.solver.node_to_vid.len(),
+            node_decs: self.solver.node_decs.len(),
+            rewrites: self.solver.rewrites.len(),
+            pact_impls: self.solver.pact_impls.len(),
+            pact_members: self.solver.pact_members.len(),
+            sources: self.solver.sources.len(),
+        };
+        (clone, drop, stats)
     }
 
     /// Parse and solve one program's `files` (each a name and its text)
