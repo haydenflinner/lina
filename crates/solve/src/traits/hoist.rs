@@ -24,6 +24,9 @@ pub(crate) struct HoistCtx<'a> {
     node_id: Option<NodeId>,
     location: Location,
     pub(crate) vis: Vis,
+    /// Attributes written on the item now hoisting. Constructor callers leave
+    /// this empty and the item walkers fill it; impl members take their own.
+    pub(crate) attrs: Vec<Attribute>,
 }
 
 impl<'a> HoistCtx<'a> {
@@ -54,6 +57,7 @@ impl<'a> HoistCtx<'a> {
             node_id,
             location,
             vis,
+            attrs: vec![],
         }
     }
 
@@ -427,9 +431,23 @@ impl Hoist for Impl {
         if self.generics.is_empty() {
             return self.hoist_plain(ctx);
         }
-        let HoistCtx { solver, target, node_id, location, vis } = ctx;
+        let HoistCtx {
+            solver,
+            target,
+            node_id,
+            location,
+            vis,
+            attrs,
+        } = ctx;
         solver.push_type_params(&self.generics);
-        let r = self.hoist_plain(HoistCtx { solver: &mut *solver, target, node_id, location, vis });
+        let r = self.hoist_plain(HoistCtx {
+            solver: &mut *solver,
+            target,
+            node_id,
+            location,
+            vis,
+            attrs,
+        });
         solver.pop_type_params();
         r
     }
@@ -579,13 +597,14 @@ impl HoistPlain for Impl {
                 } else {
                     Vis::Private
                 };
-                let hoist_ctx = HoistCtx::new(
+                let mut hoist_ctx = HoistCtx::new(
                     ctx.solver,
                     HoistTarget::Adt(adt),
                     Some(item.id()),
                     ctx.location,
                     vis,
                 );
+                hoist_ctx.attrs = item.attrs().to_vec();
                 match item.kind() {
                     ItemKind::Const(con) => con.hoist(hoist_ctx)?,
                     ItemKind::Function(function) => function.hoist(hoist_ctx)?,
@@ -894,6 +913,7 @@ impl Hoist for Function {
         if let Some(node_id) = node_id
             && let Some(&dec) = ctx.solver.node_decs.get(&node_id)
         {
+            record_user_fn_grades(ctx.solver, dec, &ctx.attrs, &self.parameters, self.is_method());
             let mut defaults: Vec<Option<parse::Literal>> =
                 Vec::with_capacity(self.parameters.len());
             for (index, b) in self.parameters.iter().enumerate() {
@@ -1063,6 +1083,47 @@ impl Hoist for Const {
         }
         Ok(())
     }
+}
+
+/// One hoisted user function's consumption contract, read from its item's
+/// `#[consumes]`/`#[must_use]` attributes into the solver table the grades pass
+/// checks. Positions are the signature's own (`self` is slot 0), so a method's
+/// receiver can consume independently of its ordinary arguments.
+fn record_user_fn_grades(
+    solver: &mut Solver,
+    dec: crate::components::DecId,
+    attrs: &[Attribute],
+    parameters: &[Binding],
+    is_method: bool,
+) {
+    let consumes = attrs.iter().find(|a| a.name.lexeme == "consumes");
+    let must_use = attrs.iter().any(|a| a.name.lexeme == "must_use");
+    if consumes.is_none() && !must_use {
+        return;
+    }
+    let mut consumed = vec![false; parameters.len()];
+    if let Some(attr) = consumes {
+        for arg in &attr.args {
+            if let Some((pos, _)) = parameters.iter().enumerate().find(|(_, b)| {
+                b.left.as_ident().is_some_and(|i| {
+                    i.lexeme
+                        .split_once('·')
+                        .map_or(i.lexeme.as_str(), |(plain, _)| plain)
+                        == arg
+                })
+            }) {
+                consumed[pos] = true;
+            }
+        }
+    }
+    solver.user_fn_grades.insert(
+        dec,
+        crate::solver::UserFnGrades {
+            consumes: consumed,
+            is_method,
+            must_use,
+        },
+    );
 }
 
 fn hoist_fn_header(

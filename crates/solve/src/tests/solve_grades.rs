@@ -641,6 +641,76 @@ fn non_must_use_discard_is_quiet() {
     assert!(w.is_empty(), "{w:?}");
 }
 
+// ---- user-facing `#[consumes]` / `#[must_use]` contracts
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn user_fn_use_after_consume_errors() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; close(ch); ch }").unwrap();
+    assert!(e.contains("`ch` was consumed by `close`"), "{e}");
+}
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn user_fn_valid_consume_is_fine() {
+    let _t = TestResetter;
+    run("#[consumes(ch)] fn close(ch) {} fn f() { let ch = 1; close(ch); }");
+}
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn user_fn_consume_branch_poisons_join() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f(c: bool) -> int { let ch = 1; if c { close(ch); }; ch }").unwrap();
+    assert!(e.contains("consumed"), "{e}");
+}
+
+// r[verify mimas.consumes.user-method]
+#[test]
+fn user_method_can_consume_receiver() {
+    let _t = TestResetter;
+    let e = err("struct H { id: int } impl H { #[consumes(self)] fn finish(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
+    assert!(e.contains("`h` was consumed by `finish`"), "{e}");
+}
+
+// r[verify mimas.consumes.user-method]
+#[test]
+fn user_method_consumption_offsets_arguments_after_self() {
+    let _t = TestResetter;
+    let e = err("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); b.id }").unwrap();
+    assert!(e.contains("`b` was consumed by `absorb`"), "{e}");
+    // `other` is slot 1, so consuming it leaves the receiver itself live.
+    run("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); a.id }");
+}
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn consumes_rejects_a_name_outside_the_signature() {
+    let _t = TestResetter;
+    let e = err("#[consumes(nope)] fn close(ch) {}").unwrap();
+    assert!(e.contains("parameter"), "{e}");
+}
+
+// r[verify mimas.consumes.user-must-use]
+#[test]
+fn user_must_use_result_discard_warns() {
+    let _t = TestResetter;
+    let w = warns("#[must_use] fn reply() -> int { 1 } fn f() { reply(); }");
+    assert_eq!(
+        w,
+        ["the result of `reply` is `must_use` and can't be discarded"]
+    );
+}
+
+// r[verify mimas.consumes.user-must-use]
+#[test]
+fn user_must_use_result_bound_is_quiet() {
+    let _t = TestResetter;
+    let w = warns("#[must_use] fn reply() -> int { 1 } fn f() { let _x = reply(); }");
+    assert!(w.is_empty(), "{w:?}");
+}
+
 #[test]
 fn while_counter_increment_is_live() {
     let _t = TestResetter;

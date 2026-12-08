@@ -1942,8 +1942,16 @@ impl<'a> Pass<'a> {
                 // (`let _x = f()` still counts as a use -- Rust agrees)
                 if let ExprKind::Call(c) = e.kind()
                     && let Some(dec) = self.callee_dec(&c.left)
-                    && let Some(binding) = self.solver.dec_to_native.get(&dec)
-                    && binding.sig.must_use
+                    && (self
+                        .solver
+                        .dec_to_native
+                        .get(&dec)
+                        .is_some_and(|binding| binding.sig.must_use)
+                        || self
+                            .solver
+                            .user_fn_grades
+                            .get(&dec)
+                            .is_some_and(|grades| grades.must_use))
                 {
                     self.warnings.push(
                         MustUseResult {
@@ -2199,6 +2207,10 @@ impl<'a> Pass<'a> {
                 }
                 let callee = self.callee_dec(&c.left);
                 let binding = callee.and_then(|d| self.solver.dec_to_native.get(&d));
+                // A user `#[consumes]` contract is keyed by the callee dec.
+                // Its positions count `self` as slot 0, while `arguments` never
+                // do -- hence the receiver offset below.
+                let user = callee.and_then(|d| self.solver.user_fn_grades.get(&d));
                 let callee_name = callee
                     .map(|d| self.solver.decs[d].name.clone())
                     .unwrap_or_default();
@@ -2206,11 +2218,19 @@ impl<'a> Pass<'a> {
                 // any later arg's walk can read it (`f(close_me(x), x)` errors)
                 for (i, arg) in c.arguments.iter().enumerate() {
                     self.expr(&arg.value);
-                    if binding.is_some_and(|b| b.sig.consumes.get(i).copied().unwrap_or(false)) {
+                    let native_consumes =
+                        binding.is_some_and(|b| b.sig.consumes.get(i).copied().unwrap_or(false));
+                    let user_pos = i + usize::from(user.is_some_and(|u| u.is_method));
+                    let user_consumes =
+                        user.is_some_and(|u| u.consumes.get(user_pos).copied().unwrap_or(false));
+                    if native_consumes || user_consumes {
                         self.consume_arg(&arg.value, &callee_name);
                     }
                 }
-                if binding.is_some_and(|b| b.sig.consumes_recv)
+                let native_recv = binding.is_some_and(|b| b.sig.consumes_recv);
+                let user_recv = user
+                    .is_some_and(|u| u.is_method && u.consumes.first().copied().unwrap_or(false));
+                if (native_recv || user_recv)
                     && let ExprKind::Access(Access::Dot { left, .. }) = c.left.kind()
                 {
                     self.consume_arg(left, &callee_name);
