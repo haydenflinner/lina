@@ -917,6 +917,13 @@ impl<'s> Parser<'s> {
             TokKind::Ident("space") if self.opp_intro() => {
                 BlockElement::Stmt(self.space_stmt(start))
             }
+            // `async fn f(...) { … }` — contextual async function (also works
+            // under `pub async fn` and inside `impl`/`struct` via `item()`).
+            TokKind::Ident("async") if self.nth(1) == TokKind::Fn => {
+                let item = self.item();
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             // `multi fn f(a, b) { … }` declares a multiple-dispatch generic:
             // its own body is the fallback every unmatched call reaches.
             // Contextual like `notation`: only `multi fn` reads this way.
@@ -1100,8 +1107,16 @@ impl<'s> Parser<'s> {
             }
         }
         let start = self.next_start();
-        let attrs = self.attributes();
+        let mut attrs = self.attributes();
         let public = self.eat(TokKind::Pub);
+        if self.at(TokKind::Ident("async")) && self.nth(1) == TokKind::Fn {
+            let async_loc = self.next_location();
+            self.advance();
+            attrs.push(Attribute {
+                name: Ident::new("ts", async_loc),
+                args: vec!["async".to_string()],
+            });
+        }
         let has_tests = attrs.iter().any(|a| a.name.lexeme == "tests");
         if has_tests {
             if public {
@@ -1167,7 +1182,7 @@ impl<'s> Parser<'s> {
                     // `#[consumes(self)]`: the receiver is a valid contract
                     // name even though it is a keyword in expression position.
                     TokKind::SelfKeyword => "self".to_string(),
-                    TokKind::String(s) => chompy::utils::unescape(s, &['\\'], &['"']),
+                    TokKind::String(s) => crate::lex::unescape_str(s, &['"']),
                     TokKind::Int(n) => n.to_string(),
                     TokKind::Float(x) => x.to_string(),
                     TokKind::True => "true".to_string(),
@@ -2462,7 +2477,26 @@ impl<'s> Parser<'s> {
             } else {
                 self.peek()
             };
+            let is_field = if self.at(TokKind::Pub) {
+                self.nth(2) == TokKind::Colon
+            } else {
+                self.nth(1) == TokKind::Colon
+            };
             match kind {
+                _ if is_field => {
+                    fields.push(self.named_field());
+                    if !self.eat(TokKind::Comma) && !self.at(TokKind::RightBrace) {
+                        self.expect(TokKind::Comma);
+                    }
+                }
+                TokKind::Ident("async")
+                    if (self.at(TokKind::Pub) && self.nth(2) == TokKind::Fn)
+                        || (!self.at(TokKind::Pub) && self.nth(1) == TokKind::Fn) =>
+                {
+                    let item = self.item();
+                    self.end_item(&item);
+                    items.push(item);
+                }
                 TokKind::Const | TokKind::Fn | TokKind::Hash => {
                     let item = self.item();
                     for attr in item.attrs() {
@@ -2520,11 +2554,12 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// A `name: Type` field, `pub` or not.
+    /// A `name: Type` field, `pub` or not. Contextual keywords are accepted
+    /// as field names before `:` (`type: str`, `match: bool`).
     fn named_field(&mut self) -> StructField {
         let start = self.next_start();
         let public = self.eat(TokKind::Pub);
-        let name = self.require_ident();
+        let name = self.require_field_name();
         self.expect(TokKind::Colon);
         let annotation = self.annotation();
         // `x: int = 0` -- a default a literal may leave the field to
@@ -2946,7 +2981,7 @@ impl<'s> Parser<'s> {
             let glyph = match p.peek() {
                 TokKind::String(s) => {
                     p.advance();
-                    Some(chompy::utils::unescape(s, &['\\'], &['"']))
+                    Some(crate::lex::unescape_str(s, &['"']))
                 }
                 _ => None,
             };
@@ -3146,7 +3181,7 @@ impl<'s> Parser<'s> {
                 let glyph = match p.peek() {
                     TokKind::String(s) => {
                         p.advance();
-                        Some(chompy::utils::unescape(s, &['\\'], &['"']))
+                        Some(crate::lex::unescape_str(s, &['"']))
                     }
                     _ => None,
                 };
@@ -3561,6 +3596,14 @@ impl<'s> Parser<'s> {
                     self.end_item(&item);
                     items.push(item);
                 }
+                TokKind::Ident("async")
+                    if (self.at(TokKind::Pub) && self.nth(2) == TokKind::Fn)
+                        || (!self.at(TokKind::Pub) && self.nth(1) == TokKind::Fn) =>
+                {
+                    let item = self.item();
+                    self.end_item(&item);
+                    items.push(item);
+                }
                 TokKind::Eof => {
                     self.expect(TokKind::RightBrace);
                     break;
@@ -3584,7 +3627,13 @@ impl<'s> Parser<'s> {
         if prefix.is_none() {
             self.bump(TokKind::Fn);
         }
-        let mut name = self.require_ident();
+        let mut name = if self.peek().keyword_ident().is_some()
+            && matches!(self.nth(1), TokKind::LeftParenthesis | TokKind::Less)
+        {
+            self.require_field_name()
+        } else {
+            self.require_ident()
+        };
         if let Some(prefix) = prefix {
             name = Ident::new(format!("{prefix}{}", name.lexeme), name.location);
         }
@@ -3595,12 +3644,19 @@ impl<'s> Parser<'s> {
                 TokKind::RightParenthesis,
                 |kind| {
                     kind == TokKind::SelfKeyword
+                        || kind == TokKind::TripleDot
                         || kind.is_ident()
                         || kind == TokKind::LeftParenthesis
                 },
                 |p| {
                     // only the first parameter can be the receiver
                     let receiver = std::mem::replace(&mut first, false);
+                    // `...rest: [T]` — rest parameter
+                    if p.eat(TokKind::TripleDot) {
+                        let mut binding = p.binding();
+                        binding.rest = true;
+                        return binding;
+                    }
                     // `fn f((a, b): (int, int))`: a pattern parameter is a
                     // synthetic `__argN` and a `let` prologue in the body, as a
                     // closure's is. r[impl mimas.fn.pattern-param]
@@ -3673,10 +3729,12 @@ impl<'s> Parser<'s> {
         (name, type_params, parameters, return_type)
     }
 
-    /// A parameter's name, and maybe its type.
+    /// A parameter's name, optional `?` marker (`x?: T`), and maybe its type.
     fn binding(&mut self) -> Binding {
         let name = self.require_ident();
+        let optional = self.eat(TokKind::Hook);
         let mut binding = Binding::new(self.hygiene_bind(name));
+        binding.optional = optional;
         binding.annotation = self.eat(TokKind::Colon).then(|| self.annotation());
         binding
     }
@@ -3833,32 +3891,46 @@ impl<'s> Parser<'s> {
         // r[impl mimas.closure.pattern-param]
         let params = self.list(
             TokKind::Pipe,
-            |k| matches!(k, TokKind::Ident(_) | TokKind::LeftParenthesis),
+            |k| matches!(k, TokKind::Ident(_) | TokKind::LeftParenthesis | TokKind::TripleDot),
             |p| {
-                let pat = p.match_pat_atom();
+                let rest = p.eat(TokKind::TripleDot);
+                let (pat, optional) = if p.at(TokKind::LeftParenthesis) {
+                    (p.match_pat_atom(), false)
+                } else {
+                    let id = p.require_ident();
+                    let opt = !rest && p.eat(TokKind::Hook);
+                    (Pat::new(PatKind::Ident(id.clone()), id.location), opt)
+                };
                 let annotation = p.eat(TokKind::Colon).then(|| {
                     p.no_union = true;
                     let ann = p.annotation();
                     p.no_union = false;
                     ann
                 });
-                (pat, annotation)
+                let default = if !rest && p.eat(TokKind::Equal) {
+                    Some(p.expr())
+                } else {
+                    None
+                };
+                (pat, annotation, default, optional, rest)
             },
         );
         let return_type = self.eat(TokKind::Arrow).then(|| self.closure_return());
         let mut body = self.expr();
         let mut parameters = vec![];
         let mut prologue = vec![];
-        for (i, (pat, annotation)) in params.into_iter().enumerate() {
+        for (i, (pat, annotation, right, optional, rest)) in params.into_iter().enumerate() {
             if pat.as_ident().is_some() {
-                parameters.push(Binding { left: pat, right: None, annotation });
+                parameters.push(Binding { left: pat, right, annotation, optional, rest });
                 continue;
             }
             let tmp = self.ident_at(format!("__p{}", i + 1), start);
             parameters.push(Binding {
                 left: Pat::new(PatKind::Ident(tmp.clone()), pat.location()),
-                right: None,
+                right,
                 annotation,
+                optional,
+                rest,
             });
             let loc = pat.location();
             prologue.push(Stmt::new(
@@ -4482,6 +4554,18 @@ impl<'s> Parser<'s> {
             let place = self.unary();
             return self.generator_call("__borrow_place", vec![place], start);
         }
+        // `await expr` — contextual prefix await, binding like unary minus so
+        // `await foo.bar()` awaits the call and `(await foo()).bar()` chains.
+        if self.peek() == TokKind::Ident("await")
+            && self.nth(1).starts_expr()
+            && !self.meta_at(1).newline
+        {
+            self.advance();
+            let operand = self
+                .nested(Self::unary)
+                .unwrap_or_else(|| self.poison_expr(self.cursor()));
+            return self.generator_call("__await", vec![operand], start);
+        }
 
         // `∑ xs` -- a reduction is the big form of its operator, and desugars to
         // the method it names on the operand: `∑` `.sum()`, `∏` `.product()`,
@@ -4678,7 +4762,7 @@ impl<'s> Parser<'s> {
         // `{` and `}` join the quote-chars so chompy's unescape resolves `\{` -> `{` and
         // `\}` -> `}` (the brace-escape form, sibling to `{{`/`}}`).
         fn unescape(literal: &str) -> FStringPart {
-            FStringPart::Literal(chompy::utils::unescape(literal, &['\\'], &['"', '{', '}']))
+            FStringPart::Literal(crate::lex::unescape_str(literal, &['"', '{', '}']))
         }
 
         let start = self.next_start();
@@ -4701,11 +4785,7 @@ impl<'s> Parser<'s> {
                 start,
             );
             let value = Expr::new(
-                ExprKind::Literal(Literal::String(chompy::utils::unescape(
-                    &body,
-                    &['\\'],
-                    &['"'],
-                ))),
+                ExprKind::Literal(Literal::String(crate::lex::unescape_str(&body, &['"']))),
                 Location::new(self.file_id, Span::new(quote, end)),
             );
             let expr = self.new_expr(
@@ -4799,18 +4879,28 @@ impl<'s> Parser<'s> {
             let mut comp = false;
             let mut first = true;
             let elements = self.with_juxta(Juxta::Comma, |p| {
-                p.list(TokKind::RightSquare, TokKind::starts_expr, |p| {
-                    let head_tok = p.next;
-                    let head_errs = p.errors.len();
-                    let mut element = p.struct_literals(true, Self::expr);
-                    if first && p.at(TokKind::For) {
-                        comp = true;
-                        let head_clean = p.errors.len() == head_errs;
-                        element = p.list_comprehension(element, start, head_tok, head_clean);
-                    }
-                    first = false;
-                    element
-                })
+                p.list(
+                    TokKind::RightSquare,
+                    |k| k.starts_expr() || k == TokKind::TripleDot,
+                    |p| {
+                        if p.eat(TokKind::TripleDot) {
+                            first = false;
+                            let sp_start = p.next_start();
+                            let inner = p.struct_literals(true, Self::expr);
+                            return p.generator_call("__spread", vec![inner], sp_start);
+                        }
+                        let head_tok = p.next;
+                        let head_errs = p.errors.len();
+                        let mut element = p.struct_literals(true, Self::expr);
+                        if first && p.at(TokKind::For) {
+                            comp = true;
+                            let head_clean = p.errors.len() == head_errs;
+                            element = p.list_comprehension(element, start, head_tok, head_clean);
+                        }
+                        first = false;
+                        element
+                    },
+                )
             });
             let expr = if comp {
                 // the For node `list_comprehension` built — later
@@ -4962,7 +5052,7 @@ impl<'s> Parser<'s> {
             self.expected("a data source name or url (a quoted string)");
             return self.poison_expr(start);
         };
-        let name = chompy::utils::unescape(raw, &['\\'], &['"']);
+        let name = crate::lex::unescape_str(raw, &['"']);
         self.advance();
         let value = self.new_expr(Literal::String(name), str_start);
         let callee = self.new_expr(Ident::new("__data", self.location(start)), start);
@@ -5838,6 +5928,11 @@ impl<'s> Parser<'s> {
         // `a * (if…) + b` because the construct's own parse ends at its `}`.
         // r[impl mimas.expr.operand-kw]
         match self.peek() {
+            TokKind::Ident("async") if matches!(self.nth(1), TokKind::Pipe | TokKind::DoublePipe) => {
+                self.advance();
+                let clo = self.closure();
+                return self.generator_call("__async", vec![clo], start);
+            }
             TokKind::Pipe | TokKind::DoublePipe => return self.closure(),
             TokKind::Loop => return self.loop_expr(),
             TokKind::While => return self.while_expr(),
@@ -6557,8 +6652,19 @@ impl<'s> Parser<'s> {
         let mut named = false;
         let arguments = self.in_group(|p| {
             p.with_juxta(Juxta::Comma, |p| {
-                p.list(TokKind::RightParenthesis, TokKind::starts_expr, |p| {
-                    let value = p.struct_literals(true, Self::expr);
+                p.list(
+                    TokKind::RightParenthesis,
+                    |k| k.starts_expr() || k == TokKind::TripleDot,
+                    |p| {
+                        if p.eat(TokKind::TripleDot) {
+                            let sp_start = p.next_start();
+                            let inner = p.struct_literals(true, Self::expr);
+                            return Argument {
+                                name: None,
+                                value: p.generator_call("__spread", vec![inner], sp_start),
+                            };
+                        }
+                        let value = p.struct_literals(true, Self::expr);
                     if !p.at(TokKind::Equal) {
                         if named {
                             p.error(NamedBeforePositional {
@@ -6589,11 +6695,34 @@ impl<'s> Parser<'s> {
     fn dot_access(&mut self, left: Expr) -> Expr {
         let start = left.span().start();
         let kind = AccessKind::try_from(self.advance().kind()).expect("dispatched on a dot");
+        // JS-style optional index `a?.[i]` and optional call `a?.(args)`
+        if kind == AccessKind::Option && self.at(TokKind::LeftSquare) {
+            self.bump(TokKind::LeftSquare);
+            let outer = std::mem::replace(&mut self.range_values, false);
+            let key = self.struct_literals(true, Self::expr);
+            self.range_values = outer;
+            self.expect(TokKind::RightSquare);
+            return self.new_expr(Access::Square { left, key, kind: AccessKind::Option }, start);
+        }
+        if kind == AccessKind::Option && self.at(TokKind::LeftParenthesis) {
+            let call = self.call(left);
+            if let ExprKind::Call(c) = call.into_kind() {
+                let mut args = vec![Argument { name: None, value: c.left }];
+                args.extend(c.arguments);
+                let callee = self.new_expr(self.ident_at("__opt_call", start), start);
+                return self.new_expr(Call::new(callee, args), start);
+            }
+            return self.poison_expr(start);
+        }
         // the member spans just its own token, not back to the start of the receiver
         let member_start = self.next_start();
         let right = match self.peek() {
             TokKind::Ident(_) => {
                 let ident = self.require_ident();
+                self.new_expr(ident, member_start)
+            }
+            tok if tok.keyword_ident().is_some() && !self.at_line_start() => {
+                let ident = self.require_field_name();
                 self.new_expr(ident, member_start)
             }
             // take the int token directly -- `parser.literal()` would chain further accesses,
@@ -6762,9 +6891,14 @@ impl<'s> Parser<'s> {
         if self.nth(1) == TokKind::Colon && self.nth(2) == TokKind::RightBrace {
             return true;
         }
+        // `{ ...base, ... }`: spread opens a record literal
+        if self.nth(1) == TokKind::TripleDot {
+            return true;
+        }
         let key = self.nth(1);
         let named = key.is_ident();
-        if !named && !matches!(key, TokKind::String(_)) {
+        let kw_key = key.keyword_ident().is_some();
+        if !named && !kw_key && !matches!(key, TokKind::String(_)) {
             return false;
         }
         match self.nth(2) {
@@ -6925,12 +7059,24 @@ impl<'s> Parser<'s> {
             let expr = self.new_expr(Literal::Record(vec![]), start);
             return self.chain_accesses(expr);
         }
+        let mut spread_idx = 0usize;
         let elements = self.with_juxta(Juxta::Comma, |p| {
             p.list(
                 TokKind::RightBrace,
-                |k| k.is_ident() || matches!(k, TokKind::String(_)),
+                |k| {
+                    k.is_ident()
+                        || k.keyword_ident().is_some()
+                        || matches!(k, TokKind::String(_) | TokKind::TripleDot)
+                },
                 |p| {
                     let location = p.next_location();
+                    if p.eat(TokKind::TripleDot) {
+                        let sp_start = p.next_start();
+                        let inner = p.struct_literals(true, Self::expr);
+                        let key = Ident::new(format!("__spread_{spread_idx}"), location);
+                        spread_idx += 1;
+                        return (key, p.generator_call("__spread", vec![inner], sp_start));
+                    }
                     let key = match p.peek() {
                         TokKind::String(_) => {
                             let lit = Literal::try_from(p.peek()).ok();
@@ -6940,6 +7086,7 @@ impl<'s> Parser<'s> {
                                 _ => Ident::new("", location),
                             }
                         }
+                        tok if tok.keyword_ident().is_some() => p.require_field_name(),
                         _ => p.require_ident(),
                     };
                     if p.at(TokKind::Comma) || p.at(TokKind::RightBrace) {
@@ -7962,6 +8109,17 @@ impl<'s> Parser<'s> {
                 self.hygiene.marks.insert(ident.id, mark);
             }
             return ident;
+        }
+        self.require_ident()
+    }
+
+    // field/member-access position (right of `.`, record/struct field keys,
+    // impl method names): accepts identifiers and contextual word keywords.
+    fn require_field_name(&mut self) -> Ident {
+        let location = self.next_location();
+        if let Some(kw) = self.peek().keyword_ident() {
+            self.advance();
+            return Ident::new(kw.to_string(), location);
         }
         self.require_ident()
     }

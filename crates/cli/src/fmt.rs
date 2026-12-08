@@ -403,6 +403,7 @@ fn tight_after(k: TokKind) -> bool {
             | TokKind::DoubleColon
             | TokKind::DoubleDot
             | TokKind::DoubleDotEqual
+            | TokKind::TripleDot
             | TokKind::Dollar
             | TokKind::Hash
             | TokKind::At

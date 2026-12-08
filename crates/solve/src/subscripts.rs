@@ -273,6 +273,8 @@ impl Solver {
                             left: Ident::new(&name, at).into(),
                             annotation: None,
                             right: None,
+                            optional: false,
+                            rest: false,
                         }],
                         return_type: None,
                         body: expr(
@@ -1112,6 +1114,8 @@ impl Solver {
             left: Ident::new("__slot_value", at).into(),
             annotation: None,
             right: None,
+            optional: false,
+            rest: false,
         };
         let store = Stmt::new(
             Assignment {

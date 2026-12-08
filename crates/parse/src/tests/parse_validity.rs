@@ -1019,3 +1019,33 @@ test_ok!(
     "impl<T: AbelianGroup> Mul<Stream<T>> for int { type Out = Stream<T>; }",
     "impl<T> Mul<Tally<T>> for int { type Out = Tally<T>; }"
 );
+
+test_ok!(
+    native_js_interop_and_svelte_syntax,
+    "struct Ev { type: str, match: bool }",
+    "impl Ev { fn delete(self) -> bool { self.match } }",
+    "let x = { type: \"a\", in: 1, match: true };",
+    "let y = x.type;",
+    "let z = x.match(re\"foo\");",
+    "let a = xs?.[0];",
+    "let b = cb?.(1, 2);",
+    "let a = [...xs, 1, ...ys];",
+    "let o = { ...base, type: \"ok\", ...extra };",
+    "f(1, ...args);",
+    "fn g(a: int, b?: str, ...rest: [int]) -> int { a }",
+    "let c = |a, b?: str, c = 1, ...r| a;",
+    "async fn load(url: str) -> str { let r = await fetch(url); await r.text() }",
+    "pub async fn run() -> () { let f = async |x| await load(x); await f(\"hi\"); }",
+    "let v = html { <input bind:value bind:checked={ok} use:focus use:tip={msg} style:color={c} {...attrs} /> {@html raw} {@render slot(1)} };"
+);
+
+#[test]
+fn string_hex_and_unicode_escapes_unescape() {
+    let (ast, errs) = crate::tests::utils::parse(r#"let s = "\x1b[31m\u{0}\u{1f600}";"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    let crate::StmtKind::Let(l) = ast.own_stmts()[0].kind() else { panic!("expected let") };
+    let crate::ExprKind::Literal(crate::Literal::String(val)) = l.right.kind() else {
+        panic!("expected string literal");
+    };
+    assert_eq!(val, "\x1b[31m\0\u{1f600}");
+}

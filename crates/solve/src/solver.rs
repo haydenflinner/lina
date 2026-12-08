@@ -6464,6 +6464,7 @@ impl Solver {
             left,
             right,
             annotation,
+            ..
         } = binding;
         let ident = left.as_ident().unwrap();
         let vid = self.vid();

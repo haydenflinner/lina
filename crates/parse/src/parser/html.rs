@@ -115,6 +115,20 @@ impl<'s> Parser<'s> {
             }
             TokKind::LeftBrace => {
                 self.advance();
+                if self.eat(TokKind::At) {
+                    if self.eat(TokKind::Ident("html")) {
+                        let inner =
+                            self.with_juxta(Juxta::Apply, |p| p.struct_literals(true, Self::expr));
+                        self.expect(TokKind::RightBrace);
+                        return Some(self.html_call("__html_raw", vec![inner], start));
+                    }
+                    if self.eat(TokKind::Ident("render")) {
+                        let inner =
+                            self.with_juxta(Juxta::Apply, |p| p.struct_literals(true, Self::expr));
+                        self.expect(TokKind::RightBrace);
+                        return Some(self.html_call("__html_render", vec![inner], start));
+                    }
+                }
                 let inner = self.with_juxta(Juxta::Apply, |p| p.struct_literals(true, Self::expr));
                 self.expect(TokKind::RightBrace);
                 Some(self.html_call("__html_child", vec![inner], start))
@@ -184,16 +198,37 @@ impl<'s> Parser<'s> {
 
     fn html_attr(&mut self) -> Option<Expr> {
         let start = self.next_start();
+        // Spread attributes: `{...props}`
+        if self.at(TokKind::LeftBrace) && self.nth(1) == TokKind::TripleDot {
+            self.advance();
+            self.advance();
+            let val = self.with_juxta(Juxta::Apply, |p| p.struct_literals(true, Self::expr));
+            self.expect(TokKind::RightBrace);
+            return Some(self.html_call("__html_spread", vec![val], start));
+        }
         let prefix = self.eat_html_name()?;
-        // Directive attributes: `class:name={cond}` or `on:event={handler}`
+        // Directive attributes: `class:name={cond}`, `on:event={handler}`,
+        // `bind:prop={expr}` (or shorthand `bind:prop`), `use:action` / `use:action={arg}`,
+        // `style:prop={expr}`
         if self.eat(TokKind::Colon) {
             let sub = self.eat_html_name().unwrap_or_default();
+            let sub_lit = self.new_expr(Literal::String(sub.clone()), start);
+            if prefix == "bind" && !self.at(TokKind::Equal) {
+                let ident = self.new_expr(Ident::new(sub.clone(), self.location(start)), start);
+                return Some(self.html_call("__html_bind", vec![sub_lit, ident], start));
+            }
+            if prefix == "use" && !self.at(TokKind::Equal) {
+                let null_lit = self.new_expr(Literal::Null, start);
+                return Some(self.html_call("__html_use", vec![sub_lit, null_lit], start));
+            }
             self.expect(TokKind::Equal);
             let val = self.html_attr_value(start);
-            let sub_lit = self.new_expr(Literal::String(sub.clone()), start);
             return Some(match prefix.as_str() {
                 "class" => self.html_call("__html_class_toggle", vec![sub_lit, val], start),
                 "on" => self.html_call("__html_on", vec![sub_lit, val], start),
+                "bind" => self.html_call("__html_bind", vec![sub_lit, val], start),
+                "use" => self.html_call("__html_use", vec![sub_lit, val], start),
+                "style" => self.html_call("__html_style_prop", vec![sub_lit, val], start),
                 _ => {
                     let full = self.new_expr(Literal::String(format!("{prefix}:{sub}")), start);
                     self.html_call("__html_attr", vec![full, val], start)

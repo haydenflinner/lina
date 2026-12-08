@@ -104,7 +104,7 @@ impl TryFrom<TokKind<'_>> for Literal {
             TokKind::True => Ok(Literal::True),
             TokKind::False => Ok(Literal::False),
             TokKind::Null => Ok(Literal::Null),
-            TokKind::String(s) => Ok(Literal::String(chompy::utils::unescape(s, &['\\'], &['"']))),
+            TokKind::String(s) => Ok(Literal::String(crate::lex::unescape_str(s, &['"']))),
             TokKind::Int(n) => Ok(Literal::Int(n)),
             TokKind::Float(n) => Ok(Literal::Float(n)),
             // a quantity is a float in the coherent base unit; its dimension rides in the ast

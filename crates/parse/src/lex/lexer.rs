@@ -65,6 +65,107 @@ pub struct Lexer<'s> {
     shadow: Vec<(usize, [bool; 3])>,
 }
 
+/// Unescape a Mimas string literal body, supporting standard escapes (`\n`,
+/// `\r`, `\t`, `\0`, `\\`, `quote_chars`), 2-digit hex escapes (`\xHH`), and
+/// braced Unicode scalar escapes (`\u{H..H}`). Unknown escapes stay verbatim,
+/// matching `chompy::utils::unescape`.
+pub fn unescape_str(raw: &str, quote_chars: &[char]) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(&next) = chars.peek() else {
+            out.push('\\');
+            break;
+        };
+        match next {
+            '\\' => {
+                chars.next();
+                out.push('\\');
+            }
+            'n' => {
+                chars.next();
+                out.push('\n');
+            }
+            'r' => {
+                chars.next();
+                out.push('\r');
+            }
+            't' => {
+                chars.next();
+                out.push('\t');
+            }
+            '0' => {
+                chars.next();
+                out.push('\0');
+            }
+            q if quote_chars.contains(&q) => {
+                chars.next();
+                out.push(q);
+            }
+            'x' => {
+                let mut probe = chars.clone();
+                probe.next(); // 'x'
+                let h1 = probe.next();
+                let h2 = probe.next();
+                if let (Some(a), Some(b)) = (h1, h2)
+                    && let (Some(da), Some(db)) = (a.to_digit(16), b.to_digit(16))
+                {
+                    chars.next();
+                    chars.next();
+                    chars.next();
+                    out.push(((da << 4) | db) as u8 as char);
+                } else {
+                    out.push('\\');
+                    out.push(chars.next().unwrap());
+                }
+            }
+            'u' => {
+                let mut probe = chars.clone();
+                probe.next(); // 'u'
+                if probe.next() == Some('{') {
+                    let mut val: u32 = 0;
+                    let mut count = 0usize;
+                    let mut closed = false;
+                    while let Some(ch) = probe.next() {
+                        if ch == '}' {
+                            closed = true;
+                            break;
+                        }
+                        if let Some(d) = ch.to_digit(16)
+                            && count < 6
+                        {
+                            val = (val << 4) | d;
+                            count += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if closed
+                        && count > 0
+                        && let Some(uc) = char::from_u32(val)
+                    {
+                        chars = probe;
+                        out.push(uc);
+                        continue;
+                    }
+                }
+                out.push('\\');
+                out.push(chars.next().unwrap());
+            }
+            other => {
+                chars.next();
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    out
+}
+
 /// The operator words a source may take back as names, with the symbol
 /// each one spells: `and` `&&`, `or` `||`, `not` `!`.
 pub const SHADOWABLE_WORDS: [(&str, &str); 3] = [("and", "&&"), ("or", "||"), ("not", "!")];
@@ -758,7 +859,9 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
             match chr {
                 '.' => {
                     if self.match_chomp('.') {
-                        if self.match_chomp('=') {
+                        if self.match_chomp('.') {
+                            TokKind::TripleDot
+                        } else if self.match_chomp('=') {
                             TokKind::DoubleDotEqual
                         } else {
                             TokKind::DoubleDot

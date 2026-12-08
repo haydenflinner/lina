@@ -6,6 +6,10 @@ pub struct Binding {
     pub left: Pat,
     pub right: Option<Expr>,
     pub annotation: Option<Annotation>,
+    /// `x?: T` — an optional parameter.
+    pub optional: bool,
+    /// `...xs: [T]` — a rest/variadic parameter.
+    pub rest: bool,
 }
 impl Binding {
     pub(crate) fn new(left: impl Into<Pat>) -> Self {
@@ -13,6 +17,8 @@ impl Binding {
             left: left.into(),
             right: None,
             annotation: None,
+            optional: false,
+            rest: false,
         }
     }
 
@@ -44,12 +50,16 @@ impl Binding {
 #[mutants::skip]
 impl std::fmt::Display for Binding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let prefix = if self.rest { "..." } else { "" };
+        let opt = if self.optional { "?" } else { "" };
         let left = &self.left;
         match (&self.right, &self.annotation) {
-            (None, None) => f.pad(&format!("{left}")),
-            (Some(right), None) => f.pad(&format!("{left} = {right}")),
-            (None, Some(annotation)) => f.pad(&format!("{left}: {annotation}")),
-            (Some(right), Some(annotation)) => f.pad(&format!("{left}: {annotation} = {right}")),
+            (None, None) => f.pad(&format!("{prefix}{left}{opt}")),
+            (Some(right), None) => f.pad(&format!("{prefix}{left}{opt} = {right}")),
+            (None, Some(annotation)) => f.pad(&format!("{prefix}{left}{opt}: {annotation}")),
+            (Some(right), Some(annotation)) => {
+                f.pad(&format!("{prefix}{left}{opt}: {annotation} = {right}"))
+            }
         }
     }
 }

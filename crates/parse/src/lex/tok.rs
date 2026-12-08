@@ -24,6 +24,7 @@ pub enum TokKind<'s> {
     Dot,
     DoubleDot,
     DoubleDotEqual,
+    TripleDot,
     LeftSquare,
     RightSquare,
     Enum,
@@ -232,6 +233,7 @@ impl Display for TokKind<'_> {
             TokKind::Dot => ".",
             TokKind::DoubleDot => "..",
             TokKind::DoubleDotEqual => "..=",
+            TokKind::TripleDot => "...",
             TokKind::LeftSquare => "[",
             TokKind::RightSquare => "]",
             TokKind::Enum => "enum",
@@ -413,6 +415,47 @@ impl std::fmt::Display for TyKw {
 
 // Parsing logic
 impl TokKind<'_> {
+    /// Text of a word keyword (or primitive type keyword) when used in a
+    /// contextual member/key position (after `.`, before `:` in a record or
+    /// struct field, or as a method name).
+    pub fn keyword_ident(self) -> Option<&'static str> {
+        match self {
+            TokKind::Match => Some("match"),
+            TokKind::Break => Some("break"),
+            TokKind::Collect => Some("collect"),
+            TokKind::Return => Some("return"),
+            TokKind::Raise => Some("raise"),
+            TokKind::Absolve => Some("absolve"),
+            TokKind::Struct => Some("struct"),
+            TokKind::Impl => Some("impl"),
+            TokKind::Pact => Some("pact"),
+            TokKind::Const => Some("const"),
+            TokKind::Pub => Some("pub"),
+            TokKind::Module => Some("module"),
+            TokKind::Enum => Some("enum"),
+            TokKind::Fn => Some("fn"),
+            TokKind::SelfKeyword => Some("self"),
+            TokKind::True => Some("true"),
+            TokKind::False => Some("false"),
+            TokKind::NotWord => Some("not"),
+            TokKind::If => Some("if"),
+            TokKind::Else => Some("else"),
+            TokKind::For => Some("for"),
+            TokKind::In => Some("in"),
+            TokKind::Loop => Some("loop"),
+            TokKind::While => Some("while"),
+            TokKind::Let => Some("let"),
+            TokKind::Continue => Some("continue"),
+            TokKind::Null => Some("null"),
+            TokKind::Use => Some("use"),
+            TokKind::TyKw(TyKw::Int) => Some("int"),
+            TokKind::TyKw(TyKw::Float) => Some("float"),
+            TokKind::TyKw(TyKw::Str) => Some("str"),
+            TokKind::TyKw(TyKw::Bool) => Some("bool"),
+            _ => None,
+        }
+    }
+
     /// Returns if this can start a statement.
     pub(crate) fn starts_stmt(self) -> bool {
         self.is_stmt_keyword() || self.starts_expr()
