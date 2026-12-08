@@ -287,8 +287,11 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>) {
         return;
     }
     // callees before callers, so a body is copied after its own calls were
-    // inlined and the copy carries no further small calls
+    // inlined and the copy carries no further small calls. That ordering also
+    // makes each small callee stable for the rest of the pass: snapshot it
+    // once instead of cloning its whole body again at every call site.
     let order = postorder(&calls, ir.bodies.len());
+    let mut snaps: HashMap<BodyId, Snap> = HashMap::new();
     for caller in order {
         if caller == BodyId::ZERO {
             continue;
@@ -305,8 +308,10 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>) {
             let Some((block, iid, callee)) = find_call(&ir.bodies[caller], &small, caller) else {
                 break;
             };
-            let snap = Snap::of(&ir.bodies[callee]);
-            inline_at(&mut ir.bodies[caller], block, iid, callee, &snap);
+            let snap = snaps
+                .entry(callee)
+                .or_insert_with(|| Snap::of(&ir.bodies[callee]));
+            inline_at(&mut ir.bodies[caller], block, iid, callee, snap);
         }
     }
 }
