@@ -1448,8 +1448,13 @@ impl Solver {
             // NodeIds are never reused, so no expression in the current
             // suffix can name them. Foreign entries are live precisely
             // because the key ties this artifact to the cached prefix
-            // parse's node ids.
+            // parse's node ids. The overlay carries forward the current
+            // suffix's parser inputs and the node-keyed entries its hoist
+            // just minted; without those a cached fn item id would not find
+            // the signature vid hoisting seeded for this parse.
+            let overlay = checkpoint.capture_overlay(ast, self);
             *self = frozen;
+            overlay.apply(self);
             return ast.stmts()[checkpoint.own_start()..]
                 .iter()
                 .try_for_each(|v| self.visit_stmt(v));

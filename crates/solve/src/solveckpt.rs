@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 
-use parse::{Ast, StmtKind};
+use parse::{Ast, Function, Ident, Item, ItemKind, NodeId, Stmt, StmtKind, components::Pat, visit::{self, Visitor}};
 use shared::Located;
 
 use crate::Solver;
@@ -43,6 +43,13 @@ fn enabled() -> bool {
 
 fn trace() -> bool {
     matches!(std::env::var("MIMAS_SOLVECKPT"), Ok(v) if v == "trace")
+}
+
+fn refuse(why: &str) -> Option<ForeignCheckpoint> {
+    if trace() {
+        eprintln!("SOLVECKPT refuse {why}");
+    }
+    None
 }
 
 /// The first unnamed page mark after byte zero, as `(mark byte, end of its
@@ -73,12 +80,149 @@ fn own_items_key(ast: &Ast, start: usize) -> Option<String> {
         let StmtKind::Item(item) = stmt.kind() else {
             continue;
         };
+        // Law checks are generated into a file of their own and absorbed
+        // after the page text. Their spans index that generated file, not
+        // this concat. They are derived exactly from the impls and pacts
+        // already covered by the foreign/own source keys, and nothing before
+        // them can reference them, so they are not part of the interface key.
+        if item.location().file_id >= parse::LAW_FILE_BASE {
+            continue;
+        }
         let span = item.location().span;
         let text = src.get(span.start..span.end)?;
         key.push_str("\u{1f}item\u{1e}");
         key.push_str(text);
     }
     Some(key)
+}
+
+/// Node identity the current suffix parse brings. Only entries already
+/// minted by the pre-body hoist are transplanted; body-time entries belong
+/// to the solve that is about to run.
+#[derive(Default)]
+struct NodeScan {
+    nodes: rustc_hash::FxHashSet<NodeId>,
+}
+
+impl Visitor for NodeScan {
+    fn stmt(&mut self, stmt: &Stmt) {
+        self.nodes.insert(stmt.id());
+    }
+    fn item(&mut self, item: &Item) {
+        self.nodes.insert(item.id());
+    }
+    fn expr(&mut self, expr: &parse::Expr) {
+        self.nodes.insert(expr.id());
+    }
+    fn pat(&mut self, pat: &Pat) {
+        self.nodes.insert(pat.id());
+    }
+    fn ident(&mut self, ident: &Ident) {
+        self.nodes.insert(ident.id);
+    }
+}
+
+fn suffix_nodes(ast: &Ast, start: usize) -> rustc_hash::FxHashSet<NodeId> {
+    let mut scan = NodeScan::default();
+    visit::walk_stmts(&ast.stmts()[start..], &mut scan);
+    scan.nodes
+}
+
+/// Per-program parser inputs and pre-body node-keyed hoist entries that a
+/// frozen solver cannot carry across a fresh suffix parse. Everything here
+/// is copied forward before the frozen post-foreign state replaces the
+/// solver. The copy is small because only entries for current suffix nodes
+/// move; foreign node entries are already stable in the frozen state.
+pub(crate) struct CurrentSuffixOverlay {
+    sources: crate::FxHashMap<shared::FileId, miette::NamedSource<std::sync::Arc<str>>>,
+    ast_quantities: crate::FxHashMap<NodeId, shared::units::Dim>,
+    exact_literals: rustc_hash::FxHashSet<NodeId>,
+    ast_quantity_units: crate::FxHashMap<NodeId, String>,
+    node_vids: Vec<(NodeId, shared::Vid)>,
+    node_decs: Vec<(NodeId, crate::components::DecId)>,
+    inout_params: Vec<NodeId>,
+}
+
+impl CurrentSuffixOverlay {
+    fn capture(ast: &Ast, start: usize, solver: &Solver) -> Self {
+        let nodes = suffix_nodes(ast, start);
+        Self {
+            sources: solver.sources.clone(),
+            ast_quantities: solver.ast_quantities.clone(),
+            exact_literals: solver.exact_literals.clone(),
+            ast_quantity_units: solver.ast_quantity_units.clone(),
+            node_vids: solver
+                .node_to_vid
+                .iter()
+                .filter(|(node, _)| nodes.contains(*node))
+                .map(|(node, vid)| (*node, *vid))
+                .collect(),
+            node_decs: solver
+                .node_decs
+                .iter()
+                .filter(|(node, _)| nodes.contains(*node))
+                .map(|(node, dec)| (*node, *dec))
+                .collect(),
+            inout_params: solver
+                .inout_params
+                .iter()
+                .copied()
+                .filter(|node| nodes.contains(node))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn apply(self, solver: &mut Solver) {
+        solver.sources = self.sources;
+        solver.ast_quantities = self.ast_quantities;
+        solver.exact_literals = self.exact_literals;
+        solver.ast_quantity_units = self.ast_quantity_units;
+        for (node, vid) in self.node_vids {
+            solver.node_to_vid.insert(node, vid);
+        }
+        for (node, dec) in self.node_decs {
+            solver.node_decs.insert(node, dec);
+        }
+        solver.inout_params.extend(self.inout_params);
+    }
+}
+
+fn function_checkpoint_safe(f: &Function) -> bool {
+    // TypeParamId is derived from the parameter's NodeId. A fresh suffix
+    // parse therefore gives a generic own item a different rigid-param
+    // identity even when its source is unchanged. Canonicalizing that id is
+    // separate work; until then these items refuse rather than approximate.
+    f.type_params.is_empty()
+}
+
+fn item_checkpoint_safe(item: &Item) -> bool {
+    match item.kind() {
+        ItemKind::Function(f) => function_checkpoint_safe(f),
+        // A const can solve before the boundary snapshot and its computed-
+        // const artifact carries expression identity into codegen. Refuse it
+        // until those artifacts are overlaid rather than reused stale.
+        ItemKind::Const(_) => false,
+        ItemKind::Struct(s) => s.type_params.is_empty(),
+        ItemKind::Enum(e) => e.type_params.is_empty(),
+        ItemKind::Impl(i) => {
+            i.generics.is_empty()
+                && i.bounds.is_empty()
+                && i.target_params.is_empty()
+                && i.shape.is_none()
+                && i.items.iter().all(item_checkpoint_safe)
+        }
+        ItemKind::Pact(p) => p.params.is_empty() && p.self_arity == 0,
+        ItemKind::Use(_) | ItemKind::Tests(_) | ItemKind::TypeAlias(_) | ItemKind::Poison(_) => true,
+    }
+}
+
+fn own_items_checkpoint_safe(ast: &Ast, start: usize) -> bool {
+    ast.stmts()[start..].iter().all(|stmt| match stmt.kind() {
+        StmtKind::Item(item) => {
+            item.location().file_id >= parse::LAW_FILE_BASE || item_checkpoint_safe(item)
+        }
+        _ => true,
+    })
 }
 
 /// A checkpoint plan for one script-shaped concatenated ast.
@@ -88,16 +232,24 @@ pub(crate) struct ForeignCheckpoint {
 }
 
 pub(crate) fn plan(ast: &Ast, solver: &Solver) -> Option<ForeignCheckpoint> {
-    if !enabled() || solver.data_resolver.is_some() {
+    if !enabled() {
         return None;
     }
-    let (mark, prefix_end) = own_boundary(ast)?;
+    if solver.data_resolver.is_some() {
+        return refuse("data-resolver");
+    }
+    let Some((mark, prefix_end)) = own_boundary(ast) else {
+        return refuse("no-own-page-mark");
+    };
     let stmts = ast.stmts();
-    let own_start = stmts
+    let Some(own_start) = stmts
         .iter()
-        .position(|stmt| stmt.location().span.start >= mark)?;
+        .position(|stmt| stmt.location().span.start >= mark)
+    else {
+        return refuse("no-own-statement");
+    };
     if own_start == 0 || own_start >= stmts.len() {
-        return None;
+        return refuse("empty-boundary-side");
     }
     // The suffix's unit/infix declarations are whole-file lexer inputs.
     // Incremental parse refuses them; refuse the solve checkpoint too rather
@@ -117,10 +269,17 @@ pub(crate) fn plan(ast: &Ast, solver: &Solver) -> Option<ForeignCheckpoint> {
         }
     }
     if lex_sensitive {
-        return None;
+        return refuse("suffix-lex-declaration");
     }
-    let foreign = ast.source_text().get(..prefix_end)?.to_string();
-    let own_items = own_items_key(ast, own_start)?;
+    let Some(foreign) = ast.source_text().get(..prefix_end).map(str::to_string) else {
+        return refuse("foreign-slice");
+    };
+    if !own_items_checkpoint_safe(ast, own_start) {
+        return refuse("own-item-identity");
+    }
+    let Some(own_items) = own_items_key(ast, own_start) else {
+        return refuse("own-item-slice");
+    };
     let first_node = stmts.first()?.id().index();
     let last_node = stmts[own_start - 1].id().index();
     Some(ForeignCheckpoint {
@@ -166,5 +325,9 @@ impl ForeignCheckpoint {
 
     pub(crate) fn own_start(&self) -> usize {
         self.own_start
+    }
+
+    pub(crate) fn capture_overlay(&self, ast: &Ast, solver: &Solver) -> CurrentSuffixOverlay {
+        CurrentSuffixOverlay::capture(ast, self.own_start, solver)
     }
 }
