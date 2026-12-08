@@ -8,7 +8,7 @@
 //! the page's top-level bindings -- the debugger, `#m` prose and `envDraw`
 //! read them off the heap by declaration -- so a struct bound at top level
 //! must stay a struct.
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use api::NativeId;
 use parse::AccessKind;
@@ -296,34 +296,22 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>) {
         if caller == BodyId::ZERO {
             continue;
         }
-        // Scan every original block once. `inline_at` moves the unscanned
-        // remainder of a split block into its continuation, so queueing that
-        // continuation preserves the old block-order/instruction-order choice
-        // of the next call without rescanning the ever-growing caller after
-        // every single inline.
-        let mut pending: VecDeque<BlockId> = ir.bodies[caller].blocks.iter().map(|(bid, _)| bid).collect();
-        'caller_scan: while let Some(block) = pending.pop_front() {
-            let stream = ir.bodies[caller].blocks[block].stream.clone();
-            for iid in stream {
-                let callee = match &ir.bodies[caller].instructions[iid] {
-                    Inst::CallDirect { body: callee, .. } if *callee != caller && small.contains(callee) => *callee,
-                    _ => continue,
-                };
-                let size: usize = ir.bodies[caller]
-                    .blocks
-                    .values()
-                    .map(|b| b.stream.len())
-                    .sum();
-                if size > MAX_CALLER_INSTS {
-                    break 'caller_scan;
-                }
-                let snap = snaps
-                    .entry(callee)
-                    .or_insert_with(|| Snap::of(&ir.bodies[callee]));
-                let scan_next = inline_at(&mut ir.bodies[caller], block, iid, callee, snap);
-                pending.extend(scan_next);
+        loop {
+            let size: usize = ir.bodies[caller]
+                .blocks
+                .values()
+                .map(|b| b.stream.len())
+                .sum();
+            if size > MAX_CALLER_INSTS {
                 break;
             }
+            let Some((block, iid, callee)) = find_call(&ir.bodies[caller], &small, caller) else {
+                break;
+            };
+            let snap = snaps
+                .entry(callee)
+                .or_insert_with(|| Snap::of(&ir.bodies[callee]));
+            inline_at(&mut ir.bodies[caller], block, iid, callee, snap);
         }
     }
 }
@@ -349,6 +337,25 @@ fn postorder(calls: &HashMap<BodyId, Vec<BodyId>>, n: usize) -> Vec<BodyId> {
         visit(BodyId::from(i as u32), calls, &mut seen, &mut out);
     }
     out
+}
+
+/// The first direct call in `body` to a small callee other than itself.
+fn find_call(
+    body: &Body,
+    small: &HashSet<BodyId>,
+    me: BodyId,
+) -> Option<(BlockId, InstId, BodyId)> {
+    for (bid, block) in body.blocks.iter() {
+        for &iid in &block.stream {
+            if let Inst::CallDirect { body: callee, .. } = &body.instructions[iid]
+                && *callee != me
+                && small.contains(callee)
+            {
+                return Some((bid, iid, *callee));
+            }
+        }
+    }
+    None
 }
 
 /// A callee's shape, copied out so the caller can be mutated while it's read.
@@ -386,7 +393,7 @@ fn push_inst(body: &mut Body, inst: Inst, loc: Location) -> InstId {
 /// that starts with the rest of the original block, the call itself turned
 /// into a read of that local -- so nothing that referenced the call's id
 /// has to change.
-fn inline_at(body: &mut Body, block: BlockId, iid: InstId, callee: BodyId, snap: &Snap) -> Vec<BlockId> {
+fn inline_at(body: &mut Body, block: BlockId, iid: InstId, callee: BodyId, snap: &Snap) {
     let Inst::CallDirect { args, .. } = body.instructions[iid].clone() else {
         unreachable!("inline_at on a non-call");
     };
@@ -477,7 +484,6 @@ fn inline_at(body: &mut Body, block: BlockId, iid: InstId, callee: BodyId, snap:
             }
         }
     }
-    block_map.into_iter().chain([cont]).collect()
 }
 
 /// `inst` with every instruction, local and block reference mapped. Entry
