@@ -171,6 +171,7 @@ impl Prepared {
         let prelude = solver.solve_all(asts.iter());
         solver.in_prelude = false;
         prelude.map_err(|e| vec![e])?;
+        solver.freeze_checkpoint();
         let shipped_warnings = std::mem::take(&mut solver.warnings);
         Ok(Self {
             solver,

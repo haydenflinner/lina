@@ -48,6 +48,54 @@ impl<T: Clone> std::ops::DerefMut for Shared<T> {
     }
 }
 
+
+/// The node-type index in checkpoint form. The prepared base is shared;
+/// a user solve appends only its own nodes to `local`, so cloning the
+/// checkpoint no longer copies the thousands of std entries. `iter` yields
+/// base entries before local ones, matching the append order the flat map
+/// had (std nodes mint before user nodes).
+#[derive(Clone, Default)]
+pub(crate) struct NodeVids {
+    base: Arc<FxIndexMap<NodeId, Vid>>,
+    local: FxIndexMap<NodeId, Vid>,
+}
+
+impl NodeVids {
+    pub(crate) fn get(&self, node: &NodeId) -> Option<&Vid> {
+        self.local.get(node).or_else(|| self.base.get(node))
+    }
+
+    pub(crate) fn insert(&mut self, node: NodeId, vid: Vid) {
+        self.local.insert(node, vid);
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&NodeId, &Vid)> {
+        self.base.iter().chain(self.local.iter())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.base.len()
+            + self
+                .local
+                .keys()
+                .filter(|node| !self.base.contains_key(*node))
+                .count()
+    }
+
+    /// Move entries accumulated while building the checkpoint into its
+    /// shareable base. Runs once per prepared library, not per compile.
+    pub(crate) fn freeze(&mut self) {
+        if self.local.is_empty() {
+            return;
+        }
+        let mut merged = (*self.base).clone();
+        for (node, vid) in std::mem::take(&mut self.local) {
+            merged.insert(node, vid);
+        }
+        self.base = Arc::new(merged);
+    }
+}
+
 /// Resource contract a user function declared with `#[consumes]` /
 /// `#[must_use]`. Unlike native signatures this is indexed by the callee's
 /// dec: it crosses source-level function boundaries, while remaining opt-in.
@@ -75,7 +123,7 @@ pub struct Solver {
     /// f-string holes inside `impl Show for T`'s `show`, with `T`: emit
     /// renders them with `T`'s `show` held off (r[impl mimas.show.self]).
     pub(crate) built_in_holes: FxHashMap<NodeId, AdtId>,
-    pub(crate) node_to_vid: FxIndexMap<NodeId, Vid>,
+    pub(crate) node_to_vid: NodeVids,
     pub(crate) node_decs: FxIndexMap<NodeId, DecId>,
     pub(crate) rewrites: FxIndexMap<NodeId, Expr>,
     pub(crate) raw_places: FxHashSet<NodeId>,
@@ -569,7 +617,7 @@ impl Solver {
             pact_self: None,
             show_self: None,
             built_in_holes: FxHashMap::default(),
-            node_to_vid: FxIndexMap::default(),
+            node_to_vid: NodeVids::default(),
             node_decs: FxIndexMap::default(),
             rewrites: FxIndexMap::default(),
             sign_negs: FxHashSet::default(),
@@ -2753,6 +2801,12 @@ impl Solver {
 }
 
 impl Solver {
+    /// Freeze append-only checkpoint tables after the shipped prefix has
+    /// solved, so clones of this solver share their std entries.
+    pub(crate) fn freeze_checkpoint(&mut self) {
+        self.node_to_vid.freeze();
+    }
+
     pub(crate) fn vid(&mut self) -> Vid {
         let vid = self.vids.push(());
         self.subs.push(None);
