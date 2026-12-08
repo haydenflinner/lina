@@ -139,3 +139,319 @@ test_run!(
     "ok" => "false",
     "after_all" => "3",
 );
+
+fn count_insts(src: &str, pred: impl Fn(&Inst) -> bool) -> usize {
+    let (_prog, ir, _sources) =
+        Vm::compile_parts_ir(&[("<test>", src)], library::std).expect("compile failed");
+    ir.bodies
+        .values()
+        .map(|b| {
+            b.blocks
+                .values()
+                .flat_map(|blk| blk.stream.iter().map(|&id| &b.instructions[id]))
+                .filter(|inst| pred(inst))
+                .count()
+        })
+        .sum()
+}
+
+fn count_insts_delta(prelude: &str, extra: &str, pred: impl Fn(&Inst) -> bool) -> usize {
+    let base = count_insts(prelude, &pred);
+    let combined = format!("{prelude}\n{extra}");
+    let total = count_insts(&combined, &pred);
+    total.saturating_sub(base)
+}
+
+#[test]
+fn fused_pipeline_inlines_literal_closures_with_zero_calls() {
+    let base_clo = count_insts("fn f(xs: [int]) -> int { 0 }", |i| {
+        matches!(i, Inst::MakeClosure { .. } | Inst::Call { .. })
+    });
+    let fused_clo = count_insts(
+        "fn f(xs: [int]) -> int {
+            xs.filter(|x| x mod 2 == 0)
+              .map(|x| x * x)
+              .filter(|x| x > 10)
+              .fold(0, |a, x| a + x)
+        }",
+        |i| matches!(i, Inst::MakeClosure { .. } | Inst::Call { .. }),
+    );
+    assert_eq!(
+        fused_clo, base_clo,
+        "4-stage pipeline with literal closures should emit zero MakeClosure/Call ops (base={base_clo}, fused={fused_clo})"
+    );
+
+    let single_clo = count_insts(
+        "fn f(xs: [int]) -> [int] { xs.map(|x| x * 2) }",
+        |i| matches!(i, Inst::MakeClosure { .. } | Inst::Call { .. }),
+    );
+    assert_eq!(
+        single_clo, base_clo,
+        "single-stage xs.map(|x| ...) should inline closure with zero MakeClosure/Call ops"
+    );
+}
+
+const REC_PRELUDE: &str = "
+enum Recur<S, R> {
+    Next(S),
+    Done(R),
+}
+fn tail_recurse<S, R>(seed: S, step: (S) -> Recur<S, R>) -> R {
+    let state = seed;
+    while true {
+        match step(state) {
+            Recur::Next(next) => { state = next; }
+            Recur::Done(result) => { return result; }
+        }
+    }
+    panic(\"unreachable\")
+}
+";
+
+#[test]
+fn fused_tail_recurse_tuple_sra_emits_zero_allocs_and_zero_calls() {
+    let allocs_or_calls = count_insts_delta(
+        REC_PRELUDE,
+        "fn sum_to(n: int) -> int {
+            tail_recurse((0, 0), |st| {
+                let (i, total) = st;
+                if i >= n {
+                    Recur::Done(total)
+                } else {
+                    Recur::Next((i + 1, total + i))
+                }
+            })
+        }",
+        |i| {
+            matches!(
+                i,
+                Inst::NewArray
+                    | Inst::NewInstance { .. }
+                    | Inst::MakeClosure { .. }
+                    | Inst::Call { .. }
+                    | Inst::CallDirect { .. }
+            )
+        },
+    );
+    assert_eq!(
+        allocs_or_calls, 0,
+        "fused tail_recurse with tuple SRA must emit 0 NewArray/NewInstance/MakeClosure/Call ops (got {allocs_or_calls})"
+    );
+}
+
+#[test]
+fn fused_tail_recurse_match_and_scalar_emit_zero_allocs_and_zero_calls() {
+    let allocs_or_calls = count_insts_delta(
+        REC_PRELUDE,
+        "fn fib(n: int) -> int {
+            tail_recurse((0, 1, n), |st| {
+                let (a, b, k) = st;
+                match k {
+                    0 => Recur::Done(a),
+                    _ => Recur::Next((b, a + b, k - 1)),
+                }
+            })
+        }",
+        |i| {
+            matches!(
+                i,
+                Inst::NewArray
+                    | Inst::NewInstance { .. }
+                    | Inst::MakeClosure { .. }
+                    | Inst::Call { .. }
+                    | Inst::CallDirect { .. }
+            )
+        },
+    );
+    assert_eq!(
+        allocs_or_calls, 0,
+        "fused match-based tail_recurse with 3-tuple SRA must emit 0 allocs/calls (got {allocs_or_calls})"
+    );
+}
+
+test_run!(
+    fused_tail_recurse_runtime_semantics,
+    "enum Recur<S, R> { Next(S), Done(R) }
+     fn tail_recurse<S, R>(seed: S, step: (S) -> Recur<S, R>) -> R {
+         let state = seed;
+         while true {
+             match step(state) {
+                 Recur::Next(next) => { state = next; }
+                 Recur::Done(result) => { return result; }
+             }
+         }
+         panic(\"unreachable\")
+     }
+     // 2-tuple SRA (standard loop_to_tail_recurse shape)
+     fn sum_to(n: int) -> int {
+         tail_recurse((0, 0), |st| {
+             let (i, total) = st;
+             if i >= n { Recur::Done(total) }
+             else { Recur::Next((i + 1, total + i)) }
+         })
+     }
+     // 3-tuple SRA with swap (b, a + b) and tail-position match
+     fn fib(n: int) -> int {
+         tail_recurse((0, 1, n), |st| {
+             let (a, b, k) = st;
+             match k {
+                 0 => Recur::Done(a),
+                 _ => Recur::Next((b, a + b, k - 1)),
+             }
+         })
+     }
+     // Scalar state (Collatz steps)
+     fn collatz_len(n: int) -> int {
+         tail_recurse((n, 0), |st| {
+             let (x, steps) = st;
+             if x <= 1 { Recur::Done(steps) }
+             else if x mod 2 == 0 { Recur::Next((x ~/ 2, steps + 1)) }
+             else { Recur::Next((3 * x + 1, steps + 1)) }
+         })
+     }
+     // Pure scalar state (no tuple)
+     fn countdown(n: int) -> int {
+         tail_recurse(n, |x| if x <= 0 { Recur::Done(42) } else { Recur::Next(x - 1) })
+     }
+     // Non-literal Recur expression fallback
+     fn step_helper(x: int) -> Recur<int, int> {
+         if x >= 10 { Recur::Done(x) } else { Recur::Next(x + 3) }
+     }
+     fn via_helper(start: int) -> int {
+         tail_recurse(start, |x| step_helper(x))
+     }
+     // Captured mutable outer variable + early return inside non-inlinable closure fallback
+     let seen = [0];
+     let with_cap = tail_recurse(0, |i| {
+         seen[0] = seen[0] + 1;
+         if i >= 4 { Recur::Done(seen[0]) } else { Recur::Next(i + 1) }
+     });
+     let with_early_ret = tail_recurse((0, 0), |st| {
+         let (i, acc) = st;
+         if i >= 5 { return Recur::Done(acc); }
+         Recur::Next((i + 1, acc + i))
+     });",
+    "sum_to(10)" => "45",
+    "sum_to(1000)" => "499500",
+    "fib(0)" => "0",
+    "fib(1)" => "1",
+    "fib(10)" => "55",
+    "fib(20)" => "6765",
+    "collatz_len(27)" => "111",
+    "countdown(100)" => "42",
+    "via_helper(0)" => "12",
+    "with_cap" => "5",
+    "with_early_ret" => "10",
+);
+
+const FIX_UNFOLD_PRELUDE: &str = "
+fn fixpoint<S>(seed: S, step: (S) -> S, done: (S, S) -> bool) -> S {
+    let cur = seed;
+    while true {
+        let next = step(cur);
+        if done(cur, next) { return next; }
+        cur = next;
+    }
+    panic(\"unreachable\")
+}
+fn unfold<S, A>(seed: S, step: (S) -> (A, S)?) -> [A] {
+    let out: [A] = [];
+    let cur = seed;
+    while let (item, next) = step(cur) {
+        out.push(item);
+        cur = next;
+    }
+    out
+}
+";
+
+#[test]
+fn fused_fixpoint_and_unfold_pipeline_emit_zero_allocs_and_zero_calls() {
+    let fix_ops = count_insts_delta(
+        FIX_UNFOLD_PRELUDE,
+        "fn newton_sqrt(target: float) -> float {
+            fixpoint(1.0, |x| 0.5 * (x + target / x), |a, b| (a - b) * (a - b) < 1.0e-20)
+        }",
+        |i| {
+            matches!(
+                i,
+                Inst::NewArray
+                    | Inst::NewInstance { .. }
+                    | Inst::MakeClosure { .. }
+                    | Inst::Call { .. }
+                    | Inst::CallDirect { .. }
+            )
+        },
+    );
+    assert_eq!(
+        fix_ops, 0,
+        "fused fixpoint must emit 0 allocs/closures/calls (got {fix_ops})"
+    );
+
+    let hylo_ops = count_insts_delta(
+        FIX_UNFOLD_PRELUDE,
+        "fn sum_even_sq(n: int) -> int {
+            unfold(n, |k| if k <= 0 { null } else { (k, k - 1) })
+                .filter(|x| x mod 2 == 0)
+                .map(|x| x * x)
+                .fold(0, |a, x| a + x)
+        }",
+        |i| {
+            matches!(
+                i,
+                Inst::NewArray
+                    | Inst::NewInstance { .. }
+                    | Inst::MakeClosure { .. }
+                    | Inst::Call { .. }
+                    | Inst::CallDirect { .. }
+            )
+        },
+    );
+    assert_eq!(
+        hylo_ops, 0,
+        "fused unfold(...).filter(...).map(...).fold(...) must emit 0 NewArray/MakeClosure/Call ops (got {hylo_ops})"
+    );
+}
+
+test_run!(
+    fused_fixpoint_and_unfold_runtime_semantics,
+    "fn fixpoint<S>(seed: S, step: (S) -> S, done: (S, S) -> bool) -> S {
+         let cur = seed;
+         while true {
+             let next = step(cur);
+             if done(cur, next) { return next; }
+             cur = next;
+         }
+         panic(\"unreachable\")
+     }
+     fn unfold<S, A>(seed: S, step: (S) -> (A, S)?) -> [A] {
+         let out: [A] = [];
+         let cur = seed;
+         while let (item, next) = step(cur) {
+             out.push(item);
+             cur = next;
+         }
+         out
+     }
+     let s2 = fixpoint(1.0, |x| 0.5 * (x + 2.0 / x), |a, b| (a - b) * (a - b) < 1.0e-20);
+     let sqrt2_ok = (s2 * s2 - 2.0) * (s2 * s2 - 2.0) < 1.0e-16;
+     let countdown = unfold(5, |k| if k <= 0 { null } else { (k, k - 1) });
+     let hylo_sum = unfold(6, |k| if k <= 0 { null } else { (k, k - 1) })
+         .filter(|x| x mod 2 == 0)
+         .map(|x| x * x)
+         .fold(0, |a, x| a + x);
+     // Infinite unfold short-circuited by find in O(1) space with 0 allocations:
+     let first_big_sq = unfold(1, |k| (k, k + 1))
+         .map(|k| k * k)
+         .find(|sq| sq > 100);
+     let has_mult_7 = unfold(1, |k| (k, k + 1))
+         .map(|k| k * 3)
+         .any(|v| v mod 7 == 0);",
+    "sqrt2_ok" => "true",
+    "countdown" => "[5, 4, 3, 2, 1]",
+    "hylo_sum" => "56",
+    "first_big_sq" => "121",
+    "has_mult_7" => "true",
+);
+
+

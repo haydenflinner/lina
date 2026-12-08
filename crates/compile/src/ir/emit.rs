@@ -122,8 +122,9 @@ impl Ir {
                         // tapes every statement it ran.
                         // r[impl mimas.echo.let]
                         // r[impl check.tape]
-                        if (ir.current_body == crate::ir::BodyId::ZERO && ir.stmt_depth == 1
-                            || ir.test_bodies.contains(&ir.current_body))
+                        if ir.inlined_depth == 0
+                            && (ir.current_body == crate::ir::BodyId::ZERO && ir.stmt_depth == 1
+                                || ir.test_bodies.contains(&ir.current_body))
                             && !ir.is_terminated()
                             && matches!(s.left.kind(), PatKind::Ident(_))
                             && let Some(nid) = ir.resolutions.echo_native
@@ -258,8 +259,9 @@ impl Ir {
                 // a notebook's cell shows its last expression. r[impl mimas.echo]
                 let value = expr.lower(ir);
                 // r[impl check.tape]
-                if (ir.current_body == crate::ir::BodyId::ZERO
-                    || ir.test_bodies.contains(&ir.current_body))
+                if ir.inlined_depth == 0
+                    && (ir.current_body == crate::ir::BodyId::ZERO
+                        || ir.test_bodies.contains(&ir.current_body))
                     && !ir.is_terminated()
                     && let (Some(value), Some(nid)) = (value, ir.resolutions.echo_native)
                 {
@@ -1306,6 +1308,14 @@ impl Emit for Call {
             _ => (None, None),
         };
 
+        if let Some(StaticCallee::Body(_)) = static_callee
+            && let Some(dec) = callee_dec
+            && let Some(fused) =
+                try_emit_fused_rec_combinator(ir, id, dec, &fn_ty, &self.arguments)
+        {
+            return fused;
+        }
+
         let defaults = dec_defaults(ir, callee_dec);
         let args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, None)?;
 
@@ -2276,215 +2286,243 @@ impl Emit for Loop {
     }
 }
 
+fn emit_match_dispatch(
+    m: &Match,
+    ir: &mut Ir,
+    mut on_branch: impl FnMut(&mut Ir, Option<&Expr>),
+) -> Option<()> {
+    let scrut_val = m.identity.lower(ir)?;
+
+    if m.cases.is_empty() && !m.panic_terminator {
+        on_branch(ir, None);
+        return Some(());
+    }
+
+    let cases: Vec<(usize, BlockId, &MatchCase)> = m
+        .cases
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (i, ir.push_block(&format!("case_{i}")), c))
+        .collect();
+
+    let fallthrough = ir.push_block("fallthrough");
+
+    // when possible we want to avoid long chains for matches, so if our scrutinee is something
+    // finite that we can reason wtih, we'll instead do a switch (jump table)
+    //
+    // for enums, this is pretty obvious -- one entry for each variant. but we can also do this
+    // with integers. while they're not finite, the space _between_ them is, therefor our base
+    // can be relative to its lowest and highest entry.
+    //
+    // we don't use char's, but in theory if all patterns are single char strings we could do it
+    // anyway. not today though!
+    //
+    // many things can "go wrong" that will make us fall back to a linear chain: for
+    // example, the moment an if-guard gets introduced we're (as usual) screwed. when those
+    // happen we'll just bail 'plan with a None and move on to our standard chain.
+    //
+    // a dynamic (`any`) scrutinee always bails: `Switch` indexes `Val::Int`
+    // payloads and instance struct ids into the *same* table, so `match e
+    // { 5 => .., AscDesc::Asc => .. }` could send a raised `5` to the variant
+    // arm. the linear chain's per-pattern `is_instance`/eq probes are
+    // kind-correct on any payload.
+    let switched: Option<(u32, Vec<BlockId>, BlockId)> = 'plan: {
+        if matches!(
+            ir.resolutions.node_tys.get(&m.identity.id()),
+            Some(Ty::Any | Ty::Union(_))
+        ) {
+            // A union's tags mix instance ids with primitive sentinels and
+            // literal arms may still be integers. The linear probe chain is
+            // the kind-correct emission for that mixed space in stage 1.
+            break 'plan None;
+        }
+        /// identifies the tag we can use to represent this variant -- be it an adt variant or
+        /// an integer
+        fn variant_arm(ir: &Ir, pat: &Pat) -> Option<(u32, Vec<(u32, DecId)>)> {
+            let path = match pat.kind() {
+                PatKind::Literal(Literal::Int(i)) => {
+                    // integers are nice and simple -- as long as they're u32 friendly, we'll
+                    // take it. they have no binds to deal with
+                    if (0..u32::MAX as i64).contains(i) {
+                        return Some((*i as u32, vec![]));
+                    }
+                    return None;
+                }
+                PatKind::Variant(p) | PatKind::TupleVariant(p, _) | PatKind::Struct(p, _) => p,
+                _ => return None,
+            };
+            let layout = match ir.resolutions.node_tys.get(&path.id())? {
+                Ty::Adt(adt, _) | Ty::Identity(adt, _) => *adt,
+                _ => return None,
+            };
+            let ident_dec = |sub: &Pat| match sub.kind() {
+                PatKind::Ident(_) => Some(ir.node_dec(sub.id())),
+                _ => None,
+            };
+            let mut binds = match pat.kind() {
+                PatKind::Variant(_) => vec![],
+                PatKind::TupleVariant(_, subs) => subs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, sub)| Some((i as u32, ident_dec(sub)?)))
+                    .collect::<Option<Vec<_>>>()?,
+                PatKind::Struct(_, fields) => {
+                    let order = &ir.resolutions.adts[layout].fields;
+                    fields
+                        .iter()
+                        .map(|(name, sub)| {
+                            Some((
+                                order.iter().position(|f| f == name)? as u32,
+                                ident_dec(sub)?,
+                            ))
+                        })
+                        .collect::<Option<Vec<_>>>()?
+                }
+                _ => unreachable!(),
+            };
+
+            binds.sort_by_key(|&(slot, _)| slot);
+            Some((layout.index() as u32, binds))
+        }
+
+        let mut tagged: Vec<(u32, BlockId)> = Vec::new();
+        let mut default: Option<BlockId> = None;
+        let mut seen = std::collections::HashSet::new();
+
+        for (_, block, case) in &cases {
+            // if we're entering another case while we've already hit a bare ident then, for
+            // some reason, the user has more than one catch-all -- we can't handle that since
+            // we must honor every arm, so get outta here
+            if default.is_some() {
+                break 'plan None;
+            }
+            if case.guard().is_some() {
+                break 'plan None;
+            }
+            // a bare ident is the catch-all default.
+            if matches!(case.pat().kind(), PatKind::Ident(_)) {
+                default = Some(*block);
+                continue;
+            }
+            // otherwise one variant pattern, or the several of an `A | B`, all binding the same
+            // (slot, dec) set so the single body bind serves whichever tag matched.
+            let alts = match case.pat().kind() {
+                PatKind::Or(alts) => alts.as_slice(),
+                _ => std::slice::from_ref(case.pat()),
+            };
+            let mut binds: Option<Vec<(u32, DecId)>> = None;
+            for alt in alts {
+                let Some((tag, alt_binds)) = variant_arm(ir, alt) else {
+                    break 'plan None;
+                };
+                match &binds {
+                    Some(b) if *b != alt_binds => break 'plan None,
+                    _ => binds = Some(alt_binds),
+                }
+                if !seen.insert(tag) {
+                    break 'plan None;
+                }
+                tagged.push((tag, *block));
+            }
+        }
+        if tagged.is_empty() {
+            break 'plan None;
+        }
+
+        let base = tagged.iter().map(|(t, _)| *t).min().unwrap();
+        let max = tagged.iter().map(|(t, _)| *t).max().unwrap();
+        let span = (max - base + 1) as usize;
+        // same hueristic as rust/c to decide whether or not the table is worth it
+        // if its enormous, we're going to be creating way more ops than is helpful. if its
+        // big but not covering much of all the variants we have to map, its also a waste
+        if span > 256 || (span <= tagged.len() * 4 && span > 64) {
+            break 'plan None;
+        }
+
+        let default = default.unwrap_or(fallthrough);
+        let mut table = vec![default; span];
+        for (tag, block) in tagged {
+            table[(tag - base) as usize] = block;
+        }
+        Some((base, table, default))
+    };
+
+    let is_switched = switched.is_some();
+    if let Some((base, table, default)) = switched {
+        ir.current().switch(scrut_val, base, table, default);
+    } else {
+        ir.current()
+            .jump(cases.first().map_or(fallthrough, |(_, v, _)| *v));
+    }
+
+    for (i, block, case) in cases.iter() {
+        let next_block = cases.get(i + 1).map_or(fallthrough, |(_, v, _)| *v);
+        let old = ir.current_block_id();
+        ir.target(*block);
+        let matched = if is_switched {
+            // the switch already proved the tag -- just bind the variant's fields.
+            ir.current().bind_pattern(case.pat(), scrut_val);
+            true
+        } else if ir.current().test_pattern(case.pat(), scrut_val, next_block).is_some() {
+            if let Some(guard) = case.guard() {
+                if let Some(guard_val) = guard.lower(ir) {
+                    ir.current().jump_if_false(guard_val, next_block);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+        if matched {
+            on_branch(ir, Some(case.body()));
+        }
+        ir.target(old);
+    }
+
+    let old = ir.current_block_id();
+    ir.target(fallthrough);
+    on_branch(ir, None);
+    ir.target(old);
+
+    Some(())
+}
+
 impl Emit for Match {
     fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
-        let scrut_val = self.identity.lower(ir)?;
-
         if self.cases.is_empty() && !self.panic_terminator {
+            let _ = self.identity.lower(ir)?;
             return Some(ir.current().constant(Constant::Null));
         }
 
         let merge = ir.push_block("match_merge");
         let mut branches: Vec<(BlockId, InstId)> = vec![];
 
-        let cases: Vec<(usize, BlockId, &MatchCase)> = self
-            .cases
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (i, ir.push_block(&format!("case_{i}")), c))
-            .collect();
-
-        let fallthrough = ir.push_block("fallthrough");
-
-        // when possible we want to avoid long chains for matches, so if our scrutinee is something
-        // finite that we can reason wtih, we'll instead do a switch (jump table)
-        //
-        // for enums, this is pretty obvious -- one entry for each variant. but we can also do this
-        // with integers. while they're not finite, the space _between_ them is, therefor our base
-        // can be relative to its lowest and highest entry.
-        //
-        // we don't use char's, but in theory if all patterns are single char strings we could do it
-        // anyway. not today though!
-        //
-        // many things can "go wrong" that will make us fall back to a linear chain: for
-        // example, the moment an if-guard gets introduced we're (as usual) screwed. when those
-        // happen we'll just bail 'plan with a None and move on to our standard chain.
-        //
-        // a dynamic (`any`) scrutinee always bails: `Switch` indexes `Val::Int`
-        // payloads and instance struct ids into the *same* table, so `match e
-        // { 5 => .., AscDesc::Asc => .. }` could send a raised `5` to the variant
-        // arm. the linear chain's per-pattern `is_instance`/eq probes are
-        // kind-correct on any payload.
-        let switched: Option<(u32, Vec<BlockId>, BlockId)> = 'plan: {
-            if matches!(
-                ir.resolutions.node_tys.get(&self.identity.id()),
-                Some(Ty::Any | Ty::Union(_))
-            ) {
-                // A union's tags mix instance ids with primitive sentinels and
-                // literal arms may still be integers. The linear probe chain is
-                // the kind-correct emission for that mixed space in stage 1.
-                break 'plan None;
-            }
-            /// identifies the tag we can use to represent this variant -- be it an adt variant or
-            /// an integer
-            fn variant_arm(ir: &Ir, pat: &Pat) -> Option<(u32, Vec<(u32, DecId)>)> {
-                let path = match pat.kind() {
-                    PatKind::Literal(Literal::Int(i)) => {
-                        // integers are nice and simple -- as long as they're u32 friendly, we'll
-                        // take it. they have no binds to deal with
-                        if (0..u32::MAX as i64).contains(i) {
-                            return Some((*i as u32, vec![]));
-                        }
-                        return None;
-                    }
-                    PatKind::Variant(p) | PatKind::TupleVariant(p, _) | PatKind::Struct(p, _) => p,
-                    _ => return None,
-                };
-                let layout = match ir.resolutions.node_tys.get(&path.id())? {
-                    Ty::Adt(adt, _) | Ty::Identity(adt, _) => *adt,
-                    _ => return None,
-                };
-                let ident_dec = |sub: &Pat| match sub.kind() {
-                    PatKind::Ident(_) => Some(ir.node_dec(sub.id())),
-                    _ => None,
-                };
-                let mut binds = match pat.kind() {
-                    PatKind::Variant(_) => vec![],
-                    PatKind::TupleVariant(_, subs) => subs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, sub)| Some((i as u32, ident_dec(sub)?)))
-                        .collect::<Option<Vec<_>>>()?,
-                    PatKind::Struct(_, fields) => {
-                        let order = &ir.resolutions.adts[layout].fields;
-                        fields
-                            .iter()
-                            .map(|(name, sub)| {
-                                Some((
-                                    order.iter().position(|f| f == name)? as u32,
-                                    ident_dec(sub)?,
-                                ))
-                            })
-                            .collect::<Option<Vec<_>>>()?
-                    }
-                    _ => unreachable!(),
-                };
-
-                binds.sort_by_key(|&(slot, _)| slot);
-                Some((layout.index() as u32, binds))
-            }
-
-            let mut tagged: Vec<(u32, BlockId)> = Vec::new();
-            let mut default: Option<BlockId> = None;
-            let mut seen = std::collections::HashSet::new();
-
-            for (_, block, case) in &cases {
-                // if we're entering another case while we've already hit a bare ident then, for
-                // some reason, the user has more than one catch-all -- we can't handle that since
-                // we must honor every arm, so get outta here
-                if default.is_some() {
-                    break 'plan None;
-                }
-                if case.guard().is_some() {
-                    break 'plan None;
-                }
-                // a bare ident is the catch-all default.
-                if matches!(case.pat().kind(), PatKind::Ident(_)) {
-                    default = Some(*block);
-                    continue;
-                }
-                // otherwise one variant pattern, or the several of an `A | B`, all binding the same
-                // (slot, dec) set so the single body bind serves whichever tag matched.
-                let alts = match case.pat().kind() {
-                    PatKind::Or(alts) => alts.as_slice(),
-                    _ => std::slice::from_ref(case.pat()),
-                };
-                let mut binds: Option<Vec<(u32, DecId)>> = None;
-                for alt in alts {
-                    let Some((tag, alt_binds)) = variant_arm(ir, alt) else {
-                        break 'plan None;
-                    };
-                    match &binds {
-                        Some(b) if *b != alt_binds => break 'plan None,
-                        _ => binds = Some(alt_binds),
-                    }
-                    if !seen.insert(tag) {
-                        break 'plan None;
-                    }
-                    tagged.push((tag, *block));
+        emit_match_dispatch(self, ir, |ir, body| match body {
+            Some(body) => {
+                // a body that terminates (`return`, `break`, ...) has nothing to feed into
+                // the phi at `merge` -- skip pushing it as a branch and move on to the next
+                // arm. propagating the None here would abort emit for every later arm.
+                if let Some(val) = body.lower(ir) {
+                    let end = ir.current_block_id();
+                    ir.current().jump(merge);
+                    branches.push((end, val));
                 }
             }
-            if tagged.is_empty() {
-                break 'plan None;
-            }
-
-            let base = tagged.iter().map(|(t, _)| *t).min().unwrap();
-            let max = tagged.iter().map(|(t, _)| *t).max().unwrap();
-            let span = (max - base + 1) as usize;
-            // same hueristic as rust/c to decide whether or not the table is worth it
-            // if its enormous, we're going to be creating way more ops than is helpful. if its
-            // big but not covering much of all the variants we have to map, its also a waste
-            if span > 256 || (span <= tagged.len() * 4 && span > 64) {
-                break 'plan None;
-            }
-
-            let default = default.unwrap_or(fallthrough);
-            let mut table = vec![default; span];
-            for (tag, block) in tagged {
-                table[(tag - base) as usize] = block;
-            }
-            Some((base, table, default))
-        };
-
-        let is_switched = switched.is_some();
-        if let Some((base, table, default)) = switched {
-            ir.current().switch(scrut_val, base, table, default);
-        } else {
-            ir.current()
-                .jump(cases.first().map_or(fallthrough, |(_, v, _)| *v));
-        }
-
-        for (i, block, case) in cases.iter() {
-            let next_block = cases.get(i + 1).map_or(fallthrough, |(_, v, _)| *v);
-
-            // a body that terminates (`return`, `break`, ...) has nothing to feed into
-            // the phi at `merge` -- skip pushing it as a branch and move on to the next
-            // arm. propagating the None here would abort emit for every later arm.
-            let branch = ir.in_block(*block, |b| {
-                if is_switched {
-                    // the switch already proved the tag -- just bind the variant's fields.
-                    b.bind_pattern(case.pat(), scrut_val);
+            None => {
+                if self.panic_terminator {
+                    ir.current().panic();
                 } else {
-                    b.test_pattern(case.pat(), scrut_val, next_block)?;
-
-                    if let Some(guard) = case.guard() {
-                        let guard_val = b.emit_expr(guard)?;
-                        b.jump_if_false(guard_val, next_block);
-                    }
+                    let null = ir.current().constant(Constant::Null);
+                    let end = ir.current_block_id();
+                    ir.current().jump(merge);
+                    branches.push((end, null));
                 }
-
-                let body = b.emit_expr(case.body())?;
-                let end = b.id();
-                b.jump(merge);
-
-                Some((end, body))
-            });
-
-            if let Some(pair) = branch {
-                branches.push(pair);
             }
-        }
-
-        ir.in_block(fallthrough, |b| {
-            if self.panic_terminator {
-                b.panic();
-            } else {
-                let null = b.constant(Constant::Null);
-                let end = b.id();
-                b.jump(merge);
-                branches.push((end, null));
-            }
-        });
+        })?;
 
         merge_branches(ir, merge, branches)
     }
@@ -3104,7 +3142,7 @@ fn emit_array_walk(
             .current_stream()
             .last()
             .map(|iid| &ir.current_body().instructions[*iid]),
-        Some(Inst::Jump { .. })
+        Some(Inst::Jump { .. } | Inst::Return { .. } | Inst::Switch { .. })
     );
     if !capped {
         ir.current().jump(latch);
@@ -3118,9 +3156,99 @@ fn emit_array_walk(
     exit
 }
 
-/// `MIMAS_FUSE=0` disables array pipeline fusion for A/B benchmarking.
+/// `MIMAS_FUSE=0` disables array pipeline and `tail_recurse` IR fusion for A/B benchmarking.
 fn fusion_enabled() -> bool {
     std::env::var("MIMAS_FUSE").map_or(true, |v| v != "0")
+}
+
+/// True when `cl` can be inlined directly into the enclosing `Body` without
+/// changing control-flow, error-propagation, contract, or cleanup semantics.
+fn can_inline_closure(ir: &Ir, cl: &Closure, expected_arity: usize) -> bool {
+    if cl.parameters.len() != expected_arity {
+        return false;
+    }
+    for b in &cl.parameters {
+        if !matches!(b.left.kind(), PatKind::Ident(_)) || b.right.is_some() {
+            return false;
+        }
+        let Some(dec) = ir.try_node_dec(b.left.id()) else {
+            return false;
+        };
+        if ir.resolutions.decs[dec]
+            .ty
+            .fixed_dims()
+            .iter()
+            .any(Option::is_some)
+        {
+            return false;
+        }
+    }
+
+    struct Check {
+        safe: bool,
+    }
+    impl parse::Visitor for Check {
+        fn stmt(&mut self, stmt: &Stmt) {
+            match stmt.kind() {
+                StmtKind::Let(s) if s.else_branch.is_some() => self.safe = false,
+                StmtKind::Item(_) => self.safe = false,
+                _ => {}
+            }
+        }
+        fn expr(&mut self, e: &Expr) {
+            match e.kind() {
+                ExprKind::Return(_) | ExprKind::Raise(_) | ExprKind::Propagate(_) => {
+                    self.safe = false;
+                }
+                ExprKind::Call(c)
+                    if c.left.as_ident().is_some_and(|i| {
+                        matches!(
+                            i.lexeme.as_str(),
+                            "__borrow_place" | "__cleanup_register" | "__cleanup_promote"
+                        )
+                    }) =>
+                {
+                    self.safe = false;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut check = Check { safe: true };
+    parse::walk_expr(&cl.body, &mut check);
+    check.safe
+}
+
+#[derive(Clone, Copy)]
+enum StreamFn<'a> {
+    Inlined(&'a Closure),
+    Value(InstId),
+}
+
+fn lower_stream_fn<'a>(ir: &mut Ir, expr: &'a Expr, arity: usize) -> Option<StreamFn<'a>> {
+    if let ExprKind::Closure(cl) = expr.kind()
+        && can_inline_closure(ir, cl, arity)
+    {
+        return Some(StreamFn::Inlined(cl));
+    }
+    expr.lower(ir).map(StreamFn::Value)
+}
+
+fn call_stream_fn(ir: &mut Ir, f: StreamFn<'_>, args: &[InstId]) -> Option<InstId> {
+    match f {
+        StreamFn::Value(fv) => Some(ir.current().call(fv, args.to_vec())),
+        StreamFn::Inlined(cl) => {
+            ir.inlined_depth += 1;
+            for (b, &arg) in cl.parameters.iter().zip(args) {
+                let dec = ir.node_dec(b.left.id());
+                ir.bind_binding(dec, arg);
+            }
+            let val = cl.body.lower(ir);
+            ir.inlined_depth -= 1;
+            val
+        }
+    }
 }
 
 fn is_fusible_consumer(i: api::Intrinsic) -> bool {
@@ -3138,9 +3266,105 @@ fn is_fusible_consumer(i: api::Intrinsic) -> bool {
     )
 }
 
+fn consumer_callback_slot(i: api::Intrinsic) -> (usize, usize) {
+    match i {
+        api::Intrinsic::Map
+        | api::Intrinsic::Filter
+        | api::Intrinsic::FlatMap
+        | api::Intrinsic::Find
+        | api::Intrinsic::Any
+        | api::Intrinsic::All => (0, 1),
+        api::Intrinsic::MapI => (0, 2),
+        api::Intrinsic::Fold => (1, 2),
+        api::Intrinsic::FoldI => (1, 3),
+        _ => unreachable!("is_fusible_consumer checked above"),
+    }
+}
+
 enum StreamSource<'a> {
     Array(&'a Expr),
     Zip(&'a Expr, &'a Expr),
+    Unfold(&'a Expr, &'a Expr),
+}
+
+enum LoweredSource<'a> {
+    Array(InstId),
+    Zip(InstId, InstId),
+    Unfold(InstId, StreamFn<'a>),
+}
+
+/// If `expr` is a direct call `unfold(seed, step)` returning `[A]` where `step`
+/// has signature `(S) -> (A, S)?` (or `(S) -> (A, S)` widened to optional),
+/// return `(seed_expr, step_expr)`.
+fn match_unfold_call<'a>(ir: &Ir, expr: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+    let ExprKind::Call(call) = expr.kind() else {
+        return None;
+    };
+    if call.arguments.len() != 2 {
+        return None;
+    }
+    if !matches!(
+        call.left.kind(),
+        ExprKind::Ident(_) | ExprKind::Access(Access::DoubleColon { .. })
+    ) {
+        return None;
+    }
+    let &dec = ir.resolutions.node_decs.get(&call.left.id())?;
+    let ResolvedDeclKind::Item {
+        native: None,
+        takes_self: false,
+        ..
+    } = ir.resolutions.decs[dec].kind
+    else {
+        return None;
+    };
+    if ir.resolutions.decs[dec].name != "unfold" {
+        return None;
+    }
+    let Ty::Fn(fn_ty) = ir.resolutions.node_tys.get(&call.left.id())? else {
+        return None;
+    };
+    if fn_ty.is_method || fn_ty.parameters.len() != 2 {
+        return None;
+    }
+    if !matches!(ir.resolutions.node_tys.get(&expr.id()), Some(Ty::Array(_, _))) {
+        return None;
+    }
+    let mut slots: [Option<&Expr>; 2] = [None, None];
+    let mut cursor = 0;
+    for arg in &call.arguments {
+        let slot = match &arg.name {
+            Some(name) => fn_ty
+                .parameters
+                .iter()
+                .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))?,
+            None => {
+                let s = cursor;
+                cursor += 1;
+                s
+            }
+        };
+        if slot >= 2 {
+            return None;
+        }
+        slots[slot] = Some(&arg.value);
+    }
+    let (seed_expr, step_expr) = (slots[0]?, slots[1]?);
+    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+        return None;
+    };
+    if step_fn.parameters.len() != 1 {
+        return None;
+    }
+    let returns_opt_pair = match step_fn.return_ty.as_ref() {
+        Ty::Option(inner) => matches!(inner.as_ref(), Ty::Tuple(ts) if ts.len() == 2),
+        Ty::Tuple(ts) => ts.len() == 2,
+        _ => false,
+    };
+    if !returns_opt_pair {
+        return None;
+    }
+    Some((seed_expr, step_expr))
 }
 
 enum StreamStageAst<'a> {
@@ -3150,16 +3374,16 @@ enum StreamStageAst<'a> {
     FlatMap(&'a Expr),
 }
 
-enum LoweredStage {
-    Map(InstId),
-    Filter(InstId),
-    MapI(InstId, Local),
-    FlatMap(InstId),
+enum LoweredStage<'a> {
+    Map(StreamFn<'a>),
+    Filter(StreamFn<'a>),
+    MapI(StreamFn<'a>, Local),
+    FlatMap(StreamFn<'a>),
 }
 
 /// Peel chained pure array producers (`map`, `filter`, `mapi`, `flat_map`,
-/// `zip`) off a receiver expression, returning the innermost source and the
-/// producer stages in evaluation order (innermost first).
+/// `zip`, `unfold`) off a receiver expression, returning the innermost source
+/// and the producer stages in evaluation order (innermost first).
 fn peel_stream_chain<'a>(
     ir: &Ir,
     mut expr: &'a Expr,
@@ -3232,6 +3456,9 @@ fn peel_stream_chain<'a>(
         }
     }
     rev_stages.reverse();
+    if let Some((seed, step)) = match_unfold_call(ir, expr) {
+        return (StreamSource::Unfold(seed, step), rev_stages);
+    }
     (StreamSource::Array(expr), rev_stages)
 }
 
@@ -3289,7 +3516,7 @@ fn emit_zip_walk(
             .current_stream()
             .last()
             .map(|iid| &ir.current_body().instructions[*iid]),
-        Some(Inst::Jump { .. })
+        Some(Inst::Jump { .. } | Inst::Return { .. } | Inst::Switch { .. })
     );
     if !capped {
         ir.current().jump(latch);
@@ -3303,8 +3530,197 @@ fn emit_zip_walk(
     exit
 }
 
+fn all_tails_unfold_opt_pair(ir: &Ir, expr: &Expr) -> bool {
+    match expr.kind() {
+        ExprKind::Grouping(g) => all_tails_unfold_opt_pair(ir, &g.inner),
+        ExprKind::Block(b) => b
+            .yielded_expr
+            .as_ref()
+            .is_some_and(|y| all_tails_unfold_opt_pair(ir, y)),
+        ExprKind::If(i) => {
+            all_tails_unfold_opt_pair(ir, &i.main_body)
+                && i.else_expr
+                    .as_ref()
+                    .is_some_and(|e| all_tails_unfold_opt_pair(ir, e))
+        }
+        ExprKind::Match(m) => {
+            !m.cases.is_empty()
+                && m.cases
+                    .iter()
+                    .all(|c| all_tails_unfold_opt_pair(ir, c.body()))
+        }
+        ExprKind::Literal(Literal::Null) => true,
+        ExprKind::Literal(Literal::Tuple(es)) => {
+            es.len() == 2 && matches!(ir.resolutions.node_tys.get(&expr.id()), Some(Ty::Tuple(_)))
+        }
+        _ => false,
+    }
+}
+
+fn emit_unfold_step_expr(
+    ir: &mut Ir,
+    expr: &Expr,
+    item_loc: Local,
+    state_loc: Local,
+    body_blk: BlockId,
+    exit_blk: BlockId,
+) {
+    ir.with_loc(expr.location(), |ir| match expr.kind() {
+        ExprKind::Grouping(g) => {
+            emit_unfold_step_expr(ir, &g.inner, item_loc, state_loc, body_blk, exit_blk)
+        }
+        ExprKind::Block(blk) => {
+            for stmt in &blk.body {
+                if ir.stmt(stmt).is_none() {
+                    return;
+                }
+            }
+            if let Some(y) = &blk.yielded_expr {
+                emit_unfold_step_expr(ir, y, item_loc, state_loc, body_blk, exit_blk);
+            }
+        }
+        ExprKind::If(if_expr) => {
+            let then_block = ir.push_block("unfold_then");
+            let else_block = ir.push_block("unfold_else");
+            let cond = if let Some(binding) = if_expr.binding.as_ref() {
+                let Some(val) = if_expr.condition.lower(ir) else {
+                    return;
+                };
+                if ir
+                    .test_binding(binding, if_expr.condition.id(), val, else_block)
+                    .is_none()
+                {
+                    return;
+                }
+                ir.current().constant(true)
+            } else {
+                let Some(c) = if_expr.condition.lower(ir) else {
+                    return;
+                };
+                c
+            };
+            ir.in_current(|b| {
+                b.jump_if_false(cond, else_block);
+                b.jump(then_block);
+            });
+            ir.target(then_block);
+            emit_unfold_step_expr(
+                ir,
+                &if_expr.main_body,
+                item_loc,
+                state_loc,
+                body_blk,
+                exit_blk,
+            );
+            ir.target(else_block);
+            if let Some(else_e) = if_expr.else_expr.as_ref() {
+                emit_unfold_step_expr(ir, else_e, item_loc, state_loc, body_blk, exit_blk);
+            } else {
+                ir.current().jump(exit_blk);
+            }
+        }
+        ExprKind::Match(m) => {
+            let _ = emit_match_dispatch(m, ir, |ir, branch| match branch {
+                Some(body) => {
+                    emit_unfold_step_expr(ir, body, item_loc, state_loc, body_blk, exit_blk)
+                }
+                None => {
+                    if m.panic_terminator {
+                        ir.current().panic();
+                    } else {
+                        ir.current().jump(exit_blk);
+                    }
+                }
+            });
+        }
+        ExprKind::Literal(Literal::Null) => {
+            ir.current().jump(exit_blk);
+        }
+        ExprKind::Literal(Literal::Tuple(es)) if es.len() == 2 => {
+            let Some(item_v) = es[0].lower(ir) else {
+                return;
+            };
+            let Some(next_v) = es[1].lower(ir) else {
+                return;
+            };
+            ir.current().set_local(item_loc, item_v);
+            ir.current().set_local(state_loc, next_v);
+            ir.current().jump(body_blk);
+        }
+        _ => unreachable!("all_tails_unfold_opt_pair pre-checked null or 2-tuple literal"),
+    });
+}
+
+fn emit_unfold_walk(
+    ir: &mut Ir,
+    seed: InstId,
+    step: StreamFn<'_>,
+    per_elem: impl FnOnce(&mut Ir, InstId, BlockId),
+) -> BlockId {
+    let header = ir.push_block("unfold_header");
+    let body = ir.push_block("unfold_body");
+    let latch = ir.push_block("unfold_latch");
+    let exit = ir.push_block("unfold_exit");
+
+    let cur = ir.synthetic_local("$unfold_cur");
+    let item_loc = ir.synthetic_local("$unfold_item");
+    ir.current().set_local(cur, seed);
+    ir.current().jump(header);
+
+    ir.target(header);
+    let s = ir.current().get_local(cur);
+    let scalarized = if let StreamFn::Inlined(cl) = step
+        && all_tails_unfold_opt_pair(ir, &cl.body)
+    {
+        let param_dec = ir.node_dec(cl.parameters[0].left.id());
+        ir.inlined_depth += 1;
+        ir.bind_binding(param_dec, s);
+        emit_unfold_step_expr(ir, &cl.body, item_loc, cur, body, exit);
+        ir.inlined_depth -= 1;
+        true
+    } else {
+        false
+    };
+
+    if !scalarized {
+        if let Some(pair) = call_stream_fn(ir, step, &[s]) {
+            let unpack = ir.push_block("unfold_unpack");
+            ir.current().jump_if_null(pair, exit);
+            ir.current().jump(unpack);
+
+            ir.target(unpack);
+            let zero = ir.current().constant(0);
+            let one = ir.current().constant(1);
+            let item = ir.current().get_index(pair, zero, AccessKind::Direct);
+            let next = ir.current().get_index(pair, one, AccessKind::Direct);
+            ir.current().set_local(item_loc, item);
+            ir.current().set_local(cur, next);
+            ir.current().jump(body);
+        }
+    }
+
+    ir.target(body);
+    let elem = ir.current().get_local(item_loc);
+    per_elem(ir, elem, latch);
+    let capped = matches!(
+        ir.current_body()
+            .current_stream()
+            .last()
+            .map(|iid| &ir.current_body().instructions[*iid]),
+        Some(Inst::Jump { .. } | Inst::Return { .. } | Inst::Switch { .. })
+    );
+    if !capped {
+        ir.current().jump(latch);
+    }
+
+    ir.target(latch);
+    ir.current().jump(header);
+
+    exit
+}
+
 fn emit_stream_stages(
-    stages: &[LoweredStage],
+    stages: &[LoweredStage<'_>],
     ir: &mut Ir,
     elem: InstId,
     latch: BlockId,
@@ -3316,11 +3732,15 @@ fn emit_stream_stages(
     };
     match *first {
         LoweredStage::Map(f) => {
-            let mapped = ir.current().call(f, vec![elem]);
+            let Some(mapped) = call_stream_fn(ir, f, &[elem]) else {
+                return;
+            };
             emit_stream_stages(rest, ir, mapped, latch, consume);
         }
         LoweredStage::Filter(pred) => {
-            let keep = ir.current().call(pred, vec![elem]);
+            let Some(keep) = call_stream_fn(ir, pred, &[elem]) else {
+                return;
+            };
             let pass = ir.push_block("fuse_pass");
             ir.current().jump_if_false(keep, latch);
             ir.current().jump(pass);
@@ -3329,7 +3749,9 @@ fn emit_stream_stages(
         }
         LoweredStage::MapI(f, idx_loc) => {
             let i = ir.current().get_local(idx_loc);
-            let mapped = ir.current().call(f, vec![i, elem]);
+            let Some(mapped) = call_stream_fn(ir, f, &[i, elem]) else {
+                return;
+            };
             let i2 = ir.current().get_local(idx_loc);
             let one = ir.current().constant(1);
             let next_i = ir.current().bin(BinOp::Add, i2, one, OperandKind::Int);
@@ -3337,7 +3759,9 @@ fn emit_stream_stages(
             emit_stream_stages(rest, ir, mapped, latch, consume);
         }
         LoweredStage::FlatMap(f) => {
-            let inner = ir.current().call(f, vec![elem]);
+            let Some(inner) = call_stream_fn(ir, f, &[elem]) else {
+                return;
+            };
             let inner_exit = emit_array_walk(ir, inner, |ir, ielem, _ii, inner_latch| {
                 emit_stream_stages(rest, ir, ielem, inner_latch, consume);
             });
@@ -3349,7 +3773,8 @@ fn emit_stream_stages(
 /// Fuse a chain of array producers (`map`/`filter`/`mapi`/`flat_map`/`zip`)
 /// directly into a consuming higher-order array intrinsic (`fold`/`foldi`/
 /// `find`/`any`/`all`/`map`/`filter`/`flat_map`/`mapi`) with zero intermediate
-/// array allocations. Returns `None` when there is nothing to fuse.
+/// array allocations, and inline literal stage/consumer closures directly into
+/// the loop body. Returns `None` when there is nothing to fuse or inline.
 fn try_emit_fused_pipeline(
     ir: &mut Ir,
     consumer: api::Intrinsic,
@@ -3362,68 +3787,14 @@ fn try_emit_fused_pipeline(
         return None;
     }
     let (source, ast_stages) = peel_stream_chain(ir, receiver);
-    if ast_stages.is_empty() && matches!(source, StreamSource::Array(_)) {
-        return None;
-    }
 
-    // Lower source, stage closures, and consumer arguments once before the
-    // fused loop in left-to-right source order.
-    let lowered_source = match source {
-        StreamSource::Array(e) => match e.lower(ir) {
-            Some(v) => Ok(v),
-            None => return Some(None),
-        },
-        StreamSource::Zip(a, b) => {
-            let Some(va) = a.lower(ir) else {
-                return Some(None);
-            };
-            let Some(vb) = b.lower(ir) else {
-                return Some(None);
-            };
-            Err((va, vb))
-        }
-    };
-
-    let mut stages = Vec::with_capacity(ast_stages.len());
-    for st in ast_stages {
-        match st {
-            StreamStageAst::Map(f) => {
-                let Some(fv) = f.lower(ir) else {
-                    return Some(None);
-                };
-                stages.push(LoweredStage::Map(fv));
-            }
-            StreamStageAst::Filter(p) => {
-                let Some(pv) = p.lower(ir) else {
-                    return Some(None);
-                };
-                stages.push(LoweredStage::Filter(pv));
-            }
-            StreamStageAst::MapI(f) => {
-                let Some(fv) = f.lower(ir) else {
-                    return Some(None);
-                };
-                let idx_loc = ir.synthetic_local("$fuse_mapi_idx");
-                let zero = ir.current().constant(0);
-                ir.current().set_local(idx_loc, zero);
-                stages.push(LoweredStage::MapI(fv, idx_loc));
-            }
-            StreamStageAst::FlatMap(f) => {
-                let Some(fv) = f.lower(ir) else {
-                    return Some(None);
-                };
-                stages.push(LoweredStage::FlatMap(fv));
-            }
-        }
-    }
-
-    // Lower consumer's non-self arguments respecting named arguments and defaults.
-    // Native array methods have `is_method == false` so `fn_ty.parameters` holds
-    // only the non-self arguments (slots 0..param_count); Mimas-defined methods
-    // put `self` at slot 0.
+    // Map consumer's non-self arguments to slots first (without lowering yet)
+    // so we know whether the consumer callback itself is an inlinable closure.
     let start = fn_ty.is_method as usize;
     let param_count = fn_ty.parameters.len();
-    let mut slots: Vec<Option<InstId>> = vec![None; param_count];
+    let (cb_rel_slot, cb_arity) = consumer_callback_slot(consumer);
+    let cb_abs_slot = start + cb_rel_slot;
+    let mut arg_exprs: Vec<Option<&Expr>> = vec![None; param_count];
     let mut cursor = start;
     for arg in arguments {
         let slot = match &arg.name {
@@ -3438,33 +3809,136 @@ fn try_emit_fused_pipeline(
                 s
             }
         };
-        let Some(v) = arg.value.lower(ir) else {
-            return Some(None);
-        };
-        slots[slot] = Some(v);
+        arg_exprs[slot] = Some(&arg.value);
     }
-    let cargs: Vec<InstId> = (start..param_count)
-        .map(|i| match slots[i] {
+    let consumer_inlinable = arg_exprs
+        .get(cb_abs_slot)
+        .and_then(|o| *o)
+        .is_some_and(|e| {
+            matches!(e.kind(), ExprKind::Closure(cl) if can_inline_closure(ir, cl, cb_arity))
+        });
+
+    if ast_stages.is_empty() && matches!(source, StreamSource::Array(_)) && !consumer_inlinable {
+        return None;
+    }
+
+    // Lower source, non-inlined stage closures, and consumer arguments once
+    // before the fused loop in left-to-right source order.
+    let lowered_source = match source {
+        StreamSource::Array(e) => match e.lower(ir) {
+            Some(v) => LoweredSource::Array(v),
+            None => return Some(None),
+        },
+        StreamSource::Zip(a, b) => {
+            let Some(va) = a.lower(ir) else {
+                return Some(None);
+            };
+            let Some(vb) = b.lower(ir) else {
+                return Some(None);
+            };
+            LoweredSource::Zip(va, vb)
+        }
+        StreamSource::Unfold(seed, step) => {
+            let Some(sv) = seed.lower(ir) else {
+                return Some(None);
+            };
+            let Some(sf) = lower_stream_fn(ir, step, 1) else {
+                return Some(None);
+            };
+            LoweredSource::Unfold(sv, sf)
+        }
+    };
+
+    let mut stages = Vec::with_capacity(ast_stages.len());
+    for st in ast_stages {
+        match st {
+            StreamStageAst::Map(f) => {
+                let Some(fv) = lower_stream_fn(ir, f, 1) else {
+                    return Some(None);
+                };
+                stages.push(LoweredStage::Map(fv));
+            }
+            StreamStageAst::Filter(p) => {
+                let Some(pv) = lower_stream_fn(ir, p, 1) else {
+                    return Some(None);
+                };
+                stages.push(LoweredStage::Filter(pv));
+            }
+            StreamStageAst::MapI(f) => {
+                let Some(fv) = lower_stream_fn(ir, f, 2) else {
+                    return Some(None);
+                };
+                let idx_loc = ir.synthetic_local("$fuse_mapi_idx");
+                let zero = ir.current().constant(0);
+                ir.current().set_local(idx_loc, zero);
+                stages.push(LoweredStage::MapI(fv, idx_loc));
+            }
+            StreamStageAst::FlatMap(f) => {
+                let Some(fv) = lower_stream_fn(ir, f, 1) else {
+                    return Some(None);
+                };
+                stages.push(LoweredStage::FlatMap(fv));
+            }
+        }
+    }
+
+    // Lower consumer arguments in source order; keep the callback as `StreamFn`
+    // so literal closures inline without `MakeClosure` or `Call`.
+    let mut lowered_vals: Vec<Option<InstId>> = vec![None; param_count];
+    let mut lowered_cb: Option<StreamFn<'_>> = None;
+    let mut cursor = start;
+    for arg in arguments {
+        let slot = match &arg.name {
+            Some(name) => fn_ty
+                .parameters
+                .iter()
+                .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))
+                .expect("solver validated this named arg maps to a slot"),
+            None => {
+                let s = cursor;
+                cursor += 1;
+                s
+            }
+        };
+        if slot == cb_abs_slot {
+            let Some(sf) = lower_stream_fn(ir, &arg.value, cb_arity) else {
+                return Some(None);
+            };
+            lowered_cb = Some(sf);
+        } else {
+            let Some(v) = arg.value.lower(ir) else {
+                return Some(None);
+            };
+            lowered_vals[slot] = Some(v);
+        }
+    }
+    let arg_val = |ir: &mut Ir, rel: usize| -> InstId {
+        let abs = start + rel;
+        match lowered_vals[abs] {
             Some(inst) => inst,
             None => {
                 let lit = defaults
-                    .get(i)
+                    .get(abs)
                     .cloned()
                     .flatten()
                     .unwrap_or(parse::Literal::Null);
                 let constant = Constant::from_literal(ir, lit);
                 ir.current().constant(constant)
             }
-        })
-        .collect();
+        }
+    };
+    let cb = lowered_cb.unwrap_or_else(|| StreamFn::Value(arg_val(ir, cb_rel_slot)));
 
     let run_walk = |ir: &mut Ir, consume: &mut dyn FnMut(&mut Ir, InstId, BlockId)| -> BlockId {
         match lowered_source {
-            Ok(arr) => emit_array_walk(ir, arr, |ir, elem, _i, latch| {
+            LoweredSource::Array(arr) => emit_array_walk(ir, arr, |ir, elem, _i, latch| {
                 emit_stream_stages(&stages, ir, elem, latch, consume);
             }),
-            Err((a, b)) => emit_zip_walk(ir, a, b, |ir, pair, latch| {
+            LoweredSource::Zip(a, b) => emit_zip_walk(ir, a, b, |ir, pair, latch| {
                 emit_stream_stages(&stages, ir, pair, latch, consume);
+            }),
+            LoweredSource::Unfold(seed, step) => emit_unfold_walk(ir, seed, step, |ir, elem, latch| {
+                emit_stream_stages(&stages, ir, elem, latch, consume);
             }),
         }
     };
@@ -3472,9 +3946,10 @@ fn try_emit_fused_pipeline(
     let result = match consumer {
         api::Intrinsic::Map => {
             let out = ir.current().new_array();
-            let f = cargs[0];
             let exit = run_walk(ir, &mut |ir, elem, _latch| {
-                let mapped = ir.current().call(f, vec![elem]);
+                let Some(mapped) = call_stream_fn(ir, cb, &[elem]) else {
+                    return;
+                };
                 ir.current().push(out, mapped);
             });
             ir.target(exit);
@@ -3482,9 +3957,10 @@ fn try_emit_fused_pipeline(
         }
         api::Intrinsic::Filter => {
             let out = ir.current().new_array();
-            let pred = cargs[0];
             let exit = run_walk(ir, &mut |ir, elem, latch| {
-                let keep = ir.current().call(pred, vec![elem]);
+                let Some(keep) = call_stream_fn(ir, cb, &[elem]) else {
+                    return;
+                };
                 ir.current().jump_if_false(keep, latch);
                 ir.current().push(out, elem);
             });
@@ -3492,28 +3968,32 @@ fn try_emit_fused_pipeline(
             out
         }
         api::Intrinsic::Fold => {
+            let init = arg_val(ir, 0);
             let acc = ir.synthetic_local("$fold_acc");
-            ir.current().set_local(acc, cargs[0]);
-            let f = cargs[1];
+            ir.current().set_local(acc, init);
             let exit = run_walk(ir, &mut |ir, elem, _latch| {
                 let cur = ir.current().get_local(acc);
-                let next = ir.current().call(f, vec![cur, elem]);
+                let Some(next) = call_stream_fn(ir, cb, &[cur, elem]) else {
+                    return;
+                };
                 ir.current().set_local(acc, next);
             });
             ir.target(exit);
             ir.current().get_local(acc)
         }
         api::Intrinsic::FoldI => {
+            let init = arg_val(ir, 0);
             let acc = ir.synthetic_local("$fold_acc");
-            ir.current().set_local(acc, cargs[0]);
+            ir.current().set_local(acc, init);
             let fidx = ir.synthetic_local("$fuse_foldi_idx");
             let zero = ir.current().constant(0);
             ir.current().set_local(fidx, zero);
-            let f = cargs[1];
             let exit = run_walk(ir, &mut |ir, elem, _latch| {
                 let i = ir.current().get_local(fidx);
                 let cur = ir.current().get_local(acc);
-                let next = ir.current().call(f, vec![i, cur, elem]);
+                let Some(next) = call_stream_fn(ir, cb, &[i, cur, elem]) else {
+                    return;
+                };
                 ir.current().set_local(acc, next);
                 let i2 = ir.current().get_local(fidx);
                 let one = ir.current().constant(1);
@@ -3528,10 +4008,11 @@ fn try_emit_fused_pipeline(
             let midx = ir.synthetic_local("$fuse_c_mapi_idx");
             let zero = ir.current().constant(0);
             ir.current().set_local(midx, zero);
-            let f = cargs[0];
             let exit = run_walk(ir, &mut |ir, elem, _latch| {
                 let i = ir.current().get_local(midx);
-                let mapped = ir.current().call(f, vec![i, elem]);
+                let Some(mapped) = call_stream_fn(ir, cb, &[i, elem]) else {
+                    return;
+                };
                 ir.current().push(out, mapped);
                 let i2 = ir.current().get_local(midx);
                 let one = ir.current().constant(1);
@@ -3543,9 +4024,10 @@ fn try_emit_fused_pipeline(
         }
         api::Intrinsic::FlatMap => {
             let out = ir.current().new_array();
-            let f = cargs[0];
             let exit = run_walk(ir, &mut |ir, elem, _latch| {
-                let inner = ir.current().call(f, vec![elem]);
+                let Some(inner) = call_stream_fn(ir, cb, &[elem]) else {
+                    return;
+                };
                 let inner_exit = emit_array_walk(ir, inner, |ir, ielem, _ii, _ilatch| {
                     ir.current().push(out, ielem);
                 });
@@ -3557,9 +4039,10 @@ fn try_emit_fused_pipeline(
         api::Intrinsic::Find => {
             let merge = ir.push_block("find_merge");
             let mut branches = Vec::new();
-            let pred = cargs[0];
             let exit = run_walk(ir, &mut |ir, elem, latch| {
-                let hit = ir.current().call(pred, vec![elem]);
+                let Some(hit) = call_stream_fn(ir, cb, &[elem]) else {
+                    return;
+                };
                 let found = ir.push_block("find_hit");
                 ir.current().jump_if_false(hit, latch);
                 ir.current().jump(found);
@@ -3579,9 +4062,10 @@ fn try_emit_fused_pipeline(
         api::Intrinsic::Any => {
             let merge = ir.push_block("any_merge");
             let mut branches = Vec::new();
-            let pred = cargs[0];
             let exit = run_walk(ir, &mut |ir, elem, latch| {
-                let hit = ir.current().call(pred, vec![elem]);
+                let Some(hit) = call_stream_fn(ir, cb, &[elem]) else {
+                    return;
+                };
                 let found = ir.push_block("any_hit");
                 ir.current().jump_if_false(hit, latch);
                 ir.current().jump(found);
@@ -3603,9 +4087,10 @@ fn try_emit_fused_pipeline(
             let miss = ir.push_block("all_miss");
             let merge = ir.push_block("all_merge");
             let mut branches = Vec::new();
-            let pred = cargs[0];
             let exit = run_walk(ir, &mut |ir, elem, _latch| {
-                let ok = ir.current().call(pred, vec![elem]);
+                let Some(ok) = call_stream_fn(ir, cb, &[elem]) else {
+                    return;
+                };
                 ir.current().jump_if_false(ok, miss);
             });
             ir.target(miss);
@@ -3625,6 +4110,615 @@ fn try_emit_fused_pipeline(
     };
 
     Some(Some(result))
+}
+
+enum TailState {
+    Single { dec: DecId },
+    TupleSra { locals: Vec<Local> },
+}
+
+struct TailRecurseCtx {
+    next_layout: AdtId,
+    done_layout: AdtId,
+    loop_head: BlockId,
+    loop_exit: BlockId,
+    state: TailState,
+    done_branches: Vec<(BlockId, InstId)>,
+}
+
+fn dec_used_in_tail(ir: &Ir, target: DecId, stmts: &[Stmt], yielded: Option<&Expr>) -> bool {
+    struct Used<'a> {
+        ir: &'a Ir,
+        target: DecId,
+        used: bool,
+    }
+    impl parse::Visitor for Used<'_> {
+        fn ident(&mut self, ident: &Ident) {
+            if self.ir.try_node_dec(ident.id) == Some(self.target) {
+                self.used = true;
+            }
+        }
+        fn expr(&mut self, e: &Expr) {
+            if self.ir.try_node_dec(e.id()) == Some(self.target) {
+                self.used = true;
+            }
+        }
+    }
+    let mut u = Used {
+        ir,
+        target,
+        used: false,
+    };
+    parse::walk_stmts(stmts, &mut u);
+    if let Some(y) = yielded {
+        parse::walk_expr(y, &mut u);
+    }
+    u.used
+}
+
+fn ctor_layout(ir: &Ir, callee: &Expr) -> Option<AdtId> {
+    match ir.resolutions.node_tys.get(&callee.id()) {
+        Some(Ty::Adt(l, _) | Ty::Identity(l, _)) => Some(*l),
+        Some(Ty::Fn(h)) if h.is_ctor => match h.return_ty.as_ref() {
+            Ty::Adt(l, _) | Ty::Identity(l, _) => Some(*l),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn all_tails_tuple_next_or_done(
+    ir: &Ir,
+    expr: &Expr,
+    next_layout: AdtId,
+    done_layout: AdtId,
+    arity: usize,
+) -> bool {
+    match expr.kind() {
+        ExprKind::Grouping(g) => {
+            all_tails_tuple_next_or_done(ir, &g.inner, next_layout, done_layout, arity)
+        }
+        ExprKind::Block(b) => b
+            .yielded_expr
+            .as_ref()
+            .is_some_and(|y| all_tails_tuple_next_or_done(ir, y, next_layout, done_layout, arity)),
+        ExprKind::If(i) => {
+            all_tails_tuple_next_or_done(ir, &i.main_body, next_layout, done_layout, arity)
+                && i.else_expr.as_ref().is_some_and(|e| {
+                    all_tails_tuple_next_or_done(ir, e, next_layout, done_layout, arity)
+                })
+        }
+        ExprKind::Match(m) => {
+            !m.cases.is_empty()
+                && m.cases.iter().all(|c| {
+                    all_tails_tuple_next_or_done(ir, c.body(), next_layout, done_layout, arity)
+                })
+        }
+        ExprKind::Call(c) if c.arguments.len() == 1 && c.arguments[0].name.is_none() => {
+            match ctor_layout(ir, &c.left) {
+                Some(l) if l == done_layout => true,
+                Some(l) if l == next_layout => {
+                    let arg = &c.arguments[0].value;
+                    matches!(arg.kind(), ExprKind::Literal(Literal::Tuple(es)) if es.len() == arity)
+                        && matches!(ir.resolutions.node_tys.get(&arg.id()), Some(Ty::Tuple(_)))
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn emit_tail_recurse_expr(ir: &mut Ir, expr: &Expr, ctx: &mut TailRecurseCtx) {
+    ir.with_loc(expr.location(), |ir| match expr.kind() {
+        ExprKind::Grouping(g) => emit_tail_recurse_expr(ir, &g.inner, ctx),
+        ExprKind::Block(blk) => {
+            for stmt in &blk.body {
+                if ir.stmt(stmt).is_none() {
+                    return;
+                }
+            }
+            if let Some(y) = &blk.yielded_expr {
+                emit_tail_recurse_expr(ir, y, ctx);
+            }
+        }
+        ExprKind::If(if_expr) => {
+            let then_block = ir.push_block("tr_then");
+            let else_block = ir.push_block("tr_else");
+            let cond = if let Some(binding) = if_expr.binding.as_ref() {
+                let Some(val) = if_expr.condition.lower(ir) else {
+                    return;
+                };
+                if ir
+                    .test_binding(binding, if_expr.condition.id(), val, else_block)
+                    .is_none()
+                {
+                    return;
+                }
+                ir.current().constant(true)
+            } else {
+                let Some(c) = if_expr.condition.lower(ir) else {
+                    return;
+                };
+                c
+            };
+            ir.in_current(|b| {
+                b.jump_if_false(cond, else_block);
+                b.jump(then_block);
+            });
+
+            ir.target(then_block);
+            emit_tail_recurse_expr(ir, &if_expr.main_body, ctx);
+
+            ir.target(else_block);
+            if let Some(else_e) = if_expr.else_expr.as_ref() {
+                emit_tail_recurse_expr(ir, else_e, ctx);
+            } else {
+                ir.current().panic();
+            }
+        }
+        ExprKind::Match(m) => {
+            let _ = emit_match_dispatch(m, ir, |ir, branch| match branch {
+                Some(body) => emit_tail_recurse_expr(ir, body, ctx),
+                None => {
+                    ir.current().panic();
+                }
+            });
+        }
+        ExprKind::Call(c)
+            if c.arguments.len() == 1
+                && c.arguments[0].name.is_none()
+                && ctor_layout(ir, &c.left)
+                    .is_some_and(|l| l == ctx.next_layout || l == ctx.done_layout) =>
+        {
+            let layout = ctor_layout(ir, &c.left).unwrap();
+            let arg = &c.arguments[0].value;
+            if layout == ctx.done_layout {
+                let Some(val) = arg.lower(ir) else {
+                    return;
+                };
+                let end = ir.current_block_id();
+                ir.current().jump(ctx.loop_exit);
+                ctx.done_branches.push((end, val));
+            } else {
+                match &ctx.state {
+                    TailState::TupleSra { locals } => {
+                        let ExprKind::Literal(Literal::Tuple(elems)) = arg.kind() else {
+                            unreachable!("SRA pre-checked tuple literal in Recur::Next")
+                        };
+                        let mut next_vals = Vec::with_capacity(elems.len());
+                        for e in elems {
+                            let Some(v) = e.lower(ir) else {
+                                return;
+                            };
+                            next_vals.push(v);
+                        }
+                        for (&loc, val) in locals.iter().zip(next_vals) {
+                            ir.current().set_local(loc, val);
+                        }
+                        ir.current().jump(ctx.loop_head);
+                    }
+                    TailState::Single { dec } => {
+                        let Some(val) = arg.lower(ir) else {
+                            return;
+                        };
+                        ir.bind_binding(*dec, val);
+                        ir.current().jump(ctx.loop_head);
+                    }
+                }
+            }
+        }
+        _ => {
+            // Non-literal `Recur` tail expression (non-SRA mode only): inspect tag.
+            let TailState::Single { dec } = ctx.state else {
+                unreachable!("SRA pre-checked all tails are Recur::Next(tuple) or Recur::Done")
+            };
+            let Some(val) = expr.lower(ir) else {
+                return;
+            };
+            let is_next = ir.current().is_instance(val, ctx.next_layout);
+            let next_blk = ir.push_block("tr_next");
+            let done_blk = ir.push_block("tr_done");
+            ir.current().jump_if_false(is_next, done_blk);
+            ir.current().jump(next_blk);
+
+            ir.target(next_blk);
+            let next_state = ir.current().get_field(val, 0, AccessKind::Direct);
+            ir.bind_binding(dec, next_state);
+            ir.current().jump(ctx.loop_head);
+
+            ir.target(done_blk);
+            let result = ir.current().get_field(val, 0, AccessKind::Direct);
+            let end = ir.current_block_id();
+            ir.current().jump(ctx.loop_exit);
+            ctx.done_branches.push((end, result));
+        }
+    });
+}
+
+/// Lower `tail_recurse(seed, |st| body)` directly into an inlined loop with
+/// zero closure calls and zero `Recur::Next`/`Recur::Done` allocations. When
+/// `seed` is a tuple literal unpacked immediately via `let (a, b, ...) = st;`
+/// and every `Recur::Next` supplies a matching tuple literal, scalar-replace
+/// the tuple into separate locals so the loop also allocates zero tuples.
+fn try_emit_fused_tail_recurse(
+    ir: &mut Ir,
+    callee_dec: DecId,
+    fn_ty: &FnHeader,
+    arguments: &[parse::Argument],
+) -> Option<Option<InstId>> {
+    if !fusion_enabled()
+        || fn_ty.is_method
+        || fn_ty.parameters.len() != 2
+        || arguments.len() != 2
+        || ir.resolutions.decs[callee_dec].name != "tail_recurse"
+    {
+        return None;
+    }
+
+    // Map positional or named arguments to `(seed_expr, step_expr)`.
+    let mut slots: [Option<&Expr>; 2] = [None, None];
+    let mut cursor = 0;
+    for arg in arguments {
+        let slot = match &arg.name {
+            Some(name) => fn_ty
+                .parameters
+                .iter()
+                .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))?,
+            None => {
+                let s = cursor;
+                cursor += 1;
+                s
+            }
+        };
+        if slot >= 2 {
+            return None;
+        }
+        slots[slot] = Some(&arg.value);
+    }
+    let (seed_expr, step_expr) = (slots[0]?, slots[1]?);
+
+    let ExprKind::Closure(cl) = step_expr.kind() else {
+        return None;
+    };
+    if !can_inline_closure(ir, cl, 1) {
+        return None;
+    }
+
+    // Verify `step` returns `Recur<S, R>` with `Next(1)` and `Done(1)` variants.
+    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+        return None;
+    };
+    let recur_adt = match step_fn.return_ty.as_ref() {
+        Ty::Adt(adt, args) | Ty::Identity(adt, args) if args.len() == 2 => *adt,
+        _ => return None,
+    };
+    if ir.resolutions.adts[recur_adt].name != "Recur" {
+        return None;
+    }
+    let mut next_layout = None;
+    let mut done_layout = None;
+    for (_, dec) in ir.resolutions.decs.iter() {
+        if let ResolvedDeclKind::Variant { parent, layout } = dec.kind
+            && parent == recur_adt
+            && ir.resolutions.adts[layout].fields.len() == 1
+        {
+            let short = dec.name.rsplit("::").next().unwrap_or(&dec.name);
+            if short == "Next" {
+                next_layout = Some(layout);
+            } else if short == "Done" {
+                done_layout = Some(layout);
+            }
+        }
+    }
+    let (next_layout, done_layout) = (next_layout?, done_layout?);
+
+    let param_dec = ir.node_dec(cl.parameters[0].left.id());
+
+    // Check Tuple Scalar Replacement (SRA) eligibility:
+    // `tail_recurse((s0, ..., sk), |st| { let (a0, ..., ak) = st; ... })`
+    let sra_plan: Option<(&[Expr], Vec<DecId>, &[Stmt], &Expr)> = (|| {
+        let ExprKind::Literal(Literal::Tuple(seed_elems)) = seed_expr.kind() else {
+            return None;
+        };
+        if seed_elems.len() < 2
+            || !matches!(ir.resolutions.node_tys.get(&seed_expr.id()), Some(Ty::Tuple(_)))
+        {
+            return None;
+        }
+        let ExprKind::Block(blk) = cl.body.kind() else {
+            return None;
+        };
+        let (first_stmt, rest_stmts) = blk.body.split_first()?;
+        let yielded = blk.yielded_expr.as_ref()?;
+        let StmtKind::Let(let_stmt) = first_stmt.kind() else {
+            return None;
+        };
+        if let_stmt.else_branch.is_some()
+            || !matches!(let_stmt.right.kind(), ExprKind::Ident(_))
+            || ir.try_node_dec(let_stmt.right.id()) != Some(param_dec)
+        {
+            return None;
+        }
+        let PatKind::Tuple(sub_pats) = let_stmt.left.kind() else {
+            return None;
+        };
+        if sub_pats.len() != seed_elems.len() {
+            return None;
+        }
+        let mut sub_decs = Vec::with_capacity(sub_pats.len());
+        for p in sub_pats {
+            if !matches!(p.kind(), PatKind::Ident(_)) {
+                return None;
+            }
+            let d = ir.try_node_dec(p.id())?;
+            if ir.is_cell(d) {
+                return None;
+            }
+            sub_decs.push(d);
+        }
+        if dec_used_in_tail(ir, param_dec, rest_stmts, Some(yielded)) {
+            return None;
+        }
+        if !all_tails_tuple_next_or_done(ir, yielded, next_layout, done_layout, seed_elems.len()) {
+            return None;
+        }
+        Some((seed_elems.as_slice(), sub_decs, rest_stmts, yielded))
+    })();
+
+    let loop_head = ir.push_block("tr_head");
+    let loop_exit = ir.push_block("tr_exit");
+
+    if let Some((seed_elems, sub_decs, rest_stmts, yielded)) = sra_plan {
+        let mut seed_vals = Vec::with_capacity(seed_elems.len());
+        for e in seed_elems {
+            let Some(v) = e.lower(ir) else {
+                return Some(None);
+            };
+            seed_vals.push(v);
+        }
+        let locals: Vec<Local> = sub_decs.iter().map(|&d| ir.local_for(d)).collect();
+        for (&loc, val) in locals.iter().zip(seed_vals) {
+            ir.current().set_local(loc, val);
+        }
+        ir.current().jump(loop_head);
+
+        let mut ctx = TailRecurseCtx {
+            next_layout,
+            done_layout,
+            loop_head,
+            loop_exit,
+            state: TailState::TupleSra { locals },
+            done_branches: Vec::new(),
+        };
+
+        ir.target(loop_head);
+        ir.inlined_depth += 1;
+        let mut diverged = false;
+        for stmt in rest_stmts {
+            if ir.stmt(stmt).is_none() {
+                diverged = true;
+                break;
+            }
+        }
+        if !diverged {
+            emit_tail_recurse_expr(ir, yielded, &mut ctx);
+        }
+        ir.inlined_depth -= 1;
+
+        return Some(merge_branches(ir, loop_exit, ctx.done_branches));
+    }
+
+    let Some(seed_val) = seed_expr.lower(ir) else {
+        return Some(None);
+    };
+    ir.bind_binding(param_dec, seed_val);
+    ir.current().jump(loop_head);
+
+    let mut ctx = TailRecurseCtx {
+        next_layout,
+        done_layout,
+        loop_head,
+        loop_exit,
+        state: TailState::Single { dec: param_dec },
+        done_branches: Vec::new(),
+    };
+
+    ir.target(loop_head);
+    ir.inlined_depth += 1;
+    emit_tail_recurse_expr(ir, &cl.body, &mut ctx);
+    ir.inlined_depth -= 1;
+
+    Some(merge_branches(ir, loop_exit, ctx.done_branches))
+}
+
+/// Lower `fixpoint(seed, step, done)` directly into an inlined loop with zero
+/// closure calls and zero `Recur` allocations when `step` or `done` is an
+/// inlinable closure literal.
+fn try_emit_fused_fixpoint(
+    ir: &mut Ir,
+    callee_dec: DecId,
+    fn_ty: &FnHeader,
+    arguments: &[parse::Argument],
+) -> Option<Option<InstId>> {
+    if !fusion_enabled()
+        || fn_ty.is_method
+        || fn_ty.parameters.len() != 3
+        || arguments.len() != 3
+        || ir.resolutions.decs[callee_dec].name != "fixpoint"
+    {
+        return None;
+    }
+
+    let mut slots: [Option<&Expr>; 3] = [None, None, None];
+    let mut cursor = 0;
+    for arg in arguments {
+        let slot = match &arg.name {
+            Some(name) => fn_ty
+                .parameters
+                .iter()
+                .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))?,
+            None => {
+                let s = cursor;
+                cursor += 1;
+                s
+            }
+        };
+        if slot >= 3 {
+            return None;
+        }
+        slots[slot] = Some(&arg.value);
+    }
+    let (seed_expr, step_expr, done_expr) = (slots[0]?, slots[1]?, slots[2]?);
+
+    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+        return None;
+    };
+    let Ty::Fn(done_fn) = ir.resolutions.node_tys.get(&done_expr.id())? else {
+        return None;
+    };
+    if step_fn.parameters.len() != 1
+        || done_fn.parameters.len() != 2
+        || *done_fn.return_ty != Ty::Bool
+    {
+        return None;
+    }
+
+    let step_inlinable = matches!(
+        step_expr.kind(),
+        ExprKind::Closure(cl) if can_inline_closure(ir, cl, 1)
+    );
+    let done_inlinable = matches!(
+        done_expr.kind(),
+        ExprKind::Closure(cl) if can_inline_closure(ir, cl, 2)
+    );
+    if !step_inlinable && !done_inlinable {
+        return None;
+    }
+
+    let Some(seed_val) = seed_expr.lower(ir) else {
+        return Some(None);
+    };
+    let Some(step_cb) = lower_stream_fn(ir, step_expr, 1) else {
+        return Some(None);
+    };
+    let Some(done_cb) = lower_stream_fn(ir, done_expr, 2) else {
+        return Some(None);
+    };
+
+    let cur = ir.synthetic_local("$fix_cur");
+    let res = ir.synthetic_local("$fix_res");
+    ir.current().set_local(cur, seed_val);
+
+    let loop_head = ir.push_block("fix_head");
+    let loop_cont = ir.push_block("fix_cont");
+    let loop_exit = ir.push_block("fix_exit");
+    ir.current().jump(loop_head);
+
+    ir.target(loop_head);
+    let prev = ir.current().get_local(cur);
+    let Some(next) = call_stream_fn(ir, step_cb, &[prev]) else {
+        return Some(None);
+    };
+    let Some(stop) = call_stream_fn(ir, done_cb, &[prev, next]) else {
+        return Some(None);
+    };
+    ir.current().set_local(res, next);
+    ir.current().jump_if_false(stop, loop_cont);
+    ir.current().jump(loop_exit);
+
+    ir.target(loop_cont);
+    let next_again = ir.current().get_local(res);
+    ir.current().set_local(cur, next_again);
+    ir.current().jump(loop_head);
+
+    ir.target(loop_exit);
+    Some(Some(ir.current().get_local(res)))
+}
+
+/// Lower standalone `unfold(seed, |s| ...)` directly into an inlined loop with
+/// zero closure calls and (when tails are `null` or `(item, next)`) zero tuple
+/// allocations.
+fn try_emit_fused_unfold(
+    ir: &mut Ir,
+    call_id: NodeId,
+    callee_dec: DecId,
+    fn_ty: &FnHeader,
+    arguments: &[parse::Argument],
+) -> Option<Option<InstId>> {
+    if !fusion_enabled()
+        || fn_ty.is_method
+        || fn_ty.parameters.len() != 2
+        || arguments.len() != 2
+        || ir.resolutions.decs[callee_dec].name != "unfold"
+        || !matches!(ir.resolutions.node_tys.get(&call_id), Some(Ty::Array(_, _)))
+    {
+        return None;
+    }
+
+    let mut slots: [Option<&Expr>; 2] = [None, None];
+    let mut cursor = 0;
+    for arg in arguments {
+        let slot = match &arg.name {
+            Some(name) => fn_ty
+                .parameters
+                .iter()
+                .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))?,
+            None => {
+                let s = cursor;
+                cursor += 1;
+                s
+            }
+        };
+        if slot >= 2 {
+            return None;
+        }
+        slots[slot] = Some(&arg.value);
+    }
+    let (seed_expr, step_expr) = (slots[0]?, slots[1]?);
+
+    let ExprKind::Closure(cl) = step_expr.kind() else {
+        return None;
+    };
+    if !can_inline_closure(ir, cl, 1) {
+        return None;
+    }
+    let Ty::Fn(step_fn) = ir.resolutions.node_tys.get(&step_expr.id())? else {
+        return None;
+    };
+    let returns_opt_pair = match step_fn.return_ty.as_ref() {
+        Ty::Option(inner) => matches!(inner.as_ref(), Ty::Tuple(ts) if ts.len() == 2),
+        Ty::Tuple(ts) => ts.len() == 2,
+        _ => false,
+    };
+    if !returns_opt_pair {
+        return None;
+    }
+
+    let Some(seed_val) = seed_expr.lower(ir) else {
+        return Some(None);
+    };
+    let out = ir.current().new_array();
+    let exit = emit_unfold_walk(ir, seed_val, StreamFn::Inlined(cl), |ir, item, _latch| {
+        ir.current().push(out, item);
+    });
+    ir.target(exit);
+    Some(Some(out))
+}
+
+fn try_emit_fused_rec_combinator(
+    ir: &mut Ir,
+    call_id: NodeId,
+    callee_dec: DecId,
+    fn_ty: &FnHeader,
+    arguments: &[parse::Argument],
+) -> Option<Option<InstId>> {
+    match ir.resolutions.decs[callee_dec].name.as_str() {
+        "tail_recurse" => try_emit_fused_tail_recurse(ir, callee_dec, fn_ty, arguments),
+        "fixpoint" => try_emit_fused_fixpoint(ir, callee_dec, fn_ty, arguments),
+        "unfold" => try_emit_fused_unfold(ir, call_id, callee_dec, fn_ty, arguments),
+        _ => None,
+    }
 }
 
 fn loop_result(ir: &mut Ir, exit: BlockId, branches: Vec<(BlockId, InstId)>) -> Option<InstId> {
