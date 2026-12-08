@@ -275,6 +275,11 @@ fn hash_ty(hasher: &mut KeyHasher, canon: &mut Canon, t: &Ty) {
             hasher.write_u8(22);
             pact.hash(hasher);
         }
+        Ty::App(head, args) => {
+            hasher.write_u8(23);
+            hash_ty(hasher, canon, head);
+            hash_ty_list(hasher, canon, args);
+        }
     }
 }
 
@@ -293,6 +298,10 @@ fn adts_of(t: &Ty, out: &mut Vec<AdtId>) {
             for a in args {
                 adts_of(a, out);
             }
+        }
+        Ty::App(head, args) => {
+            adts_of(head, out);
+            args.iter().for_each(|t| adts_of(t, out));
         }
         Ty::Dict(k, v) => {
             adts_of(k, out);
