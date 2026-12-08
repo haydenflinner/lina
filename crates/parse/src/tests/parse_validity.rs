@@ -1049,3 +1049,18 @@ fn string_hex_and_unicode_escapes_unescape() {
     };
     assert_eq!(val, "\x1b[31m\0\u{1f600}");
 }
+
+test_ok!(
+    native_style_props_and_effect_blocks,
+    "props { title: str, subtitle?: str }",
+    "effect { let x = 1; return || { x }; }",
+    "style { .btn { padding: 4px 12px; color: #701c27; background: var(--panel2, #fff); &.live { color: #ff858c; } &:focus-visible { outline: 2px solid var(--focus); } } .live :global(svg) { color: #ff858c; } @media (max-width: 640px) { .btn { left: 8px; } } }",
+    "let s = style { .box { gap: $gap; padding: $(pad)px; } };"
+);
+
+#[test]
+fn props_block_with_defaults_parses_cleanly() {
+    let (ast, errs) = crate::tests::utils::parse("props { title: str, subtitle?: str, count: int = 3 }");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(ast.own_stmts().len() >= 2);
+}

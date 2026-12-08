@@ -13,6 +13,7 @@ mod datalog;
 mod html;
 pub(crate) mod macros;
 mod reflect;
+mod style;
 mod subscripts;
 /// Forgets every declared macro, and every declaration the reflection
 /// macros answer for: a new program starts with none.
@@ -916,6 +917,38 @@ impl<'s> Parser<'s> {
             // `space Politics { econ: Dial, power: Dial }` -- axes taken together
             TokKind::Ident("space") if self.opp_intro() => {
                 BlockElement::Stmt(self.space_stmt(start))
+            }
+            // `props { title: str, count: int = 3, msg?: str }` — top-level
+            // Svelte component props block (zero-attribute shorthand for
+            // `#[svelte(props)] struct Props { ... }`).
+            TokKind::Ident("props")
+                if self.depth == 0 && self.nth(1) == TokKind::LeftBrace =>
+            {
+                let item = self.nested(|p| p.props_item(start)).unwrap_or_else(|| {
+                    Item::new(Poison.into(), self.location(start), false)
+                });
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
+            // `effect { ... }` — top-level reactive side-effect block
+            // (zero-attribute shorthand for `$effect(() => { ... })`).
+            TokKind::Ident("effect")
+                if self.depth == 0 && self.nth(1) == TokKind::LeftBrace =>
+            {
+                self.advance(); // `effect`
+                let body = self.block();
+                let clo = self.new_expr(
+                    Closure {
+                        parameters: vec![],
+                        body,
+                        return_type: None,
+                    },
+                    start,
+                );
+                let call = self.generator_call("__svelte_effect", vec![clo], start);
+                let stmt = self.new_stmt(StmtKind::Expr(call), start);
+                self.eat(TokKind::SemiColon);
+                BlockElement::Stmt(stmt)
             }
             // `async fn f(...) { … }` — contextual async function (also works
             // under `pub async fn` and inside `impl`/`struct` via `item()`).
@@ -2552,6 +2585,59 @@ impl<'s> Parser<'s> {
         } else {
             self.nth(1) == TokKind::Colon
         }
+    }
+
+    /// `props { name: Type, count: int = 3, msg?: str }` — component props
+    /// declaration, lowering to `#[svelte(props)] struct Props { ... }` with
+    /// automatic `#[ts(optional, field)]` for `field?: T` and `__dflt_Props_*`
+    /// for `= default`.
+    fn props_item(&mut self, start: usize) -> Item {
+        let kw_loc = self.next_location();
+        self.advance(); // `props`
+        let outer_defaults = std::mem::take(&mut self.field_defaults);
+        let mut fields = vec![];
+        let mut attrs = vec![Attribute {
+            name: Ident::new("svelte", kw_loc),
+            args: vec!["props".to_string()],
+        }];
+        if self.expect(TokKind::LeftBrace) {
+            while !self.eat(TokKind::RightBrace) && !self.at(TokKind::Eof) {
+                let f_start = self.next_start();
+                let public = self.eat(TokKind::Pub);
+                let name = self.require_field_name();
+                let is_opt = self.eat(TokKind::Hook);
+                self.expect(TokKind::Colon);
+                let annotation = self.annotation();
+                if self.eat(TokKind::Equal) {
+                    let value = self.expr();
+                    self.field_defaults
+                        .push((name.lexeme.clone(), annotation.clone(), value, f_start));
+                }
+                if is_opt {
+                    attrs.push(Attribute {
+                        name: Ident::new("ts", name.location),
+                        args: vec!["optional".to_string(), name.lexeme.clone()],
+                    });
+                }
+                fields.push(StructField {
+                    name: FieldKey::Ident(name),
+                    annotation,
+                    public,
+                    location: self.location(f_start),
+                });
+                if !self.eat(TokKind::Comma) && !self.at(TokKind::RightBrace) {
+                    self.expect(TokKind::Comma);
+                }
+            }
+        }
+        let defaults = std::mem::replace(&mut self.field_defaults, outer_defaults);
+        self.emit_field_defaults("Props", defaults);
+        let st = Struct {
+            name: Ident::new("Props", kw_loc),
+            type_params: vec![],
+            fields,
+        };
+        Item::new(st.into(), self.location(start), false).with_attrs(attrs)
     }
 
     /// A `name: Type` field, `pub` or not. Contextual keywords are accepted
@@ -4943,6 +5029,12 @@ impl<'s> Parser<'s> {
             && self.nth(1) == TokKind::LeftBrace
         {
             let expr = self.html_literal();
+            self.chain_accesses(expr)
+        } else if self.struct_literals
+            && self.peek() == TokKind::Ident("style")
+            && self.nth(1) == TokKind::LeftBrace
+        {
+            let expr = self.style_literal();
             self.chain_accesses(expr)
         } else if self.struct_literals
             && self.peek() == TokKind::Ident("data")
