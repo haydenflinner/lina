@@ -351,6 +351,12 @@ struct Pass<'a> {
     /// bs = w.balls` stands `bs` for `w`, a `for` binding stands for
     /// its iterator's roots, and a fresh `f(w)` or `[]` roots at none.
     provenance: FxHashMap<DecId, FxHashSet<u32>>,
+    /// Whole-value aliases made by direct rebinds (`let y = x`). Mimas
+    /// aggregates share their cells, so consuming one name must consume
+    /// the other names of the same cell too. This is deliberately only
+    /// the direct, nameable case; values hidden inside constructors or
+    /// returned through calls remain a documented limitation.
+    aliases: FxHashMap<DecId, FxHashSet<DecId>>,
     /// caller -> the param positions its own `for` iterators and
     /// `while` headers root at: `for t in w.things` scans `w`, `for i
     /// in 0 .. n` scans nothing. Seeds the `scans` fixpoint.
@@ -503,6 +509,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             param_pos: FxHashMap::default(),
             param_stores: FxHashSet::default(),
             provenance: FxHashMap::default(),
+            aliases: FxHashMap::default(),
             own_scans: FxHashMap::default(),
             call_args: Vec::new(),
             scan_marked: FxHashSet::default(),
@@ -1309,8 +1316,11 @@ impl<'a> Pass<'a> {
         self.uses.entry(dec).or_default().writes.tick();
         if pend {
             // a real re-store (`let x =`, `x =`) reborns the binding -- the consumed
-            // state it carried describes the old value, not the new one
-            self.flow.consumed.remove(&dec);
+            // state it carried describes the old value, not the new one. Direct
+            // aliases name the same cell, so they reborn with it.
+            for d in self.alias_closure(dec) {
+                self.flow.consumed.remove(&d);
+            }
         }
         let local = matches!(self.solver.decs[dec].kind, DecKind::Local);
         if !pend || !local || self.flow.diverged || self.outside_closure(dec) {
@@ -1651,6 +1661,49 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Record a whole-value rebind (`let y = x` or `y = x`) as an alias
+    /// edge. Only a bare source name is a whole-cell copy; field and index
+    /// projections need path-sensitive aliasing this slice does not claim.
+    fn note_alias(&mut self, targets: &[DecId], value: &Expr) {
+        let [target] = targets else {
+            return;
+        };
+        let Some((root, path)) = crate::root_and_path(value) else {
+            return;
+        };
+        if !path.is_empty() {
+            return;
+        }
+        let Some(source) = self.dec_of(root) else {
+            return;
+        };
+        if source == *target {
+            return;
+        }
+        self.aliases.entry(*target).or_default().insert(source);
+        self.aliases.entry(source).or_default().insert(*target);
+    }
+
+    /// The direct-alias equivalence class of `dec`, including `dec` itself.
+    fn alias_closure(&self, dec: DecId) -> Vec<DecId> {
+        let mut out = vec![dec];
+        let mut seen = FxHashSet::default();
+        seen.insert(dec);
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let at = out[cursor];
+            cursor += 1;
+            if let Some(next) = self.aliases.get(&at) {
+                for &d in next {
+                    if seen.insert(d) {
+                        out.push(d);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// A `#[consumes]` slot took `arg`. Kills the named region of the binding's
     /// dec: `f(r.id)` dies `r.id` (and `r` read whole afterwards), `f(r)` dies
     /// `r` outright. Globals are shared with the entry frame, captures and
@@ -1716,15 +1769,54 @@ impl<'a> Pass<'a> {
             );
             return;
         }
-        self.uses.entry(dec).or_default().reads.tick();
-        // a whole-binding mark subsumes every mark under it; a field mark
-        // is subsumed by an earlier whole one
-        let marks = self.flow.consumed.entry(dec).or_default();
-        if fields.is_empty() {
-            marks.clear();
-            marks.push((fields, arg.location(), by.to_string()));
-        } else if !marks.iter().any(|(s, ..)| s.is_empty()) {
-            marks.push((fields, arg.location(), by.to_string()));
+        // A direct rebind names the same cell. Consumption is a fact about
+        // that cell, not about one spelling of it: every whole-value alias
+        // dies too, and an alias whose scope makes consumption impossible
+        // vetoes the consume instead of leaving a live back door.
+        let targets = self.alias_closure(dec);
+        for &other in targets.iter().skip(1) {
+            match self.solver.decs[other].kind {
+                DecKind::Local | DecKind::LoopVar => {}
+                DecKind::Global => {
+                    fail(
+                        self,
+                        "a global aliases this cell -- globals live in the shared entry frame",
+                    );
+                    return;
+                }
+                _ => {
+                    fail(self, "an alias of this cell isn't a local binding");
+                    return;
+                }
+            }
+            if self.outside_closure(other) {
+                fail(
+                    self,
+                    "an alias is bound outside this closure -- the closure may run more than once",
+                );
+                return;
+            }
+            if let Some(&floor) = self.loop_floors.last()
+                && self.dec_scope.get(&other).copied().unwrap_or(0) <= floor
+            {
+                fail(
+                    self,
+                    "an alias is bound outside this loop -- consuming it would poison later iterations",
+                );
+                return;
+            }
+        }
+        for target in targets {
+            self.uses.entry(target).or_default().reads.tick();
+            // a whole-binding mark subsumes every mark under it; a field mark
+            // is subsumed by an earlier whole one
+            let marks = self.flow.consumed.entry(target).or_default();
+            if fields.is_empty() {
+                marks.clear();
+                marks.push((fields.clone(), arg.location(), by.to_string()));
+            } else if !marks.iter().any(|(s, ..)| s.is_empty()) {
+                marks.push((fields.clone(), arg.location(), by.to_string()));
+            }
         }
     }
 
@@ -1829,6 +1921,7 @@ impl<'a> Pass<'a> {
                     self.retired.push(end);
                 }
                 self.bind(&l.left, Site::Binding, true);
+                self.note_alias(&self.pat_decs(&l.left), &l.right);
                 if !roots.is_empty() {
                     for d in self.pat_decs(&l.left) {
                         self.provenance.insert(d, roots.clone());
@@ -1856,6 +1949,7 @@ impl<'a> Pass<'a> {
                             self.write(dec, ident.location, true);
                             self.binding_write(dec);
                             self.capture_write(dec);
+                            self.note_alias(&[dec], &a.right);
                             // `x = v` re-roots x to v's params (`x = []`
                             // clears them); `x += v` only adds.
                             match a.op {

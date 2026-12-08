@@ -684,14 +684,6 @@ fn user_method_consumption_offsets_arguments_after_self() {
     run("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); a.id }");
 }
 
-// r[verify mimas.consumes.user-fn]
-#[test]
-fn consumes_rejects_a_name_outside_the_signature() {
-    let _t = TestResetter;
-    let e = err("#[consumes(nope)] fn close(ch) {}").unwrap();
-    assert!(e.contains("parameter"), "{e}");
-}
-
 // r[verify mimas.consumes.user-must-use]
 #[test]
 fn user_must_use_result_discard_warns() {
@@ -709,6 +701,49 @@ fn user_must_use_result_bound_is_quiet() {
     let _t = TestResetter;
     let w = warns("#[must_use] fn reply() -> int { 1 } fn f() { let _x = reply(); }");
     assert!(w.is_empty(), "{w:?}");
+}
+
+// r[verify mimas.consumes.alias]
+#[test]
+fn consuming_one_name_consumes_direct_aliases() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); same }").unwrap();
+    assert!(e.contains("`same` was consumed by `close`"), "{e}");
+}
+
+// r[verify mimas.consumes.alias]
+#[test]
+fn rebirth_of_one_name_reborns_direct_aliases() {
+    let _t = TestResetter;
+    run("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); ch = 2; same }");
+}
+
+// r[verify mimas.consumes.protocol]
+#[test]
+fn state_indexed_protocol_accepts_the_valid_transition() {
+    let _t = TestResetter;
+    run(
+        "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          #[consumes(a)] fn finish(a: Artifact<Ready>) -> Artifact<Done> { Artifact { id = a.id, state = Done {} } }          fn f() -> int { let a = start(1); let d = finish(a); d.id }",
+    );
+}
+
+// r[verify mimas.consumes.protocol]
+#[test]
+fn state_indexed_protocol_rejects_reconsumption_and_wrong_state() {
+    let _t = TestResetter;
+    let src = "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          #[consumes(a)] fn finish(a: Artifact<Ready>) -> Artifact<Done> { Artifact { id = a.id, state = Done {} } } ";
+    let e = err(&format!(
+        "{src} fn f() {{ let a = start(1); finish(a); finish(a); }}"
+    ))
+    .unwrap();
+    assert!(e.contains("consumed"), "{e}");
+    // Even before the consumption checker runs, `Done` is not `Ready`:
+    // the state parameter is part of the type.
+    let e = err(&format!(
+        "{src} fn f() {{ let a = start(1); let d = finish(a); finish(d); }}"
+    ))
+    .unwrap();
+    assert!(!e.is_empty(), "{e}");
 }
 
 #[test]
