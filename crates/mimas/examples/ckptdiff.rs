@@ -179,4 +179,21 @@ fn main() {
             "TIME {label}: checkpoint-compile {cached_t:?}, fresh-prepare-and-compile {fresh_t:?}"
         );
     }
+
+    // Hot-edit invalidation: the implementer set does not change here, but
+    // gaining and then losing the `zero` override rewrites dispatch callees.
+    // The checkpoint key must invalidate both transitions rather than revive
+    // the pre-override artifact on the last compile.
+    let no_override = "struct Money { c: int }\nimpl Add for Money { type Out = Money; fn add(self, o: Money) -> Money { Money { c: self.c + o.c } } }\nimpl Sub for Money { type Out = Money; fn sub(self, o: Money) -> Money { Money { c: self.c - o.c } } }\nimpl Neg for Money { type Out = Money; fn neg(self) -> Money { Money { c: -self.c } } }\nimpl AbelianGroup for Money {}\nlet total = (∫ stream([Money { c: 1 }, Money { c: 2 }])).last().c;";
+    let zero_override = "struct Money { c: int }\nimpl Add for Money { type Out = Money; fn add(self, o: Money) -> Money { Money { c: self.c + o.c } } }\nimpl Sub for Money { type Out = Money; fn sub(self, o: Money) -> Money { Money { c: self.c - o.c } } }\nimpl Neg for Money { type Out = Money; fn neg(self) -> Money { Money { c: -self.c } } }\nimpl AbelianGroup for Money { fn zero(self) -> Money { Money { c: 0 } } }\nlet total = (∫ stream([Money { c: 1 }, Money { c: 2 }])).last().c;";
+    for (label, src) in [
+        ("override_before", no_override),
+        ("override_added", zero_override),
+        ("override_removed", no_override),
+    ] {
+        let cached = compile_with(&prepared, &lib, src, true);
+        let fresh_prepared = Prepared::new(&lib).expect("std prepares fresh");
+        let fresh = compile_with(&fresh_prepared, &lib, src, false);
+        assert_same(label, &cached, &fresh);
+    }
 }
