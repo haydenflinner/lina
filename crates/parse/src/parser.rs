@@ -8980,26 +8980,39 @@ pub const PRELUDE_SRC: &str = include_str!("prelude.mim");
 /// r[impl mimas.prelude]
 pub(crate) fn prelude_stmts() -> Vec<Stmt> {
     const SRC: &str = PRELUDE_SRC;
-    // The prelude rides ahead of the file's own statements but is not one
-    // of them. `Parser::new` clears the ambient tables — units, macros,
-    // reflected decls — and the parse registers `quot_rem` into them,
-    // both right for a fresh standalone scope and wrong here: the tables
-    // already hold what the file's `declare_units` pre-pass and earlier
-    // files declared. Snapshot them around the ride so an earlier part
-    // reaches a later parse and `fns!()` stays the program's alone.
-    let units = shared::units::snapshot();
-    let macs = macros::snapshot();
-    let decls = reflect::snapshot();
-    let glyphs = GLYPHS.with(|g| g.borrow().clone());
-    let (ast, errors, _) =
-        Parser::new(Lexer::new(SRC, shared::PRELUDE_FILE, "prelude".into()))
-            .into_ast_inner(false);
-    shared::units::install(&units);
-    macros::install(macs);
-    reflect::install(decls);
-    GLYPHS.with(|g| *g.borrow_mut() = glyphs);
-    debug_assert!(errors.is_empty(), "the prelude must parse: {errors:?}");
-    ast.unpack()
+    thread_local! {
+        static PARSED: std::cell::RefCell<Option<Vec<Stmt>>> = const { std::cell::RefCell::new(None) };
+    }
+    PARSED.with(|parsed| {
+        if let Some(stmts) = &*parsed.borrow() {
+            return stmts.clone();
+        }
+        // The prelude rides ahead of the file's own statements but is not one
+        // of them. `Parser::new` clears the ambient tables — units, macros,
+        // reflected decls — and the parse registers `quot_rem` into them,
+        // both right for a fresh standalone scope and wrong here: the tables
+        // already hold what the file's `declare_units` pre-pass and earlier
+        // files declared. Snapshot them around the ride so an earlier part
+        // reaches a later parse and `fns!()` stays the program's alone.
+        let units = shared::units::snapshot();
+        let macs = macros::snapshot();
+        let decls = reflect::snapshot();
+        let glyphs = GLYPHS.with(|g| g.borrow().clone());
+        let (ast, errors, _) =
+            Parser::new(Lexer::new(SRC, shared::PRELUDE_FILE, "prelude".into()))
+                .into_ast_inner(false);
+        shared::units::install(&units);
+        macros::install(macs);
+        reflect::install(decls);
+        GLYPHS.with(|g| *g.borrow_mut() = glyphs);
+        debug_assert!(errors.is_empty(), "the prelude must parse: {errors:?}");
+        let stmts = ast.unpack();
+        // Cloning one parse keeps prelude node ids stable across compiles in
+        // this process. Frozen solve artifacts rely on that identity just as
+        // they rely on the incremental foreign-prefix parse's ids.
+        *parsed.borrow_mut() = Some(stmts.clone());
+        stmts
+    })
 }
 
 /// The names of the prelude's items, in order, and for each the prelude
