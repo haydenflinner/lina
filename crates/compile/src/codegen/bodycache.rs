@@ -46,7 +46,7 @@ use super::program::Chunk;
 use crate::{BlockTarget, Inst, Op, ir::Body};
 
 /// Bump when what a key covers changes shape.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -110,26 +110,12 @@ pub(crate) struct Key {
     locals: u32,
 }
 
-/// Feeds `Debug` text to a hasher without building strings (and keeps it
-/// when `MIMAS_BODYCACHE_DUMP` asks for the key text of each miss).
-struct H(DefaultHasher, Option<String>);
-
-impl std::fmt::Write for H {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.0.write(s.as_bytes());
-        if let Some(t) = &mut self.1 {
-            t.push_str(s);
-        }
-        Ok(())
-    }
-}
-
-impl H {
-    fn sep(&mut self) {
-        self.0.write_u8(0xff);
-        if let Some(t) = &mut self.1 {
-            t.push('\n');
-        }
+/// Key sections are separated explicitly, so two concatenated values cannot
+/// read as one longer value.
+fn sep(hasher: &mut DefaultHasher, dump: &mut Option<String>) {
+    hasher.write_u8(0xff);
+    if let Some(t) = dump {
+        t.push('\n');
     }
 }
 
@@ -147,12 +133,19 @@ struct Canon {
 }
 
 impl Canon {
-    fn param(&mut self, p: shared::ParamId) -> shared::ParamId {
+    fn param_n(&mut self, p: shared::ParamId) -> u32 {
         let n = self.params.len() as u32;
-        shared::ParamId::from(*self.params.entry(p).or_insert(n))
+        *self.params.entry(p).or_insert(n)
+    }
+    fn vid_n(&mut self, v: shared::Vid) -> u32 {
+        let n = self.vids.len() as u32;
+        *self.vids.entry(v).or_insert(n)
+    }
+    fn param(&mut self, p: shared::ParamId) -> shared::ParamId {
+        shared::ParamId::from(self.param_n(p))
     }
     fn ty(&mut self, t: &Ty) -> Ty {
-        let mut tys = |ts: &[Ty], c: &mut Canon| ts.iter().map(|t| c.ty(t)).collect::<Vec<_>>();
+        let tys = |ts: &[Ty], c: &mut Canon| ts.iter().map(|t| c.ty(t)).collect::<Vec<_>>();
         match t {
             Ty::Param(p) => Ty::Param(self.param(*p)),
             Ty::Vid(v) => {
@@ -178,6 +171,109 @@ impl Canon {
             }
             other => other.clone(),
         }
+    }
+}
+
+/// Hash a type structurally, canonicalizing solver-minted parameter and
+/// variable ids in place. This covers the same fields as the former `Debug`
+/// key text without paying the formatting machinery for every body on every
+/// compile.
+fn hash_ty(hasher: &mut DefaultHasher, canon: &mut Canon, t: &Ty) {
+    match t {
+        Ty::Unit => hasher.write_u8(0),
+        Ty::Never => hasher.write_u8(1),
+        Ty::Null => hasher.write_u8(2),
+        Ty::Bool => hasher.write_u8(3),
+        Ty::Int => hasher.write_u8(4),
+        Ty::Float => hasher.write_u8(5),
+        Ty::Str => hasher.write_u8(6),
+        Ty::Any => hasher.write_u8(7),
+        Ty::Vid(v) => {
+            hasher.write_u8(8);
+            canon.vid_n(*v).hash(hasher);
+        }
+        Ty::Anon(n) => {
+            hasher.write_u8(9);
+            n.hash(hasher);
+        }
+        Ty::Param(p) => {
+            hasher.write_u8(10);
+            canon.param_n(*p).hash(hasher);
+        }
+        Ty::Array(elem, len) => {
+            hasher.write_u8(11);
+            hash_ty(hasher, canon, elem);
+            match len {
+                shared::Len::Unknown => hasher.write_u8(0),
+                shared::Len::Const(n) => {
+                    hasher.write_u8(1);
+                    n.hash(hasher);
+                }
+            }
+        }
+        Ty::Dict(k, v) => {
+            hasher.write_u8(12);
+            hash_ty(hasher, canon, k);
+            hash_ty(hasher, canon, v);
+        }
+        Ty::Tuple(ts) => {
+            hasher.write_u8(13);
+            hash_ty_list(hasher, canon, ts);
+        }
+        Ty::Fn(header) => {
+            hasher.write_u8(14);
+            header.parameters.len().hash(hasher);
+            for p in &header.parameters {
+                p.name.hash(hasher);
+                hash_ty(hasher, canon, &p.ty);
+                p.has_default.hash(hasher);
+            }
+            hash_ty(hasher, canon, &header.return_ty);
+            header.is_method.hash(hasher);
+            header.is_ctor.hash(hasher);
+        }
+        Ty::Adt(id, args) => {
+            hasher.write_u8(15);
+            id.hash(hasher);
+            hash_ty_list(hasher, canon, args);
+        }
+        Ty::Option(inner) => {
+            hasher.write_u8(16);
+            hash_ty(hasher, canon, inner);
+        }
+        Ty::Result(inner) => {
+            hasher.write_u8(17);
+            hash_ty(hasher, canon, inner);
+        }
+        Ty::Identity(id, args) => {
+            hasher.write_u8(18);
+            id.hash(hasher);
+            hash_ty_list(hasher, canon, args);
+        }
+        Ty::Pacts(pacts) => {
+            hasher.write_u8(19);
+            pacts.hash(hasher);
+        }
+        Ty::Union(ts) => {
+            hasher.write_u8(20);
+            hash_ty_list(hasher, canon, ts);
+        }
+        Ty::Alias(id, args) => {
+            hasher.write_u8(21);
+            id.hash(hasher);
+            hash_ty_list(hasher, canon, args);
+        }
+        Ty::Skolem(pact) => {
+            hasher.write_u8(22);
+            pact.hash(hasher);
+        }
+    }
+}
+
+fn hash_ty_list(hasher: &mut DefaultHasher, canon: &mut Canon, ts: &[Ty]) {
+    ts.len().hash(hasher);
+    for t in ts {
+        hash_ty(hasher, canon, t);
     }
 }
 
@@ -217,9 +313,10 @@ pub(crate) fn key(body: &Body, res: &Resolutions, g: &Global, config: u8) -> Key
 /// `MIMAS_BODYCACHE_DUMP`: diff two compiles' to see what moved).
 // r[impl mimas.bodycache.key]
 pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, text: bool) -> (Key, String) {
-    let mut h = H(DefaultHasher::new(), text.then(String::new));
-    h.0.write_u32(VERSION);
-    h.0.write_u8(config);
+    let mut hasher = DefaultHasher::new();
+    let mut dump = text.then(String::new);
+    hasher.write_u32(VERSION);
+    hasher.write_u8(config);
 
     // the body, hashed field by field (its `Debug` text only for a dump)
     let mut d2l: Vec<_> = body.dec_to_local.iter().map(|(d, l)| (d.index(), l.index())).collect();
@@ -231,7 +328,7 @@ pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, t
     let mut shadows: Vec<_> = body.shadows.iter().map(|(l, s)| (l.index(), s)).collect();
     shadows.sort_unstable_by_key(|(l, _)| *l);
     {
-        let hs = &mut h.0;
+        let hs = &mut hasher;
         body.blocks.len().hash(hs);
         for block in body.blocks.values() {
             block.stream.hash(hs);
@@ -253,7 +350,7 @@ pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, t
         kinds.hash(hs);
         shadows.hash(hs);
     }
-    if let Some(t) = &mut h.1 {
+    if let Some(t) = &mut dump {
         for (bid, block) in body.blocks.iter() {
             let _ = writeln!(t, "{}:{:?}", bid.index(), block.stream);
         }
@@ -266,7 +363,7 @@ pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, t
             body.locals, body.params, body.captures
         );
     }
-    h.sep();
+    sep(&mut hasher, &mut dump);
 
     // the decs it reads
     let mut decs: Vec<DecId> = body.locals.values().copied().collect();
@@ -293,10 +390,16 @@ pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, t
         let global = matches!(dec.kind, ResolvedDeclKind::Global);
         // a capture cell's register holds the cell (`local_kinds`, `ty_of`)
         let cell = res.capture_cells.contains(&d);
-        let _ = write!(h, "{}:{global}:{cell}:{:?};", d.index(), canon.ty(&dec.ty));
+        d.index().hash(&mut hasher);
+        global.hash(&mut hasher);
+        cell.hash(&mut hasher);
+        hash_ty(&mut hasher, &mut canon, &dec.ty);
+        if let Some(t) = &mut dump {
+            let _ = write!(t, "{}:{global}:{cell}:{:?};", d.index(), canon.ty(&dec.ty));
+        }
         adts_of(&dec.ty, &mut adts);
     }
-    h.sep();
+    sep(&mut hasher, &mut dump);
 
     // the adts reachable from them
     fn shadow_adts(s: &crate::Shadow<crate::Local>, out: &mut Vec<AdtId>) {
@@ -324,28 +427,42 @@ pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, t
     }
     closure.sort_unstable_by_key(|a| a.index());
     for a in closure {
+        a.index().hash(&mut hasher);
         let Some(adt) = res.adts.get(a) else {
-            let _ = write!(h, "{}:prim;", a.index());
+            hasher.write_u8(1);
+            if let Some(t) = &mut dump {
+                let _ = write!(t, "{}:prim;", a.index());
+            }
             continue;
         };
-        let member_tys: Vec<Ty> = adt.member_tys.iter().map(|t| canon.ty(t)).collect();
-        let type_params: Vec<_> = adt.type_params.iter().map(|p| canon.param(*p)).collect();
-        let _ = write!(
-            h,
-            "{}:{}:{member_tys:?}:{:?}:{type_params:?};",
-            a.index(),
-            g.values.contains(&a),
-            adt.dispatch_ids,
-        );
+        hasher.write_u8(0);
+        g.values.contains(&a).hash(&mut hasher);
+        hash_ty_list(&mut hasher, &mut canon, &adt.member_tys);
+        adt.dispatch_ids.hash(&mut hasher);
+        adt.type_params.len().hash(&mut hasher);
+        for p in &adt.type_params {
+            canon.param_n(*p).hash(&mut hasher);
+        }
+        if let Some(t) = &mut dump {
+            let member_tys: Vec<Ty> = adt.member_tys.iter().map(|ty| canon.ty(ty)).collect();
+            let type_params: Vec<_> = adt.type_params.iter().map(|p| canon.param(*p)).collect();
+            let _ = write!(
+                t,
+                "{}:{}:{member_tys:?}:{:?}:{type_params:?};",
+                a.index(),
+                g.values.contains(&a),
+                adt.dispatch_ids,
+            );
+        }
     }
 
     let k = Key {
-        hash: h.0.finish(),
+        hash: hasher.finish(),
         insts: body.instructions.len() as u32,
         blocks: body.blocks.len() as u32,
         locals: body.locals.len() as u32,
     };
-    (k, h.1.unwrap_or_default())
+    (k, dump.unwrap_or_default())
 }
 
 /// Starts the compile number, for naming dumps.
