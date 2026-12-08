@@ -57,7 +57,7 @@ impl Solver {
             let own_at = ast
                 .page_marks()
                 .into_iter()
-                .find(|(_, name)| name.is_empty())
+                .find(|(at, name)| name.is_empty() && *at > 0)
                 .map(|(at, _)| at)
                 .unwrap_or(0);
             if let Some(file) = file {
@@ -71,7 +71,7 @@ impl Solver {
                 let ItemKind::Function(function) = item.kind() else { continue };
                 let root = self.decs.iter().find_map(|(id, dec)| {
                     (Some(dec.location.file_id) == file
-                        && dec.location.span.start == item.location().span.start
+                        && dec.location == function.name.location
                         && matches!(dec.kind, DecKind::Item { .. }))
                     .then_some(id)
                 });
