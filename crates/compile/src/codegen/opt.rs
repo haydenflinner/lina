@@ -211,7 +211,7 @@ fn shadow_split_leaf(body: &mut Body, s: Local, adt: AdtId, n: usize) -> Option<
 fn inlinable(
     ir: &Ir,
     bid: BodyId,
-    calls: &HashMap<BodyId, Vec<BodyId>>,
+    cyclic: &HashSet<BodyId>,
     frame_natives: &HashSet<NativeId>,
 ) -> bool {
     if bid == BodyId::ZERO {
@@ -236,23 +236,74 @@ fn inlinable(
         }
     }
     // every param is read as a plain local; the entry checks may Panic, fine
-    !reaches(calls, bid, bid)
+    !cyclic.contains(&bid)
 }
 
-fn reaches(calls: &HashMap<BodyId, Vec<BodyId>>, from: BodyId, to: BodyId) -> bool {
-    let mut seen = HashSet::new();
-    let mut work = vec![from];
-    while let Some(b) = work.pop() {
+/// Bodies that sit on a direct-call cycle, computed once rather than by a
+/// reachability walk per candidate callee.
+fn cyclic_bodies(calls: &HashMap<BodyId, Vec<BodyId>>, n: usize) -> HashSet<BodyId> {
+    struct Tarjan {
+        next: usize,
+        index: HashMap<BodyId, usize>,
+        low: HashMap<BodyId, usize>,
+        stack: Vec<BodyId>,
+        on_stack: HashSet<BodyId>,
+        cyclic: HashSet<BodyId>,
+    }
+    fn visit(b: BodyId, calls: &HashMap<BodyId, Vec<BodyId>>, t: &mut Tarjan) {
+        let i = t.next;
+        t.next += 1;
+        t.index.insert(b, i);
+        t.low.insert(b, i);
+        t.stack.push(b);
+        t.on_stack.insert(b);
         for &c in calls.get(&b).map(|v| v.as_slice()).unwrap_or(&[]) {
-            if c == to {
-                return true;
-            }
-            if seen.insert(c) {
-                work.push(c);
+            if !t.index.contains_key(&c) {
+                visit(c, calls, t);
+                let cl = t.low[&c];
+                let bl = t.low[&b];
+                t.low.insert(b, bl.min(cl));
+            } else if t.on_stack.contains(&c) {
+                let ci = t.index[&c];
+                let bl = t.low[&b];
+                t.low.insert(b, bl.min(ci));
             }
         }
+        if t.low[&b] != t.index[&b] {
+            return;
+        }
+        let mut scc = Vec::new();
+        loop {
+            let c = t.stack.pop().unwrap();
+            t.on_stack.remove(&c);
+            scc.push(c);
+            if c == b {
+                break;
+            }
+        }
+        let recursive = scc.len() > 1
+            || scc.iter().any(|b| {
+                calls.get(b).map(|v| v.as_slice()).unwrap_or(&[]).contains(b)
+            });
+        if recursive {
+            t.cyclic.extend(scc);
+        }
     }
-    false
+    let mut t = Tarjan {
+        next: 0,
+        index: HashMap::new(),
+        low: HashMap::new(),
+        stack: Vec::new(),
+        on_stack: HashSet::new(),
+        cyclic: HashSet::new(),
+    };
+    for i in 0..n {
+        let b = BodyId::from(i as u32);
+        if !t.index.contains_key(&b) {
+            visit(b, calls, &mut t);
+        }
+    }
+    t.cyclic
 }
 
 fn direct_calls(body: &Body) -> Vec<BodyId> {
@@ -277,11 +328,12 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>) {
         .iter()
         .map(|(bid, body)| (bid, direct_calls(body)))
         .collect();
+    let cyclic = cyclic_bodies(&calls, ir.bodies.len());
     let small: HashSet<BodyId> = ir
         .bodies
         .iter()
         .map(|(bid, _)| bid)
-        .filter(|&bid| inlinable(ir, bid, &calls, frame_natives))
+        .filter(|&bid| inlinable(ir, bid, &cyclic, frame_natives))
         .collect();
     if small.is_empty() {
         return;
@@ -2107,6 +2159,16 @@ fn self_tail_calls(ir: &mut Ir) -> bool {
         let mut header: Option<BlockId> = None;
         loop {
             let body = &ir.bodies[bid];
+            // Most bodies never recurse. Don't pay the users-map scan for
+            // them; the candidate scan below is enough to say so.
+            let recursive = body.blocks.values().any(|block| {
+                block.stream.iter().any(|&iid| {
+                    matches!(&body.instructions[iid], Inst::CallDirect { body: callee, .. } if *callee == bid)
+                })
+            });
+            if !recursive {
+                break;
+            }
             let users = users_of(body);
             // find a candidate: (call inst, its block, the phi entry (block, phi) it feeds if any).
             // The lowering puts forwarder blocks (a lone `jump`) between the

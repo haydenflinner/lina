@@ -481,65 +481,72 @@ impl TyExt for Ty {
         Unification::unify(self, other, solver).and_then(|v| v.commit(solver))
     }
 
-    fn normalized(self, solver: &Solver) -> Ty {
-        match self {
-            Ty::Unit
-            | Ty::Never
-            | Ty::Null
-            | Ty::Bool
-            | Ty::Int
-            | Ty::Float
-            | Ty::Str
-            | Ty::Any => self,
-            Ty::Vid(vid) => solver
-                .sub(vid)
-                .map(|ty| ty.clone().normalized(solver))
-                .unwrap_or(Ty::Vid(vid)),
-            Ty::Array(ty, len) => Ty::Array(Box::new(ty.normalized(solver)), len),
-            Ty::Dict(k, v) => Ty::dict_of(k.normalized(solver), v.normalized(solver)),
-            Ty::Tuple(members) => {
-                Ty::Tuple(members.into_iter().map(|v| v.normalized(solver)).collect())
-            }
-            Ty::Union(members) => {
-                Ty::union(members.into_iter().map(|v| v.normalized(solver)).collect())
-            }
-            Ty::Alias(id, args) => {
-                Ty::Alias(id, args.into_iter().map(|v| v.normalized(solver)).collect())
-            }
-            Ty::Fn(f) => {
-                let was_ctor = f.is_ctor;
-                let mut h = FnHeader::new(
-                    f.parameters
-                        .into_iter()
-                        .map(|p| FnParam::new(p.name, p.ty.normalized(solver), p.has_default))
-                        .collect(),
-                    f.return_ty.normalized(solver),
-                    f.is_method,
-                );
-                h.is_ctor = was_ctor;
-                Ty::Fn(h)
-            }
-            Ty::Adt(adt, args) => Ty::Adt(
-                adt,
-                args.into_iter().map(|a| a.normalized(solver)).collect(),
-            ),
-            Ty::Pacts(pacts) => Ty::Pacts(pacts),
-            Ty::Skolem(pid) => Ty::Skolem(pid),
-            Ty::Anon(n) => Ty::Anon(n),
-            Ty::Param(pid) => Ty::Param(pid),
-            Ty::Identity(adt, args) => Ty::Identity(
-                adt,
-                args.into_iter().map(|a| a.normalized(solver)).collect(),
-            ),
-            Ty::Option(inner) => {
-                if let Ty::Option(nested_inner) = *inner {
-                    Ty::Option(Box::new(nested_inner.normalized(solver)))
-                } else {
-                    Ty::Option(Box::new(inner.normalized(solver)))
+    fn normalized(mut self, solver: &Solver) -> Ty {
+        /// Rewrite substitutions in place. The export pass normalizes every
+        /// solved node type on every compile; most are already ground, so
+        /// rebuilding each box and vector was the cost, not the lookup.
+        fn at(ty: &mut Ty, solver: &Solver) {
+            match ty {
+                Ty::Unit
+                | Ty::Never
+                | Ty::Null
+                | Ty::Bool
+                | Ty::Int
+                | Ty::Float
+                | Ty::Str
+                | Ty::Any
+                | Ty::Pacts(_)
+                | Ty::Skolem(_)
+                | Ty::Anon(_)
+                | Ty::Param(_) => {}
+                Ty::Vid(vid) => {
+                    if let Some(sub) = solver.sub(*vid).cloned() {
+                        *ty = sub;
+                        at(ty, solver);
+                    }
                 }
+                Ty::Array(inner, _) => at(inner, solver),
+                Ty::Dict(k, v) => {
+                    at(k, solver);
+                    at(v, solver);
+                }
+                Ty::Tuple(members) | Ty::Alias(_, members) => {
+                    for member in members {
+                        at(member, solver);
+                    }
+                }
+                Ty::Union(members) => {
+                    for member in members.iter_mut() {
+                        at(member, solver);
+                    }
+                    let members = std::mem::take(members);
+                    *ty = Ty::union(members);
+                }
+                Ty::Fn(f) => {
+                    for param in &mut f.parameters {
+                        at(&mut param.ty, solver);
+                    }
+                    at(&mut f.return_ty, solver);
+                }
+                Ty::Adt(_, args) | Ty::Identity(_, args) => {
+                    for arg in args {
+                        at(arg, solver);
+                    }
+                }
+                Ty::Option(inner) => {
+                    at(inner, solver);
+                    if matches!(**inner, Ty::Option(_)) {
+                        let nested = std::mem::replace(&mut **inner, Ty::Unit);
+                        if let Ty::Option(innermost) = nested {
+                            *ty = Ty::Option(innermost);
+                        }
+                    }
+                }
+                Ty::Result(inner) => at(inner, solver),
             }
-            Ty::Result(inner) => Ty::Result(Box::new(inner.normalized(solver))),
         }
+        at(&mut self, solver);
+        self
     }
 
     fn filter_adt(&self, adt: AdtId) -> Ty {
