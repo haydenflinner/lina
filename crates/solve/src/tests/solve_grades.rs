@@ -726,6 +726,14 @@ fn function_value_rebind_keeps_the_consumption_contract() {
     assert!(e.contains("`ch` was consumed by `close`"), "{e}");
 }
 
+// r[verify mimas.consumes.pact]
+#[test]
+fn pact_dispatch_conservatively_takes_impl_consumption() {
+    let _t = TestResetter;
+    let e = err("pact Finish { fn finish(self); } struct H { id: int } impl Finish for H { #[consumes(self)] fn finish(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
+    assert!(e.contains("`h` was consumed by `finish`"), "{e}");
+}
+
 // r[verify mimas.consumes.protocol]
 #[test]
 fn state_indexed_protocol_accepts_the_valid_transition() {

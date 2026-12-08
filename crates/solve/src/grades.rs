@@ -1719,6 +1719,46 @@ impl<'a> Pass<'a> {
             .find(|d| self.solver.user_fn_grades.contains_key(d))
     }
 
+    /// The user contract a call must honor. Direct and rebound callees use
+    /// their own dec's contract. A pact member has no single implementation,
+    /// so the closed-world dispatch is conservative: the call takes the union
+    /// of every implementer's consumed positions, exactly as effect inference
+    /// unions every implementer's authority.
+    /// r[impl mimas.consumes.pact]
+    fn user_contract(&self, callee: Option<DecId>) -> Option<crate::solver::UserFnGrades> {
+        let dec = callee?;
+        if let Some(grades) = self.solver.user_fn_grades.get(&dec) {
+            return Some(grades.clone());
+        }
+        if let Some(found) = self.graded_callee(Some(dec))
+            && let Some(grades) = self.solver.user_fn_grades.get(&found)
+        {
+            return Some(grades.clone());
+        }
+        if !self.pact_members.contains(&dec) {
+            return None;
+        }
+        let mut union: Option<crate::solver::UserFnGrades> = None;
+        for (impl_dec, _) in self.solver.member_impl_decs(dec) {
+            let Some(next) = self.solver.user_fn_grades.get(&impl_dec) else {
+                continue;
+            };
+            match &mut union {
+                None => union = Some(next.clone()),
+                Some(out) => {
+                    let len = out.consumes.len().max(next.consumes.len());
+                    out.consumes.resize(len, false);
+                    for (i, consumed) in next.consumes.iter().enumerate() {
+                        out.consumes[i] |= *consumed;
+                    }
+                    out.is_method |= next.is_method;
+                    out.must_use |= next.must_use;
+                }
+            }
+        }
+        union
+    }
+
     /// A `#[consumes]` slot took `arg`. Kills the named region of the binding's
     /// dec: `f(r.id)` dies `r.id` (and `r` read whole afterwards), `f(r)` dies
     /// `r` outright. Globals are shared with the entry frame, captures and
@@ -2047,8 +2087,9 @@ impl<'a> Pass<'a> {
                 self.needs.push((stmt.location(), needs.needs_fx()));
             }
             StmtKind::Expr(e) => {
-                // a `#[must_use]` native's result dropped on the floor warns
-                // (`let _x = f()` still counts as a use -- Rust agrees)
+                // a `#[must_use]` native's or user fn's result dropped on the
+                // floor warns (`let _x = f()` still counts as a use -- Rust agrees)
+                // r[impl mimas.consumes.user-must-use]
                 if let ExprKind::Call(c) = e.kind()
                     && let Some(dec) = self.callee_dec(&c.left)
                     && (self
@@ -2057,8 +2098,7 @@ impl<'a> Pass<'a> {
                         .get(&dec)
                         .is_some_and(|binding| binding.sig.must_use)
                         || self
-                            .graded_callee(Some(dec))
-                            .and_then(|d| self.solver.user_fn_grades.get(&d))
+                            .user_contract(Some(dec))
                             .is_some_and(|grades| grades.must_use))
                 {
                     self.warnings.push(
@@ -2320,7 +2360,7 @@ impl<'a> Pass<'a> {
                 // do -- hence the receiver offset below.
                 // r[impl mimas.consumes.user-fn]
                 let graded = self.graded_callee(callee);
-                let user = graded.and_then(|d| self.solver.user_fn_grades.get(&d));
+                let user = self.user_contract(callee);
                 let callee_name = graded
                     .or(callee)
                     .map(|d| self.solver.decs[d].name.clone())
@@ -2331,16 +2371,18 @@ impl<'a> Pass<'a> {
                     self.expr(&arg.value);
                     let native_consumes =
                         binding.is_some_and(|b| b.sig.consumes.get(i).copied().unwrap_or(false));
-                    let user_pos = i + usize::from(user.is_some_and(|u| u.is_method));
-                    let user_consumes =
-                        user.is_some_and(|u| u.consumes.get(user_pos).copied().unwrap_or(false));
+                    let user_pos = i + usize::from(user.as_ref().is_some_and(|u| u.is_method));
+                    let user_consumes = user
+                        .as_ref()
+                        .is_some_and(|u| u.consumes.get(user_pos).copied().unwrap_or(false));
                     if native_consumes || user_consumes {
                         self.consume_arg(&arg.value, &callee_name);
                     }
                 }
                 let native_recv = binding.is_some_and(|b| b.sig.consumes_recv);
-                let user_recv = user
-                    .is_some_and(|u| u.is_method && u.consumes.first().copied().unwrap_or(false));
+                let user_recv = user.as_ref().is_some_and(|u| {
+                    u.is_method && u.consumes.first().copied().unwrap_or(false)
+                });
                 if (native_recv || user_recv)
                     && let ExprKind::Access(Access::Dot { left, .. }) = c.left.kind()
                 {
