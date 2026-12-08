@@ -256,7 +256,7 @@ impl Compiler {
                 defaults,
             });
         }
-        for (body, node) in std::mem::take(&mut ir.closure_bodies) {
+        for (body, node) in ir.closure_bodies.iter().map(|(body, node)| (*body, *node)) {
             let Some(Ty::Fn(header)) = ir.resolutions.node_ty(&node).cloned() else {
                 continue;
             };
@@ -271,7 +271,7 @@ impl Compiler {
         // `multi fn` trampolines aren't item bodies -- they're synthesized for
         // `ref_body`, but a `Val::Fn` still needs a signature to be called.
         // r[impl mimas.multi]
-        for (dec, body) in std::mem::take(&mut ir.multi_tramps) {
+        for (dec, body) in ir.multi_tramps.iter().map(|(dec, body)| (*dec, *body)) {
             let Ty::Fn(header) = ir.resolutions.decs[dec].ty.clone() else {
                 continue;
             };
