@@ -7290,3 +7290,40 @@ fn bind_shape(shape: &Ty, ty: &Ty, map: &mut FxHashMap<ParamId, Ty>) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod subs_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn subs_overlay_copy_on_write() {
+        let mut base_solver = Subs::default();
+        base_solver.push_none();
+        base_solver.push_none();
+        base_solver.set(Vid::ZERO, Ty::Int);
+        base_solver.freeze();
+
+        let mut user = base_solver.clone();
+        assert!(!user.base_dirty());
+        user.set(Vid::ZERO, Ty::Float);
+        assert!(user.base_dirty());
+        assert_eq!(user.sub(Vid::ZERO), Some(&Ty::Float));
+        assert_eq!(base_solver.sub(Vid::ZERO), Some(&Ty::Int));
+
+        user.set(Vid::from(1u32), Ty::Bool);
+        assert_eq!(base_solver.sub(Vid::from(1u32)), None);
+    }
+
+    #[test]
+    fn subs_overlay_appends_without_touching_base() {
+        let mut base_solver = Subs::default();
+        base_solver.push_none();
+        base_solver.freeze();
+        let mut user = base_solver.clone();
+        user.push_none();
+        user.set(Vid::from(1u32), Ty::Int);
+        assert!(!user.base_dirty());
+        assert_eq!(user.sub(Vid::from(1u32)), Some(&Ty::Int));
+        assert_eq!(base_solver.sub(Vid::from(1u32)), None);
+    }
+}

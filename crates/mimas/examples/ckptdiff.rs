@@ -157,6 +157,10 @@ fn main() {
             "closure_units",
             "fn scale(n: int) -> int { n * 2 }\nlet f = |x| scale(x) + 1;\nlet y = f(3);",
         ),
+        (
+            "mutation_heavy_generics",
+            "let xs = [1, 2, 3, 4];\nlet ys = xs.map(|x| x + 1).filter(|x| x > 2);\nlet total = ys.fold(0, |a, x| a + x);\nlet firsts = [[1], [2, 3]].map(|xs| xs[0]);",
+        ),
         // The adversarial checkpoint case: user implementations of std's
         // operator pacts flow through std's own generic stream machinery.
         (
@@ -178,6 +182,32 @@ fn main() {
         assert_same(label, &cached, &fresh);
         println!(
             "TIME {label}: checkpoint-compile {cached_t:?}, fresh-prepare-and-compile {fresh_t:?}"
+        );
+    }
+
+    if let Some(path) = std::env::args().nth(1) {
+        let src = std::fs::read_to_string(&path).expect("page source reads");
+        let label = "real_page";
+        let _ = compile_with(&prepared, &lib, &src, true);
+        let off_first = compile_with(&prepared, &lib, &src, false);
+        let on_first = compile_with(&prepared, &lib, &src, true);
+        assert_same(label, &on_first, &off_first);
+        let mut on_times = Vec::new();
+        let mut off_times = Vec::new();
+        for _ in 0..3 {
+            let t = Instant::now();
+            let on = compile_with(&prepared, &lib, &src, true);
+            on_times.push(t.elapsed());
+            assert_same(label, &on, &off_first);
+            let t = Instant::now();
+            let off = compile_with(&prepared, &lib, &src, false);
+            off_times.push(t.elapsed());
+            assert_same(label, &on_first, &off);
+        }
+        println!(
+            "REALPAGE {path}: bytes {} bodies {} cache-on {on_times:?} cache-off {off_times:?}",
+            on_first.0.bytes.len(),
+            on_first.0.chunks.len()
         );
     }
 
