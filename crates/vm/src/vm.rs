@@ -5584,6 +5584,7 @@ impl Vm {
         let program = compile::Compiler::new()
             .with_frame_natives(frame_natives)
             .with_mutating_natives(mutating_natives)
+            .with_checkpoint_cache(true)
             .with_shadows(debug)
             .with_ir_out(ir_out)
             .compile(&mut ir);

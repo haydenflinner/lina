@@ -74,7 +74,7 @@ impl Compiler {
             srcs: HashMap::new(),
             frame_natives: Default::default(),
             mutating_natives: Default::default(),
-            checkpoint_cache: true,
+            checkpoint_cache: false,
         }
     }
     /// Natives that mutate their receiver (`mutates_recv`).

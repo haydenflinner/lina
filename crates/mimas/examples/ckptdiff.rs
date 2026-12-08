@@ -123,9 +123,8 @@ fn assert_same(
 }
 
 fn main() {
-    // The checkpoint remains opt-in while lazy body identity is unresolved;
-    // this harness is exactly the opt-in differential test.
-    // Set before any compile threads exist; the harness is single-threaded.
+    // Exercise the production checkpoint path explicitly; the harness is
+    // single-threaded, so setting the guard here is safe.
     unsafe { std::env::set_var("MIMAS_CHECKPOINT", "1") };
     let mut probe = Vm::new();
     let lib = probe.install_library(library::std);

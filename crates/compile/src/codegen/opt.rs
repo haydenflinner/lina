@@ -328,7 +328,7 @@ thread_local! {
 }
 
 fn checkpoint_env_enabled() -> bool {
-    std::env::var("MIMAS_CHECKPOINT").is_ok_and(|v| v == "1")
+    !std::env::var("MIMAS_CHECKPOINT").is_ok_and(|v| v == "0")
 }
 
 /// Implementer sets are a whole-program input to every runtime dispatch a
