@@ -1180,6 +1180,10 @@ impl Emit for Call {
                 .get(&left.id())
                 .and_then(|ty| match ty {
                     Ty::Param(pid) => ir.resolutions.param_bounds.get(pid).cloned(),
+                    Ty::App(head, _) => match head.as_ref() {
+                        Ty::Param(pid) => ir.resolutions.param_bounds.get(pid).cloned(),
+                        other => other.as_pacts(),
+                    },
                     other => other.as_pacts(),
                 });
             if let Some(pids) = pact_pids {

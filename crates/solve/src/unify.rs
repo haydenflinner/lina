@@ -184,6 +184,31 @@ impl Unification {
                     .map_err(|_| ())
             }
 
+            // Higher-kinded application `F<A>` vs `G<B>`: unify heads and arguments pairwise.
+            (Ty::App(lh, la), Ty::App(rh, ra)) if la.len() == ra.len() => {
+                let mut sub = Self::unify_mode(lh, rh, solver, Mode::Exact)?;
+                for (l, r) in la.iter_mut().zip(ra.iter_mut()) {
+                    sub = sub.combo(Self::unify_mode(l, r, solver, Mode::Exact)?);
+                }
+                Ok(sub)
+            }
+
+            // Higher-kinded application `?f<A>` against a concrete generic ADT `ExprF<int>`:
+            // bind `?f = ExprF` (bare constructor) and unify args pairwise.
+            (Ty::App(head, args), Ty::Adt(aid, adt_args))
+            | (Ty::Adt(aid, adt_args), Ty::App(head, args))
+            | (Ty::App(head, args), Ty::Identity(aid, adt_args))
+            | (Ty::Identity(aid, adt_args), Ty::App(head, args))
+                if args.len() == adt_args.len() && matches!(head.as_ref(), Ty::Vid(_)) =>
+            {
+                let mut ctor = Ty::Adt(*aid, vec![]);
+                let mut sub = Self::unify_mode(head, &mut ctor, solver, Mode::Exact)?;
+                for (l, r) in args.iter_mut().zip(adt_args.iter_mut()) {
+                    sub = sub.combo(Self::unify_mode(l, r, solver, Mode::Exact)?);
+                }
+                Ok(sub)
+            }
+
             // a variant's layout is-a its enum: a `V::Num`-typed value (`x:
             // V::Num`, what a `method` arm's param carries) fulfills `V`, but
             // `V` never fulfills `V::Num` -- direction matters, so this arm

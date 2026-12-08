@@ -2288,6 +2288,16 @@ impl<'s> Parser<'s> {
         }
         self.list(TokKind::Greater, TokKind::is_ident, |p| {
             let name = p.require_ident();
+            let arity = if p.eat(TokKind::Less) {
+                let slots = p.list(
+                    TokKind::Greater,
+                    |k| matches!(k, TokKind::Ident("_")),
+                    |p| p.require_ident(),
+                );
+                slots.len()
+            } else {
+                0
+            };
             let mut bounds = vec![];
             if p.eat(TokKind::Colon) {
                 bounds.push(p.bound());
@@ -2295,7 +2305,7 @@ impl<'s> Parser<'s> {
                     bounds.push(p.bound());
                 }
             }
-            TypeParam::new(name, bounds)
+            TypeParam::with_arity(name, arity, bounds)
         })
     }
 
@@ -2537,14 +2547,26 @@ impl<'s> Parser<'s> {
         let pact_name = self.require_ident();
         // `pact Add<Rhs = Self>`: the pact's own type parameters, each with an
         // optional default that may name `Self` or an earlier parameter
-        // (r[impl mimas.pact.params])
+        // (r[impl mimas.pact.params]).
+        // `pact Functor<_>` / `pact Bifunctor<_, _>`: a higher-kinded pact whose
+        // `Self` is a type constructor of arity N (`Self<A>`).
         let mut params = vec![];
+        let mut self_arity = 0;
         if self.eat(TokKind::Less) {
-            params = self.list(TokKind::Greater, TokKind::is_ident, |p| {
-                let name = p.require_ident();
-                let default = p.eat(TokKind::Equal).then(|| p.annotation());
-                (name, default)
-            });
+            if matches!(self.peek(), TokKind::Ident("_")) {
+                let slots = self.list(
+                    TokKind::Greater,
+                    |k| matches!(k, TokKind::Ident("_")),
+                    |p| p.require_ident(),
+                );
+                self_arity = slots.len();
+            } else {
+                params = self.list(TokKind::Greater, TokKind::is_ident, |p| {
+                    let name = p.require_ident();
+                    let default = p.eat(TokKind::Equal).then(|| p.annotation());
+                    (name, default)
+                });
+            }
         }
         // `pact A: B + C` -- A requires B and C: every implementer of A must
         // also implement them, and their members are reachable through an
@@ -2562,6 +2584,7 @@ impl<'s> Parser<'s> {
         if !self.expect(TokKind::LeftBrace) {
             let mut pact = Pact::new(pact_name, requires, items);
             pact.params = params;
+            pact.self_arity = self_arity;
             return pact;
         }
         while !self.eat(TokKind::RightBrace) {
@@ -2650,6 +2673,7 @@ impl<'s> Parser<'s> {
         let mut pact = Pact::new(pact_name, requires, items);
         pact.laws = laws;
         pact.params = params;
+        pact.self_arity = self_arity;
         pact
     }
 
@@ -3601,13 +3625,17 @@ impl<'s> Parser<'s> {
                         let kw = inout.then(|| p.require_ident());
                         p.bump(TokKind::SelfKeyword);
                         let mut binding = Binding::new(Ident::new("self", start));
-                        binding.annotation = kw.map(|kw| {
+                        binding.annotation = if let Some(kw) = kw {
                             let self_ty = Ident::new("Self".to_string(), kw.location);
-                            Annotation::Inout(
+                            Some(Annotation::Inout(
                                 kw,
                                 Box::new(Annotation::Ty(self_ty)),
-                            )
-                        });
+                            ))
+                        } else if p.eat(TokKind::Colon) {
+                            Some(p.annotation())
+                        } else {
+                            None
+                        };
                         return binding;
                     }
                     let mut binding = p.binding();

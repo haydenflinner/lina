@@ -172,6 +172,12 @@ pub enum Ty {
     /// It never leaves the pact it belongs to: impl checks substitute the impl target, and calls
     /// through a bound widen it back to the bound.
     Skolem(PactId),
+    /// Higher-kinded type application `F<A>` or `Self<A>`, where the head is a
+    /// type-constructor parameter (`Ty::Param`), higher-kinded pact `Self`
+    /// (`Ty::Skolem`), or an unresolved constructor variable (`Ty::Vid`). Beta-
+    /// reduces to `Ty::Adt(id, args)` via [`Ty::apply`] once the head settles to
+    /// a concrete type constructor.
+    App(Box<Ty>, Vec<Ty>),
 }
 
 /// What the type knows about an array's length. `Unknown` is the growable `[T]` a
@@ -204,6 +210,7 @@ impl PartialEq for Ty {
             (Self::Identity(l, la), Self::Identity(r, ra)) => l == r && la == ra,
             (Self::Pacts(l), Self::Pacts(r)) => l == r,
             (Self::Skolem(l), Self::Skolem(r)) => l == r,
+            (Self::App(lh, la), Self::App(rh, ra)) => lh == rh && la == ra,
             (Self::Param(l), Self::Param(r)) => l == r,
             (Self::Alias(l, la), Self::Alias(r, ra)) => l == r && la == ra,
             (Self::Union(l), Self::Union(r)) => {
@@ -315,6 +322,19 @@ impl Ty {
         Ty::Adt(id, args)
     }
 
+    /// Apply a higher-kinded type constructor `head` to `args`, beta-reducing
+    /// immediately when `head` is a bare `Adt` or `Identity`.
+    pub fn apply(head: Ty, args: Vec<Ty>) -> Ty {
+        if args.is_empty() {
+            return head;
+        }
+        match head {
+            Ty::Adt(id, existing) if existing.is_empty() => Ty::Adt(id, args),
+            Ty::Identity(id, existing) if existing.is_empty() => Ty::Identity(id, args),
+            other => Ty::App(Box::new(other), args),
+        }
+    }
+
     pub fn as_adt(&self) -> Option<&AdtId> {
         match self {
             Ty::Identity(adt, _) | Ty::Adt(adt, _) => Some(adt),
@@ -350,6 +370,7 @@ impl Ty {
             Ty::Adt(_, args) | Ty::Identity(_, args) | Ty::Alias(_, args) => {
                 args.iter().any(Ty::contains_params)
             }
+            Ty::App(head, args) => head.contains_params() || args.iter().any(Ty::contains_params),
             Ty::Union(members) => members.iter().any(Ty::contains_params),
             _ => false,
         }
@@ -370,6 +391,7 @@ impl Ty {
             Ty::Adt(_, args) | Ty::Identity(_, args) | Ty::Alias(_, args) => {
                 args.iter().any(Ty::contains_skolem)
             }
+            Ty::App(head, args) => head.contains_skolem() || args.iter().any(Ty::contains_skolem),
             Ty::Union(members) => members.iter().any(Ty::contains_skolem),
             Ty::Unit
             | Ty::Never
@@ -394,6 +416,8 @@ pub struct Pact {
     /// also implement each entry, and their members are reachable through an
     /// `A` bound. Filled by `resolve_pending_impls`, so empty until then.
     pub requires: Vec<PactId>,
+    /// Higher-kinded `Self` arity: `0` for ordinary pacts, `1` for `pact Functor<_>`.
+    pub self_arity: usize,
     pub functions: IndexMap<String, (FnHeader, Option<Ty>)>,
     pub constants: IndexMap<String, Ty>,
 }
@@ -613,6 +637,11 @@ impl Ty {
                 None => format!("Self<{}>", args.iter().map(|a| a.display(names)).join(", ")),
             },
             Ty::Skolem(_) => "Self".into(),
+            Ty::App(head, args) => format!(
+                "{}<{}>",
+                head.display(names),
+                args.iter().map(|a| a.display(names)).join(", ")
+            ),
             Ty::Adt(id, args) => match names.adt(*id) {
                 // module adts are spelled `<module:foo>` internally
                 Some(name) => match name

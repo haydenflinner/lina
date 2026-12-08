@@ -138,6 +138,9 @@ pub struct Solver {
     /// The pacts each declared type param is bounded by (`T: Draw`), by the param's id.
     /// Absent means unbounded. Fn and adt params share the map -- ids are global.
     pub(crate) param_bounds: FxHashMap<ParamId, Vec<PactId>>,
+    /// Higher-kinded arity of type-constructor params (`F<_>` -> 1, `B<_, _>` -> 2).
+    /// Absent means arity 0 (an ordinary type parameter `T`).
+    pub(crate) param_arities: FxHashMap<ParamId, usize>,
     /// A pact's overload groups: base name → the keys in `Pact::functions` that
     /// spell it (`mul` → `["mul", "mul#1"]`), first declared first. A name
     /// declared once has no entry. r[impl mimas.pact.overload]
@@ -746,6 +749,7 @@ impl Solver {
             alias_resolving: vec![],
             alias_ctor_depth: 0,
             param_bounds: FxHashMap::default(),
+            param_arities: FxHashMap::default(),
             pact_groups: FxHashMap::default(),
             impl_member: FxHashMap::default(),
             pending_bounds: vec![],
@@ -2148,6 +2152,12 @@ impl Solver {
                     .map(|a| self.fresh_vids(a, self_ty, memo))
                     .collect(),
             ),
+            Ty::App(head, args) => Ty::apply(
+                self.fresh_vids(&head, self_ty, memo),
+                args.iter()
+                    .map(|a| self.fresh_vids(a, self_ty, memo))
+                    .collect(),
+            ),
             Ty::Fn(h) => {
                 let parameters = h
                     .parameters
@@ -2303,6 +2313,12 @@ impl Solver {
             ),
             Ty::Identity(aid, args) => Ty::Identity(
                 *aid,
+                args.iter()
+                    .map(|a| self.substitute_anons(a, memo))
+                    .collect(),
+            ),
+            Ty::App(head, args) => Ty::apply(
+                self.substitute_anons(head, memo),
                 args.iter()
                     .map(|a| self.substitute_anons(a, memo))
                     .collect(),
@@ -2954,6 +2970,9 @@ impl Solver {
             self.type_params.push(declared.iter().cloned().collect());
         }
         for (p, (_, pid)) in params.iter().zip(&declared) {
+            if p.arity > 0 {
+                self.param_arities.insert(*pid, p.arity);
+            }
             for bound in &p.bounds {
                 self.bind_param(*pid, bound);
             }
@@ -3399,6 +3418,7 @@ impl Solver {
                 .get(pid)
                 .filter(|b| !b.is_empty())
                 .cloned(),
+            Ty::App(head, _) => return self.pacts_of(head),
             other => other.as_pacts(),
         }?;
         let mut out: Vec<PactId> = vec![];
@@ -3881,6 +3901,12 @@ impl Solver {
             ),
             Ty::Identity(aid, args) => Ty::Identity(
                 *aid,
+                args.iter()
+                    .map(|a| self.substitute_params(a, map))
+                    .collect(),
+            ),
+            Ty::App(head, args) => Ty::apply(
+                self.substitute_params(head, map),
                 args.iter()
                     .map(|a| self.substitute_params(a, map))
                     .collect(),
@@ -5111,14 +5137,19 @@ impl Solver {
                 }
                 .into());
             }
-            // `fn m(inout self)` lends the receiver's own slot: `self` reads
-            // as the `__Place<Self>` descriptor it was declared with, not the
-            // impl target's plain value type. r[impl mimas.inout.self]
+            // `fn m(inout self)` or `fn fmap<A, B>(self: Box<A>, ...)`: `self`
+            // reads as the type its parameter declaration gave it (e.g.
+            // `__Place<Self>` or `Box<A>`), falling back to the impl target.
+            // r[impl mimas.inout.self]
             let ty = if ident.lexeme == "self"
                 && let Some(d) = dec
-                && self.inout_decs.contains(&d)
             {
-                Ty::Vid(self.decs[d].vid).normalized(self)
+                let declared = Ty::Vid(self.decs[d].vid).normalized(self);
+                if !matches!(declared, Ty::Vid(_)) {
+                    declared
+                } else {
+                    ty
+                }
             } else {
                 ty
             };
@@ -6446,9 +6477,9 @@ impl Solver {
         // below fixes `self` to `__Place<Self>`, so the `Self` fix would fight
         // it. `Self` resolves to the impl target inside the annotation either
         // way. r[impl mimas.inout.self]
-        let inout_self = ident.is_receiver() && matches!(annotation, Some(Annotation::Inout(..)));
+        let explicit_self_ann = ident.is_receiver() && annotation.is_some();
         if ident.is_receiver()
-            && !inout_self
+            && !explicit_self_ann
             && let Some(mut target) = self.impl_target_ty()
         {
             ty.fulfill_ty(&mut target, self)

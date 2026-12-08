@@ -67,12 +67,27 @@ impl Display for Bound {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeParam {
     pub name: Ident,
+    /// Higher-kinded type-constructor arity: `0` for an ordinary type `T`,
+    /// `1` for `F<_>`, `2` for `B<_, _>`.
+    pub arity: usize,
     pub bounds: Vec<Bound>,
 }
 
 impl TypeParam {
     pub fn new(name: Ident, bounds: Vec<Bound>) -> Self {
-        Self { name, bounds }
+        Self {
+            name,
+            arity: 0,
+            bounds,
+        }
+    }
+
+    pub fn with_arity(name: Ident, arity: usize, bounds: Vec<Bound>) -> Self {
+        Self {
+            name,
+            arity,
+            bounds,
+        }
     }
 }
 
@@ -92,14 +107,16 @@ impl From<Ident> for TypeParam {
 #[mutants::skip]
 impl Display for TypeParam {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.bounds.is_empty() {
-            f.pad(&self.name.to_string())
+        let head = if self.arity == 0 {
+            self.name.to_string()
         } else {
-            f.pad(&format!(
-                "{}: {}",
-                self.name,
-                self.bounds.iter().join(" + ")
-            ))
+            let slots = std::iter::repeat_n("_", self.arity).join(", ");
+            format!("{}<{slots}>", self.name)
+        };
+        if self.bounds.is_empty() {
+            f.pad(&head)
+        } else {
+            f.pad(&format!("{head}: {}", self.bounds.iter().join(" + ")))
         }
     }
 }

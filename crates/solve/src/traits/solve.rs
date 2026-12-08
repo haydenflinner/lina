@@ -1311,10 +1311,11 @@ impl Solve for Access {
                         };
                         union_field_access(solver, id, &members.clone(), &ident.lexeme, location)?
                     }
-                    // a bound annotation, `Self` in a default body, or a bounded type
-                    // param (`x: T` under `<T: Draw>`): members come from the pacts
+                    // a bound annotation, `Self` in a default body, a bounded type
+                    // param (`x: T` under `<T: Draw>`), or a higher-kinded application
+                    // (`x: F<A>` under `<F<_>: Functor>`): members come from the pacts
                     // r[impl mimas.generic.bound]
-                    Ty::Pacts(_) | Ty::Skolem(_) | Ty::Param(_)
+                    Ty::Pacts(_) | Ty::Skolem(_) | Ty::Param(_) | Ty::App(_, _)
                         if solver.pacts_of(&lhs).is_some() =>
                     {
                         if let ExprKind::Literal(Literal::Int(_)) = right.kind() {
@@ -1412,7 +1413,15 @@ impl Solve for Access {
                             // and impl signature check. through a bound, a `Self` return is some
                             // implementer of it, so it widens to the bound and the skolem never
                             // escapes its pact; on `self` in a default body it stays `Self`.
-                            let ty = solver.instantiate_pact_fn(&header, &lhs);
+                            // For a higher-kinded pact (`pact Functor<_>`), `Self` is the type
+                            // constructor head (`F`), not the applied receiver (`F<A>`).
+                            let self_ty = match &lhs {
+                                Ty::App(head, _) if solver.pacts[pid].self_arity > 0 => {
+                                    head.as_ref()
+                                }
+                                _ => &lhs,
+                            };
+                            let ty = solver.instantiate_pact_fn(&header, self_ty);
                             let member = solver.pact_members.get(&(pid, name.clone())).copied();
                             solver.note(right.as_ident().unwrap(), ty.clone(), member);
                             ty
@@ -4857,9 +4866,14 @@ impl SolvePlain for Impl {
                 // covers param count, per-param types, and the return type in one move.
                 let mut impl_ty = ty;
                 // `Self` is this impl's target: `other: Self` has to be exactly this adt, not
-                // just any implementer
-                let mut pact_ty =
-                    solver.instantiate_pact_fn(&pact_header, &solver.impl_target_ty().unwrap());
+                // just any implementer. For a higher-kinded pact (`pact Functor<_>`), `Self` is
+                // the bare type constructor (`ExprF`), which beta-reduces with `Self<A>` -> `ExprF<A>`.
+                let self_target = if pact.self_arity > 0 {
+                    Ty::Adt(aid, vec![])
+                } else {
+                    solver.impl_target_ty().unwrap()
+                };
+                let mut pact_ty = solver.instantiate_pact_fn(&pact_header, &self_target);
                 impl_ty
                     .fulfill_ty(&mut pact_ty, solver)
                     .map_err(|e| e.into_type_mismatch(solver, function.name.location))?;

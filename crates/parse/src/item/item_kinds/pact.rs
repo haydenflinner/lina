@@ -20,6 +20,9 @@ pub struct Pact {
     /// optional default (`mimas.pact.params`). A bound or an impl names the
     /// arguments; a missing one takes its default.
     pub params: Vec<(Ident, Option<Annotation>)>,
+    /// Higher-kinded `Self` arity: `0` for ordinary pacts (`pact Draw`), `1`
+    /// for `pact Functor<_>`, `2` for `pact Bifunctor<_, _>`.
+    pub self_arity: usize,
     /// The pact's laws, its `check |x| …` lines (`mimas.pact.law`). Each was
     /// lowered to a top-level `fn` whose parameters are the pact's values;
     /// every impl runs it over its type's samples (`expand_laws`).
@@ -36,6 +39,7 @@ impl Pact {
             requires,
             items,
             params: vec![],
+            self_arity: 0,
             laws: vec![],
         }
     }
@@ -72,7 +76,10 @@ impl std::fmt::Display for Pact {
         } else {
             format!(": {}", self.requires.iter().join(" + "))
         };
-        let params = if self.params.is_empty() {
+        let params = if self.self_arity > 0 {
+            let slots = std::iter::repeat_n("_", self.self_arity).join(", ");
+            format!("<{slots}>")
+        } else if self.params.is_empty() {
             String::new()
         } else {
             let ps = self

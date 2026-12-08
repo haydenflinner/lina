@@ -53,6 +53,9 @@ impl TyExt for Ty {
             Ty::Adt(_, args) | Ty::Identity(_, args) | Ty::Alias(_, args) => {
                 args.iter().any(|a| a.occurs(other, solver))
             }
+            Ty::App(head, args) => {
+                head.occurs(other, solver) || args.iter().any(|a| a.occurs(other, solver))
+            }
             Ty::Option(inner) | Ty::Result(inner) => inner.occurs(other, solver),
             Ty::Anon(_)
             | Ty::Param(_)
@@ -291,11 +294,65 @@ impl TyExt for Ty {
                 };
                 let name_ident = ty.last().expect("applied annotation has a head");
                 // the head resolves bare (`Adt(id, [])`) -- the `Annotation::Ty`
-                // self-fill must not give it the impl's params
+                // self-fill must not give it the impl's params. Also check in-scope
+                // higher-kinded type params (`F<A>`) and HKT pact `Self<A>`.
                 let head = match &head_ann {
-                    Annotation::Ty(ident) => ident.query(solver)?.normalized(solver),
+                    Annotation::Ty(ident) => {
+                        if let Some(pid) = solver.type_param(ident) {
+                            let ty = Ty::Param(pid);
+                            solver.note(ident, ty.clone(), None);
+                            ty
+                        } else {
+                            ident.query(solver)?.normalized(solver)
+                        }
+                    }
                     _ => Ty::from_annotation(head_ann, solver)?.normalized(solver),
                 };
+                // Higher-kinded parameter (`F<A>`) or HKT pact `Self` (`Self<A>`).
+                match &head {
+                    Ty::Param(pid) => {
+                        let expected = solver.param_arities.get(pid).copied().unwrap_or(0);
+                        if expected == 0 {
+                            Err(crate::errors::NotGeneric {
+                                src: solver.src(name_ident.location),
+                                at: name_ident.location.into(),
+                                name: name_ident.lexeme.clone(),
+                            })?
+                        }
+                        if args.len() != expected {
+                            Err(crate::errors::GenericArity {
+                                src: solver.src(name_ident.location),
+                                at: name_ident.location.into(),
+                                name: name_ident.lexeme.clone(),
+                                expected,
+                                found: args.len(),
+                            })?
+                        }
+                        let arg_tys = args
+                            .into_iter()
+                            .map(|a| Ty::from_annotation(a, solver))
+                            .collect::<Result<Vec<_>>>()?;
+                        return Ok(Ty::apply(head, arg_tys));
+                    }
+                    Ty::Skolem(pact_id) if solver.pacts[*pact_id].self_arity > 0 => {
+                        let expected = solver.pacts[*pact_id].self_arity;
+                        if args.len() != expected {
+                            Err(crate::errors::GenericArity {
+                                src: solver.src(name_ident.location),
+                                at: name_ident.location.into(),
+                                name: "Self".into(),
+                                expected,
+                                found: args.len(),
+                            })?
+                        }
+                        let arg_tys = args
+                            .into_iter()
+                            .map(|a| Ty::from_annotation(a, solver))
+                            .collect::<Result<Vec<_>>>()?;
+                        return Ok(Ty::apply(head, arg_tys));
+                    }
+                    _ => {}
+                }
                 let Some((aid, head_args)) = head.applied() else {
                     Err(crate::errors::NotGeneric {
                         src: solver.src(name_ident.location),
@@ -333,10 +390,70 @@ impl TyExt for Ty {
                         found: args.len(),
                     })?
                 }
-                let arg_tys = args
-                    .into_iter()
-                    .map(|a| Ty::from_annotation(a, solver))
-                    .collect::<Result<Vec<_>>>()?;
+                let param_arities: Vec<usize> = solver.adts[aid]
+                    .type_params
+                    .iter()
+                    .map(|(_, pid)| solver.param_arities.get(pid).copied().unwrap_or(0))
+                    .collect();
+                let mut arg_tys = Vec::with_capacity(args.len());
+                for (a, want_arity) in args.into_iter().zip(param_arities) {
+                    if want_arity > 0 {
+                        // Type-constructor slot (`Fix<ExprF>` or `Fix<F>`): accept a bare
+                        // generic ADT or higher-kinded type param of matching arity.
+                        let ctor_ty = match a {
+                            Annotation::Ty(ident) => {
+                                if let Some(pid) = solver.type_param(&ident) {
+                                    let got = solver.param_arities.get(&pid).copied().unwrap_or(0);
+                                    if got != want_arity {
+                                        Err(crate::errors::GenericArity {
+                                            src: solver.src(ident.location),
+                                            at: ident.location.into(),
+                                            name: ident.lexeme.clone(),
+                                            expected: want_arity,
+                                            found: got,
+                                        })?
+                                    }
+                                    let ty = Ty::Param(pid);
+                                    solver.note(&ident, ty.clone(), None);
+                                    ty
+                                } else {
+                                    let raw = ident.query(solver)?.normalized(solver);
+                                    match &raw {
+                                        Ty::Adt(arg_aid, existing) if existing.is_empty() => {
+                                            let got = solver.adts[*arg_aid].type_params.len();
+                                            if got != want_arity {
+                                                Err(crate::errors::GenericArity {
+                                                    src: solver.src(ident.location),
+                                                    at: ident.location.into(),
+                                                    name: solver.adts[*arg_aid].name.clone(),
+                                                    expected: want_arity,
+                                                    found: got,
+                                                })?
+                                            }
+                                            let dec = solver.ribs.resolve(&ident);
+                                            solver.note(&ident, raw.clone(), dec);
+                                            raw
+                                        }
+                                        Ty::Skolem(pact_id)
+                                            if solver.pacts[*pact_id].self_arity == want_arity =>
+                                        {
+                                            raw
+                                        }
+                                        _ => Err(crate::errors::NotGeneric {
+                                            src: solver.src(ident.location),
+                                            at: ident.location.into(),
+                                            name: ident.lexeme.clone(),
+                                        })?,
+                                    }
+                                }
+                            }
+                            other => Ty::from_annotation(other, solver)?,
+                        };
+                        arg_tys.push(ctor_ty);
+                    } else {
+                        arg_tys.push(Ty::from_annotation(a, solver)?);
+                    }
+                }
                 Ok(Ty::Adt(aid, arg_tys))
             }
             Annotation::Quantity(parts) => {
@@ -533,6 +650,15 @@ impl TyExt for Ty {
                         at(arg, solver);
                     }
                 }
+                Ty::App(head, args) => {
+                    at(head, solver);
+                    for arg in args.iter_mut() {
+                        at(arg, solver);
+                    }
+                    let head = std::mem::replace(head.as_mut(), Ty::Unit);
+                    let args = std::mem::take(args);
+                    *ty = Ty::apply(head, args);
+                }
                 Ty::Option(inner) => {
                     at(inner, solver);
                     if matches!(**inner, Ty::Option(_)) {
@@ -563,6 +689,10 @@ impl TyExt for Ty {
             Ty::Identity(id, args) => {
                 Ty::Identity(*id, args.iter().map(|a| a.filter_adt(adt)).collect())
             }
+            Ty::App(head, args) => Ty::apply(
+                head.filter_adt(adt),
+                args.iter().map(|a| a.filter_adt(adt)).collect(),
+            ),
             Ty::Fn(f) => {
                 let parameters: Vec<FnParam> = f
                     .parameters

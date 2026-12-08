@@ -30,6 +30,7 @@ mod display;
 mod doc_examples;
 mod effects;
 mod group;
+mod hkt;
 mod impl_methods;
 mod incremental;
 mod inout;

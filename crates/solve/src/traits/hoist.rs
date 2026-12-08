@@ -638,9 +638,12 @@ impl HoistPlain for Impl {
                     .collect();
                 for name in omitted {
                     let header = ctx.solver.pacts[pid].functions[&name].0.clone();
-                    let ty = ctx
-                        .solver
-                        .graft_pact_fn(&header, &ctx.solver.impl_target_ty().unwrap());
+                    let target_ty = if ctx.solver.pacts[pid].self_arity > 0 {
+                        Ty::Adt(adt, vec![])
+                    } else {
+                        ctx.solver.impl_target_ty().unwrap()
+                    };
+                    let ty = ctx.solver.graft_pact_fn(&header, &target_ty);
                     let dec = ctx.solver.pact_members[&(pid, name.clone())];
                     // the name is taken (an inherent member or another pact's): the
                     // default lands under `name@Pact` (C3) r[impl mimas.pact.member-key]
@@ -686,6 +689,7 @@ impl Hoist for Pact {
             // `pact A: B` bounds -- a later pact's name may not resolve yet, so
             // the idents wait for `resolve_pending_impls` to fill this
             requires: vec![],
+            self_arity: self.self_arity,
             // `shared::Pact` keeps indexmap's own hasher: it is shared's type
             functions: indexmap::IndexMap::default(),
             constants: indexmap::IndexMap::default(),

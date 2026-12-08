@@ -48,6 +48,7 @@ impl Solver {
             Ty::Result(v) => Ty::Result(Box::new(go(v))),
             Ty::Adt(a, args) => Ty::Adt(*a, args.iter().map(go).collect()),
             Ty::Identity(a, args) => Ty::Identity(*a, args.iter().map(go).collect()),
+            Ty::App(head, args) => Ty::apply(go(head), args.iter().map(go).collect()),
             Ty::Fn(h) => {
                 let mut h2 = FnHeader::new(
                     h.parameters
@@ -79,6 +80,7 @@ impl Solver {
             Ty::Result(v) => Ty::Result(Box::new(go(v))),
             Ty::Adt(a, args) => Ty::Adt(*a, args.iter().map(go).collect()),
             Ty::Identity(a, args) => Ty::Adt(*a, args.iter().map(go).collect()),
+            Ty::App(head, args) => Ty::apply(go(head), args.iter().map(go).collect()),
             other => other.clone(),
         }
     }
@@ -102,6 +104,7 @@ impl Solver {
         let inst = self.pacts.push(shared::Pact {
             name: name.clone(),
             requires: bp.requires.clone(),
+            self_arity: bp.self_arity,
             functions: indexmap::IndexMap::default(),
             constants: indexmap::IndexMap::default(),
         });
