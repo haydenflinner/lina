@@ -350,6 +350,14 @@ fn implementer_fingerprint(res: &Resolutions) -> u64 {
         for pact in pacts {
             pact.index().hash(&mut h);
         }
+        // Whether an implementer overrides a pact method or falls through to
+        // a std default changes the dispatch callee without changing the
+        // implementer set. Hash the resolution itself; method-body edits are
+        // still handled by direct-call tainting.
+        for (name, dec) in &adt.methods {
+            name.hash(&mut h);
+            dec.index().hash(&mut h);
+        }
     }
     // A `multi fn` chain can test concrete user adt ids even when no pact is
     // involved. Method order and key sets are therefore inputs too.
