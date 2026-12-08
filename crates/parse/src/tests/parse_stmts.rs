@@ -1628,3 +1628,21 @@ fn embed_stays_an_ordinary_name_elsewhere() {
         );
     }
 }
+
+#[test]
+fn check_match_and_check_if_parse() {
+    for src in [
+        "check match x { 1 => true, _ => false }",
+        "check if ok { a == 1 } else { b == 2 }",
+    ] {
+        let (ast, errors) = crate::tests::utils::parse(src);
+        assert!(errors.is_empty(), "{src}: {errors:?}");
+        assert!(
+            matches!(
+                super::utils::file_stmts(&ast)[0].kind(),
+                StmtKind::Item(i) if matches!(i.kind(), ItemKind::Tests(_))
+            ),
+            "{src}"
+        );
+    }
+}

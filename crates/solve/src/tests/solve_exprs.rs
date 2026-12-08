@@ -634,3 +634,40 @@ fn unit_fn_tail_value_names_the_semicolon() {
 // controls: statement bodies and `!`-diverging loops still solve
 test_success!(loop_body_statements_ok, "for i in 0..3 { let x = i * 2; }");
 test_success!(loop_body_diverges_ok, "for i in 0..3 { continue }");
+
+// unique-owner dot-receiver inference on unconstrained type variables
+test_success!(
+    unique_field_infers_struct_param,
+    "struct UniqueItem { only_field: int }
+     fn apply<T>(xs: [T], f: (T) -> bool) -> bool { true }
+     let xs = [];
+     let _ = apply(xs, |x| x.only_field > 0);"
+);
+test_success!(
+    unique_method_infers_receiver,
+    "struct Widget { v: int }
+     impl Widget { fn only_widget_method(self) -> int { self.v } }
+     fn apply<T>(xs: [T], f: (T) -> bool) -> bool { true }
+     let xs = [];
+     let _ = apply(xs, |w| w.only_widget_method() > 0);"
+);
+test_fail!(
+    ambiguous_field_does_not_guess,
+    "struct A { shared: int }
+     struct B { shared: int }
+     fn apply<T>(xs: [T], f: (T) -> bool) -> bool { true }
+     let xs = [];
+     let _ = apply(xs, |x| x.shared > 0);"
+);
+
+// match / if with a diverging (`Never`) first arm infer the non-diverging arm's type
+test_ty!(
+    match_never_first_arm_infers_second,
+    "fn f(x: int?) -> int! { let y = match x { null => raise \"nope\", v => v! }; return y; }",
+    "f(1)!" => Int,
+);
+test_ty!(
+    if_never_then_arm_infers_else,
+    "fn f(bad: bool) -> int! { let y = if bad { raise \"nope\" } else { 42 }; return y; }",
+    "f(false)!" => Int,
+);

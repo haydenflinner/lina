@@ -1900,7 +1900,9 @@ impl<'s> Parser<'s> {
             | TokKind::FString(_)
             | TokKind::Tagged(..)
             | TokKind::Bang
-            | TokKind::NotWord => true,
+            | TokKind::NotWord
+            | TokKind::Match
+            | TokKind::If => true,
             // `check self.x >= 0` in a method body
             TokKind::SelfKeyword => true,
             // `check ∑ xs == 6` -- a prefix reduction opens one like a name does

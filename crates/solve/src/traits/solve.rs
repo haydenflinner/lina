@@ -15,6 +15,72 @@ use parse::{
 };
 use shared::{Located, Location};
 
+/// When a dot access `x.name` hits an unconstrained inference variable (`Ty::Vid`),
+/// check whether `name` belongs to a single unique type in scope (builtin or ADT).
+/// If so, instantiate that owner type and unify `lhs` (and `left`) with it so
+/// expressions like `pull(df, "col")!.all(|s| s.trim() != "")` infer `s: str`
+/// without manual type annotations. Ambiguous names (like `.len`) stay untouched.
+fn infer_unique_dot_owner(
+    solver: &mut Solver,
+    left: &Expr,
+    opt: bool,
+    lhs: &mut Ty,
+    name: &str,
+    method_only: bool,
+) -> Result<()> {
+    if !matches!(lhs, Ty::Vid(_)) {
+        return Ok(());
+    }
+    let mut found: Option<AdtId> = None;
+    for (aid, adt) in solver.adts.iter() {
+        if adt.enum_of.is_some() {
+            continue;
+        }
+        let has_method =
+            adt.impls.contains_key(name) || adt.native_overloads.contains_key(name);
+        let has_field = !method_only
+            && matches!(
+                adt.as_singular(),
+                Some(Variant::Struct(s)) if s.fields.contains_key(name)
+            );
+        if has_method || has_field {
+            if found.is_some() {
+                return Ok(());
+            }
+            found = Some(aid);
+        }
+    }
+    let Some(aid) = found else {
+        return Ok(());
+    };
+    let inferred = if solver.library.get("int") == Some(&aid) {
+        Ty::Int
+    } else if solver.library.get("float") == Some(&aid) {
+        Ty::Float
+    } else if solver.library.get("str") == Some(&aid) {
+        Ty::Str
+    } else if solver.library.get("bool") == Some(&aid) {
+        Ty::Bool
+    } else if solver.library.get("array") == Some(&aid) {
+        Ty::Array(Box::new(Ty::Vid(solver.vid())), Len::Unknown)
+    } else if solver.library.get("dict") == Some(&aid) {
+        Ty::Dict(
+            Box::new(Ty::Vid(solver.vid())),
+            Box::new(Ty::Vid(solver.vid())),
+        )
+    } else {
+        solver.instantiated_adt_at(aid, left.location())
+    };
+    let left_ty = if opt {
+        Ty::Option(Box::new(inferred.clone()))
+    } else {
+        inferred.clone()
+    };
+    left.fulfill_ty(left_ty, solver)?;
+    *lhs = inferred;
+    Ok(())
+}
+
 /// Pick which native impl on `aid` named `name` dispatches for a receiver typed as `actual`.
 ///
 /// Returns the unique matching candidate, or `None` if there's no method at all. With a single
@@ -1255,7 +1321,7 @@ impl Solve for Access {
             Access::Dot { left, right, kind } => {
                 let opt = kind == &AccessKind::Option || rides(solver, left);
                 let lhs_outer = left.query(solver)?;
-                let lhs = if opt {
+                let mut lhs = if opt {
                     match lhs_outer {
                         Ty::Option(inner) => inner.as_ref().clone(),
                         ref l => Err(InvalidUnwrap {
@@ -1266,7 +1332,14 @@ impl Solve for Access {
                     }
                 } else {
                     lhs_outer
-                };
+                }
+                .normalized(solver);
+
+                if matches!(&lhs, Ty::Vid(_))
+                    && let Some(ident) = right.as_ident()
+                {
+                    infer_unique_dot_owner(solver, left, opt, &mut lhs, &ident.lexeme, false)?;
+                }
 
                 let result = match &lhs {
                     Ty::Tuple(members) => {
@@ -2404,7 +2477,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             let Some(ident) = right.as_ident() else {
                 return Ok(None);
             };
-            let lhs = match (kind, left.query(solver)?.normalized(solver)) {
+            let mut lhs = match (kind, left.query(solver)?.normalized(solver)) {
                 (AccessKind::Option, Ty::Option(inner)) => *inner,
                 (AccessKind::Option, other) => Err(InvalidUnwrap {
                     src: solver.src(left.location()),
@@ -2413,6 +2486,16 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 })?,
                 (_, other) => other,
             };
+            if matches!(&lhs, Ty::Vid(_)) {
+                infer_unique_dot_owner(
+                    solver,
+                    left,
+                    *kind == AccessKind::Option,
+                    &mut lhs,
+                    &ident.lexeme,
+                    true,
+                )?;
+            }
             // a pact-typed or bounded receiver calling an overloaded member
             // (`x.mul(3.0)` on `x: T` under `<T: Num>`): the key is chosen by
             // the one argument, and the noted dec carries it for emit
@@ -4628,9 +4711,10 @@ impl Solve for If {
             // arm's type with the main body's may fall back to option coercion
             // (otherwise the retry below re-reads a half-solved cache and swallows
             // the error, leaving unresolved nodes for the emitter to panic on)
-            else_expr.query(solver)?;
-            let ty = if let Err(e) = else_expr.fulfill_ty(positive_ty.clone(), solver) {
-                let else_ty = else_expr.query(solver)?;
+            let else_ty = else_expr.query(solver)?;
+            let ty = if matches!(positive_ty.clone().normalized(solver), Ty::Never) {
+                else_ty
+            } else if let Err(e) = else_expr.fulfill_ty(positive_ty.clone(), solver) {
                 // the join is directional but sound in whichever direction it
                 // closes: when the else arm doesn't fit the main arm's type,
                 // retry the other way (the main arm fitting the else's, join
@@ -5749,9 +5833,10 @@ impl Solve for Match {
                         // type with the earlier arms' may fall back to option coercion (otherwise
                         // the retry below re-reads a half-solved cache and swallows the error,
                         // leaving unresolved nodes for the emitter to panic on)
-                        body.query(solver)?;
-                        if let Err(e) = body.fulfill_ty(acc.clone(), solver) {
-                            let arm_ty = body.query(solver)?;
+                        let arm_ty = body.query(solver)?;
+                        if matches!(acc.clone().normalized(solver), Ty::Never) {
+                            arm_ty
+                        } else if let Err(e) = body.fulfill_ty(acc.clone(), solver) {
                             // the join is directional but sound in whichever
                             // direction it closes: retry the earlier arms' type
                             // fitting this arm's before the `null`/`?` rescues
