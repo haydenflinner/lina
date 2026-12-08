@@ -1,6 +1,7 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
 use macros::native;
+use sha2::{Digest, Sha256};
 use vm::{Ctx, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
@@ -13,6 +14,11 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(remove_dir);
     m.add(make_dir);
     m.add(cwd);
+    m.add(exists);
+    m.add(is_dir);
+    m.add(is_file);
+    m.add(sha256);
+    m.add(sha256_manifest);
 }
 
 /// Returns the contents of the file at `path` as a string. Raises if the file can't be read, such
@@ -161,4 +167,72 @@ fn cwd<'gc>() -> Raisable<String> {
     std::env::current_dir()
         .map(|v| v.display().to_string())
         .into()
+}
+
+/// Returns `true` if a file or directory exists at `path`.
+#[native]
+#[effects(io)]
+fn exists<'gc>(path: &str) -> bool {
+    std::path::Path::new(path).exists()
+}
+
+/// Returns `true` if `path` exists and is a directory.
+#[native]
+#[effects(io)]
+fn is_dir<'gc>(path: &str) -> bool {
+    std::path::Path::new(path).is_dir()
+}
+
+/// Returns `true` if `path` exists and is a regular file.
+#[native]
+#[effects(io)]
+fn is_file<'gc>(path: &str) -> bool {
+    std::path::Path::new(path).is_file()
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0xf) as usize] as char);
+    }
+    out
+}
+
+/// Pure lowercase-hex SHA-256 of UTF-8 `text`.
+#[native]
+fn sha256<'gc>(text: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    hex_lower(&h.finalize())
+}
+
+/// Content-addressed SHA-256 over a manifest of `(label, path)` pairs sorted
+/// lexicographically by `label`: for each entry feeds `label + "\0" + raw_bytes + "\0"`.
+/// Matches `host/web/scripts/wasm-stamp.mjs` bit-for-bit.
+#[native]
+#[effects(io)]
+fn sha256_manifest<'gc>(labels: Vec<&str>, paths: Vec<&str>) -> Raisable<String> {
+    let inner = || -> Result<String, String> {
+        if labels.len() != paths.len() {
+            return Err(format!(
+                "sha256_manifest: labels length {} != paths length {}",
+                labels.len(),
+                paths.len()
+            ));
+        }
+        let mut entries: Vec<(&str, &str)> = labels.into_iter().zip(paths).collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        let mut h = Sha256::new();
+        for (label, path) in entries {
+            let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
+            h.update(label.as_bytes());
+            h.update([0u8]);
+            h.update(&bytes);
+            h.update([0u8]);
+        }
+        Ok(hex_lower(&h.finalize()))
+    };
+    inner().into()
 }

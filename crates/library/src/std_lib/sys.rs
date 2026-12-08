@@ -10,6 +10,7 @@ use vm::{
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::sys");
     m.add(arg);
+    m.add(env);
     m.add(exit);
     m.add(stdin);
     let file = m.add(file);
@@ -30,6 +31,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 #[effects(io)]
 fn arg<'gc>(ctx: Ctx<'gc>, index: usize) -> Option<String> {
     ctx.fixture::<ScriptArgs>().get(index)
+}
+
+/// Returns the environment variable `name`, or `null` if it is unset or not valid UTF-8.
+#[native]
+#[effects(io)]
+fn env<'gc>(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// Ends the program immediately with the exit code `code`. Nothing after the call runs.

@@ -24,3 +24,26 @@ test_fail!(
     fs_read_handler_type_must_match_inner,
     r#"let TEST_VALUE = std::fs::read("Cargo.toml") absolve |_| 0;"#
 );
+
+test_run!(
+    fs_sha256_known_vector,
+    r#"std::fs::sha256("abc")"#
+        => r#""ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad""#
+);
+
+test_run!(
+    fs_exists_and_kind_checks,
+    r#"std::fs::exists("Cargo.toml") && std::fs::is_file("Cargo.toml") && !std::fs::is_dir("Cargo.toml") && std::fs::is_dir("src") && !std::fs::exists("/no/such/path/xyz")"#
+        => "true"
+);
+
+test_run!(
+    fs_sha256_manifest_order_independent,
+    r#"{ let a = std::fs::sha256_manifest(["b", "a"], ["Cargo.toml", "Cargo.toml"])!; let b = std::fs::sha256_manifest(["a", "b"], ["Cargo.toml", "Cargo.toml"])!; a == b && a.len() == 64 }"#
+        => "true"
+);
+
+test_run!(
+    sys_env_missing_is_null,
+    r#"std::sys::env("MIMAS_DEFINITELY_UNSET_VAR_XYZ") == null"# => "true"
+);
