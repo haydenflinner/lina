@@ -311,8 +311,12 @@ impl Ir {
     }
 
     pub(crate) fn node_dec(&self, node: NodeId) -> DecId {
-        self.try_node_dec(node)
-            .unwrap_or_else(|| panic!("no resolved DecId for node {node:?}"))
+        self.try_node_dec(node).unwrap_or_else(|| {
+            panic!(
+                "no resolved DecId for node {node:?} while lowering {:?}",
+                self.current_loc
+            )
+        })
     }
 
     // struct fields are positional (declaration order, matching how instances are built);

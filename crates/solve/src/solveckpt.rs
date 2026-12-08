@@ -110,6 +110,11 @@ impl Visitor for NodeScan {
     }
     fn item(&mut self, item: &Item) {
         self.nodes.insert(item.id());
+        // `visit` walks a test case's name and expression, but hoisting
+        // seeds the synthetic fn under the case's own node id.
+        if let ItemKind::Tests(tests) = item.kind() {
+            self.nodes.extend(tests.cases.iter().map(|case| case.id));
+        }
     }
     fn expr(&mut self, expr: &parse::Expr) {
         self.nodes.insert(expr.id());
