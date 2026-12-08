@@ -59,6 +59,7 @@ pub use solver::*;
 use unify::*;
 
 mod dims;
+mod exact_grades;
 mod grades;
 mod unions;
 pub use grades::{Use, UseInfo};

@@ -1311,3 +1311,103 @@ fn handing_a_loop_an_outer_collection_still_warns() {
     );
     assert!(w.iter().any(|m| m.contains("poly") && m.contains("iterates too")), "{w:?}");
 }
+
+// ---- phase-one exact-use grades
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_once_positive() {
+    let _t = TestResetter;
+    run("#[grade(x, \"1\")]
+fn once(x: int) -> int { x + 1 }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_context_addition_positive() {
+    let _t = TestResetter;
+    run("#[grade(x, \"2\")]
+fn copy2(x: int) -> (int, int) { (x, x) }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_counterexample_names_budget_and_observed() {
+    let _t = TestResetter;
+    let e = err("#[grade(x, \"1\")]
+fn twice(x: int) -> int { x + x }")
+    .unwrap();
+    assert!(e.contains("annotated `1`"), "{e}");
+    assert!(e.contains("uses it 2 times"), "{e}");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_dereliction_zero_positive() {
+    let _t = TestResetter;
+    run("#[grade(x, \"0\")]
+fn drop_like(x: int) -> int { 0 }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_branch_join_positive() {
+    let _t = TestResetter;
+    // `x` occurs in both arm texts, but the arms are alternatives: the join
+    // is one, not the sequential sum two.
+    run("#[grade(x, \"1\")]
+fn branch(flag: bool, x: int) -> int { if flag { x } else { x } }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_interval_from_maybe_positive() {
+    let _t = TestResetter;
+    run("#[grade(default, \"0..1\")]
+fn from_maybe(flag: bool, default: int) -> int { if flag { default } else { 0 } }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_wildcard_consumes_nothing() {
+    let _t = TestResetter;
+    run("#[grade(x, \"0\")]
+fn wildcard_drop(x: int) -> int { match x { _ => 0 } }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_constructor_consumes_once() {
+    let _t = TestResetter;
+    run("#[grade(x, \"1\")]
+fn inspect_literal(x: int) -> int { match x { 0 => 0, _ => 1 } }");
+    let e = err("#[grade(x, \"0\")]
+fn bad_inspect_literal(x: int) -> int { match x { 0 => 0, _ => 1 } }")
+    .unwrap();
+    assert!(e.contains("uses it 1 times"), "{e}");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_closure_invocations_multiply_captures() {
+    let _t = TestResetter;
+    run("#[grade(x, \"2\")]
+fn promoted_twice(x: int) -> int { let f = || { x }; f(); f() }");
+    let e = err("#[grade(x, \"1\")]
+fn bad_promoted_twice(x: int) -> int { let f = || { x }; f(); f() }")
+    .unwrap();
+    assert!(e.contains("uses it 2 times"), "{e}");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_escaping_closure_is_explicitly_unsupported() {
+    let _t = TestResetter;
+    let e = err("#[grade(x, \"0..∞\")]
+fn escape(x: int) { let f = || { x }; f }")
+    .unwrap();
+    assert!(
+        e.contains("escaping closure") || e.contains("cannot check"),
+        "{e}"
+    );
+}

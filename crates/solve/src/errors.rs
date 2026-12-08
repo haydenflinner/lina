@@ -2225,3 +2225,33 @@ pub struct AmbiguousBareVariant {
     pub enum_name: String,
     pub other: String,
 }
+
+/// A `#[grade(x, "lo..hi")]` parameter whose pure body observes a different
+/// exact-use count. r[impl grade.phase1]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{name}` is annotated `{budget}`, but this body uses it {observed} times")]
+#[diagnostic(help(
+    "adjust the annotation or the body; sequential uses add, alternative branches join, and each direct variable occurrence is one use"
+))]
+pub struct ExactUseMismatch {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("declared exact-use budget `{budget}` here")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub budget: String,
+    pub observed: String,
+}
+
+/// A construct outside the small pure-local phase-one checker.
+#[derive(Error, Debug, Diagnostic)]
+#[error("`#[grade]` cannot check {construct} yet")]
+#[diagnostic(help("{why}"))]
+pub struct ExactUseUnsupported {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("outside the implemented pure-local fragment")]
+    pub at: SourceSpan,
+    pub construct: String,
+    pub why: String,
+}

@@ -1193,6 +1193,7 @@ impl<'s> Parser<'s> {
         let mut seen_tests = false;
         let mut seen_consumes = false;
         let mut seen_must_use = false;
+        let mut seen_grade = false;
         for attr in attrs {
             if !attr.args.is_empty()
                 && matches!(attr.name.lexeme.as_str(), "test" | "tests" | "scans" | "must_use")
@@ -1204,6 +1205,102 @@ impl<'s> Parser<'s> {
                 });
             }
             match attr.name.lexeme.as_str() {
+                // `#[grade(param, "1..1", …)]` is the phase-one exact-use
+                // annotation: explicit, local, and intentionally separate
+                // from the lifecycle contract `#[consumes]`.
+                // r[impl grade.phase1]
+                "grade" => {
+                    if seen_grade {
+                        self.error(DuplicateAttribute {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    }
+                    seen_grade = true;
+                    let bad = |p: &mut Self, msg: &str, label: &str| {
+                        p.error(Misdirection {
+                            src: p.src(),
+                            at: attr.name.location.into(),
+                            msg: msg.to_string(),
+                            label: label.to_string(),
+                        });
+                    };
+                    let ItemKind::Function(f) = kind else {
+                        self.error(AttributeNotOnFunction {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                        continue;
+                    };
+                    if f.role == FnRole::Method {
+                        bad(
+                            self,
+                            "`#[grade]` is implemented only for ordinary local functions",
+                            "annotate the function item, not one `method` arm",
+                        );
+                        continue;
+                    }
+                    if attr.args.is_empty() || attr.args.len() % 2 != 0 {
+                        bad(
+                            self,
+                            "`#[grade]` takes parameter/usage pairs",
+                            "write `#[grade(x, \"1..1\")]`",
+                        );
+                        continue;
+                    }
+                    let valid_grade = |text: &str| {
+                        let atom = |a: &str| a == "∞" || a.parse::<u64>().is_ok();
+                        if atom(text) {
+                            return true;
+                        }
+                        let Some((lo, hi)) = text.split_once("..") else {
+                            return false;
+                        };
+                        if !atom(lo) || !atom(hi) {
+                            return false;
+                        }
+                        match (lo.parse::<u64>(), hi.parse::<u64>()) {
+                            (Ok(lo), Ok(hi)) => lo <= hi,
+                            _ => true,
+                        }
+                    };
+                    let mut seen_params = std::collections::HashSet::new();
+                    for pair in attr.args.chunks_exact(2) {
+                        let (param, grade) = (&pair[0], &pair[1]);
+                        if !seen_params.insert(param) {
+                            bad(
+                                self,
+                                "`#[grade]` annotates a parameter once",
+                                "remove the duplicate parameter entry",
+                            );
+                            continue;
+                        }
+                        let names_match = f.parameters.iter().any(|b| {
+                            b.left.as_ident().is_some_and(|i| {
+                                i.lexeme
+                                    .split_once('·')
+                                    .map_or(i.lexeme.as_str(), |(plain, _)| plain)
+                                    == param
+                            })
+                        });
+                        if !names_match {
+                            bad(
+                                self,
+                                "`#[grade]` names one of the function's own parameters",
+                                "choose a parameter from this signature",
+                            );
+                        }
+                        if !valid_grade(grade) {
+                            bad(
+                                self,
+                                "a usage grade is a natural number, `∞`, or an interval `lo..hi`",
+                                "write grades like `0`, `1..1`, `0..1`, or `0..∞`",
+                            );
+                        }
+                    }
+                }
                 // `#[consumes(param, …)]` is a resource contract on a user
                 // fn. The checker reads it from the hoisted signature; it is
                 // not a reflection mark.

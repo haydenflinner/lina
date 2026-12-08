@@ -1151,6 +1151,10 @@ impl Solver {
         // and, with decs resolved everywhere the walk reaches: the usage/effect grades
         crate::grades::check(self, &asts)?;
         lap("grades");
+        // exact-use annotations are a separate phase-one layer over the
+        // lint-oriented grades pass. r[impl grade.phase1]
+        crate::exact_grades::check(self, &asts)?;
+        lap("exact grades");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())
