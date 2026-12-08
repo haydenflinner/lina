@@ -2079,21 +2079,24 @@ fn pipe_is_rejected() {
     assert_eq!(parse_expr("x\n  |> f"), "x");
 }
 
-// `x ± d` desugars to `Interval::within(x * 1.0, d * 1.0)`; `x ± d%` to
-// `Interval::pm(x * 1.0, d * 0.01)`.
+// `x ± y` desugars uniformly to `Interval::tol(x, y)`: whether `y` is relative
+// (`Percent`) or absolute (a number) is decided by `y`'s type, not syntax.
 // r[verify mimas.interval.literal]
 #[test]
 fn plus_minus_absolute() {
-    assert_eq!(parse_expr("x ± 0.5"), "Interval::within(x * 1, 0.5 * 1)");
+    assert_eq!(parse_expr("x ± 0.5"), "Interval::tol(x, 0.5)");
 }
 
 #[test]
 fn plus_minus_relative() {
     assert_eq!(
         parse_expr("30000 ± 10%"),
-        "Interval::pm(30000 * 1, 10 * 0.01)"
+        "Interval::tol(30000, Percent::of(10))"
     );
-    assert_eq!(parse_expr("a ± b %"), "Interval::pm(a * 1, b * 0.01)");
+    assert_eq!(
+        parse_expr("x ± (50%)"),
+        "Interval::tol(x, (Percent::of(50)))"
+    );
 }
 
 #[test]
@@ -2102,47 +2105,41 @@ fn plus_minus_binds_like_additive() {
     // its right side takes one multiplicative run.
     assert_eq!(
         parse_expr("a + b ± c * 2"),
-        "Interval::within(a + b * 1, c * 2 * 1)"
+        "Interval::tol(a + b, c * 2)"
     );
     assert_eq!(
         parse_expr("x ± d + e"),
-        "Interval::within(x * 1, d * 1) + e"
+        "Interval::tol(x, d) + e"
     );
     assert_eq!(
         parse_expr("x ± d * e"),
-        "Interval::within(x * 1, d * e * 1)"
+        "Interval::tol(x, d * e)"
     );
 }
 
 #[test]
 fn plus_minus_tolerance_may_be_complex() {
-    assert_eq!(parse_expr("x ± f(1)"), "Interval::within(x * 1, f(1) * 1)");
-    assert_eq!(parse_expr("x ± -d"), "Interval::within(x * 1, -d * 1)");
-    // a `%` in the tolerance is the literal's percent marker, so `mod` needs parens
+    assert_eq!(parse_expr("x ± f(1)"), "Interval::tol(x, f(1))");
+    assert_eq!(parse_expr("x ± -d"), "Interval::tol(x, -d)");
     assert_eq!(
-        parse_expr("x ± (a mod b)"),
-        "Interval::within(x * 1, (a mod b) * 1)"
+        parse_expr("x ± a % b"),
+        "Interval::tol(x, a mod b)"
     );
     assert_eq!(
         parse_expr("x ± (a mod b)%"),
-        "Interval::pm(x * 1, (a mod b) * 0.01)"
+        "Interval::tol(x, Percent::of((a mod b)))"
     );
 }
 
-// `x%` hugs its operand and spells percent — `50%` is `50 * 0.01`. A `%` with
-// an operand on each side is infix `mod`, spaced or glued.
+// `x%` hugs its operand and constructs a first-class `Percent` (`Percent::of(x)`).
+// A `%` with an operand on each side is infix `mod`, spaced or glued.
 // r[verify mimas.num.percent]
 #[test]
 fn percent_postfix() {
-    assert_eq!(parse_expr("50%"), "50 * 0.01");
-    assert_eq!(parse_expr("rate%"), "rate * 0.01");
-    assert_eq!(parse_expr("f(50%)"), "f(50 * 0.01)");
-    assert_eq!(parse_expr("10%.abs()"), "10 * 0.01.abs()");
-    // inside a `±` tolerance's parens, `%` is postfix again
-    assert_eq!(
-        parse_expr("x ± (50%)"),
-        "Interval::within(x * 1, (50 * 0.01) * 1)"
-    );
+    assert_eq!(parse_expr("50%"), "Percent::of(50)");
+    assert_eq!(parse_expr("rate%"), "Percent::of(rate)");
+    assert_eq!(parse_expr("f(50%)"), "f(Percent::of(50))");
+    assert_eq!(parse_expr("10%.abs()"), "Percent::of(10).abs()");
 }
 
 #[test]
@@ -2170,8 +2167,8 @@ fn glued_percent_between_operands_is_infix_modulo() {
     assert_eq!(parse_expr("a % b % c"), "a mod b mod c");
     // a postfix still can't give up its read to spaced or non-operand
     // followers: `x% y` is `x%` then `y`, `x%-1` is `x% - 1`, and a
-    // comparison keeps `50%` the marker
-    assert_eq!(parse_expr("50% < 4"), "50 * 0.01 < 4");
+    // comparison keeps `50%` a Percent
+    assert_eq!(parse_expr("50% < 4"), "Percent::of(50) < 4");
 }
 
 // `÷` (and contextual `div`) is unconditionally integer division — never

@@ -414,10 +414,6 @@ pub struct Parser<'s> {
     /// picks, and a later `yield` of the other kind is a compile error.
     generator_place: Option<bool>,
     accessor_yield: bool,
-    /// On while `±`'s tolerance parses, so a trailing `%` stays the percent marker
-    /// (`x ± 10%`) instead of folding as postfix percent. Groups reset it -- inside
-    /// `x ± (50%)` the `%` is postfix again.
-    pct_marker: bool,
     /// On while a closure's `|…|` parameter annotation parses: a top-level `|`
     /// there closes the list, so a union type needs its own parentheses
     /// (r[impl mimas.union.syntax]).
@@ -744,7 +740,6 @@ impl<'s> Parser<'s> {
             generator_type: None,
             generator_place: None,
             accessor_yield: false,
-            pct_marker: false,
             no_union: false,
             stream_from: false,
             assert_id: 0,
@@ -933,14 +928,10 @@ impl<'s> Parser<'s> {
     /// the block sits in -- `({ c = a\n-b })` would otherwise still parse as `c = a - b`.
     fn with_group_depth<T>(&mut self, depth: usize, body: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.group_depth;
-        let saved_pct = self.pct_marker;
         let saved_sign = std::mem::replace(&mut self.sign_continues, false);
         self.group_depth = depth;
-        // `(50%)` inside a `±` tolerance is postfix percent, not the marker.
-        self.pct_marker = false;
         let parsed = body(self);
         self.group_depth = saved;
-        self.pct_marker = saved_pct;
         self.sign_continues = saved_sign;
         parsed
     }
@@ -4800,10 +4791,8 @@ impl<'s> Parser<'s> {
             // `a%b`, the same `mod` the word spells, so it takes `mod`'s
             // power: `a * b % c` is `(a * b) mod c` and `a % b % c` chains
             // left. Postfix `x%` hugs its operand and already folded as
-            // percent in `chain_accesses`, and a `±` tolerance's `%` is
-            // claimed by `plus_minus`.
+            // `Percent::of(x)` in `chain_accesses`.
             if self.at(TokKind::Percent)
-                && !self.pct_marker
                 && self.infix_continues()
                 && (min_power..max_power).contains(&7)
             {
@@ -4868,14 +4857,7 @@ impl<'s> Parser<'s> {
                 break;
             }
             self.advance();
-            let right = if matches!(op, BinaryOp::PlusMinus) {
-                // `±`'s tolerance parses like a normal right side except a `%`
-                // there is the literal's percent marker, not `mod` -- `x ± 10%`
-                // is "give or take 10%", and `x ± (a mod b)` keeps infix `mod`.
-                self.plus_minus_rhs()
-            } else {
-                self.binary(power + 1)
-            };
+            let right = self.binary(power + 1);
             if matches!(op, BinaryOp::In(_)) {
                 max_power = power;
             }
@@ -4911,53 +4893,17 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// The `d` in `x ± d` binds at the multiplicative level, with one exception: a `%` at its
-    /// top level is the literal's percent marker (`x ± 10%`), not `mod` -- write
-    /// `x ± (a mod b)` for a `mod` inside the tolerance.
-    fn plus_minus_rhs(&mut self) -> Expr {
-        let start = self.next_start();
-        let saved_pct = std::mem::replace(&mut self.pct_marker, true);
-        let mut left = self.unary();
-        while let Some((op, power)) = BinaryOp::of(self.peek())
-            && power >= 7
-            && !matches!(op, BinaryOp::Eval(EvaluationOp::Modulo))
-            && self.infix_continues()
-        {
-            self.advance();
-            let right = self.binary(power + 1);
-            left = self.op_expr(op, left, right, start);
-        }
-        self.pct_marker = saved_pct;
-        left
-    }
-
-    /// `x ± d` is `Interval::within(x * 1.0, d * 1.0)` — "give or take `d`" in `x`'s unit.
-    /// `x ± d%` is relative: `Interval::pm(x * 1.0, d * 0.01)`, the `%` marking percent-of-x.
+    /// `x ± y` desugars uniformly to `Interval::tol(x, y)`. Whether the
+    /// tolerance is relative (`Percent`) or absolute (a number/quantity) is
+    /// decided purely by `y`'s type, so `100 ± 10%`, `100 ± (10%)`, and
+    /// `let t = 10%; 100 ± t` are completely identical.
     /// r[impl mimas.interval.literal]
-    /// The `* 1.0` widens an int operand to the float `Interval` works in; floats and
-    /// quantities pass through unchanged.
     fn plus_minus(&mut self, left: Expr, right: Expr, start: usize) -> Expr {
-        let times = |e: Expr, f: f64, p: &mut Self| {
-            p.new_expr(
-                Evaluation::new(
-                    e,
-                    EvaluationOp::Multiply,
-                    p.new_expr(Literal::Float(f), start),
-                ),
-                start,
-            )
-        };
-        let (ctor, tolerance) = if self.eat(TokKind::Percent) {
-            ("pm", times(right, 0.01, self))
-        } else {
-            ("within", times(right, 1.0, self))
-        };
-        let mid = times(left, 1.0, self);
         let interval = self.new_expr(Ident::synthetic("Interval"), start);
         let path = self.new_expr(
             Access::DoubleColon {
                 left: interval,
-                right: Ident::synthetic(ctor),
+                right: Ident::synthetic("tol"),
             },
             start,
         );
@@ -4967,11 +4913,11 @@ impl<'s> Parser<'s> {
                 vec![
                     Argument {
                         name: None,
-                        value: mid,
+                        value: left,
                     },
                     Argument {
                         name: None,
-                        value: tolerance,
+                        value: right,
                     },
                 ],
             ),
@@ -6479,19 +6425,34 @@ impl<'s> Parser<'s> {
                 // nothing (`?` opens no expression), so `f ?x` errors
                 // rather than silently reading `(f?)(x)`.
                 TokKind::Hook if self.glued() => self.propagate(expr),
-                // `x%` hugs its operand and spells percent -- `50%` is `50 * 0.01`, the
-                // `pct` unit by another name. A glued `%` with an operand hugging its
-                // right can't be postfix (nothing may follow it), so `2%8` stays for
-                // `binary`, which reads it as `mod`. A spaced `%` is infix `mod` there
-                // too. While a `±` tolerance parses the marker claim takes precedence
-                // (`x ± 10%`). r[impl mimas.num.percent]
+                // `x%` hugs its operand and builds a first-class `Percent` ratio
+                // (`Percent::of(x)`), never demoting silently to a bare float.
+                // A glued `%` with an operand hugging its right (`2%8`) stays for
+                // `binary`, which reads it as `mod`; spaced `a % b` is `mod` too.
+                // r[impl mimas.num.percent]
                 TokKind::Percent
-                    if !self.pct_marker && self.glued() && !self.percent_is_infix() =>
+                    if self.glued() && !self.percent_is_infix() =>
                 {
                     let at = expr.span().start();
                     self.advance();
-                    let scale = self.new_expr(Literal::Float(0.01), at);
-                    self.new_expr(Evaluation::new(expr, EvaluationOp::Multiply, scale), at)
+                    let pct_ty = self.new_expr(Ident::synthetic("Percent"), at);
+                    let path = self.new_expr(
+                        Access::DoubleColon {
+                            left: pct_ty,
+                            right: Ident::synthetic("of"),
+                        },
+                        at,
+                    );
+                    self.new_expr(
+                        Call::new(
+                            path,
+                            vec![Argument {
+                                name: None,
+                                value: expr,
+                            }],
+                        ),
+                        at,
+                    )
                 }
                 // `x↑` — a direction follows its operand and folds the
                 // sign in: `v↑` is `+v` along y (up is the positive end)

@@ -1239,6 +1239,13 @@ impl<'gc> Ctx<'gc> {
                 let inst = i.0.borrow();
                 let sid = inst.struct_id as usize;
                 let names = self.state.struct_names.borrow();
+                if names.get(sid).map(String::as_str) == Some("Percent")
+                    && let Some(Val::Float(v)) = inst.fields.iter().next().copied()
+                {
+                    shared::units::shown_number_into(out, v);
+                    out.push('%');
+                    return Ok(());
+                }
                 let atom = match names.get(sid) {
                     Some(name) => {
                         out.push_str(name);

@@ -268,7 +268,6 @@ test_ty!(
     percent_spellings,
     "7 % 3" => Int,
     "7%3" => Int,
-    "50% < 4" => Bool,
 );
 test_ty!(
     // r[verify mimas.num.promotion]

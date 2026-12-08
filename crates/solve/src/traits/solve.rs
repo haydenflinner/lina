@@ -3412,8 +3412,25 @@ impl Solve for Equality {
             return Ok(ty);
         }
         // `<` `<=` `>` `>=` on an adt with registered operator impls (`Api::add_bin_op`)
-        // dispatch at runtime and answer a bool -- `==`/`!=` stay structural
+        // dispatch at runtime and answer a bool -- `==`/`!=` stay structural.
+        // `Percent` is stricter: it only compares against another `Percent` so
+        // `growth > 5` (comparing 6% against bare 5) is caught at compile time.
         if !matches!(self.op, EqualityOp::Equal | EqualityOp::NotEqual) {
+            let is_pct = |t: &Ty| matches!(t, Ty::Adt(id, _) if solver.adts[*id].name == "Percent");
+            if is_pct(&lhs_n) || is_pct(&rhs_n) {
+                if is_pct(&lhs_n) && is_pct(&rhs_n) {
+                    return Ok(Ty::Bool);
+                }
+                let other = if is_pct(&lhs_n) { &rhs_n } else { &lhs_n };
+                return Err(PercentOpError {
+                    src: solver.src(location),
+                    at: location.into(),
+                    msg: format!("cannot compare `Percent` with `{other}`"),
+                    label: "a percentage is a ratio, not a bare number".into(),
+                    help: "compare two percentages (e.g. `50% < 400%`) or convert explicitly with `.ratio()`".into(),
+                }
+                .into());
+            }
             let has_ops = |t: &Ty| matches!(t, Ty::Adt(id, _) if solver.adts[*id].flags.contains(AdtFlags::HAS_OPS));
             if has_ops(&lhs_n) || has_ops(&rhs_n) {
                 return Ok(Ty::Bool);
@@ -3645,6 +3662,50 @@ impl Solve for Evaluation {
                     .map(|e| eval(op, s, e, location, solver))
                     .collect::<Result<Vec<Ty>>>()
                     .map(Ty::Tuple),
+
+                // `Percent` is a first-class ratio:
+                // - `Percent +|-|* Percent -> Percent`, `Percent / Percent -> float`
+                // - `Percent * (int|float) -> float` (and commutative), `Percent / (int|float) -> Percent`
+                // - `Percent * Interval -> Interval` (and commutative)
+                // - Adding/subtracting `Percent` and a non-`Percent` is a compile error.
+                (l, r)
+                    if matches!(l, Ty::Adt(id, _) if solver.adts[*id].name == "Percent")
+                        || matches!(r, Ty::Adt(id, _) if solver.adts[*id].name == "Percent") =>
+                {
+                    let is_pct = |t: &Ty| matches!(t, Ty::Adt(id, _) if solver.adts[*id].name == "Percent");
+                    let is_iv = |t: &Ty| matches!(t, Ty::Adt(id, _) if solver.adts[*id].name == "Interval");
+                    let is_num = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+                    match (is_pct(l), is_pct(r), op) {
+                        (true, true, EvaluationOp::Plus | EvaluationOp::Minus | EvaluationOp::Multiply) => {
+                            Ok(lhs.clone())
+                        }
+                        (true, true, EvaluationOp::Divide) => Ok(Ty::Float),
+                        (true, false, EvaluationOp::Multiply) if is_num(r) => Ok(Ty::Float),
+                        (false, true, EvaluationOp::Multiply) if is_num(l) => Ok(Ty::Float),
+                        (true, false, EvaluationOp::Divide) if is_num(r) => Ok(lhs.clone()),
+                        (true, false, EvaluationOp::Multiply) if is_iv(r) => Ok(rhs.clone()),
+                        (false, true, EvaluationOp::Multiply) if is_iv(l) => Ok(lhs.clone()),
+                        (_, _, EvaluationOp::Plus | EvaluationOp::Minus) => {
+                            let other = if is_pct(l) { r } else { l };
+                            Err(PercentOpError {
+                                src: solver.src(location),
+                                at: location.into(),
+                                msg: format!("cannot use `{op}` with `Percent` and `{other}`"),
+                                label: "a percentage is a ratio, not an absolute quantity".into(),
+                                help: "write `x * (100% + p)` or `x * (100% - p)` for a relative change, or `p.ratio()` for the bare float".into(),
+                            }
+                            .into())
+                        }
+                        _ => Err(PercentOpError {
+                            src: solver.src(location),
+                            at: location.into(),
+                            msg: format!("cannot use `{op}` with `{l}` and `{r}`"),
+                            label: "unsupported operation on `Percent`".into(),
+                            help: "use `.ratio()` to convert a `Percent` to a dimensionless `float`".into(),
+                        }
+                        .into()),
+                    }
+                }
 
                 // adts with registered operator impls (`Api::add_bin_op`) typecheck
                 // here and dispatch at runtime — the result is the flagged operand's

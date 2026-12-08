@@ -250,6 +250,21 @@ pub struct FloatDivForInt {
     pub found: String,
 }
 
+/// Mixing a `Percent` ratio with an absolute measurement/number in `+`, `-`, or `<`
+/// — a percentage is a proportion, not an absolute quantity.
+#[derive(Error, Debug, Diagnostic)]
+#[error("{msg}")]
+pub struct PercentOpError {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("{label}")]
+    pub at: SourceSpan,
+    pub msg: String,
+    pub label: String,
+    #[help]
+    pub help: String,
+}
+
 #[allow(unused)]
 #[derive(Error, Debug, Diagnostic)]
 #[error("cannot infer parameter type")]

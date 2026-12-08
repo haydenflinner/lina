@@ -105,16 +105,21 @@ test_run!(
 // operands widen to floats; quantities keep their unit.
 test_run!(
     plus_minus_literal,
-    "let pct = 25.0;",
+    "let pct = 25.0;
+     let tol = 10%;",
     "(30000 ± 10%).lo" => "27000.0",
     "(30000 ± 10%).mid" => "30000.0",
     "(30000 ± 10%).hi" => "33000.0",
+    // refactoring transparency: binding `10%` or parenthesizing `(10%)` behaves identically
+    "(30000 ± tol).lo" => "27000.0",
+    "(30000 ± (10%)).lo" => "27000.0",
     "(100.0 ± 0.5).lo" => "99.5",
     "(100.0 ± 0.5).hi" => "100.5",
     "(1000.0 ± pct%).lo" => "750.0",
     // a negative tolerance is the same width — `within`/`pm` take it absolute
     "(100.0 ± -3.0).lo" => "97.0",
     "(30kW ± 10%).lo" => "27000.0",
+    "(30kW ± tol).lo" => "27000.0",
     "(30s ± 0.5s).mid" => "30.0",
 );
 test_fail!(

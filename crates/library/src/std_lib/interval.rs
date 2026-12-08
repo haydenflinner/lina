@@ -193,17 +193,66 @@ impl Interval {
 
 mod iv {
     use super::*;
+    use crate::std_lib::percent::Percent;
 
-    /// `Interval::pm(mid, rel)` — `mid` give or take a fraction:
-    /// `Interval::pm(30000.0, 0.1)` is 27000 … 33000.
+    fn num_f64(v: Val<'_>) -> Option<f64> {
+        match v {
+            Val::Float(f) => Some(f),
+            Val::Int(i) => Some(i as f64),
+            _ => None,
+        }
+    }
+
+    /// `Interval::tol(mid, tol)` — what `mid ± tol` desugars to:
+    /// relative (`Interval::pm`) when `tol` is a `Percent`, absolute
+    /// (`Interval::within`) when `tol` is a number/quantity.
     #[native]
-    pub fn pm<'gc>(_ctx: Ctx<'gc>, mid: f64, rel: f64) -> Interval {
-        let d = (mid * rel).abs();
-        Interval {
+    pub fn tol<'gc>(ctx: Ctx<'gc>, mid: Val<'gc>, tol: Val<'gc>) -> Result<Interval, RtErr> {
+        let Some(m) = num_f64(mid) else {
+            return Err(RtErr::InvalidArgument(
+                "`±` midpoint must be a number".into(),
+            ));
+        };
+        if let Ok(p) = Percent::from_value(ctx, tol) {
+            let d = ((m * p.value) / 100.0).abs();
+            return Ok(Interval {
+                lo: m - d,
+                mid: m,
+                hi: m + d,
+            });
+        }
+        let Some(delta) = num_f64(tol) else {
+            return Err(RtErr::InvalidArgument(
+                "`±` tolerance must be a number or Percent".into(),
+            ));
+        };
+        let d = delta.abs();
+        Ok(Interval {
+            lo: m - d,
+            mid: m,
+            hi: m + d,
+        })
+    }
+
+    /// `Interval::pm(mid, rel)` — `mid` give or take a fraction or `Percent`:
+    /// `Interval::pm(30000.0, 0.1)` and `Interval::pm(30000.0, 10%)` both give 27000 … 33000.
+    #[native]
+    pub fn pm<'gc>(ctx: Ctx<'gc>, mid: f64, rel: Val<'gc>) -> Result<Interval, RtErr> {
+        let r = if let Ok(p) = Percent::from_value(ctx, rel) {
+            p.ratio()
+        } else if let Some(f) = num_f64(rel) {
+            f
+        } else {
+            return Err(RtErr::InvalidArgument(
+                "`Interval::pm` takes a float or Percent".into(),
+            ));
+        };
+        let d = (mid * r).abs();
+        Ok(Interval {
             lo: mid - d,
             mid,
             hi: mid + d,
-        }
+        })
     }
 
     /// `Interval::within(mid, delta)` — `mid` give or take an absolute amount.
@@ -334,6 +383,33 @@ mod iv {
     /// interval or a plain number.
     /// r[impl mimas.interval.arith] r[impl mimas.interval.order]
     pub fn bin<'gc>(ctx: Ctx<'gc>, a: Val<'gc>, b: Val<'gc>, op: BinOp) -> RtResult<Val<'gc>> {
+        // Scaling an Interval by a `Percent` (`iv * 10%` or `10% * iv`):
+        // only multiplication is valid — adding/comparing a ratio to an
+        // interval is rejected at compile time and declined here.
+        if op == BinOp::Mult {
+            if let (Ok(iv), Ok(p)) = (Interval::from_value(ctx, a), Percent::from_value(ctx, b)) {
+                let lo = (iv.lo * p.value) / 100.0;
+                let mid = (iv.mid * p.value) / 100.0;
+                let hi = (iv.hi * p.value) / 100.0;
+                return Ok(Interval {
+                    lo: lo.min(hi),
+                    mid,
+                    hi: lo.max(hi),
+                }
+                .into_value(ctx));
+            }
+            if let (Ok(p), Ok(iv)) = (Percent::from_value(ctx, a), Interval::from_value(ctx, b)) {
+                let lo = (iv.lo * p.value) / 100.0;
+                let mid = (iv.mid * p.value) / 100.0;
+                let hi = (iv.hi * p.value) / 100.0;
+                return Ok(Interval {
+                    lo: lo.min(hi),
+                    mid,
+                    hi: lo.max(hi),
+                }
+                .into_value(ctx));
+            }
+        }
         let (Some(x), Some(y)) = (operand(ctx, a), operand(ctx, b)) else {
             return Err(RtErr::invalid_bin(a, op, b));
         };
@@ -373,6 +449,7 @@ mod iv {
 /// Register `Interval`, its constructors, methods and operators.
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_adt::<Interval>();
+    api.add_assoc_of::<Interval, _, _>("tol", iv::tol);
     api.add_assoc_of::<Interval, _, _>("pm", iv::pm);
     api.add_assoc_of::<Interval, _, _>("within", iv::within);
     api.add_assoc_of::<Interval, _, _>("span", iv::span);

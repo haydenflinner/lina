@@ -35,6 +35,7 @@ mod std_lib {
     #[cfg(feature = "parquet")]
     pub(crate) mod parquet;
     pub(crate) mod parse;
+    pub(crate) mod percent;
     pub(crate) mod process;
     pub(crate) mod sys;
     #[cfg(feature = "tensor")]
@@ -174,6 +175,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::debug::install(api);
     std_lib::fs::install(api);
     std_lib::interval::install(api);
+    std_lib::percent::install(api);
     std_lib::iso::install(api);
     std_lib::math::install(api);
     std_lib::parse::install(api);

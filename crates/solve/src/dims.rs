@@ -1055,6 +1055,13 @@ impl<'a> Pass<'a> {
     // ---- annotations
 
     fn annotation(&self, a: &Annotation) -> D {
+        // `Percent` is always dimensionless (`Dim::NONE`), so multiplying any
+        // measured quantity by a `Percent` preserves the quantity's unit.
+        if let Annotation::Ty(name) = a
+            && name.lexeme == "Percent"
+        {
+            return D::Q(Dim::NONE);
+        }
         match a {
             Annotation::Kw(TyKw::Float) | Annotation::Kw(TyKw::Int) => PLAIN,
             Annotation::Ty(ident) => match self.unit_of(ident) {
@@ -2314,6 +2321,19 @@ impl<'a> Pass<'a> {
                 if ty.lexeme == "Interval" {
                     return self.interval_ctor(&right.lexeme, c, &args);
                 }
+                if ty.lexeme == "Percent" {
+                    if matches!(right.lexeme.as_str(), "of" | "from_ratio")
+                        && let Some(arg) = args.first()
+                    {
+                        self.expect(
+                            &PLAIN,
+                            arg,
+                            c.arguments[0].value.location(),
+                            "a percentage takes a plain number, not a measured quantity",
+                        );
+                    }
+                    return D::Q(Dim::NONE);
+                }
             }
             return self.native_apply(e, c, &args).unwrap_or(D::Any);
         }
@@ -2633,10 +2653,21 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// `Interval::pm(x, rel)` and friends: an interval in the unit of its number arguments.
+    /// `Interval::tol(x, t)`, `Interval::pm(x, rel)` and friends: an interval in the unit of its number arguments.
     fn interval_ctor(&mut self, name: &str, c: &'a parse::Call, args: &[D]) -> D {
-        // which arguments are numbers in the interval's unit (`pm`'s second is a plain fraction)
-        let measured: &[usize] = match name {
+        let effective = if name == "tol" {
+            let is_pct = c
+                .arguments
+                .get(1)
+                .and_then(|a| self.adt_name(&a.value))
+                .as_deref()
+                == Some("Percent");
+            if is_pct { "pm" } else { "within" }
+        } else {
+            name
+        };
+        // which arguments are numbers in the interval's unit (`pm`'s second is a plain fraction/Percent)
+        let measured: &[usize] = match effective {
             "pm" | "exact" => &[0],
             "within" | "span" => &[0, 1],
             "of" => &[0, 1, 2],
@@ -2651,18 +2682,18 @@ impl<'a> Pass<'a> {
                     first,
                     a,
                     &c.arguments[i].value,
-                    &format!("`Interval::{name}` bounds need the same dimension"),
+                    &format!("`Interval::{effective}` bounds need the same dimension"),
                 );
             }
         }
-        if name == "pm"
+        if effective == "pm"
             && let Some(rel) = args.get(1)
         {
             self.expect(
                 &PLAIN,
                 rel,
                 c.arguments[1].value.location(),
-                "`Interval::pm` takes a plain fraction",
+                "`Interval::pm` takes a plain fraction or Percent",
             );
         }
         match first {
