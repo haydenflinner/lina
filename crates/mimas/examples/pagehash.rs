@@ -14,7 +14,8 @@ fn hash(bytes: &[u8]) -> u64 {
 }
 
 fn compile_once(label: &str, src: &str) {
-    let program = Vm::compile(src, library::std).unwrap_or_else(|e| panic!("{label}: {e}"));
+    let (program, _) = Vm::compile_parts(&[("<compile>", src)], library::std)
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
     println!("{label} {} {:016x}", program.bytes.len(), hash(&program.bytes));
 }
 
