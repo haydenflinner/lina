@@ -164,6 +164,13 @@ impl Ast {
         self.src.clone()
     }
 
+    /// The exact source text this AST parsed, including any import slicing
+    /// blanks the host applied before parsing. Solver checkpoints key on
+    /// these bytes rather than a file name or generation counter.
+    pub fn source_text(&self) -> &str {
+        self.src.inner()
+    }
+
     /// Appends `other`'s statements, and the unit literals they carry, to
     /// this file: generated code (`expand_laws`) that should resolve names as
     /// this file does while its locations point at its own source.

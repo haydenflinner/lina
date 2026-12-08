@@ -53,6 +53,7 @@ mod load;
 mod pact_params;
 mod resolutions;
 mod solver;
+mod solveckpt;
 mod unify;
 pub use deps::*;
 pub use load::*;

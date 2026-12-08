@@ -1439,7 +1439,28 @@ impl Solver {
     }
 
     fn solve_bodies(&mut self, ast: &Ast) -> Result<()> {
-        ast.stmts().iter().try_for_each(|v| self.visit_stmt(v))
+        let Some(checkpoint) = crate::solveckpt::plan(ast, self) else {
+            return ast.stmts().iter().try_for_each(|v| self.visit_stmt(v));
+        };
+        if let Some(frozen) = checkpoint.restore() {
+            // The cached state is the post-foreign-prefix solver. Stale
+            // node-keyed entries for a previous suffix parse are inert:
+            // NodeIds are never reused, so no expression in the current
+            // suffix can name them. Foreign entries are live precisely
+            // because the key ties this artifact to the cached prefix
+            // parse's node ids.
+            *self = frozen;
+            return ast.stmts()[checkpoint.own_start()..]
+                .iter()
+                .try_for_each(|v| self.visit_stmt(v));
+        }
+        for (i, stmt) in ast.stmts().iter().enumerate() {
+            if i == checkpoint.own_start() {
+                checkpoint.freeze(self);
+            }
+            self.visit_stmt(stmt)?;
+        }
+        Ok(())
     }
 
     fn solve_types(&mut self, ast: &Ast) -> Result<()> {
