@@ -20,6 +20,10 @@ fn compile_with(
     src: &str,
     checkpoint_cache: bool,
 ) -> (Program, usize, Vec<String>) {
+    // The same flag means both production checkpoint layers here: codegen's
+    // bodycache decision below and the solver's foreign-prefix artifact.
+    // Single-threaded harness, and every call sets it before parsing.
+    unsafe { std::env::set_var("MIMAS_SOLVECKPT", if checkpoint_cache { "trace" } else { "0" }) };
     let loaded = prepared.solve([("page", src)]);
     assert!(
         loaded.errors.is_empty(),
@@ -183,6 +187,28 @@ fn main() {
         println!(
             "TIME {label}: checkpoint-compile {cached_t:?}, fresh-prepare-and-compile {fresh_t:?}"
         );
+    }
+
+    // Browser-shaped splices: a padded foreign kit region ahead of the
+    // first unnamed page mark. The padding only carries the incremental
+    // parse path over its small-page floor; the adversary is the coupling
+    // back into the own suffix. `foreign_total` dispatches through a pact
+    // whose implementer lives below the checkpoint boundary, and
+    // `foreign_render` calls an own fn whose inference is visible to the
+    // foreign body by hoisting.
+    let pad = "// foreign-kit padding to exercise the real splice path\n".repeat(28);
+    let spliced = format!(
+        "//# page: kit\n{pad}fn foreign_total(ms) {{ (∫ stream(ms)).last() }}\nfn foreign_render(x) {{ own_describe(x) }}\n//# page: \nstruct Money {{ c: int }}\nimpl Add for Money {{ type Out = Money; fn add(self, o: Money) -> Money {{ Money {{ c: self.c + o.c }} }} }}\nimpl Sub for Money {{ type Out = Money; fn sub(self, o: Money) -> Money {{ Money {{ c: self.c - o.c }} }} }}\nimpl Neg for Money {{ type Out = Money; fn neg(self) -> Money {{ Money {{ c: -self.c }} }} }}\nimpl AbelianGroup for Money {{ fn zero(self) -> Money {{ Money {{ c: 0 }} }} }}\nfn own_describe(m: Money) -> str {{ f\"money {{m.c}}\" }}\nlet total = foreign_total([Money {{ c = 1 }}, Money {{ c = 2 }}]).c;\nlet rendered = foreign_render(Money {{ c = 4 }});"
+    );
+    {
+        let label = "foreign_pact_impl_through_kit";
+        // Prime once so the second compile is the checkpoint-hit shape;
+        // compare both against a fresh unprepared whole compile.
+        let _ = compile_with(&prepared, &lib, &spliced, true);
+        let cached = compile_with(&prepared, &lib, &spliced, true);
+        let fresh_prepared = Prepared::new(&lib).expect("std prepares fresh");
+        let fresh = compile_with(&fresh_prepared, &lib, &spliced, false);
+        assert_same(label, &cached, &fresh);
     }
 
     if let Some(path) = std::env::args().nth(1) {

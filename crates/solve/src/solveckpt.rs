@@ -24,6 +24,7 @@ use crate::Solver;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ForeignSolveKey {
+    library_fingerprint: u64,
     file_name: String,
     foreign: String,
     own_items: String,
@@ -216,8 +217,13 @@ fn item_checkpoint_safe(item: &Item) -> bool {
                 && i.shape.is_none()
                 && i.items.iter().all(item_checkpoint_safe)
         }
-        ItemKind::Pact(p) => p.params.is_empty() && p.self_arity == 0,
-        ItemKind::Use(_) | ItemKind::Tests(_) | ItemKind::TypeAlias(_) | ItemKind::Poison(_) => true,
+        // A pact declaration carries member signatures and law-generated
+        // fns whose identities are not yet canonical across a fresh suffix
+        // parse. Implementations of foreign pacts are the hot case and stay
+        // covered; declaring a new own pact refuses for now.
+        ItemKind::Pact(_) => false,
+        ItemKind::TypeAlias(a) => a.type_params.is_empty(),
+        ItemKind::Use(_) | ItemKind::Tests(_) | ItemKind::Poison(_) => true,
     }
 }
 
@@ -243,6 +249,12 @@ pub(crate) fn plan(ast: &Ast, solver: &Solver) -> Option<ForeignCheckpoint> {
     if solver.data_resolver.is_some() {
         return refuse("data-resolver");
     }
+    let Some(library_fingerprint) = solver.library_fingerprint else {
+        return refuse("unprepared-solver");
+    };
+    if ast.stmts().iter().any(|stmt| matches!(stmt.kind(), StmtKind::Module(_))) {
+        return refuse("module-file");
+    }
     let Some((mark, prefix_end)) = own_boundary(ast) else {
         return refuse("no-own-page-mark");
     };
@@ -266,7 +278,7 @@ pub(crate) fn plan(ast: &Ast, solver: &Solver) -> Option<ForeignCheckpoint> {
         if c.is_alphanumeric() || c == '_' {
             word.push(c);
         } else {
-            if matches!(word.as_str(), "unit" | "infix") {
+            if matches!(word.as_str(), "unit" | "infix" | "macro") {
                 lex_sensitive = true;
                 break;
             }
@@ -289,6 +301,7 @@ pub(crate) fn plan(ast: &Ast, solver: &Solver) -> Option<ForeignCheckpoint> {
     let last_node = stmts[own_start - 1].id().index();
     Some(ForeignCheckpoint {
         key: ForeignSolveKey {
+            library_fingerprint,
             file_name: ast.name().to_string(),
             foreign,
             own_items,
@@ -321,10 +334,20 @@ impl ForeignCheckpoint {
     /// first own statement runs.
     pub(crate) fn freeze(&self, solver: &Solver) {
         FOREIGN_SOLVE_CACHE.with(|cache| {
+            cache.borrow_mut().entry(self.key.clone()).or_insert_with(|| solver.clone());
+        if cache.borrow().len() > 4 {
+            // Snapshots are large and their keys carry the foreign source
+            // itself. A Nina session edits for hours; correctness never
+            // depends on retention, so bound the store hard rather than
+            // growing one solver per page/version. Clearing is crude but
+            // keeps the hot LRU-like case: the current entry is reinserted
+            // on the next compile of the same page.
+            let key = self.key.clone();
+            cache.borrow_mut().clear();
             cache
                 .borrow_mut()
-                .entry(self.key.clone())
-                .or_insert_with(|| solver.clone());
+                .insert(key, solver.clone());
+        }
         });
     }
 

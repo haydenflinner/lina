@@ -415,6 +415,11 @@ pub struct Solver {
 
     pub(crate) dec_to_native: Shared<FxHashMap<DecId, NativeBinding>>,
 
+    /// Library fingerprint of the prepared state this solve started from.
+    /// Foreign-prefix solve artifacts are process-local, but two libraries
+    /// can share one thread and even one cached parse; without this in the
+    /// key an artifact could cross a library boundary.
+    pub(crate) library_fingerprint: Option<u64>,
     /// Mimas `fn`s recorded at solve (`Function::solve`), for the const call
     /// fold: dec → params + solved body. Populated per program — not `Shared`.
     pub(crate) const_items: FxHashMap<DecId, ConstItem>,
@@ -783,6 +788,7 @@ impl Solver {
             module_items: Shared::default(),
             sources: FxHashMap::default(),
             dec_to_native: Shared::default(),
+            library_fingerprint: None,
             const_items: FxHashMap::default(),
             defer_call_consts: false,
             frame_schemas: FxHashMap::default(),

@@ -177,6 +177,7 @@ impl Prepared {
         solver.in_prelude = false;
         prelude.map_err(|e| vec![e])?;
         solver.freeze_checkpoint();
+        solver.library_fingerprint = Some(library.fingerprint());
         let shipped_warnings = std::mem::take(&mut solver.warnings);
         Ok(Self {
             solver,
