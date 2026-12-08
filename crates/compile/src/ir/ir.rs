@@ -357,7 +357,7 @@ impl Ir {
         }
     }
 
-    fn local_in(&mut self, dec: DecId, body_id: BodyId) -> Local {
+    pub(crate) fn local_in(&mut self, dec: DecId, body_id: BodyId) -> Local {
         if let Some(&local) = self.bodies[body_id].dec_to_local.get(&dec) {
             return local;
         }

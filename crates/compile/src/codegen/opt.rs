@@ -67,7 +67,13 @@ impl OptTimes {
         if self.on {
             eprintln!(
                 "OPT tail calls {:?} | inline {:?} | value adts {:?} | forward fields {:?} | scalar replace {:?} | promote locals {:?} | split phis {:?}",
-                self.tail, self.inline, self.values, self.fwd, self.scalar, self.promote, self.split
+                self.tail,
+                self.inline,
+                self.values,
+                self.fwd,
+                self.scalar,
+                self.promote,
+                self.split
             );
             if let Some((used, total, tainted)) = self.checkpoint.get() {
                 eprintln!("INLINECHK applied {used}/{total} tainted {tainted}");
@@ -233,7 +239,7 @@ thread_local! {
 }
 
 fn checkpoint_env_enabled() -> bool {
-    std::env::var("MIMAS_CHECKPOINT").map_or(true, |v| v != "0")
+    std::env::var("MIMAS_CHECKPOINT").is_ok_and(|v| v == "1")
 }
 
 /// Std bodies whose direct-call closure reaches a user body in this compile.
@@ -300,8 +306,15 @@ fn inlinable(
         for &iid in &block.stream {
             match &body.instructions[iid] {
                 Inst::Raise(_) => return false,
-                Inst::CallNative { id, .. } if frame_natives.contains(id)
-                    || ir.resolutions.cleanup_natives.is_some_and(|(mark, take)| *id == mark || *id == take) => return false,
+                Inst::CallNative { id, .. }
+                    if frame_natives.contains(id)
+                        || ir
+                            .resolutions
+                            .cleanup_natives
+                            .is_some_and(|(mark, take)| *id == mark || *id == take) =>
+                {
+                    return false;
+                }
                 _ => {}
             }
         }
@@ -354,7 +367,11 @@ fn cyclic_bodies(calls: &HashMap<BodyId, Vec<BodyId>>, n: usize) -> HashSet<Body
         }
         let recursive = scc.len() > 1
             || scc.iter().any(|b| {
-                calls.get(b).map(|v| v.as_slice()).unwrap_or(&[]).contains(b)
+                calls
+                    .get(b)
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[])
+                    .contains(b)
             });
         if recursive {
             t.cyclic.extend(scc);
@@ -389,11 +406,34 @@ fn direct_calls(body: &Body) -> Vec<BodyId> {
     out
 }
 
+/// Body ids embedded in an already optimized body, whether or not they are
+/// direct inline candidates. Lazily allocated closures and trampolines live
+/// outside the stable std prefix, so a checkpoint carrying one would name
+/// the wrong body in the next user-shaped compile.
+fn body_refs_within(body: &Body, end: usize) -> bool {
+    body.blocks.values().all(|block| {
+        block.stream.iter().all(|&iid| {
+            let inst = body_inst(body, iid);
+            let referenced = match inst {
+                Inst::RefBody(body) | Inst::MakeClosure { body, .. } => Some(*body),
+                Inst::CallDirect { body, .. } | Inst::TraceEdge { callee: body } => Some(*body),
+                _ => None,
+            };
+            referenced.is_none_or(|body| body.index() < end)
+        })
+    })
+}
+
 fn body_inst(body: &Body, iid: InstId) -> &Inst {
     &body.instructions[iid]
 }
 
-fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint_cache: bool, times: &OptTimes) {
+fn inline_small_calls(
+    ir: &mut Ir,
+    frame_natives: &HashSet<NativeId>,
+    checkpoint_cache: bool,
+    times: &OptTimes,
+) {
     let calls: HashMap<BodyId, Vec<BodyId>> = ir
         .bodies
         .iter()
@@ -434,7 +474,11 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint
     }
 
     if let Some((_, end)) = checkpoint {
-        times.checkpoint.set(Some((cached_callers.len(), end.saturating_sub(1), tainted.len())));
+        times.checkpoint.set(Some((
+            cached_callers.len(),
+            end.saturating_sub(1),
+            tainted.len(),
+        )));
     }
 
     let mut small: HashSet<BodyId> = HashSet::new();
@@ -481,7 +525,7 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint
         }
     }
 
-    if let Some((key, _)) = checkpoint
+    if let Some((key, end)) = checkpoint
         && checkpoint_env_enabled()
     {
         INLINE_CHECKPOINTS.with(|store| {
@@ -489,10 +533,15 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint
             let cache = store.entry(key).or_default();
             for i in 1..cache.std_end {
                 let bid = BodyId::from(i as u32);
-                if tainted.contains(&bid) || cached_callers.contains(&bid) {
+                if tainted.contains(&bid)
+                    || cached_callers.contains(&bid)
+                    || !body_refs_within(&ir.bodies[bid], end)
+                {
                     // A cached caller was not re-optimized; its checkpoint
                     // entry is already the body in `ir`, so cloning it back
-                    // would pay the whole cost we just avoided.
+                    // would pay the whole cost we just avoided. A body naming
+                    // a lazy closure or trampoline outside the stable prefix
+                    // is not checkpointable at all.
                     continue;
                 }
                 cache.bodies.insert(
@@ -1610,7 +1659,10 @@ fn promote_locals(
         }
     }
     // apply: operands through the rewrite map; the slot's reads and stores go
-    let mut drop = rewrite.iter().map(|&r| r != u32::MAX).collect::<Vec<bool>>();
+    let mut drop = rewrite
+        .iter()
+        .map(|&r| r != u32::MAX)
+        .collect::<Vec<bool>>();
     drop.resize(body.instructions.len(), false);
     for (iid, _, _) in &stores {
         drop[iid.index()] = true;

@@ -517,6 +517,12 @@ impl ResolvedAdt {
 
 impl From<Solver> for Resolutions {
     fn from(solver: Solver) -> Self {
+        let timing = std::env::var_os("MIMAS_COMPILE_TIMING").is_some();
+        let clock = || timing.then(std::time::Instant::now);
+        let since =
+            |t: Option<std::time::Instant>| t.map_or(std::time::Duration::ZERO, |t| t.elapsed());
+        let mut laps: Vec<(&str, std::time::Duration)> = Vec::new();
+        let t0 = clock();
         let capture_cells = solver.capture_cells();
         let cell_adt = solver
             .adts
@@ -536,18 +542,25 @@ impl From<Solver> for Resolutions {
                 eprintln!("capture cell: {} {}:{line}: {shown}", dec.name, src.name());
             }
         }
+        laps.push(("capture", since(t0)));
+        let t = clock();
         let node_tys = solver
             .node_to_vid
             .iter()
             .map(|(node_id, vid)| (*node_id, Ty::Vid(*vid).normalized(&solver)))
             .collect();
+        laps.push(("node_tys", since(t)));
 
+        let t = clock();
         let mut resolved_adts = IdVec::new();
         for (aid, adt) in solver.adts.iter() {
             resolved_adts.push(ResolvedAdt::new(aid, adt, &solver));
         }
+        laps.push(("adts", since(t)));
 
+        let t = clock();
         let root = ResolvedModule::new(&solver, AdtId::DANGLING);
+        laps.push(("root", since(t)));
 
         fn module_paths(
             solver: &Solver,
@@ -689,11 +702,15 @@ impl From<Solver> for Resolutions {
             .find(|(_, dec)| dec.name == "panic")
             .map(|(id, _)| solver.dec_to_native[&id].id);
 
+        laps.push(("owners+natives", since(t)));
+        let t = clock();
         let tys: Vec<Ty> = solver
             .decs
             .iter()
             .map(|(_, dec)| Ty::Vid(dec.vid).normalized(&solver))
             .collect();
+        laps.push(("dec_tys", since(t)));
+        let t = clock();
 
         let mut resolved_decs: IdVec<DecId, ResolvedDecl> = IdVec::new();
         for ((id, dec), ty) in solver.decs.into_iter().zip(tys) {
@@ -736,6 +753,8 @@ impl From<Solver> for Resolutions {
             });
         }
 
+        laps.push(("resolved_decs", since(t)));
+        let t = clock();
         let mut pact_names = IdVec::new();
         for (_, pact) in solver.pacts.iter() {
             pact_names.push(pact.name.clone());
@@ -786,6 +805,16 @@ impl From<Solver> for Resolutions {
             }
         }
 
+        laps.push(("tail maps", since(t)));
+        if timing {
+            eprintln!(
+                "RESOLUTIONS {}",
+                laps.iter()
+                    .map(|(n, d)| format!("{n} {d:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            );
+        }
         Self {
             node_tys,
             is_tests: solver.is_tests,

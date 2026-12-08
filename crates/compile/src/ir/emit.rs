@@ -18,6 +18,7 @@ use solve::{
     OpDispatch, Propagation, ResolvedDeclKind,
     components::{AdtId, DecId, FnHeader, Ty},
 };
+use std::borrow::Borrow;
 
 // per-kind worker -- mirrors `Solve`. source location is ambient on `Ir.current_loc`,
 // set by `Lower for Expr` / `Ir::stmt` / `Ir::pattern` before dispatch.
@@ -33,6 +34,69 @@ pub(crate) trait Lower {
 }
 
 impl Ir {
+    /// Allocate the bodies that lowering the shipped prefix's items always
+    /// allocates, without lowering their contents or any entry statements.
+    /// The program still lowers in its ordinary source order afterward; this
+    /// pass only fixes std body ids before user bodies begin. Lazy native
+    /// and multi trampolines are deliberately not reserved: whether they
+    /// exist is input-dependent, so they stay outside the stable prefix.
+    pub fn reserve_item_bodies<S: Borrow<Stmt>>(&mut self, stmts: &[S]) {
+        for stmt in stmts {
+            match stmt.borrow().kind() {
+                StmtKind::Item(item) => self.reserve_item_body(item),
+                StmtKind::Let(s) => self.reserve_entry_pattern(&s.left),
+                _ => {}
+            }
+        }
+    }
+
+    fn reserve_entry_pattern(&mut self, pat: &parse::components::Pat) {
+        for leaf in pat.bound_leaves() {
+            if let Some(&dec) = self.resolutions.node_decs.get(&leaf.id()) {
+                self.local_in(dec, BodyId::ZERO);
+            }
+        }
+    }
+
+    fn reserve_item_body(&mut self, item: &parse::Item) {
+        match item.kind() {
+            parse::ItemKind::Function(f) if is_generic_law(&f.name.lexeme) => {}
+            parse::ItemKind::Function(_) => {
+                self.item_body_for(self.node_dec(item.id()));
+            }
+            parse::ItemKind::Const(con) => {
+                if let Some(&dec) = self.resolutions.node_decs.get(&item.id()) {
+                    self.local_in(dec, BodyId::ZERO);
+                }
+                self.reserve_entry_pattern(&con.left);
+            }
+            parse::ItemKind::Tests(tests) => {
+                for case in &tests.cases {
+                    self.item_body_for(self.node_dec(case.id));
+                }
+            }
+            parse::ItemKind::Impl(imp) => {
+                for inner in &imp.items {
+                    if matches!(inner.kind(), parse::ItemKind::Function(_)) {
+                        self.item_body_for(self.node_dec(inner.id()));
+                    }
+                }
+            }
+            parse::ItemKind::Pact(pact) => {
+                for inner in &pact.items {
+                    if let parse::PactItem::Fn {
+                        default: Some(body),
+                        ..
+                    } = inner
+                    {
+                        self.item_body_for(self.node_dec(body.id()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn stmt(&mut self, stmt: &Stmt) -> Option<()> {
         self.stmt_depth += 1;
         let done = self.stmt_at(stmt);

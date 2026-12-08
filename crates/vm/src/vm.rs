@@ -5521,11 +5521,7 @@ impl Vm {
             .iter()
             .flat_map(|ast| ast.stmts())
             .collect();
-        let user_stmts: Vec<_> = loaded
-            .asts
-            .iter()
-            .flat_map(|ast| ast.stmts())
-            .collect();
+        let user_stmts: Vec<_> = loaded.asts.iter().flat_map(|ast| ast.stmts()).collect();
         let sources = loaded.sources;
         let warnings = loaded.warnings;
         let resolutions = Resolutions::from(loaded.solver);
@@ -5558,13 +5554,16 @@ impl Vm {
             resolutions,
             library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
         );
-        // The shipped prefix lowers first, just as it solved first: std body
-        // ids are then stable across edits, which is what inline checkpointing
-        // keys on. The boundary is one past the last std body.
+        // Reserve the shipped prefix's unconditional item bodies before any
+        // user body can allocate: std body ids are then stable across edits,
+        // which is what inline checkpointing keys on. The entry still lowers
+        // in the ordinary user-then-shipped source order; reserving only fixes
+        // body numbering and must not reorder execution.
         ir.checkpoint_key = Some(library.fingerprint());
-        ir.lower(&std_stmts);
+        ir.reserve_item_bodies(&std_stmts);
         ir.std_body_end = Some(ir.bodies.len());
-        ir.lower(&user_stmts);
+        let stmts: Vec<_> = user_stmts.into_iter().chain(std_stmts).collect();
+        ir.lower(&stmts);
         // `std::debug` reads the call stack, so a body that calls into it
         // must keep a frame of its own: the optimizer leaves it un-inlined
         let frame_natives = library.natives().filter_map(|(id, e)| match e {

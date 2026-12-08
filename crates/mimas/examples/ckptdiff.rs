@@ -21,18 +21,18 @@ fn compile_with(
     checkpoint_cache: bool,
 ) -> (Program, usize, Vec<String>) {
     let loaded = prepared.solve([("page", src)]);
-    assert!(loaded.errors.is_empty(), "compile errors: {:?}", loaded.errors);
+    assert!(
+        loaded.errors.is_empty(),
+        "compile errors: {:?}",
+        loaded.errors
+    );
     let warnings = loaded.warnings.len();
     let std_stmts: Vec<_> = loaded
         .shipped_asts
         .iter()
         .flat_map(|ast| ast.stmts())
         .collect();
-    let user_stmts: Vec<_> = loaded
-        .asts
-        .iter()
-        .flat_map(|ast| ast.stmts())
-        .collect();
+    let user_stmts: Vec<_> = loaded.asts.iter().flat_map(|ast| ast.stmts()).collect();
     let resolutions = Resolutions::from(loaded.solver);
     let mut fx: Vec<String> = resolutions
         .script_effects
@@ -45,9 +45,10 @@ fn compile_with(
         library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
     );
     ir.checkpoint_key = Some(library.fingerprint());
-    ir.lower(&std_stmts);
+    ir.reserve_item_bodies(&std_stmts);
     ir.std_body_end = Some(ir.bodies.len());
-    ir.lower(&user_stmts);
+    let stmts: Vec<_> = user_stmts.into_iter().chain(std_stmts).collect();
+    ir.lower(&stmts);
     let frame_natives = library.natives().filter_map(|(id, entry)| match entry {
         ApiEntry::Function(f)
             if f.module.first().is_some_and(|m| m == "std")
@@ -69,19 +70,38 @@ fn compile_with(
     (program, warnings, fx)
 }
 
-fn assert_same(label: &str, cached: &(Program, usize, Vec<String>), fresh: &(Program, usize, Vec<String>)) {
+fn assert_same(
+    label: &str,
+    cached: &(Program, usize, Vec<String>),
+    fresh: &(Program, usize, Vec<String>),
+) {
     let (cp, cw, cf) = cached;
     let (fp, fw, ff) = fresh;
     assert_eq!(cp.bytes, fp.bytes, "{label}: emitted bytes differ");
-    assert_eq!(cp.chunks.len(), fp.chunks.len(), "{label}: chunk count differs");
-    assert_eq!(cp.signatures.len(), fp.signatures.len(), "{label}: signature count differs");
+    assert_eq!(
+        cp.chunks.len(),
+        fp.chunks.len(),
+        "{label}: chunk count differs"
+    );
+    assert_eq!(
+        cp.signatures.len(),
+        fp.signatures.len(),
+        "{label}: signature count differs"
+    );
     assert_eq!(cp.tests, fp.tests, "{label}: test list differs");
     assert_eq!(cw, fw, "{label}: warning count differs");
     assert_eq!(cf, ff, "{label}: script effects differ");
-    println!("DIFF {label}: identical ({} bytes, {} bodies)", cp.bytes.len(), cp.chunks.len());
+    println!(
+        "DIFF {label}: identical ({} bytes, {} bodies)",
+        cp.bytes.len(),
+        cp.chunks.len()
+    );
 }
 
 fn main() {
+    // The checkpoint remains opt-in while lazy body identity is unresolved;
+    // this harness is exactly the opt-in differential test.
+    std::env::set_var("MIMAS_CHECKPOINT", "1");
     let mut probe = Vm::new();
     let lib = probe.install_library(library::std);
     let prepared = Prepared::new(&lib).expect("std prepares");
@@ -131,6 +151,8 @@ fn main() {
         let fresh = compile_with(&fresh_prepared, &lib, src, false);
         let fresh_t = f0.elapsed();
         assert_same(label, &cached, &fresh);
-        println!("TIME {label}: checkpoint-compile {cached_t:?}, fresh-prepare-and-compile {fresh_t:?}");
+        println!(
+            "TIME {label}: checkpoint-compile {cached_t:?}, fresh-prepare-and-compile {fresh_t:?}"
+        );
     }
 }
