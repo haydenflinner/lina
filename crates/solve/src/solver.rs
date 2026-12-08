@@ -112,7 +112,7 @@ pub(crate) struct UserFnGrades {
 #[derive(Clone)]
 pub struct Solver {
     pub(crate) decs: IdVec<DecId, Dec>,
-    pub(crate) adts: IdVec<AdtId, Adt>,
+    pub(crate) adts: Shared<IdVec<AdtId, Adt>>,
     pub(crate) pacts: Shared<IdVec<PactId, shared::Pact>>,
     pub(crate) pact_impls: Shared<FxHashSet<(PactId, AdtId)>>,
     pub(crate) pact_members: Shared<FxHashMap<(PactId, String), DecId>>,
@@ -610,7 +610,7 @@ impl Solver {
             vids: IdVec::new(),
             subs: IdVec::new(),
             decs: IdVec::new(),
-            adts: IdVec::new(),
+            adts: Shared::default(),
             pacts: Shared::new(IdVec::new()),
             pact_impls: Shared::default(),
             pact_members: Shared::default(),
