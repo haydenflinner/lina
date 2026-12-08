@@ -1207,6 +1207,7 @@ impl<'s> Parser<'s> {
                 // `#[consumes(param, …)]` is a resource contract on a user
                 // fn. The checker reads it from the hoisted signature; it is
                 // not a reflection mark.
+                // r[impl mimas.consumes.user-fn]
                 "consumes" => {
                     if seen_consumes {
                         self.error(DuplicateAttribute {
@@ -1277,6 +1278,7 @@ impl<'s> Parser<'s> {
                 }
                 // `#[must_use]` mirrors the native annotation: a bare call
                 // statement discarding the result warns.
+                // r[impl mimas.consumes.user-must-use]
                 "must_use" => {
                     if seen_must_use {
                         self.error(DuplicateAttribute {

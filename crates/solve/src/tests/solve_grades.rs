@@ -718,6 +718,14 @@ fn rebirth_of_one_name_reborns_direct_aliases() {
     run("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); ch = 2; same }");
 }
 
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn function_value_rebind_keeps_the_consumption_contract() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let close2 = close; close2(ch); ch }").unwrap();
+    assert!(e.contains("`ch` was consumed by `close`"), "{e}");
+}
+
 // r[verify mimas.consumes.protocol]
 #[test]
 fn state_indexed_protocol_accepts_the_valid_transition() {

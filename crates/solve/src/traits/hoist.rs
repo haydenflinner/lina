@@ -1089,6 +1089,7 @@ impl Hoist for Const {
 /// `#[consumes]`/`#[must_use]` attributes into the solver table the grades pass
 /// checks. Positions are the signature's own (`self` is slot 0), so a method's
 /// receiver can consume independently of its ordinary arguments.
+/// r[impl mimas.consumes.user-method]
 fn record_user_fn_grades(
     solver: &mut Solver,
     dec: crate::components::DecId,

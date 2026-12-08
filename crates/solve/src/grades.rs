@@ -1664,6 +1664,7 @@ impl<'a> Pass<'a> {
     /// Record a whole-value rebind (`let y = x` or `y = x`) as an alias
     /// edge. Only a bare source name is a whole-cell copy; field and index
     /// projections need path-sensitive aliasing this slice does not claim.
+    /// r[impl mimas.consumes.alias]
     fn note_alias(&mut self, targets: &[DecId], value: &Expr) {
         let [target] = targets else {
             return;
@@ -1702,6 +1703,20 @@ impl<'a> Pass<'a> {
             }
         }
         out
+    }
+
+    /// The dec that supplies a callee's user-facing grade contract. A
+    /// direct function-value rebind (`let close2 = close`) is visible to
+    /// this walk as an alias; following it keeps the contract attached
+    /// instead of making the rebind a consumption bypass.
+    fn graded_callee(&self, callee: Option<DecId>) -> Option<DecId> {
+        let dec = callee?;
+        if self.solver.user_fn_grades.contains_key(&dec) {
+            return Some(dec);
+        }
+        self.alias_closure(dec)
+            .into_iter()
+            .find(|d| self.solver.user_fn_grades.contains_key(d))
     }
 
     /// A `#[consumes]` slot took `arg`. Kills the named region of the binding's
@@ -2042,9 +2057,8 @@ impl<'a> Pass<'a> {
                         .get(&dec)
                         .is_some_and(|binding| binding.sig.must_use)
                         || self
-                            .solver
-                            .user_fn_grades
-                            .get(&dec)
+                            .graded_callee(Some(dec))
+                            .and_then(|d| self.solver.user_fn_grades.get(&d))
                             .is_some_and(|grades| grades.must_use))
                 {
                     self.warnings.push(
@@ -2304,8 +2318,11 @@ impl<'a> Pass<'a> {
                 // A user `#[consumes]` contract is keyed by the callee dec.
                 // Its positions count `self` as slot 0, while `arguments` never
                 // do -- hence the receiver offset below.
-                let user = callee.and_then(|d| self.solver.user_fn_grades.get(&d));
-                let callee_name = callee
+                // r[impl mimas.consumes.user-fn]
+                let graded = self.graded_callee(callee);
+                let user = graded.and_then(|d| self.solver.user_fn_grades.get(&d));
+                let callee_name = graded
+                    .or(callee)
                     .map(|d| self.solver.decs[d].name.clone())
                     .unwrap_or_default();
                 // arg eval is left-to-right: a consuming slot kills the binding before
