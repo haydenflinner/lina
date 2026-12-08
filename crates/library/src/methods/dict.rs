@@ -8,6 +8,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(len);
     api.add_method(is_empty);
     api.add_method(contains_key);
+    api.add_method(get);
     api.add_method(insert);
     api.add_method(remove);
     api.add_method(pairs);
@@ -52,6 +53,12 @@ fn len(d: &DictMap<'gc>) -> usize {
 /// ```
 fn contains_key<'gc>(d: &DictMap<'gc>, key: anon::K<'gc>) -> bool {
     d.contains(key.0)
+}
+
+#[native]
+/// Returns the value for `key`, or `null` if the key is not in the dictionary.
+fn get<'gc>(d: &DictMap<'gc, anon::T<'gc>>, key: anon::K<'gc>) -> Option<anon::T<'gc>> {
+    d.get_key(key.0).copied()
 }
 
 #[native]
