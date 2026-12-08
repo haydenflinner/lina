@@ -1204,6 +1204,24 @@ impl Emit for Call {
                 let native_id = native;
                 let body = (native_id.is_none()).then(|| ir.item_body_for(dec));
                 let defaults = dec_defaults(ir, Some(dec));
+
+                if *access_kind != AccessKind::Option
+                    && !left.taints_chain()
+                    && ir.resolutions.self_place_mints.get(&id).is_none()
+                    && let Some(consumer) =
+                        native_id.and_then(|nid| ir.intrinsics.get(&nid).copied())
+                    && let Some(fused) = try_emit_fused_pipeline(
+                        ir,
+                        consumer,
+                        left,
+                        &fn_ty,
+                        &defaults,
+                        &self.arguments,
+                    )
+                {
+                    return fused;
+                }
+
                 // `inout self` lends the receiver's slot: arg-0 is the place
                 // descriptor minted at solve, not the receiver's value.
                 // r[impl mimas.inout.self]
@@ -3094,6 +3112,515 @@ fn emit_array_walk(
     ir.current().jump(exit);
 
     exit
+}
+
+/// `MIMAS_FUSE=0` disables array pipeline fusion for A/B benchmarking.
+fn fusion_enabled() -> bool {
+    std::env::var("MIMAS_FUSE").map_or(true, |v| v != "0")
+}
+
+fn is_fusible_consumer(i: api::Intrinsic) -> bool {
+    matches!(
+        i,
+        api::Intrinsic::Map
+            | api::Intrinsic::Filter
+            | api::Intrinsic::Fold
+            | api::Intrinsic::FoldI
+            | api::Intrinsic::Find
+            | api::Intrinsic::Any
+            | api::Intrinsic::All
+            | api::Intrinsic::FlatMap
+            | api::Intrinsic::MapI
+    )
+}
+
+enum StreamSource<'a> {
+    Array(&'a Expr),
+    Zip(&'a Expr, &'a Expr),
+}
+
+enum StreamStageAst<'a> {
+    Map(&'a Expr),
+    Filter(&'a Expr),
+    MapI(&'a Expr),
+    FlatMap(&'a Expr),
+}
+
+enum LoweredStage {
+    Map(InstId),
+    Filter(InstId),
+    MapI(InstId, Local),
+    FlatMap(InstId),
+}
+
+/// Peel chained pure array producers (`map`, `filter`, `mapi`, `flat_map`,
+/// `zip`) off a receiver expression, returning the innermost source and the
+/// producer stages in evaluation order (innermost first).
+fn peel_stream_chain<'a>(
+    ir: &Ir,
+    mut expr: &'a Expr,
+) -> (StreamSource<'a>, Vec<StreamStageAst<'a>>) {
+    let mut rev_stages = Vec::new();
+    loop {
+        let ExprKind::Call(call) = expr.kind() else {
+            break;
+        };
+        let ExprKind::Access(Access::Dot {
+            left,
+            right,
+            kind: AccessKind::Direct,
+        }) = call.left.kind()
+        else {
+            break;
+        };
+        if left.taints_chain()
+            || ir.resolutions.self_place_mints.contains_key(&expr.id())
+            || call.arguments.len() != 1
+            || call.arguments[0].name.is_some()
+        {
+            break;
+        }
+        let Some(&dec) = ir.resolutions.node_decs.get(&call.left.id()) else {
+            break;
+        };
+        let ResolvedDeclKind::Item {
+            native: Some(nid),
+            takes_self: true,
+            ..
+        } = ir.resolutions.decs[dec].kind
+        else {
+            break;
+        };
+        match ir.intrinsics.get(&nid).copied() {
+            Some(api::Intrinsic::Map) => {
+                rev_stages.push(StreamStageAst::Map(&call.arguments[0].value));
+                expr = left;
+            }
+            Some(api::Intrinsic::Filter) => {
+                rev_stages.push(StreamStageAst::Filter(&call.arguments[0].value));
+                expr = left;
+            }
+            Some(api::Intrinsic::MapI) => {
+                rev_stages.push(StreamStageAst::MapI(&call.arguments[0].value));
+                expr = left;
+            }
+            Some(api::Intrinsic::FlatMap) => {
+                rev_stages.push(StreamStageAst::FlatMap(&call.arguments[0].value));
+                expr = left;
+            }
+            None if right.as_ident().is_some_and(|i| i.lexeme == "zip")
+                && matches!(
+                    ir.resolutions.node_tys.get(&left.id()),
+                    Some(Ty::Array(_, _))
+                )
+                && matches!(
+                    ir.resolutions.node_tys.get(&call.arguments[0].value.id()),
+                    Some(Ty::Array(_, _))
+                ) =>
+            {
+                rev_stages.reverse();
+                return (
+                    StreamSource::Zip(left, &call.arguments[0].value),
+                    rev_stages,
+                );
+            }
+            _ => break,
+        }
+    }
+    rev_stages.reverse();
+    (StreamSource::Array(expr), rev_stages)
+}
+
+fn emit_zip_walk(
+    ir: &mut Ir,
+    a: InstId,
+    b: InstId,
+    per_elem: impl FnOnce(&mut Ir, InstId, BlockId),
+) -> BlockId {
+    let header = ir.push_block("zip_header");
+    let latch = ir.push_block("zip_latch");
+    let empty = ir.push_block("zip_empty");
+    let exit = ir.push_block("zip_exit");
+    let use_b = ir.push_block("zip_use_b");
+    let check_enter = ir.push_block("zip_enter");
+
+    let bound_loc = ir.synthetic_local("$zip_bound");
+    let len_a = ir.current().len(a);
+    let len_b = ir.current().len(b);
+    ir.current().set_local(bound_loc, len_a);
+    let b_lt_a = ir
+        .current()
+        .bin(BinOp::LessThan, len_b, len_a, OperandKind::Int);
+    ir.current().jump_if_false(b_lt_a, check_enter);
+    ir.current().jump(use_b);
+
+    ir.target(use_b);
+    ir.current().set_local(bound_loc, len_b);
+    ir.current().jump(check_enter);
+
+    ir.target(check_enter);
+    let idx = ir.synthetic_local("$zip_idx");
+    let zero = ir.current().constant(0);
+    ir.current().set_local(idx, zero);
+    let bound = ir.current().get_local(bound_loc);
+    let entered = ir
+        .current()
+        .bin(BinOp::LessThan, zero, bound, OperandKind::Int);
+    ir.current().jump_if_false(entered, empty);
+    ir.current().jump(header);
+
+    ir.target(empty);
+    ir.current().jump(exit);
+
+    ir.target(header);
+    let i = ir.current().get_local(idx);
+    let ea = ir.current().get_index(a, i, AccessKind::Direct);
+    let eb = ir.current().get_index(b, i, AccessKind::Direct);
+    let pair = ir.current().new_array();
+    ir.current().push(pair, ea);
+    ir.current().push(pair, eb);
+    per_elem(ir, pair, latch);
+    let capped = matches!(
+        ir.current_body()
+            .current_stream()
+            .last()
+            .map(|iid| &ir.current_body().instructions[*iid]),
+        Some(Inst::Jump { .. })
+    );
+    if !capped {
+        ir.current().jump(latch);
+    }
+
+    ir.target(latch);
+    let i = ir.current().get_local(idx);
+    ir.current().for_next(i, bound, header);
+    ir.current().jump(exit);
+
+    exit
+}
+
+fn emit_stream_stages(
+    stages: &[LoweredStage],
+    ir: &mut Ir,
+    elem: InstId,
+    latch: BlockId,
+    consume: &mut dyn FnMut(&mut Ir, InstId, BlockId),
+) {
+    let Some((first, rest)) = stages.split_first() else {
+        consume(ir, elem, latch);
+        return;
+    };
+    match *first {
+        LoweredStage::Map(f) => {
+            let mapped = ir.current().call(f, vec![elem]);
+            emit_stream_stages(rest, ir, mapped, latch, consume);
+        }
+        LoweredStage::Filter(pred) => {
+            let keep = ir.current().call(pred, vec![elem]);
+            let pass = ir.push_block("fuse_pass");
+            ir.current().jump_if_false(keep, latch);
+            ir.current().jump(pass);
+            ir.target(pass);
+            emit_stream_stages(rest, ir, elem, latch, consume);
+        }
+        LoweredStage::MapI(f, idx_loc) => {
+            let i = ir.current().get_local(idx_loc);
+            let mapped = ir.current().call(f, vec![i, elem]);
+            let i2 = ir.current().get_local(idx_loc);
+            let one = ir.current().constant(1);
+            let next_i = ir.current().bin(BinOp::Add, i2, one, OperandKind::Int);
+            ir.current().set_local(idx_loc, next_i);
+            emit_stream_stages(rest, ir, mapped, latch, consume);
+        }
+        LoweredStage::FlatMap(f) => {
+            let inner = ir.current().call(f, vec![elem]);
+            let inner_exit = emit_array_walk(ir, inner, |ir, ielem, _ii, inner_latch| {
+                emit_stream_stages(rest, ir, ielem, inner_latch, consume);
+            });
+            ir.target(inner_exit);
+        }
+    }
+}
+
+/// Fuse a chain of array producers (`map`/`filter`/`mapi`/`flat_map`/`zip`)
+/// directly into a consuming higher-order array intrinsic (`fold`/`foldi`/
+/// `find`/`any`/`all`/`map`/`filter`/`flat_map`/`mapi`) with zero intermediate
+/// array allocations. Returns `None` when there is nothing to fuse.
+fn try_emit_fused_pipeline(
+    ir: &mut Ir,
+    consumer: api::Intrinsic,
+    receiver: &Expr,
+    fn_ty: &FnHeader,
+    defaults: &[Option<parse::Literal>],
+    arguments: &[parse::Argument],
+) -> Option<Option<InstId>> {
+    if !fusion_enabled() || !is_fusible_consumer(consumer) {
+        return None;
+    }
+    let (source, ast_stages) = peel_stream_chain(ir, receiver);
+    if ast_stages.is_empty() && matches!(source, StreamSource::Array(_)) {
+        return None;
+    }
+
+    // Lower source, stage closures, and consumer arguments once before the
+    // fused loop in left-to-right source order.
+    let lowered_source = match source {
+        StreamSource::Array(e) => match e.lower(ir) {
+            Some(v) => Ok(v),
+            None => return Some(None),
+        },
+        StreamSource::Zip(a, b) => {
+            let Some(va) = a.lower(ir) else {
+                return Some(None);
+            };
+            let Some(vb) = b.lower(ir) else {
+                return Some(None);
+            };
+            Err((va, vb))
+        }
+    };
+
+    let mut stages = Vec::with_capacity(ast_stages.len());
+    for st in ast_stages {
+        match st {
+            StreamStageAst::Map(f) => {
+                let Some(fv) = f.lower(ir) else {
+                    return Some(None);
+                };
+                stages.push(LoweredStage::Map(fv));
+            }
+            StreamStageAst::Filter(p) => {
+                let Some(pv) = p.lower(ir) else {
+                    return Some(None);
+                };
+                stages.push(LoweredStage::Filter(pv));
+            }
+            StreamStageAst::MapI(f) => {
+                let Some(fv) = f.lower(ir) else {
+                    return Some(None);
+                };
+                let idx_loc = ir.synthetic_local("$fuse_mapi_idx");
+                let zero = ir.current().constant(0);
+                ir.current().set_local(idx_loc, zero);
+                stages.push(LoweredStage::MapI(fv, idx_loc));
+            }
+            StreamStageAst::FlatMap(f) => {
+                let Some(fv) = f.lower(ir) else {
+                    return Some(None);
+                };
+                stages.push(LoweredStage::FlatMap(fv));
+            }
+        }
+    }
+
+    // Lower consumer's non-self arguments respecting named arguments and defaults.
+    // Native array methods have `is_method == false` so `fn_ty.parameters` holds
+    // only the non-self arguments (slots 0..param_count); Mimas-defined methods
+    // put `self` at slot 0.
+    let start = fn_ty.is_method as usize;
+    let param_count = fn_ty.parameters.len();
+    let mut slots: Vec<Option<InstId>> = vec![None; param_count];
+    let mut cursor = start;
+    for arg in arguments {
+        let slot = match &arg.name {
+            Some(name) => fn_ty
+                .parameters
+                .iter()
+                .position(|p| p.name.as_deref() == Some(name.lexeme.as_str()))
+                .expect("solver validated this named arg maps to a slot"),
+            None => {
+                let s = cursor;
+                cursor += 1;
+                s
+            }
+        };
+        let Some(v) = arg.value.lower(ir) else {
+            return Some(None);
+        };
+        slots[slot] = Some(v);
+    }
+    let cargs: Vec<InstId> = (start..param_count)
+        .map(|i| match slots[i] {
+            Some(inst) => inst,
+            None => {
+                let lit = defaults
+                    .get(i)
+                    .cloned()
+                    .flatten()
+                    .unwrap_or(parse::Literal::Null);
+                let constant = Constant::from_literal(ir, lit);
+                ir.current().constant(constant)
+            }
+        })
+        .collect();
+
+    let run_walk = |ir: &mut Ir, consume: &mut dyn FnMut(&mut Ir, InstId, BlockId)| -> BlockId {
+        match lowered_source {
+            Ok(arr) => emit_array_walk(ir, arr, |ir, elem, _i, latch| {
+                emit_stream_stages(&stages, ir, elem, latch, consume);
+            }),
+            Err((a, b)) => emit_zip_walk(ir, a, b, |ir, pair, latch| {
+                emit_stream_stages(&stages, ir, pair, latch, consume);
+            }),
+        }
+    };
+
+    let result = match consumer {
+        api::Intrinsic::Map => {
+            let out = ir.current().new_array();
+            let f = cargs[0];
+            let exit = run_walk(ir, &mut |ir, elem, _latch| {
+                let mapped = ir.current().call(f, vec![elem]);
+                ir.current().push(out, mapped);
+            });
+            ir.target(exit);
+            out
+        }
+        api::Intrinsic::Filter => {
+            let out = ir.current().new_array();
+            let pred = cargs[0];
+            let exit = run_walk(ir, &mut |ir, elem, latch| {
+                let keep = ir.current().call(pred, vec![elem]);
+                ir.current().jump_if_false(keep, latch);
+                ir.current().push(out, elem);
+            });
+            ir.target(exit);
+            out
+        }
+        api::Intrinsic::Fold => {
+            let acc = ir.synthetic_local("$fold_acc");
+            ir.current().set_local(acc, cargs[0]);
+            let f = cargs[1];
+            let exit = run_walk(ir, &mut |ir, elem, _latch| {
+                let cur = ir.current().get_local(acc);
+                let next = ir.current().call(f, vec![cur, elem]);
+                ir.current().set_local(acc, next);
+            });
+            ir.target(exit);
+            ir.current().get_local(acc)
+        }
+        api::Intrinsic::FoldI => {
+            let acc = ir.synthetic_local("$fold_acc");
+            ir.current().set_local(acc, cargs[0]);
+            let fidx = ir.synthetic_local("$fuse_foldi_idx");
+            let zero = ir.current().constant(0);
+            ir.current().set_local(fidx, zero);
+            let f = cargs[1];
+            let exit = run_walk(ir, &mut |ir, elem, _latch| {
+                let i = ir.current().get_local(fidx);
+                let cur = ir.current().get_local(acc);
+                let next = ir.current().call(f, vec![i, cur, elem]);
+                ir.current().set_local(acc, next);
+                let i2 = ir.current().get_local(fidx);
+                let one = ir.current().constant(1);
+                let next_i = ir.current().bin(BinOp::Add, i2, one, OperandKind::Int);
+                ir.current().set_local(fidx, next_i);
+            });
+            ir.target(exit);
+            ir.current().get_local(acc)
+        }
+        api::Intrinsic::MapI => {
+            let out = ir.current().new_array();
+            let midx = ir.synthetic_local("$fuse_c_mapi_idx");
+            let zero = ir.current().constant(0);
+            ir.current().set_local(midx, zero);
+            let f = cargs[0];
+            let exit = run_walk(ir, &mut |ir, elem, _latch| {
+                let i = ir.current().get_local(midx);
+                let mapped = ir.current().call(f, vec![i, elem]);
+                ir.current().push(out, mapped);
+                let i2 = ir.current().get_local(midx);
+                let one = ir.current().constant(1);
+                let next_i = ir.current().bin(BinOp::Add, i2, one, OperandKind::Int);
+                ir.current().set_local(midx, next_i);
+            });
+            ir.target(exit);
+            out
+        }
+        api::Intrinsic::FlatMap => {
+            let out = ir.current().new_array();
+            let f = cargs[0];
+            let exit = run_walk(ir, &mut |ir, elem, _latch| {
+                let inner = ir.current().call(f, vec![elem]);
+                let inner_exit = emit_array_walk(ir, inner, |ir, ielem, _ii, _ilatch| {
+                    ir.current().push(out, ielem);
+                });
+                ir.target(inner_exit);
+            });
+            ir.target(exit);
+            out
+        }
+        api::Intrinsic::Find => {
+            let merge = ir.push_block("find_merge");
+            let mut branches = Vec::new();
+            let pred = cargs[0];
+            let exit = run_walk(ir, &mut |ir, elem, latch| {
+                let hit = ir.current().call(pred, vec![elem]);
+                let found = ir.push_block("find_hit");
+                ir.current().jump_if_false(hit, latch);
+                ir.current().jump(found);
+                ir.target(found);
+                let end = ir.current_block_id();
+                ir.current().jump(merge);
+                branches.push((end, elem));
+            });
+            ir.target(exit);
+            let null = ir.current().constant(Constant::Null);
+            let end = ir.current_block_id();
+            ir.current().jump(merge);
+            branches.push((end, null));
+            merge_branches(ir, merge, branches)
+                .expect("find always emits hit and exhausted edges")
+        }
+        api::Intrinsic::Any => {
+            let merge = ir.push_block("any_merge");
+            let mut branches = Vec::new();
+            let pred = cargs[0];
+            let exit = run_walk(ir, &mut |ir, elem, latch| {
+                let hit = ir.current().call(pred, vec![elem]);
+                let found = ir.push_block("any_hit");
+                ir.current().jump_if_false(hit, latch);
+                ir.current().jump(found);
+                ir.target(found);
+                let yes = ir.current().constant(true);
+                let end = ir.current_block_id();
+                ir.current().jump(merge);
+                branches.push((end, yes));
+            });
+            ir.target(exit);
+            let no = ir.current().constant(false);
+            let end = ir.current_block_id();
+            ir.current().jump(merge);
+            branches.push((end, no));
+            merge_branches(ir, merge, branches)
+                .expect("any always emits hit and exhausted edges")
+        }
+        api::Intrinsic::All => {
+            let miss = ir.push_block("all_miss");
+            let merge = ir.push_block("all_merge");
+            let mut branches = Vec::new();
+            let pred = cargs[0];
+            let exit = run_walk(ir, &mut |ir, elem, _latch| {
+                let ok = ir.current().call(pred, vec![elem]);
+                ir.current().jump_if_false(ok, miss);
+            });
+            ir.target(miss);
+            let no = ir.current().constant(false);
+            let end = ir.current_block_id();
+            ir.current().jump(merge);
+            branches.push((end, no));
+            ir.target(exit);
+            let yes = ir.current().constant(true);
+            let end = ir.current_block_id();
+            ir.current().jump(merge);
+            branches.push((end, yes));
+            merge_branches(ir, merge, branches)
+                .expect("all always emits miss and exhausted edges")
+        }
+        _ => unreachable!("is_fusible_consumer checked above"),
+    };
+
+    Some(Some(result))
 }
 
 fn loop_result(ir: &mut Ir, exit: BlockId, branches: Vec<(BlockId, InstId)>) -> Option<InstId> {

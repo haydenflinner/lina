@@ -85,6 +85,7 @@ mod show_runtime;
 mod short_circuit;
 mod std_fs;
 mod str;
+mod stream_fusion;
 mod structs;
 mod subscript_fuzz;
 mod subscripts;
