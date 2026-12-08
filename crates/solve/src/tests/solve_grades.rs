@@ -641,6 +641,127 @@ fn non_must_use_discard_is_quiet() {
     assert!(w.is_empty(), "{w:?}");
 }
 
+// ---- user-facing `#[consumes]` / `#[must_use]` contracts
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn user_fn_use_after_consume_errors() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; close(ch); ch }").unwrap();
+    assert!(e.contains("`ch` was consumed by `close`"), "{e}");
+}
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn user_fn_valid_consume_is_fine() {
+    let _t = TestResetter;
+    run("#[consumes(ch)] fn close(ch) {} fn f() { let ch = 1; close(ch); }");
+}
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn user_fn_consume_branch_poisons_join() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f(c: bool) -> int { let ch = 1; if c { close(ch); }; ch }").unwrap();
+    assert!(e.contains("consumed"), "{e}");
+}
+
+// r[verify mimas.consumes.user-method]
+#[test]
+fn user_method_can_consume_receiver() {
+    let _t = TestResetter;
+    let e = err("struct H { id: int } impl H { #[consumes(self)] fn finish(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
+    assert!(e.contains("`h` was consumed by `finish`"), "{e}");
+}
+
+// r[verify mimas.consumes.user-method]
+#[test]
+fn user_method_consumption_offsets_arguments_after_self() {
+    let _t = TestResetter;
+    let e = err("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); b.id }").unwrap();
+    assert!(e.contains("`b` was consumed by `absorb`"), "{e}");
+    // `other` is slot 1, so consuming it leaves the receiver itself live.
+    run("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); a.id }");
+}
+
+// r[verify mimas.consumes.user-must-use]
+#[test]
+fn user_must_use_result_discard_warns() {
+    let _t = TestResetter;
+    let w = warns("#[must_use] fn reply() -> int { 1 } fn f() { reply(); }");
+    assert_eq!(
+        w,
+        ["the result of `reply` is `must_use` and can't be discarded"]
+    );
+}
+
+// r[verify mimas.consumes.user-must-use]
+#[test]
+fn user_must_use_result_bound_is_quiet() {
+    let _t = TestResetter;
+    let w = warns("#[must_use] fn reply() -> int { 1 } fn f() { let _x = reply(); }");
+    assert!(w.is_empty(), "{w:?}");
+}
+
+// r[verify mimas.consumes.alias]
+#[test]
+fn consuming_one_name_consumes_direct_aliases() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); same }").unwrap();
+    assert!(e.contains("`same` was consumed by `close`"), "{e}");
+}
+
+// r[verify mimas.consumes.alias]
+#[test]
+fn rebirth_of_one_name_reborns_direct_aliases() {
+    let _t = TestResetter;
+    run("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); ch = 2; same }");
+}
+
+// r[verify mimas.consumes.user-fn]
+#[test]
+fn function_value_rebind_keeps_the_consumption_contract() {
+    let _t = TestResetter;
+    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let close2 = close; close2(ch); ch }").unwrap();
+    assert!(e.contains("`ch` was consumed by `close`"), "{e}");
+}
+
+// r[verify mimas.consumes.pact]
+#[test]
+fn pact_dispatch_conservatively_takes_impl_consumption() {
+    let _t = TestResetter;
+    let e = err("pact Finish { fn finish(self); } struct H { id: int } impl Finish for H { #[consumes(self)] fn finish(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
+    assert!(e.contains("`h` was consumed by `finish`"), "{e}");
+}
+
+// r[verify mimas.consumes.protocol]
+#[test]
+fn state_indexed_protocol_accepts_the_valid_transition() {
+    let _t = TestResetter;
+    run(
+        "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          #[consumes(a)] fn finish(a: Artifact<Ready>) -> Artifact<Done> { Artifact { id = a.id, state = Done {} } }          fn f() -> int { let a = start(1); let d = finish(a); d.id }",
+    );
+}
+
+// r[verify mimas.consumes.protocol]
+#[test]
+fn state_indexed_protocol_rejects_reconsumption_and_wrong_state() {
+    let _t = TestResetter;
+    let src = "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          #[consumes(a)] fn finish(a: Artifact<Ready>) -> Artifact<Done> { Artifact { id = a.id, state = Done {} } } ";
+    let e = err(&format!(
+        "{src} fn f() {{ let a = start(1); finish(a); finish(a); }}"
+    ))
+    .unwrap();
+    assert!(e.contains("consumed"), "{e}");
+    // Even before the consumption checker runs, `Done` is not `Ready`:
+    // the state parameter is part of the type.
+    let e = err(&format!(
+        "{src} fn f() {{ let a = start(1); let d = finish(a); finish(d); }}"
+    ))
+    .unwrap();
+    assert!(!e.is_empty(), "{e}");
+}
+
 #[test]
 fn while_counter_increment_is_live() {
     let _t = TestResetter;
@@ -1189,4 +1310,104 @@ fn handing_a_loop_an_outer_collection_still_warns() {
          }",
     );
     assert!(w.iter().any(|m| m.contains("poly") && m.contains("iterates too")), "{w:?}");
+}
+
+// ---- phase-one exact-use grades
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_once_positive() {
+    let _t = TestResetter;
+    run("#[grade(x, \"1\")]
+fn once(x: int) -> int { x + 1 }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_context_addition_positive() {
+    let _t = TestResetter;
+    run("#[grade(x, \"2\")]
+fn copy2(x: int) -> (int, int) { (x, x) }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_counterexample_names_budget_and_observed() {
+    let _t = TestResetter;
+    let e = err("#[grade(x, \"1\")]
+fn twice(x: int) -> int { x + x }")
+    .unwrap();
+    assert!(e.contains("annotated `1`"), "{e}");
+    assert!(e.contains("uses it 2 times"), "{e}");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_dereliction_zero_positive() {
+    let _t = TestResetter;
+    run("#[grade(x, \"0\")]
+fn drop_like(x: int) -> int { 0 }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_branch_join_positive() {
+    let _t = TestResetter;
+    // `x` occurs in both arm texts, but the arms are alternatives: the join
+    // is one, not the sequential sum two.
+    run("#[grade(x, \"1\")]
+fn branch(flag: bool, x: int) -> int { if flag { x } else { x } }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_interval_from_maybe_positive() {
+    let _t = TestResetter;
+    run("#[grade(default, \"0..1\")]
+fn from_maybe(flag: bool, default: int) -> int { if flag { default } else { 0 } }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_wildcard_consumes_nothing() {
+    let _t = TestResetter;
+    run("#[grade(x, \"0\")]
+fn wildcard_drop(x: int) -> int { match x { _ => 0 } }");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_constructor_consumes_once() {
+    let _t = TestResetter;
+    run("#[grade(x, \"1\")]
+fn inspect_literal(x: int) -> int { match x { 0 => 0, _ => 1 } }");
+    let e = err("#[grade(x, \"0\")]
+fn bad_inspect_literal(x: int) -> int { match x { 0 => 0, _ => 1 } }")
+    .unwrap();
+    assert!(e.contains("uses it 1 times"), "{e}");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_closure_invocations_multiply_captures() {
+    let _t = TestResetter;
+    run("#[grade(x, \"2\")]
+fn promoted_twice(x: int) -> int { let f = || { x }; f(); f() }");
+    let e = err("#[grade(x, \"1\")]
+fn bad_promoted_twice(x: int) -> int { let f = || { x }; f(); f() }")
+    .unwrap();
+    assert!(e.contains("uses it 2 times"), "{e}");
+}
+
+// r[verify grade.phase1]
+#[test]
+fn exact_use_escaping_closure_is_explicitly_unsupported() {
+    let _t = TestResetter;
+    let e = err("#[grade(x, \"0..∞\")]
+fn escape(x: int) { let f = || { x }; f }")
+    .unwrap();
+    assert!(
+        e.contains("escaping closure") || e.contains("cannot check"),
+        "{e}"
+    );
 }

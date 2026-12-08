@@ -48,6 +48,19 @@ impl<T: Clone> std::ops::DerefMut for Shared<T> {
     }
 }
 
+/// Resource contract a user function declared with `#[consumes]` /
+/// `#[must_use]`. Unlike native signatures this is indexed by the callee's
+/// dec: it crosses source-level function boundaries, while remaining opt-in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UserFnGrades {
+    /// One bit per formal parameter, in signature order (`self` is slot 0).
+    pub(crate) consumes: Vec<bool>,
+    /// Whether the first formal parameter is the `self` receiver. At a method
+    /// call the receiver expression is separate from the argument list.
+    pub(crate) is_method: bool,
+    pub(crate) must_use: bool,
+}
+
 #[derive(Clone)]
 pub struct Solver {
     pub(crate) decs: IdVec<DecId, Dec>,
@@ -467,6 +480,9 @@ pub struct Solver {
     /// reach the lent path -- `f(&w.tour, w)` is legal when `w`'s slot
     /// only reads. r[impl mimas.inout.exclusive]
     pub(crate) deferred_inout: Vec<DeferredInout>,
+    /// User fns carrying `#[consumes]` / `#[must_use]`, callee dec → contract.
+    /// Filled while signatures hoist; the grades pass enforces it at calls.
+    pub(crate) user_fn_grades: FxHashMap<DecId, UserFnGrades>,
     /// The grades pass's derived write sets: fn dec -> (param position,
     /// access path) pairs the body may write through, calls included.
     /// `[]` names the whole param's storage. Filled by `grades::check`.
@@ -667,6 +683,7 @@ impl Solver {
             iter_guards: vec![],
             guarded_calls: vec![],
             deferred_inout: vec![],
+            user_fn_grades: FxHashMap::default(),
             fn_writes: FxHashMap::default(),
             fn_writes_asks: FxIndexMap::default(),
             ephemeral_elems: FxHashMap::default(),
@@ -1134,6 +1151,10 @@ impl Solver {
         // and, with decs resolved everywhere the walk reaches: the usage/effect grades
         crate::grades::check(self, &asts)?;
         lap("grades");
+        // exact-use annotations are a separate phase-one layer over the
+        // lint-oriented grades pass. r[impl grade.phase1]
+        crate::exact_grades::check(self, &asts)?;
+        lap("exact grades");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())
@@ -1211,13 +1232,14 @@ impl Solver {
             } else {
                 Vis::Private
             };
-            let ctx = HoistCtx::new(
+            let mut ctx = HoistCtx::new(
                 self,
                 HoistTarget::Scope,
                 Some(item.id()),
                 item.location(),
                 vis,
             );
+            ctx.attrs = item.attrs().to_vec();
             match item.kind() {
                 ItemKind::Impl(i) => i.hoist(ctx),
                 ItemKind::Function(f) => f.hoist(ctx),

@@ -1,0 +1,164 @@
+{
+  "created": "2026-12-06T15:58:10-0500",
+  "host": "macOS-26.4-arm64-arm-64bit-Mach-O",
+  "mimas_revision": "3dee2cd62a142e2717cde1a2fb5c661c7a05aae5",
+  "machine": "arm64",
+  "loadavg_start": [
+    16.7314453125,
+    17.4423828125,
+    17.4638671875
+  ],
+  "suite": "original",
+  "n": 5,
+  "method": "fresh process per run; one warmup process per implementation; round-robin timing; exact stdout checksum; wall=perf_counter; cpu=RUSAGE_CHILDREN delta",
+  "rows": [
+    {
+      "bench": "trips_query",
+      "impl": "nina-tier-async",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
+        "--mode",
+        "async",
+        "--report",
+        "trips_query/trips_query.mim"
+      ],
+      "wall_ms": [
+        267.4941250588745,
+        272.3140000598505,
+        269.92812496609986,
+        278.31420791335404,
+        273.8460000837222
+      ],
+      "cpu_ms": [
+        399.81499999999994,
+        414.73,
+        421.0379999999998,
+        420.93000000000023,
+        417.2500000000001
+      ],
+      "wall_best_ms": 267.4941250588745,
+      "wall_mean_ms": 272.3792916163802,
+      "cpu_best_ms": 399.81499999999994,
+      "cpu_mean_ms": 414.75260000000003,
+      "report_best": {
+        "compiled": 1.0,
+        "failed": 0.0,
+        "requests": 1.0,
+        "inflight": 0.0,
+        "compile_ms": 74.014,
+        "interpreted_ops": 3570688.0,
+        "native_ops": 4031472.0,
+        "total_ops": 7602160.0,
+        "compile_ms_total": 74.014
+      },
+      "warmup": {
+        "wall_ms": 379.20845800545067,
+        "cpu_ms": 459.82800000000003,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501
+    },
+    {
+      "bench": "trips_query",
+      "impl": "nina-aot",
+      "cmd": [
+        "/Users/wow/orca/workspaces/dsa/jitbench/tools/pliron-mimas/target/release/pliron-mimas",
+        "--aot-run",
+        "trips_query/trips_query.mim"
+      ],
+      "wall_ms": [
+        257.5466251000762,
+        256.1042499728501,
+        260.005958029069,
+        264.1851670341566,
+        256.7935419501737
+      ],
+      "cpu_ms": [
+        318.881,
+        315.842,
+        325.6420000000002,
+        329.32099999999974,
+        343.05200000000013
+      ],
+      "wall_best_ms": 256.1042499728501,
+      "wall_mean_ms": 258.9271084172651,
+      "cpu_best_ms": 315.842,
+      "cpu_mean_ms": 326.5476,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 396.23216702602804,
+        "cpu_ms": 374.1139999999999,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501
+    },
+    {
+      "bench": "trips_query",
+      "impl": "c",
+      "cmd": [
+        "bin/trips_query-c"
+      ],
+      "wall_ms": [
+        5.794791970402002,
+        5.94270892906934,
+        5.9422500198706985,
+        5.920000025071204,
+        5.883417092263699
+      ],
+      "cpu_ms": [
+        4.538000000000153,
+        4.605999999999888,
+        4.624999999999879,
+        4.6040000000000525,
+        4.557000000000144
+      ],
+      "wall_best_ms": 5.794791970402002,
+      "wall_mean_ms": 5.896633607335389,
+      "cpu_best_ms": 4.538000000000153,
+      "cpu_mean_ms": 4.586000000000023,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 14.330082922242582,
+        "cpu_ms": 4.674999999999985,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501
+    },
+    {
+      "bench": "trips_query",
+      "impl": "rust",
+      "cmd": [
+        "bin/trips_query-rs"
+      ],
+      "wall_ms": [
+        7.789083058014512,
+        8.303249953314662,
+        8.440709090791643,
+        7.579625002108514,
+        8.104917011223733
+      ],
+      "cpu_ms": [
+        6.620999999999988,
+        7.153000000000187,
+        7.10999999999995,
+        6.577999999999751,
+        6.906999999999108
+      ],
+      "wall_best_ms": 7.579625002108514,
+      "wall_mean_ms": 8.043516823090613,
+      "cpu_best_ms": 6.577999999999751,
+      "cpu_mean_ms": 6.873799999999797,
+      "report_best": {},
+      "warmup": {
+        "wall_ms": 14.726083958521485,
+        "cpu_ms": 7.626000000000022,
+        "code": 0
+      },
+      "stdout_sha256": "2eeeb1d9b8a04ec7ba23da412ee960e92fd176d0249bb2b7c25e3d7f88b0b88f",
+      "stdout_len": 501
+    }
+  ]
+}

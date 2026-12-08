@@ -351,6 +351,12 @@ struct Pass<'a> {
     /// bs = w.balls` stands `bs` for `w`, a `for` binding stands for
     /// its iterator's roots, and a fresh `f(w)` or `[]` roots at none.
     provenance: FxHashMap<DecId, FxHashSet<u32>>,
+    /// Whole-value aliases made by direct rebinds (`let y = x`). Mimas
+    /// aggregates share their cells, so consuming one name must consume
+    /// the other names of the same cell too. This is deliberately only
+    /// the direct, nameable case; values hidden inside constructors or
+    /// returned through calls remain a documented limitation.
+    aliases: FxHashMap<DecId, FxHashSet<DecId>>,
     /// caller -> the param positions its own `for` iterators and
     /// `while` headers root at: `for t in w.things` scans `w`, `for i
     /// in 0 .. n` scans nothing. Seeds the `scans` fixpoint.
@@ -503,6 +509,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             param_pos: FxHashMap::default(),
             param_stores: FxHashSet::default(),
             provenance: FxHashMap::default(),
+            aliases: FxHashMap::default(),
             own_scans: FxHashMap::default(),
             call_args: Vec::new(),
             scan_marked: FxHashSet::default(),
@@ -1309,8 +1316,11 @@ impl<'a> Pass<'a> {
         self.uses.entry(dec).or_default().writes.tick();
         if pend {
             // a real re-store (`let x =`, `x =`) reborns the binding -- the consumed
-            // state it carried describes the old value, not the new one
-            self.flow.consumed.remove(&dec);
+            // state it carried describes the old value, not the new one. Direct
+            // aliases name the same cell, so they reborn with it.
+            for d in self.alias_closure(dec) {
+                self.flow.consumed.remove(&d);
+            }
         }
         let local = matches!(self.solver.decs[dec].kind, DecKind::Local);
         if !pend || !local || self.flow.diverged || self.outside_closure(dec) {
@@ -1651,6 +1661,104 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Record a whole-value rebind (`let y = x` or `y = x`) as an alias
+    /// edge. Only a bare source name is a whole-cell copy; field and index
+    /// projections need path-sensitive aliasing this slice does not claim.
+    /// r[impl mimas.consumes.alias]
+    fn note_alias(&mut self, targets: &[DecId], value: &Expr) {
+        let [target] = targets else {
+            return;
+        };
+        let Some((root, path)) = crate::root_and_path(value) else {
+            return;
+        };
+        if !path.is_empty() {
+            return;
+        }
+        let Some(source) = self.dec_of(root) else {
+            return;
+        };
+        if source == *target {
+            return;
+        }
+        self.aliases.entry(*target).or_default().insert(source);
+        self.aliases.entry(source).or_default().insert(*target);
+    }
+
+    /// The direct-alias equivalence class of `dec`, including `dec` itself.
+    fn alias_closure(&self, dec: DecId) -> Vec<DecId> {
+        let mut out = vec![dec];
+        let mut seen = FxHashSet::default();
+        seen.insert(dec);
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let at = out[cursor];
+            cursor += 1;
+            if let Some(next) = self.aliases.get(&at) {
+                for &d in next {
+                    if seen.insert(d) {
+                        out.push(d);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The dec that supplies a callee's user-facing grade contract. A
+    /// direct function-value rebind (`let close2 = close`) is visible to
+    /// this walk as an alias; following it keeps the contract attached
+    /// instead of making the rebind a consumption bypass.
+    fn graded_callee(&self, callee: Option<DecId>) -> Option<DecId> {
+        let dec = callee?;
+        if self.solver.user_fn_grades.contains_key(&dec) {
+            return Some(dec);
+        }
+        self.alias_closure(dec)
+            .into_iter()
+            .find(|d| self.solver.user_fn_grades.contains_key(d))
+    }
+
+    /// The user contract a call must honor. Direct and rebound callees use
+    /// their own dec's contract. A pact member has no single implementation,
+    /// so the closed-world dispatch is conservative: the call takes the union
+    /// of every implementer's consumed positions, exactly as effect inference
+    /// unions every implementer's authority.
+    /// r[impl mimas.consumes.pact]
+    fn user_contract(&self, callee: Option<DecId>) -> Option<crate::solver::UserFnGrades> {
+        let dec = callee?;
+        if let Some(grades) = self.solver.user_fn_grades.get(&dec) {
+            return Some(grades.clone());
+        }
+        if let Some(found) = self.graded_callee(Some(dec))
+            && let Some(grades) = self.solver.user_fn_grades.get(&found)
+        {
+            return Some(grades.clone());
+        }
+        if !self.pact_members.contains(&dec) {
+            return None;
+        }
+        let mut union: Option<crate::solver::UserFnGrades> = None;
+        for (impl_dec, _) in self.solver.member_impl_decs(dec) {
+            let Some(next) = self.solver.user_fn_grades.get(&impl_dec) else {
+                continue;
+            };
+            match &mut union {
+                None => union = Some(next.clone()),
+                Some(out) => {
+                    let len = out.consumes.len().max(next.consumes.len());
+                    out.consumes.resize(len, false);
+                    for (i, consumed) in next.consumes.iter().enumerate() {
+                        out.consumes[i] |= *consumed;
+                    }
+                    out.is_method |= next.is_method;
+                    out.must_use |= next.must_use;
+                }
+            }
+        }
+        union
+    }
+
     /// A `#[consumes]` slot took `arg`. Kills the named region of the binding's
     /// dec: `f(r.id)` dies `r.id` (and `r` read whole afterwards), `f(r)` dies
     /// `r` outright. Globals are shared with the entry frame, captures and
@@ -1716,15 +1824,54 @@ impl<'a> Pass<'a> {
             );
             return;
         }
-        self.uses.entry(dec).or_default().reads.tick();
-        // a whole-binding mark subsumes every mark under it; a field mark
-        // is subsumed by an earlier whole one
-        let marks = self.flow.consumed.entry(dec).or_default();
-        if fields.is_empty() {
-            marks.clear();
-            marks.push((fields, arg.location(), by.to_string()));
-        } else if !marks.iter().any(|(s, ..)| s.is_empty()) {
-            marks.push((fields, arg.location(), by.to_string()));
+        // A direct rebind names the same cell. Consumption is a fact about
+        // that cell, not about one spelling of it: every whole-value alias
+        // dies too, and an alias whose scope makes consumption impossible
+        // vetoes the consume instead of leaving a live back door.
+        let targets = self.alias_closure(dec);
+        for &other in targets.iter().skip(1) {
+            match self.solver.decs[other].kind {
+                DecKind::Local | DecKind::LoopVar => {}
+                DecKind::Global => {
+                    fail(
+                        self,
+                        "a global aliases this cell -- globals live in the shared entry frame",
+                    );
+                    return;
+                }
+                _ => {
+                    fail(self, "an alias of this cell isn't a local binding");
+                    return;
+                }
+            }
+            if self.outside_closure(other) {
+                fail(
+                    self,
+                    "an alias is bound outside this closure -- the closure may run more than once",
+                );
+                return;
+            }
+            if let Some(&floor) = self.loop_floors.last()
+                && self.dec_scope.get(&other).copied().unwrap_or(0) <= floor
+            {
+                fail(
+                    self,
+                    "an alias is bound outside this loop -- consuming it would poison later iterations",
+                );
+                return;
+            }
+        }
+        for target in targets {
+            self.uses.entry(target).or_default().reads.tick();
+            // a whole-binding mark subsumes every mark under it; a field mark
+            // is subsumed by an earlier whole one
+            let marks = self.flow.consumed.entry(target).or_default();
+            if fields.is_empty() {
+                marks.clear();
+                marks.push((fields.clone(), arg.location(), by.to_string()));
+            } else if !marks.iter().any(|(s, ..)| s.is_empty()) {
+                marks.push((fields.clone(), arg.location(), by.to_string()));
+            }
         }
     }
 
@@ -1829,6 +1976,7 @@ impl<'a> Pass<'a> {
                     self.retired.push(end);
                 }
                 self.bind(&l.left, Site::Binding, true);
+                self.note_alias(&self.pat_decs(&l.left), &l.right);
                 if !roots.is_empty() {
                     for d in self.pat_decs(&l.left) {
                         self.provenance.insert(d, roots.clone());
@@ -1856,6 +2004,7 @@ impl<'a> Pass<'a> {
                             self.write(dec, ident.location, true);
                             self.binding_write(dec);
                             self.capture_write(dec);
+                            self.note_alias(&[dec], &a.right);
                             // `x = v` re-roots x to v's params (`x = []`
                             // clears them); `x += v` only adds.
                             match a.op {
@@ -1938,12 +2087,19 @@ impl<'a> Pass<'a> {
                 self.needs.push((stmt.location(), needs.needs_fx()));
             }
             StmtKind::Expr(e) => {
-                // a `#[must_use]` native's result dropped on the floor warns
-                // (`let _x = f()` still counts as a use -- Rust agrees)
+                // a `#[must_use]` native's or user fn's result dropped on the
+                // floor warns (`let _x = f()` still counts as a use -- Rust agrees)
+                // r[impl mimas.consumes.user-must-use]
                 if let ExprKind::Call(c) = e.kind()
                     && let Some(dec) = self.callee_dec(&c.left)
-                    && let Some(binding) = self.solver.dec_to_native.get(&dec)
-                    && binding.sig.must_use
+                    && (self
+                        .solver
+                        .dec_to_native
+                        .get(&dec)
+                        .is_some_and(|binding| binding.sig.must_use)
+                        || self
+                            .user_contract(Some(dec))
+                            .is_some_and(|grades| grades.must_use))
                 {
                     self.warnings.push(
                         MustUseResult {
@@ -2199,18 +2355,35 @@ impl<'a> Pass<'a> {
                 }
                 let callee = self.callee_dec(&c.left);
                 let binding = callee.and_then(|d| self.solver.dec_to_native.get(&d));
-                let callee_name = callee
+                // A user `#[consumes]` contract is keyed by the callee dec.
+                // Its positions count `self` as slot 0, while `arguments` never
+                // do -- hence the receiver offset below.
+                // r[impl mimas.consumes.user-fn]
+                let graded = self.graded_callee(callee);
+                let user = self.user_contract(callee);
+                let callee_name = graded
+                    .or(callee)
                     .map(|d| self.solver.decs[d].name.clone())
                     .unwrap_or_default();
                 // arg eval is left-to-right: a consuming slot kills the binding before
                 // any later arg's walk can read it (`f(close_me(x), x)` errors)
                 for (i, arg) in c.arguments.iter().enumerate() {
                     self.expr(&arg.value);
-                    if binding.is_some_and(|b| b.sig.consumes.get(i).copied().unwrap_or(false)) {
+                    let native_consumes =
+                        binding.is_some_and(|b| b.sig.consumes.get(i).copied().unwrap_or(false));
+                    let user_pos = i + usize::from(user.as_ref().is_some_and(|u| u.is_method));
+                    let user_consumes = user
+                        .as_ref()
+                        .is_some_and(|u| u.consumes.get(user_pos).copied().unwrap_or(false));
+                    if native_consumes || user_consumes {
                         self.consume_arg(&arg.value, &callee_name);
                     }
                 }
-                if binding.is_some_and(|b| b.sig.consumes_recv)
+                let native_recv = binding.is_some_and(|b| b.sig.consumes_recv);
+                let user_recv = user.as_ref().is_some_and(|u| {
+                    u.is_method && u.consumes.first().copied().unwrap_or(false)
+                });
+                if (native_recv || user_recv)
                     && let ExprKind::Access(Access::Dot { left, .. }) = c.left.kind()
                 {
                     self.consume_arg(left, &callee_name);

@@ -750,6 +750,12 @@ pub mod jit {
         /// `offset_of!(ClosureData, captures)` — a `Vec<Val>` header
         /// (`vec_ptr`/`vec_len` apply) for the IC's capture copy.
         pub cl_caps: usize,
+        /// Bitmask of feature-gated `Val` variants compiled into this
+        /// build: bit 0 `dataframe`, bit 1 `darkly`, bit 2 `tensor`.
+        /// These variants change the meaning of enum discriminants without
+        /// necessarily moving any probed core layout field, so the
+        /// cross-runtime ABI check has to compare the feature set itself.
+        pub val_features: u64,
     }
 
     /// Probe this build's layouts — see [`Layout`]. Called once per
@@ -1565,6 +1571,9 @@ pub mod jit {
             cl_pay,
             cl_func: offset_of!(crate::val::ClosureData, function),
             cl_caps: offset_of!(crate::val::ClosureData, captures),
+            val_features: (cfg!(feature = "dataframe") as u64)
+                | ((cfg!(feature = "darkly") as u64) << 1)
+                | ((cfg!(feature = "tensor") as u64) << 2),
         }
     }
 
@@ -1607,7 +1616,7 @@ pub mod jit {
         t_intarray, t_floatarray, t_dict, seq_pay, dict_pay, str_pay,
         rl_seq, rl_flag_s, as_tag, as_tsz, as_ints, as_floats,
         as_ints_vec, as_floats_vec, as_vals, as_vals_arr,
-        t_closure, cl_pay, cl_func, cl_caps,
+        t_closure, cl_pay, cl_func, cl_caps, val_features,
     }
 
     // ---- result-slot writers (`out: *mut RtResult<Flow>`) ----
