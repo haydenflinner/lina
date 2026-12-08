@@ -19,6 +19,10 @@ pub struct FnDependency {
     /// Transitive dependencies in the importing page's own suffix. These
     /// are the declarations an ordinary card edit can invalidate.
     pub own_dependents: Vec<DecId>,
+    /// Transitive dependencies in the concatenated foreign prefix. These
+    /// are stable under an own-card edit, but they are not std-resident in
+    /// the narrower first-cache sense.
+    pub foreign_dependents: Vec<DecId>,
     /// Idents seen in the decl with no `node_decs` resolution. This is
     /// coverage evidence for the extractor itself, not a solve error.
     pub unresolved_idents: usize,
@@ -33,6 +37,9 @@ pub struct DependencyReport {
     /// re-enters the own suffix (self aside). Their inputs are frozen under
     /// an ordinary own-card edit, so they are the first exact caching tier.
     pub frozen_closure_own_functions: usize,
+    /// Own functions whose transitive closure touches neither own nor
+    /// concatenated foreign declarations: the narrow std-resident tier.
+    pub std_closure_own_functions: usize,
 }
 
 impl Solver {
@@ -87,13 +94,15 @@ impl Solver {
             }
             let _ = (name, foreign, unresolved, file, own_at);
         }
-        let is_own_dec = |dec: DecId| {
-            self.decs.get(dec).is_some_and(|d| {
-                bounds.iter().any(|(file, own_at)| {
-                    d.location.file_id == *file && d.location.span.start >= *own_at
+        let concat_bounds = |dec: DecId| {
+            self.decs.get(dec).and_then(|d| {
+                bounds.iter().find_map(|(file, own_at)| {
+                    (d.location.file_id == *file).then_some((d.location.span.start, *own_at))
                 })
             })
         };
+        let is_own_dec = |dec: DecId| concat_bounds(dec).is_some_and(|(start, own_at)| start >= own_at);
+        let is_foreign_dec = |dec: DecId| concat_bounds(dec).is_some_and(|(start, own_at)| start < own_at);
         for (name, root, foreign, direct, unresolved, _file, _own_at) in rows {
             let mut transitive = rustc_hash::FxHashSet::default();
             let mut stack = direct.clone();
@@ -111,12 +120,14 @@ impl Solver {
             let mut transitive: Vec<_> = transitive.into_iter().collect();
             transitive.sort_by_key(|d| self.decs.get(*d).map_or(0, |dec| dec.location.span.start));
             let own_dependents = transitive.iter().copied().filter(|d| is_own_dec(*d)).collect();
+            let foreign_dependents = transitive.iter().copied().filter(|d| is_foreign_dec(*d)).collect();
             functions.push(FnDependency {
                 name,
                 dec: root,
                 foreign,
                 direct,
                 own_dependents,
+                foreign_dependents,
                 unresolved_idents: unresolved,
                 transitive,
             });
@@ -129,6 +140,9 @@ impl Solver {
                 report.own_functions += 1;
                 if f.own_dependents.is_empty() {
                     report.frozen_closure_own_functions += 1;
+                    if f.foreign_dependents.is_empty() {
+                        report.std_closure_own_functions += 1;
+                    }
                 }
             }
         }
