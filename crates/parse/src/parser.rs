@@ -35,6 +35,14 @@ fn user_glyph(glyph: &str) -> Option<String> {
     GLYPHS.with(|g| g.borrow().get(glyph).cloned())
 }
 
+fn glyph_snapshot() -> HashMap<String, String> {
+    GLYPHS.with(|g| g.borrow().clone())
+}
+
+fn install_glyphs(map: HashMap<String, String>) {
+    GLYPHS.with(|g| *g.borrow_mut() = map);
+}
+
 /// Registers each top-level `infix GLYPH = name;` of a source. A glyph the
 /// lexer knows (an operator token) is not a page's to take.
 fn declare_glyphs(tokens: &[Tok<TokKind<'_>>]) {
@@ -79,6 +87,9 @@ struct PrefixParse {
     inherited: [bool; 3],
     ast: Ast,
     token_use: Vec<String>,
+    units: std::rc::Rc<shared::units::CustomUnits>,
+    macros: std::collections::HashMap<String, std::rc::Rc<macros::MacroDef>>,
+    glyphs: HashMap<String, String>,
 }
 
 thread_local! {
@@ -163,12 +174,18 @@ fn incremental_safe(source: &str, prefix: &str) -> bool {
     // while no inline declaration can hide inside one. False positives lose
     // speed; false negatives would be correctness bugs.
     let words = words_outside_comments(source);
-    if words.iter().any(|w| matches!(*w, "unit" | "infix" | "macro")) {
-        return false;
-    }
     if words.windows(2).any(|w| {
         w[0] == "fn" && matches!(w[1], "and" | "or" | "not")
     }) {
+        return false;
+    }
+    // Unit and glyph declarations are lex-time pre-scans in a whole-file
+    // parse. The cached prefix can reproduce the state it leaves behind
+    // (units/macros/glyphs all snapshot below), but a declaration in the
+    // suffix would have been visible while the prefix lexed. Refuse that
+    // order-dependent shape.
+    let suffix_words = words_outside_comments(&source[prefix.len()..]);
+    if suffix_words.iter().any(|w| matches!(*w, "unit" | "infix")) {
         return false;
     }
     let prefix_words = words_outside_comments(prefix);
@@ -254,18 +271,36 @@ fn parse_incremental_concat(
     let prefix_text = &source[..split];
     let src = NamedSource::new(file_name, Arc::<str>::from(source));
     let cached = PREFIX_PARSE_CACHE.with(|cache| {
-        cache.borrow().iter().find(|entry| {
+        let entries = cache.borrow();
+        let entry = entries.iter().find(|entry| {
             entry.file_id == file_id
                 && entry.file_name == file_name
                 && entry.inherited == inherited
                 && entry.text.as_ref() == prefix_text
-        }).cloned()
+        })?;
+        let timing = std::env::var_os("MIMAS_PARSE_TIMING").is_some();
+        let start = timing.then(std::time::Instant::now);
+        let cloned = (
+            entry.ast.clone(),
+            entry.token_use.clone(),
+            entry.units.clone(),
+            entry.macros.clone(),
+            entry.glyphs.clone(),
+        );
+        if let Some(start) = start {
+            eprintln!("PARSE incremental clone: {:?}", start.elapsed());
+        }
+        Some(cloned)
     });
     let (prefix_ast, prefix_token_use) = if let Some(entry) = cached {
         if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
             eprintln!("PARSE incremental prefix hit ({} bytes)", split);
         }
-        (entry.ast, entry.token_use)
+        let (ast, token_use, units, macro_map, glyphs) = entry;
+        shared::units::install(&units);
+        macros::install(macro_map);
+        install_glyphs(glyphs);
+        (ast, token_use)
     } else {
         if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
             eprintln!("PARSE incremental prefix miss ({} bytes)", split);
@@ -285,6 +320,9 @@ fn parse_incremental_concat(
                 inherited,
                 ast: ast.clone(),
                 token_use: token_use.clone(),
+                units: shared::units::snapshot(),
+                macros: macros::snapshot(),
+                glyphs: glyph_snapshot(),
             });
             if cache.len() > 4 {
                 cache.remove(0);
