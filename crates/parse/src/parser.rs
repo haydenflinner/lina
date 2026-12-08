@@ -10,6 +10,7 @@ use shared::{FileId, Located, Location, Span, units::Dim};
 use std::{cell::Cell, sync::Arc};
 
 mod datalog;
+mod html;
 pub(crate) mod macros;
 mod reflect;
 mod subscripts;
@@ -1476,6 +1477,11 @@ impl<'s> Parser<'s> {
                         });
                     }
                 }
+                // `#[ts(...)]` and `#[svelte(...)]` — target hints read by
+                // `tsgen` when ejecting Nina to TypeScript or Svelte 5; no-ops
+                // in the Nina VM so the same `.mimas` source passes `check`
+                // directly without a second dialect.
+                "ts" | "svelte" => {}
                 // A mark on a function or a method, for `fns!(name)` to
                 // read. It is judged at the end of the source: a mark
                 // nothing reads is an unknown attribute.
@@ -4813,6 +4819,12 @@ impl<'s> Parser<'s> {
             && self.nth(1) == TokKind::LeftBrace
         {
             let expr = self.datalog_literal();
+            self.chain_accesses(expr)
+        } else if self.struct_literals
+            && self.peek() == TokKind::Ident("html")
+            && self.nth(1) == TokKind::LeftBrace
+        {
+            let expr = self.html_literal();
             self.chain_accesses(expr)
         } else if self.struct_literals
             && self.peek() == TokKind::Ident("data")
