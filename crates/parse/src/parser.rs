@@ -91,6 +91,7 @@ struct PrefixParse {
     macros: std::collections::HashMap<String, std::rc::Rc<macros::MacroDef>>,
     glyphs: HashMap<String, String>,
     decls: reflect::Decls,
+    check_names: std::collections::HashSet<String>,
 }
 
 thread_local! {
@@ -203,8 +204,11 @@ fn incremental_safe(source: &str, prefix: &str) -> bool {
     if suffix_words.iter().any(|w| matches!(*w, "unit" | "infix")) {
         return false;
     }
-    let prefix_words = words_outside_comments(prefix);
-    !prefix_words.iter().any(|w| *w == "check") && !prefix.contains("#[tests")
+    // `check` and `#[tests]` names are content-derived (`<source>`,
+    // `<source> #2` for repeats), but duplicate numbering is whole-file
+    // state. The cached prefix carries its minted-name set into the suffix
+    // parse, so they no longer refuse the fast path.
+    true
 }
 
 /// Identifier words in source order with line and block comments removed.
@@ -257,7 +261,8 @@ fn parse_incremental_part(
     file_name: &str,
     inherited: [bool; 3],
     desugar_seed: u32,
-) -> (Ast, Vec<shared::Error>, Vec<String>) {
+    check_names: std::collections::HashSet<String>,
+) -> (Ast, Vec<shared::Error>, Vec<String>, std::collections::HashSet<String>) {
     let lexer = Lexer::new(slice, file_id, file_name.to_string())
         .with_inherited(inherited)
         .with_template_notations(crate::lex::scan_template_notations(source))
@@ -272,9 +277,10 @@ fn parse_incremental_part(
     // artifact may observe the numbering (none should).
     parser.assert_id = desugar_seed;
     parser.with_id = desugar_seed;
+    parser.check_names = check_names;
     let token_use = prelude_token_use(&parser.tokens);
-    let (ast, errors) = parser.into_ast_inner(false);
-    (ast, errors, token_use)
+    let (ast, errors, check_names) = parser.into_ast_inner(false);
+    (ast, errors, token_use, check_names)
 }
 
 fn parse_incremental_concat(
@@ -303,28 +309,37 @@ fn parse_incremental_concat(
             entry.macros.clone(),
             entry.glyphs.clone(),
             entry.decls.clone(),
+            entry.check_names.clone(),
         );
         if let Some(start) = start {
             eprintln!("PARSE incremental clone: {:?}", start.elapsed());
         }
         Some(cloned)
     });
-    let (prefix_ast, prefix_token_use) = if let Some(entry) = cached {
+    let (prefix_ast, prefix_token_use, prefix_check_names) = if let Some(entry) = cached {
         if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
             eprintln!("PARSE incremental prefix hit ({} bytes)", split);
         }
-        let (ast, token_use, units, macro_map, glyphs, decls) = entry;
+        let (ast, token_use, units, macro_map, glyphs, decls, check_names) = entry;
         shared::units::install(&units);
         macros::install(macro_map);
         install_glyphs(glyphs);
         reflect::install(decls);
-        (ast, token_use)
+        (ast, token_use, check_names)
     } else {
         if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
             eprintln!("PARSE incremental prefix miss ({} bytes)", split);
         }
-        let (ast, errors, token_use) = parse_incremental_part(
-            source, &src, prefix_text, 0, file_id, file_name, inherited, 0,
+        let (ast, errors, token_use, check_names) = parse_incremental_part(
+            source,
+            &src,
+            prefix_text,
+            0,
+            file_id,
+            file_name,
+            inherited,
+            0,
+            Default::default(),
         );
         if !errors.is_empty() {
             return None;
@@ -342,14 +357,15 @@ fn parse_incremental_concat(
                 macros: macros::snapshot(),
                 glyphs: glyph_snapshot(),
                 decls: reflect::snapshot(),
+                check_names: check_names.clone(),
             });
             if cache.len() > 4 {
                 cache.remove(0);
             }
         });
-        (ast, token_use)
+        (ast, token_use, check_names)
     };
-    let (suffix_ast, suffix_errors, suffix_token_use) = parse_incremental_part(
+    let (suffix_ast, suffix_errors, suffix_token_use, _) = parse_incremental_part(
         source,
         &src,
         &source[split..],
@@ -358,6 +374,7 @@ fn parse_incremental_concat(
         file_name,
         inherited,
         1 << 20,
+        prefix_check_names,
     );
     if !suffix_errors.is_empty() {
         return None;
@@ -791,10 +808,14 @@ impl<'s> Parser<'s> {
     /// to parse is left in the Ast as [Poison], which later stages treat as unreachable, so only
     /// pass the Ast on when the errors are empty.
     pub fn into_ast(self) -> (Ast, Vec<shared::Error>) {
-        self.into_ast_inner(true)
+        let (ast, errors, _) = self.into_ast_inner(true);
+        (ast, errors)
     }
 
-    fn into_ast_inner(mut self, prelude: bool) -> (Ast, Vec<shared::Error>) {
+    fn into_ast_inner(
+        mut self,
+        prelude: bool,
+    ) -> (Ast, Vec<shared::Error>, std::collections::HashSet<String>) {
         if let Some(rerun) = &mut self.rerun {
             reflect::begin_first_pass(rerun);
         }
@@ -901,6 +922,7 @@ impl<'s> Parser<'s> {
                 self.directions,
             ),
             self.errors,
+            self.check_names,
         )
     }
 
@@ -8969,7 +8991,7 @@ pub(crate) fn prelude_stmts() -> Vec<Stmt> {
     let macs = macros::snapshot();
     let decls = reflect::snapshot();
     let glyphs = GLYPHS.with(|g| g.borrow().clone());
-    let (ast, errors) =
+    let (ast, errors, _) =
         Parser::new(Lexer::new(SRC, shared::PRELUDE_FILE, "prelude".into()))
             .into_ast_inner(false);
     shared::units::install(&units);
