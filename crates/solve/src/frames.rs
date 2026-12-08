@@ -275,7 +275,7 @@ fn cdim_join(op: EvaluationOp, a: CDim, b: CDim) -> CDim {
             (CDim::Plain, CDim::Plain) => CDim::Plain,
             _ => CDim::Any,
         },
-        EvaluationOp::Divide | EvaluationOp::Div => match (a, b) {
+        EvaluationOp::Divide | EvaluationOp::Div | EvaluationOp::Obelus => match (a, b) {
             (CDim::Q(x), CDim::Q(y)) => CDim::Q(x.div(y)),
             (CDim::Q(x), _) => CDim::Q(x),
             (CDim::Plain, CDim::Q(y)) => CDim::Q(Dim::NONE.div(y)),

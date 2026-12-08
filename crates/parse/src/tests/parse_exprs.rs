@@ -2174,14 +2174,21 @@ fn glued_percent_between_operands_is_infix_modulo() {
     assert_eq!(parse_expr("50% < 4"), "50 * 0.01 < 4");
 }
 
-// `÷` spells `~/` — integer division. `BinaryOp::of` folds Obelus to
-// `Div`, so the printed form is the tilde spelling.
+// `÷` (and contextual `div`) is integer division by default, and desugars to
+// `__op_quot_rem(a, b)` when destructured to a 2-tuple or indexed with `.0`/`.1`.
 #[test]
 fn obelus_is_quotient_remainder() {
-    // `÷` desugars to the pair — quotient, then remainder.
     // r[verify mimas.index.div]
-    // the reserved name (L10): a page's `fn quot_rem` cannot capture `÷`
-    assert_eq!(parse_expr("a ÷ b"), "__op_quot_rem(a, b)");
+    assert_eq!(parse_expr("a ÷ b"), "a ÷ b");
+    assert_eq!(parse_expr("a div b"), "a ÷ b");
+    assert_eq!(parse_expr("(a ÷ b).0"), "(__op_quot_rem(a, b)).0");
+    assert_eq!(parse_expr("(a div b).1"), "(__op_quot_rem(a, b)).1");
+    let (ast, errs) = crate::tests::utils::parse("let (q, r) = a ÷ b; let (q2, r2) = a div b; let div = 1;");
+    assert!(errs.is_empty(), "{errs:?}");
+    let own = ast.own_stmts();
+    assert_eq!(format!("{}", own[0]), "let (q, r) = __op_quot_rem(a, b);");
+    assert_eq!(format!("{}", own[1]), "let (q2, r2) = __op_quot_rem(a, b);");
+    assert_eq!(format!("{}", own[2]), "let div = 1;");
 }
 
 // r[verify mimas.struct.update]

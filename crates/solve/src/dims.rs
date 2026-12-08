@@ -1988,7 +1988,7 @@ impl<'a> Pass<'a> {
                     _ => join(l, &r),
                 }
             }
-            EvaluationOp::Multiply | EvaluationOp::Divide | EvaluationOp::Div => {
+            EvaluationOp::Multiply | EvaluationOp::Divide | EvaluationOp::Div | EvaluationOp::Obelus => {
                 // a signed factor reads at its positive end in a product:
                 // `40↑ · 2` is −80 in ↓-terms, `x↑ · y↑` composes +80
                 if let ExprKind::Evaluation(ev) = e.kind() {
@@ -2015,9 +2015,10 @@ impl<'a> Pass<'a> {
                         // the dim algebra cancels it to a plain number, and
                         // a quotient of rows stays a `row`.
                         // r[impl mimas.index.div]
-                        let d = if op == EvaluationOp::Div && a.bare().is_integer() {
+                        let is_int_div = matches!(op, EvaluationOp::Div | EvaluationOp::Obelus);
+                        let d = if is_int_div && a.bare().is_integer() {
                             a.bare()
-                        } else if op == EvaluationOp::Div && b.bare().is_integer() {
+                        } else if is_int_div && b.bare().is_integer() {
                             b.bare()
                         } else {
                             d

@@ -240,7 +240,28 @@ test_ty!(
     // r[verify mimas.num.div]
     int_division_yields_float,
     "1 / 1" => Float,
+    "7 ÷ 2" => Int,
+    "7 div 2" => Int,
+    "7 ~/ 2" => Int,
+    "{ let (q, r) = 7 ÷ 2; (q, r) }" => tuple!(Int, Int),
+    "{ let (q, r) = 7 div 2; (q, r) }" => tuple!(Int, Int),
 );
+
+#[test]
+fn float_division_in_int_slot_suggests_obelus_and_div() {
+    let err = TEST_SESSION
+        .with(|s| {
+            let mut s = s.borrow_mut();
+            s.reset();
+            s.run("fn mid(a: int, b: int) -> int { (a + b) / 2 }", "test")
+        })
+        .expect_err("expected a type mismatch for `/` in `int` return");
+    let rendered = format!("{err:?}");
+    assert!(
+        rendered.contains("÷") && rendered.contains("div") && rendered.contains("expected int but found float"),
+        "expected helpful division diagnostic, got:\n{rendered}"
+    );
+}
 test_ty!(
     // r[verify mimas.num.percent]
     percent_spellings,

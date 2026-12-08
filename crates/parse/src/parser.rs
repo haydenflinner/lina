@@ -2295,7 +2295,10 @@ impl<'s> Parser<'s> {
         let left = self.pattern();
         let annotation = self.eat(TokKind::Colon).then(|| self.annotation());
         self.expect(TokKind::Equal);
-        let right = self.expr();
+        let mut right = self.expr();
+        if Self::wants_quot_rem_pair(&left, annotation.as_ref()) {
+            right = self.desugar_obelus_quot_rem(right);
+        }
         let else_branch = self.eat(TokKind::Else).then(|| self.expr());
         let stmt = self.new_stmt(
             Let {
@@ -2315,7 +2318,10 @@ impl<'s> Parser<'s> {
         let left = self.pattern();
         let annotation = self.eat(TokKind::Colon).then(|| self.annotation());
         self.expect(TokKind::Equal);
-        let right = self.expr();
+        let mut right = self.expr();
+        if Self::wants_quot_rem_pair(&left, annotation.as_ref()) {
+            right = self.desugar_obelus_quot_rem(right);
+        }
         Const {
             left,
             annotation,
@@ -4579,25 +4585,7 @@ impl<'s> Parser<'s> {
             BinaryOp::Logical(op) => self.new_expr(Logical::new(left, op, right), start),
             BinaryOp::Equality(op) => self.new_expr(Equality::new(left, op, right), start),
             BinaryOp::In(condition) => self.new_expr(In::new(left, right, condition), start),
-            BinaryOp::Eval(op) => {
-                // `a ÷ b` is the rich quotient — `quot_rem(a, b)` from the
-                // prelude, quotient and remainder in one tuple, each operand
-                // evaluated exactly once. r[impl mimas.index.div]
-                if matches!(op, EvaluationOp::Obelus) {
-                    let f = self.new_expr(Ident::synthetic("__op_quot_rem"), start);
-                    return self.new_expr(
-                        Call::new(
-                            f,
-                            vec![
-                                Argument { name: None, value: left },
-                                Argument { name: None, value: right },
-                            ],
-                        ),
-                        start,
-                    );
-                }
-                self.new_expr(Evaluation::new(left, op, right), start)
-            }
+            BinaryOp::Eval(op) => self.new_expr(Evaluation::new(left, op, right), start),
             BinaryOp::PlusMinus => self.plus_minus(left, right, start),
             // r[impl mimas.query.zset.join-op]
             // `a ⋈ b` is `a.natural_join(b)`: the natural join of two Z-sets
@@ -6884,7 +6872,46 @@ impl<'s> Parser<'s> {
                 self.poison_expr(start)
             }
         };
+        let left = if matches!(right.kind(), ExprKind::Literal(Literal::Int(0 | 1))) {
+            self.desugar_obelus_quot_rem(left)
+        } else {
+            left
+        };
         self.new_expr(Access::Dot { left, right, kind }, start)
+    }
+
+    fn wants_quot_rem_pair(pat: &Pat, ann: Option<&Annotation>) -> bool {
+        matches!(pat.kind(), PatKind::Tuple(ps) if ps.len() == 2)
+            || matches!(ann, Some(Annotation::Tuple(ts)) if ts.len() == 2)
+    }
+
+    /// Rewrites `a ÷ b` / `a div b` (`EvaluationOp::Obelus`) to `__op_quot_rem(a, b)`
+    /// in 2-tuple contexts (`let (q, r) = a ÷ b`, `let p: (int, int) = a ÷ b`,
+    /// `(a ÷ b).0`, `(a ÷ b).1`), while leaving standalone `a ÷ b` as integer division.
+    fn desugar_obelus_quot_rem(&mut self, expr: Expr) -> Expr {
+        let loc = expr.location();
+        let start = loc.span().start();
+        match expr.into_kind() {
+            ExprKind::Grouping(g) => {
+                let inner = self.desugar_obelus_quot_rem(g.inner);
+                Expr::new(ExprKind::Grouping(Grouping { inner }), loc)
+            }
+            ExprKind::Evaluation(ev) if ev.op == EvaluationOp::Obelus => {
+                let f = self.new_expr(Ident::synthetic("__op_quot_rem"), start);
+                Expr::new(
+                    Call::new(
+                        f,
+                        vec![
+                            Argument { name: None, value: ev.left },
+                            Argument { name: None, value: ev.right },
+                        ],
+                    )
+                    .into(),
+                    loc,
+                )
+            }
+            other => Expr::new(other, loc),
+        }
     }
 
     fn colon_access(&mut self, left: Expr) -> Expr {
@@ -8940,6 +8967,11 @@ impl BinaryOp {
         // `in` doesn't chain — `binary` caps `max_power` after taking one
         if matches!(kind, TokKind::In | TokKind::NotIn) {
             return Some((Self::In(kind == TokKind::In), 3));
+        }
+        // `a div b` — contextual word spelling of `÷` (integer division),
+        // parallel to `mod`: still an ordinary name in `let div = 1`.
+        if kind == TokKind::Ident("div") {
+            return Some((Self::Eval(EvaluationOp::Obelus), 7));
         }
         // `a xor b` — the word spellings of `⊕`/`⍲`/`⍱`, contextual like
         // `mod`: ordinary names everywhere else.

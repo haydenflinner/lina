@@ -31,8 +31,9 @@ op!(
         Slash => Divide,
         Star => Multiply,
         TildeSlash => Div,
-        // `÷` is the printed-friendly spelling of `~/` — `BinaryOp::of`
-        // folds it to `Div`, so downstream only ever sees `Div`.
+        // `÷` (and ASCII `div`, mapped in `BinaryOp::of`) is integer division:
+        // yields the quotient `int` normally, and desugars to `__op_quot_rem(a, b)`
+        // when destructured to a 2-tuple (`let (q, r) = a ÷ b`) or indexed via `.0`/`.1`.
         Obelus => Obelus,
         Ident("mod") => Modulo,
         Ampersand => And,

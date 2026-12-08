@@ -234,6 +234,22 @@ pub struct NullMismatch {
     pub ty: String,
 }
 
+/// `/` where an `int` was expected: `/` always yields a `float`, so name
+/// `÷` / `div` and explicit rounding methods right in the help.
+#[derive(Error, Debug, Diagnostic)]
+#[error("mismatched types: `/` always produces a `float`")]
+#[diagnostic(help(
+    "use `÷` (or `div`) for integer division, or convert with `.floor()`, `.round()`, or `.to_int()`"
+))]
+pub struct FloatDivForInt {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("expected {expected} but found {found}")]
+    pub at: SourceSpan,
+    pub expected: String,
+    pub found: String,
+}
+
 #[allow(unused)]
 #[derive(Error, Debug, Diagnostic)]
 #[error("cannot infer parameter type")]

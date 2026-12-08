@@ -446,11 +446,27 @@ impl UnificationError {
         if let Some(e) = crate::affine::mismatch(solver, &self.expected, &self.found, location) {
             return e;
         }
+        let expected = crate::errors::elide(self.expected);
+        let found = crate::errors::elide(self.found);
+        if expected == "int" && found == "float" {
+            let src = solver.src(location);
+            let span = location.span();
+            let snippet = src.inner().get(span.start()..span.end()).unwrap_or("");
+            if snippet.contains('/') && !snippet.contains("~/") {
+                return crate::errors::FloatDivForInt {
+                    src,
+                    at: location.into(),
+                    expected,
+                    found,
+                }
+                .into();
+            }
+        }
         TypeMismatch {
             src: solver.src(location),
             at: location.into(),
-            expected: crate::errors::elide(self.expected),
-            found: crate::errors::elide(self.found),
+            expected,
+            found,
         }
         .into()
     }

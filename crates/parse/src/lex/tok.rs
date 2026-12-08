@@ -687,5 +687,5 @@ impl TokKind<'_> {
 /// argument. (`and`/`or`/`not` aren't names at all: they lex as the
 /// `&&`/`||`/prefix-`!` operators — see the lexer's keyword table.)
 pub(crate) fn is_operator_word(name: &str) -> bool {
-    matches!(name, "mod" | "xor" | "nand" | "nor" | "as" | "is" | "elif")
+    matches!(name, "div" | "mod" | "xor" | "nand" | "nor" | "as" | "is" | "elif")
 }
