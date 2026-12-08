@@ -112,6 +112,12 @@ fn main() {
             "closure_units",
             "fn scale(n: int) -> int { n * 2 }\nlet f = |x| scale(x) + 1;\nlet y = f(3);",
         ),
+        // The adversarial checkpoint case: user implementations of std's
+        // operator pacts flow through std's own generic stream machinery.
+        (
+            "user_group_through_std_stream",
+            "struct Money { c: int }\nimpl Add for Money { type Out = Money; fn add(self, o: Money) -> Money { Money { c: self.c + o.c } } }\nimpl Sub for Money { type Out = Money; fn sub(self, o: Money) -> Money { Money { c: self.c - o.c } } }\nimpl Neg for Money { type Out = Money; fn neg(self) -> Money { Money { c: -self.c } } }\nimpl AbelianGroup for Money { fn zero(self) -> Money { Money { c: 0 } } }\nlet total = (∫ stream([Money { c: 1 }, Money { c: 2 }])).last().c;",
+        ),
     ];
     for (label, src) in cases {
         // Prime the process bodycache so the timed checkpoint compile is the

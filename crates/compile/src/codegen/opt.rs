@@ -44,12 +44,14 @@ pub(crate) struct OptTimes {
     scalar: std::time::Duration,
     promote: std::time::Duration,
     split: std::time::Duration,
+    pub(crate) checkpoint: std::cell::Cell<Option<(usize, usize, usize)>>,
 }
 
 impl OptTimes {
     pub(crate) fn new() -> Self {
         OptTimes {
             on: std::env::var_os("MIMAS_COMPILE_TIMING").is_some(),
+            checkpoint: std::cell::Cell::new(None),
             ..Default::default()
         }
     }
@@ -67,6 +69,9 @@ impl OptTimes {
                 "OPT tail calls {:?} | inline {:?} | value adts {:?} | forward fields {:?} | scalar replace {:?} | promote locals {:?} | split phis {:?}",
                 self.tail, self.inline, self.values, self.fwd, self.scalar, self.promote, self.split
             );
+            if let Some((used, total, tainted)) = self.checkpoint.get() {
+                eprintln!("INLINECHK applied {used}/{total} tainted {tainted}");
+            }
         }
     }
 }
@@ -104,7 +109,7 @@ pub(crate) fn optimize_global(
     self_tail_calls(ir);
     OptTimes::add(&mut times.tail, t);
     let t = times.now();
-    inline_small_calls(ir, frame_natives, checkpoint_cache);
+    inline_small_calls(ir, frame_natives, checkpoint_cache, times);
     OptTimes::add(&mut times.inline, t);
     let t = times.now();
     let values = value_adts(ir, mutating_natives);
@@ -388,7 +393,7 @@ fn body_inst(body: &Body, iid: InstId) -> &Inst {
     &body.instructions[iid]
 }
 
-fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint_cache: bool) {
+fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint_cache: bool, times: &OptTimes) {
     let calls: HashMap<BodyId, Vec<BodyId>> = ir
         .bodies
         .iter()
@@ -426,6 +431,10 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint
                 }
             }
         });
+    }
+
+    if let Some((_, end)) = checkpoint {
+        times.checkpoint.set(Some((cached_callers.len(), end.saturating_sub(1), tainted.len())));
     }
 
     let mut small: HashSet<BodyId> = HashSet::new();
@@ -480,7 +489,10 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint
             let cache = store.entry(key).or_default();
             for i in 1..cache.std_end {
                 let bid = BodyId::from(i as u32);
-                if tainted.contains(&bid) {
+                if tainted.contains(&bid) || cached_callers.contains(&bid) {
+                    // A cached caller was not re-optimized; its checkpoint
+                    // entry is already the body in `ir`, so cloning it back
+                    // would pay the whole cost we just avoided.
                     continue;
                 }
                 cache.bodies.insert(
