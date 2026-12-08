@@ -55,3 +55,7 @@ criterion = "0.5"
 [[bench]]
 name = "vm_benches"
 harness = false
+
+[[bench]]
+name = "malleability_benches"
+harness = false
