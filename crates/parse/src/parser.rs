@@ -158,15 +158,62 @@ fn incremental_safe(source: &str, prefix: &str) -> bool {
             return false;
         }
     }
-    // These textual gates are deliberately over-conservative: a false
-    // positive only loses the fast path, while a miss would make the split
-    // parse observe a different whole-file pre-scan or name environment.
-    for forbidden in ["unit", "infix", "macro", "fn and", "fn or", "fn not"] {
-        if source.contains(forbidden) {
-            return false;
+    // These gates scan identifier words with comments stripped, but not
+    // strings: a string containing "unit" may still refuse the fast path,
+    // while no inline declaration can hide inside one. False positives lose
+    // speed; false negatives would be correctness bugs.
+    let words = words_outside_comments(source);
+    if words.iter().any(|w| matches!(*w, "unit" | "infix" | "macro")) {
+        return false;
+    }
+    if words.windows(2).any(|w| {
+        w[0] == "fn" && matches!(w[1], "and" | "or" | "not")
+    }) {
+        return false;
+    }
+    let prefix_words = words_outside_comments(prefix);
+    !prefix_words.iter().any(|w| *w == "check") && !prefix.contains("#[tests")
+}
+
+/// Identifier words in source order with line and block comments removed.
+/// Strings deliberately remain part of the stream: the fast-path gates may
+/// refuse on a string, but must never miss a declaration because of one.
+fn words_outside_comments(source: &str) -> Vec<&str> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            out.push(&source[start..i]);
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut depth = 1;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            i += 1;
         }
     }
-    !prefix.contains("check") && !prefix.contains("#[tests")
+    out
 }
 
 fn parse_incremental_part(
