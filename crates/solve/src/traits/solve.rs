@@ -3746,6 +3746,30 @@ impl Solve for Evaluation {
                     .collect::<Result<Vec<Ty>>>()
                     .map(Ty::Tuple),
 
+                // `Template` (`t"..."`) concatenates with `Template` or `str` via `+`,
+                // always producing a `Template` that preserves all live holes.
+                (l, r)
+                    if matches!(l, Ty::Adt(id, _) if solver.adts[*id].name == "Template")
+                        || matches!(r, Ty::Adt(id, _) if solver.adts[*id].name == "Template") =>
+                {
+                    let is_tpl =
+                        |t: &Ty| matches!(t, Ty::Adt(id, _) if solver.adts[*id].name == "Template");
+                    let tpl_ty = if is_tpl(l) { l.clone() } else { r.clone() };
+                    match (is_tpl(l), is_tpl(r), op) {
+                        (true, true, EvaluationOp::Plus) => Ok(tpl_ty),
+                        (true, false, EvaluationOp::Plus) if matches!(r, Ty::Str) => Ok(tpl_ty),
+                        (false, true, EvaluationOp::Plus) if matches!(l, Ty::Str) => Ok(tpl_ty),
+                        _ => Err(InvalidEvaluation {
+                            src: solver.src(location),
+                            at: location.into(),
+                            op: op.to_string(),
+                            lhs: l.to_string(),
+                            rhs: r.to_string(),
+                        }
+                        .into()),
+                    }
+                }
+
                 // `Percent` is a first-class ratio:
                 // - `Percent +|-|* Percent -> Percent`, `Percent / Percent -> float`
                 // - `Percent * (int|float) -> float` (and commutative), `Percent / (int|float) -> Percent`

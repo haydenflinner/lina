@@ -779,6 +779,9 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
             TokKind::String(self.construct_docstring(start, body))
         } else if let Some(body) = rest.strip_prefix("f\"") {
             TokKind::FString(self.construct_quoted(start, body, fstring_end(body)))
+        } else if let Some(body) = rest.strip_prefix("t\"") {
+            // r[impl mimas.str.template]
+            TokKind::TString(self.construct_quoted(start, body, fstring_end(body)))
         } else if let Some(body) = rest.strip_prefix('"') {
             TokKind::String(self.construct_quoted(start, body, string_end(body)))
         } else if rest.starts_with("```") && self.at_line_start(start) {

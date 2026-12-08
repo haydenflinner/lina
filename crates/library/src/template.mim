@@ -1,0 +1,24 @@
+// Higher-level methods and `Show` protocol on `Template` (`t"..."`).
+// r[impl mimas.str.template]
+
+impl Template {
+    /// Render this template by transforming each `Hole` with `f` (for example,
+    /// HTML/SQL/shell escaping or debug annotations) and interleaving the
+    /// static `strings`.
+    fn join_with(self, f: (Hole) -> str) -> str {
+        let ss = self.strings;
+        let hs = self.holes;
+        let out: [str] = [ss[0]];
+        for i in hs.len() {
+            out.push(f(hs[i]));
+            out.push(ss[i + 1]);
+        }
+        out.join("")
+    }
+}
+
+impl Show for Template {
+    fn show(self) -> str {
+        self.render()
+    }
+}

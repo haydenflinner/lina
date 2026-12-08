@@ -184,6 +184,8 @@ pub enum TokKind<'s> {
     Quantity(f64, &'s str),
     String(&'s str),
     FString(&'s str),
+    /// `t"a {x} b"` — PEP 750-style template literal keeping interleaved text and live values.
+    TString(&'s str),
     /// `tag"body"` -- an identifier glued to a string: a tagged literal (`pat"bd sd"`).
     Tagged(&'s str, &'s str),
     Hex(&'s str),
@@ -345,6 +347,7 @@ impl Display for TokKind<'_> {
             TokKind::Quantity(r, unit) => return f.pad(&format!("{r}{unit}")),
             TokKind::String(s) => return f.pad(&format!("\"{s}\"")),
             TokKind::FString(s) => return f.pad(&format!("f\"{s}\"")),
+            TokKind::TString(s) => return f.pad(&format!("t\"{s}\"")),
             TokKind::Tagged(t, s) => return f.pad(&format!("{t}\"{s}\"")),
             TokKind::Hex(hex) => hex,
             TokKind::Invalid(_) => "INVALID_TOKEN",
@@ -504,6 +507,7 @@ impl TokKind<'_> {
                     | TokKind::SelfKeyword
                     | TokKind::TyKw(_)
                     | TokKind::FString(_)
+                    | TokKind::TString(_)
                     | TokKind::Tagged(..)
                     | TokKind::LeftParenthesis
                     | TokKind::LeftSquare
@@ -659,6 +663,7 @@ impl TokKind<'_> {
                     | TokKind::Bang
                     | TokKind::Hook
                     | TokKind::FString(_)
+                    | TokKind::TString(_)
                     | TokKind::Tagged(..)
             )
     }

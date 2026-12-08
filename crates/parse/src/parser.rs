@@ -1907,6 +1907,7 @@ impl<'s> Parser<'s> {
             TokKind::Colon | TokKind::LeftBrace => true,
             TokKind::Ident(_)
             | TokKind::FString(_)
+            | TokKind::TString(_)
             | TokKind::Tagged(..)
             | TokKind::Bang
             | TokKind::NotWord
@@ -5181,6 +5182,132 @@ impl<'s> Parser<'s> {
                 start,
             );
             return self.chain_accesses(expr);
+        }
+        if let TokKind::TString(content) = self.peek() {
+            // r[impl mimas.str.template]
+            // `t"a {x} b {y} c"` lowers to:
+            //   `Template::of("a ").hole("x", x, " b ").hole("y", y, " c")`
+            // Each `.hole` takes its own generic `T`, so holes of different
+            // types coexist cleanly and nothing stringifies until rendered.
+            let template =
+                (self.meta_at(0).mark != 0).then(|| (self.next_location(), self.meta_at(0).mark));
+            self.advance();
+            let content_start = start + 2;
+
+            let mut head: Option<String> = None;
+            let mut holes: Vec<(String, Expr, String)> = vec![];
+            let mut literal = String::new();
+            let mut at = 0;
+            while let Some(c) = content[at..].chars().next() {
+                at += c.len_utf8();
+                let rest = &content[at..];
+                match c {
+                    '\\' => {
+                        literal.push(c);
+                        if let Some(escaped) = rest.chars().next() {
+                            literal.push(escaped);
+                            at += escaped.len_utf8();
+                        }
+                    }
+                    '{' | '}' if rest.starts_with(c) => {
+                        literal.push(c);
+                        at += 1;
+                    }
+                    '{' => {
+                        let chunk = crate::lex::unescape_str(&literal, &['"', '{', '}']);
+                        literal.clear();
+                        if head.is_none() {
+                            head = Some(chunk);
+                        } else if let Some(last) = holes.last_mut() {
+                            last.2 = chunk;
+                        }
+                        let Some(end) = interp_end(rest) else {
+                            let open = content_start + at - 1;
+                            let at_loc = template.map_or_else(
+                                || Location::new(self.file_id, Span::new(open, open + 1)),
+                                |(at, _)| at,
+                            );
+                            self.error(UnterminatedFStringExpr {
+                                src: self.src(),
+                                at: at_loc.into(),
+                            });
+                            break;
+                        };
+                        let raw_expr = rest[..end].trim().to_string();
+                        let expr =
+                            interpolation(self, &rest[..end], content_start + at, template);
+                        holes.push((raw_expr, expr, String::new()));
+                        at += end + 1;
+                    }
+                    _ => literal.push(c),
+                }
+            }
+            let tail = crate::lex::unescape_str(&literal, &['"', '{', '}']);
+            let head_str = match head {
+                Some(h) => {
+                    if let Some(last) = holes.last_mut() {
+                        last.2 = tail;
+                    }
+                    h
+                }
+                None => tail,
+            };
+
+            let tpl_ident = self.new_expr(Ident::new("Template", self.location(start)), start);
+            let of_ident = Ident::new("of", self.location(start));
+            let of_callee = self.new_expr(
+                Access::DoubleColon {
+                    left: tpl_ident,
+                    right: of_ident,
+                },
+                start,
+            );
+            let head_arg = self.new_expr(Literal::String(head_str), start);
+            let mut acc = self.new_expr(
+                Call::new(
+                    of_callee,
+                    vec![Argument {
+                        name: None,
+                        value: head_arg,
+                    }],
+                ),
+                start,
+            );
+            for (expr_src, val_expr, after_str) in holes {
+                let hole_ident =
+                    self.new_expr(Ident::new("hole", self.location(start)), start);
+                let dot = self.new_expr(
+                    Access::Dot {
+                        left: acc,
+                        right: hole_ident,
+                        kind: AccessKind::Direct,
+                    },
+                    start,
+                );
+                let expr_arg = self.new_expr(Literal::String(expr_src), start);
+                let after_arg = self.new_expr(Literal::String(after_str), start);
+                acc = self.new_expr(
+                    Call::new(
+                        dot,
+                        vec![
+                            Argument {
+                                name: None,
+                                value: expr_arg,
+                            },
+                            Argument {
+                                name: None,
+                                value: val_expr,
+                            },
+                            Argument {
+                                name: None,
+                                value: after_arg,
+                            },
+                        ],
+                    ),
+                    start,
+                );
+            }
+            return self.chain_accesses(acc);
         }
         let TokKind::FString(content) = self.peek() else {
             return self.literal();

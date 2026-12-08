@@ -329,7 +329,10 @@ impl<'s> Parser<'s> {
                         Err(msg) => return fail(self, msg),
                     }
                     i += 3;
-                } else if let TokKind::FString(content) = self.tokens[i].kind() {
+                } else if let TokKind::FString(content) | TokKind::TString(content) =
+                    self.tokens[i].kind()
+                {
+                    let is_tstring = matches!(self.tokens[i].kind(), TokKind::TString(_));
                     let text =
                         match rewrite_fstring(content, binding, &property, file_id, &file_name) {
                             Ok(text) => text,
@@ -339,10 +342,13 @@ impl<'s> Parser<'s> {
                     if meta.mark == 0 {
                         meta.mark = mark;
                     }
-                    out.push((
-                        Tok::new(TokKind::FString(macros::intern(&text)), call.into()),
-                        meta,
-                    ));
+                    let interned = macros::intern(&text);
+                    let kind = if is_tstring {
+                        TokKind::TString(interned)
+                    } else {
+                        TokKind::FString(interned)
+                    };
+                    out.push((Tok::new(kind, call.into()), meta));
                     i += 1;
                 } else {
                     // Keep call-site hygiene on user code, including captured locals.
@@ -409,9 +415,16 @@ fn rewrite_fstring(
                     out.push_str(&property(name)?);
                     from = tokens[i + 2].span().end();
                     i += 3;
-                } else if let TokKind::FString(inner) = tokens[i].kind() {
+                } else if let TokKind::FString(inner) | TokKind::TString(inner) =
+                    tokens[i].kind()
+                {
+                    let prefix = if matches!(tokens[i].kind(), TokKind::TString(_)) {
+                        "t\""
+                    } else {
+                        "f\""
+                    };
                     out.push_str(&text[from..tokens[i].span().start()]);
-                    out.push_str("f\"");
+                    out.push_str(prefix);
                     out.push_str(&rewrite_fstring(
                         inner, binding, property, file_id, file_name,
                     )?);

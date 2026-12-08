@@ -71,6 +71,10 @@ tok_test!(fstring_plain: "f\"\"" => FString(""));
 tok_test!(fstring: "f\"foo {a}\"" => FString("foo {a}"));
 tok_test!(fstring_with_quoted_index: "f\"{m[\"k\"]}\"" => FString("{m[\"k\"]}"));
 tok_test!(fstring_with_quoted_brace: "f\"{m[\"}\"]}\"" => FString("{m[\"}\"]}"));
+tok_test!(tstring_plain: "t\"\"" => TString(""));
+tok_test!(tstring: "t\"foo {a}\"" => TString("foo {a}"));
+tok_test!(tstring_with_quoted_index: "t\"{m[\"k\"]}\"" => TString("{m[\"k\"]}"));
+tok_test!(tstring_with_quoted_brace: "t\"{m[\"}\"]}\"" => TString("{m[\"}\"]}"));
 
 // `"""…"""` — the docstring: one String token whose content may span
 // lines and hold lone `"`s; an unassigned one in statement position is

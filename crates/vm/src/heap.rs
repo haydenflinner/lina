@@ -1246,6 +1246,29 @@ impl<'gc> Ctx<'gc> {
                     out.push('%');
                     return Ok(());
                 }
+                if names.get(sid).map(String::as_str) == Some("Template") {
+                    let mut it = inst.fields.iter();
+                    if let (Some(Val::Array(s_arr)), Some(Val::Array(h_arr))) =
+                        (it.next().copied(), it.next().copied())
+                    {
+                        let strings: Vec<Val<'gc>> = s_arr.0.borrow().iter().copied().collect();
+                        let holes: Vec<Val<'gc>> = h_arr.0.borrow().iter().copied().collect();
+                        drop(names);
+                        drop(inst);
+                        for (idx, s) in strings.iter().enumerate() {
+                            if let Val::Str(st) = s {
+                                out.push_str(st.as_str());
+                            }
+                            if let Some(Val::Instance(h)) = holes.get(idx) {
+                                let h_val = h.0.borrow().fields.iter().nth(1).copied();
+                                if let Some(hv) = h_val {
+                                    self.render_into(out, hv, false, depth + 1, path, &Shape::Plain)?;
+                                }
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
                 let atom = match names.get(sid) {
                     Some(name) => {
                         out.push_str(name);

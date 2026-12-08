@@ -56,6 +56,7 @@ mod pact_ops;
 mod plain_messages;
 mod parquet;
 mod percent;
+mod template;
 mod place_generators;
 mod positional;
 mod pow_op;

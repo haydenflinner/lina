@@ -38,6 +38,7 @@ mod std_lib {
     pub(crate) mod percent;
     pub(crate) mod process;
     pub(crate) mod sys;
+    pub(crate) mod template;
     #[cfg(feature = "tensor")]
     pub(crate) mod tensor;
     #[cfg(feature = "xlsx")]
@@ -108,6 +109,9 @@ pub const ZSET_SRC: &str = include_str!("zset.mim");
 /// (`protocols.mim`), shipped with std. r[impl mimas.protocol.show]
 pub const PROTOCOLS_SRC: &str = include_str!("protocols.mim");
 
+/// Higher-level methods (`join_with`) and `Show` impl on `Template` (`t"..."`).
+pub const TEMPLATE_SRC: &str = include_str!("template.mim");
+
 /// `Arbitrary`, the pact a law's expansion uses to draw and shrink sample
 /// values (`arb.mim`), shipped with std.
 pub const ARB_SRC: &str = include_str!("arb.mim");
@@ -146,6 +150,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::opp>", OPP_SRC);
     api.library.add_source("<std::approx>", APPROX_SRC);
     api.library.add_source("<std::protocols>", PROTOCOLS_SRC);
+    api.library.add_source("<std::template>", TEMPLATE_SRC);
     api.library.add_source("<std::arb>", ARB_SRC);
     api.library.add_source("<std::group>", GROUP_SRC);
     api.library.add_source("<std::incremental>", INCREMENTAL_SRC);
@@ -176,6 +181,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::fs::install(api);
     std_lib::interval::install(api);
     std_lib::percent::install(api);
+    std_lib::template::install(api);
     std_lib::iso::install(api);
     std_lib::math::install(api);
     std_lib::parse::install(api);

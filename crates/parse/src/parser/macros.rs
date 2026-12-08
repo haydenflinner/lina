@@ -519,6 +519,7 @@ fn needs_parens(tokens: &[(Tok<TokKind<'_>>, TokMeta)]) -> bool {
                 | TokKind::Quantity(..)
                 | TokKind::String(_)
                 | TokKind::FString(_)
+                | TokKind::TString(_)
                 | TokKind::Tagged(..)
                 | TokKind::Hex(_)
                 | TokKind::True
