@@ -6,6 +6,7 @@ use solve::{
     Resolutions,
     components::{DecId, Ty},
 };
+use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use crate::{
@@ -121,13 +122,14 @@ impl Ir {
         r
     }
 
-    pub fn lower(&mut self, stmts: &[parse::Stmt]) {
+    pub fn lower<S: Borrow<parse::Stmt>>(&mut self, stmts: &[S]) {
         use super::Lower;
         use shared::Located;
         // r[impl mimas.const.computed]
         // a const the checker couldn't fold is computed first, in source order,
         // into the global its name reads: it is ready before any code uses it
         for stmt in stmts {
+            let stmt = stmt.borrow();
             if let parse::StmtKind::Item(item) = stmt.kind()
                 && let parse::ItemKind::Const(con) = item.kind()
             {
@@ -142,7 +144,7 @@ impl Ir {
             }
         }
         for stmt in stmts {
-            self.stmt(stmt);
+            self.stmt(stmt.borrow());
         }
         // the entry body implicitly returns null; emit it explicitly so its final block ends in a
         // terminator like every other body -- codegen no longer synthesizes one.

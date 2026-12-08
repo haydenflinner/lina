@@ -15,7 +15,10 @@ use crate::{Error, Solver};
 /// The files of one program, parsed and solved together. File ids follow the order the files
 /// were given in.
 pub struct Loaded {
+    /// The program's own parsed files. The prepared shipped files ride
+    /// shared in `shipped_asts` instead of being cloned into every compile.
     pub asts: Vec<Ast>,
+    pub shipped_asts: std::rc::Rc<Vec<Ast>>,
     pub sources: HashMap<FileId, NamedSource<Arc<str>>>,
     pub errors: Vec<Error>,
     /// Severity-warning diagnostics from the grades pass's lint suite -- the solve
@@ -96,7 +99,7 @@ pub struct Prepared {
     solver: Solver,
     /// `(name, text)` of each shipped file, in id order from `SHIPPED_FILE_BASE`.
     shipped: Vec<(String, String)>,
-    shipped_asts: Vec<Ast>,
+    shipped_asts: std::rc::Rc<Vec<Ast>>,
     shipped_sources: HashMap<FileId, NamedSource<Arc<str>>>,
     /// The unit table as the shipped sources left it; a solve starts from
     /// it, and a program's own `unit` declarations copy it before writing.
@@ -172,7 +175,7 @@ impl Prepared {
         Ok(Self {
             solver,
             shipped,
-            shipped_asts: asts,
+            shipped_asts: std::rc::Rc::new(asts),
             shipped_sources: sources,
             units: shared::units::snapshot(),
             shipped_warnings,
@@ -255,7 +258,7 @@ impl Prepared {
         }
         // a pact's laws become checks on each impl, over the impl type's samples
         if errors.is_empty() {
-            let laws = parse::expand_laws(&mut asts, &self.shipped_asts);
+            let laws = parse::expand_laws(&mut asts, self.shipped_asts.as_slice());
             sources.extend(parse::law_sources(&laws));
             errors.extend(laws.errors);
         }
@@ -275,10 +278,10 @@ impl Prepared {
         lap("solve_all");
         let mut warnings = self.shipped_warnings.clone();
         warnings.append(&mut solver.warnings);
-        asts.extend(self.shipped_asts.iter().cloned());
         lap("shipped asts");
         Loaded {
             asts,
+            shipped_asts: self.shipped_asts.clone(),
             sources,
             errors,
             warnings: unwrap_warnings(warnings),
@@ -326,6 +329,7 @@ pub fn load_files<'a>(
         Ok(p) => p.solve(files),
         Err(errors) => Loaded {
             asts: Vec::new(),
+            shipped_asts: std::rc::Rc::new(Vec::new()),
             sources: HashMap::new(),
             errors,
             warnings: Vec::new(),

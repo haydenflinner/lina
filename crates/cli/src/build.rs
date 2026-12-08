@@ -73,7 +73,12 @@ pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
             .map(|(name, text)| (name.as_str(), text.as_str())),
         &library,
     );
-    let stmts = loaded.asts.into_iter().flat_map(Ast::unpack).collect();
+    let stmts = loaded
+        .asts
+        .into_iter()
+        .chain(loaded.shipped_asts.iter().cloned())
+        .flat_map(Ast::unpack)
+        .collect();
 
     let summary = SolveSummary {
         sources: loaded.sources,

@@ -5518,8 +5518,9 @@ impl Vm {
 
         let stmts: Vec<_> = loaded
             .asts
-            .into_iter()
-            .flat_map(|ast| ast.unpack())
+            .iter()
+            .chain(loaded.shipped_asts.iter())
+            .flat_map(|ast| ast.stmts())
             .collect();
         let sources = loaded.sources;
         let warnings = loaded.warnings;

@@ -24,8 +24,9 @@ fn compile_with(
     let warnings = loaded.warnings.len();
     let stmts: Vec<_> = loaded
         .asts
-        .into_iter()
-        .flat_map(|ast| ast.unpack())
+        .iter()
+        .chain(loaded.shipped_asts.iter())
+        .flat_map(|ast| ast.stmts())
         .collect();
     let resolutions = Resolutions::from(loaded.solver);
     let mut fx: Vec<String> = resolutions
