@@ -10,7 +10,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use api::{ApiEntry, Library};
-use compile::{Compiler, Ir, Program};
+use compile::{BodyId, Compiler, Ir, Program};
 use mimas::{library, vm::Vm};
 use solve::{Prepared, Resolutions};
 
@@ -77,7 +77,31 @@ fn assert_same(
 ) {
     let (cp, cw, cf) = cached;
     let (fp, fw, ff) = fresh;
-    assert_eq!(cp.bytes, fp.bytes, "{label}: emitted bytes differ");
+    if cp.bytes != fp.bytes {
+        eprintln!("{label}: byte lengths cache={} fresh={}", cp.bytes.len(), fp.bytes.len());
+        for i in 0..cp.chunks.len().min(fp.chunks.len()) {
+            let cend = cp.chunks.get(BodyId::from((i + 1) as u32)).map_or(cp.bytes.len(), |c| c.offset);
+            let fend = fp.chunks.get(BodyId::from((i + 1) as u32)).map_or(fp.bytes.len(), |c| c.offset);
+            let c = &cp.bytes[cp.chunks[BodyId::from(i as u32)].offset..cend];
+            let f = &fp.bytes[fp.chunks[BodyId::from(i as u32)].offset..fend];
+            let cc = &cp.chunks[BodyId::from(i as u32)];
+            let ff = &fp.chunks[BodyId::from(i as u32)];
+            if c != f || cc.args != ff.args || cc.regs != ff.regs || cc.params != ff.params || cc.captures != ff.captures {
+                let at = c.iter().zip(f).position(|(a, b)| a != b);
+                eprintln!(
+                    "{label}: first differing body {i}: cache len={} regs={} args={} params={:?} captures={:?}; fresh len={} regs={} args={} params={:?} captures={:?}; first-byte-diff={at:?}",
+                    c.len(), cc.regs, cc.args, cc.params, cc.captures,
+                    f.len(), ff.regs, ff.args, ff.params, ff.captures,
+                );
+                eprintln!("cache locals {:?} scoped {:?}", cc.locals, cc.scoped);
+                eprintln!("fresh locals {:?} scoped {:?}", ff.locals, ff.scoped);
+                eprintln!("cache bytes {:?}", c);
+                eprintln!("fresh bytes {:?}", f);
+                break;
+            }
+        }
+        panic!("{label}: emitted bytes differ");
+    }
     assert_eq!(
         cp.chunks.len(),
         fp.chunks.len(),
@@ -101,7 +125,8 @@ fn assert_same(
 fn main() {
     // The checkpoint remains opt-in while lazy body identity is unresolved;
     // this harness is exactly the opt-in differential test.
-    std::env::set_var("MIMAS_CHECKPOINT", "1");
+    // Set before any compile threads exist; the harness is single-threaded.
+    unsafe { std::env::set_var("MIMAS_CHECKPOINT", "1") };
     let mut probe = Vm::new();
     let lib = probe.install_library(library::std);
     let prepared = Prepared::new(&lib).expect("std prepares");

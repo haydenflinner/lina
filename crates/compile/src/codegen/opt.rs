@@ -9,10 +9,11 @@
 //! read them off the heap by declaration -- so a struct bound at top level
 //! must stay a struct.
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use api::NativeId;
 use parse::AccessKind;
-use shared::Location;
+use shared::{Location, StrId};
 use solve::Resolutions;
 use solve::components::{AdtId, DecId, Ty};
 
@@ -222,6 +223,94 @@ fn shadow_split_leaf(body: &mut Body, s: Local, adt: AdtId, n: usize) -> Option<
 struct InlineBodyCheckpoint {
     body: Body,
     small: bool,
+    /// Text of every interned string the body references, keyed by the id it
+    /// had when checkpointed. String ids are discovery-ordered interner slots,
+    /// not semantic content; applying a checkpoint re-interns them in the
+    /// current compile.
+    strings: HashMap<StrId, String>,
+}
+
+fn body_string_refs(body: &Body) -> HashSet<StrId> {
+    fn constant(c: &crate::Constant, out: &mut HashSet<StrId>) {
+        match c {
+            crate::Constant::Str(id) => {
+                out.insert(*id);
+            }
+            crate::Constant::Array(items) => {
+                for item in items {
+                    constant(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = HashSet::new();
+    for (_, inst) in body.instructions.iter() {
+        match inst {
+            Inst::Constant(c) => constant(c, &mut out),
+            Inst::Insert { key, .. } => {
+                out.insert(*key);
+            }
+            Inst::Format(parts) => {
+                for part in parts {
+                    if let FormatPart::Literal(id) = part {
+                        out.insert(*id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn remap_body_strings(
+    body: &mut Body,
+    strings: &HashMap<StrId, String>,
+    interner: &mut shared::StrInterner,
+) {
+    fn constant(
+        c: &mut crate::Constant,
+        strings: &HashMap<StrId, String>,
+        interner: &mut shared::StrInterner,
+    ) {
+        match c {
+            crate::Constant::Str(id) => {
+                let text = strings
+                    .get(id)
+                    .unwrap_or_else(|| panic!("checkpoint body references unrecorded string {id:?}"));
+                *id = interner.intern(text);
+            }
+            crate::Constant::Array(items) => {
+                for item in items {
+                    constant(item, strings, interner);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (_, inst) in body.instructions.iter_mut() {
+        match inst {
+            Inst::Constant(c) => constant(c, strings, interner),
+            Inst::Insert { key, .. } => {
+                let text = strings
+                    .get(key)
+                    .unwrap_or_else(|| panic!("checkpoint body references unrecorded string {key:?}"));
+                *key = interner.intern(text);
+            }
+            Inst::Format(parts) => {
+                for part in parts {
+                    if let FormatPart::Literal(id) = part {
+                        let text = strings.get(id).unwrap_or_else(|| {
+                            panic!("checkpoint body references unrecorded string {id:?}")
+                        });
+                        *id = interner.intern(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -240,6 +329,48 @@ thread_local! {
 
 fn checkpoint_env_enabled() -> bool {
     std::env::var("MIMAS_CHECKPOINT").is_ok_and(|v| v == "1")
+}
+
+/// Implementer sets are a whole-program input to every runtime dispatch a
+/// std body contains, including dispatches whose chosen arm is a std default
+/// method and therefore never direct-calls user code. They are part of the
+/// checkpoint key: hot edits that do not change pact implementation still
+/// hit, while a shape that adds or reorders implementers repopulates instead
+/// of reading an artifact compiled for another implementer set.
+fn implementer_fingerprint(res: &Resolutions) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (aid, adt) in res.adts.iter() {
+        if adt.implements.is_empty() {
+            continue;
+        }
+        aid.index().hash(&mut h);
+        adt.name.hash(&mut h);
+        let mut pacts = adt.implements.clone();
+        pacts.sort_unstable_by_key(|p| p.index());
+        for pact in pacts {
+            pact.index().hash(&mut h);
+        }
+    }
+    // A `multi fn` chain can test concrete user adt ids even when no pact is
+    // involved. Method order and key sets are therefore inputs too.
+    for (dec, multi) in &res.multis {
+        dec.index().hash(&mut h);
+        for method in &multi.methods {
+            method.dec.index().hash(&mut h);
+            for keys in &method.keys {
+                match keys {
+                    Some(ids) => {
+                        usize::MAX.hash(&mut h);
+                        for id in ids {
+                            id.index().hash(&mut h);
+                        }
+                    }
+                    None => 0usize.hash(&mut h),
+                }
+            }
+        }
+    }
+    h.finish()
 }
 
 /// Std bodies whose direct-call closure reaches a user body in this compile.
@@ -442,7 +573,11 @@ fn inline_small_calls(
     let cyclic = cyclic_bodies(&calls, ir.bodies.len());
 
     let checkpoint = checkpoint_cache
-        .then(|| ir.checkpoint_key.zip(ir.std_body_end))
+        .then(|| {
+            ir.checkpoint_key.zip(ir.std_body_end).map(|(key, end)| {
+                (key ^ implementer_fingerprint(&ir.resolutions).rotate_left(1), end)
+            })
+        })
         .flatten();
     let tainted = checkpoint
         .map(|(_, end)| user_tainted_std_bodies(&calls, end))
@@ -465,7 +600,9 @@ fn inline_small_calls(
                     continue;
                 }
                 if let Some(saved) = cache.bodies.get(&bid) {
-                    ir.bodies[bid] = saved.body.clone();
+                    let mut body = saved.body.clone();
+                    remap_body_strings(&mut body, &saved.strings, &mut ir.str_interner);
+                    ir.bodies[bid] = body;
                     cached_callers.insert(bid);
                     cached_small.insert(bid, saved.small);
                 }
@@ -544,11 +681,17 @@ fn inline_small_calls(
                     // is not checkpointable at all.
                     continue;
                 }
+                let body = ir.bodies[bid].clone();
+                let strings = body_string_refs(&body)
+                    .into_iter()
+                    .map(|id| (id, ir.str(id).to_string()))
+                    .collect();
                 cache.bodies.insert(
                     bid,
                     InlineBodyCheckpoint {
-                        body: ir.bodies[bid].clone(),
+                        body,
                         small: pre_small.get(&bid).copied().unwrap_or(false),
+                        strings,
                     },
                 );
             }
