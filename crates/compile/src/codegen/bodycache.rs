@@ -34,7 +34,7 @@
 //! `MIMAS_COMPILE_TIMING=1` prints the hits per compile.
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 use solve::Resolutions;
@@ -46,7 +46,7 @@ use super::program::Chunk;
 use crate::{BlockTarget, Inst, Op, ir::Body};
 
 /// Bump when what a key covers changes shape.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -100,8 +100,8 @@ pub fn body_cache_off<R>(f: impl FnOnce() -> R) -> R {
     with_mode(Mode::Off, f)
 }
 
-/// A body's key: a SipHash of what its compile reads, plus its shape as a
-/// cheap second check against a collision.
+/// A body's key: a fast process-local hash of what its compile reads, plus
+/// its shape as a cheap second check against a collision.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Key {
     hash: u64,
@@ -110,9 +110,17 @@ pub(crate) struct Key {
     locals: u32,
 }
 
+/// The process-local cache key hasher. Keys never leave the process, but
+/// they must be deterministic across compiles so an unchanged body can hit.
+type KeyHasher = foldhash::quality::FoldHasher<'static>;
+
+fn key_hasher() -> KeyHasher {
+    foldhash::quality::FixedState::default().build_hasher()
+}
+
 /// Key sections are separated explicitly, so two concatenated values cannot
 /// read as one longer value.
-fn sep(hasher: &mut DefaultHasher, dump: &mut Option<String>) {
+fn sep(hasher: &mut KeyHasher, dump: &mut Option<String>) {
     hasher.write_u8(0xff);
     if let Some(t) = dump {
         t.push('\n');
@@ -178,7 +186,7 @@ impl Canon {
 /// variable ids in place. This covers the same fields as the former `Debug`
 /// key text without paying the formatting machinery for every body on every
 /// compile.
-fn hash_ty(hasher: &mut DefaultHasher, canon: &mut Canon, t: &Ty) {
+fn hash_ty(hasher: &mut KeyHasher, canon: &mut Canon, t: &Ty) {
     match t {
         Ty::Unit => hasher.write_u8(0),
         Ty::Never => hasher.write_u8(1),
@@ -270,7 +278,7 @@ fn hash_ty(hasher: &mut DefaultHasher, canon: &mut Canon, t: &Ty) {
     }
 }
 
-fn hash_ty_list(hasher: &mut DefaultHasher, canon: &mut Canon, ts: &[Ty]) {
+fn hash_ty_list(hasher: &mut KeyHasher, canon: &mut Canon, ts: &[Ty]) {
     ts.len().hash(hasher);
     for t in ts {
         hash_ty(hasher, canon, t);
@@ -313,7 +321,7 @@ pub(crate) fn key(body: &Body, res: &Resolutions, g: &Global, config: u8) -> Key
 /// `MIMAS_BODYCACHE_DUMP`: diff two compiles' to see what moved).
 // r[impl mimas.bodycache.key]
 pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, text: bool) -> (Key, String) {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = key_hasher();
     let mut dump = text.then(String::new);
     hasher.write_u32(VERSION);
     hasher.write_u8(config);

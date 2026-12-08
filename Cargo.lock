@@ -5607,6 +5607,7 @@ version = "0.2.0"
 dependencies = [
  "chompy",
  "colored",
+ "foldhash 0.2.0",
  "indexmap 2.14.0",
  "itertools 0.10.5",
  "mimas-api",
