@@ -44,6 +44,9 @@ pub struct Compiler {
     /// Natives that mutate their receiver: an adt that reaches one is not a
     /// value type. See `opt::value_adts`.
     mutating_natives: std::collections::HashSet<api::NativeId>,
+    /// Whether whole-program optimization may reuse checkpointed std-inline
+    /// results. Correctness harnesses turn this off for their fresh side.
+    checkpoint_cache: bool,
 }
 
 // fuse a comparison op + JumpIfFalse into its `B`-prefixed branch form. reg-reg comparisons carry
@@ -71,6 +74,7 @@ impl Compiler {
             srcs: HashMap::new(),
             frame_natives: Default::default(),
             mutating_natives: Default::default(),
+            checkpoint_cache: true,
         }
     }
     /// Natives that mutate their receiver (`mutates_recv`).
@@ -100,6 +104,12 @@ impl Compiler {
     /// only register allocation and encoding.
     pub fn with_ir_out(mut self, on: bool) -> Self {
         self.ir_out = on;
+        self
+    }
+
+    /// Enable or disable checkpointed std-inline reuse for this compile.
+    pub fn with_checkpoint_cache(mut self, on: bool) -> Self {
+        self.checkpoint_cache = on;
         self
     }
 
@@ -288,7 +298,7 @@ impl Compiler {
         let optimizing = opt::enabled();
         let mut opt_times = opt::OptTimes::new();
         let global = if optimizing {
-            opt::optimize_global(ir, &self.frame_natives, &self.mutating_natives, &mut opt_times)
+            opt::optimize_global(ir, &self.frame_natives, &self.mutating_natives, self.checkpoint_cache, &mut opt_times)
         } else {
             opt::Global {
                 values: opt::value_adts(ir, &self.mutating_natives),

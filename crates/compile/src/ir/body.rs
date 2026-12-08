@@ -5,7 +5,7 @@ use solve::components::{AdtId, DecId};
 
 use crate::{BlockId, Inst, InstId, Local, OperandKind, ir::LoopCtx};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Body {
     pub blocks: IdVec<BlockId, Block>,
     pub instructions: IdVec<InstId, Inst>,
@@ -128,7 +128,7 @@ impl Body {
 }
 
 // todo, maybe this can die
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub stream: Vec<InstId>,
 }

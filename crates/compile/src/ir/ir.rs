@@ -50,6 +50,12 @@ pub struct Ir {
     pub hole_shapes: Vec<shared::units::Shape>,
     /// The builtin `__Cell<T>` struct a capture cell is an instance of.
     pub(crate) cell_adt: Option<solve::components::AdtId>,
+    /// Fingerprint of the library whose shipped prefix was lowered first,
+    /// when this IR is part of a checkpointed compile.
+    pub checkpoint_key: Option<u64>,
+    /// One past the last body belonging to the shipped prefix. Std bodies
+    /// are then exactly `1..std_body_end`; body zero is the mixed entry.
+    pub std_body_end: Option<usize>,
 }
 
 impl Ir {
@@ -82,6 +88,8 @@ impl Ir {
             test_bodies: std::collections::HashSet::new(),
             const_slots: HashMap::new(),
             multi_tramps: HashMap::new(),
+            checkpoint_key: None,
+            std_body_end: None,
         }
     }
 
@@ -476,7 +484,7 @@ impl Ir {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LoopCtx {
     pub(crate) continuation: BlockId,
     pub(crate) exit: BlockId,

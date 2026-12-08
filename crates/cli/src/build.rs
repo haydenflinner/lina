@@ -74,9 +74,10 @@ pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
         &library,
     );
     let stmts = loaded
-        .asts
-        .into_iter()
-        .chain(loaded.shipped_asts.iter().cloned())
+        .shipped_asts
+        .iter()
+        .cloned()
+        .chain(loaded.asts.into_iter())
         .flat_map(Ast::unpack)
         .collect();
 

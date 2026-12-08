@@ -97,13 +97,14 @@ pub(crate) fn optimize_global(
     ir: &mut Ir,
     frame_natives: &HashSet<NativeId>,
     mutating_natives: &HashSet<NativeId>,
+    checkpoint_cache: bool,
     times: &mut OptTimes,
 ) -> Global {
     let t = times.now();
     self_tail_calls(ir);
     OptTimes::add(&mut times.tail, t);
     let t = times.now();
-    inline_small_calls(ir, frame_natives);
+    inline_small_calls(ir, frame_natives, checkpoint_cache);
     OptTimes::add(&mut times.inline, t);
     let t = times.now();
     let values = value_adts(ir, mutating_natives);
@@ -200,6 +201,71 @@ fn shadow_split_leaf(body: &mut Body, s: Local, adt: AdtId, n: usize) -> Option<
         },
     );
     Some(leaves)
+}
+
+// ------------------------------------------------------------ inline checkpoints
+
+/// A std body's checkpointed inline result. `small` is the body's
+/// inlinable verdict before the pass, which a caller needs even though the
+/// checkpointed body itself is already post-inline shape.
+struct InlineBodyCheckpoint {
+    body: Body,
+    small: bool,
+}
+
+#[derive(Default)]
+struct InlineCheckpoint {
+    std_end: usize,
+    bodies: HashMap<BodyId, InlineBodyCheckpoint>,
+}
+
+thread_local! {
+    /// Post-inline std bodies by library fingerprint. This is process-local
+    /// derived state, exactly like bodycache: wrong entries are a correctness
+    /// bug, not a persistence format.
+    static INLINE_CHECKPOINTS: std::cell::RefCell<HashMap<u64, InlineCheckpoint>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+fn checkpoint_env_enabled() -> bool {
+    std::env::var("MIMAS_CHECKPOINT").map_or(true, |v| v != "0")
+}
+
+/// Std bodies whose direct-call closure reaches a user body in this compile.
+/// Those results depend on user source and must neither be read from nor
+/// written to the std checkpoint. Std bodies that only reach other std bodies
+/// are stable because the shipped prefix is lowered first and solved first.
+fn user_tainted_std_bodies(
+    calls: &HashMap<BodyId, Vec<BodyId>>,
+    std_end: usize,
+) -> HashSet<BodyId> {
+    let in_std = |b: BodyId| {
+        let i = b.index() as usize;
+        i != 0 && i < std_end
+    };
+    let mut reverse: HashMap<BodyId, Vec<BodyId>> = HashMap::new();
+    let mut tainted = HashSet::new();
+    for (&caller, callees) in calls {
+        if !in_std(caller) {
+            continue;
+        }
+        for &callee in callees {
+            if !in_std(callee) {
+                tainted.insert(caller);
+            } else {
+                reverse.entry(callee).or_default().push(caller);
+            }
+        }
+    }
+    let mut work: Vec<_> = tainted.iter().copied().collect();
+    while let Some(b) = work.pop() {
+        for &caller in reverse.get(&b).map(|v| v.as_slice()).unwrap_or(&[]) {
+            if tainted.insert(caller) {
+                work.push(caller);
+            }
+        }
+    }
+    tainted
 }
 
 // ------------------------------------------------------------ inlining
@@ -322,19 +388,58 @@ fn body_inst(body: &Body, iid: InstId) -> &Inst {
     &body.instructions[iid]
 }
 
-fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>) {
+fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>, checkpoint_cache: bool) {
     let calls: HashMap<BodyId, Vec<BodyId>> = ir
         .bodies
         .iter()
         .map(|(bid, body)| (bid, direct_calls(body)))
         .collect();
     let cyclic = cyclic_bodies(&calls, ir.bodies.len());
-    let small: HashSet<BodyId> = ir
-        .bodies
-        .iter()
-        .map(|(bid, _)| bid)
-        .filter(|&bid| inlinable(ir, bid, &cyclic, frame_natives))
-        .collect();
+
+    let checkpoint = checkpoint_cache
+        .then(|| ir.checkpoint_key.zip(ir.std_body_end))
+        .flatten();
+    let tainted = checkpoint
+        .map(|(_, end)| user_tainted_std_bodies(&calls, end))
+        .unwrap_or_default();
+    let mut cached_callers = HashSet::new();
+    let mut cached_small: HashMap<BodyId, bool> = HashMap::new();
+    if let Some((key, end)) = checkpoint
+        && checkpoint_env_enabled()
+    {
+        INLINE_CHECKPOINTS.with(|store| {
+            let mut store = store.borrow_mut();
+            let cache = store.entry(key).or_default();
+            if cache.std_end != 0 && cache.std_end != end {
+                cache.bodies.clear();
+            }
+            cache.std_end = end;
+            for i in 1..end {
+                let bid = BodyId::from(i as u32);
+                if tainted.contains(&bid) {
+                    continue;
+                }
+                if let Some(saved) = cache.bodies.get(&bid) {
+                    ir.bodies[bid] = saved.body.clone();
+                    cached_callers.insert(bid);
+                    cached_small.insert(bid, saved.small);
+                }
+            }
+        });
+    }
+
+    let mut small: HashSet<BodyId> = HashSet::new();
+    let mut pre_small: HashMap<BodyId, bool> = HashMap::new();
+    for (bid, _) in ir.bodies.iter() {
+        let is_small = cached_small
+            .get(&bid)
+            .copied()
+            .unwrap_or_else(|| inlinable(ir, bid, &cyclic, frame_natives));
+        pre_small.insert(bid, is_small);
+        if is_small {
+            small.insert(bid);
+        }
+    }
     if small.is_empty() {
         return;
     }
@@ -345,7 +450,7 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>) {
     let order = postorder(&calls, ir.bodies.len());
     let mut snaps: HashMap<BodyId, Snap> = HashMap::new();
     for caller in order {
-        if caller == BodyId::ZERO {
+        if caller == BodyId::ZERO || cached_callers.contains(&caller) {
             continue;
         }
         loop {
@@ -365,6 +470,28 @@ fn inline_small_calls(ir: &mut Ir, frame_natives: &HashSet<NativeId>) {
                 .or_insert_with(|| Snap::of(&ir.bodies[callee]));
             inline_at(&mut ir.bodies[caller], block, iid, callee, snap);
         }
+    }
+
+    if let Some((key, _)) = checkpoint
+        && checkpoint_env_enabled()
+    {
+        INLINE_CHECKPOINTS.with(|store| {
+            let mut store = store.borrow_mut();
+            let cache = store.entry(key).or_default();
+            for i in 1..cache.std_end {
+                let bid = BodyId::from(i as u32);
+                if tainted.contains(&bid) {
+                    continue;
+                }
+                cache.bodies.insert(
+                    bid,
+                    InlineBodyCheckpoint {
+                        body: ir.bodies[bid].clone(),
+                        small: pre_small.get(&bid).copied().unwrap_or(false),
+                    },
+                );
+            }
+        });
     }
 }
 

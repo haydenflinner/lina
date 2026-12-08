@@ -5516,10 +5516,14 @@ impl Vm {
             return Err(loaded.errors.swap_remove(0).into());
         }
 
-        let stmts: Vec<_> = loaded
+        let std_stmts: Vec<_> = loaded
+            .shipped_asts
+            .iter()
+            .flat_map(|ast| ast.stmts())
+            .collect();
+        let user_stmts: Vec<_> = loaded
             .asts
             .iter()
-            .chain(loaded.shipped_asts.iter())
             .flat_map(|ast| ast.stmts())
             .collect();
         let sources = loaded.sources;
@@ -5554,7 +5558,13 @@ impl Vm {
             resolutions,
             library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
         );
-        ir.lower(&stmts);
+        // The shipped prefix lowers first, just as it solved first: std body
+        // ids are then stable across edits, which is what inline checkpointing
+        // keys on. The boundary is one past the last std body.
+        ir.checkpoint_key = Some(library.fingerprint());
+        ir.lower(&std_stmts);
+        ir.std_body_end = Some(ir.bodies.len());
+        ir.lower(&user_stmts);
         // `std::debug` reads the call stack, so a body that calls into it
         // must keep a frame of its own: the optimizer leaves it un-inlined
         let frame_natives = library.natives().filter_map(|(id, e)| match e {

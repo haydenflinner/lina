@@ -18,14 +18,19 @@ fn compile_with(
     prepared: &Prepared,
     library: &Library<()>,
     src: &str,
+    checkpoint_cache: bool,
 ) -> (Program, usize, Vec<String>) {
     let loaded = prepared.solve([("page", src)]);
     assert!(loaded.errors.is_empty(), "compile errors: {:?}", loaded.errors);
     let warnings = loaded.warnings.len();
-    let stmts: Vec<_> = loaded
+    let std_stmts: Vec<_> = loaded
+        .shipped_asts
+        .iter()
+        .flat_map(|ast| ast.stmts())
+        .collect();
+    let user_stmts: Vec<_> = loaded
         .asts
         .iter()
-        .chain(loaded.shipped_asts.iter())
         .flat_map(|ast| ast.stmts())
         .collect();
     let resolutions = Resolutions::from(loaded.solver);
@@ -39,7 +44,10 @@ fn compile_with(
         resolutions,
         library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
     );
-    ir.lower(&stmts);
+    ir.checkpoint_key = Some(library.fingerprint());
+    ir.lower(&std_stmts);
+    ir.std_body_end = Some(ir.bodies.len());
+    ir.lower(&user_stmts);
     let frame_natives = library.natives().filter_map(|(id, entry)| match entry {
         ApiEntry::Function(f)
             if f.module.first().is_some_and(|m| m == "std")
@@ -56,6 +64,7 @@ fn compile_with(
     let program = Compiler::new()
         .with_frame_natives(frame_natives)
         .with_mutating_natives(mutating_natives)
+        .with_checkpoint_cache(checkpoint_cache)
         .compile(&mut ir);
     (program, warnings, fx)
 }
@@ -107,13 +116,13 @@ fn main() {
     for (label, src) in cases {
         // Prime the process bodycache so the timed checkpoint compile is the
         // warm edit shape this lane cares about, not first-compile codegen.
-        let _ = compile_with(&prepared, &lib, src);
+        let _ = compile_with(&prepared, &lib, src, true);
         let c0 = Instant::now();
-        let cached = compile_with(&prepared, &lib, src);
+        let cached = compile_with(&prepared, &lib, src, true);
         let cached_t = c0.elapsed();
         let f0 = Instant::now();
         let fresh_prepared = Prepared::new(&lib).expect("std prepares fresh");
-        let fresh = compile_with(&fresh_prepared, &lib, src);
+        let fresh = compile_with(&fresh_prepared, &lib, src, false);
         let fresh_t = f0.elapsed();
         assert_same(label, &cached, &fresh);
         println!("TIME {label}: checkpoint-compile {cached_t:?}, fresh-prepare-and-compile {fresh_t:?}");
