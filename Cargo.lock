@@ -82,6 +82,17 @@ dependencies = [
 
 [[package]]
 name = "ahash"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae442e79f0396cdfccee3e4380cc8d4a9fabbd23dc4a25e1bcc7f960693104ed"
+dependencies = [
+ "getrandom 0.2.17",
+ "once_cell",
+ "version_check",
+]
+
+[[package]]
+name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
@@ -1162,7 +1173,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1701,7 +1712,7 @@ version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b95efc96ba54fda4ccf77d9c78e839be6a80a635a0f9392236c99b0de375736d"
 dependencies = [
- "ahash",
+ "ahash 0.8.12",
  "bytemuck",
  "bytes",
  "cubecl-common",
@@ -2036,7 +2047,7 @@ checksum = "fe6d2e5af09e8c8ad56c969f2157a3d4238cebc7c55f0a517728c38f7b200f81"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.2",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -2047,7 +2058,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.2",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -2348,7 +2359,7 @@ dependencies = [
  "cranelift-entity 0.135.8",
  "cranelift-isle 0.135.8",
  "gimli 0.33.0",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "libm",
  "log",
  "regalloc2",
@@ -2375,7 +2386,7 @@ dependencies = [
  "cranelift-entity 0.136.5",
  "cranelift-isle 0.136.5",
  "gimli 0.33.0",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "libm",
  "log",
  "postcard",
@@ -2474,7 +2485,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b28ae2961cdda7a6814431b40e87bee46e57b7f92294467b32f447108e14674"
 dependencies = [
  "cranelift-codegen 0.135.8",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "log",
  "smallvec",
  "target-lexicon",
@@ -2487,7 +2498,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2b85ba0a55d7685117b275fe6f36c819d438862e4223d28f0b97902460ff0ac"
 dependencies = [
  "cranelift-codegen 0.136.5",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "log",
  "smallvec",
  "target-lexicon",
@@ -2752,7 +2763,7 @@ dependencies = [
  "float4",
  "float8",
  "half",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "log",
  "num-traits",
  "portable-atomic",
@@ -2781,7 +2792,7 @@ dependencies = [
  "derive_more",
  "float-ord",
  "half",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "itertools 0.15.0",
  "log",
  "num-complex",
@@ -2880,7 +2891,7 @@ dependencies = [
  "etcetera",
  "foldhash 0.2.0",
  "futures-lite",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "js-sys",
  "log",
  "oneshot",
@@ -2948,7 +2959,7 @@ dependencies = [
  "float-ord",
  "foldhash 0.2.0",
  "half",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "internment",
  "itertools 0.15.0",
  "num-complex",
@@ -3033,7 +3044,7 @@ dependencies = [
  "cubecl-server",
  "derive-new",
  "half",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "log",
  "objc2",
  "objc2-foundation",
@@ -3069,7 +3080,7 @@ dependencies = [
  "derive_more",
  "downcast-rs",
  "foldhash 0.2.0",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "hi_sparse_bitset 0.9.0",
  "itertools 0.15.0",
  "log",
@@ -3097,7 +3108,7 @@ dependencies = [
  "derive_more",
  "foldhash 0.2.0",
  "futures-util",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "itertools 0.15.0",
  "log",
  "pliron",
@@ -3128,7 +3139,7 @@ dependencies = [
  "derive_more",
  "foldhash 0.2.0",
  "futures-util",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "itertools 0.15.0",
  "log",
  "pliron",
@@ -3152,7 +3163,7 @@ dependencies = [
  "cubecl-opt",
  "cubecl-runtime",
  "half",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "itertools 0.15.0",
  "paste",
  "pliron",
@@ -3201,7 +3212,7 @@ dependencies = [
  "derive-new",
  "derive_more",
  "half",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "itertools 0.15.0",
  "log",
  "objc2-metal",
@@ -3452,7 +3463,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3501,7 +3512,7 @@ checksum = "ad5208a115eaba24916f7456929832e310a81518c641f93fee4f89aa93aa3675"
 dependencies = [
  "cfg-if",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3763,7 +3774,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4495,6 +4506,9 @@ name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
+dependencies = [
+ "ahash 0.7.9",
+]
 
 [[package]]
 name = "hashbrown"
@@ -4526,18 +4540,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-dependencies = [
- "allocator-api2 0.2.21",
- "equivalent",
- "foldhash 0.2.0",
- "serde",
- "serde_core",
-]
-
-[[package]]
-name = "hashbrown"
-version = "0.17.1"
-source = "git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a#d76a6f81abd8f388676aff15068236a8d21c7e1a"
 dependencies = [
  "allocator-api2 0.2.21",
  "equivalent",
@@ -4985,7 +4987,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "serde",
  "serde_core",
 ]
@@ -5058,7 +5060,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi 0.5.2",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5978,7 +5980,7 @@ dependencies = [
  "cfg_aliases",
  "codespan-reporting 0.13.1",
  "half",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "libm",
  "log",
@@ -5997,7 +5999,7 @@ version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14474170feb673cfb18b3565111a9869797cc1d290fb9ec969c53f5e1e231c6d"
 dependencies = [
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "rustc-hash 1.1.0",
  "thiserror 2.0.20",
@@ -6131,7 +6133,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6387,7 +6389,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
  "crc32fast",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "memchr",
 ]
@@ -6634,7 +6636,7 @@ dependencies = [
  "combine",
  "downcast-rs",
  "dyn-clone",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.12.3",
  "hi_sparse_bitset 0.10.0",
  "indexmap 2.14.0",
  "inventory",
@@ -6725,7 +6727,7 @@ dependencies = [
 [[package]]
 name = "polars"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
@@ -6749,7 +6751,7 @@ dependencies = [
 [[package]]
 name = "polars-arrow"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "atoi_simd",
  "bitflags 2.13.2",
@@ -6763,7 +6765,7 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
  "half",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "itoa",
  "lz4",
  "num-traits",
@@ -6793,7 +6795,7 @@ dependencies = [
 [[package]]
 name = "polars-async"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "atomic-waker",
  "crossbeam-channel",
@@ -6812,7 +6814,7 @@ dependencies = [
 [[package]]
 name = "polars-buffer"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "bytemuck",
  "either",
@@ -6824,14 +6826,14 @@ dependencies = [
 [[package]]
 name = "polars-compute"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "atoi_simd",
  "bytemuck",
  "chrono",
  "fast-float2",
  "half",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "itoa",
  "num-traits",
  "polars-arrow",
@@ -6849,7 +6851,7 @@ dependencies = [
 [[package]]
 name = "polars-config"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "polars-error",
  "serde",
@@ -6859,7 +6861,7 @@ dependencies = [
 [[package]]
 name = "polars-core"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "atoi_simd",
  "bitflags 2.13.2",
@@ -6870,7 +6872,7 @@ dependencies = [
  "comfy-table",
  "either",
  "getrandom 0.4.3",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "itoa",
  "num-traits",
@@ -6900,7 +6902,7 @@ dependencies = [
 [[package]]
 name = "polars-defs"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -6915,7 +6917,7 @@ dependencies = [
 [[package]]
 name = "polars-descriptions"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "serde",
  "strum_macros 0.28.0",
@@ -6924,10 +6926,10 @@ dependencies = [
 [[package]]
 name = "polars-dtype"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "boxcar",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "polars-arrow",
  "polars-error",
  "polars-utils",
@@ -6938,7 +6940,7 @@ dependencies = [
 [[package]]
 name = "polars-error"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "object_store",
  "parking_lot",
@@ -6951,10 +6953,10 @@ dependencies = [
 [[package]]
 name = "polars-expr"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "bitflags 2.13.2",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "num-traits",
  "polars-arrow",
  "polars-buffer",
@@ -6977,7 +6979,7 @@ dependencies = [
 [[package]]
 name = "polars-io"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "async-trait",
  "atoi_simd",
@@ -6991,7 +6993,7 @@ dependencies = [
  "fs4",
  "futures",
  "glob",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "home",
  "itoa",
  "libc",
@@ -7028,11 +7030,11 @@ dependencies = [
 [[package]]
 name = "polars-json"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "chrono",
  "fallible-streaming-iterator",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "itoa",
  "num-traits",
@@ -7048,7 +7050,7 @@ dependencies = [
 [[package]]
 name = "polars-lazy"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
@@ -7076,7 +7078,7 @@ dependencies = [
 [[package]]
 name = "polars-mem-engine"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "memmap2",
  "polars-arrow",
@@ -7098,7 +7100,7 @@ dependencies = [
 [[package]]
 name = "polars-observer"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "parking_lot",
  "polars-descriptions",
@@ -7108,7 +7110,7 @@ dependencies = [
 [[package]]
 name = "polars-ooc"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "async-trait",
  "boxcar",
@@ -7129,14 +7131,14 @@ dependencies = [
 [[package]]
 name = "polars-ops"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "argminmax",
  "base64 0.22.1",
  "bytemuck",
  "chrono",
  "either",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "hex",
  "indexmap 2.14.0",
  "libm",
@@ -7162,7 +7164,7 @@ dependencies = [
 [[package]]
 name = "polars-parquet"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "async-stream",
  "base64 0.22.1",
@@ -7171,7 +7173,7 @@ dependencies = [
  "ethnum",
  "flate2",
  "futures",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "lz4",
  "num-traits",
  "polars-arrow",
@@ -7202,7 +7204,7 @@ dependencies = [
 [[package]]
 name = "polars-plan"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "bitflags 2.13.2",
  "blake3",
@@ -7213,7 +7215,7 @@ dependencies = [
  "digest-io",
  "either",
  "futures",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "hex",
  "indexmap 2.14.0",
  "memmap2",
@@ -7243,7 +7245,7 @@ dependencies = [
 [[package]]
 name = "polars-row"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -7258,7 +7260,7 @@ dependencies = [
 [[package]]
 name = "polars-schema"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "indexmap 2.14.0",
  "polars-error",
@@ -7270,7 +7272,7 @@ dependencies = [
 [[package]]
 name = "polars-sql"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "bitflags 2.13.2",
  "hex",
@@ -7291,7 +7293,7 @@ dependencies = [
 [[package]]
 name = "polars-stream"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -7338,7 +7340,7 @@ dependencies = [
 [[package]]
 name = "polars-testing"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "polars-core",
  "polars-ops",
@@ -7347,7 +7349,7 @@ dependencies = [
 [[package]]
 name = "polars-time"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -7369,7 +7371,7 @@ dependencies = [
 [[package]]
 name = "polars-utils"
 version = "0.55.1"
-source = "git+https://github.com/haydenflinner/polars.git?rev=4c06e6beae#4c06e6beae6732b8edb709f0c1b7edafe880dfa1"
+source = "git+https://github.com/haydenflinner/polars.git?rev=d4c600d9f5885f0b31da0cd5d97a2667153f8441#d4c600d9f5885f0b31da0cd5d97a2667153f8441"
 dependencies = [
  "argminmax",
  "bincode",
@@ -7381,7 +7383,7 @@ dependencies = [
  "foldhash 0.2.0",
  "futures",
  "half",
- "hashbrown 0.17.1 (git+https://github.com/pola-rs/hashbrown?rev=d76a6f81abd8f388676aff15068236a8d21c7e1a)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "libc",
  "memmap2",
@@ -7597,7 +7599,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -7730,7 +7732,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8011,7 +8013,7 @@ checksum = "757712e8e61590d6d4f5d563483755538b5aa13467837a3b41cd9832509a7f85"
 dependencies = [
  "allocator-api2 0.2.21",
  "bumpalo",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "log",
  "rustc-hash 2.1.2",
  "serde",
@@ -8266,7 +8268,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8325,7 +8327,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8637,7 +8639,7 @@ version = "0.17.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e32d7ab2678282d21e53374fbead7119b7eacbede73685dcaac472870a29a11c"
 dependencies = [
- "ahash",
+ "ahash 0.8.12",
  "halfbrown",
  "ref-cast",
  "serde",
@@ -9075,7 +9077,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9094,7 +9096,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9715,7 +9717,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.10.4",
+ "rand 0.9.5",
 ]
 
 [[package]]
@@ -10176,7 +10178,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe9269dd817e0e7021bf534ccd9761bc2d64778b6708e41228b8439d75eaa0b1"
 dependencies = [
  "bitflags 2.13.2",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "semver",
  "serde",
@@ -10242,7 +10244,7 @@ dependencies = [
  "cranelift-bitset 0.136.5",
  "cranelift-entity 0.136.5",
  "gimli 0.33.0",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "log",
  "object 0.40.0",
@@ -10273,7 +10275,7 @@ version = "48.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8838d7debfc98a69342d260a990ea6f64adf498184915fccfdbd6718bb40a9b"
 dependencies = [
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "libm",
 ]
 
@@ -10283,7 +10285,7 @@ version = "49.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ad86a65d12c6a9202584ceb658c9a20cf5b25c32eed61c9be5e5f863f88f0d9"
 dependencies = [
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "libm",
  "serde",
 ]
@@ -10488,7 +10490,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "document-features",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "js-sys",
  "log",
  "naga 30.0.2",
@@ -10551,7 +10553,7 @@ dependencies = [
  "bytemuck",
  "cfg_aliases",
  "document-features",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "log",
  "naga 30.0.2",
@@ -10680,7 +10682,7 @@ dependencies = [
  "glow",
  "glutin_wgl_sys",
  "gpu-allocator",
- "hashbrown 0.17.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hashbrown 0.17.1",
  "js-sys",
  "khronos-egl",
  "libc",
@@ -10813,7 +10815,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
