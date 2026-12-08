@@ -90,6 +90,7 @@ struct PrefixParse {
     units: std::rc::Rc<shared::units::CustomUnits>,
     macros: std::collections::HashMap<String, std::rc::Rc<macros::MacroDef>>,
     glyphs: HashMap<String, String>,
+    decls: reflect::Decls,
 }
 
 thread_local! {
@@ -164,8 +165,13 @@ fn incremental_own_split(source: &str) -> Option<usize> {
 ///-word shadowing. Custom checks in the prefix are refused too: their minted
 /// names are set-based rather than seeded like the local desugar counters.
 fn incremental_safe(source: &str, prefix: &str) -> bool {
+    // Reflection in the prefix is whole-file-sensitive: a fresh parse can
+    // answer it with declarations below in the suffix. Reflection in the
+    // suffix is ordered the other way — the cached prefix's declaration
+    // table is restored before the suffix parses, and its below-looking
+    // reparse only has to cover the suffix itself.
     for builtin in ["sig!", "fns!", "fields!", "variants!", "graph!", "for_fields!"] {
-        if source.contains(builtin) {
+        if prefix.contains(builtin) {
             return false;
         }
     }
@@ -286,6 +292,7 @@ fn parse_incremental_concat(
             entry.units.clone(),
             entry.macros.clone(),
             entry.glyphs.clone(),
+            entry.decls.clone(),
         );
         if let Some(start) = start {
             eprintln!("PARSE incremental clone: {:?}", start.elapsed());
@@ -296,10 +303,11 @@ fn parse_incremental_concat(
         if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
             eprintln!("PARSE incremental prefix hit ({} bytes)", split);
         }
-        let (ast, token_use, units, macro_map, glyphs) = entry;
+        let (ast, token_use, units, macro_map, glyphs, decls) = entry;
         shared::units::install(&units);
         macros::install(macro_map);
         install_glyphs(glyphs);
+        reflect::install(decls);
         (ast, token_use)
     } else {
         if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
@@ -323,6 +331,7 @@ fn parse_incremental_concat(
                 units: shared::units::snapshot(),
                 macros: macros::snapshot(),
                 glyphs: glyph_snapshot(),
+                decls: reflect::snapshot(),
             });
             if cache.len() > 4 {
                 cache.remove(0);
