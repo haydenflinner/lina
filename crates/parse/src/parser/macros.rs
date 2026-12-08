@@ -128,7 +128,7 @@ pub(crate) struct Hygiene {
     /// wrote. Read where a name binds or is used.
     pub(crate) marks: hashbrown::HashMap<NodeId, u32>,
     /// The template locals bound so far, as (name, expansion).
-    bound: HashSet<(String, u32)>,
+    pub(super) bound: HashSet<(String, u32)>,
     /// How many expansions this parser made. The next one is this plus 1.
     expansions: u32,
     /// The nesting depth of each expansion, by mark - 1.

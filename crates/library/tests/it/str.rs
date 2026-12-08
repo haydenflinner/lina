@@ -448,3 +448,23 @@ b\";",
     "c.len()" => "1",
     "s.len()" => "3",
 );
+
+test_run!(
+    strip_prefix_and_suffix,
+    r#""v1.2.3".strip_prefix("v")"# => r#""1.2.3""#,
+    r#""1.2.3".strip_prefix("v")"# => "null",
+    r#""hello".strip_prefix("")"# => r#""hello""#,
+    r#""notes.lit".strip_suffix(".lit")"# => r#""notes""#,
+    r#""notes.md".strip_suffix(".lit")"# => "null",
+    r#""café!".strip_suffix("!")"# => r#""café""#,
+);
+
+test_run!(
+    split_once_and_rsplit_once,
+    r#""host:port:extra".split_once(":")"# => r#"("host", "port:extra")"#,
+    r#""host:port:extra".rsplit_once(":")"# => r#"("host:port", "extra")"#,
+    r#""plain".split_once(":")"# => "null",
+    r#""plain".rsplit_once(":")"# => "null",
+    r#""key=".split_once("=")"# => r#"("key", "")"#,
+    r#""=val".rsplit_once("=")"# => r#"("", "val")"#,
+);

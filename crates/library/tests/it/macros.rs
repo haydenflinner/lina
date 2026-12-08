@@ -306,3 +306,26 @@ fn macro_from_an_earlier_file() {
     let value = vm.resolve_name("TEST_VALUE").expect("TEST_VALUE was bound");
     assert_eq!(format!("{value}"), "19");
 }
+
+test_run!(
+    // r[verify mimas.macro.hygiene]
+    macro_hygiene_covers_list_comprehensions,
+    r#"
+struct Pair { left: int, right: int }
+macro doubled($xs:expr) { [v * 2 for v in $xs] }
+macro filtered($xs:expr) { [v for v in $xs if v > 1] }
+macro labelled($xs:expr) { [f"v={v}" for v in $xs] }
+macro grid($xs:expr, $ys:expr) { [[x + y for y in $ys] for x in $xs] }
+macro pairs($ps:expr) { [Pair { left, right } for (left, right) in $ps] }
+let v = 99
+let x = 77
+let left = 55
+"#,
+    "doubled!([1, 2, 3])" => "[2, 4, 6]",
+    "filtered!([1, 2, 3])" => "[2, 3]",
+    "labelled!([1, 2])" => "[\"v=1\", \"v=2\"]",
+    "grid!([10, 20], [1, 2])" => "[[11, 12], [21, 22]]",
+    "pairs!([(1, 2), (3, 4)])[1].right" => "4",
+    // outer caller locals stay untouched and uncaptured
+    "v + x + left" => "231",
+);

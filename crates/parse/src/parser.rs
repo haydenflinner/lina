@@ -3974,11 +3974,18 @@ impl<'s> Parser<'s> {
     /// by its expression's snippet reads `[e for x in xs].all(..)` and
     /// a hover on `for` lights the bracket. The caller re-spans the
     /// node once the `]` is eaten.
-    fn list_comprehension(&mut self, head: Expr, start: usize) -> Expr {
+    fn list_comprehension(
+        &mut self,
+        mut head: Expr,
+        start: usize,
+        head_tok: usize,
+        head_clean: bool,
+    ) -> Expr {
         enum Clause {
             For(Pat, Expr),
             If(Option<Pat>, Expr),
         }
+        let bound_before = self.hygiene.bound.len();
         let mut clauses = vec![];
         loop {
             if self.eat(TokKind::For) {
@@ -3991,6 +3998,18 @@ impl<'s> Parser<'s> {
             } else {
                 break;
             }
+        }
+        // r[impl mimas.macro.hygiene]
+        // In `[head for x in xs]`, `head` was parsed before `for x` bound `x`.
+        // Inside a macro template, `hygiene_bind` records the clause bindings
+        // while parsing `clauses`, so `head` saw them unrenamed while the loop
+        // renamed them to `x·N`. Re-parse `head` once with those bindings in
+        // scope (zero cost outside macro templates, where `bound` never grows).
+        if head_clean && self.hygiene.bound.len() > bound_before {
+            let end = self.next;
+            self.next = head_tok;
+            head = self.struct_literals(true, Self::expr);
+            self.next = end;
         }
         if !self.at(TokKind::RightSquare) {
             // `[e for x in xs, y]` — clauses end the bracket; report
@@ -4747,10 +4766,13 @@ impl<'s> Parser<'s> {
             let mut first = true;
             let elements = self.with_juxta(Juxta::Comma, |p| {
                 p.list(TokKind::RightSquare, TokKind::starts_expr, |p| {
+                    let head_tok = p.next;
+                    let head_errs = p.errors.len();
                     let mut element = p.struct_literals(true, Self::expr);
                     if first && p.at(TokKind::For) {
                         comp = true;
-                        element = p.list_comprehension(element, start);
+                        let head_clean = p.errors.len() == head_errs;
+                        element = p.list_comprehension(element, start, head_tok, head_clean);
                     }
                     first = false;
                     element

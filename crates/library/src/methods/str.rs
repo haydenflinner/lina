@@ -13,6 +13,10 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.mark_intrinsic(nid, api::Intrinsic::In);
     api.add_method(starts_with);
     api.add_method(ends_with);
+    api.add_method(strip_prefix);
+    api.add_method(strip_suffix);
+    api.add_method(split_once);
+    api.add_method(rsplit_once);
     api.add_method(to_upper);
     api.add_method(to_lower);
     api.add_method(trim);
@@ -392,4 +396,55 @@ fn bytes(s: &str) -> Vec<i64> {
 fn from_bytes(bytes: Vec<i64>) -> Option<String> {
     let raw: Option<Vec<u8>> = bytes.iter().map(|&b| u8::try_from(b).ok()).collect();
     String::from_utf8(raw?).ok()
+}
+
+#[native]
+#[effects()]
+/// Returns `s` with leading `prefix` removed, or `null` when `s` does not
+/// start with `prefix`.
+///
+/// ```mimas
+/// let title = "## hero".strip_prefix("## "); // "hero"
+/// let miss = "hero".strip_prefix("## ");     // null
+/// ```
+fn strip_prefix(s: &str, prefix: &str) -> Option<String> {
+    s.strip_prefix(prefix).map(str::to_string)
+}
+
+#[native]
+#[effects()]
+/// Returns `s` with trailing `suffix` removed, or `null` when `s` does not
+/// end with `suffix`.
+///
+/// ```mimas
+/// let stem = "page.lit".strip_suffix(".lit"); // "page"
+/// ```
+fn strip_suffix(s: &str, suffix: &str) -> Option<String> {
+    s.strip_suffix(suffix).map(str::to_string)
+}
+
+#[native]
+#[effects()]
+/// Splits `s` at the first occurrence of `delim`, returning `(before, after)`,
+/// or `null` when `delim` does not appear.
+///
+/// ```mimas
+/// let pair = "key: a:b".split_once(": "); // ("key", "a:b")
+/// ```
+fn split_once(s: &str, delim: &str) -> Option<(String, String)> {
+    s.split_once(delim)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+}
+
+#[native]
+#[effects()]
+/// Splits `s` at the last occurrence of `delim`, returning `(before, after)`,
+/// or `null` when `delim` does not appear.
+///
+/// ```mimas
+/// let pair = "a::b::c".rsplit_once("::"); // ("a::b", "c")
+/// ```
+fn rsplit_once(s: &str, delim: &str) -> Option<(String, String)> {
+    s.rsplit_once(delim)
+        .map(|(a, b)| (a.to_string(), b.to_string()))
 }
