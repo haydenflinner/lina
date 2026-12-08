@@ -96,6 +96,104 @@ impl NodeVids {
     }
 }
 
+/// The substitution vector in checkpoint form. Frozen std substitutions are
+/// shared; user solves append their own vids locally and redirect writes to
+/// std-minted vids into a sparse overlay. That distinction is semantic, not
+/// merely a clone optimization: `base_dirty` witnesses whether user inference
+/// refined any frozen std type variable, which decides whether cached std
+/// resolution artifacts may be reused.
+#[derive(Clone, Default)]
+pub(crate) struct Subs {
+    base: Arc<Vec<Option<Ty>>>,
+    overlay: FxHashMap<Vid, Option<Ty>>,
+    local: Vec<Option<Ty>>,
+    base_dirty: bool,
+}
+
+impl Subs {
+    fn get(&self, vid: Vid) -> Option<&Option<Ty>> {
+        if let Some(hit) = self.overlay.get(&vid) {
+            return Some(hit);
+        }
+        let i = vid.index();
+        if i < self.base.len() {
+            self.base.get(i)
+        } else {
+            self.local.get(i - self.base.len())
+        }
+    }
+
+    pub(crate) fn sub(&self, vid: Vid) -> Option<&Ty> {
+        self.get(vid).and_then(|ty| ty.as_ref())
+    }
+
+    fn set(&mut self, vid: Vid, ty: Ty) {
+        let i = vid.index();
+        if i < self.base.len() {
+            self.base_dirty = true;
+            self.overlay.insert(vid, Some(ty));
+        } else {
+            let local = i - self.base.len();
+            if self.local.len() <= local {
+                self.local.resize_with(local + 1, || None);
+            }
+            self.local[local] = Some(ty);
+        }
+    }
+
+    /// Remove the current binding and answer it owned. Base entries clone the
+    /// type (the base itself stays immutable); overlay/local entries move it.
+    /// Callers write a replacement on every path, as `register_sub` does.
+    fn take(&mut self, vid: Vid) -> Option<Ty> {
+        if let Some(hit) = self.overlay.remove(&vid) {
+            self.overlay.insert(vid, None);
+            return hit;
+        }
+        let i = vid.index();
+        if i < self.base.len() {
+            let old = self.base.get(i).cloned().flatten();
+            self.base_dirty = true;
+            self.overlay.insert(vid, None);
+            old
+        } else {
+            self.local
+                .get_mut(i - self.base.len())
+                .map(std::mem::take)
+                .flatten()
+        }
+    }
+
+    fn push_none(&mut self) {
+        self.local.push(None);
+    }
+
+    /// User inference wrote at least one frozen std substitution cell.
+    pub(crate) fn base_dirty(&self) -> bool {
+        self.base_dirty
+    }
+
+    /// Move entries accumulated while building the checkpoint into the shared
+    /// base. Runs once per prepared library, before user solves clone it.
+    pub(crate) fn freeze(&mut self) {
+        if self.local.is_empty() && self.overlay.is_empty() {
+            return;
+        }
+        let mut merged = (*self.base).clone();
+        for (vid, ty) in std::mem::take(&mut self.overlay) {
+            let i = vid.index();
+            if i < merged.len() {
+                merged[i] = ty;
+            } else {
+                merged.resize_with(i + 1, || None);
+                merged[i] = ty;
+            }
+        }
+        merged.extend(std::mem::take(&mut self.local));
+        self.base = Arc::new(merged);
+        self.base_dirty = false;
+    }
+}
+
 /// Resource contract a user function declared with `#[consumes]` /
 /// `#[must_use]`. Unlike native signatures this is indexed by the callee's
 /// dec: it crosses source-level function boundaries, while remaining opt-in.
@@ -299,7 +397,7 @@ pub struct Solver {
     pub(crate) inout_writebacks: FxIndexMap<NodeId, Vec<(DecId, DecId)>>,
     pub(crate) expected_closures: FxIndexMap<NodeId, Vec<FnParam>>,
     vids: IdVec<Vid, ()>,
-    subs: IdVec<Vid, Option<Ty>>,
+    subs: Subs,
     node_visits: FxHashSet<NodeId>,
     pub(crate) library: Shared<FxHashMap<String, AdtId>>,
     pub(crate) root_modules: Shared<FxIndexMap<String, AdtId>>,
@@ -611,7 +709,7 @@ impl Solver {
     pub fn new() -> Self {
         let mut solver = Self {
             vids: IdVec::new(),
-            subs: IdVec::new(),
+            subs: Subs::default(),
             decs: IdVec::new(),
             adts: Shared::default(),
             pacts: Shared::new(IdVec::new()),
@@ -2729,11 +2827,11 @@ impl Solver {
             return Ok(());
         }
 
-        let ty = if let Some(mut previous_ty) = self.subs[vid].take() {
+        let ty = if let Some(mut previous_ty) = self.subs.take(vid) {
             if let Err(e) =
                 Unification::unify(&mut ty, &mut previous_ty, self).and_then(|v| v.commit(self))
             {
-                self.subs[vid] = Some(previous_ty);
+                self.subs.set(vid, previous_ty);
                 return Err(e);
             }
             // `ty` and `previous_ty` now denote the same type under the substitutions just
@@ -2756,7 +2854,7 @@ impl Solver {
 
         #[cfg(feature = "logging")]
         println!("{}", crate::utils::Printer::substitution(&vid, &ty));
-        self.subs[vid] = Some(ty);
+        self.subs.set(vid, ty);
         Ok(())
     }
 }
@@ -2821,11 +2919,12 @@ impl Solver {
     /// solved, so clones of this solver share their std entries.
     pub(crate) fn freeze_checkpoint(&mut self) {
         self.node_to_vid.freeze();
+        self.subs.freeze();
     }
 
     pub(crate) fn vid(&mut self) -> Vid {
         let vid = self.vids.push(());
-        self.subs.push(None);
+        self.subs.push_none();
         vid
     }
 
@@ -2878,7 +2977,11 @@ impl Solver {
     }
 
     pub(crate) fn sub(&self, vid: Vid) -> Option<&Ty> {
-        self.subs[vid].as_ref()
+        self.subs.sub(vid)
+    }
+
+    pub(crate) fn std_substitutions_dirty(&self) -> bool {
+        self.subs.base_dirty()
     }
 
     pub(crate) fn dec_id(&mut self, ident: &Ident, ty: Ty, kind: DecKind, vis: Vis) -> DecId {
@@ -2888,7 +2991,7 @@ impl Solver {
             Ty::Vid(v) => v,
             ty => {
                 let v = self.vid();
-                self.subs[v] = Some(ty);
+                self.subs.set(v, ty);
                 v
             }
         };

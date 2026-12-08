@@ -27,6 +27,7 @@ fn compile_with(
         loaded.errors
     );
     let warnings = loaded.warnings.len();
+    eprintln!("SUBS std-dirty {}", loaded.std_substitutions_dirty);
     let std_stmts: Vec<_> = loaded
         .shipped_asts
         .iter()

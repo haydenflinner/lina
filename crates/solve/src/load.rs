@@ -24,6 +24,11 @@ pub struct Loaded {
     /// Severity-warning diagnostics from the grades pass's lint suite -- the solve
     /// succeeded, these are for the host to render (or gate page eval on).
     pub warnings: Vec<miette::Report>,
+    /// User solving refined at least one type variable minted while the
+    /// shipped prefix solved. Frozen std resolution artifacts may only be
+    /// reused when this is false (or when the affected artifact is
+    /// invalidated more precisely).
+    pub std_substitutions_dirty: bool,
     pub solver: Solver,
 }
 
@@ -280,12 +285,14 @@ impl Prepared {
         let mut warnings = self.shipped_warnings.clone();
         warnings.append(&mut solver.warnings);
         lap("shipped asts");
+        let std_substitutions_dirty = solver.std_substitutions_dirty();
         Loaded {
             asts,
             shipped_asts: self.shipped_asts.clone(),
             sources,
             errors,
             warnings: unwrap_warnings(warnings),
+            std_substitutions_dirty,
             solver,
         }
     }
@@ -334,6 +341,7 @@ pub fn load_files<'a>(
             sources: HashMap::new(),
             errors,
             warnings: Vec::new(),
+            std_substitutions_dirty: false,
             solver: Solver::new(),
         },
     }
