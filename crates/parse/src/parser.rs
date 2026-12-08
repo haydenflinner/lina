@@ -2101,14 +2101,66 @@ impl<'s> Parser<'s> {
             return None;
         }
 
-        // `use "page-name";` asks the host for another script (see `Use::Host`)
+        // `use "page-name";`, `use "./mod"::Item;`, `use "./mod"::{A, B as C};`,
+        // `use "./Comp.svelte" as Comp;`, `use "./mod"::* as ns;`
         if let TokKind::String(lit) = self.peek() {
             self.advance();
             // r[impl mimas.use.page]
             let name = lit.trim_matches('"').to_string();
+            let imports = if self.eat(TokKind::DoubleColon) {
+                match self.peek() {
+                    TokKind::LeftBrace => {
+                        self.bump(TokKind::LeftBrace);
+                        let mut items = Vec::new();
+                        while !self.at(TokKind::RightBrace) && !self.at(TokKind::Eof) {
+                            let orig = self.require_ident();
+                            let alias = if self.peek() == TokKind::Ident("as") {
+                                self.advance();
+                                Some(self.require_ident())
+                            } else {
+                                None
+                            };
+                            items.push((orig, alias));
+                            if !self.eat(TokKind::Comma) {
+                                break;
+                            }
+                        }
+                        self.expect(TokKind::RightBrace);
+                        Some(HostImports::Named(items))
+                    }
+                    TokKind::Star => {
+                        self.bump(TokKind::Star);
+                        if self.peek() == TokKind::Ident("as") {
+                            self.advance();
+                        } else {
+                            self.expected("`as <name>`");
+                        }
+                        Some(HostImports::Namespace(self.require_ident()))
+                    }
+                    TokKind::Ident(_) => {
+                        let orig = self.require_ident();
+                        let alias = if !self.at_line_start() && self.peek() == TokKind::Ident("as") {
+                            self.advance();
+                            Some(self.require_ident())
+                        } else {
+                            None
+                        };
+                        Some(HostImports::Named(vec![(orig, alias)]))
+                    }
+                    _ => {
+                        self.expected("import name, `{ ... }`, or `* as name`");
+                        None
+                    }
+                }
+            } else if !self.at_line_start() && self.peek() == TokKind::Ident("as") {
+                self.advance();
+                Some(HostImports::Default(self.require_ident()))
+            } else {
+                None
+            };
             // r[impl mimas.use.page.granting]
             let grants = self.granting_clause();
-            return Some(Use::Host(HostUse { name, grants, embed: false }));
+            return Some(Use::Host(HostUse { name, grants, embed: false, imports }));
         }
 
         let mut path = vec![self.require_ident()];
@@ -2159,7 +2211,7 @@ impl<'s> Parser<'s> {
         // `HostUse` a `use` line makes, so the grant check bounds the
         // embedded page's region as it bounds an import's
         let grants = self.granting_clause();
-        Use::Host(HostUse { name, grants, embed: true })
+        Use::Host(HostUse { name, grants, embed: true, imports: None })
     }
 
     /// The `granting { doc, net, … }` clause a host `use` may carry on

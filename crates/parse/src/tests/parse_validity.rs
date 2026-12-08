@@ -1064,3 +1064,19 @@ fn props_block_with_defaults_parses_cleanly() {
     assert!(errs.is_empty(), "{errs:?}");
     assert!(ast.own_stmts().len() >= 2);
 }
+
+#[test]
+fn host_use_named_default_and_namespace_imports_parse_cleanly() {
+    let (ast, errs) = crate::tests::utils::parse(
+        r#"
+        use "./note-picture"::NotePicture;
+        use "./social"::{Social, NotePicture as Pic};
+        use "./UiIcon.svelte" as UiIcon;
+        use "./utils"::* as utils;
+        use "svelte"::onMount;
+        use "../rules/terms";
+        "#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(ast.own_stmts().len(), 6);
+}

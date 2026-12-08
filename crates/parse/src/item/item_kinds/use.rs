@@ -25,9 +25,24 @@ impl From<Use> for ItemKind {
 }
 impl IntoItem for Use {}
 
+/// Specific bindings pulled from a `use "..."` module:
+/// - `use "./mod"::Item;` or `use "./mod"::{A, B as C};`
+/// - `use "./UiIcon.svelte" as UiIcon;` (default import)
+/// - `use "./mod"::* as mod_ns;` (namespace import)
+#[derive(Debug, PartialEq, Clone)]
+pub enum HostImports {
+    /// Named bindings: `(exported_name, optional_local_alias)`.
+    Named(Vec<(Ident, Option<Ident>)>),
+    /// Default binding: `use "./Comp.svelte" as Comp;`.
+    Default(Ident),
+    /// Namespace binding: `use "./mod"::* as ns;`.
+    Namespace(Ident),
+}
+
 /// A `use "…"` host include: the quoted name — which may carry a
 /// `@<64-hex>` pin or `@latest` follow tail, see [`use_target`] — plus
-/// an optional `granting {…}` clause, the capability subset the page
+/// optional selective bindings ([`HostImports`]) and an optional
+/// `granting {…}` clause, the capability subset the page
 /// passes down to the included code. Resolving the name and enforcing
 /// the grant stay the host's business (`mimas.use.page`); this is what
 /// the line *asks* for.
@@ -43,6 +58,8 @@ pub struct HostUse {
     /// page at this spot, top level and all, where a `use` imports only
     /// its definitions ahead of the page (`mimas.use.page.embed`).
     pub embed: bool,
+    /// Optional selective / default / namespace imports on `use "…"`.
+    pub imports: Option<HostImports>,
 }
 
 impl HostUse {
@@ -118,6 +135,28 @@ impl std::fmt::Display for Use {
             )),
             Use::All(path) => f.pad(&format!("use {}::*;", path.iter().join("::"))),
             Use::Host(host) => {
+                let tail = match &host.imports {
+                    None => String::new(),
+                    Some(HostImports::Default(alias)) => format!(" as {alias}"),
+                    Some(HostImports::Namespace(alias)) => format!("::* as {alias}"),
+                    Some(HostImports::Named(items)) if items.len() == 1 => {
+                        let (orig, alias) = &items[0];
+                        match alias {
+                            Some(a) => format!("::{orig} as {a}"),
+                            None => format!("::{orig}"),
+                        }
+                    }
+                    Some(HostImports::Named(items)) => {
+                        let parts = items
+                            .iter()
+                            .map(|(orig, alias)| match alias {
+                                Some(a) => format!("{orig} as {a}"),
+                                None => format!("{orig}"),
+                            })
+                            .join(", ");
+                        format!("::{{ {parts} }}")
+                    }
+                };
                 let grants = match &host.grants {
                     Some(grants) => format!(
                         " granting {{ {} }}",
@@ -126,7 +165,7 @@ impl std::fmt::Display for Use {
                     None => String::new(),
                 };
                 let word = if host.embed { "embed" } else { "use" };
-                f.pad(&format!("{word} {:?}{};", host.name, grants))
+                f.pad(&format!("{word} {:?}{tail}{grants};", host.name))
             }
         }
     }
