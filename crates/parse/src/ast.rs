@@ -92,6 +92,47 @@ impl Ast {
         self.quantity_units.iter().map(|(id, u)| (*id, u.as_str()))
     }
 
+    /// Two parses of adjacent slices of one source, joined back into the
+    /// file's AST. The pieces must already carry whole-source byte spans;
+    /// metadata keyed by node or byte offset simply unions.
+    pub(crate) fn concatenate(
+        name: String,
+        src: NamedSource<Arc<str>>,
+        left: Ast,
+        right: Ast,
+    ) -> Self {
+        let mut stmts = left.stmts;
+        stmts.extend(right.stmts);
+        let mut docs = left.docs;
+        docs.extend(right.docs);
+        let mut quantities = left.quantities;
+        quantities.extend(right.quantities);
+        let mut quantity_units = left.quantity_units;
+        quantity_units.extend(right.quantity_units);
+        let mut exact_literals = left.exact_literals;
+        exact_literals.extend(right.exact_literals);
+        let mut directions = left.directions;
+        directions.extend(right.directions);
+        Self {
+            name,
+            src,
+            stmts,
+            prelude: 0,
+            docs,
+            quantities,
+            quantity_units,
+            exact_literals,
+            directions,
+        }
+    }
+
+    /// Put the prelude statements this file reaches ahead of its own,
+    /// exactly as a whole-file parse does after gathering statements.
+    pub(crate) fn ride_prelude(&mut self, kept: Vec<Stmt>) {
+        self.prelude = kept.len();
+        self.stmts.splice(0..0, kept);
+    }
+
     /// Consumes the Ast into its inner collection of statements.
     pub fn unpack(self) -> Vec<Stmt> {
         self.stmts

@@ -68,6 +68,204 @@ fn page_regions(source: &str) -> Vec<(usize, String)> {
     marks
 }
 
+/// One cached parse of the invariant foreign prefix of a spliced page.
+/// The text itself is part of the key: reuse is exact-input reuse, not a
+/// hash equality assumption.
+#[derive(Clone)]
+struct PrefixParse {
+    text: Arc<str>,
+    file_id: FileId,
+    file_name: String,
+    inherited: [bool; 3],
+    ast: Ast,
+    token_use: Vec<String>,
+}
+
+thread_local! {
+    static PREFIX_PARSE_CACHE: std::cell::RefCell<Vec<PrefixParse>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
+/// Parse one file of a program with the program's ambient tables intact.
+/// Browser page compiles splice their `use` includes ahead of the page's own
+/// text under `//# page:` marks. Those includes are byte-for-byte stable
+/// across ordinary card edits and never move in the concat, so their parse
+/// can ride a process-local exact-content cache while the own suffix parses
+/// fresh. Anything order- or whole-file-sensitive falls back to the ordinary
+/// whole-file parse.
+pub fn parse_file_extending(
+    text: &str,
+    file_id: FileId,
+    file_name: &str,
+    inherited: [bool; 3],
+) -> (Ast, Vec<shared::Error>) {
+    if !matches!(std::env::var("MIMAS_INCREMENTAL_PARSE"), Ok(v) if v == "0" || v.is_empty())
+        && let Some(split) = incremental_own_split(text)
+        && split > 1024
+        && split < text.len()
+        && file_id == 0
+        && incremental_safe(text, &text[..split])
+        && let Some(parsed) = parse_incremental_concat(text, split, file_id, file_name, inherited)
+    {
+        return parsed;
+    }
+    parse_file_whole(text, file_id, file_name, inherited)
+}
+
+fn parse_file_whole(
+    text: &str,
+    file_id: FileId,
+    file_name: &str,
+    inherited: [bool; 3],
+) -> (Ast, Vec<shared::Error>) {
+    let lexer = Lexer::new(text, file_id, file_name.to_string()).with_inherited(inherited);
+    Parser::new_extending(lexer).into_ast()
+}
+
+/// End of the first unnamed page mark, when no named page follows it.
+/// Includes precede that mark in run order; a named mark after it is an
+/// embed, whose bytes can move under an edit, so that shape falls back.
+fn incremental_own_split(source: &str) -> Option<usize> {
+    let mut at = 0;
+    let mut in_island = false;
+    let mut split = None;
+    let mut named_after = false;
+    for line in source.split_inclusive('\n') {
+        let end = at + line.len();
+        if !crate::lex::line_in_island(line, &mut in_island)
+            && let Some(name) = line.strip_prefix(crate::lex::PAGE_MARK)
+        {
+            if name.trim().is_empty() {
+                if split.is_none() {
+                    split = Some(end);
+                }
+            } else if split.is_some() {
+                named_after = true;
+            }
+        }
+        at = end;
+    }
+    if named_after { None } else { split }
+}
+
+/// Whole-file parser states the split path does not yet reproduce exactly:
+/// unit/glyph pre-scans, macro expansion, reflection reparsing, and operator
+///-word shadowing. Custom checks in the prefix are refused too: their minted
+/// names are set-based rather than seeded like the local desugar counters.
+fn incremental_safe(source: &str, prefix: &str) -> bool {
+    for builtin in ["sig!", "fns!", "fields!", "variants!", "graph!", "for_fields!"] {
+        if source.contains(builtin) {
+            return false;
+        }
+    }
+    // These textual gates are deliberately over-conservative: a false
+    // positive only loses the fast path, while a miss would make the split
+    // parse observe a different whole-file pre-scan or name environment.
+    for forbidden in ["unit", "infix", "macro", "fn and", "fn or", "fn not"] {
+        if source.contains(forbidden) {
+            return false;
+        }
+    }
+    !prefix.contains("check") && !prefix.contains("#[tests")
+}
+
+fn parse_incremental_part(
+    source: &str,
+    src: &NamedSource<Arc<str>>,
+    slice: &str,
+    offset: usize,
+    file_id: FileId,
+    file_name: &str,
+    inherited: [bool; 3],
+    desugar_seed: u32,
+) -> (Ast, Vec<shared::Error>, Vec<String>) {
+    let lexer = Lexer::new(slice, file_id, file_name.to_string())
+        .with_inherited(inherited)
+        .with_offset(offset);
+    let mut parser = Parser::with_src(lexer, src.clone());
+    // The slices are lexed separately, but region spelling is a property of
+    // the whole splice: `region::name` in the own text can name an include.
+    parser.regions = page_regions(source);
+    // Internal desugared names only have to be unique. Seeding the suffix
+    // high keeps them disjoint from the prefix without depending on parse
+    // order; cache-on/cache-off byte equality decides whether any visible
+    // artifact may observe the numbering (none should).
+    parser.assert_id = desugar_seed;
+    parser.with_id = desugar_seed;
+    let token_use = prelude_token_use(&parser.tokens);
+    let (ast, errors) = parser.into_ast_inner(false);
+    (ast, errors, token_use)
+}
+
+fn parse_incremental_concat(
+    source: &str,
+    split: usize,
+    file_id: FileId,
+    file_name: &str,
+    inherited: [bool; 3],
+) -> Option<(Ast, Vec<shared::Error>)> {
+    let prefix_text = &source[..split];
+    let src = NamedSource::new(file_name, Arc::<str>::from(source));
+    let cached = PREFIX_PARSE_CACHE.with(|cache| {
+        cache.borrow().iter().find(|entry| {
+            entry.file_id == file_id
+                && entry.file_name == file_name
+                && entry.inherited == inherited
+                && entry.text.as_ref() == prefix_text
+        }).cloned()
+    });
+    let (prefix_ast, prefix_token_use) = if let Some(entry) = cached {
+        if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
+            eprintln!("PARSE incremental prefix hit ({} bytes)", split);
+        }
+        (entry.ast, entry.token_use)
+    } else {
+        if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
+            eprintln!("PARSE incremental prefix miss ({} bytes)", split);
+        }
+        let (ast, errors, token_use) = parse_incremental_part(
+            source, &src, prefix_text, 0, file_id, file_name, inherited, 0,
+        );
+        if !errors.is_empty() {
+            return None;
+        }
+        PREFIX_PARSE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.push(PrefixParse {
+                text: Arc::from(prefix_text),
+                file_id,
+                file_name: file_name.to_string(),
+                inherited,
+                ast: ast.clone(),
+                token_use: token_use.clone(),
+            });
+            if cache.len() > 4 {
+                cache.remove(0);
+            }
+        });
+        (ast, token_use)
+    };
+    let (suffix_ast, suffix_errors, suffix_token_use) = parse_incremental_part(
+        source,
+        &src,
+        &source[split..],
+        split,
+        file_id,
+        file_name,
+        inherited,
+        1 << 20,
+    );
+    if !suffix_errors.is_empty() {
+        return None;
+    }
+    let mut merged = Ast::concatenate(file_name.to_string(), src, prefix_ast, suffix_ast);
+    let mut token_use = prefix_token_use;
+    token_use.extend(suffix_token_use);
+    let kept = prelude_for_use(merged.stmts(), &token_use);
+    merged.ride_prelude(kept);
+    Some((merged, Vec::new()))
+}
+
 /// Recursively descends mimas source, incrementally returning various
 /// statements and expressions.
 /// What `x y` — an expression followed by an atom on the same line —
@@ -362,6 +560,10 @@ impl<'s> Parser<'s> {
         src: NamedSource<Arc<str>>,
         relocate: Option<Location>,
     ) -> Self {
+        let timing = std::env::var_os("MIMAS_PARSE_TIMING").is_some();
+        let lex_start = timing.then(std::time::Instant::now);
+        let source_len = lexer.source().len();
+        let file_name = lexer.file_name().to_string();
         let mut tokens: Vec<_> = lexer.by_ref().collect();
         // `unit` decls teach the lexer new suffixes — `18.0tile` only reads
         // as a quantity once `tile` is registered — so the token list gets
@@ -402,6 +604,12 @@ impl<'s> Parser<'s> {
             }
         }
 
+        if let Some(start) = lex_start {
+            eprintln!(
+                "PARSE lex {file_name} ({source_len} bytes): {:?}",
+                start.elapsed()
+            );
+        }
         let errors = lexer
             .take_errors()
             .into_iter()
@@ -485,6 +693,10 @@ impl<'s> Parser<'s> {
         if let Some(rerun) = &mut self.rerun {
             reflect::begin_first_pass(rerun);
         }
+        let timing = std::env::var_os("MIMAS_PARSE_TIMING").is_some();
+        let parse_start = timing.then(std::time::Instant::now);
+        let file_name = self.file_name.clone();
+        let source_len = self.src.inner().len();
         let mut statements = vec![];
         while !self.at(TokKind::Eof) {
             if let Some(err) = self.line_start_plusminus() {
@@ -495,6 +707,12 @@ impl<'s> Parser<'s> {
             } else {
                 self.reject_stmt(self.stray_stmt_token());
             }
+        }
+        if let Some(start) = parse_start {
+            eprintln!(
+                "PARSE statements {file_name} ({source_len} bytes): {:?}",
+                start.elapsed()
+            );
         }
         // a reflection call that must see below itself: run the file again
         // with this pass's declarations ahead. r[impl mimas.reflect.below]
@@ -515,6 +733,7 @@ impl<'s> Parser<'s> {
         // the prelude rides ahead of the file, but only the items the file
         // reaches: an unused `compose` costs a solve and a body per file
         // (r[impl mimas.prelude.shake])
+        let prelude_start = timing.then(std::time::Instant::now);
         let prelude_len = if prelude {
             let kept = prelude_for(&statements, &self.tokens);
             let n = kept.len();
@@ -523,6 +742,10 @@ impl<'s> Parser<'s> {
         } else {
             0
         };
+        if let Some(start) = prelude_start {
+            eprintln!("PARSE prelude {file_name}: {:?}", start.elapsed());
+        }
+        let finish_start = timing.then(std::time::Instant::now);
         // the lexer's errors went in first
         self.errors.sort_by_cached_key(|err| {
             let label = err.labels().and_then(|mut labels| labels.next());
@@ -557,6 +780,9 @@ impl<'s> Parser<'s> {
                 (self.tokens[at].span().start(), lines.join("\n"))
             })
             .collect();
+        if let Some(start) = finish_start {
+            eprintln!("PARSE finish {file_name}: {:?}", start.elapsed());
+        }
         (
             Ast::new(
                 self.file_name,
@@ -8600,17 +8826,27 @@ impl crate::visit::Visitor for Reach<'_> {
 /// stream, so a name the walk might miss still keeps its item. Nothing is
 /// parsed when the file reaches no item at all.
 // r[impl mimas.prelude.shake]
-fn prelude_for(statements: &[Stmt], tokens: &[Tok<TokKind<'_>>]) -> Vec<Stmt> {
+fn prelude_token_use(tokens: &[Tok<TokKind<'_>>]) -> Vec<String> {
     let index = prelude_index();
     let names: Vec<String> = index.iter().map(|(n, _)| n.clone()).collect();
     let mut reach = Reach::new(&names);
-    crate::visit::walk_stmts(statements, &mut reach);
     for tok in tokens {
         match tok.kind() {
             TokKind::Ident(name) => reach.note(name),
             TokKind::Compose => reach.note("__op_compose"),
             _ => {}
         }
+    }
+    reach.found
+}
+
+fn prelude_for_use(statements: &[Stmt], token_use: &[String]) -> Vec<Stmt> {
+    let index = prelude_index();
+    let names: Vec<String> = index.iter().map(|(n, _)| n.clone()).collect();
+    let mut reach = Reach::new(&names);
+    crate::visit::walk_stmts(statements, &mut reach);
+    for name in token_use {
+        reach.note(name);
     }
     let mut keep = reach.found;
     let mut i = 0;
@@ -8628,6 +8864,10 @@ fn prelude_for(statements: &[Stmt], tokens: &[Tok<TokKind<'_>>]) -> Vec<Stmt> {
         return vec![];
     }
     prelude_stmts().into_iter().filter(|s| keep.iter().any(|k| k == prelude_item_name(s))).collect()
+}
+
+fn prelude_for(statements: &[Stmt], tokens: &[Tok<TokKind<'_>>]) -> Vec<Stmt> {
+    prelude_for_use(statements, &prelude_token_use(tokens))
 }
 
 fn foreign_spelling(name: &str) -> Option<(&'static str, &'static str)> {

@@ -6,7 +6,7 @@ use std::{
 
 use api::Library;
 use miette::NamedSource;
-use parse::{Ast, Parser, lex::Lexer};
+use parse::{Ast, Parser, lex::Lexer, parse_file_extending};
 use shared::FileId;
 use walkdir::WalkDir;
 
@@ -256,9 +256,8 @@ impl Prepared {
         let mut errors = Vec::new();
         for (file_id, (name, text)) in user.iter().enumerate() {
             sources.insert(file_id, NamedSource::new(*name, Arc::from(*text)));
-            let lexer =
-                Lexer::new(text, file_id, name.to_string()).with_inherited(inherited[file_id]);
-            let (ast, parse_errors) = Parser::new_extending(lexer).into_ast();
+            let (ast, parse_errors) =
+                parse_file_extending(text, file_id, name, inherited[file_id]);
             errors.extend(parse_errors);
             asts.push(ast);
         }
