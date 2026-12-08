@@ -382,7 +382,7 @@ fn parse_incremental_concat(
     let mut merged = Ast::concatenate(file_name.to_string(), src, prefix_ast, suffix_ast);
     let mut token_use = prefix_token_use;
     token_use.extend(suffix_token_use);
-    let kept = prelude_for_use(merged.stmts(), &token_use);
+    let kept = prelude_for_use(merged.stmts(), &token_use, file_id);
     merged.ride_prelude(kept);
     Some((merged, Vec::new()))
 }
@@ -861,7 +861,7 @@ impl<'s> Parser<'s> {
         // (r[impl mimas.prelude.shake])
         let prelude_start = timing.then(std::time::Instant::now);
         let prelude_len = if prelude {
-            let kept = prelude_for(&statements, &self.tokens);
+            let kept = prelude_for(&statements, &self.tokens, self.file_id);
             let n = kept.len();
             statements.splice(0..0, kept);
             n
@@ -8978,13 +8978,14 @@ const FUEL: u32 = 4096;
 pub const PRELUDE_SRC: &str = include_str!("prelude.mim");
 
 /// r[impl mimas.prelude]
-pub(crate) fn prelude_stmts() -> Vec<Stmt> {
+pub(crate) fn prelude_stmts(file_id: FileId) -> Vec<Stmt> {
     const SRC: &str = PRELUDE_SRC;
     thread_local! {
-        static PARSED: std::cell::RefCell<Option<Vec<Stmt>>> = const { std::cell::RefCell::new(None) };
+        static PARSED: std::cell::RefCell<std::collections::HashMap<FileId, Vec<Stmt>>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
     }
     PARSED.with(|parsed| {
-        if let Some(stmts) = &*parsed.borrow() {
+        if let Some(stmts) = parsed.borrow().get(&file_id) {
             return stmts.clone();
         }
         // The prelude rides ahead of the file's own statements but is not one
@@ -9007,10 +9008,11 @@ pub(crate) fn prelude_stmts() -> Vec<Stmt> {
         GLYPHS.with(|g| *g.borrow_mut() = glyphs);
         debug_assert!(errors.is_empty(), "the prelude must parse: {errors:?}");
         let stmts = ast.unpack();
-        // Cloning one parse keeps prelude node ids stable across compiles in
-        // this process. Frozen solve artifacts rely on that identity just as
-        // they rely on the incremental foreign-prefix parse's ids.
-        *parsed.borrow_mut() = Some(stmts.clone());
+        // One parse per file id keeps prelude node ids stable across
+        // compiles without aliasing two files of one program. Frozen solve
+        // artifacts rely on that identity just as they rely on the
+        // incremental foreign-prefix parse's ids.
+        parsed.borrow_mut().insert(file_id, stmts.clone());
         stmts
     })
 }
@@ -9020,7 +9022,7 @@ pub(crate) fn prelude_stmts() -> Vec<Stmt> {
 fn prelude_index() -> &'static [(String, Vec<String>)] {
     static INDEX: std::sync::OnceLock<Vec<(String, Vec<String>)>> = std::sync::OnceLock::new();
     INDEX.get_or_init(|| {
-        let stmts = prelude_stmts();
+        let stmts = prelude_stmts(usize::MAX);
         let names: Vec<String> = stmts.iter().map(|s| prelude_item_name(s).to_string()).collect();
         stmts
             .iter()
@@ -9101,7 +9103,7 @@ fn prelude_token_use(tokens: &[Tok<TokKind<'_>>]) -> Vec<String> {
     reach.found
 }
 
-fn prelude_for_use(statements: &[Stmt], token_use: &[String]) -> Vec<Stmt> {
+fn prelude_for_use(statements: &[Stmt], token_use: &[String], file_id: FileId) -> Vec<Stmt> {
     let index = prelude_index();
     let names: Vec<String> = index.iter().map(|(n, _)| n.clone()).collect();
     let mut reach = Reach::new(&names);
@@ -9124,11 +9126,11 @@ fn prelude_for_use(statements: &[Stmt], token_use: &[String]) -> Vec<Stmt> {
     if keep.is_empty() {
         return vec![];
     }
-    prelude_stmts().into_iter().filter(|s| keep.iter().any(|k| k == prelude_item_name(s))).collect()
+    prelude_stmts(file_id).into_iter().filter(|s| keep.iter().any(|k| k == prelude_item_name(s))).collect()
 }
 
-fn prelude_for(statements: &[Stmt], tokens: &[Tok<TokKind<'_>>]) -> Vec<Stmt> {
-    prelude_for_use(statements, &prelude_token_use(tokens))
+fn prelude_for(statements: &[Stmt], tokens: &[Tok<TokKind<'_>>], file_id: FileId) -> Vec<Stmt> {
+    prelude_for_use(statements, &prelude_token_use(tokens), file_id)
 }
 
 fn foreign_spelling(name: &str) -> Option<(&'static str, &'static str)> {
