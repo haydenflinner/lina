@@ -1,5 +1,6 @@
 pub mod dec;
 mod fx;
+pub mod grade;
 mod id;
 mod interner;
 mod literal;
@@ -11,6 +12,7 @@ pub mod units;
 pub mod weights;
 
 pub use fx::*;
+pub use grade::{GradeCount, UsageGrade};
 pub use id::*;
 pub use interner::*;
 pub use literal::*;

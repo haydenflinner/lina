@@ -1354,7 +1354,7 @@ impl Solve for Access {
             }
             Access::Dot { left, right, kind } => {
                 let opt = kind == &AccessKind::Option || rides(solver, left);
-                let lhs_outer = left.query(solver)?;
+                let lhs_outer = left.query(solver)?.normalized(solver).ungraded().clone();
                 let mut lhs = if opt {
                     match lhs_outer {
                         Ty::Option(inner) => inner.as_ref().clone(),
@@ -1367,7 +1367,9 @@ impl Solve for Access {
                 } else {
                     lhs_outer
                 }
-                .normalized(solver);
+                .normalized(solver)
+                .ungraded()
+                .clone();
 
                 if matches!(&lhs, Ty::Vid(_))
                     && let Some(ident) = right.as_ident()

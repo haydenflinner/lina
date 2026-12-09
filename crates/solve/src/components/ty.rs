@@ -12,6 +12,7 @@ fn annotation_location(annotation: &Annotation) -> shared::Location {
         Annotation::Union(members) => members.first().map(annotation_location).unwrap_or_default(),
         Annotation::Difference(left, _) => annotation_location(left),
         Annotation::Atom(ident) => ident.location,
+        Annotation::Graded(_, _, loc) => *loc,
         _ => shared::Location::default(),
     }
 }
@@ -56,7 +57,9 @@ impl TyExt for Ty {
             Ty::App(head, args) => {
                 head.occurs(other, solver) || args.iter().any(|a| a.occurs(other, solver))
             }
-            Ty::Option(inner) | Ty::Result(inner) => inner.occurs(other, solver),
+            Ty::Option(inner) | Ty::Result(inner) | Ty::Graded(inner, _) => {
+                inner.occurs(other, solver)
+            }
             Ty::Anon(_)
             | Ty::Param(_)
             | Ty::Pacts(_) // annotations always required, never holds vids
@@ -155,6 +158,18 @@ impl TyExt for Ty {
                 at: kw.location.into(),
             }
             .into()),
+            Annotation::Graded(inner, spec, loc) => {
+                let Some(grade) = shared::UsageGrade::parse(&spec) else {
+                    return Err(crate::errors::InvalidUsageGrade {
+                        src: solver.src(loc),
+                        at: loc.into(),
+                        spec,
+                    }
+                    .into());
+                };
+                let inner_ty = Ty::from_annotation(*inner, solver)?;
+                Ok(Ty::graded(inner_ty, grade))
+            }
             Annotation::Union(members) => {
                 let at = annotation_location(&Annotation::Union(members.clone()));
                 let members = members
@@ -668,7 +683,7 @@ impl TyExt for Ty {
                         }
                     }
                 }
-                Ty::Result(inner) => at(inner, solver),
+                Ty::Result(inner) | Ty::Graded(inner, _) => at(inner, solver),
             }
         }
         at(&mut self, solver);
@@ -697,7 +712,14 @@ impl TyExt for Ty {
                 let parameters: Vec<FnParam> = f
                     .parameters
                     .iter()
-                    .map(|p| FnParam::new(p.name.clone(), p.ty.filter_adt(adt), p.has_default))
+                    .map(|p| {
+                        FnParam::with_grade(
+                            p.name.clone(),
+                            p.ty.filter_adt(adt),
+                            p.has_default,
+                            p.grade,
+                        )
+                    })
                     .collect();
                 let mut h = FnHeader::new(parameters, f.return_ty.filter_adt(adt), f.is_method);
                 h.is_ctor = f.is_ctor;
@@ -705,6 +727,7 @@ impl TyExt for Ty {
             }
             Ty::Option(inner) => Ty::Option(Box::new(inner.filter_adt(adt))),
             Ty::Result(inner) => Ty::Result(Box::new(inner.filter_adt(adt))),
+            Ty::Graded(inner, grade) => Ty::graded(inner.filter_adt(adt), *grade),
             Ty::Pacts(_)
             | Ty::Skolem(_)
             | Ty::Anon(_)

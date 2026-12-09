@@ -7977,8 +7977,49 @@ impl<'s> Parser<'s> {
         // a closure parameter's own annotation stops at `|`; anything nested
         // in brackets inside it may take a union again (`ungrouped`)
         let allow = !self.no_union;
-        self.nested(|p| union(p, allow))
-            .unwrap_or(Annotation::Poison(Poison))
+        let base = self
+            .nested(|p| union(p, allow))
+            .unwrap_or(Annotation::Poison(Poison));
+        if self.eat(TokKind::Use) {
+            let loc = self.next_location();
+            let grade = self.parse_grade_spec();
+            Annotation::Graded(Box::new(base), grade, loc)
+        } else {
+            base
+        }
+    }
+
+    /// Parse the grade spec after `use` in a graded type annotation:
+    /// `0`, `1`, `2`, `0..1`, `1..1`, `1..∞`, `0..∞`, `1..inf`, `linear`, `affine`,
+    /// `relevant`, `unrestricted`.
+    fn parse_grade_spec(&mut self) -> String {
+        let parse_atom = |p: &mut Parser| -> Option<String> {
+            match p.peek() {
+                TokKind::Int(n) => {
+                    p.advance();
+                    Some(n.to_string())
+                }
+                TokKind::Ident(s) => {
+                    let s = s.to_string();
+                    p.advance();
+                    Some(s)
+                }
+                _ => None,
+            }
+        };
+        let Some(first) = parse_atom(self) else {
+            self.expected("usage grade (e.g. `1`, `0..1`, `linear`, `affine`)");
+            return String::new();
+        };
+        if self.eat(TokKind::DoubleDot) {
+            let Some(second) = parse_atom(self) else {
+                self.expected("upper usage grade (e.g. `1`, `∞`, `inf`)");
+                return format!("{first}..");
+            };
+            format!("{first}..{second}")
+        } else {
+            first
+        }
     }
 
     /// Runs `f` with unions allowed again: inside brackets a `|` cannot be a

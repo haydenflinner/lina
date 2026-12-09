@@ -2463,6 +2463,9 @@ impl Solver {
                     .map(|a| self.substitute_anons(a, memo))
                     .collect(),
             ),
+            Ty::Graded(inner, grade) => {
+                Ty::graded(self.substitute_anons(inner, memo), *grade)
+            }
             Ty::Unit
             | Ty::Never
             | Ty::Null
@@ -4091,6 +4094,9 @@ impl Solver {
                 Some(t) => self.substitute_params(&t, map),
                 None => t.clone(),
             },
+            Ty::Graded(inner, grade) => {
+                Ty::graded(self.substitute_params(inner, map), *grade)
+            }
             Ty::Unit
             | Ty::Never
             | Ty::Null
@@ -4111,8 +4117,12 @@ impl Solver {
         // normalize so an unresolved Vid reveals its concrete shape (e.g. tuple destruction where
         // the rhs's type was unified only after we got here).
         let ty = ty.normalized(self);
+        if let PatKind::Ident(ident) = pat.kind() {
+            return self.declare(ident, pat.id(), ty).map(|_| ());
+        }
+        let ty = ty.ungraded().clone();
         match (pat.kind(), ty) {
-            (PatKind::Ident(ident), ty) => self.declare(ident, pat.id(), ty).map(|_| ()),
+            (PatKind::Ident(_), _) => unreachable!(),
             (PatKind::Tuple(idents), Ty::Tuple(tys)) => match idents.len().cmp(&tys.len()) {
                 std::cmp::Ordering::Less => Err(MissingTupleMembers {
                     src: self.src(pat.location()),

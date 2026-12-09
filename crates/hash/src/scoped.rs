@@ -723,7 +723,8 @@ impl<'s> Scoped<'s> {
             Annotation::Option(inner)
             | Annotation::Result(inner)
             | Annotation::Array(inner, _)
-            | Annotation::Dictionary(inner) => self.annotation(inner),
+            | Annotation::Dictionary(inner)
+            | Annotation::Graded(inner, _, _) => self.annotation(inner),
             Annotation::Map(key, value, _) => {
                 self.annotation(key);
                 self.annotation(value);

@@ -42,6 +42,9 @@ pub enum Annotation {
     Difference(Box<Annotation>, Box<Annotation>),
     /// `#Name` in a type position: that atom's type (r[impl mimas.union.atoms]).
     Atom(Ident),
+    /// `T use 1`, `T use 0..1`, `T use linear`: Granule quantitative usage grade
+    /// lifted directly into `Ty::Graded`.
+    Graded(Box<Annotation>, String, shared::Location),
     Poison(Poison),
 }
 
@@ -104,6 +107,7 @@ impl std::fmt::Display for Annotation {
                 _ => f.pad(&format!("{left} - {right}")),
             },
             Annotation::Atom(name) => f.pad(&format!("#{name}")),
+            Annotation::Graded(inner, grade, _) => f.pad(&format!("{inner} use {grade}")),
             Annotation::Poison(_) => f.pad(POISON),
         }
     }
