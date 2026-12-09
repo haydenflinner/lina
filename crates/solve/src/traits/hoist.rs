@@ -440,6 +440,9 @@ impl Hoist for Impl {
             attrs,
         } = ctx;
         solver.push_type_params(&self.generics);
+        for tp in &self.generics {
+            solver.impl_generic_params.insert(Solver::param_id_of(&tp.name));
+        }
         let r = self.hoist_plain(HoistCtx {
             solver: &mut *solver,
             target,
@@ -467,14 +470,15 @@ impl HoistPlain for Impl {
             })?
         };
 
-        // `impl S<T: Bound>`: the bound holds `S`'s own `T` (r[impl mimas.generic.impl-bound])
+        // `impl S<T: Bound>`: validate parameter names here before pact hoisting;
+        // the actual bounds attach to impl-scoped `ParamId`s inside `enter_impl_bounds`
+        // below so `S`'s global `ParamId` is never mutated (r[impl mimas.generic.impl-bound]).
         for tp in &self.bounds {
-            let Some(pid) = ctx.solver.adts[adt]
+            if !ctx.solver.adts[adt]
                 .type_params
                 .iter()
-                .find(|(n, _)| *n == tp.name.lexeme)
-                .map(|(_, p)| *p)
-            else {
+                .any(|(n, _)| *n == tp.name.lexeme)
+            {
                 return Err(crate::errors::NotFound {
                     src: ctx.solver.src(tp.name.location),
                     at: tp.name.location.into(),
@@ -485,9 +489,6 @@ impl HoistPlain for Impl {
                     )),
                 }
                 .into());
-            };
-            for bound in &tp.bounds {
-                ctx.solver.bind_param(pid, bound);
             }
         }
 
@@ -570,10 +571,20 @@ impl HoistPlain for Impl {
         // write `x: T` / `rest: List<T>` -- `impl List<int>`-style specializations are rejected
         // by the parser)
         ctx.solver.push_adt_params(adt);
+        let prev_impl_overrides =
+            ctx.solver
+                .enter_impl_bounds(adt, &self.target.lexeme, &self.bounds, true)?;
         // `impl Iter for [T]`: the shape's params and `Self`
         // (r[impl mimas.impl.builtin-shape])
-        if let Some(shape) = ctx.solver.enter_impl_shape(&self.shape)?
-            && let Some(pid) = pid
+        if let Some(shape) = match ctx.solver.enter_impl_shape(&self.shape) {
+            Ok(shape) => shape,
+            Err(e) => {
+                ctx.solver.impl_param_overrides = prev_impl_overrides;
+                ctx.solver.pop_type_params();
+                ctx.solver.ribs.pop();
+                return Err(e);
+            }
+        } && let Some(pid) = pid
         {
             ctx.solver.impl_shapes.insert((pid, adt), shape);
         }
@@ -582,6 +593,7 @@ impl HoistPlain for Impl {
         let fixed = match crate::traits::assoc_fixes(ctx.solver, self, adt, pid) {
             Ok(fixed) => fixed,
             Err(e) => {
+                ctx.solver.impl_param_overrides = prev_impl_overrides;
                 ctx.solver.pop_type_params();
                 ctx.solver.ribs.pop();
                 return Err(e);
@@ -673,6 +685,7 @@ impl HoistPlain for Impl {
         ctx.solver.hoisting_pact = prev_pact;
         ctx.solver.assoc_scope.pop();
         ctx.solver.impl_shape = None;
+        ctx.solver.impl_param_overrides = prev_impl_overrides;
         ctx.solver.pop_type_params();
         ctx.solver.ribs.pop();
 

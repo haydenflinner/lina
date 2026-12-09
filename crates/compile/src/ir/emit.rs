@@ -2522,7 +2522,10 @@ impl Emit for Match {
     fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
         if self.cases.is_empty() && !self.panic_terminator {
             let _ = self.identity.lower(ir)?;
-            return Some(ir.current().constant(Constant::Null));
+            // Exhaustive empty match (uninhabited enum / Never) is unreachable if
+            // the scrutinee ever returns a value.
+            ir.current().panic();
+            return None;
         }
 
         let merge = ir.push_block("match_merge");

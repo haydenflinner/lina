@@ -387,6 +387,7 @@ impl Ctor {
             Ty::Str => push(Ctor::Opaque(AdtId::PRIM_STR)),
             Ty::Array(..) | Ty::Tuple(_) => push(Ctor::Opaque(AdtId::PRIM_LIST)),
             Ty::Dict(..) => push(Ctor::Opaque(AdtId::PRIM_DICT)),
+            Ty::Never => {}
             Ty::Adt(adt, _) | Ty::Identity(adt, _) => {
                 if solver.adts[&adt].name == "dec" {
                     push(Ctor::Opaque(AdtId::PRIM_DEC));
@@ -407,6 +408,7 @@ impl Ctor {
     /// can't be enumerated (int / float / str / unresolved type vars).
     fn signature_for(ty: &Ty, solver: &Solver) -> Option<Vec<Self>> {
         match ty {
+            Ty::Never => Some(vec![]),
             Ty::Bool => Some(vec![Ctor::Bool(true), Ctor::Bool(false)]),
             Ty::Option(_) => Some(vec![Ctor::Null, Ctor::Some]),
             Ty::Tuple(members) => Some(vec![Ctor::Tuple(members.len())]),

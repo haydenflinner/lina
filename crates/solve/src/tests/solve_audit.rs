@@ -42,9 +42,8 @@ test_fail!(
 
 // ---- existential extraction ------------------------------------------------------
 // a `Named`-typed value (some implementer) must NOT flow into a concrete `Foo`
-// slot — unify(Pacts, Adt) currently passes when Foo merely implements the pact.
+// slot — concrete-to-existential coercion is strictly one-way (Inject-only).
 test_fail!(
-    #[ignore = "known unsound: symmetric (Pacts, Adt) unify arm extracts concrete from existential"]
     pact_extracts_concrete,
     "pact Named { fn name(self) -> str; }
      struct Foo { x: int }
@@ -58,14 +57,38 @@ test_fail!(
 
 // ---- scope escape ----------------------------------------------------------------
 // `x.id()` on a bound returns the implementer's Self — outside the pact it must
-// widen back to the bound, not leak as `int`.
+// widen back to the bound, not leak as a concrete struct.
 test_fail!(
-    #[ignore = "known unsound: x.id() on pact bound returns bound, unifies with concrete via symmetric arm"]
     skolem_escapes_through_bound_call,
     "pact Ident { fn id(self) -> Self; }
      struct Wrap { v: int }
      impl Ident for Wrap { fn id(self) -> Wrap { self } }
      fn leak(x: Ident) -> Wrap { x.id() }"
+);
+
+// ---- covariant pact container ----------------------------------------------------
+// `[Foo]` must NOT alias as `[Named]`: writing a `Bar` through the `[Named]` view
+// would corrupt the `[Foo]` array.
+test_fail!(
+    covariant_pact_array,
+    "pact Named { fn name(self) -> str; }
+     struct Foo { x: int }
+     struct Bar { y: str }
+     impl Named for Foo { fn name(self) -> str { \"f\" } }
+     impl Named for Bar { fn name(self) -> str { \"b\" } }
+     let xs: [Foo] = [Foo { x = 1 }];
+     fn poison(arr: [Named]) { arr[0] = Bar { y = \"hi\" }; }
+     poison(xs);"
+);
+
+// ---- primitive existential extraction --------------------------------------------
+test_fail!(
+    pact_extracts_primitive,
+    "pact Tag { fn tag(self) -> str; }
+     impl Tag for int { fn tag(self) -> str { \"i\" } }
+     impl Tag for bool { fn tag(self) -> str { \"b\" } }
+     let t: Tag = true;
+     let n: int = t;"
 );
 
 // ---- 1. Polymorphic references ----------------------------------------------------
@@ -139,4 +162,88 @@ test_fail!(
      let f = |x| cell.push(x);
      f(1);
      f(\"s\");"
+);
+
+// ---- impl-scoped bounds (no Haskell DatatypeContexts contamination) -----------------
+// `impl Pair<T: Weigh>` must NOT mutate `Pair`'s global `ParamId`: constructing `Pair<str>`
+// and calling unbounded inherent methods stay valid, while calling `total()` on `Pair<str>`
+// or calling `w()` inside an unbounded `impl Pair` are rejected.
+test_ty!(
+    impl_bound_does_not_contaminate_struct,
+    "pact Weigh { fn w(self) -> int; }
+     impl Weigh for int { fn w(self) -> int { self } }
+     struct Pair<T> { a: T, b: T }
+     impl Pair<T: Weigh> { fn total(self) -> int { self.a.w() + self.b.w() } }
+     impl Pair { fn first(self) -> T { self.a } }
+     let s = Pair { a = \"hi\", b = \"bye\" };
+     let n = Pair { a = 2, b = 3 }.total();",
+    "s.first()" => crate::components::Ty::Str,
+);
+
+test_fail!(
+    impl_bound_enforced_at_method_call,
+    "pact Weigh { fn w(self) -> int; }
+     impl Weigh for int { fn w(self) -> int { self } }
+     struct Pair<T> { a: T, b: T }
+     impl Pair<T: Weigh> { fn total(self) -> int { self.a.w() + self.b.w() } }
+     let s = Pair { a = \"hi\", b = \"bye\" };
+     let bad = s.total();"
+);
+
+test_fail!(
+    impl_bound_does_not_leak_to_unbounded_impl,
+    "pact Weigh { fn w(self) -> int; }
+     struct Pair<T> { a: T, b: T }
+     impl Pair<T: Weigh> { fn total(self) -> int { self.a.w() + self.b.w() } }
+     impl Pair { fn bad(self) -> int { self.a.w() } }"
+);
+
+// ---- non-mutating overload probes ---------------------------------------------------
+// Failed candidate overloads in `op_dispatch_at` must not leak partial substitutions
+// into later candidates.
+test_ty!(
+    op_dispatch_failed_probe_rolls_back,
+    "pact Scale<Rhs> { fn mul(self, rhs: Rhs) -> int; }
+     struct Meter { n: int }
+     struct Wrap<T> { a: T, b: int }
+     impl Scale<Wrap<float>> for Meter { fn mul(self, rhs: Wrap<float>) -> int { self.n } }
+     impl Scale<Wrap<str>> for Meter { fn mul(self, rhs: Wrap<str>) -> int { self.n + rhs.b } }
+     let m = Meter { n = 3 };
+     let w = Wrap { a = \"ok\", b = 4 };",
+    "m * w" => crate::components::Ty::Int,
+);
+
+// ---- unresolved Vid / rigid Param bound discharge -----------------------------------
+// An unconstrained type variable cannot discharge a pact bound.
+test_fail!(
+    unresolved_vid_cannot_discharge_bound,
+    "pact Show2 { fn show2(self) -> str; }
+     fn count_shown<T: Show2>(xs: [T]) -> int { 0 }
+     let n = count_shown([]);"
+);
+
+// A concrete associated type (`int`) must not silently match an arbitrary rigid `Param(U)`.
+test_fail!(
+    rigid_param_assoc_pin_not_silently_satisfied,
+    "pact Iter2 { type Item; fn next2(self) -> Self::Item; }
+     struct Ints { n: int }
+     impl Iter2 for Ints { type Item = int; fn next2(self) -> int { self.n } }
+     fn take<U, I: Iter2<Item = U>>(it: I) -> U { it.next2() }
+     fn bad<U>(x: Ints) -> U { take(x) }"
+);
+
+// ---- empty match on uninhabited Void / Never ----------------------------------------
+test_ty!(
+    empty_match_on_void_types_as_never,
+    "enum Void {}
+     fn absurd<T>(v: Void) -> T { match v {} }
+     fn use_absurd(v: Void) -> int { absurd(v) }",
+    "0" => crate::components::Ty::Int,
+);
+
+test_ty!(
+    empty_match_on_never_scrutinee_is_exhaustive,
+    "fn from_never<T>() -> T { match (loop {}) {} }
+     fn use_never() -> str { from_never() }",
+    "\"ok\"" => crate::components::Ty::Str,
 );

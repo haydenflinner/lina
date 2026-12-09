@@ -22,7 +22,102 @@ use parse::{
     Ident,
     components::{Annotation, Bound},
 };
-use shared::{Location, PactId, ParamId};
+use shared::{AdtId, AliasId, Len, Location, PactId, ParamId, Vid};
+
+/// Structural, hashable key for canonical pact-instance arguments.
+/// Replaces `format!("{args:?}")` string keys: `Identity` normalizes to `Adt`,
+/// `Union` members are canonically sorted, and `Fn` keys on parameter/return
+/// types rather than debug formatting.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum TyKey {
+    Unit,
+    Never,
+    Null,
+    Bool,
+    Int,
+    Float,
+    Str,
+    Any,
+    Vid(u32),
+    Anon(u32),
+    Param(u32),
+    Array(Box<TyKey>, Option<usize>),
+    Dict(Box<TyKey>, Box<TyKey>),
+    Tuple(Vec<TyKey>),
+    Fn {
+        params: Vec<TyKey>,
+        ret: Box<TyKey>,
+        is_method: bool,
+    },
+    Adt(u32, Vec<TyKey>),
+    Option(Box<TyKey>),
+    Result(Box<TyKey>),
+    Pacts(Vec<u32>),
+    Union(Vec<TyKey>),
+    Alias(u32, Vec<TyKey>),
+    Skolem(u32),
+    App(Box<TyKey>, Vec<TyKey>),
+}
+
+impl TyKey {
+    pub(crate) fn from_ty(ty: &Ty) -> Self {
+        match ty {
+            Ty::Unit => Self::Unit,
+            Ty::Never => Self::Never,
+            Ty::Null => Self::Null,
+            Ty::Bool => Self::Bool,
+            Ty::Int => Self::Int,
+            Ty::Float => Self::Float,
+            Ty::Str => Self::Str,
+            Ty::Any => Self::Any,
+            Ty::Vid(v) => Self::Vid(v.index() as u32),
+            Ty::Anon(n) => Self::Anon(*n),
+            Ty::Param(p) => Self::Param(p.index() as u32),
+            Ty::Array(inner, len) => Self::Array(
+                Box::new(Self::from_ty(inner)),
+                match len {
+                    Len::Unknown => None,
+                    Len::Const(n) => Some(*n),
+                },
+            ),
+            Ty::Dict(k, v) => Self::Dict(Box::new(Self::from_ty(k)), Box::new(Self::from_ty(v))),
+            Ty::Tuple(ts) => Self::Tuple(ts.iter().map(Self::from_ty).collect()),
+            Ty::Fn(h) => Self::Fn {
+                params: h.parameters.iter().map(|p| Self::from_ty(&p.ty)).collect(),
+                ret: Box::new(Self::from_ty(&h.return_ty)),
+                is_method: h.is_method,
+            },
+            Ty::Adt(a, args) | Ty::Identity(a, args) => {
+                Self::Adt(a.index() as u32, args.iter().map(Self::from_ty).collect())
+            }
+            Ty::Option(inner) => Self::Option(Box::new(Self::from_ty(inner))),
+            Ty::Result(inner) => Self::Result(Box::new(Self::from_ty(inner))),
+            Ty::Pacts(ps) => {
+                let mut ids: Vec<u32> = ps.iter().map(|p| p.index() as u32).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                Self::Pacts(ids)
+            }
+            Ty::Union(ms) => {
+                let mut keys: Vec<TyKey> = ms.iter().map(Self::from_ty).collect();
+                keys.sort();
+                keys.dedup();
+                Self::Union(keys)
+            }
+            Ty::Alias(id, args) => {
+                Self::Alias(id.index() as u32, args.iter().map(Self::from_ty).collect())
+            }
+            Ty::Skolem(p) => Self::Skolem(p.index() as u32),
+            Ty::App(head, args) => Self::App(
+                Box::new(Self::from_ty(head)),
+                args.iter().map(Self::from_ty).collect(),
+            ),
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _check_key_imports(_: AdtId, _: AliasId, _: Vid) {}
 
 /// One declared parameter of a pact: its name, its stand-in param in the
 /// template's signatures, and its default (`Self` as the template's
@@ -88,7 +183,7 @@ impl Solver {
     /// The instance of `base` for the full, canonical argument list `args`
     /// (`Self` as `Skolem(base)`), minted on first use.
     pub(crate) fn pact_instance(&mut self, base: PactId, args: Vec<Ty>) -> PactId {
-        let key = (base, format!("{args:?}"));
+        let key = (base, args.iter().map(TyKey::from_ty).collect());
         if let Some(p) = self.pact_insts.get(&key) {
             return *p;
         }
@@ -358,7 +453,9 @@ impl Solver {
     pub(crate) fn implements(&mut self, ty: &Ty, pact: PactId, pins: &[(String, Ty)]) -> bool {
         let ty = ty.clone().normalized(self);
         let (aid, args) = match &ty {
-            Ty::Vid(_) | Ty::Never => return true,
+            Ty::Never => return true,
+            // An unresolved type variable has not proven it implements `pact`.
+            Ty::Vid(_) => return false,
             // Every runtime member must answer the pact. A union value is
             // unwrapped, so once this holds the ordinary implementer dispatch
             // serves a union passed through the pact slot as well.
@@ -494,13 +591,18 @@ pub(crate) fn same_ty(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-/// Structural equality where an open var or a param matches anything: a
-/// bound obligation is held to what is known.
+/// Structural equality for checking a bound obligation (`have` against `want`).
+/// Rigid type parameters only match themselves (`Param(p) == Param(p)`) — or an
+/// impl-quantified parameter on the `have` side (`impl_generic_params`) — while
+/// concrete types never silently match an unrelated rigid `Param`.
 pub(crate) fn loose_eq(solver: &Solver, a: &Ty, b: &Ty) -> bool {
     let a = a.clone().normalized(solver);
     let b = b.clone().normalized(solver);
     match (&a, &b) {
-        (Ty::Vid(_) | Ty::Param(_), _) | (_, Ty::Vid(_) | Ty::Param(_)) => true,
+        (Ty::Vid(_), _) | (_, Ty::Vid(_)) => true,
+        (Ty::Param(p), Ty::Param(q)) if p == q => true,
+        (Ty::Param(p), _) if solver.impl_generic_params.contains(p) => true,
+        (_, Ty::Param(p)) if solver.impl_generic_params.contains(p) => true,
         (Ty::Adt(x, xa) | Ty::Identity(x, xa), Ty::Adt(y, ya) | Ty::Identity(y, ya)) => {
             x == y && xa.len() == ya.len() && xa.iter().zip(ya).all(|(p, q)| loose_eq(solver, p, q))
         }

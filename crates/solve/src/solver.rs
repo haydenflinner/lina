@@ -200,6 +200,18 @@ impl Subs {
     }
 }
 
+/// Snapshot of mutable inference state saved before a speculative overload probe.
+pub(crate) struct ProbeSnapshot {
+    subs: Subs,
+    bound_obligations_len: usize,
+    assoc_pending_len: usize,
+    int_as_float: FxHashSet<NodeId>,
+    dec_literals: FxHashSet<NodeId>,
+    record_hints: FxHashMap<NodeId, Ty>,
+    constructor_hints: FxHashMap<NodeId, Ty>,
+    len_checks: FxIndexMap<NodeId, Vec<Option<usize>>>,
+}
+
 /// Resource contract a user function declared with `#[consumes]` /
 /// `#[must_use]`. Unlike native signatures this is indexed by the callee's
 /// dec: it crosses source-level function boundaries, while remaining opt-in.
@@ -242,6 +254,16 @@ pub struct Solver {
     /// The pacts each declared type param is bounded by (`T: Draw`), by the param's id.
     /// Absent means unbounded. Fn and adt params share the map -- ids are global.
     pub(crate) param_bounds: FxHashMap<ParamId, Vec<PactId>>,
+    /// Impl-scoped type parameter bounds (`impl S<T: Bound>`): maps the impl's own
+    /// `ParamId` to `(adt_id, param_index, adt_param_id)` so `S`'s global `ParamId`
+    /// is never mutated (no Haskell `DatatypeContexts` contamination).
+    pub(crate) impl_param_of: FxHashMap<ParamId, (AdtId, usize, ParamId)>,
+    /// Active `adt_param_id -> impl_param_id` overrides while hoisting/solving an
+    /// `impl S<T: Bound>` block, used by `impl_target_ty()`.
+    pub(crate) impl_param_overrides: FxHashMap<ParamId, ParamId>,
+    /// Type parameters introduced by generic/shape impl headers (`impl<T> ...` /
+    /// `impl P for [T]`), which are universally quantified over all instantiations.
+    pub(crate) impl_generic_params: FxHashSet<ParamId>,
     /// Higher-kinded arity of type-constructor params (`F<_>` -> 1, `B<_, _>` -> 2).
     /// Absent means arity 0 (an ordinary type parameter `T`).
     pub(crate) param_arities: FxHashMap<ParamId, usize>,
@@ -258,8 +280,8 @@ pub struct Solver {
     /// `pact Add<Rhs = Self>`: each pact's declared type parameters
     /// (`mimas.pact.params`). A pact absent here takes none.
     pub(crate) pact_params: FxHashMap<PactId, Vec<crate::pact_params::PactParam>>,
-    /// The instance minted for (template, argument key).
-    pub(crate) pact_insts: FxHashMap<(PactId, String), PactId>,
+    /// The instance minted for (template, structural argument key).
+    pub(crate) pact_insts: FxHashMap<(PactId, Vec<crate::pact_params::TyKey>), PactId>,
     /// A one-argument method call's argument, by its callee access node:
     /// picks among a bound's instances of one pact.
     pub(crate) call_args: FxHashMap<NodeId, Expr>,
@@ -863,6 +885,9 @@ impl Solver {
             alias_resolving: vec![],
             alias_ctor_depth: 0,
             param_bounds: FxHashMap::default(),
+            impl_param_of: FxHashMap::default(),
+            impl_param_overrides: FxHashMap::default(),
+            impl_generic_params: FxHashSet::default(),
             param_arities: FxHashMap::default(),
             pact_groups: FxHashMap::default(),
             impl_member: FxHashMap::default(),
@@ -3181,6 +3206,28 @@ impl Solver {
             let (pact, pins) = self.apply_bound(base, &bound, &Ty::Param(pid))?;
             self.add_bound(pid, pact, pins);
         }
+        // One-way propagation: an `impl S<T: B>` inherits any bounds `S` itself declared on `T`,
+        // without ever propagating `B` back onto `S`'s global `ParamId`.
+        let pairs: Vec<(ParamId, ParamId)> = self
+            .impl_param_of
+            .iter()
+            .map(|(&impl_pid, &(_, _, adt_pid))| (impl_pid, adt_pid))
+            .collect();
+        for (impl_pid, adt_pid) in pairs {
+            let parent_bounds = self
+                .param_bounds
+                .get(&adt_pid)
+                .cloned()
+                .unwrap_or_default();
+            for pact in parent_bounds {
+                let pins = self
+                    .bound_assoc
+                    .get(&(adt_pid, pact))
+                    .cloned()
+                    .unwrap_or_default();
+                self.add_bound(impl_pid, pact, pins);
+            }
+        }
         Ok(())
     }
 
@@ -3907,6 +3954,77 @@ impl Solver {
         self.type_params.push(scope);
     }
 
+    /// Scope `impl S<T: Bound>` bounds onto impl-local `ParamId`s instead of mutating `S`'s
+    /// global `ParamId`s. Expects `push_adt_params(adt)` to be the innermost `type_params` scope.
+    /// Returns the previous `impl_param_overrides` to restore on exit.
+    pub(crate) fn enter_impl_bounds(
+        &mut self,
+        adt: AdtId,
+        target_name: &str,
+        bounds: &[TypeParam],
+        register_bounds: bool,
+    ) -> Result<FxHashMap<ParamId, ParamId>> {
+        let mut overrides = FxHashMap::default();
+        for tp in bounds {
+            let Some((idx, adt_pid)) = self.adts[adt]
+                .type_params
+                .iter()
+                .enumerate()
+                .find(|(_, (n, _))| *n == tp.name.lexeme)
+                .map(|(i, (_, p))| (i, *p))
+            else {
+                return Err(crate::errors::NotFound {
+                    src: self.src(tp.name.location),
+                    at: tp.name.location.into(),
+                    name: tp.name.lexeme.clone(),
+                    help: Some(format!(
+                        "`impl {}<{}: …>` bounds a type parameter `{}` declares",
+                        target_name, tp.name.lexeme, target_name
+                    )),
+                }
+                .into());
+            };
+            let impl_pid = Self::param_id_of(&tp.name);
+            self.impl_param_of.insert(impl_pid, (adt, idx, adt_pid));
+            overrides.insert(adt_pid, impl_pid);
+            if let Some(scope) = self.type_params.last_mut() {
+                scope.insert(tp.name.lexeme.clone(), impl_pid);
+            }
+            if register_bounds {
+                for bound in &tp.bounds {
+                    self.bind_param(impl_pid, bound);
+                }
+            }
+        }
+        Ok(std::mem::replace(&mut self.impl_param_overrides, overrides))
+    }
+
+    /// Snapshot the mutable inference state that a speculative overload probe may touch,
+    /// so a failed candidate leaves zero side effects on `subs`, hints, or obligations.
+    pub(crate) fn probe_snapshot(&self) -> ProbeSnapshot {
+        ProbeSnapshot {
+            subs: self.subs.clone(),
+            bound_obligations_len: self.bound_obligations.len(),
+            assoc_pending_len: self.assoc_pending.len(),
+            int_as_float: self.int_as_float.clone(),
+            dec_literals: self.dec_literals.clone(),
+            record_hints: self.record_hints.clone(),
+            constructor_hints: self.constructor_hints.clone(),
+            len_checks: self.len_checks.clone(),
+        }
+    }
+
+    pub(crate) fn restore_probe(&mut self, snap: ProbeSnapshot) {
+        self.subs = snap.subs;
+        self.bound_obligations.truncate(snap.bound_obligations_len);
+        self.assoc_pending.truncate(snap.assoc_pending_len);
+        self.int_as_float = snap.int_as_float;
+        self.dec_literals = snap.dec_literals;
+        self.record_hints = snap.record_hints;
+        self.constructor_hints = snap.constructor_hints;
+        self.len_checks = snap.len_checks;
+    }
+
     /// `impl Iter for [T]`: the shape's own params join the innermost
     /// type-param scope, and `Self` inside reads as the shape (`[T]`), not
     /// the library's `array` namespace. Returns the shape's type.
@@ -3923,6 +4041,9 @@ impl Solver {
             return Ok(None);
         };
         let declared = self.declare_type_params(params);
+        for (_, pid) in &declared {
+            self.impl_generic_params.insert(*pid);
+        }
         match self.type_params.last_mut() {
             Some(scope) => scope.extend(declared),
             None => self.type_params.push(declared.into_iter().collect()),
@@ -3999,6 +4120,21 @@ impl Solver {
         self.substitute_params(stored, &mut map)
     }
 
+    /// [`Self::specialize`] with `obligation_at` pinned to `at`, so impl-scoped
+    /// parameter bounds (`impl S<T: Bound>`) report unsatisfied bounds at the call site.
+    pub(crate) fn specialize_at(
+        &mut self,
+        stored: &Ty,
+        aid: AdtId,
+        args: &[Ty],
+        at: Location,
+    ) -> Ty {
+        let prev = self.obligation_at.replace(at);
+        let ty = self.specialize(stored, aid, args);
+        self.obligation_at = prev;
+        ty
+    }
+
     /// Walk `t` swapping each `Ty::Param` for `map[pid]`; missing entries mint a fresh vid
     /// lazily (and memoize, so one param always gets one var per call). Recurses through every
     /// composite, including adt/identity type args.
@@ -4023,10 +4159,18 @@ impl Solver {
             Ty::Param(pid) => match map.get(pid) {
                 Some(ty) => ty.clone(),
                 None => {
-                    let ty = Ty::Vid(self.vid());
-                    map.insert(*pid, ty.clone());
-                    self.owe_bounds(*pid, &ty);
-                    ty
+                    if let Some(&(_, _, adt_pid)) = self.impl_param_of.get(pid)
+                        && let Some(arg_ty) = map.get(&adt_pid).cloned()
+                    {
+                        map.insert(*pid, arg_ty.clone());
+                        self.owe_bounds(*pid, &arg_ty);
+                        arg_ty
+                    } else {
+                        let ty = Ty::Vid(self.vid());
+                        map.insert(*pid, ty.clone());
+                        self.owe_bounds(*pid, &ty);
+                        ty
+                    }
                 }
             },
             Ty::Array(v, len) => Ty::Array(Box::new(self.substitute_params(v, map)), *len),
@@ -6545,7 +6689,10 @@ impl Solver {
         let args = self.adts[aid]
             .type_params
             .iter()
-            .map(|(_, pid)| Ty::Param(*pid))
+            .map(|(_, pid)| {
+                let active = self.impl_param_overrides.get(pid).copied().unwrap_or(*pid);
+                Ty::Param(active)
+            })
             .collect();
         Some(Ty::Adt(aid, args))
     }

@@ -367,10 +367,16 @@ fn op_dispatch_at(
             },
         };
         // the primary method first, then its operand-typed overloads
-        // (r[impl mimas.op.overload]) — the first whose operand the arg fits wins
-        let mut candidates: Vec<(crate::components::DecId, FnHeader)> = Vec::new();
-        if let Some(primary) = op_method_sig(solver, aid, name, recv_ty, &args, location)? {
-            candidates.push(primary);
+        // (r[impl mimas.op.overload]) — check ambiguity before probing, then
+        // specialize and test each candidate transactionally so a failed probe
+        // leaks neither substitutions, hints, nor bound obligations.
+        enum OpCand {
+            Primary,
+            Overload(crate::components::Field),
+        }
+        let mut cand_decs: Vec<(crate::components::DecId, OpCand)> = Vec::new();
+        if let Some(primary) = pick_method_overload(solver, aid, name, recv_ty, location)? {
+            cand_decs.push((primary.dec, OpCand::Primary));
         }
         for field in solver.adts[aid]
             .overloads
@@ -379,18 +385,38 @@ fn op_dispatch_at(
             .unwrap_or_default()
         {
             solver.check_vis(field.dec, location)?;
-            if let Ty::Fn(f) = solver.specialize(&field.ty, aid, &args) {
-                candidates.push((field.dec, f));
-            }
+            cand_decs.push((field.dec, OpCand::Overload(field)));
         }
-        ambiguous_impls(solver, aid, name, arg, &candidates, location)?;
-        for (dec, f) in candidates {
+        ambiguous_impls_decs(
+            solver,
+            aid,
+            name,
+            arg,
+            &cand_decs.iter().map(|(d, _)| *d).collect::<Vec<_>>(),
+            location,
+        )?;
+        for (_dec, cand) in cand_decs {
+            let snap = solver.probe_snapshot();
+            let resolved = match cand {
+                OpCand::Primary => op_method_sig(solver, aid, name, recv_ty, &args, location)?,
+                OpCand::Overload(field) => match solver.specialize(&field.ty, aid, &args) {
+                    Ty::Fn(f) => Some((field.dec, f)),
+                    _ => None,
+                },
+            };
+            let Some((dec, f)) = resolved else {
+                solver.restore_probe(snap);
+                continue;
+            };
             // source methods carry `self` in parameters[0]; a native sig bound its
             // receiver during `instantiate_native`, so its params are all operands
             let operand = match f.parameters.as_slice() {
                 [_, operand] if f.is_method => operand.ty.clone(),
                 [operand] if !f.is_method => operand.ty.clone(),
-                _ => continue,
+                _ => {
+                    solver.restore_probe(snap);
+                    continue;
+                }
             };
             let ret = f.return_ty.as_ref().clone();
             // an arg that doesn't fit this candidate isn't an error — the
@@ -398,6 +424,7 @@ fn op_dispatch_at(
             // element slot and still has `union`/`radd` to try). Whatever
             // nothing claims falls back to `eval`'s own diagnostics.
             if arg.fulfill_ty(operand, solver).is_err() {
+                solver.restore_probe(snap);
                 continue;
             }
             solver.op_decs.insert(id, OpDispatch { dec, swap });
@@ -476,12 +503,12 @@ fn pick_instance(
 /// Several impls of one pact give `name` (`impl Mul<Vec2> for Vec2` and
 /// `impl Mul<float> for Vec2`), and the argument's type is still open: no
 /// impl is picked, so say which could be (r[impl mimas.pact.params.pick]).
-fn ambiguous_impls(
+fn ambiguous_impls_decs(
     solver: &mut Solver,
     aid: AdtId,
     name: &str,
     arg: &Expr,
-    candidates: &[(crate::components::DecId, FnHeader)],
+    candidates: &[crate::components::DecId],
     location: Location,
 ) -> Result<()> {
     if candidates.len() < 2 {
@@ -489,7 +516,7 @@ fn ambiguous_impls(
     }
     let pacts: Vec<shared::PactId> = candidates
         .iter()
-        .filter_map(|(d, _)| solver.member_pact.get(d).copied())
+        .filter_map(|d| solver.member_pact.get(d).copied())
         .filter(|p| solver.inst_of.contains_key(p))
         .collect();
     if pacts.len() < 2 {
@@ -1656,7 +1683,7 @@ impl Solve for Access {
                                     solver
                                         .instantiate_native(&sig, Some((&lhs, left.location())))?
                                 } else {
-                                    solver.specialize(&impl_field.ty, aid, &args)
+                                    solver.specialize_at(&impl_field.ty, aid, &args, right.location())
                                 };
                                 // an associated const reads fine through a value, but a
                                 // method only exists as a call's callee
@@ -2606,19 +2633,28 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             {
                 solver.check_iter_guard(root_dec, &path, left.location())?;
             }
-            let ty = if let Some(binding) = solver.dec_to_native.get(&dec) {
+            let (dec, ty) = if let Some(binding) = solver.dec_to_native.get(&dec) {
                 let sig = binding.sig.clone();
-                solver.instantiate_native(&sig, Some((&lhs, left.location())))?
+                let ty = solver.instantiate_native(&sig, Some((&lhs, left.location())))?;
+                // `v.mul(2.0)` beside `fn mul(this, o: V)` and `fn mul(this, k: float)`:
+                // the call picks the overload its one argument fits, the same
+                // choice `v * 2.0` makes (r[impl mimas.op.overload])
+                pick_source_overload(solver, aid, &ident.lexeme, &recv_args, call, dec, Some(ty), None)?
             } else {
-                // a method stored on a generic adt holds `Ty::Param`s; plug in the
-                // receiver's own args (`l.push(5)` on `List<int>` sees `x: int`)
-                solver.specialize(&field.ty, aid, &recv_args)
+                // a method stored on a generic adt holds `Ty::Param`s; defer specialization
+                // of the primary into `pick_source_overload` when overloads exist so a
+                // rejected primary rolls back its bound obligations cleanly.
+                pick_source_overload(
+                    solver,
+                    aid,
+                    &ident.lexeme,
+                    &recv_args,
+                    call,
+                    dec,
+                    None,
+                    Some((field.ty.clone(), ident.location)),
+                )?
             };
-            // `v.mul(2.0)` beside `fn mul(this, o: V)` and `fn mul(this, k: float)`:
-            // the call picks the overload its one argument fits, the same
-            // choice `v * 2.0` makes (r[impl mimas.op.overload])
-            let (dec, ty) =
-                pick_source_overload(solver, aid, &ident.lexeme, &recv_args, call, dec, ty)?;
             solver.node_decs.insert(call.left.id(), dec);
             solver.note(ident, ty.clone(), Some(dec));
             Ok(Some(ty))
@@ -4907,8 +4943,15 @@ impl SolvePlain for Impl {
         // member signatures/annotations see the target's own declared params (`impl List` is
         // `impl List<T>` -- there's no specialization syntax)
         let generic = solver.adts[aid].is_generic() || self.shape.is_some();
+        let mut prev_impl_overrides = None;
         if generic {
             solver.push_adt_params(aid);
+            prev_impl_overrides = Some(solver.enter_impl_bounds(
+                aid,
+                &self.target.lexeme,
+                &self.bounds,
+                false,
+            )?);
         }
         solver.enter_impl_shape(&self.shape)?;
         // `type Item = Card;`: member bodies name the impl's associated
@@ -5087,11 +5130,14 @@ impl SolvePlain for Impl {
 
         solver.assoc_scope.pop();
         solver.impl_shape = None;
-        result?;
+        if let Some(prev) = prev_impl_overrides {
+            solver.impl_param_overrides = prev;
+        }
         if generic {
             solver.pop_type_params();
         }
         solver.ribs.pop();
+        result?;
 
         if let Some((pact, pid)) = pact {
             // anything left in the cloned pact is unimplemented, except functions carrying a
@@ -5925,7 +5971,7 @@ impl Solve for Match {
             }
         }
 
-        let body_ty = result.unwrap_or(Ty::Unit);
+        let body_ty = result.unwrap_or(Ty::Never);
         // a match over atoms waits for the inferred sets: a closed one is
         // checked arm by arm after every body (r[impl mimas.atom.match.exhaustive])
         let scrut_now = self.identity.query(solver)?.normalized(solver);
@@ -6560,6 +6606,7 @@ fn check_member_defaultable(
 /// The primary stands when there are no overloads, the call isn't
 /// single-argument, or nothing fits (the call's own checking then reports
 /// the mismatch against the primary). r[impl mimas.op.overload]
+#[allow(clippy::too_many_arguments)]
 fn pick_source_overload(
     solver: &mut Solver,
     aid: AdtId,
@@ -6567,49 +6614,80 @@ fn pick_source_overload(
     recv_args: &[Ty],
     call: &Call,
     dec: crate::components::DecId,
-    ty: Ty,
+    native_ty: Option<Ty>,
+    primary_source: Option<(Ty, Location)>,
 ) -> Result<(crate::components::DecId, Ty)> {
     let overloads = solver.adts[aid]
         .overloads
         .get(name)
         .cloned()
         .unwrap_or_default();
+    let specialize_primary = |solver: &mut Solver| -> Ty {
+        match (&native_ty, &primary_source) {
+            (Some(t), _) => t.clone(),
+            (None, Some((raw, loc))) => solver.specialize_at(raw, aid, recv_args, *loc),
+            (None, None) => unreachable!(),
+        }
+    };
     let [arg] = call.arguments.as_slice() else {
+        let ty = specialize_primary(solver);
         return Ok((dec, ty));
     };
     if overloads.is_empty() || arg.name.is_some() {
+        let ty = specialize_primary(solver);
         return Ok((dec, ty));
     }
-    let mut candidates = vec![(dec, ty.clone())];
-    for field in overloads {
+    let mut cand_decs = vec![dec];
+    for field in &overloads {
         solver.check_vis(field.dec, call.left.location())?;
-        let sig = solver.specialize(&field.ty, aid, recv_args);
-        candidates.push((field.dec, sig));
+        cand_decs.push(field.dec);
     }
-    let headers: Vec<(crate::components::DecId, FnHeader)> = candidates
-        .iter()
-        .filter_map(|(d, t)| match t {
-            Ty::Fn(h) => Some((*d, h.clone())),
-            _ => None,
-        })
-        .collect();
-    ambiguous_impls(
+    ambiguous_impls_decs(
         solver,
         aid,
         name,
         &arg.value,
-        &headers,
+        &cand_decs,
         call.left.location(),
     )?;
-    for (dec, sig) in &candidates {
-        let Ty::Fn(f) = sig else { continue };
+    // Solve `arg.value` once before speculative overload probing so rolling back
+    // a failed candidate's `subs` cannot orphan a newly-visited subexpression's
+    // `node_visits` entry. Bare literals that take contextual hints stay deferred.
+    if !matches!(
+        arg.value.kind(),
+        ExprKind::Literal(
+            Literal::Record(_) | Literal::Tuple(_) | Literal::Int(_) | Literal::Float(_)
+        ) | ExprKind::Atom(_)
+    ) {
+        let _ = arg.value.query(solver)?;
+    }
+    // Probe primary first, then overloads, rolling back failed candidates so no
+    // substitutions, hints, or bound obligations leak from rejected overloads.
+    let mut probed: Vec<(crate::components::DecId, Option<crate::components::Field>)> =
+        vec![(dec, None)];
+    for field in overloads {
+        probed.push((field.dec, Some(field)));
+    }
+    for (cand_dec, field) in probed {
+        let snap = solver.probe_snapshot();
+        let sig = match field {
+            None => specialize_primary(solver),
+            Some(f) => solver.specialize_at(&f.ty, aid, recv_args, call.left.location()),
+        };
+        let Ty::Fn(f) = &sig else {
+            solver.restore_probe(snap);
+            continue;
+        };
         let [_, operand] = f.parameters.as_slice() else {
+            solver.restore_probe(snap);
             continue;
         };
         if arg.value.fulfill_ty(operand.ty.clone(), solver).is_ok() {
-            return Ok((*dec, sig.clone()));
+            return Ok((cand_dec, sig));
         }
+        solver.restore_probe(snap);
     }
+    let ty = specialize_primary(solver);
     Ok((dec, ty))
 }
 
@@ -6688,13 +6766,17 @@ fn pact_binary_dispatch(
             {
                 continue;
             }
+            let snap = solver.probe_snapshot();
             let Ty::Fn(f) = solver.instantiate_pact_fn(&header, recv_ty) else {
+                solver.restore_probe(snap);
                 continue;
             };
             let [_, operand] = f.parameters.as_slice() else {
+                solver.restore_probe(snap);
                 continue;
             };
             if arg.fulfill_ty(operand.ty.clone(), solver).is_err() {
+                solver.restore_probe(snap);
                 continue;
             }
             solver.check_vis(solver.pact_members[&(pid, key.clone())], location)?;

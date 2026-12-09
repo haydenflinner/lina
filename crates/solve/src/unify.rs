@@ -239,26 +239,29 @@ impl Unification {
 
             // `Self` fulfills its own pact's bound (it's some implementer), but a bound never
             // fulfills `Self`, as the value could be any implementer, not necessarily the
-            // receiver's type. Direction actually matters here, unlike the adt/pact
-            // rule below.
+            // receiver's type. Inject-only: under `Exact` (mutable containers, fn params),
+            // concrete/bound injection does not fire.
             // `Self` fulfills its own pact's bound -- including the pacts it
             // requires (`pact A: B` makes `Self: A` a `B` too)
             (Ty::Skolem(pid), Ty::Pacts(pids))
-                if pids.iter().all(|p| solver.pact_closure(*pid).contains(p)) =>
+                if mode == Mode::Inject
+                    && pids.iter().all(|p| solver.pact_closure(*pid).contains(p)) =>
             {
                 Ok(Substitution::None)
             }
 
             (u @ Ty::Union(_), Ty::Pacts(pids))
-                if Self::union_implements(u, pids, solver) =>
+                if mode == Mode::Inject && Self::union_implements(u, pids, solver) =>
             {
                 Ok(Substitution::None)
             }
 
-            (Ty::Adt(aid, _), Ty::Pacts(pids))
-            | (Ty::Pacts(pids), Ty::Adt(aid, _))
-            | (Ty::Identity(aid, _), Ty::Pacts(pids))
-            | (Ty::Pacts(pids), Ty::Identity(aid, _)) => {
+            // Concrete-to-existential coercion is strictly one-way (found -> expected) and
+            // Inject-only: a pact-typed value holds *some* implementer and must never unify
+            // back into a concrete ADT, nor may `[Foo]` alias as `[Named]`.
+            (Ty::Adt(aid, _), Ty::Pacts(pids)) | (Ty::Identity(aid, _), Ty::Pacts(pids))
+                if mode == Mode::Inject =>
+            {
                 if pids
                     .iter()
                     .all(|pid| solver.pact_impls.contains(&(*pid, *aid)))
@@ -274,7 +277,8 @@ impl Unification {
             // expected, and the dispatch chain tests its kind through a sentinel
             // id -- `AdtId::PRIM_FLOAT`) r[impl mimas.pact.primitive]
             (prim @ (Ty::Bool | Ty::Int | Ty::Float | Ty::Str), Ty::Pacts(pids))
-            | (Ty::Pacts(pids), prim @ (Ty::Bool | Ty::Int | Ty::Float | Ty::Str)) => {
+                if mode == Mode::Inject =>
+            {
                 let aid = solver.builtin_adt(prim);
                 if aid.is_some_and(|aid| {
                     pids.iter()
