@@ -23,6 +23,7 @@
 //! - an inline `x.clamp(lo, hi)` with a NaN bound or `lo > hi` traps where
 //!   the interpreter raises `InvalidArgument` ([`MathOp::Clamp`]).
 
+pub mod wasi_p2;
 pub mod wfull;
 pub mod wrt;
 
