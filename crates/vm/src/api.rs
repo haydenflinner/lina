@@ -352,12 +352,12 @@ impl<'a, 'gc> Api<'a, 'gc> {
 
     /// Associated functions don't carry a `self` arg the macro can introspect, so the receiver
     /// `Ty` (the builtin's namespace -- `Ty::Int`, `Ty::Bool`, etc.) is passed explicitly.
-    pub fn add_assoc<F, Marker>(&mut self, recv_ty: Ty, f: F)
+    pub fn add_assoc<F, Marker>(&mut self, recv_ty: Ty, f: F) -> NativeId
     where
         F: IntoFn<'gc, Marker>,
     {
         let name = short_name_of_val(&f);
-        f.install_assoc(self, recv_ty, name);
+        f.install_assoc(self, recv_ty, name)
     }
 
     /// The mimas `Ty` of a registered Rust type -- the receiver arg for [`Self::add_assoc`].
@@ -368,14 +368,14 @@ impl<'a, 'gc> Api<'a, 'gc> {
 
     /// [`Self::add_assoc`] with the receiver resolved from a registered adt -- what `#[mimas]
     /// impl` uses for `self`-less fns, whose generated shim name isn't the mimas-facing one.
-    pub fn add_assoc_of<T, F, Marker>(&mut self, name: impl Into<String>, f: F)
+    pub fn add_assoc_of<T, F, Marker>(&mut self, name: impl Into<String>, f: F) -> NativeId
     where
         T: MimasType<'gc>,
         F: IntoFn<'gc, Marker>,
     {
         let recv_ty =
             T::mimas_ty(self.library.registry()).expect("assoc receiver must be a registered adt");
-        f.install_assoc(self, recv_ty, name.into());
+        f.install_assoc(self, recv_ty, name.into())
     }
 
     /// `a <op> b` for `T` instances — `f` receives both operands as `Val`s
@@ -739,7 +739,7 @@ impl<'b, 'a, 'gc> ModuleApi<'b, 'a, 'gc> {
 pub trait IntoFn<'gc, Marker>: Copy + 'static {
     fn install(self, api: &mut Api<'_, 'gc>, name: String, module: Vec<String>) -> NativeId;
 
-    fn install_assoc(self, api: &mut Api<'_, 'gc>, recv_ty: Ty, name: String);
+    fn install_assoc(self, api: &mut Api<'_, 'gc>, recv_ty: Ty, name: String) -> NativeId;
 }
 
 pub trait IntoMethod<'gc, Marker>: Copy + 'static {
@@ -801,7 +801,7 @@ macro_rules! impl_into_fn {
             }
 
             #[allow(non_snake_case, unused_variables, unused_mut)]
-            fn install_assoc(self, api: &mut Api<'_, 'gc>, recv_ty: Ty, name: String) {
+            fn install_assoc(self, api: &mut Api<'_, 'gc>, recv_ty: Ty, name: String) -> NativeId {
                 let reg = api.library.registry();
                 let parameters = vec![$(<$arg as MimasType<'gc>>::mimas_ty(reg),)*];
                 let param_dims = vec![$(<$arg as MimasType<'gc>>::mimas_dim_tree(reg),)*];
@@ -888,6 +888,7 @@ macro_rules! impl_into_fn {
                     call: (),
                 });
                 api.store_native(id, native);
+                id
             }
         }
     };

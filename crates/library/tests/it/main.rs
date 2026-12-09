@@ -89,6 +89,7 @@ mod short_circuit;
 mod std_dogfood;
 mod std_fs;
 mod std_nabla;
+mod std_supervisor;
 mod str;
 mod stream_fusion;
 mod structs;

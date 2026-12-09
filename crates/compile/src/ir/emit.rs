@@ -772,6 +772,7 @@ impl Emit for Call {
         fn emit_intrinsic(
             ir: &mut Ir,
             intrinsic: api::Intrinsic,
+            nid: NativeId,
             args: &[InstId],
             call: &Call,
             call_id: NodeId,
@@ -797,6 +798,35 @@ impl Emit for Call {
                         .map_or(name, |path| path.to_string_lossy().into_owned());
                     let path = ir.intern_str(&path);
                     ir.current().constant(Constant::Str(path))
+                }
+                api::Intrinsic::Here => {
+                    let name = ir
+                        .resolutions
+                        .sources
+                        .get(&call.left.location().file_id)
+                        .unwrap()
+                        .name()
+                        .to_string();
+                    let dir = std::fs::canonicalize(&name).ok().map(|canon| {
+                        if canon.is_dir() {
+                            canon
+                        } else {
+                            canon
+                                .parent()
+                                .map(std::path::Path::to_path_buf)
+                                .unwrap_or(canon)
+                        }
+                    });
+                    if let Some(dir) = dir
+                        && let Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) =
+                            ir.resolutions.node_ty(&call_id).cloned()
+                    {
+                        let dir_str = ir.intern_str(&dir.to_string_lossy());
+                        let inst = ir.current().constant(Constant::Str(dir_str));
+                        ir.current().new_instance(adt, vec![inst])
+                    } else {
+                        ir.current().call_native(nid, vec![])
+                    }
                 }
                 // the higher-order array methods can't be `#[native]` bodies (a native runs
                 // synchronously and can't call back into the VM), so the intrinsic lowers the
@@ -1239,7 +1269,7 @@ impl Emit for Call {
                     let args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, receiver)?;
                     Some(match (native_id, body) {
                         (Some(nid), _) => match ir.intrinsics.get(&nid) {
-                            Some(&i) => emit_intrinsic(ir, i, &args, self, id),
+                            Some(&i) => emit_intrinsic(ir, i, nid, &args, self, id),
                             None => ir.current().call_native(nid, args),
                         },
                         (None, Some(body)) => ir.current().call_direct(body, args),
@@ -1326,7 +1356,7 @@ impl Emit for Call {
         Some(match static_callee {
             Some(StaticCallee::Body(body)) => ir.current().call_direct(body, args),
             Some(StaticCallee::Native(nid)) => match ir.intrinsics.get(&nid) {
-                Some(&i) => emit_intrinsic(ir, i, &args, self, id),
+                Some(&i) => emit_intrinsic(ir, i, nid, &args, self, id),
                 None => ir.current().call_native(nid, args),
             },
             None => {

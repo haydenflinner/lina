@@ -16,6 +16,10 @@ pub enum Intrinsic {
     ToFloat,
     Sqrt,
     File,
+    /// `Path::here()` — canonical directory of the executing source file,
+    /// falling back at runtime to `Path::cwd()` when evaluated interactively
+    /// or from an in-memory source with no backing file.
+    Here,
     /// `xs.map(f)` -- lowers to a generated loop that calls `f` per element and
     /// collects the results. The `#[native]` body is unreachable; the signature
     /// (`[T] -> ((T) -> U) -> [U]`) is what the checker checks calls against.

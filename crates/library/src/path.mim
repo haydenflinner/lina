@@ -1,0 +1,8 @@
+// `Show` protocol on `std::Path` so `print(p)` and `f"{p}"` render the raw path text.
+use std::Path;
+
+impl Show for Path {
+    fn show(self) -> str {
+        self.to_string()
+    }
+}

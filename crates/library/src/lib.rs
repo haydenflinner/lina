@@ -35,9 +35,11 @@ mod std_lib {
     pub(crate) mod interval;
     pub(crate) mod iso;
     pub(crate) mod math;
+    pub(crate) mod net;
     #[cfg(feature = "parquet")]
     pub(crate) mod parquet;
     pub(crate) mod parse;
+    pub(crate) mod path;
     pub(crate) mod percent;
     pub(crate) mod process;
     pub(crate) mod regex;
@@ -45,6 +47,7 @@ mod std_lib {
     pub(crate) mod template;
     #[cfg(feature = "tensor")]
     pub(crate) mod tensor;
+    pub(crate) mod time;
     #[cfg(feature = "xlsx")]
     pub(crate) mod xlsx;
 }
@@ -115,6 +118,8 @@ pub const PROTOCOLS_SRC: &str = include_str!("protocols.mim");
 
 /// Higher-level methods (`join_with`) and `Show` impl on `Template` (`t"..."`).
 pub const TEMPLATE_SRC: &str = include_str!("template.mim");
+/// `Show` impl on flat `std::Path`.
+pub const PATH_SRC: &str = include_str!("path.mim");
 
 /// Exact forward-mode automatic differentiation (`Dual`, `autodiff`, `autodiff_grad`).
 pub const AUTODIFF_SRC: &str = include_str!("autodiff.mim");
@@ -160,6 +165,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::approx>", APPROX_SRC);
     api.library.add_source("<std::protocols>", PROTOCOLS_SRC);
     api.library.add_source("<std::template>", TEMPLATE_SRC);
+    api.library.add_source("<std::path>", PATH_SRC);
     api.library.add_source("<std::arb>", ARB_SRC);
     api.library.add_source("<std::group>", GROUP_SRC);
     api.library.add_source("<std::incremental>", INCREMENTAL_SRC);
@@ -190,6 +196,8 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::colrow::install(api);
     std_lib::crypto::install(api);
     std_lib::debug::install(api);
+    // `path` must install before `fs` and `process` because they reference `FileLock` and `Path`.
+    std_lib::path::install(api);
     std_lib::fs::install(api);
     #[cfg(feature = "http")]
     std_lib::http::install(api);
@@ -198,10 +206,12 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::template::install(api);
     std_lib::iso::install(api);
     std_lib::math::install(api);
+    std_lib::net::install(api);
     std_lib::parse::install(api);
     std_lib::process::install(api);
     std_lib::regex::install(api);
     std_lib::sys::install(api);
+    std_lib::time::install(api);
 }
 
 #[cfg(test)]

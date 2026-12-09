@@ -4,6 +4,8 @@ use macros::native;
 use sha2::{Digest, Sha256};
 use vm::{Ctx, api::Api, conversion::Raisable};
 
+use super::path::{FileLock, acquire_lock_exclusive, create_mkdtemp};
+
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::fs");
     m.add(read);
@@ -17,6 +19,10 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(exists);
     m.add(is_dir);
     m.add(is_file);
+    m.add(realpath);
+    m.add(mkdtemp);
+    m.add(lock_exclusive);
+    m.add(try_lock_exclusive);
     m.add(sha256);
     m.add(sha256_manifest);
 }
@@ -188,6 +194,41 @@ fn is_dir<'gc>(path: &str) -> bool {
 #[effects(io)]
 fn is_file<'gc>(path: &str) -> bool {
     std::path::Path::new(path).is_file()
+}
+
+/// Resolves symlinks and relative segments in `path`, returning its canonical path.
+#[native]
+#[effects(io)]
+fn realpath<'gc>(path: &str) -> Raisable<String> {
+    std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .into()
+}
+
+/// Creates a unique temporary directory under the OS temp dir starting with `prefix`.
+#[native]
+#[effects(io)]
+fn mkdtemp<'gc>(prefix: &str) -> Raisable<String> {
+    create_mkdtemp(prefix).into()
+}
+
+/// Acquires a non-blocking exclusive advisory lock (`flock(2)`) on `path`.
+/// Returns `FileLock` on success, or raises `"busy: ..."` if currently held by another process.
+#[native]
+#[effects(io)]
+fn lock_exclusive<'gc>(ctx: Ctx<'gc>, path: &str) -> Raisable<FileLock> {
+    match acquire_lock_exclusive(ctx, path) {
+        Ok(Some(lock)) => Raisable::Ok(lock),
+        Ok(None) => Raisable::Raised(format!("busy: lock already held on {path:?}")),
+        Err(e) => Raisable::Raised(e),
+    }
+}
+
+/// Non-blocking exclusive advisory lock (`flock(2)`) returning `FileLock` or `null` if busy.
+#[native]
+#[effects(io)]
+fn try_lock_exclusive<'gc>(ctx: Ctx<'gc>, path: &str) -> Option<FileLock> {
+    acquire_lock_exclusive(ctx, path).ok().flatten()
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

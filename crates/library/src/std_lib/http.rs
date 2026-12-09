@@ -11,9 +11,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(get_text);
 }
 
-fn build_agent() -> Agent {
+fn build_agent(timeout_ms: Option<i64>) -> Agent {
+    let timeout = match timeout_ms {
+        Some(ms) => Duration::from_millis(ms.max(1) as u64),
+        None => Duration::from_secs(30),
+    };
     Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .build()
         .into()
@@ -30,8 +34,9 @@ fn exec_request(
     url: &str,
     body: Option<&str>,
     headers: Vec<&str>,
+    timeout_ms: Option<i64>,
 ) -> Result<(i64, String), String> {
-    let agent = build_agent();
+    let agent = build_agent(timeout_ms);
     let upper = method.to_ascii_uppercase();
     let mut parsed_headers = Vec::with_capacity(headers.len());
     for h in headers {
@@ -95,25 +100,32 @@ fn exec_request(
     Ok((status, text))
 }
 
-/// Performs an HTTP GET request with optional `"Name: Value"` headers and returns `(status, body)`.
+/// Performs an HTTP GET request with optional `"Name: Value"` headers and optional `timeout_ms`
+/// (default 30000 ms), returning `(status, body)`.
 /// Non-2xx HTTP status codes are returned directly in `status` rather than raising; transport or
 /// TLS failures raise.
 #[native]
 #[effects(net)]
-fn get<'gc>(url: &str, headers: Vec<&str>) -> Raisable<(i64, String)> {
-    exec_request("GET", url, None, headers).into()
+fn get<'gc>(url: &str, headers: Vec<&str>, timeout_ms: Option<i64>) -> Raisable<(i64, String)> {
+    exec_request("GET", url, None, headers, timeout_ms).into()
 }
 
-/// Performs an HTTP POST request with `body` and optional `"Name: Value"` headers, returning
-/// `(status, body)`.
+/// Performs an HTTP POST request with `body`, optional `"Name: Value"` headers, and optional
+/// `timeout_ms` (default 30000 ms), returning `(status, body)`.
 #[native]
 #[effects(net)]
-fn post<'gc>(url: &str, body: &str, headers: Vec<&str>) -> Raisable<(i64, String)> {
-    exec_request("POST", url, Some(body), headers).into()
+fn post<'gc>(
+    url: &str,
+    body: &str,
+    headers: Vec<&str>,
+    timeout_ms: Option<i64>,
+) -> Raisable<(i64, String)> {
+    exec_request("POST", url, Some(body), headers, timeout_ms).into()
 }
 
 /// Performs an HTTP request with `method` (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`),
-/// `url`, `body`, and `"Name: Value"` headers, returning `(status, body)`.
+/// `url`, `body`, `"Name: Value"` headers, and optional `timeout_ms` (default 30000 ms),
+/// returning `(status, body)`.
 #[native]
 #[effects(net)]
 fn request<'gc>(
@@ -121,16 +133,17 @@ fn request<'gc>(
     url: &str,
     body: &str,
     headers: Vec<&str>,
+    timeout_ms: Option<i64>,
 ) -> Raisable<(i64, String)> {
-    exec_request(method, url, Some(body), headers).into()
+    exec_request(method, url, Some(body), headers, timeout_ms).into()
 }
 
 /// Performs an HTTP GET request and returns the response body when status is 2xx; raises otherwise.
 #[native]
 #[effects(net)]
-fn get_text<'gc>(url: &str, headers: Vec<&str>) -> Raisable<String> {
+fn get_text<'gc>(url: &str, headers: Vec<&str>, timeout_ms: Option<i64>) -> Raisable<String> {
     let inner = || -> Result<String, String> {
-        let (status, body) = exec_request("GET", url, None, headers)?;
+        let (status, body) = exec_request("GET", url, None, headers, timeout_ms)?;
         if !(200..300).contains(&status) {
             let preview: String = body.chars().take(160).collect();
             return Err(format!("http GET {url} returned status {status}: {preview}"));

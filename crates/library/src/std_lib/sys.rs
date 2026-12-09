@@ -1,8 +1,10 @@
+use std::collections::VecDeque;
+use std::sync::{LazyLock, Mutex};
 use std::{cell::RefCell, io::Read as _};
 
 use macros::native;
 use vm::{
-    Ctx,
+    Ctx, RtErr, Val,
     api::Api,
     conversion::{NeverReturn, Raisable},
 };
@@ -14,6 +16,10 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(env);
     m.add(exit);
     m.add(stdin);
+    m.add(pid);
+    m.add(os);
+    m.add(trap_signals);
+    m.add(eprint);
     let file = m.add(file);
     api.mark_intrinsic(file, api::Intrinsic::File);
 }
@@ -91,6 +97,40 @@ fn stdin<'gc>() -> Raisable<String> {
         .into()
 }
 
+/// Returns the OS process identifier of the current process.
+#[native]
+#[effects(io)]
+fn pid() -> i64 {
+    i64::from(std::process::id())
+}
+
+/// Returns the operating system name (`"macos"`, `"linux"`, `"windows"`, ...).
+#[native]
+#[effects()]
+fn os() -> String {
+    std::env::consts::OS.to_string()
+}
+
+/// Writes `msg` to standard error followed by a newline.
+#[native]
+#[effects(io)]
+fn eprint<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
+    let line = ctx.to_string(msg)?;
+    eprintln!("{line}");
+    Ok(())
+}
+
+/// Traps the named POSIX signals (e.g. `["SIGINT", "SIGTERM"]`) so they are delivered
+/// asynchronously as `ProcEvent::Signal { name }` events from `std::process::poll_events`
+/// instead of terminating the process immediately.
+#[native]
+#[effects(io)]
+fn trap_signals<'gc>(ctx: Ctx<'gc>, names: Vec<&str>) -> Raisable<()> {
+    // Ensure this VM's ProcessHub is subscribed to the signal hub before arming traps.
+    let _ = ctx.fixture::<super::process::ProcessHub>();
+    install_signal_traps(&names).into()
+}
+
 /// Returns the absolute path of the source file that contains the call. For a script compiled
 /// from a string instead of a file, it's the name the host gave that source.
 ///
@@ -131,5 +171,183 @@ impl ScriptArgs {
         } else {
             borrow[1..].to_vec()
         }
+    }
+}
+
+// ── Async-signal-safe POSIX self-pipe signal hub ──────────────────────────────
+
+struct SignalHub {
+    next_sub_id: u64,
+    subscribers: Vec<(u64, Box<dyn Fn(String) -> bool + Send + 'static>)>,
+    pending: VecDeque<String>,
+}
+
+static SIGNAL_HUB: LazyLock<Mutex<SignalHub>> = LazyLock::new(|| {
+    Mutex::new(SignalHub {
+        next_sub_id: 1,
+        subscribers: Vec::new(),
+        pending: VecDeque::new(),
+    })
+});
+
+pub(crate) fn subscribe_signals(cb: impl Fn(String) -> bool + Send + 'static) -> u64 {
+    let mut hub = SIGNAL_HUB.lock().unwrap_or_else(|e| e.into_inner());
+    let id = hub.next_sub_id;
+    hub.next_sub_id += 1;
+    let boxed: Box<dyn Fn(String) -> bool + Send + 'static> = Box::new(cb);
+    // Drain any signals that arrived before the first subscriber attached.
+    let mut alive = true;
+    while let Some(name) = hub.pending.pop_front() {
+        if !boxed(name) {
+            alive = false;
+            break;
+        }
+    }
+    if alive {
+        hub.subscribers.push((id, boxed));
+    }
+    id
+}
+
+pub(crate) fn unsubscribe_signals(id: u64) {
+    let mut hub = SIGNAL_HUB.lock().unwrap_or_else(|e| e.into_inner());
+    hub.subscribers.retain(|(sub_id, _)| *sub_id != id);
+}
+
+#[cfg(unix)]
+mod unix_signals {
+    use super::SIGNAL_HUB;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static SIGNAL_PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+    static PIPE_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+
+    pub(super) fn parse_signal(name: &str) -> Result<libc::c_int, String> {
+        match name.to_ascii_uppercase().as_str() {
+            "SIGINT" | "INT" => Ok(libc::SIGINT),
+            "SIGTERM" | "TERM" => Ok(libc::SIGTERM),
+            "SIGHUP" | "HUP" => Ok(libc::SIGHUP),
+            "SIGUSR1" | "USR1" => Ok(libc::SIGUSR1),
+            "SIGUSR2" | "USR2" => Ok(libc::SIGUSR2),
+            "SIGQUIT" | "QUIT" => Ok(libc::SIGQUIT),
+            other => Err(format!("unsupported signal name {other:?}")),
+        }
+    }
+
+    fn signal_name(sig: libc::c_int) -> String {
+        match sig {
+            libc::SIGINT => "SIGINT".into(),
+            libc::SIGTERM => "SIGTERM".into(),
+            libc::SIGHUP => "SIGHUP".into(),
+            libc::SIGUSR1 => "SIGUSR1".into(),
+            libc::SIGUSR2 => "SIGUSR2".into(),
+            libc::SIGQUIT => "SIGQUIT".into(),
+            other => format!("SIG{other}"),
+        }
+    }
+
+    extern "C" fn signal_handler(sig: libc::c_int) {
+        let fd = SIGNAL_PIPE_WRITE.load(Ordering::Relaxed);
+        if fd >= 0 {
+            let byte = sig as u8;
+            // `write` on a non-blocking pipe fd is async-signal-safe per POSIX.
+            unsafe {
+                let _ = libc::write(fd, (&byte as *const u8).cast::<libc::c_void>(), 1);
+            }
+        }
+    }
+
+    fn ensure_pipe() -> Result<(), String> {
+        PIPE_INIT
+            .get_or_init(|| {
+                let mut fds = [0i32; 2];
+                if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                    return Err(format!("pipe: {}", std::io::Error::last_os_error()));
+                }
+                let rfd = fds[0];
+                let wfd = fds[1];
+                unsafe {
+                    let _ = libc::fcntl(rfd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    let _ = libc::fcntl(wfd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    let flags = libc::fcntl(wfd, libc::F_GETFL);
+                    if flags >= 0 {
+                        let _ = libc::fcntl(wfd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                    }
+                }
+                SIGNAL_PIPE_WRITE.store(wfd, Ordering::Release);
+                std::thread::Builder::new()
+                    .name("mimas-signal-hub".into())
+                    .spawn(move || {
+                        let mut buf = [0u8; 64];
+                        loop {
+                            let n = unsafe {
+                                libc::read(
+                                    rfd,
+                                    buf.as_mut_ptr().cast::<libc::c_void>(),
+                                    buf.len(),
+                                )
+                            };
+                            if n < 0 {
+                                let err = std::io::Error::last_os_error();
+                                if err.kind() == std::io::ErrorKind::Interrupted {
+                                    continue;
+                                }
+                                break;
+                            }
+                            if n == 0 {
+                                break;
+                            }
+                            for &b in &buf[..n as usize] {
+                                let name = signal_name(i32::from(b));
+                                let mut hub =
+                                    SIGNAL_HUB.lock().unwrap_or_else(|e| e.into_inner());
+                                if hub.subscribers.is_empty() {
+                                    if hub.pending.len() < 64 {
+                                        hub.pending.push_back(name);
+                                    }
+                                } else {
+                                    hub.subscribers
+                                        .retain(|(_, cb)| cb(name.clone()));
+                                }
+                            }
+                        }
+                    })
+                    .map_err(|e| format!("spawn signal hub thread: {e}"))?;
+                Ok(())
+            })
+            .clone()
+    }
+
+    pub(super) fn install(names: &[&str]) -> Result<(), String> {
+        ensure_pipe()?;
+        for &name in names {
+            let sig = parse_signal(name)?;
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = signal_handler as *const () as usize;
+                sa.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut sa.sa_mask);
+                if libc::sigaction(sig, &sa, std::ptr::null_mut()) != 0 {
+                    return Err(format!(
+                        "sigaction({name}): {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn install_signal_traps(names: &[&str]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        unix_signals::install(names)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = names;
+        Err("sys::trap_signals is only supported on Unix targets".into())
     }
 }
