@@ -15,8 +15,34 @@ pub type RtResult<T> = std::result::Result<T, RtErr>;
 /// `NamedSource` here when constructing a [`RuntimeError`].
 pub type Sources = HashMap<FileId, NamedSource<Arc<str>>>;
 
+/// One call frame captured in a runtime backtrace, innermost (fault site) first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackFrame {
+    /// Declared function/method name if known (`<entry>` for the top-level chunk,
+    /// `None` for anonymous closures).
+    pub function: Option<String>,
+    /// Source file name (or `"<synthetic>"` / `"<unknown>"`).
+    pub file: String,
+    /// 1-based line number, or 0 for synthetic/unknown locations.
+    pub line: usize,
+    /// 1-based column number (UTF-8 char offset), or 0 for synthetic/unknown locations.
+    pub col: usize,
+}
+
+impl std::fmt::Display for StackFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.function.as_deref().unwrap_or("<anonymous>");
+        if self.line > 0 {
+            write!(f, "{name} ({}:{}:{})", self.file, self.line, self.col)
+        } else {
+            write!(f, "{name} ({})", self.file)
+        }
+    }
+}
+
 /// Span-attached runtime diagnostic. The active bytecode chunk supplies the span at the
-/// dispatch boundary; the kind carries the data needed to format the label text.
+/// dispatch boundary; the kind carries the data needed to format the label text, and
+/// `backtrace` captures the live Mimas call stack (innermost frame first).
 #[derive(Error, Debug, Diagnostic)]
 #[error("{kind}")]
 pub struct LocatedRtErr {
@@ -25,6 +51,25 @@ pub struct LocatedRtErr {
     #[label("{}", self.kind.tag())]
     pub at: SourceSpan,
     pub kind: RtErr,
+    /// Full call stack at the fault site, innermost (faulting) frame first.
+    pub backtrace: Vec<StackFrame>,
+    #[help]
+    pub backtrace_text: Option<String>,
+}
+
+impl LocatedRtErr {
+    /// Formats a multi-frame backtrace for miette's help section (`None` for single-frame faults).
+    pub fn format_backtrace(frames: &[StackFrame]) -> Option<String> {
+        if frames.len() <= 1 {
+            return None;
+        }
+        let mut out = String::from("stack backtrace:");
+        for (i, frame) in frames.iter().enumerate() {
+            use std::fmt::Write;
+            let _ = write!(out, "\n  {i}: {frame}");
+        }
+        Some(out)
+    }
 }
 
 /// All possible runtime faults. Span-less by design -- `step()` doesn't have a span at the

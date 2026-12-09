@@ -593,8 +593,11 @@ struct Ex {
     estep: Block,
     /// `edef`/`eend` route here first — `run_dispatch` checks the quota and
     /// charges one op even for a garbage decode.
-    #[allow(dead_code)]
     estep_g: Block,
+    /// Shared cold quota/pause exit: settles `bcn`, routes `paused || fuel == 0`
+    /// to `enext`, `ops_left == 0` to `eoof`, or re-arms and resumes via `dispatch`.
+    /// Replaces per-op 3-block cold trampolines (`tramp`/`t2`/`t3`).
+    egate: Block,
     eerr: Block,
     /// Propagate `out` verbatim (inlined-callee results, helper errors).
     eret: Block,
@@ -639,6 +642,10 @@ struct Em<'a> {
     /// Dense op index currently being emitted. Shared exits are emitted
     /// outside op emission and use `flush_all_seq` instead.
     cur_op: usize,
+    /// Straight-line quota run length starting at op `i`: `> 0` for a run head
+    /// (checked once for `bcn >= run_len[i]`), `0` for an interior op of the
+    /// preceding run (no per-op branch or `br_table` entry).
+    run_len: &'a [usize],
 }
 
 impl Em<'_> {
@@ -1156,57 +1163,115 @@ impl Em<'_> {
         self.fb.def_var(self.v.bcn0, m);
     }
 
-    /// One op's quota gate — bcgen's `gateq!()`/`gatep!()`: `paused` is only
-    /// loaded when the static fallthrough predecessor can run foreign code
-    /// (`may_pause`); a `bcn == 0` trip (or the pause flag) routes to a
-    /// per-op cold trampoline running `gexit` — settle, then the driver's
-    /// ordered exit reasons, then re-arm and resume the op. Returns the
-    /// continuation block the op body emits into.
-    fn gate(&mut self, i: usize, off: usize) -> (Block, Block) {
+    /// Quota gate for a run head of length `k >= 1`: `paused` is only loaded
+    /// when the static fallthrough predecessor can run foreign code
+    /// (`may_pause`). For `k == 1`, `bcn == 0` jumps to the shared cold
+    /// `ex.egate`; for `k > 1`, `bcn < k` routes to `ex.estep_g` so the last
+    /// `< k` ops step one-by-one through the interpreter with bit-exact
+    /// `fuel`/`ops_left` stopping, while the fast path (`bcn >= k`) executes all
+    /// `k` ops straight-line with zero intermediate quota branches.
+    fn gate_head(&mut self, i: usize, off: usize, k: usize) {
         let o = self.iconst(off as i64);
         self.fb.def_var(self.v.cur_ip, o);
-        let cont = self.fb.create_block();
-        let tramp = self.fb.create_block();
-        self.fb.set_cold_block(tramp);
         if i > 0 && may_pause(&self.ops[i - 1].1) {
             let p = self.fb.ins().load(I8, tf(), self.env.paused_p, 0);
             let g = self.fb.create_block();
-            self.fb.ins().brif(p, tramp, &[], g, &[]);
+            self.fb.ins().brif(p, self.ex.egate, &[], g, &[]);
             self.fb.switch_to_block(g);
         }
+        let cont = self.fb.create_block();
         let bcnv = self.fb.use_var(self.v.bcn);
-        let z = self.iconst(0);
-        let bz = self.fb.ins().icmp(IntCC::Equal, bcnv, z);
-        self.fb.ins().brif(bz, tramp, &[], cont, &[]);
+        if k <= 1 {
+            let z = self.iconst(0);
+            let bz = self.fb.ins().icmp(IntCC::Equal, bcnv, z);
+            self.fb.ins().brif(bz, self.ex.egate, &[], cont, &[]);
+        } else {
+            let kc = self.iconst(k as i64);
+            let short = self.fb.ins().icmp(IntCC::UnsignedLessThan, bcnv, kc);
+            self.fb.ins().brif(short, self.ex.estep_g, &[], cont, &[]);
+        }
         self.fb.switch_to_block(cont);
-        // `use_var` again — the trampoline's re-arm path also lands here, so
-        // the decrement must read the merged value, not the pre-branch one.
         let cur = self.fb.use_var(self.v.bcn);
         let b1 = self.fb.ins().iadd_imm_s(cur, -1);
         self.fb.def_var(self.v.bcn, b1);
-        (cont, tramp)
     }
 
-    /// Fill a gate trampoline (created by [`Em::gate`] or `estep_g`): settle,
+    /// Fill the shared cold gate block `ex.egate` once per function: settle,
     /// then `paused || fuel == 0` → `enext`, `ops_left == 0` → `eoof`, else
-    /// re-arm and resume at `cont`. Call when the current block is terminated.
-    fn fill_gate_tramp(&mut self, tramp: Block, cont: Block) {
-        self.fb.switch_to_block(tramp);
+    /// re-arm and resume via `dispatch`.
+    fn fill_shared_gate(&mut self) {
+        self.fb.switch_to_block(self.ex.egate);
         let (f, ol) = self.settle_seq();
         let p = self.fb.ins().load(I8, tf(), self.env.paused_p, 0);
         let z = self.iconst(0);
         let fz = self.fb.ins().icmp(IntCC::Equal, f, z);
         let nx = self.fb.ins().bor(p, fz);
         let t2 = self.fb.create_block();
+        self.fb.set_cold_block(t2);
         self.fb.ins().brif(nx, self.ex.enext, &[], t2, &[]);
         self.fb.switch_to_block(t2);
         let oz = self.fb.ins().icmp(IntCC::Equal, ol, z);
         let t3 = self.fb.create_block();
+        self.fb.set_cold_block(t3);
         self.fb.ins().brif(oz, self.ex.eoof, &[], t3, &[]);
         self.fb.switch_to_block(t3);
         self.rearm_seq();
-        self.fb.ins().jump(cont, &[]);
+        let ip = self.fb.use_var(self.v.cur_ip);
+        self.store_ip(ip);
+        self.fb.ins().jump(self.ex.dispatch, &[]);
     }
+}
+
+/// Ops that end a straight-line quota run: branches, terminators, foreign/callee
+/// ops (`may_pause`), and interpreter-delegated ops (`estep`).
+fn ends_quota_run(op: &Op) -> bool {
+    !falls_through(op)
+        || !op.targets().is_empty()
+        || may_pause(op)
+        || matches!(
+            op,
+            Op::LoadConst {
+                constant: Constant::Array(_) | Constant::Dec(_),
+                ..
+            }
+        )
+}
+
+/// Partition `ops` into straight-line quota runs. Returns a vector parallel to
+/// `ops`: `run_len[i] > 0` marks a run head covering `i..i + run_len[i]`, and
+/// `run_len[j] == 0` marks an interior op whose quota was already proven by its
+/// run head.
+pub(crate) fn compute_quota_runs(ops: &[(usize, Op)], off2idx: &HashMap<usize, usize>) -> Vec<usize> {
+    let n = ops.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut is_head = vec![false; n];
+    is_head[0] = true;
+    for (i, (_, op)) in ops.iter().enumerate() {
+        for target in op.targets() {
+            if let BlockTarget::ByteOffset(off) = target
+                && let Some(&j) = off2idx.get(&off)
+            {
+                is_head[j] = true;
+            }
+        }
+        if ends_quota_run(op) && i + 1 < n {
+            is_head[i + 1] = true;
+        }
+    }
+    let mut run_len = vec![0usize; n];
+    let mut i = 0;
+    while i < n {
+        debug_assert!(is_head[i]);
+        let mut end = i + 1;
+        while end < n && !is_head[end] {
+            end += 1;
+        }
+        run_len[i] = end - i;
+        i = end;
+    }
+    run_len
 }
 
 /// bcgen's `may_pause`, verbatim: the `paused` flag can only change inside an
@@ -1309,12 +1374,22 @@ pub(crate) fn emit_body(
     let mut sh = analyze(&ops, chunk.regs as u32);
     cap_shadows(&mut sh, shadow_cap);
     let dirty_in = dirty_analysis(&ops, &sh);
+    let off2idx: HashMap<usize, usize> =
+        ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
+    let run_len = compute_quota_runs(&ops, &off2idx);
 
-    // ip2idx blob: u32 dense index per byte of this chunk's span, MAX elsewhere
+    // ip2idx blob: dense run-head index per byte of this chunk's span, MAX
+    // elsewhere (including interior ops of coalesced runs, which step through
+    // `edef`/`estep_g` on mid-run OSR or low-fuel boundary entry).
+    let mut head_ops: Vec<usize> = Vec::new();
     let map_data = {
         let mut map = vec![u32::MAX; span.max(1)];
         for (i, (off, _)) in ops.iter().enumerate() {
-            map[off - chunk_off] = i as u32;
+            if run_len[i] > 0 {
+                let dense = head_ops.len() as u32;
+                head_ops.push(i);
+                map[off - chunk_off] = dense;
+            }
         }
         let bytes: Vec<u8> = map.iter().flat_map(|v| v.to_ne_bytes()).collect();
         let id = module.declare_anonymous_data(false, false)?;
@@ -1392,18 +1467,17 @@ pub(crate) fn emit_body(
     let eoof = fb.create_block();
     let estep = fb.create_block();
     let estep_g = fb.create_block();
+    let egate = fb.create_block();
     let eerr = fb.create_block();
     let eret = fb.create_block();
     let eend = fb.create_block();
     fb.set_cold_block(edef);
     fb.set_cold_block(estep);
     fb.set_cold_block(estep_g);
+    fb.set_cold_block(egate);
     fb.set_cold_block(eerr);
     fb.set_cold_block(eoof);
     let blocks: Vec<Block> = ops.iter().map(|_| fb.create_block()).collect();
-
-    let off2idx: HashMap<usize, usize> =
-        ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
 
     // ---- entry ----
     fb.append_block_params_for_function_params(entry);
@@ -1461,6 +1535,7 @@ pub(crate) fn emit_body(
             eoof,
             estep,
             estep_g,
+            egate,
             eerr,
             eret,
             eend,
@@ -1482,6 +1557,7 @@ pub(crate) fn emit_body(
         flush_entries: 0,
         dirty_in: &dirty_in,
         cur_op: 0,
+        run_len: &run_len,
     };
     let mk_slot = |fb: &mut FunctionBuilder, size: u32| {
         fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3))
@@ -1581,10 +1657,9 @@ pub(crate) fn emit_body(
         em.fb.ins().brif(bad, edef, &[], tbl_blk, &[]);
         em.fb.switch_to_block(tbl_blk);
         let def_bc = em.fb.func.dfg.block_call(edef, &[]);
-        let calls: Vec<_> = em
-            .blocks
+        let calls: Vec<_> = head_ops
             .iter()
-            .map(|b| em.fb.func.dfg.block_call(*b, &[]))
+            .map(|&i| em.fb.func.dfg.block_call(em.blocks[i], &[]))
             .collect();
         let table = em.fb.create_jump_table(JumpTableData::new(def_bc, &calls));
         em.fb.ins().br_table(idx, table);
@@ -1601,23 +1676,20 @@ pub(crate) fn emit_body(
     // (`gatep` — the stepped op before a re-dispatch can be anything).
     em.fb.switch_to_block(estep_g);
     let g_cont = em.fb.create_block();
-    let g_tramp = em.fb.create_block();
-    em.fb.set_cold_block(g_tramp);
     let pv = em.fb.ins().load(I8, tf(), em.env.paused_p, 0);
-    em.fb.ins().brif(pv, g_tramp, &[], g_cont, &[]);
+    em.fb.ins().brif(pv, em.ex.egate, &[], g_cont, &[]);
     em.fb.switch_to_block(g_cont);
     let g2 = em.fb.create_block();
     let bcnv = em.fb.use_var(v_bcn);
     let g0 = em.iconst(0);
     let bz = em.fb.ins().icmp(IntCC::Equal, bcnv, g0);
-    em.fb.ins().brif(bz, g_tramp, &[], g2, &[]);
+    em.fb.ins().brif(bz, em.ex.egate, &[], g2, &[]);
     em.fb.switch_to_block(g2);
-    // merged `bcn` (the gate-tramp re-arm also lands here) — not `bcnv`
     let cur = em.fb.use_var(v_bcn);
     let b1 = em.fb.ins().iadd_imm_s(cur, -1);
     em.fb.def_var(v_bcn, b1);
     em.fb.ins().jump(estep, &[]);
-    em.fill_gate_tramp(g_tramp, g2);
+    em.fill_shared_gate();
 
     em.fb.switch_to_block(enext);
     em.settle_seq();
@@ -1722,17 +1794,23 @@ pub(crate) fn emit_body(
 }
 
 impl Em<'_> {
-    /// One op block: the driver's per-op bookkeeping as a batched-quota gate
-    /// (bcgen's `gateq!`/`gatep!`), then semantics.
+    /// One op block: run heads gate `bcn` once for their whole straight-line
+    /// run (routing cold/low-quota exits to the shared `egate`/`estep_g`);
+    /// interior ops skip the quota branch and only update `cur_ip` and `bcn`.
     fn emit_op(&mut self, i: usize, off: usize, next: usize, op: &Op) {
         self.cur_op = i;
         self.fb.switch_to_block(self.blocks[i]);
-        let (_cont, tramp) = self.gate(i, off);
+        let k = self.run_len[i];
+        if k > 0 {
+            self.gate_head(i, off, k);
+        } else {
+            let o = self.iconst(off as i64);
+            self.fb.def_var(self.v.cur_ip, o);
+            let cur = self.fb.use_var(self.v.bcn);
+            let b1 = self.fb.ins().iadd_imm_s(cur, -1);
+            self.fb.def_var(self.v.bcn, b1);
+        }
         self.semantics(i, off, next, op);
-        // the gate's cold trampoline — `fill_gate_tramp` needs the current
-        // block terminated, which `semantics` guarantees (every arm ends in a
-        // branch or return).
-        self.fill_gate_tramp(tramp, _cont);
     }
 
     fn semantics(&mut self, i: usize, off: usize, next: usize, op: &Op) {
@@ -4365,5 +4443,40 @@ mod dirty_tests {
         assert!(dirty[1].contains(2));
         assert!(dirty[3].contains(2));
         assert!(!dirty[3].contains(0));
+    }
+
+    #[test]
+    fn quota_runs_coalesce_straight_line_and_split_at_branches_and_calls() {
+        let ops = vec![
+            (0, int_const(0)),
+            (1, int_const(1)),
+            (2, int_const(2)),
+            (
+                3,
+                Op::JumpIf {
+                    cond: Reg::from(0),
+                    target: BlockTarget::ByteOffset(6),
+                    is_true: true,
+                },
+            ),
+            (4, int_const(3)),
+            (
+                5,
+                Op::CallDirect {
+                    dst: Reg::from(4),
+                    body: BodyId::from(1u32),
+                    args: vec![],
+                },
+            ),
+            (6, int_const(5)),
+            (7, int_const(6)),
+        ];
+        let off2idx: HashMap<usize, usize> =
+            ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
+        let runs = compute_quota_runs(&ops, &off2idx);
+        // 0..=3 coalesce into a 4-op run (JumpIf ends the run);
+        // 4..=5 coalesce into a 2-op run (CallDirect ends the run);
+        // 6..=7 coalesce into a 2-op run (branch target starts a new run).
+        assert_eq!(runs, vec![4, 0, 0, 0, 2, 0, 2, 0]);
     }
 }

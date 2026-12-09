@@ -208,6 +208,10 @@ pub struct State<'gc> {
     /// unless a compiler is installed.
     #[collect(require_static)]
     pub tier_hot: crate::tier::Hot,
+    /// Chunk display names synced from `Vm::chunk_names` on `load_program`, used by
+    /// `locate()` to attach function names to multi-frame runtime backtraces.
+    #[collect(require_static)]
+    pub chunk_names: RefCell<std::collections::HashMap<BodyId, String>>,
 }
 
 impl<'gc> State<'gc> {
@@ -251,6 +255,7 @@ impl<'gc> State<'gc> {
             any_show: Cell::new(false),
             mem: crate::mem::MemBudget::default(),
             tier_hot: crate::tier::Hot::default(),
+            chunk_names: RefCell::new(std::collections::HashMap::new()),
         }
     }
 

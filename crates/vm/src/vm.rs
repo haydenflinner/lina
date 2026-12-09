@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 
 use crate::{
     Closure, Ctx, DictMap, Fields, Frame, INLINE_FIELDS, Inspect, LocatedRtErr, RtErr, RtResult,
-    Sources, Stashed, State, ThreadState, Val,
+    Sources, StackFrame, Stashed, State, ThreadState, Val,
     conversion::{Args, MimasType},
     fixtures::DebugInfo,
 };
@@ -865,6 +865,7 @@ impl Vm {
             *state.struct_names.borrow_mut(mc) = struct_names.into_values().collect();
             *state.field_names.borrow_mut(mc) = field_names;
             *state.variant_ordinals.borrow_mut(mc) = variant_ordinals;
+            *state.chunk_names.borrow_mut() = self.chunk_names.clone();
             // refresh the debug fixture's loc tables so `std::dbg` maps (chunk, ip) → loc
             // against the program just loaded, never a stale one
             let dbg = state.fixtures.get::<DebugInfo>();
@@ -2137,7 +2138,14 @@ fn run_dispatch_inner<'gc>(
             mem_signal &= !crate::mem::SIG_OPS;
             m.signal.set(mem_signal);
             if thread.ops_left == 0 {
-                return Err(locate(RtErr::OutOfFuel, code.ip, thread, chunks, sources));
+                return Err(locate(
+                    RtErr::OutOfFuel,
+                    code.ip,
+                    thread,
+                    chunks,
+                    sources,
+                    &ctx.state().chunk_names.borrow(),
+                ));
             }
         }
         if mem_signal != 0 {
@@ -2149,6 +2157,7 @@ fn run_dispatch_inner<'gc>(
                     thread,
                     chunks,
                     sources,
+                    &ctx.state().chunk_names.borrow(),
                 ));
             }
             if let Some(top) = thread.frames.last_mut() {
@@ -2159,7 +2168,14 @@ fn run_dispatch_inner<'gc>(
         // the host's budget for this entry (checks, live scenes, game frames): a loop with no
         // end becomes an error instead of a hung page
         if thread.ops_left == 0 {
-            return Err(locate(RtErr::OutOfFuel, code.ip, thread, chunks, sources));
+            return Err(locate(
+                RtErr::OutOfFuel,
+                code.ip,
+                thread,
+                chunks,
+                sources,
+                &ctx.state().chunk_names.borrow(),
+            ));
         }
         // a body with a bcgen-generated fn runs it instead of `step_one` -- same
         // `Flow` contract, plus the in-body call fast path (see `bc::BodyFn`).
@@ -2372,7 +2388,14 @@ fn run_dispatch_inner<'gc>(
                     CallTarget::Value(b) => {
                         if signatures.get(*b).and_then(Option::as_ref).is_none() {
                             let kind = not_callable(Val::Fn(*b));
-                            return Err(locate(kind, op_ip, thread, chunks, sources));
+                            return Err(locate(
+                                kind,
+                                op_ip,
+                                thread,
+                                chunks,
+                                sources,
+                                &ctx.state().chunk_names.borrow(),
+                            ));
                         }
                         (*b, &[])
                     }
@@ -2385,7 +2408,14 @@ fn run_dispatch_inner<'gc>(
                 trace.call(caller_chunk, body.index() as u32);
                 hot.flush(fuel);
                 if let Err(kind) = enter_call(thread, code, chunks, body, dst, &args, captures) {
-                    Err(Error::msg(locate(kind, op_ip, thread, chunks, sources)))?;
+                    return Err(locate(
+                        kind,
+                        op_ip,
+                        thread,
+                        chunks,
+                        sources,
+                        &ctx.state().chunk_names.borrow(),
+                    ));
                 }
                 hot.rearm(body.index(), fuel);
                 trace.push_frame(caller_chunk, body.index() as u32);
@@ -2420,7 +2450,16 @@ fn run_dispatch_inner<'gc>(
                 }
                 return Ok(false);
             }
-            Err(kind) => return Err(locate(kind, op_ip, thread, chunks, sources)),
+            Err(kind) => {
+                return Err(locate(
+                    kind,
+                    op_ip,
+                    thread,
+                    chunks,
+                    sources,
+                    &ctx.state().chunk_names.borrow(),
+                ));
+            }
         }
     }
 }
@@ -3352,8 +3391,28 @@ fn inject_call_inner<'gc>(
     Ok(value)
 }
 
-/// Attach a source location to a runtime fault. `op_ip` is the byte the faulting op was decoded
-/// from, the current top frame is still the one that faulted.
+/// Map a byte offset in `text` to 1-based `(line, col)` coordinates.
+fn byte_offset_to_line_col(text: &str, byte_off: usize) -> (usize, usize) {
+    let clamped = byte_off.min(text.len());
+    let prefix = match text.get(..clamped) {
+        Some(s) => s,
+        None => {
+            let mut end = clamped;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            &text[..end]
+        }
+    };
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = prefix[line_start..].chars().count() + 1;
+    (line, col)
+}
+
+/// Attach a source location and full Mimas call-stack backtrace to a runtime fault.
+/// `op_ip` is the byte the faulting op was decoded from; the current top frame is
+/// still the one that faulted.
 #[cold]
 fn locate(
     kind: RtErr,
@@ -3361,10 +3420,11 @@ fn locate(
     thread: &ThreadState<'_>,
     chunks: &IdVec<BodyId, Chunk>,
     sources: &Sources,
+    chunk_names: &HashMap<BodyId, String>,
 ) -> Error {
     let frame_chunk = thread.frames.last().unwrap().chunk;
     let chunk = &chunks[frame_chunk];
-    let rel = u32::try_from(op_ip - chunk.offset).unwrap();
+    let rel = u32::try_from(op_ip.saturating_sub(chunk.offset)).unwrap_or(0);
     let loc = chunk.loc_at(rel);
     // synthetic locs (no real source) point at an empty stub source -- nothing meaningful to
     // highlight, but the kind's title still renders.
@@ -3380,7 +3440,68 @@ fn locate(
             .unwrap_or_else(|| miette::NamedSource::new("<unknown>", Arc::<str>::from("")));
         (source, loc.into())
     };
-    LocatedRtErr { src, at, kind }.into()
+
+    // Capture the full Mimas call stack, innermost (faulting) frame first.
+    let top_idx = thread.frames.len().saturating_sub(1);
+    let backtrace: Vec<StackFrame> = thread
+        .frames
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(idx, frame)| {
+            let fchunk = &chunks[frame.chunk];
+            let frel = if idx == top_idx {
+                u32::try_from(op_ip.saturating_sub(fchunk.offset)).unwrap_or(0)
+            } else {
+                // Caller frames saved `code.ip` after decoding their call op; stepping back
+                // one byte lands inside the call instruction's loc entry.
+                u32::try_from(
+                    frame
+                        .ip
+                        .saturating_sub(fchunk.offset)
+                        .saturating_sub(1),
+                )
+                .unwrap_or(0)
+            };
+            let floc = fchunk.loc_at(frel);
+            let function = chunk_names
+                .get(&frame.chunk)
+                .cloned()
+                .or_else(|| (idx == 0).then(|| "<entry>".to_string()));
+            if floc.is_synthetic() {
+                StackFrame {
+                    function,
+                    file: "<synthetic>".to_string(),
+                    line: 0,
+                    col: 0,
+                }
+            } else if let Some(named) = sources.get(&floc.file_id) {
+                let (line, col) = byte_offset_to_line_col(named.inner(), floc.span().start());
+                StackFrame {
+                    function,
+                    file: named.name().to_string(),
+                    line,
+                    col,
+                }
+            } else {
+                StackFrame {
+                    function,
+                    file: "<unknown>".to_string(),
+                    line: 0,
+                    col: 0,
+                }
+            }
+        })
+        .collect();
+    let backtrace_text = LocatedRtErr::format_backtrace(&backtrace);
+    LocatedRtErr {
+        src,
+        at,
+        kind,
+        backtrace,
+        backtrace_text,
+    }
+    .into()
 }
 
 #[inline(always)]

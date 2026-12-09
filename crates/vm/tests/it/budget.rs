@@ -187,3 +187,87 @@ fn resolve_draw_answers_a_drawing_or_nothing() {
     );
     assert_eq!(vm.local_inspect("fs"), Some(Inspect::Array(vec![Inspect::Float(0.5), Inspect::Float(1.5)])));
 }
+
+#[test]
+fn runtime_error_captures_multi_frame_backtrace() {
+    let src = "\
+fn leaf(n: int) -> int {
+    if n > 0 { return 1 + leaf(n - 1); }
+    10 ~/ 0
+}
+fn mid(n: int) -> int {
+    if n > 0 { return 1 + mid(n - 1); }
+    leaf(0)
+}
+fn outer(n: int) -> int {
+    if n > 0 { return 1 + outer(n - 1); }
+    mid(0)
+}
+outer(0);
+";
+    let mut vm = Vm::compile(src, |_| {}).unwrap();
+    let err = vm.run().unwrap_err();
+    let loc = err
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("fault should be LocatedRtErr");
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    let names: Vec<Option<&str>> = loc
+        .backtrace
+        .iter()
+        .map(|f| f.function.as_deref())
+        .collect();
+    assert_eq!(
+        names,
+        vec![Some("leaf"), Some("mid"), Some("outer"), Some("<entry>")],
+        "unexpected backtrace frames: {:?}",
+        loc.backtrace
+    );
+    // Innermost frame points at line 3 (`10 ~/ 0`), callers point at their call lines.
+    assert_eq!(loc.backtrace[0].line, 3);
+    assert_eq!(loc.backtrace[1].line, 7);
+    assert_eq!(loc.backtrace[2].line, 11);
+    assert_eq!(loc.backtrace[3].line, 13);
+    let help = loc
+        .backtrace_text
+        .as_deref()
+        .expect("multi-frame fault should format backtrace_text");
+    assert!(help.contains("stack backtrace:"), "{help}");
+    assert!(help.contains("0: leaf"), "{help}");
+    assert!(help.contains("1: mid"), "{help}");
+    assert!(help.contains("2: outer"), "{help}");
+    assert!(help.contains("3: <entry>"), "{help}");
+}
+
+#[test]
+fn recursion_too_deep_preserves_located_backtrace() {
+    let src = "\
+fn dive(n: int) -> int {
+    1 + dive(n + 1)
+}
+dive(0);
+";
+    let mut vm = Vm::compile(src, |_| {}).unwrap();
+    vm.set_max_depth(8);
+    vm.set_op_budget(100_000);
+    let err = vm.run().unwrap_err();
+    let loc = err
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("RecursionTooDeep should preserve LocatedRtErr");
+    assert!(matches!(loc.kind, vm::RtErr::RecursionTooDeep { depth: 8 }));
+    assert_eq!(loc.backtrace.len(), 8);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("dive"));
+    assert_eq!(loc.backtrace.last().unwrap().function.as_deref(), Some("<entry>"));
+    assert!(loc.backtrace_text.is_some());
+}
+
+#[test]
+fn single_frame_fault_omits_backtrace_help() {
+    let mut vm = Vm::compile("let x = 1 ~/ 0;", |_| {}).unwrap();
+    let err = vm.run().unwrap_err();
+    let loc = err
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("fault should be LocatedRtErr");
+    assert_eq!(loc.backtrace.len(), 1);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("<entry>"));
+    assert!(loc.backtrace_text.is_none());
+}
