@@ -55,6 +55,8 @@ pub enum SnapVal {
     /// `raise` payloads travel whole — a raised dict snapshots as its
     /// node, not its display text.
     Raised(Box<SnapVal>),
+    /// Unboxed inline scalar value struct — carries no GC handles and restores directly.
+    InlineStruct(crate::region::InlineStruct),
     Node(u32),
 }
 
@@ -194,6 +196,8 @@ impl<'gc> Snapper<'gc> {
             Val::FloatArray(a) => self.node(Gc::as_ptr(a.0) as *const (), v),
             Val::Dict(d) => self.node(Gc::as_ptr(d.0) as *const (), v),
             Val::Instance(i) => self.node(Gc::as_ptr(i.0) as *const (), v),
+            Val::InlineStruct(s) => SnapVal::InlineStruct(s),
+            Val::RegionInstance(_) => return Err(SnapError::Unshareable("region_instance")),
             Val::Closure(c) => self.node(Gc::as_ptr(c.0) as *const (), v),
             // r[impl game.state.dataframe]
             #[cfg(feature = "dataframe")]
@@ -316,6 +320,7 @@ impl<'gc> Thaw<'gc, '_> {
             SnapVal::Fn(b) => Val::Fn(BodyId::from(*b)),
             SnapVal::Str(s) => Val::Str(self.ctx.intern(s)),
             SnapVal::Raised(s) => Val::Raised(Gc::new(self.ctx.mutation(), self.thaw(s)?)),
+            SnapVal::InlineStruct(s) => Val::InlineStruct(*s),
             SnapVal::Node(i) => match self.resolved[*i as usize] {
                 Some(v) => v,
                 None => self.thaw_closure(*i)?,

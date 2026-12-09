@@ -59,6 +59,8 @@ macro_rules! for_each_op {
             // move in the interpreter, nothing in the perf lanes. Like `StoreEntry`, no `dst`
             // field, so fusion never retargets it.
             Shadow       [ (slot, Reg, reg) (src, Reg, reg) ];
+            EnterRegion  [ ];
+            ExitRegion   [ ];
 
             // -- Errors/Termination -- //
             Panic        [ ];
@@ -656,6 +658,8 @@ impl Op {
                 slot: ctx.local_to_reg[*local],
                 src: ctx.i2r(value),
             },
+            Inst::EnterRegion => Op::EnterRegion {},
+            Inst::ExitRegion => Op::ExitRegion {},
             Inst::GetField { src, slot, kind } => Op::GetField {
                 dst: ctx.reg(),
                 src: ctx.i2r(src),

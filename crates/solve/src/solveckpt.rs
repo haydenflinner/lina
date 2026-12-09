@@ -143,6 +143,7 @@ pub(crate) struct CurrentSuffixOverlay {
     sources: crate::FxHashMap<shared::FileId, miette::NamedSource<std::sync::Arc<str>>>,
     ast_quantities: crate::FxHashMap<NodeId, shared::units::Dim>,
     exact_literals: rustc_hash::FxHashSet<NodeId>,
+    region_blocks: crate::FxHashMap<NodeId, String>,
     ast_quantity_units: crate::FxHashMap<NodeId, String>,
     node_vids: Vec<(NodeId, shared::Vid)>,
     node_decs: Vec<(NodeId, crate::components::DecId)>,
@@ -156,6 +157,7 @@ impl CurrentSuffixOverlay {
             sources: solver.sources.clone(),
             ast_quantities: solver.ast_quantities.clone(),
             exact_literals: solver.exact_literals.clone(),
+            region_blocks: solver.region_blocks.clone(),
             ast_quantity_units: solver.ast_quantity_units.clone(),
             node_vids: solver
                 .node_to_vid
@@ -182,6 +184,7 @@ impl CurrentSuffixOverlay {
         solver.sources = self.sources;
         solver.ast_quantities = self.ast_quantities;
         solver.exact_literals = self.exact_literals;
+        solver.region_blocks = self.region_blocks;
         solver.ast_quantity_units = self.ast_quantity_units;
         for (node, vid) in self.node_vids {
             solver.node_to_vid.insert(node, vid);

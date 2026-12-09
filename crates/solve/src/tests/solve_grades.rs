@@ -1411,3 +1411,242 @@ fn escape(x: int) { let f = || { x }; f }")
         "{e}"
     );
 }
+
+// ---- phase-two grades-in-Ty + destructive moves
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_ty_grade_inline_syntax_linear_pass() {
+    let _t = TestResetter;
+    run("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn ok(t: Token use linear) -> int { spend(t) }");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_ty_grade_double_use_rejected() {
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn bad(t: Token use 1) -> int { spend(t) + spend(t) }")
+    .unwrap();
+    assert!(e.contains("uses it 2 times"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_ty_grade_drop_without_use_rejected() {
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+fn bad_drop(t: Token use 1) -> int { 0 }")
+    .unwrap();
+    assert!(e.contains("uses it 0 times"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_destructive_move_let_alias_transfers_ownership() {
+    let _t = TestResetter;
+    // Valid chained move: x -> y -> z -> spend(z)
+    run("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn ok_move(x: Token use 1) -> int {
+    let y = x;
+    let z = y;
+    spend(z)
+}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_destructive_move_use_after_move_rejected() {
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn bad_uam(x: Token use 1) -> int {
+    let y = x;
+    spend(x) + spend(y)
+}")
+    .unwrap();
+    assert!(e.contains("moved") || e.contains("uses it 2 times"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_destructive_move_drop_alias_rejected() {
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+fn bad_drop_alias(x: Token use 1) -> int {
+    let y = x;
+    0
+}")
+    .unwrap();
+    assert!(e.contains("y") && e.contains("uses it 0 times"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_affine_drop_ok_double_use_rejected() {
+    {
+        let _t = TestResetter;
+        run("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn drop_affine(t: Token use 0..1) -> int { 0 }
+fn use_affine(flag: bool, t: Token use affine) -> int {
+    if flag { spend(t) } else { 0 }
+}");
+    }
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn bad_affine(t: Token use 0..1) -> int { spend(t) + spend(t) }")
+    .unwrap();
+    assert!(e.contains("uses it 2 times"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_linear_branch_drop_in_one_arm_rejected() {
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn bad_branch(flag: bool, t: Token use 1) -> int {
+    if flag { spend(t) } else { 0 }
+}")
+    .unwrap();
+    assert!(e.contains("0..1"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_function_return_linear_must_be_consumed() {
+    {
+        let _t = TestResetter;
+        run("struct Token { id: int }
+fn mint(n: int) -> Token use 1 { Token { id = n } }
+fn spend(t: Token use 1) -> int { t.id }
+fn ok_call() -> int {
+    let t = mint(7);
+    spend(t)
+}");
+    }
+    {
+        let _t = TestResetter;
+        let e = err("struct Token { id: int }
+fn mint(n: int) -> Token use 1 { Token { id = n } }
+fn bad_leak() -> int {
+    let t = mint(7);
+    0
+}")
+        .unwrap();
+        assert!(e.contains("t") && e.contains("uses it 0 times"), "{e}");
+    }
+    let _t = TestResetter;
+    let e2 = err("struct Token { id: int }
+fn mint(n: int) -> Token use 1 { Token { id = n } }
+fn bad_discard() -> int {
+    mint(7);
+    0
+}")
+    .unwrap();
+    assert!(e2.contains("uses it 0 times"), "{e2}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_struct_with_linear_field_propagates_linearity() {
+    {
+        let _t = TestResetter;
+        run("struct Token { id: int }
+struct Vault { tok: Token use 1 }
+fn spend(t: Token use 1) -> int { t.id }
+fn open_vault(v: Vault) -> int {
+    let Vault { tok } = v;
+    spend(tok)
+}");
+    }
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+struct Vault { tok: Token use 1 }
+fn drop_vault(v: Vault) -> int { 0 }")
+    .unwrap();
+    assert!(e.contains("v") && e.contains("uses it 0 times"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_if_let_and_let_else_supported() {
+    {
+        let _t = TestResetter;
+        run("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn use_if_let(opt: int?, t: Token use 1) -> int {
+    if let n? = opt {
+        n + spend(t)
+    } else {
+        spend(t)
+    }
+}
+fn use_let_else(opt: int?, t: Token use 1) -> int {
+    let n? = opt else { return spend(t); };
+    n + spend(t)
+}");
+    }
+    let _t = TestResetter;
+    let e = err("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn bad_let_else(opt: int?, t: Token use 1) -> int {
+    let n? = opt else { return 0; };
+    n + spend(t)
+}")
+    .unwrap();
+    assert!(e.contains("0..1"), "{e}");
+}
+
+// r[verify grade.phase2]
+#[test]
+fn exact_use_loop_safety_local_ok_outer_capture_rejected() {
+    {
+        let _t = TestResetter;
+        // Loop-local linear resources created and consumed per iteration are safe.
+        run("struct Token { id: int }
+fn mint(n: int) -> Token use 1 { Token { id = n } }
+fn spend(t: Token use 1) -> int { t.id }
+fn ok_loop(n: int) -> int {
+    let acc = 0;
+    for i in 0..n {
+        let t = mint(i);
+        acc = acc + spend(t);
+    }
+    acc
+}");
+    }
+    {
+        let _t = TestResetter;
+        // Capturing an outer linear binding inside a loop body is rejected!
+        let e = err("struct Token { id: int }
+fn spend(t: Token use 1) -> int { t.id }
+fn bad_loop_capture(n: int, t: Token use 1) -> int {
+    let acc = 0;
+    for i in 0..n {
+        acc = acc + spend(t);
+    }
+    acc
+}")
+        .unwrap();
+        assert!(e.contains("loop") && e.contains("t"), "{e}");
+    }
+    let _t = TestResetter;
+    // Dropping a loop-local linear resource inside the loop is also rejected!
+    let e2 = err("struct Token { id: int }
+fn mint(n: int) -> Token use 1 { Token { id = n } }
+fn bad_loop_drop(n: int) -> int {
+    for i in 0..n {
+        let t = mint(i);
+    }
+    0
+}")
+    .unwrap();
+    assert!(e2.contains("t") && e2.contains("uses it 0 times"), "{e2}");
+}

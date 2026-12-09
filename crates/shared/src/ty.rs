@@ -1,4 +1,4 @@
-use crate::AdtId;
+use crate::{AdtId, UsageGrade};
 use indexmap::IndexMap;
 use itertools::Itertools;
 
@@ -178,6 +178,10 @@ pub enum Ty {
     /// reduces to `Ty::Adt(id, args)` via [`Ty::apply`] once the head settles to
     /// a concrete type constructor.
     App(Box<Ty>, Vec<Ty>),
+    /// Granule quantitative usage-graded type (`T use 1`, `T use 0..1`, `□r T`).
+    /// Carries an opt-in usage interval `lo..hi` directly inside `Ty`; unannotated
+    /// types remain unwrapped (`0..∞` unrestricted).
+    Graded(Box<Ty>, UsageGrade),
 }
 
 /// What the type knows about an array's length. `Unknown` is the growable `[T]` a
@@ -211,6 +215,7 @@ impl PartialEq for Ty {
             (Self::Pacts(l), Self::Pacts(r)) => l == r,
             (Self::Skolem(l), Self::Skolem(r)) => l == r,
             (Self::App(lh, la), Self::App(rh, ra)) => lh == rh && la == ra,
+            (Self::Graded(lt, lg), Self::Graded(rt, rg)) => lt == rt && lg == rg,
             (Self::Param(l), Self::Param(r)) => l == r,
             (Self::Alias(l, la), Self::Alias(r, ra)) => l == r && la == ra,
             (Self::Union(l), Self::Union(r)) => {
@@ -258,10 +263,40 @@ impl Ty {
         Ty::Pacts(pacts)
     }
 
+    /// Wrap `inner` with an opt-in usage grade. Unrestricted (`0..∞`) erases to
+    /// `inner`; nested graded types flatten by semiring multiplication
+    /// (`grade.necessity.flatten`).
+    pub fn graded(inner: Ty, grade: UsageGrade) -> Ty {
+        if grade.is_unrestricted() {
+            return inner;
+        }
+        match inner {
+            Ty::Graded(base, inner_grade) => Ty::Graded(base, grade.mul(inner_grade)),
+            other => Ty::Graded(Box::new(other), grade),
+        }
+    }
+
+    /// Strip any outer [`Ty::Graded`] wrapper to reach the underlying value type.
+    pub fn ungraded(&self) -> &Ty {
+        let mut cur = self;
+        while let Ty::Graded(inner, _) = cur {
+            cur = inner;
+        }
+        cur
+    }
+
+    /// Return the outer usage grade attached to this type, if any.
+    pub fn usage_grade(&self) -> Option<UsageGrade> {
+        match self {
+            Ty::Graded(_, g) => Some(*g),
+            _ => None,
+        }
+    }
+
     /// The pacts a value of this type is known to implement without knowing its concrete type: a
     /// bound's pacts, or the one pact a `Self` belongs to.
     pub fn as_pacts(&self) -> Option<Vec<PactId>> {
-        match self {
+        match self.ungraded() {
             Ty::Pacts(pacts) => Some(pacts.clone()),
             Ty::Skolem(pact) => Some(vec![*pact]),
             _ => None,
@@ -269,7 +304,7 @@ impl Ty {
     }
 
     pub fn as_single_pact(&self) -> Option<PactId> {
-        match self {
+        match self.ungraded() {
             Ty::Pacts(pacts) if pacts.len() == 1 => Some(pacts[0]),
             _ => None,
         }
@@ -306,13 +341,13 @@ impl Ty {
     /// growable layer between pinned ones.
     pub fn fixed_dims(&self) -> Vec<Option<usize>> {
         let mut dims = vec![];
-        let mut ty = self;
+        let mut ty = self.ungraded();
         while let Ty::Array(inner, len) = ty {
             dims.push(match len {
                 Len::Const(n) => Some(*n),
                 Len::Unknown => None,
             });
-            ty = inner;
+            ty = inner.ungraded();
         }
         dims
     }
@@ -336,7 +371,7 @@ impl Ty {
     }
 
     pub fn as_adt(&self) -> Option<&AdtId> {
-        match self {
+        match self.ungraded() {
             Ty::Identity(adt, _) | Ty::Adt(adt, _) => Some(adt),
             _ => None,
         }
@@ -344,14 +379,14 @@ impl Ty {
 
     /// The adt and its type arguments, for sites that substitute them into field/variant types.
     pub fn applied(&self) -> Option<(AdtId, &[Ty])> {
-        match self {
+        match self.ungraded() {
             Ty::Identity(adt, args) | Ty::Adt(adt, args) => Some((*adt, args)),
             _ => None,
         }
     }
 
     pub fn is_numeric(&self) -> bool {
-        matches!(self, Ty::Float | Ty::Int)
+        matches!(self.ungraded(), Ty::Float | Ty::Int)
     }
 
     /// Whether `self` mentions a declared type parameter (`Ty::Param`) anywhere. Used to skip
@@ -359,9 +394,10 @@ impl Ty {
     pub fn contains_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::Array(inner, _) | Ty::Option(inner) | Ty::Result(inner) => {
-                inner.contains_params()
-            }
+            Ty::Array(inner, _)
+            | Ty::Option(inner)
+            | Ty::Result(inner)
+            | Ty::Graded(inner, _) => inner.contains_params(),
             Ty::Dict(k, v) => k.contains_params() || v.contains_params(),
             Ty::Tuple(members) => members.iter().any(Ty::contains_params),
             Ty::Fn(h) => {
@@ -380,9 +416,10 @@ impl Ty {
     pub fn contains_skolem(&self) -> bool {
         match self {
             Ty::Skolem(_) => true,
-            Ty::Array(inner, _) | Ty::Option(inner) | Ty::Result(inner) => {
-                inner.contains_skolem()
-            }
+            Ty::Array(inner, _)
+            | Ty::Option(inner)
+            | Ty::Result(inner)
+            | Ty::Graded(inner, _) => inner.contains_skolem(),
             Ty::Dict(k, v) => k.contains_skolem() || v.contains_skolem(),
             Ty::Tuple(members) => members.iter().any(Ty::contains_skolem),
             Ty::Fn(h) => {
@@ -429,14 +466,34 @@ pub struct FnParam {
     pub name: Option<String>,
     pub ty: Ty,
     pub has_default: bool,
+    /// Optional usage grade declared on this parameter (from `x: T use r` or
+    /// `#[grade(x, "r")]`). `None` means unrestricted (`0..∞`).
+    pub grade: Option<UsageGrade>,
 }
 
 impl FnParam {
     pub fn new(name: Option<String>, ty: Ty, has_default: bool) -> Self {
+        let grade = ty.usage_grade();
         Self {
             name,
             ty,
             has_default,
+            grade,
+        }
+    }
+
+    pub fn with_grade(
+        name: Option<String>,
+        ty: Ty,
+        has_default: bool,
+        grade: Option<UsageGrade>,
+    ) -> Self {
+        let grade = grade.or_else(|| ty.usage_grade());
+        Self {
+            name,
+            ty,
+            has_default,
+            grade,
         }
     }
 }
@@ -668,6 +725,7 @@ impl Ty {
             }
             Ty::Option(inner) => format!("{}?", inner.display(names)),
             Ty::Result(inner) => format!("{}!", inner.display(names)),
+            Ty::Graded(inner, grade) => format!("{} use {}", inner.display(names), grade),
             Ty::Pacts(ids) => ids
                 .iter()
                 .map(|p| names.pact(*p))

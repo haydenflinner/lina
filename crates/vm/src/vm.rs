@@ -789,11 +789,13 @@ impl Vm {
             show_bodies,
             field_tys: _,
             value_adts,
+            unboxed_adts,
             tests,
             units,
             pact_vtables,
         } = program;
         self.value_adts = value_adts.into_values().collect();
+        let unboxed_adts: Vec<bool> = unboxed_adts.into_values().collect();
         self.units = units;
         self.entry = entry;
         self.code = Decoder { bytes, ip: 0 };
@@ -868,6 +870,8 @@ impl Vm {
             *state.variant_ordinals.borrow_mut(mc) = variant_ordinals;
             *state.chunk_names.borrow_mut() = self.chunk_names.clone();
             *state.pact_vtables.borrow_mut() = pact_vtables;
+            *state.unboxed_adts.borrow_mut(mc) = unboxed_adts;
+            state.regions.borrow_mut(mc).clear();
             // refresh the debug fixture's loc tables so `std::dbg` maps (chunk, ip) → loc
             // against the program just loaded, never a stale one
             let dbg = state.fixtures.get::<DebugInfo>();
@@ -1019,6 +1023,24 @@ impl Vm {
     /// The limit [`set_mem_budget`](Self::set_mem_budget) set.
     pub fn mem_budget(&self) -> usize {
         self.arena.mutate(|_, state| state.mem.limit.get())
+    }
+
+    /// Cumulative GC bytes charged since the last settle or reset.
+    pub fn gc_bytes_charged(&self) -> usize {
+        self.arena.mutate(|_, state| state.mem.since.get())
+    }
+
+    /// Reset the per-run GC charge counter (`mem.since`) to zero for delta measurements.
+    pub fn reset_gc_charge_counter(&mut self) {
+        self.arena.mutate(|_, state| state.mem.since.set(0));
+    }
+
+    /// Scoped region arena counters: `(total_allocs, total_resets, live_slots)`.
+    pub fn region_stats(&self) -> (u64, u64, usize) {
+        self.arena.mutate(|_, state| {
+            let r = state.regions.borrow();
+            (r.total_allocs, r.total_resets, r.live_slots())
+        })
     }
 
     /// The budget's current upper bound on heap bytes: measured at the last settle plus charged
@@ -2672,6 +2694,12 @@ pub(crate) fn step_one<'gc>(
                 .get::<crate::fixtures::Trace>()
                 .call(frames.last().unwrap().chunk.index() as u32, callee);
         }
+        OpCode::EnterRegion => {
+            ctx.enter_region();
+        }
+        OpCode::ExitRegion => {
+            ctx.exit_region();
+        }
         OpCode::JumpIf => {
             let cond = Reg::decode(code);
             let target = code.u32() as usize;
@@ -2722,6 +2750,8 @@ pub(crate) fn step_one<'gc>(
             }
             let v = match receiver {
                 Val::Instance(i) => i.0.borrow().fields[slot],
+                Val::InlineStruct(s) => s.get_field(slot),
+                Val::RegionInstance(r) => ctx.region_get_field(r, slot)?,
                 Val::Array(a) => a.0.borrow()[slot],
                 // positional `v.k` reads box the element back out
                 Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow().at(slot),
@@ -2742,6 +2772,15 @@ pub(crate) fn step_one<'gc>(
             let frozen = |_| RtErr::const_write();
             match receiver {
                 Val::Instance(i) => i.0.try_borrow_mut(&ctx).map_err(frozen)?.fields[slot] = value,
+                Val::InlineStruct(mut s) => {
+                    if !s.try_set_field(slot, value) {
+                        return Err(RtErr::Custom(
+                            "non-scalar write to unboxed value struct".into(),
+                        ));
+                    }
+                    wr!(regs, receiver_reg, Val::InlineStruct(s));
+                }
+                Val::RegionInstance(r) => ctx.region_set_field(r, slot, value)?,
                 Val::Array(a) => a.0.try_borrow_mut(&ctx).map_err(frozen)?[slot] = value,
                 Val::IntArray(a) | Val::FloatArray(a) => {
                     a.0.try_borrow_mut(&ctx)
@@ -2919,7 +2958,9 @@ pub(crate) fn step_one<'gc>(
             let recv = rd!(regs, recv_reg);
             let target = {
                 let vtables = ctx.state().pact_vtables.borrow();
-                vtables.get(table).and_then(|vt| lookup_pact_target(vt, &recv))
+                vtables
+                    .get(table)
+                    .and_then(|vt| lookup_pact_target(vt, &recv, ctx))
             };
             match target {
                 Some(compile::PactTarget::Body(body)) => {
@@ -3175,6 +3216,14 @@ fn top_level_receiver<'gc>(
     let frame = thread.frames.first()?;
     let reg = *chunks[frame.chunk].locals.get(name)?;
     Some(*thread.regs.get(frame.base + reg.index())?)
+}
+
+fn instance_struct_id(v: Val<'_>) -> Option<usize> {
+    match v {
+        Val::Instance(i) => Some(i.0.borrow().struct_id as usize),
+        Val::InlineStruct(s) => Some(s.struct_id() as usize),
+        _ => None,
+    }
 }
 
 /// Build the one argument [`Vm::resolve_for_call`] passes. The callee's declared parameter
@@ -3456,13 +3505,25 @@ fn inject_call_inner<'gc>(
 
 /// O(1) vtable lookup for `OpCode::CallPact` based on the receiver's runtime type.
 #[inline]
-fn lookup_pact_target(vt: &compile::PactVtable, recv: &Val<'_>) -> Option<compile::PactTarget> {
+fn lookup_pact_target<'gc>(
+    vt: &compile::PactVtable,
+    recv: &Val<'gc>,
+    ctx: Ctx<'gc>,
+) -> Option<compile::PactTarget> {
     match recv {
         Val::Instance(i) => vt
             .adts
             .get(i.0.borrow().struct_id as usize)
             .copied()
             .flatten(),
+        Val::InlineStruct(s) => vt
+            .adts
+            .get(s.struct_id() as usize)
+            .copied()
+            .flatten(),
+        Val::RegionInstance(r) => ctx
+            .region_struct_id(*r)
+            .and_then(|sid| vt.adts.get(sid as usize).copied().flatten()),
         Val::Int(_) => vt.prims[compile::PACT_PRIM_INT],
         Val::Float(_) => vt.prims[compile::PACT_PRIM_FLOAT],
         Val::Str(_) => vt.prims[compile::PACT_PRIM_STR],
@@ -3630,6 +3691,7 @@ pub fn get_index<'gc>(
             let inst = inst.0.borrow();
             inst.fields[pos(i, inst.fields.len())?]
         }
+        (Val::InlineStruct(s), Val::Int(i)) => s.get_field(pos(i, s.len())?),
         (Val::Str(s), Val::Int(i)) => {
             let st = s.as_str();
             let ch = if st.is_ascii() {
@@ -3918,6 +3980,26 @@ pub fn cold_dispatch<'gc>(
                         default
                     }
                 }
+                Val::InlineStruct(s) => {
+                    let idx = s.struct_id().wrapping_sub(base) as usize;
+                    if idx < len {
+                        code.peek_u32(table + idx * 4) as usize
+                    } else {
+                        default
+                    }
+                }
+                Val::RegionInstance(r) => {
+                    if let Some(sid) = ctx.region_struct_id(r) {
+                        let idx = sid.wrapping_sub(base) as usize;
+                        if idx < len {
+                            code.peek_u32(table + idx * 4) as usize
+                        } else {
+                            default
+                        }
+                    } else {
+                        default
+                    }
+                }
                 Val::Int(v) => {
                     let idx = v.wrapping_sub(base as i64);
                     if idx >= 0 && (idx as usize) < len {
@@ -3968,6 +4050,21 @@ pub fn cold_dispatch<'gc>(
             let dst = Reg::decode(code);
             let adt = code.u32();
             let len = code.u8() as usize;
+            if ctx.is_unboxed_adt(adt) && len <= crate::region::INLINE_VALUE_FIELDS {
+                let mut vals = [Val::Null; crate::region::INLINE_VALUE_FIELDS];
+                for slot in vals.iter_mut().take(len) {
+                    let reg = Reg::decode(code);
+                    *slot = rd!(regs, reg);
+                }
+                if let Some(inline) = crate::region::InlineStruct::try_new(adt, &vals[..len]) {
+                    wr!(regs, dst, Val::InlineStruct(inline));
+                    return Ok(Flow::Next);
+                }
+                let fields = Fields::new(vals[..len].to_vec());
+                let inst = ctx.new_instance(adt, fields);
+                wr!(regs, dst, Val::Instance(inst));
+                return Ok(Flow::Next);
+            }
             let fields = if len <= INLINE_FIELDS {
                 let mut data = [Val::Null; INLINE_FIELDS];
                 for slot in data.iter_mut().take(len) {
@@ -3986,15 +4083,24 @@ pub fn cold_dispatch<'gc>(
                 }
                 Fields::Spilled(v)
             };
-            let inst = ctx.new_instance(adt, fields);
-            wr!(regs, dst, Val::Instance(inst));
+            if ctx.in_region() {
+                let r = ctx.new_region_instance(adt, fields);
+                wr!(regs, dst, Val::RegionInstance(r));
+            } else {
+                let inst = ctx.new_instance(adt, fields);
+                wr!(regs, dst, Val::Instance(inst));
+            }
         }
         OpCode::Panic => return Err(RtErr::MatchPanicReached),
         OpCode::IsInstance => {
             let dst = Reg::decode(code);
             let src = Reg::decode(code);
             let adt = code.u32();
-            let matches = crate::val_is_instance(&rd!(regs, src), adt);
+            let val = rd!(regs, src);
+            let matches = match val {
+                Val::RegionInstance(r) => ctx.region_struct_id(r) == Some(adt),
+                _ => crate::val_is_instance(&val, adt),
+            };
             wr!(regs, dst, Val::Bool(matches));
         }
         OpCode::NewClosure => {
@@ -4692,8 +4798,7 @@ impl Vm {
             'search: for frame in thread.frames.iter() {
                 let window_len = chunks[frame.chunk].regs as usize;
                 for reg in &thread.regs[frame.base..frame.base + window_len] {
-                    if let Val::Instance(inst) = reg {
-                        let struct_id = inst.0.borrow().struct_id as usize;
+                    if let Some(struct_id) = instance_struct_id(*reg) {
                         if let Some(&body) = methods.get(struct_id).and_then(|m| m.get(method_name))
                         {
                             target = Some((body, *reg));
@@ -4762,8 +4867,7 @@ impl Vm {
             'search: for frame in thread.frames.iter() {
                 let window_len = chunks[frame.chunk].regs as usize;
                 for reg in &thread.regs[frame.base..frame.base + window_len] {
-                    if let Val::Instance(inst) = reg {
-                        let struct_id = inst.0.borrow().struct_id as usize;
+                    if let Some(struct_id) = instance_struct_id(*reg) {
                         if let Some(&body) = methods.get(struct_id).and_then(|m| m.get(method_name))
                         {
                             target = Some((body, *reg));
@@ -4858,12 +4962,8 @@ impl Vm {
             let (receiver, body) = {
                 let thread = state.thread.borrow_mut(mc);
                 let receiver = top_level_receiver(&thread, chunks, name)?;
-                let body = if let Val::Instance(inst) = receiver {
-                    let sid = inst.0.borrow().struct_id as usize;
-                    methods.get(sid).and_then(|m| m.get(draw_method)).copied()
-                } else {
-                    None
-                };
+                let body = instance_struct_id(receiver)
+                    .and_then(|sid| methods.get(sid).and_then(|m| m.get(draw_method)).copied());
                 (receiver, body)
             };
             if let Some(body) = body {
@@ -4938,12 +5038,8 @@ impl Vm {
                 return None;
             }
             let receiver = ctx.fetch(stashed);
-            let body = if let Val::Instance(inst) = receiver {
-                let sid = inst.0.borrow().struct_id as usize;
-                methods.get(sid).and_then(|m| m.get(draw_method)).copied()
-            } else {
-                None
-            };
+            let body = instance_struct_id(receiver)
+                .and_then(|sid| methods.get(sid).and_then(|m| m.get(draw_method)).copied());
             if let Some(body) = body {
                 // `draw(self)` takes the receiver only — a fatter signature
                 // can't be injected (same `enter_call` arity refusal as
@@ -5014,8 +5110,7 @@ impl Vm {
                 (0..n)
                     .filter_map(|i| {
                         let v = recv.seq_get(i)?;
-                        let Val::Instance(inst) = v else { return None };
-                        let sid = inst.0.borrow().struct_id as usize;
+                        let sid = instance_struct_id(v)?;
                         let body = *methods.get(sid)?.get(draw_method)?;
                         (chunks[body].args as usize == 1).then_some((i, v, body))
                     })
@@ -5075,10 +5170,7 @@ impl Vm {
                 top_level_receiver(&thread, chunks, name)?
             };
             for method in methods {
-                let Val::Instance(inst) = value else {
-                    return None;
-                };
-                let sid = inst.0.borrow().struct_id as usize;
+                let sid = instance_struct_id(value)?;
                 let body = *tables.get(sid)?.get(*method)?;
                 if chunks[body].args as usize != 1 {
                     return None;
@@ -5139,10 +5231,7 @@ impl Vm {
             let (receiver, body, arg) = {
                 let thread = state.thread.borrow_mut(mc);
                 let receiver = top_level_receiver(&thread, chunks, name)?;
-                let Val::Instance(inst) = receiver else {
-                    return None;
-                };
-                let sid = inst.0.borrow().struct_id as usize;
+                let sid = instance_struct_id(receiver)?;
                 let body = *methods.get(sid)?.get(method)?;
                 // `self` *is* `parameters[0]` on a method header (the
                 // receiver fills its slot), so `respond(self, ev)` reads

@@ -27,7 +27,7 @@ fn kind(v: Val<'_>) -> &'static str {
     match v {
         Val::Int(_) => "an int",
         Val::Float(_) => "a float",
-        Val::Instance(_) => "a struct",
+        Val::Instance(_) | Val::InlineStruct(_) => "a struct",
         #[cfg(feature = "dataframe")]
         Val::DataFrame(_) => "a table",
         _ => "a value",

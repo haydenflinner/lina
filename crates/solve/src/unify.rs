@@ -159,6 +159,13 @@ impl Unification {
             // Never is never checked
             (Ty::Never, _) | (_, Ty::Never) => Ok(Substitution::None),
 
+            // Graded types unify structurally on their underlying value types;
+            // exact usage compatibility is enforced by `exact_grades`. Note that
+            // the `Ty::Vid` arm above runs first so `let y = x` preserves `Ty::Graded`.
+            (Ty::Graded(a, _), Ty::Graded(b, _)) => Self::unify_mode(a, b, solver, mode),
+            (Ty::Graded(a, _), b) => Self::unify_mode(a, b, solver, mode),
+            (a, Ty::Graded(b, _)) => Self::unify_mode(a, b, solver, mode),
+
             // `any` accepts everything as an *expected* type — a `raise`
             // payload lands in `absolve`'s handler with no statically-known
             // shape. It never fulfills a concrete type itself (the arm below

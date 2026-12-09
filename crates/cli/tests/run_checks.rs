@@ -24,3 +24,69 @@ fn passing_checks_pass_the_run() {
     let out = run("let xs = [1, 2, 3]\ncheck xs.len() == 3\ncheck xs[2] == 3\n", "pass.mimas");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn odin_directory_package_runs_and_rejects_cycles() {
+    let root = std::env::temp_dir().join(format!("mimas-cli-odin-pkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("math")).unwrap();
+    std::fs::write(
+        root.join("math/vec.mimas"),
+        "pub struct Vec2 { pub x: float, pub y: float }\nfn raw_sum(v: Vec2) -> float { v.x + v.y }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("math/ops.mimas"),
+        "pub fn sum(v: Vec2) -> float { raw_sum(v) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("sibling.mimas"),
+        "fn bonus() -> float { 5.0 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.mimas"),
+        "use \"./math\";\nuse math::Vec2;\nlet v = Vec2 { x = 10.0, y = 27.0 };\ncheck math::sum(v) + bonus() == 42.0\n",
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_mimas"))
+        .arg("run")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Cyclic package directory must fail `mimas check` with a clear cycle diagnostic.
+    let cyc = std::env::temp_dir().join(format!("mimas-cli-odin-cycle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cyc);
+    std::fs::create_dir_all(cyc.join("a")).unwrap();
+    std::fs::create_dir_all(cyc.join("b")).unwrap();
+    std::fs::write(cyc.join("main.mimas"), "use \"./a\";\nlet x = a::f();\n").unwrap();
+    std::fs::write(cyc.join("a/a.mimas"), "use \"../b\";\npub fn f() -> int { b::g() }\n").unwrap();
+    std::fs::write(cyc.join("b/b.mimas"), "use \"../a\";\npub fn g() -> int { a::f() }\n").unwrap();
+
+    let out_cyc = Command::new(env!("CARGO_BIN_EXE_mimas"))
+        .arg("check")
+        .arg(&cyc)
+        .output()
+        .unwrap();
+    assert!(!out_cyc.status.success(), "cyclic package must fail check");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out_cyc.stdout),
+        String::from_utf8_lossy(&out_cyc.stderr)
+    );
+    assert!(
+        combined.contains("cyclic package import: a -> b -> a"),
+        "expected cycle diagnostic, got:\n{combined}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&cyc);
+}

@@ -2304,3 +2304,73 @@ pub struct ExactUseUnsupported {
     pub construct: String,
     pub why: String,
 }
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("invalid usage grade `{spec}`")]
+#[diagnostic(help(
+    "write a natural number (`0`, `1`, `2`), an interval (`0..1`, `1..1`, `1..∞`, `0..inf`), or a shorthand (`linear`, `affine`, `relevant`, `unrestricted`)"
+))]
+pub struct InvalidUsageGrade {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("malformed usage grade")]
+    pub at: SourceSpan,
+    pub spec: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("use of moved binding `{name}` (grade `{grade}`)")]
+#[diagnostic(help(
+    "`{name}` has single-use grade `{grade}` and was already moved; pass or rebind it at most once"
+))]
+pub struct UseAfterMove {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("used again here after move")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub grade: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("loop body captures outer graded binding `{name}` (grade `{grade}`)")]
+#[diagnostic(help(
+    "a loop executes dynamically and cannot consume an outer single-use or finite-use binding; create and consume `{name}` inside the loop body, or widen its grade to `0..∞`"
+))]
+pub struct LinearLoopCapture {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("cannot consume outer `{name}` inside a loop")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub grade: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("value from region `{region}` cannot escape its scope")]
+#[diagnostic(help(
+    "values allocated in `region {region}` are freed in O(1) when the block exits; return a scalar or `value struct` copy instead"
+))]
+pub struct RegionEscape {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("{reason}")]
+    pub at: SourceSpan,
+    pub region: String,
+    pub reason: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("`value struct {name}` field `{field}` has non-scalar type `{ty}`")]
+#[diagnostic(help(
+    "`value struct` fields must be unboxed scalars (`int`, `float`, `bool`, `dec`) so the struct lives inline without GC allocation"
+))]
+pub struct InvalidValueStructField {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("cannot live inline in a `value struct`")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub field: String,
+    pub ty: String,
+}

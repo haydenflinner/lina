@@ -337,6 +337,13 @@ impl Compiler {
             .map(|(id, _)| global.values.contains(&id))
             .collect::<Vec<_>>()
             .into();
+        let unboxed_adts: IdVec<AdtId, bool> = ir
+            .resolutions
+            .adts
+            .iter()
+            .map(|(_, adt)| adt.is_value)
+            .collect::<Vec<_>>()
+            .into();
         for (body_id, body) in ir.bodies.iter_mut() {
             // the entry body changes with nearly every edit, and its
             // registers are every other body's globals: always compiled
@@ -1112,6 +1119,7 @@ impl Compiler {
             show_bodies,
             field_tys,
             value_adts,
+            unboxed_adts,
             tests,
             units: shared::units::snapshot(),
             pact_vtables,

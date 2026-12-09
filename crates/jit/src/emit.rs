@@ -266,6 +266,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Panic {}
             | Op::TraceEdge { .. }
             | Op::Shadow { .. }
+            | Op::EnterRegion {}
+            | Op::ExitRegion {}
             | Op::Raise { .. } => {}
         }
     }
@@ -1905,6 +1907,16 @@ impl Em<'_> {
                 // no debugger reads a JIT frame: the shadow copy is dropped.
                 // Still a semantic no-op, but every arm must terminate its
                 // block before `fill_gate_tramp` runs.
+                let nb = self.next_blk(i);
+                self.fb.ins().jump(nb, &[]);
+            }
+            Op::EnterRegion {} => {
+                self.hcall(H::EnterRegion, &[self.env.ctx0, self.env.ctx1]);
+                let nb = self.next_blk(i);
+                self.fb.ins().jump(nb, &[]);
+            }
+            Op::ExitRegion {} => {
+                self.hcall(H::ExitRegion, &[self.env.ctx0, self.env.ctx1]);
                 let nb = self.next_blk(i);
                 self.fb.ins().jump(nb, &[]);
             }
@@ -3569,7 +3581,7 @@ impl Em<'_> {
                 off,
                 next,
                 H::GetField,
-                &[regs, d, s, sl, kk, self.env.out],
+                &[regs, d, s, sl, kk, self.env.ctx0, self.env.ctx1, self.env.out],
                 dst,
             );
         }
@@ -3630,7 +3642,7 @@ impl Em<'_> {
             off,
             next,
             H::GetField,
-            &[regs, d, s, sl, kk, self.env.out],
+            &[regs, d, s, sl, kk, self.env.ctx0, self.env.ctx1, self.env.out],
             dst,
         );
     }

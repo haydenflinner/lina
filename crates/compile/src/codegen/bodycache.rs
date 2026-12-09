@@ -280,6 +280,11 @@ fn hash_ty(hasher: &mut KeyHasher, canon: &mut Canon, t: &Ty) {
             hash_ty(hasher, canon, head);
             hash_ty_list(hasher, canon, args);
         }
+        Ty::Graded(inner, grade) => {
+            hasher.write_u8(24);
+            hash_ty(hasher, canon, inner);
+            grade.hash(hasher);
+        }
     }
 }
 

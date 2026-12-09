@@ -57,6 +57,7 @@ pub(crate) enum TyKey {
     Alias(u32, Vec<TyKey>),
     Skolem(u32),
     App(Box<TyKey>, Vec<TyKey>),
+    Graded(Box<TyKey>, shared::GradeCount, shared::GradeCount),
 }
 
 impl TyKey {
@@ -112,6 +113,13 @@ impl TyKey {
                 Box::new(Self::from_ty(head)),
                 args.iter().map(Self::from_ty).collect(),
             ),
+            Ty::Graded(inner, grade) => {
+                if grade.is_unrestricted() {
+                    Self::from_ty(inner)
+                } else {
+                    Self::Graded(Box::new(Self::from_ty(inner)), grade.lo, grade.hi)
+                }
+            }
         }
     }
 }

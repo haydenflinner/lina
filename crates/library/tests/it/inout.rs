@@ -556,3 +556,22 @@ test_fail!(
      let xs = [Box { v = 1 }];
      for x in xs { xs[0].reset() }",
 );
+
+// Borrowing `&c.val` requires reference identity, so `Cell` stays boxed/region-allocated
+// rather than auto-unboxing to `Val::InlineStruct` (and thus cannot escape `region r`).
+test_fail!(
+    inout_field_borrow_disqualifies_auto_unboxing,
+    "struct Cell { val: int }
+     fn bump(x: inout int) { x += 1; }
+     fn touch() -> int {
+         let c = Cell { val = 1 };
+         bump(&c.val);
+         c.val
+     }
+     fn leak() -> Cell {
+         region r {
+             let c = Cell { val = 1 };
+             c
+         }
+     }",
+);

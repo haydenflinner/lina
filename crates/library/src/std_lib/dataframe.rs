@@ -931,17 +931,27 @@ fn diff<'gc>(ctx: Ctx<'gc>, e: vm::PlExpr<'gc>, n: i64) -> vm::PlExpr<'gc> {
     ))
 }
 
+fn struct_id_and_fields<'gc>(v: Val<'gc>) -> Option<(u32, Vec<Val<'gc>>)> {
+    match v {
+        Val::Instance(i) => {
+            let b = i.0.borrow();
+            Some((b.struct_id, b.fields.as_slice().to_vec()))
+        }
+        Val::InlineStruct(s) => Some((s.struct_id(), s.to_vals())),
+        _ => None,
+    }
+}
+
 /// An array of same-shaped struct instances -> a `DataFrame` whose columns are named after the
 /// struct's declared fields, in declaration order. Column dtype is inferred per-field from the
 /// first row's value (int/float/bool/str only -- nested structs/arrays/dicts aren't flattened).
 #[native]
 fn to_dataframe<'gc>(ctx: Ctx<'gc>, rows: Vec<Val<'gc>>) -> Raisable<vm::DataFrame<'gc>> {
-    let Some(first) = rows.first().and_then(|v| v.as_instance()) else {
+    let Some((struct_id, _)) = rows.first().copied().and_then(struct_id_and_fields) else {
         return Raisable::Raised(
             "to_dataframe: expected a non-empty array of struct instances".into(),
         );
     };
-    let struct_id = first.0.borrow().struct_id;
     let field_names = {
         let all = ctx.state().field_names.borrow();
         match all.get(struct_id as usize) {
@@ -953,19 +963,18 @@ fn to_dataframe<'gc>(ctx: Ctx<'gc>, rows: Vec<Val<'gc>>) -> Raisable<vm::DataFra
     };
 
     let mut columns: Vec<Vec<Val<'gc>>> = vec![Vec::with_capacity(rows.len()); field_names.len()];
-    for row in &rows {
-        let Some(inst) = row.as_instance() else {
+    for &row in &rows {
+        let Some((row_sid, row_fields)) = struct_id_and_fields(row) else {
             return Raisable::Raised(
                 "to_dataframe: every element must be a struct instance".into(),
             );
         };
-        let data = inst.0.borrow();
-        if data.struct_id != struct_id {
+        if row_sid != struct_id {
             return Raisable::Raised(
                 "to_dataframe: every element must be the same struct type".into(),
             );
         }
-        for (slot, &v) in data.fields.iter().enumerate() {
+        for (slot, v) in row_fields.into_iter().enumerate() {
             columns[slot].push(v);
         }
     }
@@ -2360,14 +2369,13 @@ fn contains<'gc>(ctx: Ctx<'gc>, t: vm::DataFrame<'gc>, x: Val<'gc>) -> Result<bo
         let c = column_from_vals(name, &[v]).map_err(vm::RtErr::Custom)?;
         c.as_materialized_series().get(0).map(|a| a.into_static()).map_err(q_err)
     };
-    if let Some(inst) = x.as_instance() {
-        let data = inst.0.borrow();
+    if let Some((sid, fields)) = struct_id_and_fields(x) {
         let names = {
             let all = ctx.state().field_names.borrow();
-            all.get(data.struct_id as usize).cloned().unwrap_or_default()
+            all.get(sid as usize).cloned().unwrap_or_default()
         };
         let mut row = vec![];
-        for (name, &v) in names.iter().zip(data.fields.iter()) {
+        for (name, v) in names.iter().zip(fields.into_iter()) {
             row.push((name.to_string(), cell(name, v)?));
         }
         return crate::zset::contains(&t.0.borrow().0, &row).map_err(q_err);

@@ -142,6 +142,8 @@ fn decode_op(d: &mut Decoder) -> Op {
             slot: Reg::decode(d),
             src: Reg::decode(d),
         },
+        OpCode::EnterRegion => Op::EnterRegion {},
+        OpCode::ExitRegion => Op::ExitRegion {},
         OpCode::Raise => Op::Raise {
             val: Reg::decode(d),
         },

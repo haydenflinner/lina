@@ -172,6 +172,10 @@ pub struct State<'gc> {
     /// `Instance` can carry its variant ordinal into [`Inspect::Instance`].
     /// Filled in by `Vm::load_program`.
     pub variant_ordinals: Gc<'gc, RefLock<Vec<Option<u32>>>>,
+    /// Per `struct_id`, whether it was declared `value struct` (`Program::unboxed_adts`).
+    pub unboxed_adts: Gc<'gc, RefLock<Vec<bool>>>,
+    /// Bump-allocated lexical region arena stack (`region r { ... }`).
+    pub regions: Gc<'gc, RefLock<crate::region::RegionStack<'gc>>>,
     /// Swapped for a fresh set every time a program is loaded, which is what invalidates the
     /// handles the host took out against the previous one -- see `Ctx::reset_roots`.
     pub roots: Gc<'gc, Lock<DynamicRootSet<'gc>>>,
@@ -236,6 +240,8 @@ impl<'gc> State<'gc> {
         let struct_names = Gc::new(mc, RefLock::new(Vec::new()));
         let field_names = Gc::new(mc, RefLock::new(Vec::new()));
         let variant_ordinals = Gc::new(mc, RefLock::new(Vec::new()));
+        let unboxed_adts = Gc::new(mc, RefLock::new(Vec::new()));
+        let regions = Gc::new(mc, RefLock::new(crate::region::RegionStack::default()));
         State {
             strings: InternedStrings::new(mc),
             thread,
@@ -250,6 +256,8 @@ impl<'gc> State<'gc> {
             struct_names,
             field_names,
             variant_ordinals,
+            unboxed_adts,
+            regions,
             roots: Gc::new(mc, Lock::new(DynamicRootSet::new(mc))),
             paused: Cell::new(false),
             retry_call: Cell::new(false),
@@ -592,6 +600,76 @@ impl<'gc> Ctx<'gc> {
         ))
     }
 
+    #[inline]
+    pub fn is_unboxed_adt(self, adt: u32) -> bool {
+        self.state
+            .unboxed_adts
+            .borrow()
+            .get(adt as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    #[inline]
+    pub fn in_region(self) -> bool {
+        self.state.regions.borrow().is_active()
+    }
+
+    #[inline]
+    pub fn enter_region(self) {
+        self.state.regions.borrow_mut(self.mutation).enter();
+    }
+
+    #[inline]
+    pub fn exit_region(self) {
+        self.state.regions.borrow_mut(self.mutation).exit();
+    }
+
+    #[inline]
+    pub fn new_region_instance(
+        self,
+        struct_id: u32,
+        fields: Fields<'gc>,
+    ) -> crate::region::RegionRef {
+        self.state
+            .regions
+            .borrow_mut(self.mutation)
+            .alloc(struct_id, fields)
+    }
+
+    #[inline]
+    pub fn region_get_field(
+        self,
+        r: crate::region::RegionRef,
+        slot: usize,
+    ) -> RtResult<Val<'gc>> {
+        let regions = self.state.regions.borrow();
+        let entry = regions
+            .get(r)
+            .ok_or_else(|| RtErr::Custom("dangling region reference".into()))?;
+        Ok(entry.fields[slot])
+    }
+
+    #[inline]
+    pub fn region_set_field(
+        self,
+        r: crate::region::RegionRef,
+        slot: usize,
+        val: Val<'gc>,
+    ) -> RtResult<()> {
+        let mut regions = self.state.regions.borrow_mut(self.mutation);
+        let entry = regions
+            .get_mut(r)
+            .ok_or_else(|| RtErr::Custom("dangling region reference".into()))?;
+        entry.fields[slot] = val;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn region_struct_id(self, r: crate::region::RegionRef) -> Option<u32> {
+        self.state.regions.borrow().get(r).map(|e| e.struct_id)
+    }
+
     pub fn new_generator(self, closure: Closure<'gc>) -> Closure<'gc> {
         let data = Gc::as_ref(closure.0);
         self.charge(2 * crate::mem::BOX_BYTES + data.captures.len() * std::mem::size_of::<Val>());
@@ -671,6 +749,7 @@ impl<'gc> Ctx<'gc> {
     pub fn dict_key(self, key: Val<'gc>) -> RtResult<Val<'gc>> {
         match key {
             Val::Str(_) | Val::Int(_) | Val::Bool(_) | Val::Dec(_) | Val::Null => Ok(key),
+            Val::InlineStruct(_) => Self::key_parts(key).map(|_| key),
             Val::Array(_) | Val::IntArray(_) | Val::FloatArray(_) | Val::Instance(_) => {
                 Self::key_parts(key)?;
                 if self.is_frozen(key) {
@@ -706,6 +785,7 @@ impl<'gc> Ctx<'gc> {
                 (0..a.len()).try_for_each(|i| Self::key_parts(a.at(i)))
             }
             Val::Instance(i) => i.0.borrow().fields.iter().try_for_each(|&v| Self::key_parts(v)),
+            Val::InlineStruct(s) => (0..s.len()).try_for_each(|i| Self::key_parts(s.get_field(i))),
             Val::Dict(_) => refuse("a dict"),
             Val::Fn(_) | Val::Closure(_) => refuse("a function"),
             Val::Raised(_) => refuse("a raised error"),
@@ -866,8 +946,14 @@ impl<'gc> Ctx<'gc> {
         let Some(body) = shapes.show_bodies.borrow().get(sid).copied().flatten() else {
             return false;
         };
-        let Val::Instance(i) = value else { return false };
-        let key = Gc::as_ptr(i.0) as *const ();
+        let key = match value {
+            Val::Instance(i) => crate::fixtures::ShowKey::Ptr(Gc::as_ptr(i.0) as *const ()),
+            Val::InlineStruct(s) => {
+                let (meta, fields) = s.raw_parts();
+                crate::fixtures::ShowKey::Inline(meta, fields)
+            }
+            _ => return false,
+        };
         let calls = self.fixture::<crate::fixtures::ShowCalls>();
         // r[impl mimas.show.self] inside `T`'s own `show`, a `T` is built-in
         if calls.running.borrow().contains(&body) {
@@ -899,8 +985,14 @@ impl<'gc> Ctx<'gc> {
 
     /// The note a failed `show` leaves after the built-in form.
     fn show_note(self, value: Val<'gc>) -> Option<String> {
-        let Val::Instance(i) = value else { return None };
-        let key = Gc::as_ptr(i.0) as *const ();
+        let key = match value {
+            Val::Instance(i) => crate::fixtures::ShowKey::Ptr(Gc::as_ptr(i.0) as *const ()),
+            Val::InlineStruct(s) => {
+                let (meta, fields) = s.raw_parts();
+                crate::fixtures::ShowKey::Inline(meta, fields)
+            }
+            _ => return None,
+        };
         let calls = self.fixture::<crate::fixtures::ShowCalls>();
         if calls.op.get() != self.state.fixtures.get::<crate::fixtures::Trace>().ops_total.get() {
             return None;
@@ -1237,6 +1329,89 @@ impl<'gc> Ctx<'gc> {
                 out.push_str("<raised ");
                 self.render_into(out, *s, true, depth + 1, path, &Shape::Plain)?;
                 out.push('>');
+            }
+            Val::InlineStruct(s) => {
+                let sid = s.struct_id() as usize;
+                if self.state.any_show.get() && self.show_into(out, value, sid) {
+                    return Ok(());
+                }
+                let names = self.state.struct_names.borrow();
+                let atom = match names.get(sid) {
+                    Some(name) => {
+                        out.push_str(name);
+                        name.starts_with('#')
+                    }
+                    None => {
+                        let _ = write!(out, "@{sid}");
+                        false
+                    }
+                };
+                drop(names);
+                if !s.is_empty() {
+                    let field_names = self.state.field_names.borrow();
+                    let labels: &[String] = field_names.get(sid).map_or(&[], Vec::as_slice);
+                    let fields_table = self
+                        .fixture::<crate::fixtures::DisplayShapes>()
+                        .fields
+                        .borrow();
+                    let shapes: &[Shape] = fields_table.get(sid).map_or(&[], Vec::as_slice);
+                    let positional = labels.is_empty()
+                        || labels.iter().all(|l| l.bytes().all(|c| c.is_ascii_digit()));
+                    let (open, close) = if positional || atom { ("(", ")") } else { (" { ", " }") };
+                    out.push_str(open);
+                    for i in 0..s.len() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if !positional && let Some(label) = labels.get(i) {
+                            out.push_str(label);
+                            out.push_str(": ");
+                        }
+                        let sh = shapes.get(i).unwrap_or(&Shape::Plain);
+                        self.render_into(out, s.get_field(i), true, depth + 1, path, sh)?;
+                    }
+                    out.push_str(close);
+                }
+                if self.state.any_show.get()
+                    && let Some(note) = self.show_note(value)
+                {
+                    out.push_str(" (show failed: ");
+                    out.push_str(&note);
+                    out.push(')');
+                }
+            }
+            Val::RegionInstance(r) => {
+                let data = self
+                    .state
+                    .regions
+                    .borrow()
+                    .get(r)
+                    .map(|e| (e.struct_id as usize, e.fields.as_slice().to_vec()));
+                if let Some((sid, vals)) = data {
+                    let names = self.state.struct_names.borrow();
+                    match names.get(sid) {
+                        Some(name) => out.push_str(name),
+                        None => {
+                            let _ = write!(out, "@{sid}");
+                        }
+                    }
+                    drop(names);
+                    out.push_str(" { ");
+                    let fnames = self.state.field_names.borrow().get(sid).cloned();
+                    for (i, v) in vals.into_iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if let Some(fname) = fnames.as_ref().and_then(|ns| ns.get(i)) {
+                            out.push_str(fname);
+                            out.push_str(": ");
+                        }
+                        self.render_into(out, v, true, depth + 1, path, &Shape::Plain)?;
+                    }
+                    out.push_str(" }");
+                } else {
+                    out.push_str("<expired region>");
+                }
             }
             Val::Instance(i) => {
                 // r[impl mimas.show.runtime] a type that implements `Show`

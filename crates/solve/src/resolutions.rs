@@ -203,6 +203,8 @@ pub struct Resolutions {
     /// The pacts each declared type param is bounded by (`<T: Draw>`): a method call on a
     /// `T`-typed receiver dispatches through them at runtime, like a pact-typed one.
     pub param_bounds: FxIndexMap<ParamId, Vec<PactId>>,
+    /// Scoped arena blocks (`region r { ... }`), keyed by the block `Expr`'s `NodeId`.
+    pub region_blocks: rustc_hash::FxHashSet<NodeId>,
     pub root: ResolvedModule,
     pub sources: FxHashMap<FileId, NamedSource<Arc<str>>>,
 }
@@ -386,6 +388,8 @@ pub struct ResolvedAdt {
     pub implements: Vec<PactId>,
     pub methods: FxIndexMap<String, DecId>,
     pub dispatch_ids: Vec<AdtId>,
+    /// True for `value struct` / `#[value] struct` (unboxed inline scalar layout).
+    pub is_value: bool,
 }
 
 impl ResolvedAdt {
@@ -533,6 +537,7 @@ impl ResolvedAdt {
             implements,
             methods,
             dispatch_ids,
+            is_value: adt.flags.contains(AdtFlags::IS_VALUE),
         }
     }
 }
@@ -944,6 +949,7 @@ impl From<Solver> for Resolutions {
             pact_ops: solver.pact_ops,
             multis,
             multi_calls: solver.multi_calls,
+            region_blocks: solver.region_blocks.keys().copied().collect(),
             param_bounds: solver
                 .param_bounds
                 .iter()

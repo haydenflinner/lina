@@ -467,6 +467,8 @@ pub struct Solver {
     pub(crate) ast_quantities: FxHashMap<NodeId, shared::units::Dim>,
     /// `#1.10` literals from every file: `dec` wherever they stand.
     pub(crate) exact_literals: rustc_hash::FxHashSet<NodeId>,
+    /// Scoped region blocks (`region r { ... }`) merged from every solved ast.
+    pub(crate) region_blocks: FxHashMap<NodeId, String>,
     /// The unit text as written for each literal in `ast_quantities`, so diagnostics can
     /// name `ft` rather than collapsing it to `length (m)`.
     pub(crate) ast_quantity_units: FxHashMap<NodeId, String>,
@@ -826,6 +828,7 @@ impl Solver {
             data_resolver: None,
             ast_quantities: FxHashMap::default(),
             exact_literals: Default::default(),
+            region_blocks: FxHashMap::default(),
             ast_quantity_units: FxHashMap::default(),
             unit_consts: FxHashMap::default(),
             const_dims: Vec::new(),
@@ -1136,6 +1139,13 @@ impl Solver {
         self.library.get(name).copied()
     }
 
+    pub(crate) fn closure_captures_for(&self, closure_id: NodeId) -> Vec<DecId> {
+        self.closure_captures
+            .get(&closure_id)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     pub fn solve(&mut self, ast: &Ast) -> Result<()> {
         self.solve_all([ast])
     }
@@ -1158,6 +1168,8 @@ impl Solver {
         for ast in &asts {
             self.ast_quantities.extend(ast.quantities());
             self.exact_literals.extend(ast.exact_literals());
+            self.region_blocks
+                .extend(ast.region_blocks().map(|(id, name)| (id, name.to_string())));
             self.ast_quantity_units.extend(
                 ast.quantity_units()
                     .map(|(id, unit)| (id, unit.to_string())),
@@ -1199,18 +1211,20 @@ impl Solver {
         // every atom a literal writes gets its variant before any body solves
         self.prescan_atoms(&asts)?;
 
-        // each ast's module rib accumulates across phases -- saved between visits
-        let mut saved_ribs: Vec<Option<Rib>> = vec![None; asts.len()];
+        // each named module/package shares ONE flat rib across all files in that
+        // package (Odin-style 1 directory = 1 flat package namespace) -- saved
+        // between phases and synced to `module_adts[name]`.
+        let mut saved_ribs: FxHashMap<String, Rib> = FxHashMap::default();
 
         let run_phase = |solver: &mut Self,
                          phase: fn(&mut Self, &Ast) -> Result<()>,
-                         saved_ribs: &mut Vec<Option<Rib>>|
+                         saved_ribs: &mut FxHashMap<String, Rib>|
          -> Result<()> {
             for (i, ast) in asts.iter().enumerate() {
                 let module = module_names[i].as_ref();
                 if let Some(name) = module {
-                    let rib = saved_ribs[i]
-                        .take()
+                    let rib = saved_ribs
+                        .remove(name)
                         .unwrap_or_else(|| Rib::new(RibKind::Module(module_adts[name])));
                     // [Import, Module, Script] like the root frame: the file's
                     // own items outrank what its `use`s pull in.
@@ -1224,7 +1238,7 @@ impl Solver {
                     let rib = solver.ribs.pop_module();
                     solver.ribs.pop_import();
                     solver.sync_module_adt(module_adts[name], &rib);
-                    saved_ribs[i] = Some(rib);
+                    saved_ribs.insert(name.clone(), rib);
                 }
             }
             Ok(())
@@ -1354,6 +1368,9 @@ impl Solver {
         // lint-oriented grades pass. r[impl grade.phase1]
         crate::exact_grades::check(self, &asts)?;
         lap("exact grades");
+        // value structs and lexical region-escape checking
+        crate::regions::check(self, &asts)?;
+        lap("regions");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())
@@ -2498,6 +2515,9 @@ impl Solver {
                     .map(|a| self.substitute_anons(a, memo))
                     .collect(),
             ),
+            Ty::Graded(inner, grade) => {
+                Ty::graded(self.substitute_anons(inner, memo), *grade)
+            }
             Ty::Unit
             | Ty::Never
             | Ty::Null
@@ -4247,6 +4267,9 @@ impl Solver {
                 Some(t) => self.substitute_params(&t, map),
                 None => t.clone(),
             },
+            Ty::Graded(inner, grade) => {
+                Ty::graded(self.substitute_params(inner, map), *grade)
+            }
             Ty::Unit
             | Ty::Never
             | Ty::Null
@@ -4267,8 +4290,12 @@ impl Solver {
         // normalize so an unresolved Vid reveals its concrete shape (e.g. tuple destruction where
         // the rhs's type was unified only after we got here).
         let ty = ty.normalized(self);
+        if let PatKind::Ident(ident) = pat.kind() {
+            return self.declare(ident, pat.id(), ty).map(|_| ());
+        }
+        let ty = ty.ungraded().clone();
         match (pat.kind(), ty) {
-            (PatKind::Ident(ident), ty) => self.declare(ident, pat.id(), ty).map(|_| ()),
+            (PatKind::Ident(_), _) => unreachable!(),
             (PatKind::Tuple(idents), Ty::Tuple(tys)) => match idents.len().cmp(&tys.len()) {
                 std::cmp::Ordering::Less => Err(MissingTupleMembers {
                     src: self.src(pat.location()),

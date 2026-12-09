@@ -128,6 +128,9 @@ pub struct Program {
     /// instance has no identity anyone can observe, so a host may draw it
     /// inline in its holder like a scalar. Inferred by `codegen::opt`.
     pub value_adts: IdVec<AdtId, bool>,
+    /// Per adt, whether it was declared `value struct` / `#[value] struct`:
+    /// inline unboxed scalar layout (`Val::InlineStruct`) with zero GC boxing.
+    pub unboxed_adts: IdVec<AdtId, bool>,
     /// Functions marked `#[test]`, in source order. Each name is a fn path in `root`.
     pub tests: Vec<String>,
     /// The program's `unit` declarations, snapshotted when it finished

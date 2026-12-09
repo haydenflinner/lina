@@ -426,6 +426,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Panic {}
             | Op::TraceEdge { .. }
             | Op::Shadow { .. }
+            | Op::EnterRegion {}
+            | Op::ExitRegion {}
             | Op::Raise { .. } => {}
         }
     }
@@ -967,6 +969,7 @@ fn fallthrough(op: &Op) -> bool {
             | Op::Return { .. }
             | Op::Raise { .. }
             | Op::Panic {}
+            | Op::CallPact { .. }
     )
 }
 
@@ -1514,25 +1517,36 @@ fn emit_op(
             )
         }
         Op::NewInstance { dst, adt, fields } => {
-            wln!("let fields = if {} <= INLINE_FIELDS {{", fields.len());
-            wln!("    let mut data = [Val::Null; INLINE_FIELDS];");
-            for (i, f) in fields.iter().enumerate() {
-                wln!("    data[{i}] = rd(regs, {});", reg(*f));
-            }
-            wln!("    Fields::Inline {{ len: {}u8, data }}", fields.len());
-            wln!("}} else {{");
-            let fields = fields
+            let nfields = fields.len();
+            let field_exprs = fields
                 .iter()
                 .map(|f| format!("rd(regs, {})", reg(*f)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            wln!("    Fields::Spilled(vec![{fields}])");
+            wln!("let v = if ctx.is_unboxed_adt({}u32) && {nfields} <= INLINE_VALUE_FIELDS {{", adt.index());
+            wln!("    let vals = [{field_exprs}];");
+            wln!("    if let Some(inline) = InlineStruct::try_new({}u32, &vals) {{", adt.index());
+            wln!("        Val::InlineStruct(inline)");
+            wln!("    }} else {{");
+            wln!("        Val::Instance(ctx.new_instance({}u32, Fields::new(vals.to_vec())))", adt.index());
+            wln!("    }}");
+            wln!("}} else {{");
+            wln!("    let fields = if {nfields} <= INLINE_FIELDS {{");
+            wln!("        let mut data = [Val::Null; INLINE_FIELDS];");
+            for (i, f) in fields.iter().enumerate() {
+                wln!("        data[{i}] = rd(regs, {});", reg(*f));
+            }
+            wln!("        Fields::Inline {{ len: {nfields}u8, data }}");
+            wln!("    }} else {{");
+            wln!("        Fields::Spilled(vec![{field_exprs}])");
+            wln!("    }};");
+            wln!("    if ctx.in_region() {{");
+            wln!("        Val::RegionInstance(ctx.new_region_instance({}u32, fields))", adt.index());
+            wln!("    }} else {{");
+            wln!("        Val::Instance(ctx.new_instance({}u32, fields))", adt.index());
+            wln!("    }}");
             wln!("}};");
-            wln!(
-                "wr(regs, {}, Val::Instance(ctx.new_instance({}u32, fields))); code.ip = {next};",
-                reg(*dst),
-                adt.index()
-            );
+            wln!("wr(regs, {}, v); code.ip = {next};", reg(*dst));
         }
         Op::NewClosure {
             dst,
@@ -1631,6 +1645,8 @@ fn emit_op(
             wln!("}} else {{");
             wln!("    let v = match receiver {{");
             wln!("        Val::Instance(i) => i.0.borrow().fields[{slot}],");
+            wln!("        Val::InlineStruct(s) => s.get_field({slot}),");
+            wln!("        Val::RegionInstance(r) => match ctx.region_get_field(r, {slot}) {{ Ok(v) => v, Err(e) => {{ *io.op_ip = {offset}; return Err(e); }} }},");
             wln!("        Val::Array(a) => a.0.borrow()[{slot}],");
             wln!(
                 "        Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}"
@@ -1651,6 +1667,11 @@ fn emit_op(
             wln!("let value = rd(regs, {});", reg(*value));
             wln!("match receiver {{");
             wln!("    Val::Instance(i) => i.0.borrow_mut(&ctx).fields[{slot}] = value,");
+            wln!("    Val::InlineStruct(mut s) => {{");
+            wln!("        if !s.try_set_field({slot}, value) {{ *io.op_ip = {offset}; return Err(RtErr::Custom(\"non-scalar write to unboxed value struct\".into())); }}");
+            wln!("        wr(regs, {}, Val::InlineStruct(s));", reg(*receiver));
+            wln!("    }}");
+            wln!("    Val::RegionInstance(r) => if let Err(e) = ctx.region_set_field(r, {slot}, value) {{ *io.op_ip = {offset}; return Err(e); }},");
             wln!("    Val::Array(a) => a.0.borrow_mut(&ctx)[{slot}] = value,");
             wln!("    Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}");
             wln!(
@@ -1793,6 +1814,14 @@ fn emit_op(
                 tgt(default)
             );
             wln!("    }}");
+            wln!("    Val::InlineStruct(s) => {{");
+            wln!("        let idx = s.struct_id().wrapping_sub({base}u32) as usize;");
+            wln!(
+                "        if idx < {} {{ [{table_src}][idx] }} else {{ {} }}",
+                table.len(),
+                tgt(default)
+            );
+            wln!("    }}");
             wln!("    Val::Int(v) => {{");
             wln!("        let idx = v.wrapping_sub({base}i64);");
             wln!(
@@ -1846,7 +1875,7 @@ fn emit_op(
         }
         Op::CallPact { .. } => {
             // O(1) vtable dispatch via the interpreter's step fallback.
-            wln!("return step_fallback(thread, regs, code, ctx, strs, out, {offset});");
+            wln!("*io.op_ip = {offset}; code.ip = {offset}; return step(regs, code, ctx, strs, &thread.frames);");
         }
         Op::CallNative { dst, id, args } => {
             wln!("let mut args = SmallVec::<[Val; 8]>::new();");
@@ -1886,6 +1915,12 @@ fn emit_op(
         Op::TraceEdge { .. } => {}
         // no debugger reads a bcgen frame: the shadow copy is dropped
         Op::Shadow { .. } => {}
+        Op::EnterRegion {} => {
+            wln!("ctx.enter_region(); code.ip = {next};");
+        }
+        Op::ExitRegion {} => {
+            wln!("ctx.exit_region(); code.ip = {next};");
+        }
         Op::Raise { val } => {
             wln!("let err = rd(regs, {});", reg(*val));
             wln!("let rv = Val::Raised(Gc::new(ctx.mutation(), err));");
@@ -2014,8 +2049,9 @@ fn emit_op(
             // the interpreter's own test: a pact's arm may name a built-in
             // receiver (`int`, `str`, a list, a dict), not only a struct
             wln!(
-                "let m = val_is_instance(&rd(regs, {}), {}u32);",
+                "let m = match rd(regs, {}) {{ Val::RegionInstance(r) => ctx.region_struct_id(r) == Some({}u32), v => val_is_instance(&v, {}u32) }};",
                 reg(*src),
+                adt.index(),
                 adt.index()
             );
             sh.wr_shadow(&mut s, *dst, "Bool", "m");

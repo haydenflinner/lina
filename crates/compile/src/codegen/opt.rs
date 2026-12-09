@@ -149,7 +149,7 @@ pub(crate) fn optimize_body(
     // local holding a struct
     let t = times.now();
     for _ in 0..4 {
-        if !scalar_replace(body) {
+        if !scalar_replace(body, res) {
             break;
         }
     }
@@ -1123,6 +1123,8 @@ fn remap(inst: &Inst, im: &[InstId], lm: &[Local], bm: &[BlockId]) -> Inst {
         Inst::IsRaised(v) => Inst::IsRaised(i(v)),
         Inst::UnwrapRaised(v) => Inst::UnwrapRaised(i(v)),
         Inst::TraceEdge { callee } => Inst::TraceEdge { callee: *callee },
+        Inst::EnterRegion => Inst::EnterRegion,
+        Inst::ExitRegion => Inst::ExitRegion,
     }
 }
 
@@ -1347,7 +1349,7 @@ fn positions(body: &Body) -> Positions {
 /// the copy into another member. A local a parameter, a capture, an entry
 /// slot, or anything else can see keeps its object and its identity.
 /// Returns whether anything changed.
-fn scalar_replace(body: &mut Body) -> bool {
+fn scalar_replace(body: &mut Body, res: &Resolutions) -> bool {
     let users = users_of(body);
     let pos = positions(body);
     let dom = dominators(body);
@@ -1404,7 +1406,10 @@ fn scalar_replace(body: &mut Body) -> bool {
             root_adt.insert(l, (fields.len(), v));
         }
     }
-    // copies chain to a root through other copies; iterate until stable
+    // copies chain to a root through other copies; iterate until stable.
+    // Value structs (`is_value`) have copy-by-value semantics, so `let b = a`
+    // is an independent copy rather than a shared mutable alias and must NOT
+    // be folded into the same alias class.
     let mut changed = true;
     while changed {
         changed = false;
@@ -1419,8 +1424,14 @@ fn scalar_replace(body: &mut Body) -> bool {
                 && single_use(v)
                 && let Some(&r) = root_of.get(&src)
             {
-                root_of.insert(l, r);
-                changed = true;
+                let is_value = matches!(
+                    &body.instructions[root_adt[&r].1],
+                    Inst::NewInstance { adt, .. } if res.adts[*adt].is_value
+                );
+                if !is_value {
+                    root_of.insert(l, r);
+                    changed = true;
+                }
             }
         }
     }
@@ -1695,6 +1706,19 @@ fn promote_locals(
                         bad.insert(l);
                     }
                 }
+                // `SetField` on a `value struct` (`Val::InlineStruct`) writes back
+                // into the receiver's register with copy-by-value semantics, so any
+                // local mutated by `SetField` must keep its own register slot rather
+                // than aliasing a copied source register via SSA promotion.
+                Inst::SetField { receiver, .. } => {
+                    if let Inst::GetLocal(l) = body.instructions[*receiver]
+                        && let Some(ty) = ty_of(res, entry_locals, body, *receiver, 0)
+                        && let Some(aid) = adt_of_ty(&ty)
+                        && res.adts[aid].is_value
+                    {
+                        bad.insert(l);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1950,7 +1974,9 @@ fn map_operands(inst: &mut Inst, f: &dyn Fn(InstId) -> InstId) {
         | Inst::NewDict
         | Inst::RefBody(_)
         | Inst::Panic
-        | Inst::TraceEdge { .. } => {}
+        | Inst::TraceEdge { .. }
+        | Inst::EnterRegion
+        | Inst::ExitRegion => {}
         Inst::SetLocal(_, v) | Inst::SetEntry(_, v) | Inst::Shadow { value: v, .. } => *v = f(*v),
         Inst::BinOp { left, right, .. } => {
             *left = f(*left);

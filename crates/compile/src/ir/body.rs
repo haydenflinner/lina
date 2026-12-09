@@ -27,6 +27,7 @@ pub struct Body {
     pub(crate) current_block: BlockId,
     pub(crate) loop_stack: Vec<LoopCtx>,
     pub(crate) cleanup_scopes: Vec<InstId>,
+    pub(crate) region_depth: usize,
 
     #[cfg(feature = "logging")]
     pub(crate) block_names: HashMap<BlockId, String>,
@@ -47,6 +48,7 @@ impl Body {
             current_block: BlockId::ZERO,
             loop_stack: vec![],
             cleanup_scopes: vec![],
+            region_depth: 0,
             artifacts: HashMap::new(),
             shadows: HashMap::new(),
             kinds: HashMap::new(),

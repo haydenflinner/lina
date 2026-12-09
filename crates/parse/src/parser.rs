@@ -494,6 +494,8 @@ pub struct Parser<'s> {
     /// The axis a direction suffix tagged an expression with (`50.0px↑`), by
     /// the wrapper node -- see `direction_suffix`.
     directions: HashMap<NodeId, shared::units::Dim>,
+    /// Scoped arena blocks (`region r { ... }`), keyed by the block `Expr`'s `NodeId`.
+    region_blocks: HashMap<NodeId, String>,
     /// The source's per-page shadow table (`Lexer::shadow_table`) — an
     /// f-string interpolation sublexer takes its page's set.
     shadow: Vec<(usize, [bool; 3])>,
@@ -796,6 +798,7 @@ impl<'s> Parser<'s> {
             quantities: HashMap::new(),
             exact_literals: Default::default(),
             directions: HashMap::new(),
+            region_blocks: HashMap::new(),
             quantity_units: HashMap::new(),
             meta,
             hygiene: macros::Hygiene::default(),
@@ -920,6 +923,7 @@ impl<'s> Parser<'s> {
                 self.quantity_units,
                 self.exact_literals,
                 self.directions,
+                self.region_blocks,
             ),
             self.errors,
             self.check_names,
@@ -1306,6 +1310,13 @@ impl<'s> Parser<'s> {
                 self.end_item(&item);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
+            // `value struct Name { … }` — contextual unboxed value struct (also
+            // works under `pub value struct` and `#[value] struct`).
+            TokKind::Ident("value") if self.nth(1) == TokKind::Struct => {
+                let item = self.item();
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             // `multi fn f(a, b) { … }` declares a multiple-dispatch generic:
             // its own body is the fallback every unmatched call reaches.
             // Contextual like `notation`: only `multi fn` reads this way.
@@ -1499,6 +1510,14 @@ impl<'s> Parser<'s> {
                 args: vec!["async".to_string()],
             });
         }
+        if self.at(TokKind::Ident("value")) && self.nth(1) == TokKind::Struct {
+            let value_loc = self.next_location();
+            self.advance();
+            attrs.push(Attribute {
+                name: Ident::new("value", value_loc),
+                args: vec![],
+            });
+        }
         let has_tests = attrs.iter().any(|a| a.name.lexeme == "tests");
         if has_tests {
             if public {
@@ -1594,7 +1613,10 @@ impl<'s> Parser<'s> {
         let mut seen_grade = false;
         for attr in attrs {
             if !attr.args.is_empty()
-                && matches!(attr.name.lexeme.as_str(), "test" | "tests" | "scans" | "must_use")
+                && matches!(
+                    attr.name.lexeme.as_str(),
+                    "test" | "tests" | "scans" | "must_use" | "value"
+                )
             {
                 self.error(AttributeTakesNoArguments {
                     src: self.src(),
@@ -1788,6 +1810,16 @@ impl<'s> Parser<'s> {
                             src: self.src(),
                             at: attr.name.location.into(),
                             name: attr.name.lexeme.clone(),
+                        });
+                    }
+                }
+                "value" => {
+                    if !matches!(kind, ItemKind::Struct(_)) {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`#[value]` only applies to `struct` declarations".into(),
+                            label: "write `value struct Name { ... }` or `#[value] struct Name { ... }`".into(),
                         });
                     }
                 }
@@ -6541,6 +6573,16 @@ impl<'s> Parser<'s> {
                 let clo = self.closure();
                 return self.generator_call("__async", vec![clo], start);
             }
+            TokKind::Ident("region")
+                if matches!(self.nth(1), TokKind::Ident(_))
+                    && self.nth(2) == TokKind::LeftBrace =>
+            {
+                self.advance(); // `region`
+                let name = self.require_ident();
+                let block = self.block();
+                self.region_blocks.insert(block.id(), name.lexeme);
+                return block;
+            }
             TokKind::Pipe | TokKind::DoublePipe => return self.closure(),
             TokKind::Loop => return self.loop_expr(),
             TokKind::While => return self.while_expr(),
@@ -8000,8 +8042,49 @@ impl<'s> Parser<'s> {
         // a closure parameter's own annotation stops at `|`; anything nested
         // in brackets inside it may take a union again (`ungrouped`)
         let allow = !self.no_union;
-        self.nested(|p| union(p, allow))
-            .unwrap_or(Annotation::Poison(Poison))
+        let base = self
+            .nested(|p| union(p, allow))
+            .unwrap_or(Annotation::Poison(Poison));
+        if self.eat(TokKind::Use) {
+            let loc = self.next_location();
+            let grade = self.parse_grade_spec();
+            Annotation::Graded(Box::new(base), grade, loc)
+        } else {
+            base
+        }
+    }
+
+    /// Parse the grade spec after `use` in a graded type annotation:
+    /// `0`, `1`, `2`, `0..1`, `1..1`, `1..∞`, `0..∞`, `1..inf`, `linear`, `affine`,
+    /// `relevant`, `unrestricted`.
+    fn parse_grade_spec(&mut self) -> String {
+        let parse_atom = |p: &mut Parser| -> Option<String> {
+            match p.peek() {
+                TokKind::Int(n) => {
+                    p.advance();
+                    Some(n.to_string())
+                }
+                TokKind::Ident(s) => {
+                    let s = s.to_string();
+                    p.advance();
+                    Some(s)
+                }
+                _ => None,
+            }
+        };
+        let Some(first) = parse_atom(self) else {
+            self.expected("usage grade (e.g. `1`, `0..1`, `linear`, `affine`)");
+            return String::new();
+        };
+        if self.eat(TokKind::DoubleDot) {
+            let Some(second) = parse_atom(self) else {
+                self.expected("upper usage grade (e.g. `1`, `∞`, `inf`)");
+                return format!("{first}..");
+            };
+            format!("{first}..{second}")
+        } else {
+            first
+        }
     }
 
     /// Runs `f` with unions allowed again: inside brackets a `|` cannot be a
