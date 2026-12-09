@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 use std::{cell::RefCell, io::Read as _};
 
@@ -14,6 +14,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(arg);
     m.add(args);
     m.add(env);
+    m.add(envs);
     m.add(exit);
     m.add(stdin);
     m.add(pid);
@@ -53,6 +54,13 @@ fn args<'gc>(ctx: Ctx<'gc>) -> Vec<String> {
 #[effects(io)]
 fn env<'gc>(name: &str) -> Option<String> {
     std::env::var(name).ok()
+}
+
+/// Returns all UTF-8 environment variables of the current process as a dictionary.
+#[native]
+#[effects(io)]
+fn envs<'gc>() -> HashMap<String, String> {
+    std::env::vars().collect()
 }
 
 /// Ends the program immediately with the exit code `code`. Nothing after the call runs.

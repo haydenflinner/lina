@@ -22,11 +22,15 @@ fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
+pub(crate) fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    to_hex(&digest)
+}
+
 /// SHA-256 digest of the UTF-8 bytes of `text`, returned as 64 lowercase hex characters.
 #[native]
 fn sha256<'gc>(text: &str) -> String {
-    let digest = Sha256::digest(text.as_bytes());
-    to_hex(&digest)
+    sha256_bytes_hex(text.as_bytes())
 }
 
 /// RFC 2104 HMAC-SHA-256 of `msg` keyed by `key`, returned as 64 lowercase hex characters.
@@ -93,10 +97,7 @@ fn hex_decode<'gc>(hex: &str) -> Raisable<String> {
 
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Encodes the UTF-8 bytes of `text` using standard RFC 4648 base64 with `=` padding.
-#[native]
-fn base64_encode<'gc>(text: &str) -> String {
-    let bytes = text.as_bytes();
+pub(crate) fn encode_base64_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0];
@@ -117,6 +118,12 @@ fn base64_encode<'gc>(text: &str) -> String {
         }
     }
     out
+}
+
+/// Encodes the UTF-8 bytes of `text` using standard RFC 4648 base64 with `=` padding.
+#[native]
+fn base64_encode<'gc>(text: &str) -> String {
+    encode_base64_bytes(text.as_bytes())
 }
 
 /// Decodes standard RFC 4648 base64 into UTF-8 text. Raises on malformed input or invalid UTF-8.

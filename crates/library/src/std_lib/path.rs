@@ -7,12 +7,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use macros::{MimasStruct, native};
 use vm::conversion::{MimasType, Raisable};
 use vm::{BinOp, Ctx, RtErr, RtResult, Val, api::Api};
+
+use super::crypto::{encode_base64_bytes, sha256_bytes_hex};
 
 /// A filesystem path value (`std::Path`).
 ///
@@ -89,6 +92,12 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("is_dir", path_is_dir);
     api.add_method_named("read_text", path_read_text);
     api.add_method_named("write_text", path_write_text);
+    api.add_method_named("append_text", path_append_text);
+    api.add_method_named("copy_to", path_copy_to);
+    api.add_method_named("mtime_ms", path_mtime_ms);
+    api.add_method_named("size", path_size);
+    api.add_method_named("read_base64", path_read_base64);
+    api.add_method_named("sha256", path_sha256);
     api.add_method_named("mkdir", path_mkdir);
     api.add_method_named("remove", path_remove);
     api.add_method_named("list_dir", path_list_dir);
@@ -415,6 +424,88 @@ fn path_read_text(p: Path) -> Raisable<String> {
 #[effects(io)]
 fn path_write_text(p: Path, contents: &str) -> Raisable<()> {
     std::fs::write(&p.0, contents).into()
+}
+
+/// Appends UTF-8 `contents` to this path, creating the file if it does not exist.
+#[native]
+#[effects(io)]
+fn path_append_text(p: Path, contents: &str) -> Raisable<()> {
+    let inner = || -> Result<(), String> {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p.0)
+            .map_err(|e| format!("append_text {:?}: {e}", p.0))?;
+        f.write_all(contents.as_bytes())
+            .map_err(|e| format!("append_text {:?}: {e}", p.0))
+    };
+    inner().into()
+}
+
+/// Copies this file to `dest` (`Path` or `str`).
+#[native]
+#[effects(io)]
+fn path_copy_to<'gc>(ctx: Ctx<'gc>, p: Path, dest: Val<'gc>) -> Raisable<()> {
+    let inner = || -> Result<(), String> {
+        let dest_str = match Path::from_value(ctx, dest) {
+            Ok(dp) => dp.0,
+            Err(_) => match dest.as_str() {
+                Some(s) => s.as_str().to_string(),
+                None => return Err("copy_to expects a Path or str".into()),
+            },
+        };
+        std::fs::copy(&p.0, &dest_str)
+            .map(|_| ())
+            .map_err(|e| format!("copy_to {:?} -> {:?}: {e}", p.0, dest_str))
+    };
+    inner().into()
+}
+
+/// Returns this path's modification time in Unix epoch milliseconds.
+#[native]
+#[effects(io)]
+fn path_mtime_ms(p: Path) -> Raisable<i64> {
+    let inner = || -> Result<i64, String> {
+        let meta = std::fs::metadata(&p.0).map_err(|e| format!("mtime_ms {:?}: {e}", p.0))?;
+        let modified = meta
+            .modified()
+            .map_err(|e| format!("mtime_ms {:?}: {e}", p.0))?;
+        let dur = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Ok(dur.as_millis() as i64)
+    };
+    inner().into()
+}
+
+/// Returns this file's size in bytes.
+#[native]
+#[effects(io)]
+fn path_size(p: Path) -> Raisable<i64> {
+    std::fs::metadata(&p.0)
+        .map(|m| m.len() as i64)
+        .map_err(|e| format!("size {:?}: {e}", p.0))
+        .into()
+}
+
+/// Reads arbitrary binary file bytes at this path and returns standard RFC 4648 base64.
+#[native]
+#[effects(io)]
+fn path_read_base64(p: Path) -> Raisable<String> {
+    std::fs::read(&p.0)
+        .map(|bytes| encode_base64_bytes(&bytes))
+        .map_err(|e| format!("read_base64 {:?}: {e}", p.0))
+        .into()
+}
+
+/// Computes the lowercase-hex SHA-256 digest of the raw bytes of this file.
+#[native]
+#[effects(io)]
+fn path_sha256(p: Path) -> Raisable<String> {
+    std::fs::read(&p.0)
+        .map(|bytes| sha256_bytes_hex(&bytes))
+        .map_err(|e| format!("sha256 {:?}: {e}", p.0))
+        .into()
 }
 
 /// Creates this directory and any missing parent directories (`mkdir -p`).

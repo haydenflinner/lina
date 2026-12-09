@@ -422,3 +422,35 @@ test_run!(
         out == f"ok42|{canon}"
     }"# => "true"
 );
+
+test_run!(
+    path_append_copy_stat_base64_sha256_and_pid_helpers,
+    r#"{
+        use std::Path;
+        use std::process;
+        use std::sys;
+
+        let dir = Path::mkdtemp("mimas-polish-it-")!;
+        let f = dir / "data.txt";
+        f.write_text("ab")!;
+        f.append_text("c")!;
+        let dst = dir / "copy.txt";
+        f.copy_to(dst)!;
+        let sz = dst.size()!;
+        let mt = dst.mtime_ms()!;
+        let b64 = dst.read_base64()!;
+        let h = dst.sha256()!;
+        let self_alive = process::pid_alive(sys::pid());
+        let dead_alive = process::pid_alive(999999);
+        let envs = sys::envs();
+        let has_env = envs.len() > 0;
+        dir.remove()!;
+        sz == 3
+            && mt > 1700000000000
+            && b64 == "YWJj"
+            && h == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            && self_alive
+            && !dead_alive
+            && has_env
+    }"# => "true"
+);

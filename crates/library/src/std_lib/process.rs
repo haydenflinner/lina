@@ -23,6 +23,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         m.add(run_attached);
         m.add(spawn);
         m.add(poll_events);
+        m.add(kill_pid);
+        m.add(pid_alive);
     }
 
     // SpawnOpts builder methods
@@ -230,7 +232,7 @@ fn exit_status_from_std(status: std::process::ExitStatus) -> ExitStatus {
     ExitStatus { code, signal }
 }
 
-fn send_os_signal(pid: u32, sig: &str) -> Result<(), String> {
+fn send_os_signal_raw(pid: i64, sig: &str) -> Result<bool, String> {
     #[cfg(unix)]
     {
         let signum: libc::c_int = match sig.to_ascii_uppercase().as_str() {
@@ -248,19 +250,23 @@ fn send_os_signal(pid: u32, sig: &str) -> Result<(), String> {
         };
         let rc = unsafe { libc::kill(pid as libc::pid_t, signum) };
         if rc == 0 {
-            return Ok(());
+            return Ok(true);
         }
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(());
+            return Ok(false);
         }
         Err(format!("kill({pid}, {sig}): {err}"))
     }
     #[cfg(not(unix))]
     {
         let _ = (pid, sig);
-        Err("Child::kill is only supported on Unix targets".into())
+        Err("process signals are only supported on Unix targets".into())
     }
+}
+
+fn send_os_signal(pid: u32, sig: &str) -> Result<(), String> {
+    send_os_signal_raw(i64::from(pid), sig).map(|_| ())
 }
 
 fn spawn_line_reader<R: std::io::Read + Send + 'static>(
@@ -726,5 +732,36 @@ fn child_close_stdin<'gc>(ctx: Ctx<'gc>, child: Child) {
     let hub = ctx.fixture::<ProcessHub>();
     if let Some(entry) = hub.0.borrow_mut().children.get_mut(&child.id) {
         entry.stdin.take();
+    }
+}
+
+/// Sends a POSIX signal (default `"SIGTERM"`) to an arbitrary OS `pid` (negative `pid`
+/// signals a process group `-pid`). Returns `true` if delivered, `false` if the process
+/// does not exist (`ESRCH`), or raises on invalid signal / permission error.
+#[native]
+#[effects(io)]
+fn kill_pid(pid: i64, sig: Option<&str>) -> Raisable<bool> {
+    send_os_signal_raw(pid, sig.unwrap_or("SIGTERM")).into()
+}
+
+/// Returns `true` if an OS process with `pid` currently exists (`kill(pid, 0)`).
+#[native]
+#[effects(io)]
+fn pid_alive(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            return true;
+        }
+        let err = std::io::Error::last_os_error();
+        err.raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        false
     }
 }
