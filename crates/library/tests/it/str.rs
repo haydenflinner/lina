@@ -461,10 +461,15 @@ test_run!(
 
 test_run!(
     split_once_and_rsplit_once,
-    r#""host:port:extra".split_once(":")"# => r#"("host", "port:extra")"#,
-    r#""host:port:extra".rsplit_once(":")"# => r#"("host:port", "extra")"#,
+    r#""host:port:extra".split_once(":")"# => r#"["host", "port:extra"]"#,
+    r#""host:port:extra".rsplit_once(":")"# => r#"["host:port", "extra"]"#,
     r#""plain".split_once(":")"# => "null",
     r#""plain".rsplit_once(":")"# => "null",
-    r#""key=".split_once("=")"# => r#"("key", "")"#,
-    r#""=val".rsplit_once("=")"# => r#"("", "val")"#,
+    r#""key=".split_once("=")"# => r#"["key", ""]"#,
+    r#""=val".rsplit_once("=")"# => r#"["", "val"]"#,
+    r#"f"{"host:port:extra".split_once(":")}""# => r#""(\"host\", \"port:extra\")""#,
+    r#"f"{"host:port:extra".rsplit_once(":")}""# => r#""(\"host:port\", \"extra\")""#,
+    r#"f"{"plain".split_once(":")}""# => r#""null""#,
+    r#"{ let (a, b) = "host:port:extra".split_once(":")!; a + "|" + b }"# => r#""host|port:extra""#,
+    r#"{ let p = "host:port:extra".rsplit_once(":")!; p.0 + "|" + p.1 }"# => r#""host:port|extra""#,
 );
