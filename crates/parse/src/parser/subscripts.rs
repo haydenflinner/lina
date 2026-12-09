@@ -196,6 +196,7 @@ impl Parser<'_> {
                     type_params: vec![],
                     parameters,
                     wheres: vec![],
+                    ensures: vec![],
                     return_type: Some(return_type),
                     body,
                 };
@@ -237,7 +238,7 @@ impl Parser<'_> {
         {
             parameters.insert(0, Binding::new(self.ident_at("self", self.next_start())));
         }
-        let wheres = self.where_clause();
+        let (wheres, ensures) = self.contract_clauses();
         let saved = self.generator_type.replace(element.clone());
         let saved_place = self.generator_place.take();
         let body = self.block();
@@ -271,6 +272,7 @@ impl Parser<'_> {
             type_params,
             parameters,
             wheres,
+            ensures,
             return_type: Some(Annotation::Function(
                 vec![],
                 Box::new(Annotation::Option(Box::new(element))),

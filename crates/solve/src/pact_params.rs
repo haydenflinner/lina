@@ -253,6 +253,7 @@ impl Solver {
                     DecKind::Item {
                         defaults: vec![],
                         wheres: vec![],
+                        ensures: vec![],
                     },
                     Vis::Public,
                 )

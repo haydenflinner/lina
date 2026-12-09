@@ -385,10 +385,11 @@ pub(crate) fn effects_submission(
             "yield" => 1 << 3,
             "io" => 1 << 4,
             "time" => 1 << 5,
+            "inference" => 1 << 6,
             _ => {
                 return Err(syn::Error::new_spanned(
                     name,
-                    "unknown effect -- expected one of `doc`, `net`, `rng`, `yield`, `io`, `time`",
+                    "unknown effect -- expected one of `doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`",
                 ));
             }
         };

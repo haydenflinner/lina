@@ -20,12 +20,14 @@ fn main() {
             std::env::set_var("CLICOLOR_FORCE", "1");
         }
     }
+    let json = input.is_json();
     let status_code = match input.command {
-        Some(Commands::Check { path }) => check(path, input.color),
+        Some(Commands::Check { path }) => check(path, input.color, json),
         Some(Commands::Build { path }) => build(
             path,
             vec![],
             input.color,
+            json,
             false,
             input.dump_bytes,
             input.dump_ir,
@@ -39,6 +41,7 @@ fn main() {
             path,
             script_args,
             input.color,
+            json,
             true,
             input.dump_bytes,
             input.dump_ir,
@@ -49,10 +52,10 @@ fn main() {
     std::process::exit(status_code);
 }
 
-fn check(path: Option<PathBuf>, color: bool) -> i32 {
+fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
     let timer = std::time::Instant::now();
     let path = resolve_path(path);
-    let (_vm, summary) = match ice::catch("check", || build::solve(&path)) {
+    let (mut vm, summary) = match ice::catch("check", || build::solve(&path)) {
         Ok(s) => s,
         Err(report) => {
             report.emit();
@@ -60,6 +63,98 @@ fn check(path: Option<PathBuf>, color: bool) -> i32 {
         }
     };
     let total_duration = timer.elapsed();
+
+    // When static solve succeeded, also run pure `ensures` property-test checks under a
+    // tight op budget so `mimas check` catches counterexamples automatically.
+    let mut ensures_failures: Vec<(String, miette::Report)> = Vec::new();
+    let lines_parsed = summary.lines_parsed;
+    if !summary.had_errors() {
+        let warnings_saved = summary.warnings;
+        let errors_saved = summary.errors;
+        let io_saved = summary.io_errors;
+        let (stmts, solver, sources, intrinsics) = (
+            summary.stmts,
+            summary.solver,
+            summary.sources,
+            summary.intrinsics,
+        );
+        if let Ok(program) = ice::catch("ensures-check-compile", || {
+            let resolutions = solve::Resolutions::from(solver);
+            let mut ir = compile::Ir::new(resolutions, intrinsics);
+            ir.lower(&stmts);
+            compile::Compiler::new().compile(&mut ir)
+        }) && program.tests.iter().any(|n| n.starts_with("ensures "))
+        {
+            vm.load_program(program);
+            vm.set_sources(sources);
+            ensures_failures = vm.run_ensures_checks(500_000);
+        }
+        if json {
+            let mut diagnostics: Vec<shared::AgentDiagnostic> = Vec::new();
+            for e in &errors_saved {
+                diagnostics.push(solve::report_to_agent_diagnostic(e));
+            }
+            for (_name, e) in &ensures_failures {
+                diagnostics.push(runtime_report_to_agent_diagnostic(e));
+            }
+            for w in &warnings_saved {
+                diagnostics.push(solve::report_to_agent_diagnostic(w));
+            }
+            let error_count = errors_saved.len() + io_saved.len() + ensures_failures.len();
+            let report = shared::DiagnosticReport {
+                ok: error_count == 0,
+                error_count,
+                warning_count: warnings_saved.len(),
+                lines_parsed,
+                diagnostics,
+            };
+            println!("{}", report.to_json());
+            return i32::from(error_count > 0);
+        }
+        for w in &warnings_saved {
+            render::emit(w.as_ref(), color);
+        }
+        for (_name, e) in &ensures_failures {
+            render::emit(e.as_ref(), color);
+        }
+        let seperator = "-".repeat(50);
+        println!("{seperator}");
+        let count = ensures_failures.len();
+        println!(
+            "  {}",
+            format!(
+                "Found {} error{}.",
+                count.to_string().bright_red().bold(),
+                if count == 1 { "" } else { "s" },
+            )
+            .bold()
+        );
+        println!(
+            "  {}",
+            format!(
+                "Ran on {} lines in {}.",
+                lines_parsed.to_formatted_string(&Locale::en),
+                format_duration(total_duration),
+            )
+            .italic()
+            .bright_black()
+        );
+        println!("{seperator}");
+        return i32::from(count > 0);
+    }
+
+    if json {
+        println!(
+            "{}",
+            solve::reports_to_json(
+                &summary.errors,
+                &summary.warnings,
+                &summary.io_errors,
+                summary.lines_parsed,
+            )
+        );
+        return i32::from(summary.had_errors());
+    }
 
     emit_errors(&summary, color);
     emit_warnings(&summary, color);
@@ -266,6 +361,7 @@ fn build(
     path: Option<PathBuf>,
     script_args: Vec<String>,
     color: bool,
+    json: bool,
     execute: bool,
     disasm: bool,
     dump_ir: bool,
@@ -281,9 +377,23 @@ fn build(
             return ICE_EXIT_CODE;
         }
     };
-    emit_errors(&summary, color);
-    emit_warnings(&summary, color);
-    report_meta_errors(&summary);
+    if json && summary.had_errors() {
+        println!(
+            "{}",
+            solve::reports_to_json(
+                &summary.errors,
+                &summary.warnings,
+                &summary.io_errors,
+                summary.lines_parsed,
+            )
+        );
+        return 1;
+    }
+    if !json {
+        emit_errors(&summary, color);
+        emit_warnings(&summary, color);
+        report_meta_errors(&summary);
+    }
     if summary.had_errors() {
         return 1;
     }
@@ -341,7 +451,19 @@ fn build(
                 return ICE_EXIT_CODE;
             }
             Ok(Err(report)) => {
-                emit_runtime_error(&report, color);
+                if json {
+                    let diag = runtime_report_to_agent_diagnostic(&report);
+                    let envelope = shared::DiagnosticReport {
+                        ok: false,
+                        error_count: 1,
+                        warning_count: 0,
+                        lines_parsed: lines,
+                        diagnostics: vec![diag],
+                    };
+                    println!("{}", envelope.to_json());
+                } else {
+                    emit_runtime_error(&report, color);
+                }
                 return 1;
             }
             Ok(Ok((ops, checks))) => {
@@ -398,11 +520,21 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
     const SUBCOMMANDS: [&str; 8] = [
         "check", "build", "hash", "run", "link", "cpp", "fmt", "help",
     ];
-    if let Some(idx) = args.iter().skip(1).position(|a| !a.starts_with('-')) {
-        let idx = idx + 1;
-        if !SUBCOMMANDS.contains(&args[idx].as_str()) {
-            args.insert(idx, "run".to_string());
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--format" {
+            i += 2;
+            continue;
         }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if !SUBCOMMANDS.contains(&a) {
+            args.insert(i, "run".to_string());
+        }
+        break;
     }
     args
 }
@@ -413,6 +545,13 @@ fn resolve_path(path: Option<PathBuf>) -> PathBuf {
 
 fn emit_runtime_error(report: &miette::Report, color: bool) {
     render::emit(report.as_ref(), color);
+}
+
+fn runtime_report_to_agent_diagnostic(report: &miette::Report) -> shared::AgentDiagnostic {
+    if let Some(rt) = report.downcast_ref::<vm::LocatedRtErr>() {
+        return rt.to_agent_diagnostic();
+    }
+    solve::report_to_agent_diagnostic(report)
 }
 
 fn emit_errors(summary: &build::SolveSummary, color: bool) {

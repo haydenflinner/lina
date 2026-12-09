@@ -1,4 +1,5 @@
 pub mod dec;
+pub mod diag;
 mod fx;
 mod id;
 mod interner;
@@ -10,6 +11,7 @@ mod ty;
 pub mod units;
 pub mod weights;
 
+pub use diag::*;
 pub use fx::*;
 pub use id::*;
 pub use interner::*;

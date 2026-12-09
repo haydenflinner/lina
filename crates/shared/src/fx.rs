@@ -1,11 +1,13 @@
 //! Effect sets: what a mimas function may do beyond returning a value.
 //!
-//! `Fx` is a set over `{doc, net, rng, yield, io, time}` — the side-effect vocabulary a
-//! host can gate. The solver infers a function's set as the union of its callees; a
-//! `#[effects(...)]` attribute on a native declares its footprint. The [`Fx::UNAUDITED`]
-//! flag is orthogonal to the six: it means "a call whose effects nobody declared lives in
-//! this set," so the named effects are a floor, not a ceiling — a function can carry every
-//! flag *and* still be unaudited.
+//! `Fx` is a set over `{doc, net, rng, yield, io, time, inference}` — the side-effect vocabulary a
+//! host can gate. `Inference` is inspired by Vera (Alasdair Allan, https://veralang.dev/), making
+//! LLM / model calls an explicit tracked effect so pure code and `const` evaluation cannot invoke
+//! inference and tests can swap in deterministic offline replay handlers. The solver infers a
+//! function's set as the union of its callees; a `#[effects(...)]` attribute on a native declares
+//! its footprint. The [`Fx::UNAUDITED`] flag is orthogonal to the seven: it means "a call whose
+//! effects nobody declared lives in this set," so the named effects are a floor, not a ceiling — a
+//! function can carry every flag *and* still be unaudited.
 //!
 //! Gating reads straightforwardly: `page_fn.fits(Fx::RNG)` is true only when the function's
 //! whole footprint is randomness or less — an unaudited call inside it fails closed.
@@ -28,6 +30,10 @@ bitflags! {
         const IO = 1 << 4;
         /// Reads clocks or timers (`now`, `elapsed`).
         const TIME = 1 << 5;
+        /// Invokes a language model or structured inference host (`std::inference::*`).
+        /// Inspired by Vera (Alasdair Allan, https://veralang.dev/).
+        // r[impl mimas.fx.inference]
+        const INFERENCE = 1 << 6;
         /// Contains a call whose effects were never declared — the rest of the set is a
         /// lower bound, not a guarantee. Always set on top of [`Fx::ANY`] for an
         /// unannotated native.
@@ -43,7 +49,8 @@ impl Fx {
             | Fx::RNG.bits()
             | Fx::YIELD.bits()
             | Fx::IO.bits()
-            | Fx::TIME.bits(),
+            | Fx::TIME.bits()
+            | Fx::INFERENCE.bits(),
     );
 
     /// The set for a call nobody annotated: it might do anything, and the audit is
@@ -74,8 +81,8 @@ impl Fx {
         self.intersection(Fx::ANY)
     }
 
-    /// The name a `granting {…}` clause writes: the six effects, the
-    /// umbrella `any` (the six together), and `unaudited` — permission
+    /// The name a `granting {…}` or `needs {…}` clause writes: the seven effects, the
+    /// umbrella `any` (all seven together), and `unaudited` — permission
     /// for ungraded calls, not an effect itself.
     pub fn named(name: &str) -> Option<Fx> {
         Some(match name {
@@ -85,6 +92,7 @@ impl Fx {
             "yield" => Fx::YIELD,
             "io" => Fx::IO,
             "time" => Fx::TIME,
+            "inference" => Fx::INFERENCE,
             "any" => Fx::ANY,
             "unaudited" => Fx::UNAUDITED,
             _ => return None,
@@ -103,6 +111,7 @@ impl std::fmt::Display for Fx {
             (Fx::YIELD, "yield"),
             (Fx::IO, "io"),
             (Fx::TIME, "time"),
+            (Fx::INFERENCE, "inference"),
         ]
         .into_iter()
         .filter(|(bit, _)| self.contains(*bit))

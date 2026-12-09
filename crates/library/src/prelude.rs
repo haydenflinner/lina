@@ -38,6 +38,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(__shown);
     api.add(__shown_as);
     api.add(__contract_fail);
+    api.add(__ensures_fail);
+    api.add(__ensures_witness);
     api.add(__check_operand);
     api.add(__check_miss);
     api.add(__check_hit);
@@ -462,6 +464,44 @@ fn __contract_fail<'gc>(
         text = format!("{text}, got {}", ctx.to_string(got.0)?);
     }
     Err(RtErr::Contract(text))
+}
+
+#[native]
+#[effects()]
+/// Internal: records the active input counterexample witness while an `ensures`
+/// property-test check calls a function, so a trapping postcondition names both the
+/// failing inputs and the returned value.
+fn __ensures_witness<'gc>(ctx: Ctx<'gc>, witness: String) {
+    *ctx.fixture::<vm::fixtures::EnsuresWitness>()
+        .current
+        .borrow_mut() = witness;
+}
+
+#[native]
+#[effects()]
+/// Internal: raises [`RtErr::PostconditionFailed`] with `spec_ref` and backtrace when
+/// a non-discharged `ensures` postcondition fails at runtime (r[impl mimas.contract.ensures]).
+fn __ensures_fail<'gc>(
+    ctx: Ctx<'gc>,
+    fn_name: String,
+    predicate: String,
+    got: anon::T<'gc>,
+) -> Result<NeverReturn, RtErr> {
+    let got_text = ctx.to_string(got.0)?;
+    let witness_str = ctx
+        .fixture::<vm::fixtures::EnsuresWitness>()
+        .current
+        .borrow_mut()
+        .drain(..)
+        .collect::<String>();
+    let witness = (!witness_str.is_empty()).then_some(witness_str);
+    Err(RtErr::PostconditionFailed {
+        fn_name,
+        predicate,
+        got: got_text,
+        witness,
+        spec_ref: "mimas.contract.ensures",
+    })
 }
 
 #[native]

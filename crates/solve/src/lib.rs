@@ -66,6 +66,8 @@ mod exact_grades;
 mod grades;
 mod unions;
 pub use grades::{Use, UseInfo};
+pub mod diag_json;
+pub use diag_json::{report_to_agent_diagnostic, reports_to_json};
 pub mod errors;
 pub use errors::{Error, Result};
 
@@ -92,6 +94,7 @@ mod tests {
     mod solve_structs;
     mod solve_unions;
     mod solve_variables;
+    mod solve_vera;
 }
 
 mod subscripts;

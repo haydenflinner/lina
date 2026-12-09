@@ -992,3 +992,219 @@ impl DisplayShapes {
         })
     }
 }
+
+/// Active counterexample witness string while an auto-generated `ensures` property
+/// check is invoking a function. Read by `__ensures_fail` so a postcondition trap
+/// reports both the failing input arguments and the returned value.
+#[derive(Default)]
+pub struct EnsuresWitness {
+    pub current: RefCell<String>,
+}
+
+/// One structured inference request sent through `std::inference::*`.
+/// Inspired by Vera (Alasdair Allan, https://veralang.dev/).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceCall {
+    pub model: String,
+    pub prompt: String,
+    pub system: String,
+    pub schema: Option<String>,
+}
+
+/// One structured inference reply produced by either a deterministic offline
+/// replay handler or an installed host hook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceReply {
+    pub text: String,
+    pub model: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub from_replay: bool,
+}
+
+type InferenceHook = Box<dyn Fn(&InferenceCall) -> Result<String, String>>;
+
+#[derive(Default)]
+struct InferenceState {
+    queue: VecDeque<String>,
+    table: HashMap<String, String>,
+    recorded: Vec<InferenceCall>,
+}
+
+struct InferenceWithScope {
+    depth: usize,
+    saved: InferenceState,
+}
+
+/// Per-VM fixture backing the `Inference` effect (`Fx::INFERENCE`) and its
+/// deterministic offline replay handler (`with inference = ... { ... }` and
+/// `std::inference::replay_*`). Zero network calls happen unless a host explicitly
+/// registers a live hook via [`InferenceHost::set_host_hook`].
+// r[impl mimas.fx.inference]
+#[derive(Default)]
+pub struct InferenceHost {
+    state: RefCell<InferenceState>,
+    with: RefCell<Vec<InferenceWithScope>>,
+    hook: RefCell<Option<InferenceHook>>,
+}
+
+impl InferenceHost {
+    /// Install a live Rust host hook for non-replay inference calls.
+    pub fn set_host_hook<F>(&self, f: F)
+    where
+        F: Fn(&InferenceCall) -> Result<String, String> + 'static,
+    {
+        *self.hook.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Clear any live host hook.
+    pub fn clear_host_hook(&self) {
+        *self.hook.borrow_mut() = None;
+    }
+
+    /// Replace the active deterministic response queue (FIFO).
+    pub fn set_replay_queue(&self, items: VecDeque<String>) {
+        let mut s = self.state.borrow_mut();
+        s.queue = items;
+        s.table.clear();
+    }
+
+    /// Replace the active deterministic prompt -> response map.
+    pub fn set_replay_map(&self, table: HashMap<String, String>) {
+        let mut s = self.state.borrow_mut();
+        s.queue.clear();
+        s.table = table;
+    }
+
+    /// Clear the active replay queue, map, and transcript.
+    pub fn clear_replay(&self) {
+        let mut s = self.state.borrow_mut();
+        s.queue.clear();
+        s.table.clear();
+        s.recorded.clear();
+    }
+
+    /// Snapshot of all prompts recorded in the current scope.
+    pub fn recorded_prompts(&self) -> Vec<String> {
+        self.state
+            .borrow()
+            .recorded
+            .iter()
+            .map(|c| c.prompt.clone())
+            .collect()
+    }
+
+    /// `with inference = <spec>` install half: save current replay state keyed by `depth`
+    /// and install the scoped queue/table (or checkpoint when `keep_current` is true).
+    // r[impl mimas.fx.with] r[impl mimas.fx.inference]
+    pub fn push_with(
+        &self,
+        depth: usize,
+        queue: VecDeque<String>,
+        table: HashMap<String, String>,
+        checkpoint: bool,
+    ) {
+        let mut s = self.state.borrow_mut();
+        let saved = if checkpoint {
+            InferenceState {
+                queue: s.queue.clone(),
+                table: s.table.clone(),
+                recorded: s.recorded.clone(),
+            }
+        } else {
+            std::mem::replace(
+                &mut *s,
+                InferenceState {
+                    queue,
+                    table,
+                    recorded: Vec::new(),
+                },
+            )
+        };
+        self.with
+            .borrow_mut()
+            .push(InferenceWithScope { depth, saved });
+    }
+
+    /// `with inference` restore half: pop top scope and restore enclosing replay state.
+    pub fn pop_with(&self) {
+        if let Some(scope) = self.with.borrow_mut().pop() {
+            *self.state.borrow_mut() = scope.saved;
+        }
+    }
+
+    /// Restore any `with inference` scopes orphaned by an unwind past `depth`.
+    // r[impl mimas.fx.with.restore]
+    pub fn reconcile(&self, depth: usize) {
+        let saved = {
+            let mut with = self.with.borrow_mut();
+            let mut saved = None;
+            while with.last().is_some_and(|s| s.depth > depth) {
+                saved = with.pop();
+            }
+            saved
+        };
+        if let Some(scope) = saved {
+            *self.state.borrow_mut() = scope.saved;
+        }
+    }
+
+    /// Active `with inference` scope count (for unwind-safety tests).
+    pub fn with_scopes(&self) -> usize {
+        self.with.borrow().len()
+    }
+
+    /// Execute one structured inference request against:
+    /// 1. active replay queue (FIFO),
+    /// 2. active replay prompt map (exact key, then `"*"` wildcard fallback),
+    /// 3. installed host hook,
+    /// or fail closed with a clear offline error (never makes silent network calls).
+    pub fn invoke(&self, call: InferenceCall) -> Result<InferenceReply, String> {
+        let prompt_tokens = (call.prompt.split_whitespace().count()
+            + call.system.split_whitespace().count()) as i64;
+        {
+            let mut s = self.state.borrow_mut();
+            s.recorded.push(call.clone());
+            if let Some(text) = s.queue.pop_front() {
+                let completion_tokens = text.split_whitespace().count() as i64;
+                return Ok(InferenceReply {
+                    text,
+                    model: call.model,
+                    prompt_tokens,
+                    completion_tokens,
+                    from_replay: true,
+                });
+            }
+            if let Some(text) = s
+                .table
+                .get(&call.prompt)
+                .or_else(|| s.table.get("*"))
+                .cloned()
+            {
+                let completion_tokens = text.split_whitespace().count() as i64;
+                return Ok(InferenceReply {
+                    text,
+                    model: call.model,
+                    prompt_tokens,
+                    completion_tokens,
+                    from_replay: true,
+                });
+            }
+        }
+        if let Some(hook) = self.hook.borrow().as_ref() {
+            let text = hook(&call)?;
+            let completion_tokens = text.split_whitespace().count() as i64;
+            return Ok(InferenceReply {
+                text,
+                model: call.model,
+                prompt_tokens,
+                completion_tokens,
+                from_replay: false,
+            });
+        }
+        Err(format!(
+            "no `inference` handler installed for prompt `{}` — wrap in `with inference = [...] {{ ... }}`, call `std::inference::replay_responses(...)`, or register a host hook",
+            call.prompt
+        ))
+    }
+}

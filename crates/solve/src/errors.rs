@@ -1738,6 +1738,24 @@ pub struct WhereViolation {
     pub predicate: String,
 }
 
+/// A function's body provably violates one of its own `ensures` postconditions —
+/// const-folding or linear-interval analysis shows the postcondition cannot hold.
+// r[impl mimas.contract.ensures]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`ensures` postcondition cannot hold")]
+#[diagnostic(help(
+    "strengthen the `where` precondition, update the return expression, or adjust the `ensures` postcondition"
+))]
+pub struct EnsuresViolation {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("`{fn_name}` promises `{predicate}`, which is provably false ({detail})")]
+    pub at: SourceSpan,
+    pub fn_name: String,
+    pub predicate: String,
+    pub detail: String,
+}
+
 /// `push`/`pop`/`extend` on a `[T; n]` -- the type pins the length, so
 /// length-changing methods are rejected outright (in-place permutations like
 /// `sort` stay legal).

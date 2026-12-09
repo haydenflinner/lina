@@ -4509,6 +4509,30 @@ impl Solve for Function {
                 .map_err(|e| e.into_type_mismatch(solver, self.body.location()))?;
         }
 
+        // `ensures` postconditions solve in a child scope over the parameters plus
+        // `result` bound to the settled return type (r[impl mimas.contract.ensures]).
+        if !self.ensures.is_empty() {
+            let ret_ty = expected_ty.clone().normalized(solver);
+            solver.ribs.push_block();
+            let result_ident = parse::expr::Ident::new("result", self.name.location);
+            let result_node = NodeId::new();
+            solver.declare(&result_ident, result_node, ret_ty)?;
+            if let Some(&result_dec) = solver.node_decs.get(&result_node) {
+                solver.ensures_result_decs.insert(id, result_dec);
+            }
+            for e in &self.ensures {
+                e.fulfill_ty(Ty::Bool, solver)?;
+            }
+            solver.ribs.pop();
+            solver.check_fn_ensures(
+                &self.name.lexeme,
+                &self.parameters,
+                &self.wheres,
+                &self.ensures,
+                &self.body,
+            )?;
+        }
+
         solver.pop_type_params();
         solver.ribs.pop();
 

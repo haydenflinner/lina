@@ -126,6 +126,11 @@ pub struct Resolutions {
     /// Exprs whose array lengths the solver couldn't prove against a `[T; n]`
     /// contract -- emit wraps each in a runtime dim check (see `lens.rs`).
     pub len_checks: FxIndexMap<NodeId, Vec<Option<usize>>>,
+    /// Maps a `Function` AST node's `NodeId` to its synthetic `result` binding's `DecId`
+    /// when the function declares `ensures` postconditions.
+    pub ensures_result_decs: FxHashMap<NodeId, DecId>,
+    /// `Expr::id()` of each `ensures` predicate statically discharged at solve time.
+    pub discharged_ensures: rustc_hash::FxHashSet<NodeId>,
     /// `S::default()` calls the solver blessed: call node → the struct's adt.
     /// Emit lowers each to a `NewInstance` whose members are the types'
     /// defaults instead of a call.
@@ -133,6 +138,8 @@ pub struct Resolutions {
     /// The `__contract_fail` native's id, for contract-failure lowering at emit.
     /// `None` in embeddings that never installed the stdlib.
     pub contract_native: Option<NativeId>,
+    /// The `__ensures_fail` native's id, for postcondition-failure lowering at emit.
+    pub ensures_native: Option<NativeId>,
     /// The `echo` native's id: emit hands every top-level expression
     /// statement's value to it, so a host can show the value at its line.
     /// `None` without the stdlib — then nothing is emitted.
@@ -671,6 +678,12 @@ impl From<Solver> for Resolutions {
             .filter(|(id, _)| solver.dec_to_native.contains_key(id))
             .find(|(_, dec)| dec.name == "__contract_fail")
             .map(|(id, _)| solver.dec_to_native[&id].id);
+        let ensures_native = solver
+            .decs
+            .iter()
+            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
+            .find(|(_, dec)| dec.name == "__ensures_fail")
+            .map(|(id, _)| solver.dec_to_native[&id].id);
         let cleanup_natives = solver
             .decs
             .iter()
@@ -902,8 +915,11 @@ impl From<Solver> for Resolutions {
             inout_writebacks: solver.inout_writebacks,
             self_place_mints: solver.self_place_mints,
             len_checks: solver.len_checks,
+            ensures_result_decs: solver.ensures_result_decs,
+            discharged_ensures: solver.discharged_ensures,
             default_ctors: solver.default_ctors,
             contract_native,
+            ensures_native,
             echo_native,
             cleanup_natives,
             in_unit_native,

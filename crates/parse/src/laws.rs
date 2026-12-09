@@ -706,7 +706,16 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
             }
         }
     }
-    if laws.is_empty() {
+    let has_ensures = user.iter().any(|ast| {
+        ast.stmts().iter().any(|stmt| {
+            matches!(
+                stmt.kind(),
+                StmtKind::Item(item)
+                    if matches!(item.kind(), ItemKind::Function(f) if !f.ensures.is_empty())
+            )
+        })
+    });
+    if laws.is_empty() && !has_ensures {
         return out;
     }
 
@@ -968,6 +977,145 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
                     "fn __law_check_{k}_{here}() -> bool {{ {seed}{body}true }}\ncheck __law_check_{k}_{here}()\n",
                 ));
             }
+        }
+        // `ensures` postcondition property-test checks for top-level non-generic fns
+        // whose parameter types are generatable (r[impl mimas.contract.ensures]).
+        // Only emitted when stdlib/`Arbitrary` is installed (checks require `panic` and
+        // `__ensures_witness`). Pure fns only at runtime: compile::Ir skips any
+        // `__ensures_check_*` whose target function is effectful or whose ensures
+        // clauses were all statically discharged.
+        for stmt in ast.stmts() {
+            if arb.is_empty() {
+                break;
+            }
+            let StmtKind::Item(item) = stmt.kind() else { continue };
+            let ItemKind::Function(func) = item.kind() else { continue };
+            if func.ensures.is_empty()
+                || !func.type_params.is_empty()
+                || func.parameters.is_empty()
+                || func.parameters.len() > 3
+                || func.name.lexeme.starts_with("__")
+            {
+                continue;
+            }
+            let mut param_specs: Vec<(String, String, bool)> = Vec::new();
+            let mut all_ok = true;
+            for b in &func.parameters {
+                let Some(ident) = b.left.as_ident() else {
+                    all_ok = false;
+                    break;
+                };
+                if ident.is_receiver() {
+                    all_ok = false;
+                    break;
+                }
+                let Some(ann) = &b.annotation else {
+                    all_ok = false;
+                    break;
+                };
+                let ty = ann.to_string();
+                let (samples, is_gen) = match ty.as_str() {
+                    "int" => ("[0, 1, -1, 2, -2, 3, -3, 7, -7, 15, -15]".to_string(), false),
+                    "float" => ("[0.0, 1.0, -1.0, 0.5, -0.5, 2.5, -2.5]".to_string(), false),
+                    "bool" => ("[false, true]".to_string(), false),
+                    "str" => ("[\"\", \"a\", \"ab\", \"hello\"]".to_string(), false),
+                    _ if variants.contains_key(ty.as_str()) => (
+                        format!(
+                            "[{}]",
+                            variants[ty.as_str()]
+                                .iter()
+                                .map(|v| format!("{ty}::{v}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        false,
+                    ),
+                    _ if has_samples.contains(ty.as_str()) => (format!("{ty}::samples()"), false),
+                    _ if g.generatable(ann, &mut vec![], false) => {
+                        if g.samples_done.insert(ty.clone()) {
+                            let draw = if arb.contains(ty.as_str()) {
+                                format!("{ty}::gen({DRAW_SIZE})")
+                            } else {
+                                g.gen_needed.push(ty.clone());
+                                format!("__arb_gen_{ty}_{here}({DRAW_SIZE})")
+                            };
+                            helpers.push_str(&format!(
+                                "fn __arb_samples_{ty}_{here}() -> [{ty}] {{
+                                    let __ss: [{ty}] = [];
+                                    for __i in {DRAWS} {{ __ss.push({draw}); }}
+                                    __ss
+                                }}\n"
+                            ));
+                        }
+                        (format!("__arb_samples_{ty}_{here}()"), true)
+                    }
+                    _ => {
+                        all_ok = false;
+                        break;
+                    }
+                };
+                param_specs.push((ident.lexeme.clone(), samples, is_gen));
+            }
+            if !all_ok {
+                continue;
+            }
+            let k = names.len();
+            let fn_name = &func.name.lexeme;
+            let ensures_summary: String = func
+                .ensures
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            names.push(format!("ensures {fn_name}: {ensures_summary}"));
+
+            let any_gen = param_specs.iter().any(|(_, _, is_gen)| *is_gen);
+            let mut body = String::new();
+            for (i, (pname, samples, _)) in param_specs.iter().enumerate() {
+                body.push_str(&format!("let __es{i} = {samples}; "));
+                body.push_str(&format!("for {pname} in __es{i} {{ "));
+            }
+            let has_wheres = !func.wheres.is_empty();
+            if has_wheres {
+                let cond = func
+                    .wheres
+                    .iter()
+                    .map(|w| format!("({w})"))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                body.push_str(&format!("if {cond} {{ "));
+            }
+            let args = param_specs
+                .iter()
+                .map(|(p, _, _)| p.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let witness_fmt = param_specs
+                .iter()
+                .map(|(p, _, _)| format!("{p} = {{{p}}}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !arb.is_empty() {
+                body.push_str(&format!(
+                    "__ensures_witness(f\"{witness_fmt}\"); let __er = {fn_name}({args}); __ensures_witness(\"\"); "
+                ));
+            } else {
+                body.push_str(&format!("let __er = {fn_name}({args}); "));
+            }
+            if has_wheres {
+                body.push_str("} ");
+            }
+            for _ in &param_specs {
+                body.push_str("} ");
+            }
+            let seed = if any_gen {
+                format!("random::seed({}); ", 0x5EED_E450_u64.wrapping_add(k as u64))
+            } else {
+                String::new()
+            };
+            text.push_str(&format!(
+                "fn __ensures_check_{fn_name}_{k}_{here}() -> bool {{ {seed}{body}true }}\ncheck __ensures_check_{fn_name}_{k}_{here}()\n",
+            ));
         }
         g.drain(&mut helpers);
         text.push_str(&helpers);

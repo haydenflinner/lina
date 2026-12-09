@@ -1216,6 +1216,7 @@ stmt_test!(
         role: FnRole::Fn,
         type_params: vec![],
         wheres: vec![],
+        ensures: vec![],
         parameters: vec![Binding::new(ident!("self"))],
         return_type: None,
         body: block!(),
@@ -1270,6 +1271,7 @@ stmt_test!(
         role: FnRole::Multi,
         type_params: vec![],
         wheres: vec![],
+        ensures: vec![],
         parameters: vec![Binding::new(ident!("a")), Binding::new(ident!("b")),],
         return_type: None,
         body: block!(),
@@ -1285,6 +1287,7 @@ stmt_test!(
         role: FnRole::Method,
         type_params: vec![],
         wheres: vec![],
+        ensures: vec![],
         parameters: vec![
             Binding::new(ident!("a")).with_annotation(Annotation::Path(vec![
                 ident!("V"),
@@ -1377,6 +1380,7 @@ stmt_test!(
         role: FnRole::Fn,
         type_params: vec![ident!("T").into()],
         wheres: vec![],
+        ensures: vec![],
         parameters: vec![Binding::new(ident!("x")).with_annotation(Annotation::Ty(ident!("T")))],
         return_type: Some(Annotation::Ty(ident!("T"))),
         body: block!(),
@@ -1392,6 +1396,7 @@ stmt_test!(
         role: FnRole::Fn,
         type_params: vec![ident!("T").into(), ident!("U").into()],
         wheres: vec![],
+        ensures: vec![],
         parameters: vec![
             Binding::new(ident!("xs")).with_annotation(Annotation::Array(
                 Box::new(Annotation::Ty(ident!("T"))),
@@ -1645,4 +1650,55 @@ fn check_match_and_check_if_parse() {
             "{src}"
         );
     }
+}
+
+// r[verify mimas.contract.ensures]
+#[test]
+fn ensures_clauses_parse_with_and_without_where() {
+    let cases = [
+        ("fn abs(x: int) -> int ensures result >= 0 { x }", 0, 1),
+        (
+            "fn f(x: int) -> int where x > 0 ensures result >= 1, result <= 100 { x }",
+            1,
+            2,
+        ),
+        (
+            "fn g(x: int) -> int ensures result > x where x >= 0 { x + 1 }",
+            1,
+            1,
+        ),
+    ];
+    for (src, want_w, want_e) in cases {
+        let (ast, errors) = crate::tests::utils::parse(src);
+        assert!(errors.is_empty(), "{src}: {errors:?}");
+        let StmtKind::Item(item) = super::utils::file_stmts(&ast)[0].kind() else {
+            panic!("expected item for {src}");
+        };
+        let ItemKind::Function(f) = item.kind() else {
+            panic!("expected fn for {src}");
+        };
+        assert_eq!(f.wheres.len(), want_w, "{src}");
+        assert_eq!(f.ensures.len(), want_e, "{src}");
+    }
+}
+
+#[test]
+fn ensures_stays_ordinary_identifier_outside_fn_tail() {
+    for src in [
+        "let ensures = 42; ensures + 1;",
+        "fn ensures(x: int) -> int { x }\nensures(5);",
+    ] {
+        let (_ast, errors) = crate::tests::utils::parse(src);
+        assert!(errors.is_empty(), "{src}: {errors:?}");
+    }
+}
+
+// r[verify mimas.fx.inference]
+#[test]
+fn needs_and_with_accept_inference_effect() {
+    let (ast, errors) = crate::tests::utils::parse(
+        "needs { inference };\nlet out = with inference = [\"ok\"] { 1 };",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(super::utils::file_stmts(&ast).len(), 2);
 }

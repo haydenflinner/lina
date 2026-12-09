@@ -153,3 +153,122 @@ fn where_failure_renders_the_predicate_span() {
     assert!(rendered.contains("× where `n > 0` failed"), "{rendered}");
     assert!(rendered.contains("the contract fails here"), "{rendered}");
 }
+
+// --- `ensures` postconditions (Vera-inspired: static discharge, Arbitrary counterexample, runtime trap) ---
+
+test_run!(
+    ensures_discharged_abs_ok,
+    "fn my_abs(x: int) -> int ensures result >= 0 { if x < 0 { -x } else { x } }",
+    "my_abs(-7) + my_abs(3)" => "10"
+);
+
+test_run!(
+    ensures_with_where_and_early_return_ok,
+    "fn safe_step(x: int) -> int where x >= 0 ensures result >= 1 {
+        if x == 0 { return 1; }
+        x + 1
+    }",
+    "safe_step(0) + safe_step(4)" => "6"
+);
+
+// r[verify mimas.contract.ensures]
+#[test]
+fn ensures_runtime_trap_reports_backtrace_and_spec_ref() {
+    // Non-discharged postcondition that fails on an opaque negative input at runtime.
+    let src = r#"
+use std::math::Vec2;
+fn inner(x: int) -> int ensures result >= 0 {
+    x * 2
+}
+fn outer(x: int) -> int {
+    inner(x)
+}
+let neg = -Vec2::from_angle(0.0rad).x.to_int() - 3;
+outer(neg);
+"#;
+    let Err(err) = vm::Vm::execute(src, library::std) else {
+        panic!("expected postcondition runtime trap");
+    };
+    let rt = err
+        .0
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("fault should be LocatedRtErr");
+    assert_eq!(rt.spec_ref(), Some("mimas.contract.ensures"));
+    assert!(
+        rt.backtrace.len() >= 2,
+        "expected multi-frame backtrace, got {:?}",
+        rt.backtrace
+    );
+    let rendered = format!("{err:?}");
+    assert!(
+        rendered.contains("ensures `result >= 0` failed in `inner`"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("mimas.contract.ensures"), "{rendered}");
+    assert!(rendered.contains("outer"), "{rendered}");
+    let agent_diag = rt.to_agent_diagnostic();
+    assert_eq!(agent_diag.code, "R0302");
+    assert_eq!(agent_diag.spec_ref.as_deref(), Some("mimas.contract.ensures"));
+    assert!(agent_diag.rationale.contains("stack backtrace:"));
+}
+
+// r[verify mimas.contract.ensures]
+#[test]
+fn ensures_early_return_traps_on_violation() {
+    let src = r#"
+fn early_bad(x: int) -> int ensures result > 0 {
+    if x < 10 { return x - 5; }
+    x
+}
+early_bad(2);
+"#;
+    let Err(err) = vm::Vm::execute(src, library::std) else {
+        panic!("expected early return postcondition trap");
+    };
+    let rt = err
+        .0
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("fault should be LocatedRtErr");
+    assert_eq!(rt.spec_ref(), Some("mimas.contract.ensures"));
+    let rendered = format!("{err:?}");
+    assert!(rendered.contains("got -3"), "{rendered}");
+}
+
+// r[verify mimas.contract.ensures]
+#[test]
+fn ensures_arbitrary_property_check_finds_counterexample() {
+    // `twice(x)` is never called at top level, yet `run_ensures_checks` finds x = -1!
+    let src = r#"
+fn twice(x: int) -> int ensures result >= x {
+    x * 2
+}
+"#;
+    let mut vm = vm::Vm::new();
+    let library = vm.install_library(library::std);
+    let loaded = solve::load_files([("prop.mim", src)], &library);
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let stmts: Vec<_> = loaded
+        .shipped_asts
+        .iter()
+        .cloned()
+        .chain(loaded.asts.into_iter())
+        .flat_map(parse::Ast::unpack)
+        .collect();
+    let resolutions = solve::Resolutions::from(loaded.solver);
+    let mut ir = compile::Ir::new(
+        resolutions,
+        library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
+    );
+    ir.lower(&stmts);
+    let program = compile::Compiler::new().compile(&mut ir);
+    vm.load_program(program);
+    vm.set_sources(loaded.sources);
+    let failures = vm.run_ensures_checks(200_000);
+    assert_eq!(failures.len(), 1, "expected 1 ensures counterexample failure");
+    let msg = format!("{}", failures[0].1);
+    assert!(
+        msg.contains("counterexample (x = -1)"),
+        "expected minimal counterexample x = -1, got: {msg}"
+    );
+    assert!(msg.contains("got -2"), "{msg}");
+}

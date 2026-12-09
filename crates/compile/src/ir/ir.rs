@@ -16,6 +16,14 @@ use crate::{
 
 use super::{Body, BodyId, Inst, InstId, Local};
 
+/// Non-discharged `ensures` clauses attached to the function body currently being lowered.
+#[derive(Clone)]
+pub(crate) struct ActiveEnsures {
+    pub fn_name: String,
+    pub result_local: Local,
+    pub predicates: Vec<parse::Expr>,
+}
+
 pub struct Ir {
     pub bodies: IdVec<BodyId, Body>,
     pub str_interner: StrInterner,
@@ -49,6 +57,13 @@ pub struct Ir {
     /// `multi fn` dec → the synthesized dispatch trampoline `ref_body` hands
     /// out when the generic is used as a value. r[impl mimas.multi]
     pub(crate) multi_tramps: HashMap<DecId, BodyId>,
+    /// Active function's non-discharged `ensures` postconditions, lowered before every
+    /// explicit or tail `return`. Cleared across `in_body` so nested closures do not
+    /// inherit an enclosing function's postconditions.
+    pub(crate) active_ensures: Option<ActiveEnsures>,
+    /// Names of functions whose `ensures` postconditions were all statically discharged
+    /// at solve time (used to skip redundant synthetic `ensures` property tests).
+    pub(crate) discharged_ensures_fns: std::collections::HashSet<String>,
     /// The shapes f-string holes render by (`__shown(value, i)` names the
     /// `i`th), shipped on `Program::hole_shapes` (r[impl mimas.display.one]).
     pub hole_shapes: Vec<shared::units::Shape>,
@@ -99,6 +114,8 @@ impl Ir {
             test_bodies: std::collections::HashSet::new(),
             const_slots: HashMap::new(),
             multi_tramps: HashMap::new(),
+            active_ensures: None,
+            discharged_ensures_fns: std::collections::HashSet::new(),
             checkpoint_key: None,
             std_body_end: None,
             pact_slots: Vec::new(),
@@ -326,8 +343,10 @@ impl Ir {
 
     pub(crate) fn in_body<T>(&mut self, body: BodyId, emit: impl FnOnce(&mut Ir) -> T) -> T {
         self.body_stack.push(self.current_body);
+        let saved_ensures = self.active_ensures.take();
         self.current_body = body;
         let out = emit(self);
+        self.active_ensures = saved_ensures;
         self.current_body = self.body_stack.pop().unwrap();
         out
     }

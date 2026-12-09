@@ -947,10 +947,11 @@ impl Vm {
             let trace = state.fixtures.get::<crate::fixtures::Trace>();
             trace.reset_frames();
             trace.push_frame(u32::MAX, entry_body.index() as u32);
-            // the frames every `with rng` scope hung on are gone — restore
+            // the frames every `with rng` / `with inference` scope hung on are gone — restore
             // the state the outermost one saved
             // r[impl mimas.fx.with.restore]
             ctx.fixture::<crate::fixtures::Rng>().reconcile(0);
+            ctx.fixture::<crate::fixtures::InferenceHost>().reconcile(0);
         });
     }
 
@@ -4548,6 +4549,28 @@ impl Vm {
     /// faults is unwound by the call itself, so the globals stay for the
     /// next one. The thread resets to the entry frame after the last check,
     /// so a debug session starts at program entry.
+    /// Runs only auto-generated `ensures <fn>: ...` property-test checks (skipping
+    /// top-level user execution) under a per-check op budget, returning any failing
+    /// counterexample reports with full spans, backtraces, and `spec_ref`.
+    // r[impl mimas.contract.ensures]
+    pub fn run_ensures_checks(&mut self, op_budget: u64) -> Vec<(String, Error)> {
+        let names: Vec<String> = self
+            .tests
+            .iter()
+            .filter(|n| n.starts_with("ensures "))
+            .cloned()
+            .collect();
+        let mut failures = Vec::new();
+        for name in names {
+            self.set_op_budget(op_budget);
+            if let Err(err) = self.call_fn_result(&name) {
+                failures.push((name, err));
+                self.reset_to_entry();
+            }
+        }
+        failures
+    }
+
     pub fn run_tests(&mut self) -> Vec<TestResult> {
         // r[impl check.world]
         let names = self.tests.clone();

@@ -583,6 +583,12 @@ pub struct Solver {
     /// prove -- emit wraps each in a runtime dim check (see `lens.rs`).
     /// Surfaces on [`Resolutions::len_checks`](crate::Resolutions).
     pub(crate) len_checks: FxIndexMap<NodeId, Vec<Option<usize>>>,
+    /// Maps a `Function` AST node's `NodeId` to its synthetic `result` binding's `DecId`
+    /// when the function declares one or more `ensures` postconditions.
+    pub(crate) ensures_result_decs: FxHashMap<NodeId, DecId>,
+    /// `Expr::id()` of each `ensures` predicate statically discharged by const-folding
+    /// or linear-interval reasoning (`lens.rs`), so emit may elide the runtime check.
+    pub(crate) discharged_ensures: FxHashSet<NodeId>,
     /// `S::default()` calls the solver blessed: call node → the struct's adt.
     /// Emit lowers each to a `NewInstance` with every member set to its
     /// type's default rather than a call.
@@ -851,6 +857,8 @@ impl Solver {
             member_units: FxHashMap::default(),
             member_shapes: FxHashMap::default(),
             len_checks: FxIndexMap::default(),
+            ensures_result_decs: FxHashMap::default(),
+            discharged_ensures: FxHashSet::default(),
             default_ctors: FxIndexMap::default(),
             multis: FxHashMap::default(),
             multi_calls: FxIndexMap::default(),
@@ -1950,6 +1958,7 @@ impl Solver {
                         DecKind::Item {
                             defaults: vec![],
                             wheres: vec![],
+                            ensures: vec![],
                         },
                         Vis::Public,
                     ),
@@ -2160,6 +2169,7 @@ impl Solver {
             DecKind::Item {
                 defaults: vec![],
                 wheres: vec![],
+                ensures: vec![],
             },
             Vis::Public,
         );
@@ -2725,6 +2735,7 @@ impl Solver {
                         DecKind::Item {
                             defaults: vec![],
                             wheres: vec![],
+                            ensures: vec![],
                         },
                         Vis::Public,
                     );
@@ -2781,6 +2792,7 @@ impl Solver {
                         DecKind::Item {
                             defaults: vec![],
                             wheres: vec![],
+                            ensures: vec![],
                         },
                         Vis::Public,
                     );
@@ -6954,6 +6966,7 @@ impl Solver {
             DecKind::Item {
                 defaults: vec![],
                 wheres: vec![],
+                ensures: vec![],
             }
         };
         let dec_id = self.dec_id(ident, ty.clone(), kind, vis);

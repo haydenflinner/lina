@@ -606,6 +606,15 @@ impl<'s> Scoped<'s> {
         for wheres in &f.wheres {
             self.expr(wheres);
         }
+        // ensures share the params' scope plus the implicit `result` binding
+        if !f.ensures.is_empty() {
+            self.push();
+            self.bind(&parse::Ident::synthetic("result"));
+            for ensure in &f.ensures {
+                self.expr(ensure);
+            }
+            self.pop();
+        }
         self.expr(&f.body);
         self.pop();
     }

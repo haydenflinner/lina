@@ -33,6 +33,7 @@ mod group;
 mod hkt;
 mod impl_methods;
 mod incremental;
+mod inference;
 mod inout;
 mod iter_pact;
 mod pact_params;

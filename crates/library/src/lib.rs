@@ -34,6 +34,7 @@ mod std_lib {
     pub(crate) mod group;
     #[cfg(feature = "http")]
     pub(crate) mod http;
+    pub(crate) mod inference;
     pub(crate) mod interval;
     pub(crate) mod iso;
     pub(crate) mod math;
@@ -211,6 +212,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::fs::install(api);
     #[cfg(feature = "http")]
     std_lib::http::install(api);
+    std_lib::inference::install(api);
     std_lib::interval::install(api);
     std_lib::percent::install(api);
     std_lib::template::install(api);

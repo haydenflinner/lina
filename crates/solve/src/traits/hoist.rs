@@ -137,6 +137,7 @@ impl<'a> HoistCtx<'a> {
                     DecKind::Item {
                         defaults: vec![],
                         wheres: vec![],
+                        ensures: vec![],
                     }
                 };
 
@@ -846,6 +847,7 @@ impl Hoist for Pact {
                         DecKind::Item {
                             defaults: vec![],
                             wheres: vec![],
+                            ensures: vec![],
                         },
                         ctx.vis,
                     );
@@ -949,9 +951,11 @@ impl Hoist for Function {
             if let DecKind::Item {
                 defaults: slot,
                 wheres: where_slot,
+                ensures: ensures_slot,
             } = &mut ctx.solver.decs[dec].kind
             {
                 *where_slot = self.wheres.clone();
+                *ensures_slot = self.ensures.clone();
                 *slot = defaults;
             }
 
@@ -1022,6 +1026,7 @@ fn hoist_method(this: &Function, ctx: HoistCtx) -> Result<()> {
         DecKind::Item {
             defaults: vec![],
             wheres: this.wheres.clone(),
+            ensures: this.ensures.clone(),
         },
         ctx.vis,
     );

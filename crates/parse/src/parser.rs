@@ -2008,7 +2008,7 @@ impl<'s> Parser<'s> {
                 self.error(Expected {
                     src: self.src(),
                     at: name.location.into(),
-                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `any`, `unaudited`)",
+                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`, `any`, `unaudited`)",
                 });
             }
         }
@@ -2062,21 +2062,21 @@ impl<'s> Parser<'s> {
         }
         let body = self.block();
         match shared::Fx::named(&name.lexeme) {
-            Some(fx) if fx == shared::Fx::RNG => {}
+            Some(fx) if fx == shared::Fx::RNG || fx == shared::Fx::INFERENCE => {}
             Some(_) => self.error(Misdirection {
                 src: self.src(),
                 at: name.location.into(),
                 msg: format!(
-                    "`with` can't install `{}` yet — only `rng` has a scoped state",
+                    "`with` can't install `{}` yet — only `rng` and `inference` have scoped state",
                     name.lexeme
                 ),
-                label: "`with rng = …` is the working spelling".into(),
+                label: "`with rng = …` or `with inference = …` are the working spellings".into(),
             }),
             None => self.error(Misdirection {
                 src: self.src(),
                 at: name.location.into(),
                 msg: format!(
-                    "`{}` isn't an effect — `needs`/`granting` write `doc`, `net`, `rng`, `yield`, `io`, `time`",
+                    "`{}` isn't an effect — `needs`/`granting` write `doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`",
                     name.lexeme
                 ),
                 label: "the effect the `with` installs".into(),
@@ -2594,7 +2594,7 @@ impl<'s> Parser<'s> {
                 self.error(Expected {
                     src: self.src(),
                     at: grant.location.into(),
-                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `any`, `unaudited`)",
+                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`, `any`, `unaudited`)",
                 });
             }
         }
@@ -3291,6 +3291,7 @@ impl<'s> Parser<'s> {
             }])],
             parameters: bindings,
             wheres: vec![],
+            ensures: vec![],
             return_type: Some(Annotation::Kw(lex::TyKw::Bool)),
             body: closure.body,
         };
@@ -3416,6 +3417,7 @@ impl<'s> Parser<'s> {
                 type_params: vec![],
                 parameters: vec![Binding::new(id("self"))],
                 wheres: vec![],
+                ensures: vec![],
                 return_type: Some(Annotation::Kw(lex::TyKw::Str)),
                 body,
             }
@@ -3457,6 +3459,7 @@ impl<'s> Parser<'s> {
                 type_params: vec![],
                 parameters: vec![],
                 wheres: vec![],
+                ensures: vec![],
                 return_type: Some(annotation),
                 body,
             };
@@ -3525,7 +3528,7 @@ impl<'s> Parser<'s> {
                 label: "wrap optional values in a struct so null can mark exhaustion".into(),
             });
         }
-        let wheres = self.where_clause();
+        let (wheres, ensures) = self.contract_clauses();
         let saved = self.generator_type.replace(element.clone());
         let saved_place = self.generator_place.take();
         let body = self.block();
@@ -3557,6 +3560,7 @@ impl<'s> Parser<'s> {
             type_params,
             parameters,
             wheres,
+            ensures,
             return_type: Some(Annotation::Function(
                 vec![],
                 Box::new(Annotation::Option(Box::new(element))),
@@ -3767,6 +3771,7 @@ impl<'s> Parser<'s> {
             type_params: vec![],
             parameters: vec![Binding::new(id("self"))],
             wheres: vec![],
+            ensures: vec![],
             return_type: Some(Annotation::Ty(id(&head.lexeme))),
             body,
         };
@@ -3881,6 +3886,7 @@ impl<'s> Parser<'s> {
             type_params: vec![],
             parameters: vec![Binding::new(id("self"))],
             wheres: vec![],
+            ensures: vec![],
             return_type: Some(Annotation::Ty(id(&name.lexeme))),
             body,
         };
@@ -4264,7 +4270,7 @@ impl<'s> Parser<'s> {
         let outer = std::mem::take(&mut self.param_prologue);
         let (name, type_params, parameters, return_type) = self.function_sig(true, prefix);
         let prologue = std::mem::replace(&mut self.param_prologue, outer);
-        let wheres = self.where_clause();
+        let (wheres, ensures) = self.contract_clauses();
         let body = if self.at(TokKind::LeftBrace) {
             let shown = match prefix {
                 Some(p) => name.lexeme.strip_prefix(p).unwrap_or(&name.lexeme).to_string(),
@@ -4318,35 +4324,52 @@ impl<'s> Parser<'s> {
             type_params,
             parameters,
             wheres,
+            ensures,
             return_type,
             body,
         }
     }
 
-    /// An optional `where` clause on a `fn` declaration: a comma-separated run of bool
-    /// predicates over the parameters (`fn f(xs: [int]) where xs.len() > 2 { ... }`),
-    /// checked statically where provable and again on entry at runtime. `where` is a
-    /// word only in this position -- everywhere else it stays an ordinary identifier.
-    fn where_clause(&mut self) -> Vec<Expr> {
-        if !self.at(TokKind::Ident("where")) {
-            return vec![];
-        }
-        self.advance();
+    /// Optional `where` (precondition) and `ensures` (postcondition) clauses on a `fn`
+    /// declaration, accepted in either order before `{`:
+    /// `fn f(x: int) -> int where x > 0 ensures result >= x { ... }`.
+    /// Both words stay ordinary identifiers outside this signature-tail position.
+    // r[impl mimas.contract.where] r[impl mimas.contract.ensures]
+    pub(super) fn contract_clauses(&mut self) -> (Vec<Expr>, Vec<Expr>) {
         let mut wheres = vec![];
+        let mut ensures = vec![];
+        loop {
+            if self.at(TokKind::Ident("where")) {
+                wheres.extend(self.predicate_clause("where predicate"));
+            } else if self.at(TokKind::Ident("ensures")) {
+                ensures.extend(self.predicate_clause("ensures predicate"));
+            } else {
+                break;
+            }
+        }
+        (wheres, ensures)
+    }
+
+    /// Parses one `where` or `ensures` keyword followed by a comma-separated run of bool
+    /// predicates (`fn f(xs: [int]) where xs.len() > 2 ensures result >= 0 { ... }`).
+    fn predicate_clause(&mut self, what: &'static str) -> Vec<Expr> {
+        self.advance();
+        let mut preds = vec![];
         loop {
             // a `{` where a predicate should be is the function's body arriving early
             if self.at(TokKind::LeftBrace) || !self.peek().starts_expr() {
-                self.expected("where predicate");
+                self.expected(what);
                 break;
             }
-            // `where xs { }` -- like an `if` condition, a bare `{` is the body, not a
-            // struct literal tail on the predicate
-            wheres.push(self.struct_literals(false, Self::expr));
+            // `where xs { }` / `ensures result > 0 { }` -- like an `if` condition, a bare
+            // `{` is the body, not a struct literal tail on the predicate, and `Juxta::Off`
+            // keeps `where x > 0 ensures ...` from reading `0 ensures` as juxtaposition.
+            preds.push(self.with_juxta(Juxta::Off, |p| p.struct_literals(false, Self::expr)));
             if !self.eat(TokKind::Comma) {
                 break;
             }
         }
-        wheres
+        preds
     }
 
     fn closure(&mut self) -> Expr {

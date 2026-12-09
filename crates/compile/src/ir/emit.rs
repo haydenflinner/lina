@@ -189,9 +189,39 @@ impl Ir {
                     }
                     parse::ItemKind::Tests(tests) => {
                         for case in &tests.cases {
-                            ir.tests.push(case.name.lexeme.clone());
                             let dec = ir.node_dec(case.id);
                             let bid = ir.item_body_for(dec);
+                            // Synthetic `ensures <fn_name>: ...` property checks skip
+                            // functions whose postconditions were all statically discharged
+                            // or whose inferred effect footprint is non-pure (never fire
+                            // IO/Net/Inference during automatic property checks). Keep a
+                            // trivial `return true` body for `root.items` link integrity,
+                            // without registering it in `ir.tests`.
+                            let skip_ensures = case
+                                .name
+                                .lexeme
+                                .strip_prefix("ensures ")
+                                .and_then(|rest| rest.split(':').next().map(str::trim))
+                                .is_some_and(|target_fn| {
+                                    ir.discharged_ensures_fns.contains(target_fn)
+                                        || ir
+                                            .resolutions
+                                            .decs
+                                            .iter()
+                                            .find(|(_, d)| d.name == target_fn)
+                                            .and_then(|(dec_id, _)| {
+                                                ir.resolutions.fn_effects.get(&dec_id)
+                                            })
+                                            .is_some_and(|fx| !fx.is_pure())
+                                });
+                            if skip_ensures {
+                                ir.in_body(bid, |ir| {
+                                    let t = ir.current().constant(Constant::Bool(true));
+                                    ir.current().ret(t);
+                                });
+                                continue;
+                            }
+                            ir.tests.push(case.name.lexeme.clone());
                             ir.test_bodies.insert(bid);
                             ir.in_body(bid, |ir| ir.lower_fn_body(&[], &[], &case.expr));
                         }
@@ -305,8 +335,67 @@ impl Ir {
         let body_value = body.lower(self);
         if !self.is_terminated() {
             let value = body_value.unwrap_or_else(|| self.current().constant(Constant::Null));
+            self.emit_return_ensures(value);
             self.current().ret(value);
         }
+    }
+
+    /// Lower any active non-discharged `ensures` postconditions against return `value`,
+    /// storing `value` into the synthetic `result` local and trapping on failure.
+    // r[impl mimas.contract.ensures]
+    pub(crate) fn emit_return_ensures(&mut self, value: InstId) {
+        let Some(active) = self.active_ensures.clone() else {
+            return;
+        };
+        self.current().set_local(active.result_local, value);
+        for pred in &active.predicates {
+            self.with_loc(pred.location(), |ir| {
+                if let Some(cond) = pred.lower(ir) {
+                    ir.emit_ensures_check(cond, &active.fn_name, &format!("{pred}"), value);
+                }
+            });
+        }
+    }
+
+    /// `if !(cond) { __ensures_fail(fn_name, predicate, got) }` — falls back to
+    /// `__contract_fail` or `panic` in minimal embeddings without the full stdlib.
+    fn emit_ensures_check(&mut self, cond: InstId, fn_name: &str, predicate: &str, got: InstId) {
+        let ok = self.push_block("ensures_ok");
+        let fail = self.push_block("ensures_fail");
+        self.current().jump_if_false(cond, fail);
+        self.current().jump(ok);
+
+        self.target(fail);
+        match (
+            self.resolutions.ensures_native,
+            self.resolutions.contract_native,
+            self.resolutions.panic_native,
+        ) {
+            (Some(nid), _, _) => {
+                let fn_s = self.intern_str(fn_name);
+                let fn_c = self.current().constant(Constant::Str(fn_s));
+                let pred_s = self.intern_str(predicate);
+                let pred_c = self.current().constant(Constant::Str(pred_s));
+                self.current().call_native(nid, vec![fn_c, pred_c, got]);
+                self.current().panic();
+            }
+            (None, Some(nid), _) => {
+                let msg = self.intern_str(&format!("ensures `{predicate}` failed in `{fn_name}`"));
+                let msg_c = self.current().constant(Constant::Str(msg));
+                self.current().call_native(nid, vec![msg_c, got]);
+                self.current().panic();
+            }
+            (None, None, Some(nid)) => {
+                let msg = self.intern_str(&format!("ensures `{predicate}` failed in `{fn_name}`"));
+                let msg_c = self.current().constant(Constant::Str(msg));
+                self.current().call_native(nid, vec![msg_c]);
+                self.current().panic();
+            }
+            (None, None, None) => {
+                self.current().panic();
+            }
+        }
+        self.target(ok);
     }
 
     /// The function's contract prologue: `[T; n]` params re-assert their lengths
@@ -1934,7 +2023,27 @@ impl Emit for parse::Function {
     fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let dec = ir.node_dec(id);
         let bid = ir.item_body_for(dec);
+        let pending_ensures: Vec<parse::Expr> = self
+            .ensures
+            .iter()
+            .filter(|e| !ir.resolutions.discharged_ensures.contains(&e.id()))
+            .cloned()
+            .collect();
+        if !self.ensures.is_empty() && pending_ensures.is_empty() {
+            ir.discharged_ensures_fns.insert(self.name.lexeme.clone());
+        }
+        let result_dec = ir.resolutions.ensures_result_decs.get(&id).copied();
         ir.in_body(bid, |ir| {
+            if !pending_ensures.is_empty()
+                && let Some(rdec) = result_dec
+            {
+                let result_local = ir.local_for(rdec);
+                ir.active_ensures = Some(super::ActiveEnsures {
+                    fn_name: self.name.lexeme.clone(),
+                    result_local,
+                    predicates: pending_ensures,
+                });
+            }
             ir.lower_fn_body(&self.parameters, &self.wheres, &self.body)
         });
         None
@@ -2564,6 +2673,7 @@ impl Emit for Return {
             Some(expr) => expr.lower(ir)?,
             None => ir.current().constant(Constant::Null),
         };
+        ir.emit_return_ensures(value);
         ir.finish_cleanup_scopes(0);
         ir.current().ret(value);
         None

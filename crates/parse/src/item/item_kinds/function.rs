@@ -35,6 +35,13 @@ pub struct Function {
     /// `fn f(xs: [int]) where xs.len() > 2 { ... }` holds two here for `a, b` written
     /// comma-separated.
     pub wheres: Vec<Expr>,
+    /// `ensures` postcondition predicates between the signature and the body, each
+    /// binding `result` to the function's return value (inspired by Vera,
+    /// Alasdair Allan, https://veralang.dev/). Discharged statically where
+    /// decidable, checked with `Arbitrary` counterexamples when generatable, and
+    /// enforced by a runtime trap fallback otherwise.
+    // r[impl mimas.contract.ensures]
+    pub ensures: Vec<Expr>,
     /// The body of the function declaration.
     pub body: Expr,
     /// The type bound for the return.
@@ -56,6 +63,7 @@ impl Function {
             type_params: vec![],
             parameters,
             wheres: vec![],
+            ensures: vec![],
             body,
             return_type,
         }
@@ -93,13 +101,18 @@ impl std::fmt::Display for Function {
         } else {
             format!(" where {}", self.wheres.iter().join(", "))
         };
+        let ensures_str = if self.ensures.is_empty() {
+            String::new()
+        } else {
+            format!(" ensures {}", self.ensures.iter().join(", "))
+        };
         let keyword = match self.role {
             FnRole::Fn => "fn",
             FnRole::Multi => "multi fn",
             FnRole::Method => "method",
         };
         f.pad(&format!(
-            "{keyword} {}{generics}({param_str}){ret_str}{where_str} {}",
+            "{keyword} {}{generics}({param_str}){ret_str}{where_str}{ensures_str} {}",
             self.name, self.body
         ))
     }

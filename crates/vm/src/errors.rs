@@ -70,6 +70,35 @@ impl LocatedRtErr {
         }
         Some(out)
     }
+
+    /// Formal specification rule ID (`#r(...)` in `spec/chapters/*.lit`) governing this fault.
+    pub fn spec_ref(&self) -> Option<&'static str> {
+        self.kind.spec_ref()
+    }
+
+    /// Translate this runtime fault (with backtrace and `spec_ref`) into a structured
+    /// [`shared::AgentDiagnostic`] for `--json` / `--format json` output.
+    // r[impl mimas.diag.json] r[impl mimas.contract.ensures]
+    pub fn to_agent_diagnostic(&self) -> shared::AgentDiagnostic {
+        let span = shared::span_from_miette(self);
+        let code = self.kind.code().to_string();
+        let spec_ref = self.kind.spec_ref().map(str::to_string);
+        let mut rationale = self.kind.rationale();
+        if let Some(bt) = &self.backtrace_text {
+            rationale.push('\n');
+            rationale.push_str(bt);
+        }
+        let suggested_fix = self.kind.suggested_fix(span.clone());
+        shared::AgentDiagnostic {
+            code,
+            severity: "error".into(),
+            span,
+            message: self.kind.to_string(),
+            rationale,
+            spec_ref,
+            suggested_fix,
+        }
+    }
 }
 
 /// All possible runtime faults. Span-less by design -- `step()` doesn't have a span at the
@@ -165,6 +194,24 @@ pub enum RtErr {
     /// authored at emit, no `panic:`/`todo:`-style prefix.
     #[error("{0}")]
     Contract(String),
+
+    /// An `ensures` postcondition failed at function return (r[impl mimas.contract.ensures]).
+    /// Carries the function name, predicate text, actual returned value, optional
+    /// property-test counterexample witness, and formal `spec_ref`.
+    #[error(
+        "ensures `{predicate}` failed in `{fn_name}`{}, got {got} [spec: {spec_ref}]",
+        witness
+            .as_deref()
+            .map(|w| format!(" for counterexample ({w})"))
+            .unwrap_or_default()
+    )]
+    PostconditionFailed {
+        fn_name: String,
+        predicate: String,
+        got: String,
+        witness: Option<String>,
+        spec_ref: &'static str,
+    },
 }
 
 impl RtErr {
@@ -212,6 +259,91 @@ impl RtErr {
             Self::WrongArity { got, .. } => format!("this call passes {got}"),
             Self::InvalidArgument(_) | Self::Custom(_) => "here".to_string(),
             Self::Contract(_) => "the contract fails here".to_string(),
+            Self::PostconditionFailed { spec_ref, .. } => {
+                format!("the postcondition fails here ({spec_ref})")
+            }
+        }
+    }
+
+    /// Stable machine diagnostic code for runtime faults.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::PostconditionFailed { .. } => "R0302",
+            Self::Contract(_) => "R0301",
+            Self::DivByZero | Self::ModByZero => "R0101",
+            Self::IntegerOverflow => "R0102",
+            Self::IndexOutOfBounds => "R0103",
+            Self::UnwrappedNull | Self::UnwrappedRaised(_) => "R0104",
+            Self::OutOfFuel => "R0201",
+            Self::OutOfMemory { .. } | Self::TooLarge { .. } => "R0202",
+            Self::RecursionTooDeep { .. } => "R0203",
+            Self::MatchPanicReached => "R0105",
+            _ => "R0001",
+        }
+    }
+
+    /// Real `spec/chapters/*.lit` rule ID for this runtime fault.
+    pub fn spec_ref(&self) -> Option<&'static str> {
+        match self {
+            Self::PostconditionFailed { spec_ref, .. } => Some(spec_ref),
+            Self::Contract(_) => Some("mimas.contract.where"),
+            Self::IntegerOverflow => Some("mimas.int.checked"),
+            Self::DivByZero | Self::ModByZero => Some("mimas.num.div"),
+            Self::DisplayTooDeep => Some("mimas.display.cycle"),
+            Self::InvalidArgument(msg) if msg.contains("inference") => Some("mimas.fx.inference"),
+            _ => None,
+        }
+    }
+
+    fn rationale(&self) -> String {
+        match self {
+            Self::PostconditionFailed {
+                fn_name,
+                predicate,
+                got,
+                witness,
+                spec_ref,
+            } => {
+                let extra = witness
+                    .as_deref()
+                    .map(|w| format!(" on counterexample ({w})"))
+                    .unwrap_or_default();
+                format!(
+                    "`{fn_name}` returned `{got}`{extra}, violating its `ensures` postcondition `{predicate}` ({spec_ref})."
+                )
+            }
+            Self::Contract(msg) => {
+                format!("Runtime contract assertion failed: {msg}.")
+            }
+            Self::IntegerOverflow => {
+                "Mimas integer arithmetic is checked; overflow traps instead of silently wrapping."
+                    .into()
+            }
+            Self::DivByZero | Self::ModByZero => {
+                "Division or remainder by zero traps at runtime; guard the divisor with a `where` clause or check."
+                    .into()
+            }
+            other => other.to_string(),
+        }
+    }
+
+    fn suggested_fix(&self, span: Option<shared::SpanJson>) -> Option<shared::SuggestedFix> {
+        match self {
+            Self::PostconditionFailed {
+                fn_name, predicate, ..
+            } => Some(shared::SuggestedFix {
+                description: format!(
+                    "fix `{fn_name}`'s return value or add a `where` precondition so `{predicate}` always holds"
+                ),
+                replacement: String::new(),
+                span,
+            }),
+            Self::InvalidArgument(msg) if msg.contains("inference") => Some(shared::SuggestedFix {
+                description: "wrap the call in `with inference = [\"...\"] { ... }` or install a replay handler via `std::inference::replay_responses(...)`".into(),
+                replacement: String::new(),
+                span,
+            }),
+            _ => None,
         }
     }
 }

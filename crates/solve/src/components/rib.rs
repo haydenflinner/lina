@@ -513,6 +513,8 @@ pub enum DecKind {
         /// `where` predicates from the fn decl, in source order. Stored unevaluated --
         /// call sites re-derive provability against their own arguments.
         wheres: Vec<parse::Expr>,
+        /// `ensures` postcondition predicates from the fn decl, in source order.
+        ensures: Vec<parse::Expr>,
     },
     Constant(Option<parse::Literal>),
     Variant {
