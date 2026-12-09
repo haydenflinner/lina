@@ -79,13 +79,17 @@ serde = { version = "1", optional = true, features = ["derive"] }
 calamine = { version = "0.36.1", optional = true, features = ["chrono"] }
 rust_xlsxwriter = { version = "0.99.1", optional = true }
 ureq = { version = "3.4.2", optional = true }
+rusqlite = { version = "0.37", optional = true, features = ["bundled", "serialize"] }
+zstd = { version = "0.13", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [features]
-default = ["dataframe", "darkly", "xlsx", "parquet", "tensor", "http"]
+default = ["dataframe", "darkly", "xlsx", "parquet", "tensor", "http", "sqlite", "archive"]
 http = ["dep:ureq"]
+sqlite = ["dep:rusqlite"]
+archive = ["dep:zip", "dep:zstd"]
 dataframe = ["dep:polars", "dep:polars-io", "vm/dataframe"]
 darkly = ["dep:zip", "dep:serde", "vm/darkly"]
 xlsx = ["dataframe", "dep:calamine", "dep:rust_xlsxwriter"]

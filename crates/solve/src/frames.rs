@@ -1525,6 +1525,14 @@ impl Solver {
     /// `df.schema("…")` -- parse the spec, error against a closed receiver schema when it
     /// names a missing column, and record the schema on the call's result.
     fn apply_schema_spec(&mut self, id: NodeId, call: &Call, recv: &Expr, ty: Ty) -> Result<Ty> {
+        let inner = match &ty {
+            Ty::Result(inner) => inner.as_ref(),
+            other => other,
+        };
+        if !matches!(inner, Ty::Adt(a, _) | Ty::Identity(a, _) if self.adts[*a].name == "DataFrame")
+        {
+            return Ok(ty);
+        }
         let Some(spec) = Self::str_arg(call, 0) else {
             return Ok(ty);
         };

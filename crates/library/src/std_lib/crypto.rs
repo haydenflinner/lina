@@ -13,13 +13,34 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(constant_time_eq);
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+pub(crate) fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
+    let s = hex.trim();
+    if s.len() % 2 != 0 {
+        return Err(format!("hex_decode: odd length {}", s.len()));
+    }
+    let mut bytes = Vec::with_capacity(s.len() / 2);
+    let raw = s.as_bytes();
+    let val = |c: u8| -> Result<u8, String> {
+        match c {
+            b'0'..=b'9' => Ok(c - b'0'),
+            b'a'..=b'f' => Ok(c - b'a' + 10),
+            b'A'..=b'F' => Ok(c - b'A' + 10),
+            _ => Err(format!("hex_decode: invalid hex byte {:?}", c as char)),
+        }
+    };
+    for i in (0..raw.len()).step_by(2) {
+        bytes.push((val(raw[i])? << 4) | val(raw[i + 1])?);
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn sha256_bytes_hex(bytes: &[u8]) -> String {
@@ -73,23 +94,7 @@ fn hex_encode<'gc>(text: &str) -> String {
 #[native]
 fn hex_decode<'gc>(hex: &str) -> Raisable<String> {
     let inner = || -> Result<String, String> {
-        let s = hex.trim();
-        if s.len() % 2 != 0 {
-            return Err(format!("hex_decode: odd length {}", s.len()));
-        }
-        let mut bytes = Vec::with_capacity(s.len() / 2);
-        let raw = s.as_bytes();
-        let val = |c: u8| -> Result<u8, String> {
-            match c {
-                b'0'..=b'9' => Ok(c - b'0'),
-                b'a'..=b'f' => Ok(c - b'a' + 10),
-                b'A'..=b'F' => Ok(c - b'A' + 10),
-                _ => Err(format!("hex_decode: invalid hex byte {:?}", c as char)),
-            }
-        };
-        for i in (0..raw.len()).step_by(2) {
-            bytes.push((val(raw[i])? << 4) | val(raw[i + 1])?);
-        }
+        let bytes = decode_hex_bytes(hex)?;
         String::from_utf8(bytes).map_err(|e| format!("hex_decode: invalid utf-8: {e}"))
     };
     inner().into()
@@ -126,45 +131,53 @@ fn base64_encode<'gc>(text: &str) -> String {
     encode_base64_bytes(text.as_bytes())
 }
 
+pub(crate) fn decode_base64_bytes(b64: &str) -> Result<Vec<u8>, String> {
+    let mut clean = Vec::with_capacity(b64.len());
+    for &b in b64.as_bytes() {
+        if !b.is_ascii_whitespace() {
+            clean.push(b);
+        }
+    }
+    if clean.len() % 4 != 0 {
+        return Err(format!(
+            "base64_decode: length {} not a multiple of 4",
+            clean.len()
+        ));
+    }
+    let dec = |c: u8| -> Result<u8, String> {
+        match c {
+            b'A'..=b'Z' => Ok(c - b'A'),
+            b'a'..=b'z' => Ok(c - b'a' + 26),
+            b'0'..=b'9' => Ok(c - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("base64_decode: invalid char {:?}", c as char)),
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks(4) {
+        let a = dec(chunk[0])?;
+        let b = dec(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = dec(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = dec(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        } else if chunk[3] != b'=' {
+            return Err("base64_decode: malformed padding".into());
+        }
+    }
+    Ok(out)
+}
+
 /// Decodes standard RFC 4648 base64 into UTF-8 text. Raises on malformed input or invalid UTF-8.
 #[native]
 fn base64_decode<'gc>(b64: &str) -> Raisable<String> {
     let inner = || -> Result<String, String> {
-        let mut clean = Vec::with_capacity(b64.len());
-        for &b in b64.as_bytes() {
-            if !b.is_ascii_whitespace() {
-                clean.push(b);
-            }
-        }
-        if clean.len() % 4 != 0 {
-            return Err(format!("base64_decode: length {} not a multiple of 4", clean.len()));
-        }
-        let dec = |c: u8| -> Result<u8, String> {
-            match c {
-                b'A'..=b'Z' => Ok(c - b'A'),
-                b'a'..=b'z' => Ok(c - b'a' + 26),
-                b'0'..=b'9' => Ok(c - b'0' + 52),
-                b'+' => Ok(62),
-                b'/' => Ok(63),
-                _ => Err(format!("base64_decode: invalid char {:?}", c as char)),
-            }
-        };
-        let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-        for chunk in clean.chunks(4) {
-            let a = dec(chunk[0])?;
-            let b = dec(chunk[1])?;
-            out.push((a << 2) | (b >> 4));
-            if chunk[2] != b'=' {
-                let c = dec(chunk[2])?;
-                out.push((b << 4) | (c >> 2));
-                if chunk[3] != b'=' {
-                    let d = dec(chunk[3])?;
-                    out.push((c << 6) | d);
-                }
-            } else if chunk[3] != b'=' {
-                return Err("base64_decode: malformed padding".into());
-            }
-        }
+        let out = decode_base64_bytes(b64)?;
         String::from_utf8(out).map_err(|e| format!("base64_decode: invalid utf-8: {e}"))
     };
     inner().into()

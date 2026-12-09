@@ -21,6 +21,8 @@ mod methods {
 }
 
 mod std_lib {
+    #[cfg(feature = "archive")]
+    pub(crate) mod archive;
     pub(crate) mod colrow;
     pub(crate) mod crypto;
     #[cfg(feature = "darkly")]
@@ -42,7 +44,10 @@ mod std_lib {
     pub(crate) mod path;
     pub(crate) mod percent;
     pub(crate) mod process;
+    pub(crate) mod proto;
     pub(crate) mod regex;
+    #[cfg(feature = "sqlite")]
+    pub(crate) mod sqlite;
     pub(crate) mod sys;
     pub(crate) mod template;
     #[cfg(feature = "tensor")]
@@ -120,6 +125,9 @@ pub const PROTOCOLS_SRC: &str = include_str!("protocols.mim");
 pub const TEMPLATE_SRC: &str = include_str!("template.mim");
 /// `Show` impl on flat `std::Path`.
 pub const PATH_SRC: &str = include_str!("path.mim");
+/// `Show` impls on flat `std::Sqlite` and `std::sqlite::SqlValue`.
+#[cfg(feature = "sqlite")]
+pub const SQLITE_SRC: &str = include_str!("sqlite.mim");
 
 /// Exact forward-mode automatic differentiation (`Dual`, `autodiff`, `autodiff_grad`).
 pub const AUTODIFF_SRC: &str = include_str!("autodiff.mim");
@@ -166,6 +174,8 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::protocols>", PROTOCOLS_SRC);
     api.library.add_source("<std::template>", TEMPLATE_SRC);
     api.library.add_source("<std::path>", PATH_SRC);
+    #[cfg(feature = "sqlite")]
+    api.library.add_source("<std::sqlite>", SQLITE_SRC);
     api.library.add_source("<std::arb>", ARB_SRC);
     api.library.add_source("<std::group>", GROUP_SRC);
     api.library.add_source("<std::incremental>", INCREMENTAL_SRC);
@@ -209,7 +219,12 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::net::install(api);
     std_lib::parse::install(api);
     std_lib::process::install(api);
+    std_lib::proto::install(api);
     std_lib::regex::install(api);
+    #[cfg(feature = "archive")]
+    std_lib::archive::install(api);
+    #[cfg(feature = "sqlite")]
+    std_lib::sqlite::install(api);
     std_lib::sys::install(api);
     std_lib::time::install(api);
 }

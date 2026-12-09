@@ -90,6 +90,7 @@ mod std_dogfood;
 mod std_fs;
 mod std_nabla;
 mod std_pipelines;
+mod std_sqlite;
 mod std_supervisor;
 mod str;
 mod stream_fusion;

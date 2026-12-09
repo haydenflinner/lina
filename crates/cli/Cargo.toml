@@ -40,12 +40,14 @@ owo-colors = "4.3.0"
 # credential-less core interpreter, while the default preserves the historic
 # full CLI. This lets downstream builders select `dataframe` without also
 # paying for tensor/xlsx/parquet payload closures.
-default = ["dataframe", "darkly", "xlsx", "parquet", "tensor", "http"]
+default = ["dataframe", "darkly", "xlsx", "parquet", "tensor", "http", "sqlite", "archive"]
 dataframe = ["vm/dataframe", "library/dataframe"]
 darkly = ["vm/darkly", "library/darkly"]
 xlsx = ["library/xlsx"]
 parquet = ["library/parquet"]
 tensor = ["vm/tensor", "library/tensor"]
 http = ["library/http"]
+sqlite = ["library/sqlite"]
+archive = ["library/archive"]
 logging = ["solve/logging"]
 op-count = ["vm/op-count"]

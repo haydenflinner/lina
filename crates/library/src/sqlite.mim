@@ -1,0 +1,16 @@
+// `Show` protocols on flat `std::Sqlite` and `std::sqlite::SqlValue`.
+use std::Sqlite;
+use std::sqlite::SqlValue;
+
+impl Show for Sqlite {
+    fn show(self) -> str {
+        let mode = if self.is_read_only() { "ro" } else { "rw" };
+        f"Sqlite({mode}, {self.path()})"
+    }
+}
+
+impl Show for SqlValue {
+    fn show(self) -> str {
+        self.to_string()
+    }
+}
