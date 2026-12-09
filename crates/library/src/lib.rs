@@ -22,6 +22,7 @@ mod methods {
 
 mod std_lib {
     pub(crate) mod colrow;
+    pub(crate) mod crypto;
     #[cfg(feature = "darkly")]
     pub(crate) mod darkly;
     #[cfg(feature = "dataframe")]
@@ -29,6 +30,8 @@ mod std_lib {
     pub(crate) mod debug;
     pub(crate) mod fs;
     pub(crate) mod group;
+    #[cfg(feature = "http")]
+    pub(crate) mod http;
     pub(crate) mod interval;
     pub(crate) mod iso;
     pub(crate) mod math;
@@ -37,6 +40,7 @@ mod std_lib {
     pub(crate) mod parse;
     pub(crate) mod percent;
     pub(crate) mod process;
+    pub(crate) mod regex;
     pub(crate) mod sys;
     pub(crate) mod template;
     #[cfg(feature = "tensor")]
@@ -177,8 +181,11 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     #[cfg(feature = "darkly")]
     std_lib::darkly::install(api);
     std_lib::colrow::install(api);
+    std_lib::crypto::install(api);
     std_lib::debug::install(api);
     std_lib::fs::install(api);
+    #[cfg(feature = "http")]
+    std_lib::http::install(api);
     std_lib::interval::install(api);
     std_lib::percent::install(api);
     std_lib::template::install(api);
@@ -186,6 +193,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::math::install(api);
     std_lib::parse::install(api);
     std_lib::process::install(api);
+    std_lib::regex::install(api);
     std_lib::sys::install(api);
 }
 

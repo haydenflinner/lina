@@ -10,6 +10,7 @@ use vm::{
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::sys");
     m.add(arg);
+    m.add(args);
     m.add(env);
     m.add(exit);
     m.add(stdin);
@@ -31,6 +32,14 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 #[effects(io)]
 fn arg<'gc>(ctx: Ctx<'gc>, index: usize) -> Option<String> {
     ctx.fixture::<ScriptArgs>().get(index)
+}
+
+/// Returns all command-line arguments passed after the script path (indices `1..`) as a list of
+/// strings. Returns `[]` when no arguments were supplied.
+#[native]
+#[effects(io)]
+fn args<'gc>(ctx: Ctx<'gc>) -> Vec<String> {
+    ctx.fixture::<ScriptArgs>().tail()
 }
 
 /// Returns the environment variable `name`, or `null` if it is unset or not valid UTF-8.
@@ -113,5 +122,14 @@ impl ScriptArgs {
 
     fn get(&self, idx: usize) -> Option<String> {
         self.0.borrow().get(idx).cloned()
+    }
+
+    fn tail(&self) -> Vec<String> {
+        let borrow = self.0.borrow();
+        if borrow.len() <= 1 {
+            Vec::new()
+        } else {
+            borrow[1..].to_vec()
+        }
     }
 }
