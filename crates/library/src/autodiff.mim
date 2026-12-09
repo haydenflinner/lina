@@ -1,0 +1,80 @@
+/// Exact forward-mode automatic differentiation via Dual numbers (`Dual { val, d }`).
+/// Shipped with std so any Mimas function can compute machine-precision derivatives
+/// `grad(f, x)` and multi-variable gradients `grad_vec(f, xs)` on both native and WASM.
+
+struct Dual {
+    val: float,
+    d: float,
+}
+
+fn dual(val: float, d: float) -> Dual { Dual { val, d } }
+fn dvar(val: float) -> Dual { Dual { val, d = 1.0 } }
+fn dconst(val: float) -> Dual { Dual { val, d = 0.0 } }
+
+impl Add for Dual {
+    type Out = Dual;
+    fn add(self, o: Dual) -> Dual { Dual { val = self.val + o.val, d = self.d + o.d } }
+}
+
+impl Sub for Dual {
+    type Out = Dual;
+    fn sub(self, o: Dual) -> Dual { Dual { val = self.val - o.val, d = self.d - o.d } }
+}
+
+impl Mul for Dual {
+    type Out = Dual;
+    fn mul(self, o: Dual) -> Dual {
+        Dual { val = self.val * o.val, d = self.d * o.val + self.val * o.d }
+    }
+}
+
+impl Div for Dual {
+    type Out = Dual;
+    fn div(self, o: Dual) -> Dual {
+        Dual {
+            val = self.val / o.val,
+            d = (self.d * o.val - self.val * o.d) / (o.val * o.val),
+        }
+    }
+}
+
+impl Neg for Dual {
+    type Out = Dual;
+    fn neg(self) -> Dual { Dual { val = -self.val, d = -self.d } }
+}
+
+impl Dual {
+    fn sin(self) -> Dual { Dual { val = self.val.sin(), d = self.val.cos() * self.d } }
+    fn cos(self) -> Dual { Dual { val = self.val.cos(), d = -self.val.sin() * self.d } }
+    fn exp(self) -> Dual {
+        let e = self.val.exp();
+        Dual { val = e, d = e * self.d }
+    }
+    fn ln(self) -> Dual { Dual { val = self.val.ln(), d = self.d / self.val } }
+    fn sqrt(self) -> Dual {
+        let s = self.val.sqrt();
+        Dual { val = s, d = self.d / (2.0 * s) }
+    }
+    fn sq(self) -> Dual { self * self }
+    fn scale(self, k: float) -> Dual { Dual { val = self.val * k, d = self.d * k } }
+    fn shift(self, k: float) -> Dual { Dual { val = self.val + k, d = self.d } }
+}
+
+/// Exact derivative `f'(x)` via forward-mode Dual evaluation.
+fn autodiff(f: (Dual) -> Dual, x: float) -> float {
+    f(dvar(x)).d
+}
+
+/// Exact gradient `∇f(xs)` of a scalar function `f: ([Dual]) -> Dual` via forward-mode sweeps.
+fn autodiff_grad(f: ([Dual]) -> Dual, xs: [float]) -> [float] {
+    let n = xs.len();
+    let out: [float] = [];
+    for k in 0 .. n {
+        let seed: [Dual] = [];
+        for i in 0 .. n {
+            seed.push(Dual { val = xs[i], d = if i == k { 1.0 } else { 0.0 } });
+        }
+        out.push(f(seed).d);
+    }
+    out
+}

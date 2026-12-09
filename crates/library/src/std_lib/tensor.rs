@@ -95,6 +95,15 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(round);
     api.add_method(sign);
     api.add_method(erf);
+    // Vector-calculus (∇) & spectral (FFT) operators on N-D Tensors
+    api.add_method(differentiate);
+    api.add_method(diff);
+    api.add_method(grad_mag);
+    api.add_method(laplacian);
+    api.add_method(div);
+    api.add_method(fft);
+    api.add_method(ifft);
+    api.add_method(spectrum);
     // The order-sensitive ops ride `AscDesc`, not a bare bool — shipped as
     // library source so `Tensor` (registered above) resolves.
     // r[impl mimas.std.order-tensor]
@@ -715,4 +724,324 @@ fn to_list<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Result<Val<'gc>, vm::RtErr
 #[native]
 fn item(t: vm::Tensor) -> Raisable<f64> {
     bt::item(&t.inner()).into()
+}
+
+// -- Vector-calculus (∇, Laplacian, Divergence) & Spectral (FFT) --------------
+
+fn strides_of(dims: &[usize]) -> Vec<usize> {
+    let mut s = vec![1usize; dims.len()];
+    for i in (0..dims.len().saturating_sub(1)).rev() {
+        s[i] = s[i + 1] * dims[i + 1];
+    }
+    s
+}
+
+/// Central finite difference along `axis` (one-sided at edges, 0 when len <= 1).
+fn diff_axis(flat: &[f32], dims: &[usize], axis: usize) -> Vec<f32> {
+    let n_total = flat.len();
+    let mut out = vec![0.0f32; n_total];
+    let len = dims[axis];
+    if len <= 1 {
+        return out;
+    }
+    let strides = strides_of(dims);
+    let stride = strides[axis];
+    let outer_block = stride * len;
+    for idx in 0..n_total {
+        let pos = (idx % outer_block) / stride;
+        let v = if pos == 0 {
+            flat[idx + stride] - flat[idx]
+        } else if pos + 1 == len {
+            flat[idx] - flat[idx - stride]
+        } else {
+            0.5 * (flat[idx + stride] - flat[idx - stride])
+        };
+        out[idx] = v;
+    }
+    out
+}
+
+/// `∇ t` / `t.differentiate()` -- discrete spatial gradient of an N-D tensor.
+/// For 1D `[n]`, returns `[n]` (`∂t/∂x`). For rank `R >= 2` `[d0, d1, ...]`,
+/// returns `[R, d0, d1, ...]` whose slice `k` is `∂t/∂x_k`.
+#[native]
+fn differentiate<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Result<vm::Tensor<'gc>, vm::RtErr> {
+    let (flat, dims) = bt::to_flat(&t.inner()).map_err(vm::RtErr::Custom)?;
+    if dims.is_empty() {
+        let p = bt::from_flat(vec![0.0f32], &[]).map_err(vm::RtErr::Custom)?;
+        return Ok(ctx.new_tensor(p));
+    }
+    if dims.len() == 1 {
+        let g = diff_axis(&flat, &dims, 0);
+        let p = bt::from_flat(g, &dims).map_err(vm::RtErr::Custom)?;
+        return Ok(ctx.new_tensor(p));
+    }
+    let mut out = Vec::with_capacity(dims.len() * flat.len());
+    for axis in 0..dims.len() {
+        out.extend_from_slice(&diff_axis(&flat, &dims, axis));
+    }
+    let mut out_dims = Vec::with_capacity(dims.len() + 1);
+    out_dims.push(dims.len());
+    out_dims.extend_from_slice(&dims);
+    let p = bt::from_flat(out, &out_dims).map_err(vm::RtErr::Custom)?;
+    Ok(ctx.new_tensor(p))
+}
+
+/// `t.diff(dim)` -- central finite difference along axis `dim` (same shape as `t`).
+#[native]
+fn diff<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>, dim: i64) -> Raisable<vm::Tensor<'gc>> {
+    let inner = || -> Result<bt::Prim, String> {
+        let (flat, dims) = bt::to_flat(&t.inner())?;
+        let d = dim as usize;
+        if dim < 0 || d >= dims.len() {
+            return Err(format!("diff: dim {dim} out of range for rank {}", dims.len()));
+        }
+        let g = diff_axis(&flat, &dims, d);
+        bt::from_flat(g, &dims)
+    };
+    wrap(ctx, inner())
+}
+
+/// `t.grad_mag()` -- Euclidean gradient magnitude `‖∇ t‖₂` (same shape as `t`).
+#[native]
+fn grad_mag<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Result<vm::Tensor<'gc>, vm::RtErr> {
+    let (flat, dims) = bt::to_flat(&t.inner()).map_err(vm::RtErr::Custom)?;
+    let mut acc = vec![0.0f32; flat.len()];
+    for axis in 0..dims.len() {
+        let g = diff_axis(&flat, &dims, axis);
+        for i in 0..flat.len() {
+            acc[i] += g[i] * g[i];
+        }
+    }
+    for v in &mut acc {
+        *v = v.sqrt();
+    }
+    let p = bt::from_flat(acc, &dims).map_err(vm::RtErr::Custom)?;
+    Ok(ctx.new_tensor(p))
+}
+
+/// `t.laplacian()` -- N-D discrete Laplacian `∇² t = Σ_k (t[i+e_k] - 2 t[i] + t[i-e_k])`
+/// with zero-flux Neumann boundary clamping.
+#[native]
+fn laplacian<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Result<vm::Tensor<'gc>, vm::RtErr> {
+    let (flat, dims) = bt::to_flat(&t.inner()).map_err(vm::RtErr::Custom)?;
+    let n_total = flat.len();
+    let mut out = vec![0.0f32; n_total];
+    let strides = strides_of(&dims);
+    for axis in 0..dims.len() {
+        let len = dims[axis];
+        if len <= 1 {
+            continue;
+        }
+        let stride = strides[axis];
+        let outer_block = stride * len;
+        for idx in 0..n_total {
+            let pos = (idx % outer_block) / stride;
+            let prev = if pos == 0 { flat[idx] } else { flat[idx - stride] };
+            let next = if pos + 1 == len { flat[idx] } else { flat[idx + stride] };
+            out[idx] += prev - 2.0 * flat[idx] + next;
+        }
+    }
+    let p = bt::from_flat(out, &dims).map_err(vm::RtErr::Custom)?;
+    Ok(ctx.new_tensor(p))
+}
+
+/// `v.div()` -- discrete divergence `∇ · v` on a vector field of shape `[R, d0, ..., d_{R-1}]`,
+/// returning scalar field `[d0, ..., d_{R-1}]`.
+#[native]
+fn div<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Raisable<vm::Tensor<'gc>> {
+    let inner = || -> Result<bt::Prim, String> {
+        let (flat, dims) = bt::to_flat(&t.inner())?;
+        if dims.len() < 2 {
+            return Err("div: expected vector-field tensor of shape [R, d0, ...]".into());
+        }
+        let comp = dims[0];
+        let spatial = &dims[1..];
+        if comp != spatial.len() {
+            return Err(format!(
+                "div: leading component dim {} does not match spatial rank {}",
+                comp,
+                spatial.len()
+            ));
+        }
+        let slice_len: usize = spatial.iter().product();
+        let mut out = vec![0.0f32; slice_len];
+        for axis in 0..comp {
+            let slice = &flat[axis * slice_len..(axis + 1) * slice_len];
+            let d = diff_axis(slice, spatial, axis);
+            for i in 0..slice_len {
+                out[i] += d[i];
+            }
+        }
+        bt::from_flat(out, spatial)
+    };
+    wrap(ctx, inner())
+}
+
+/// Cooley-Tukey radix-2 FFT (power-of-two) with exact DFT fallback for arbitrary N.
+fn fft_1d(re_in: &[f64], im_in: &[f64], inverse: bool) -> (Vec<f64>, Vec<f64>) {
+    let n = re_in.len();
+    if n <= 1 {
+        return (re_in.to_vec(), im_in.to_vec());
+    }
+    let sign = if inverse { 1.0f64 } else { -1.0f64 };
+    if n.is_power_of_two() {
+        let mut re = re_in.to_vec();
+        let mut im = im_in.to_vec();
+        // Bit-reversal permutation
+        let mut j = 0usize;
+        for i in 1..n {
+            let mut bit = n >> 1;
+            while (j & bit) != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j ^= bit;
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+        }
+        let mut len = 2usize;
+        while len <= n {
+            let ang = sign * 2.0 * std::f64::consts::PI / (len as f64);
+            let wlen_re = ang.cos();
+            let wlen_im = ang.sin();
+            let half = len / 2;
+            let mut i = 0usize;
+            while i < n {
+                let (mut w_re, mut w_im) = (1.0f64, 0.0f64);
+                for k in 0..half {
+                    let u_re = re[i + k];
+                    let u_im = im[i + k];
+                    let v_re = re[i + k + half] * w_re - im[i + k + half] * w_im;
+                    let v_im = re[i + k + half] * w_im + im[i + k + half] * w_re;
+                    re[i + k] = u_re + v_re;
+                    im[i + k] = u_im + v_im;
+                    re[i + k + half] = u_re - v_re;
+                    im[i + k + half] = u_im - v_im;
+                    let nw_re = w_re * wlen_re - w_im * wlen_im;
+                    let nw_im = w_re * wlen_im + w_im * wlen_re;
+                    w_re = nw_re;
+                    w_im = nw_im;
+                }
+                i += len;
+            }
+            len <<= 1;
+        }
+        if inverse {
+            let inv_n = 1.0 / (n as f64);
+            for k in 0..n {
+                re[k] *= inv_n;
+                im[k] *= inv_n;
+            }
+        }
+        return (re, im);
+    }
+
+    // Arbitrary-length exact DFT fallback
+    let mut re = vec![0.0f64; n];
+    let mut im = vec![0.0f64; n];
+    let scale = if inverse { 1.0 / (n as f64) } else { 1.0 };
+    for k in 0..n {
+        let mut sr = 0.0;
+        let mut si = 0.0;
+        for t in 0..n {
+            let ang = sign * 2.0 * std::f64::consts::PI * ((k * t) as f64) / (n as f64);
+            let (s, c) = ang.sin_cos();
+            sr += re_in[t] * c - im_in[t] * s;
+            si += re_in[t] * s + im_in[t] * c;
+        }
+        re[k] = sr * scale;
+        im[k] = si * scale;
+    }
+    (re, im)
+}
+
+/// `t.fft()` -- 1D Fast Fourier Transform along the last axis, returning `(re, im)`.
+#[native]
+fn fft<'gc>(
+    ctx: Ctx<'gc>,
+    t: vm::Tensor<'gc>,
+) -> Result<(vm::Tensor<'gc>, vm::Tensor<'gc>), vm::RtErr> {
+    let (flat, dims) = bt::to_flat(&t.inner()).map_err(vm::RtErr::Custom)?;
+    if dims.is_empty() {
+        let re = bt::from_flat(flat, &dims).map_err(vm::RtErr::Custom)?;
+        let im = bt::zeros(&dims).map_err(vm::RtErr::Custom)?;
+        return Ok((ctx.new_tensor(re), ctx.new_tensor(im)));
+    }
+    let n = *dims.last().unwrap();
+    let rows = flat.len() / n.max(1);
+    let mut out_re = Vec::with_capacity(flat.len());
+    let mut out_im = Vec::with_capacity(flat.len());
+    let zeros = vec![0.0f64; n];
+    for r in 0..rows {
+        let row: Vec<f64> = flat[r * n..(r + 1) * n].iter().map(|&v| v as f64).collect();
+        let (re, im) = fft_1d(&row, &zeros, false);
+        out_re.extend(re.into_iter().map(|v| v as f32));
+        out_im.extend(im.into_iter().map(|v| v as f32));
+    }
+    let p_re = bt::from_flat(out_re, &dims).map_err(vm::RtErr::Custom)?;
+    let p_im = bt::from_flat(out_im, &dims).map_err(vm::RtErr::Custom)?;
+    Ok((ctx.new_tensor(p_re), ctx.new_tensor(p_im)))
+}
+
+/// `re.ifft(im)` -- inverse 1D FFT along the last axis, returning `(re, im)`.
+#[native]
+fn ifft<'gc>(
+    ctx: Ctx<'gc>,
+    re_t: vm::Tensor<'gc>,
+    im_t: vm::Tensor<'gc>,
+) -> Raisable<(vm::Tensor<'gc>, vm::Tensor<'gc>)> {
+    let inner = || -> Result<(vm::Tensor<'gc>, vm::Tensor<'gc>), String> {
+        let (f_re, d_re) = bt::to_flat(&re_t.inner())?;
+        let (f_im, d_im) = bt::to_flat(&im_t.inner())?;
+        if d_re != d_im {
+            return Err(format!("ifft: shape mismatch {d_re:?} vs {d_im:?}"));
+        }
+        if d_re.is_empty() {
+            let p_re = bt::from_flat(f_re, &d_re)?;
+            let p_im = bt::from_flat(f_im, &d_im)?;
+            return Ok((ctx.new_tensor(p_re), ctx.new_tensor(p_im)));
+        }
+        let n = *d_re.last().unwrap();
+        let rows = f_re.len() / n.max(1);
+        let mut out_re = Vec::with_capacity(f_re.len());
+        let mut out_im = Vec::with_capacity(f_im.len());
+        for r in 0..rows {
+            let rr: Vec<f64> = f_re[r * n..(r + 1) * n].iter().map(|&v| v as f64).collect();
+            let ri: Vec<f64> = f_im[r * n..(r + 1) * n].iter().map(|&v| v as f64).collect();
+            let (re, im) = fft_1d(&rr, &ri, true);
+            out_re.extend(re.into_iter().map(|v| v as f32));
+            out_im.extend(im.into_iter().map(|v| v as f32));
+        }
+        let p_re = bt::from_flat(out_re, &d_re)?;
+        let p_im = bt::from_flat(out_im, &d_im)?;
+        Ok((ctx.new_tensor(p_re), ctx.new_tensor(p_im)))
+    };
+    inner().into()
+}
+
+/// `t.spectrum()` -- magnitude spectrum `|FFT(t)|` along the last axis.
+#[native]
+fn spectrum<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Result<vm::Tensor<'gc>, vm::RtErr> {
+    let (flat, dims) = bt::to_flat(&t.inner()).map_err(vm::RtErr::Custom)?;
+    if dims.is_empty() {
+        let out: Vec<f32> = flat.into_iter().map(|v| v.abs()).collect();
+        let p = bt::from_flat(out, &dims).map_err(vm::RtErr::Custom)?;
+        return Ok(ctx.new_tensor(p));
+    }
+    let n = *dims.last().unwrap();
+    let rows = flat.len() / n.max(1);
+    let mut out = Vec::with_capacity(flat.len());
+    let zeros = vec![0.0f64; n];
+    for r in 0..rows {
+        let row: Vec<f64> = flat[r * n..(r + 1) * n].iter().map(|&v| v as f64).collect();
+        let (re, im) = fft_1d(&row, &zeros, false);
+        for k in 0..n {
+            out.push((re[k] * re[k] + im[k] * im[k]).sqrt() as f32);
+        }
+    }
+    let p = bt::from_flat(out, &dims).map_err(vm::RtErr::Custom)?;
+    Ok(ctx.new_tensor(p))
 }

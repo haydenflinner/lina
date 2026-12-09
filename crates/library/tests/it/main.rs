@@ -88,6 +88,7 @@ mod show_runtime;
 mod short_circuit;
 mod std_dogfood;
 mod std_fs;
+mod std_nabla;
 mod str;
 mod stream_fusion;
 mod structs;

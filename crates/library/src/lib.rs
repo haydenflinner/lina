@@ -116,6 +116,9 @@ pub const PROTOCOLS_SRC: &str = include_str!("protocols.mim");
 /// Higher-level methods (`join_with`) and `Show` impl on `Template` (`t"..."`).
 pub const TEMPLATE_SRC: &str = include_str!("template.mim");
 
+/// Exact forward-mode automatic differentiation (`Dual`, `autodiff`, `autodiff_grad`).
+pub const AUTODIFF_SRC: &str = include_str!("autodiff.mim");
+
 /// `Arbitrary`, the pact a law's expansion uses to draw and shrink sample
 /// values (`arb.mim`), shipped with std.
 pub const ARB_SRC: &str = include_str!("arb.mim");
@@ -158,6 +161,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::arb>", ARB_SRC);
     api.library.add_source("<std::group>", GROUP_SRC);
     api.library.add_source("<std::incremental>", INCREMENTAL_SRC);
+    api.library.add_source("<std::autodiff>", AUTODIFF_SRC);
     std_lib::group::install(api);
     methods::dec::install(api);
     prelude::install(api);
