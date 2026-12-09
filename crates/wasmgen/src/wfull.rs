@@ -350,7 +350,7 @@ pub fn emit_waffle_ir(
                     .stream
                     .iter()
                     .filter_map(|&iid| match &body.instructions[iid] {
-                        Inst::Call { args, .. } => Some(args.len()),
+                        Inst::Call { args, .. } | Inst::CallPact { args, .. } => Some(args.len()),
                         _ => None,
                     })
             })
@@ -558,9 +558,11 @@ pub fn emit_waffle_ir(
             .unwrap(),
     });
 
-    // ---- trampolines: one table slot per RefBody/MakeClosure target ----
+    // ---- trampolines: one table slot per RefBody/MakeClosure/CallPact target ----
+    let pact_vtables = ir.build_pact_vtables();
     let mut tramp_targets: Vec<usize> = Vec::new();
     let mut has_dyn_call = false;
+    let mut used_pact_tables: HashSet<u32> = HashSet::new();
     for b in 0..nbodies {
         if sigs[b].is_none() {
             continue;
@@ -575,7 +577,23 @@ pub fn emit_waffle_ir(
                         }
                     }
                     Inst::Call { .. } => has_dyn_call = true,
+                    Inst::CallPact { table, .. } => {
+                        has_dyn_call = true;
+                        used_pact_tables.insert(*table);
+                    }
                     _ => {}
+                }
+            }
+        }
+    }
+    for &t_idx in &used_pact_tables {
+        if let Some(vt) = pact_vtables.get(t_idx as usize) {
+            for target in vt.adts.iter().flatten() {
+                if let compile::PactTarget::Body(b) = target {
+                    let t = b.index();
+                    if sigs[t].is_some() && !tramp_targets.contains(&t) {
+                        tramp_targets.push(t);
+                    }
                 }
             }
         }
@@ -584,6 +602,66 @@ pub fn emit_waffle_ir(
         .iter()
         .enumerate()
         .map(|(i, &b)| (b, i as u32))
+        .collect();
+    // Bake O(1) linear-memory i32 vtables for each used pact slot whose targets
+    // are all user/std ADT bodies.
+    let wasm_pacts: Vec<WasmPactTable> = pact_vtables
+        .iter()
+        .enumerate()
+        .map(|(idx, vt)| {
+            if !used_pact_tables.contains(&(idx as u32)) {
+                return WasmPactTable::Empty;
+            }
+            if vt.prims.iter().any(Option::is_some) {
+                return WasmPactTable::Unsupported;
+            }
+            let mut bodies_seen: Vec<usize> = Vec::new();
+            for t in vt.adts.iter().flatten() {
+                match t {
+                    compile::PactTarget::Body(b) => {
+                        let bi = b.index();
+                        if sigs[bi].is_none() {
+                            return WasmPactTable::Unsupported;
+                        }
+                        if !bodies_seen.contains(&bi) {
+                            bodies_seen.push(bi);
+                        }
+                    }
+                    _ => return WasmPactTable::Unsupported,
+                }
+            }
+            match bodies_seen.as_slice() {
+                [] => WasmPactTable::Empty,
+                &[one] => WasmPactTable::Direct(one),
+                _ => {
+                    let mut bytes: Vec<u8> = Vec::with_capacity(adt_n as usize * 4);
+                    for a in 0..adt_n as usize {
+                        let slot: i32 = match vt.adts.get(a).copied().flatten() {
+                            Some(compile::PactTarget::Body(b)) => tramp
+                                .get(&b.index())
+                                .map(|&i| i as i32)
+                                .unwrap_or(-1),
+                            _ => -1,
+                        };
+                        bytes.extend_from_slice(&slot.to_le_bytes());
+                    }
+                    while bytes.len() % 8 != 0 {
+                        bytes.push(0);
+                    }
+                    let addr = (ctx.arr_cur.get() + 7) & !7;
+                    let end = addr + bytes.len() as u32;
+                    if end > ctx.arr_cap {
+                        return WasmPactTable::Unsupported;
+                    }
+                    ctx.arr_cur.set(end);
+                    ctx.arr_statics.borrow_mut().push((addr, bytes));
+                    WasmPactTable::Vtable {
+                        addr,
+                        targets: bodies_seen,
+                    }
+                }
+            }
+        })
         .collect();
     let tramp_sig = sig_of(
         &mut module,
@@ -613,6 +691,7 @@ pub fn emit_waffle_ir(
             &helpers,
             &tramp,
             tramp_sig,
+            &wasm_pacts,
             &entry_locals,
             entry_base,
             &ctx,
@@ -649,6 +728,21 @@ pub fn emit_waffle_ir(
                                 if !ok[t.index()] =>
                             {
                                 why = format!("references skipped body {}", t.index());
+                            }
+                            Inst::CallPact { table, .. } => {
+                                if let Some(wp) = wasm_pacts.get(*table as usize) {
+                                    match wp {
+                                        WasmPactTable::Direct(t) if !ok[*t] => {
+                                            why = format!("calls skipped pact body {t}");
+                                        }
+                                        WasmPactTable::Vtable { targets, .. } => {
+                                            if let Some(&t) = targets.iter().find(|t| !ok[**t]) {
+                                                why = format!("calls skipped pact body {t}");
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
                             }
                             _ => {}
                         }
@@ -814,6 +908,13 @@ fn native_name(id: u32, params: &[K], ret: Option<K>) -> String {
 
 // ---------- body translator ----------
 
+enum WasmPactTable {
+    Empty,
+    Unsupported,
+    Direct(usize),
+    Vtable { addr: u32, targets: Vec<usize> },
+}
+
 struct WFx<'a> {
     body: &'a IrBody,
     ana: &'a AnaI,
@@ -840,6 +941,7 @@ struct WFx<'a> {
     helpers: &'a HashMap<&'static str, Func>,
     tramp: &'a HashMap<usize, u32>,
     tramp_sig: Signature,
+    wasm_pacts: &'a [WasmPactTable],
     is_entry: bool,
     entry_locals: &'a HashSet<u32>,
     entry_base: u32,
@@ -1795,6 +1897,62 @@ impl<'a> WFx<'a> {
                 }
             }
             Inst::CallNative { id, args } => self.emit_native(iid, id.index() as u32, &args)?,
+            Inst::CallPact { table, recv, args } => {
+                match self.wasm_pacts.get(table as usize) {
+                    Some(WasmPactTable::Direct(b)) => {
+                        self.emit_call(iid, *b, &args)?;
+                    }
+                    Some(WasmPactTable::Vtable { addr, .. }) => {
+                        let addr = *addr;
+                        let rw = self.get(recv, K::Word)?;
+                        let hp = self.wrap(rw);
+                        let isnull = self.emit(WOp::I32Eqz, &[hp], &[WTy::I32]);
+                        self.trap_if(isnull);
+                        let tag = self.load32(hp, 0);
+                        let it = self.k32(TAG_INSTANCE as i32);
+                        let not_inst = self.emit(WOp::I32Ne, &[tag, it], &[WTy::I32]);
+                        self.trap_if(not_inst);
+                        let aid = self.load32(hp, 4);
+                        let lim = self.k32(self.ctx.adt_n as i32);
+                        let oob = self.emit(WOp::I32GeU, &[aid, lim], &[WTy::I32]);
+                        self.trap_if(oob);
+                        let sh2 = self.k32(2);
+                        let off = self.emit(WOp::I32Shl, &[aid, sh2], &[WTy::I32]);
+                        let base = self.k32(addr as i32);
+                        let slot_addr = self.emit(WOp::I32Add, &[base, off], &[WTy::I32]);
+                        let tix = self.load32(slot_addr, 0);
+                        let z0 = self.k32(0);
+                        let missing = self.emit(WOp::I32LtS, &[tix, z0], &[WTy::I32]);
+                        self.trap_if(missing);
+                        for (i, a) in args.iter().enumerate() {
+                            let a_addr = self.k32((self.ctx.call_scratch + i as u32 * 8) as i32);
+                            let av = self.get(*a, K::Word)?;
+                            self.store64(a_addr, av, 0);
+                        }
+                        let sp = self.k32(self.ctx.call_scratch as i32);
+                        let na = self.k32(args.len() as i32);
+                        let null_hp = self.k32(0);
+                        let r = self.emit(
+                            WOp::CallIndirect {
+                                sig_index: self.tramp_sig,
+                                table_index: Table::new(0),
+                            },
+                            &[null_hp, sp, na, tix],
+                            &[WTy::I64],
+                        );
+                        self.store_dst(iid, r, K::Word)?;
+                    }
+                    Some(WasmPactTable::Empty) => {
+                        let one = self.k32(1);
+                        self.trap_if(one);
+                        let z = self.k64(0);
+                        self.store_dst(iid, z, K::Word)?;
+                    }
+                    Some(WasmPactTable::Unsupported) | None => {
+                        Err("call_pact with primitive/builtin target".to_string())?;
+                    }
+                }
+            }
             // the wasm lane has no trace fixture: an inlined call's footprint is nothing
             Inst::TraceEdge { .. } => {}
             // nor a debugger: the shadow copy is dropped
@@ -2600,6 +2758,7 @@ fn wbody_full(
     helpers: &HashMap<&'static str, Func>,
     tramp: &HashMap<usize, u32>,
     tramp_sig: Signature,
+    wasm_pacts: &[WasmPactTable],
     entry_locals: &HashSet<u32>,
     entry_base: u32,
     ctx: &Statics,
@@ -2684,6 +2843,7 @@ fn wbody_full(
         helpers,
         tramp,
         tramp_sig,
+        wasm_pacts,
         is_entry: bid == 0,
         entry_locals,
         entry_base,

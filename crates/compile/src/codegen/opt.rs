@@ -1104,6 +1104,11 @@ fn remap(inst: &Inst, im: &[InstId], lm: &[Local], bm: &[BlockId]) -> Inst {
             id: *id,
             args: args.iter().map(i).collect(),
         },
+        Inst::CallPact { table, recv, args } => Inst::CallPact {
+            table: *table,
+            recv: i(recv),
+            args: args.iter().map(i).collect(),
+        },
         Inst::Return(v) => Inst::Return(i(v)),
         Inst::NewInstance { adt, fields } => Inst::NewInstance {
             adt: *adt,
@@ -2016,6 +2021,12 @@ fn map_operands(inst: &mut Inst, f: &dyn Fn(InstId) -> InstId) {
             }
         }
         Inst::CallDirect { args, .. } | Inst::CallNative { args, .. } => {
+            for a in args.iter_mut() {
+                *a = f(*a);
+            }
+        }
+        Inst::CallPact { recv, args, .. } => {
+            *recv = f(*recv);
             for a in args.iter_mut() {
                 *a = f(*a);
             }

@@ -60,6 +60,12 @@ pub struct Ir {
     /// One past the last body belonging to the shipped prefix. Std bodies
     /// are then exactly `1..std_body_end`; body zero is the mixed entry.
     pub std_body_end: Option<usize>,
+    /// Registered pact dispatch slots `(pids, method)` -> dense table index for
+    /// `Inst::CallPact`. Populated without scanning `resolutions.adts` so
+    /// generic/std bodies stay closed-world-free; resolved once into O(1)
+    /// `PactVtable`s at program link time (and in wasmgen).
+    pub pact_slots: Vec<(Vec<solve::components::PactId>, String)>,
+    pub(crate) pact_slot_map: HashMap<(Vec<solve::components::PactId>, String), u32>,
 }
 
 impl Ir {
@@ -95,7 +101,93 @@ impl Ir {
             multi_tramps: HashMap::new(),
             checkpoint_key: None,
             std_body_end: None,
+            pact_slots: Vec::new(),
+            pact_slot_map: HashMap::new(),
         }
+    }
+
+    /// Intern `(pids, method)` into a dense `Inst::CallPact` vtable slot without
+    /// scanning `resolutions.adts`.
+    pub(crate) fn intern_pact_slot(
+        &mut self,
+        pids: &[solve::components::PactId],
+        method: &str,
+    ) -> u32 {
+        let key = (pids.to_vec(), method.to_string());
+        if let Some(&idx) = self.pact_slot_map.get(&key) {
+            return idx;
+        }
+        let idx = self.pact_slots.len() as u32;
+        self.pact_slots.push(key.clone());
+        self.pact_slot_map.insert(key, idx);
+        idx
+    }
+
+    /// Resolve every registered pact dispatch slot into an O(1) [`crate::PactVtable`].
+    /// Runs once per compiled program (at link time in `Compiler::compile`, and in
+    /// `wasmgen`), replacing closed-world per-call-site `IsInstance` scans.
+    pub fn build_pact_vtables(&self) -> Vec<crate::PactVtable> {
+        let builtin = |m: &str| -> Option<crate::PactTarget> {
+            let m = m.split('@').next().unwrap_or(m);
+            Some(match m {
+                "add" => crate::PactTarget::BinOp(crate::BinOp::Add),
+                "sub" => crate::PactTarget::BinOp(crate::BinOp::Sub),
+                "neg" => crate::PactTarget::UnaryOp(crate::UnaryOp::Negative),
+                "mul" => crate::PactTarget::BinOp(crate::BinOp::Mult),
+                "div" => crate::PactTarget::BinOp(crate::BinOp::Div),
+                "rem" => crate::PactTarget::BinOp(crate::BinOp::Mod),
+                _ => return None,
+            })
+        };
+        let adt_count = self.resolutions.adts.len();
+        self.pact_slots
+            .iter()
+            .map(|(pids, method)| {
+                let mut vt = crate::PactVtable {
+                    adts: vec![None; adt_count],
+                    prims: [None; crate::PACT_PRIM_COUNT],
+                };
+                for (_, adt) in self.resolutions.adts.iter() {
+                    if !pids.iter().all(|p| adt.implements.contains(p)) {
+                        continue;
+                    }
+                    let keyed = pids.iter().find_map(|p| {
+                        adt.methods
+                            .get(&format!("{method}@{}", self.resolutions.pact_names[*p]))
+                            .copied()
+                    });
+                    let plain = method.split('@').next().unwrap_or(method);
+                    let target = match keyed
+                        .or_else(|| adt.methods.get(method).copied())
+                        .or_else(|| adt.methods.get(plain).copied())
+                    {
+                        Some(dec) => match self.resolutions.decs[dec].kind {
+                            solve::ResolvedDeclKind::Item {
+                                native: Some(nid), ..
+                            } => crate::PactTarget::Native(nid),
+                            _ => match self.item_bodies.get(&dec).copied() {
+                                Some(bid) => crate::PactTarget::Body(bid),
+                                None => continue,
+                            },
+                        },
+                        None => match builtin(method) {
+                            Some(op) => op,
+                            None => continue,
+                        },
+                    };
+                    if let Some(pidx) = crate::pact_prim_index(&adt.name) {
+                        vt.prims[pidx] = Some(target);
+                    } else {
+                        for &did in &adt.dispatch_ids {
+                            if let Some(slot) = vt.adts.get_mut(did.index()) {
+                                *slot = Some(target);
+                            }
+                        }
+                    }
+                }
+                vt
+            })
+            .collect()
     }
 
     pub(crate) fn begin_cleanup_scope(&mut self) -> bool {

@@ -212,6 +212,10 @@ pub struct State<'gc> {
     /// `locate()` to attach function names to multi-frame runtime backtraces.
     #[collect(require_static)]
     pub chunk_names: RefCell<std::collections::HashMap<BodyId, String>>,
+    /// O(1) runtime dispatch vtables for pact methods (`OpCode::CallPact`), synced
+    /// from `Program::pact_vtables` on `load_program`.
+    #[collect(require_static)]
+    pub pact_vtables: RefCell<Vec<compile::PactVtable>>,
 }
 
 impl<'gc> State<'gc> {
@@ -256,6 +260,7 @@ impl<'gc> State<'gc> {
             mem: crate::mem::MemBudget::default(),
             tier_hot: crate::tier::Hot::default(),
             chunk_names: RefCell::new(std::collections::HashMap::new()),
+            pact_vtables: RefCell::new(Vec::new()),
         }
     }
 

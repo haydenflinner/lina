@@ -791,6 +791,7 @@ impl Vm {
             value_adts,
             tests,
             units,
+            pact_vtables,
         } = program;
         self.value_adts = value_adts.into_values().collect();
         self.units = units;
@@ -866,6 +867,7 @@ impl Vm {
             *state.field_names.borrow_mut(mc) = field_names;
             *state.variant_ordinals.borrow_mut(mc) = variant_ordinals;
             *state.chunk_names.borrow_mut() = self.chunk_names.clone();
+            *state.pact_vtables.borrow_mut() = pact_vtables;
             // refresh the debug fixture's loc tables so `std::dbg` maps (chunk, ip) → loc
             // against the program just loaded, never a stale one
             let dbg = state.fixtures.get::<DebugInfo>();
@@ -2903,6 +2905,66 @@ pub(crate) fn step_one<'gc>(
             let v = native.call(ctx, &args)?;
             wr!(regs, dst, v);
         }
+        OpCode::CallPact => {
+            let dst = Reg::decode(code);
+            let table = code.u32() as usize;
+            let recv_reg = Reg::decode(code);
+            let len = code.u8() as usize;
+            let mut args = SmallVec::<[Val; 8]>::new();
+            for _ in 0..len {
+                let reg = Reg::decode(code);
+                args.push(rd!(regs, reg));
+            }
+            let recv = rd!(regs, recv_reg);
+            let target = {
+                let vtables = ctx.state().pact_vtables.borrow();
+                vtables.get(table).and_then(|vt| lookup_pact_target(vt, &recv))
+            };
+            match target {
+                Some(compile::PactTarget::Body(body)) => {
+                    return Ok(Flow::Call {
+                        target: CallTarget::Fn(body),
+                        dst,
+                        args,
+                    });
+                }
+                Some(compile::PactTarget::Native(id)) => {
+                    let native = {
+                        let table = ctx.state().natives.borrow();
+                        *table
+                            .get(id.index())
+                            .and_then(|o| o.as_ref())
+                            .expect("native id has no installed entry")
+                    };
+                    {
+                        let mut stack = ctx.fixture::<DebugInfo>().stack.borrow_mut();
+                        stack.clear();
+                        stack.extend(
+                            ctx.state()
+                                .generator_parents
+                                .borrow()
+                                .iter()
+                                .map(|f| (f.chunk, f.ip as u32)),
+                        );
+                        stack.extend(frames.iter().map(|f| (f.chunk, f.ip as u32)));
+                        if let Some(top) = stack.last_mut() {
+                            top.1 = code.ip as u32;
+                        }
+                    }
+                    let v = native.call(ctx, &args)?;
+                    wr!(regs, dst, v);
+                }
+                Some(compile::PactTarget::BinOp(op)) => {
+                    let v = crate::val::bin(args[0], ctx, args[1], op)?;
+                    wr!(regs, dst, v);
+                }
+                Some(compile::PactTarget::UnaryOp(op)) => {
+                    let v = crate::val::unary(args[0], ctx, op)?;
+                    wr!(regs, dst, v);
+                }
+                None => return Err(RtErr::MatchPanicReached),
+            }
+        }
         OpCode::BoolEq => {
             let dst = Reg::decode(code);
             let l = Reg::decode(code);
@@ -3389,6 +3451,28 @@ fn inject_call_inner<'gc>(
     drop(thread);
     ran?;
     Ok(value)
+}
+
+/// O(1) vtable lookup for `OpCode::CallPact` based on the receiver's runtime type.
+#[inline]
+fn lookup_pact_target(vt: &compile::PactVtable, recv: &Val<'_>) -> Option<compile::PactTarget> {
+    match recv {
+        Val::Instance(i) => vt
+            .adts
+            .get(i.0.borrow().struct_id as usize)
+            .copied()
+            .flatten(),
+        Val::Int(_) => vt.prims[compile::PACT_PRIM_INT],
+        Val::Float(_) => vt.prims[compile::PACT_PRIM_FLOAT],
+        Val::Str(_) => vt.prims[compile::PACT_PRIM_STR],
+        Val::Bool(_) => vt.prims[compile::PACT_PRIM_BOOL],
+        Val::Dec(_) => vt.prims[compile::PACT_PRIM_DEC],
+        Val::Array(_) | Val::IntArray(_) | Val::FloatArray(_) => vt.prims[compile::PACT_PRIM_LIST],
+        Val::Dict(_) => vt.prims[compile::PACT_PRIM_DICT],
+        #[cfg(feature = "dataframe")]
+        Val::DataFrame(_) => vt.prims[compile::PACT_PRIM_FRAME],
+        _ => None,
+    }
 }
 
 /// Map a byte offset in `text` to 1-based `(line, col)` coordinates.

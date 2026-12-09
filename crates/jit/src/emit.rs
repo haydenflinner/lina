@@ -252,7 +252,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Format { dst, .. }
             | Op::Call { dst, .. }
             | Op::CallDirect { dst, .. }
-            | Op::CallNative { dst, .. } => put(*dst, W::Dyn),
+            | Op::CallNative { dst, .. }
+            | Op::CallPact { dst, .. } => put(*dst, W::Dyn),
             Op::Jump { .. }
             | Op::JumpIf { .. }
             | Op::Switch { .. }
@@ -408,6 +409,7 @@ fn dirty_writes(op: &Op, sh: &Sh) -> Dirty {
         | Op::Sqrt { dst, .. }
         | Op::Call { dst, .. }
         | Op::CallDirect { dst, .. }
+        | Op::CallPact { dst, .. }
         | Op::AddInt { dst, .. }
         | Op::SubInt { dst, .. }
         | Op::MultInt { dst, .. }
@@ -462,6 +464,7 @@ fn syncs_on_every_continuation(op: &Op) -> bool {
         | Op::CallNative { .. }
         | Op::Call { .. }
         | Op::CallDirect { .. }
+        | Op::CallPact { .. }
         | Op::Switch { .. } => true,
         Op::LoadConst { constant, .. } => matches!(
             constant,
@@ -1287,6 +1290,7 @@ fn may_pause(op: &Op) -> bool {
             | Op::Call { .. }
             | Op::CallDirect { .. }
             | Op::CallNative { .. }
+            | Op::CallPact { .. }
     )
 }
 
@@ -2761,6 +2765,7 @@ impl Em<'_> {
             Op::Call { dst, callee, args } => {
                 self.emit_call(i, off, next, *dst, *callee, args);
             }
+            Op::CallPact { .. } => self.estep(),
         }
     }
 

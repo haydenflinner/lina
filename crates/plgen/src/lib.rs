@@ -583,7 +583,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Format { dst, .. }
             | Op::Call { dst, .. }
             | Op::CallDirect { dst, .. }
-            | Op::CallNative { dst, .. } => put(dst.index() as u32, W::Dyn),
+            | Op::CallNative { dst, .. }
+            | Op::CallPact { dst, .. } => put(dst.index() as u32, W::Dyn),
             Op::Jump { .. }
             | Op::JumpIf { .. }
             | Op::Switch { .. }
@@ -665,6 +666,7 @@ fn may_pause(op: &Op) -> bool {
             | Op::Call { .. }
             | Op::CallDirect { .. }
             | Op::CallNative { .. }
+            | Op::CallPact { .. }
     )
 }
 
@@ -3729,6 +3731,7 @@ impl<'a> Em<'a> {
             Op::Call { dst, callee, args } => {
                 self.emit_call(i, off, next, *dst, *callee, args);
             }
+            Op::CallPact { .. } => self.estep(),
         }
     }
 

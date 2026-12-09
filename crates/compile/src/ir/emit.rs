@@ -2838,11 +2838,12 @@ fn dispatch_union_inherent_method(
 /// `b.rsub(a)` when the right operand owns the impl (`swap`). Emits the method
 /// call the solver's `op_dispatch` already vetted: source `fn`s go `call_direct`
 /// like any method, `#[native]`s `call_native` with the receiver first.
-/// Runtime dispatch over the implementers of `pids` for `method`: r[impl mimas.union.runtime] an
-/// `IsInstance` chain, each arm `CallDirect`-ing that adt's body (one
-/// implementer skips the test). `args` already holds the receiver first.
-/// Shared by method calls through a pact and operators on pact-typed values.
-// r[impl mimas.pact.operator]
+/// O(1) vtable/dictionary dispatch for pact-typed receivers and bounded generics
+/// (r[impl mimas.pact.operator] r[impl mimas.union.runtime] r[impl mimas.pact.primitive]
+/// r[impl mimas.pact.member-key] r[impl mimas.pact.own-method] r[impl mimas.op.pact-std]).
+/// Registers `(pids, method)` into `ir.pact_slots` and emits a single `Inst::CallPact`
+/// without scanning `ir.resolutions.adts`, keeping generic/std IR closed-world-free;
+/// `Ir::build_pact_vtables` populates the O(1) dispatch table once at link time.
 fn dispatch_pact_method(
     ir: &mut Ir,
     recv: InstId,
@@ -2850,143 +2851,8 @@ fn dispatch_pact_method(
     pids: &[PactId],
     method: &str,
 ) -> Option<InstId> {
-    /// What an implementer's arm runs: its method, a native method, or the
-    /// built-in operator of a type whose `+ - -x` are built in (`int`,
-    /// `float`, `dec`, `DataFrame`) and that declares no method of the name.
-    enum Arm {
-        Body(BodyId),
-        Native(NativeId),
-        Op(&'static str),
-    }
-    // `impl Mul for int {}` and `impl Mul<float> for Vec2 {}` declare no
-    // method: the built-in operator answers (r[impl mimas.op.pact-std])
-    let builtin = |m: &str| -> Option<&'static str> {
-        // a member noted by its instance key (`add@Add<Self>`) is still `add`
-        let m = m.split('@').next().unwrap_or(m);
-        Some(match m {
-            "add" => "add",
-            "sub" => "sub",
-            "neg" => "neg",
-            "mul" => "mul",
-            "div" => "div",
-            "rem" => "rem",
-            _ => return None,
-        })
-    };
-    let candidates: Vec<_> = ir
-        .resolutions
-        .adts
-        .iter()
-        .filter(|(_, adt)| pids.iter().all(|p| adt.implements.contains(p)))
-        .filter_map(|(_, adt)| {
-            // a primitive implementer (`impl Num for float`) has no instance id:
-            // its arm tests the value's kind through a sentinel id
-            // r[impl mimas.pact.primitive]
-            let ids = match AdtId::primitive(&adt.name) {
-                Some(p) if adt.name != "bool" => vec![p],
-                _ => adt.dispatch_ids.clone(),
-            };
-            // a member a pact owns under `name@Pact` (C3) answers for that pact
-            // r[impl mimas.pact.member-key]
-            let keyed = pids.iter().find_map(|p| {
-                adt.methods
-                    .get(&format!("{method}@{}", ir.resolutions.pact_names[*p]))
-                    .copied()
-            });
-            // a member noted by its instance key (`pow@Pow<int>`) falls back to
-            // the type's own method of the plain name (`int`'s native `pow`)
-            let plain = method.split('@').next().unwrap_or(method);
-            let target = match keyed
-                .or_else(|| adt.methods.get(method).copied())
-                .or_else(|| adt.methods.get(plain).copied())
-            {
-                Some(dec) => Ok(dec),
-                None => Err(builtin(method)?),
-            };
-            Some((target, ids, adt.name == "bool"))
-        })
-        .collect();
-    let candidates: Vec<_> = candidates
-        .into_iter()
-        .map(|(target, ids, is_bool)| {
-            let arm = match target {
-                Err(op) => Arm::Op(op),
-                Ok(dec) => match ir.resolutions.decs[dec].kind {
-                    ResolvedDeclKind::Item {
-                        native: Some(nid), ..
-                    } => Arm::Native(nid),
-                    _ => Arm::Body(ir.item_body_for(dec)),
-                },
-            };
-            (arm, ids, is_bool)
-        })
-        .collect();
-
-    // r[impl mimas.pact.own-method]
-    let run = |ir: &mut Ir, arm: &Arm, args: &[InstId]| -> InstId {
-        match arm {
-            Arm::Body(body) => ir.current().call_direct(*body, args.to_vec()),
-            Arm::Native(nid) => ir.current().call_native(*nid, args.to_vec()),
-            Arm::Op("neg") => ir.current().unary(UnaryOp::Negative, args[0]),
-            Arm::Op(op) => {
-                let op = match *op {
-                    "add" => BinOp::Add,
-                    "mul" => BinOp::Mult,
-                    "div" => BinOp::Div,
-                    "rem" => BinOp::Mod,
-                    _ => BinOp::Sub,
-                };
-                ir.current().bin(op, args[0], args[1], OperandKind::Generic)
-            }
-        }
-    };
-
-    if let [(arm, _, _)] = candidates.as_slice() {
-        return Some(run(ir, arm, &args));
-    }
-
-    let merge = ir.push_block("pact_merge");
-    let mut branches = Vec::new();
-    for (arm, ids, is_bool) in candidates {
-        // a `bool` implementer (`impl Opp for bool`) has no instance id to
-        // test: its arm asks whether the value is `true` or `false`
-        let tests: Vec<Option<AdtId>> = if is_bool {
-            vec![None]
-        } else {
-            ids.into_iter().map(Some).collect()
-        };
-        for id in tests {
-            let hit = ir.push_block("pact_hit");
-            let next = ir.push_block("pact_next");
-            let is_inst = match id {
-                Some(id) => ir.current().is_instance(recv, id),
-                None => {
-                    let t = ir.current().constant(Constant::Bool(true));
-                    let f = ir.current().constant(Constant::Bool(false));
-                    let is_t = ir
-                        .current()
-                        .bin(BinOp::Identity, recv, t, OperandKind::Generic);
-                    let is_f = ir
-                        .current()
-                        .bin(BinOp::Identity, recv, f, OperandKind::Generic);
-                    ir.current().bin(BinOp::Or, is_t, is_f, OperandKind::Bool)
-                }
-            };
-            ir.in_current(|block| {
-                block.jump_if_false(is_inst, next);
-                block.jump(hit);
-            });
-            ir.target(hit);
-            let value = run(ir, &arm, &args);
-            let end = ir.current_block_id();
-            ir.current().jump(merge);
-            branches.push((end, value));
-            ir.target(next);
-        }
-    }
-    // unreachable: the receiver's pact type guarantees one arm matches.
-    ir.current().panic();
-    merge_branches(ir, merge, branches)
+    let table = ir.intern_pact_slot(pids, method);
+    Some(ir.current().call_pact(table, recv, args))
 }
 
 /// A `multi fn` call: each `method` arm tests AND over its positions, an OR of

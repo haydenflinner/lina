@@ -125,6 +125,12 @@ fn decode_op(d: &mut Decoder) -> Op {
             id: NativeId::decode(d),
             args: regs(d),
         },
+        OpCode::CallPact => Op::CallPact {
+            dst: Reg::decode(d),
+            table: d.u32(),
+            recv: Reg::decode(d),
+            args: regs(d),
+        },
         OpCode::Return => Op::Return {
             val: Reg::decode(d),
         },
@@ -1163,5 +1169,64 @@ fn content_hashes_track_code_not_body_index() {
         ha[ca], hb[cb],
         "caller must resolve the callee by content, not index"
     );
+}
+
+#[test]
+fn call_pact_roundtrip_and_closed_world_invariance() {
+    roundtrip(Op::CallPact {
+        dst: Reg::from(2),
+        table: 7,
+        recv: Reg::from(0),
+        args: vec![Reg::from(0), Reg::from(1)],
+    });
+
+    // Generic pact caller emits a single O(1) CallPact with zero IsInstance
+    // instructions, and adding new implementers leaves the caller's compiled
+    // bytecode completely unchanged (prerequisite for frozen std).
+    let base = "\
+pact Score { fn score(self) -> int; }
+fn run<T: Score>(x: T) -> int { x.score() }
+struct A { v: int }
+impl Score for A { fn score(self) -> int { self.v } }
+struct B { v: int }
+impl Score for B { fn score(self) -> int { self.v * 2 } }
+let r = run(A { v = 1 }) + run(B { v = 2 });
+";
+    let extended = format!(
+        "{base}
+struct C {{ v: int }}
+impl Score for C {{ fn score(self) -> int {{ self.v * 3 }} }}
+struct D {{ v: int }}
+impl Score for D {{ fn score(self) -> int {{ self.v * 4 }} }}
+let r2 = run(C {{ v = 3 }}) + run(D {{ v = 4 }});
+"
+    );
+    let p1 = crate::tests::compile_test_utils::compile_program(base);
+    let p2 = crate::tests::compile_test_utils::compile_program(&extended);
+    let run1 = p1.root.functions["run"].body;
+    let run2 = p2.root.functions["run"].body;
+    let ops1 = p1.ops(run1);
+    let ops2 = p2.ops(run2);
+    assert!(
+        ops1.iter().any(|(_, o)| matches!(o, Op::CallPact { .. })),
+        "expected CallPact in generic pact caller: {ops1:?}"
+    );
+    assert!(
+        !ops1.iter().any(|(_, o)| matches!(o, Op::IsInstance { .. })),
+        "unexpected O(N) IsInstance chain in generic pact caller: {ops1:?}"
+    );
+    let bytes1: Vec<Op> = ops1.into_iter().map(|(_, o)| o).collect();
+    let bytes2: Vec<Op> = ops2.into_iter().map(|(_, o)| o).collect();
+    assert_eq!(
+        format!("{bytes1:?}"),
+        format!("{bytes2:?}"),
+        "adding new pact implementers must not alter generic caller bytecode"
+    );
+    assert_eq!(p1.pact_vtables.len(), 1);
+    assert_eq!(p2.pact_vtables.len(), 1);
+    let live1 = p1.pact_vtables[0].adts.iter().flatten().count();
+    let live2 = p2.pact_vtables[0].adts.iter().flatten().count();
+    assert_eq!(live1, 2);
+    assert_eq!(live2, 4);
 }
 

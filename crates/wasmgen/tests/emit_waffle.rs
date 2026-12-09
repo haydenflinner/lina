@@ -510,3 +510,29 @@ fn in_compares_instances_and_arrays_by_value() {
     let got = run_echoes(src);
     assert_eq!(&got[got.len() - 8..], &[1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0], "{got:?}");
 }
+
+/// Polymorphic pact calls dispatch through O(1) linear-memory vtables + `call_indirect`
+/// across multiple struct/enum implementers without closed-world `IsInstance` chains.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pact_vtable_dispatches_polymorphic_implementers_in_wasm() {
+    let src = "pact Area { fn area(self) -> float; }\n\
+               struct Sq { s: float }\n\
+               struct Rect { w: float, h: float }\n\
+               struct Tri { b: float, h: float }\n\
+               impl Area for Sq { fn area(self) -> float { self.s * self.s } }\n\
+               impl Area for Rect { fn area(self) -> float { self.w * self.h } }\n\
+               impl Area for Tri { fn area(self) -> float { 0.5 * self.b * self.h } }\n\
+               fn measure(a: Area) -> float { a.area() }\n\
+               fn total(xs: [Area]) -> float {\n\
+                   let s = 0.0;\n\
+                   for x in xs { s = s + x.area(); }\n\
+                   s\n\
+               }\n\
+               measure(Sq { s = 3.0 })\n\
+               measure(Rect { w = 4.0, h = 5.0 })\n\
+               measure(Tri { b = 6.0, h = 2.0 })\n\
+               total([Sq { s = 2.0 }, Rect { w = 3.0, h = 4.0 }, Tri { b = 4.0, h = 5.0 }])\n";
+    let got = run_echoes(src);
+    assert_eq!(&got[got.len() - 4..], &[9.0, 20.0, 6.0, 26.0], "{got:?}");
+}

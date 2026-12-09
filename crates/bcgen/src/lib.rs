@@ -409,7 +409,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Format { dst, .. }
             | Op::Call { dst, .. }
             | Op::CallDirect { dst, .. }
-            | Op::CallNative { dst, .. } => put(*dst, W::Dyn),
+            | Op::CallNative { dst, .. }
+            | Op::CallPact { dst, .. } => put(*dst, W::Dyn),
             Op::JumpIf { cond, .. } => {
                 bread(*cond);
             }
@@ -650,7 +651,10 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
     let is_call = |op: &Op| {
         matches!(
             op,
-            Op::Call { .. } | Op::CallDirect { .. } | Op::CallNative { .. }
+            Op::Call { .. }
+                | Op::CallDirect { .. }
+                | Op::CallNative { .. }
+                | Op::CallPact { .. }
         )
     };
     // A "leader" is an arm whose fallthrough chain gets inlined into it —
@@ -923,6 +927,7 @@ fn may_pause(op: &Op) -> bool {
             | Op::Call { .. }
             | Op::CallDirect { .. }
             | Op::CallNative { .. }
+            | Op::CallPact { .. }
     )
 }
 
@@ -1838,6 +1843,10 @@ fn emit_op(
                 args,
                 sh,
             );
+        }
+        Op::CallPact { .. } => {
+            // O(1) vtable dispatch via the interpreter's step fallback.
+            wln!("return step_fallback(thread, regs, code, ctx, strs, out, {offset});");
         }
         Op::CallNative { dst, id, args } => {
             wln!("let mut args = SmallVec::<[Val; 8]>::new();");

@@ -239,6 +239,19 @@ impl std::fmt::Display for Op {
                 Ok(())
             }
 
+            Op::CallPact {
+                dst,
+                table,
+                recv,
+                args,
+            } => {
+                write!(f, "{}{} &{table}[{recv}]", OpName("call_pact"), dst)?;
+                for arg in args {
+                    write!(f, "{arg}")?;
+                }
+                Ok(())
+            }
+
             Op::GetField {
                 dst,
                 src,

@@ -144,6 +144,9 @@ pub(crate) fn uses(inst: &Inst) -> Vec<InstId> {
             .chain(args.iter().copied())
             .collect(),
         Inst::CallDirect { args, .. } | Inst::CallNative { args, .. } => args.clone(),
+        Inst::CallPact { recv, args, .. } => std::iter::once(*recv)
+            .chain(args.iter().copied())
+            .collect(),
         Inst::NewInstance { fields, .. } => fields.clone(),
         Inst::Phi(branches) => branches.iter().map(|(_, v)| *v).collect(),
         _ => vec![],

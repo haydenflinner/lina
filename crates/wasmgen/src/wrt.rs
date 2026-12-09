@@ -410,6 +410,12 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>]) -> Result<AnaI, Bai
                         need[a.index()] |= K_WORD;
                     }
                 }
+                Inst::CallPact { recv, args, .. } => {
+                    need[recv.index()] |= K_WORD;
+                    for a in args {
+                        need[a.index()] |= K_WORD;
+                    }
+                }
                 _ => {}
             }
         }
@@ -554,6 +560,7 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>]) -> Result<AnaI, Bai
                             }
                         }
                     }
+                    Inst::CallPact { .. } => K_WORD,
                     Inst::CallNative { .. } => {
                         if snap_need[ix] == 0 {
                             K_INT | K_FLOAT | K_BOOL | K_WORD

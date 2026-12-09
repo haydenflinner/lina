@@ -1083,6 +1083,7 @@ impl Compiler {
         let echo_units = std::mem::take(&mut ir.resolutions.echo_units)
             .into_iter()
             .collect();
+        let pact_vtables = ir.build_pact_vtables();
         if timing {
             eprintln!(
                 "CODEGEN export {t_export:?} | global opt {t_global:?} | keys {t_keys:?} | hits {t_hits:?} | misses {t_misses:?} | tables {:?}",
@@ -1113,6 +1114,7 @@ impl Compiler {
             value_adts,
             tests,
             units: shared::units::snapshot(),
+            pact_vtables,
         }
     }
 }

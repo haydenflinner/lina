@@ -13,6 +13,50 @@ use crate::{
     OperandKind, Reg, UnaryOp,
 };
 
+/// One resolved target in a pact method's runtime dispatch vtable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PactTarget {
+    Body(BodyId),
+    Native(NativeId),
+    BinOp(BinOp),
+    UnaryOp(UnaryOp),
+}
+
+/// Built-in runtime value kind indices for [`PactVtable::prims`].
+pub const PACT_PRIM_INT: usize = 0;
+pub const PACT_PRIM_FLOAT: usize = 1;
+pub const PACT_PRIM_STR: usize = 2;
+pub const PACT_PRIM_BOOL: usize = 3;
+pub const PACT_PRIM_DEC: usize = 4;
+pub const PACT_PRIM_LIST: usize = 5;
+pub const PACT_PRIM_DICT: usize = 6;
+pub const PACT_PRIM_FRAME: usize = 7;
+pub const PACT_PRIM_COUNT: usize = 8;
+
+/// Map a built-in library type name to its `PactVtable::prims` index.
+pub fn pact_prim_index(name: &str) -> Option<usize> {
+    Some(match name {
+        "int" => PACT_PRIM_INT,
+        "float" => PACT_PRIM_FLOAT,
+        "str" => PACT_PRIM_STR,
+        "bool" => PACT_PRIM_BOOL,
+        "dec" => PACT_PRIM_DEC,
+        "array" => PACT_PRIM_LIST,
+        "dict" => PACT_PRIM_DICT,
+        "DataFrame" => PACT_PRIM_FRAME,
+        _ => return None,
+    })
+}
+
+/// O(1) dispatch vtable for one pact method slot `(pids, method)`.
+/// Indexed directly by `AdtId` (`struct_id`) for structs/enum variants, and by
+/// `PACT_PRIM_*` for built-in runtime value kinds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PactVtable {
+    pub adts: Vec<Option<PactTarget>>,
+    pub prims: [Option<PactTarget>; PACT_PRIM_COUNT],
+}
+
 #[derive(Clone)]
 pub struct Program {
     pub entry: BodyId,
@@ -91,6 +135,9 @@ pub struct Program {
     /// A `Vm` installs them before dispatch so `.to("tile")` still resolves
     /// after a different program compiled in between.
     pub units: std::rc::Rc<shared::units::CustomUnits>,
+    /// O(1) runtime dispatch vtables for pact methods (`Op::CallPact`), indexed
+    /// by the dense table id assigned during IR lowering.
+    pub pact_vtables: Vec<PactVtable>,
 }
 
 /// Everything a script declares, in declaration order: the fns, consts, types, and modules of

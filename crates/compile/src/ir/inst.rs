@@ -107,6 +107,14 @@ pub enum Inst {
         id: NativeId,
         args: Vec<InstId>,
     },
+    /// O(1) vtable/dictionary pact method dispatch through `Program::pact_vtables[table]`.
+    /// `recv` selects the runtime target; `args` are forwarded to the target (including
+    /// `recv` when the pact member takes `self`, or omitting it for associated fns).
+    CallPact {
+        table: u32,
+        recv: InstId,
+        args: Vec<InstId>,
+    },
     Return(InstId),
     NewInstance {
         adt: AdtId,
@@ -177,6 +185,7 @@ impl Inst {
             | Inst::Call { .. }
             | Inst::CallDirect { .. }
             | Inst::CallNative { .. }
+            | Inst::CallPact { .. }
             | Inst::Return(..)
             | Inst::Raise(..)
             | Inst::Panic
@@ -232,6 +241,7 @@ impl Inst {
             | Inst::Call { .. }
             | Inst::CallDirect { .. }
             | Inst::CallNative { .. }
+            | Inst::CallPact { .. }
             | Inst::Panic => true,
             // never faults. field access is slot-checked by the solver; `raise` produces a
             // recoverable Raised value, not a fault.
@@ -377,6 +387,10 @@ impl IrDisplay for Inst {
             Inst::CallNative { id, args } => {
                 let args = args.iter().map(|a| a.to_string()).join(", ");
                 format!("call_native #{}({args})", id.index())
+            }
+            Inst::CallPact { table, recv, args } => {
+                let args = args.iter().map(|a| a.to_string()).join(", ");
+                format!("call_pact &{table}[{recv}]({args})")
             }
             Inst::Return(value) => format!("return {value}"),
             Inst::NewInstance { adt, fields } => {
@@ -780,6 +794,10 @@ impl BlockWriter<'_> {
 
     pub(crate) fn call_native(&mut self, id: NativeId, args: Vec<InstId>) -> InstId {
         self.instruct(Inst::CallNative { id, args })
+    }
+
+    pub(crate) fn call_pact(&mut self, table: u32, recv: InstId, args: Vec<InstId>) -> InstId {
+        self.instruct(Inst::CallPact { table, recv, args })
     }
 
     pub(crate) fn ret(&mut self, value: InstId) -> InstId {
