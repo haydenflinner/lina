@@ -98,6 +98,13 @@ impl Ir {
         }
     }
 
+    pub(crate) fn exit_regions_to(&mut self, floor: usize) {
+        let depth = self.current_body().region_depth;
+        for _ in floor..depth {
+            self.current().exit_region();
+        }
+    }
+
     pub(crate) fn begin_cleanup_scope(&mut self) -> bool {
         let Some((mark, _)) = self.resolutions.cleanup_natives else {
             return false;
@@ -501,11 +508,17 @@ pub struct LoopCtx {
     pub(crate) continues: Vec<BlockId>,
     pub(crate) collection: Option<InstId>,
     pub(crate) cleanup_depth: usize,
+    pub(crate) region_depth: usize,
     pub(crate) collects: Vec<BlockId>,
 }
 
 impl LoopCtx {
-    pub(super) fn new(continuation: BlockId, exit: BlockId, collection: Option<InstId>, cleanup_depth: usize) -> Self {
+    pub(super) fn new(
+        continuation: BlockId,
+        exit: BlockId,
+        collection: Option<InstId>,
+        cleanup_depth: usize,
+    ) -> Self {
         Self {
             continuation,
             exit,
@@ -513,8 +526,14 @@ impl LoopCtx {
             continues: Vec::new(),
             collection,
             cleanup_depth,
+            region_depth: 0,
             collects: Vec::new(),
         }
+    }
+
+    pub(super) fn with_region_depth(mut self, region_depth: usize) -> Self {
+        self.region_depth = region_depth;
+        self
     }
 }
 

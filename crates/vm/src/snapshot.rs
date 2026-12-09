@@ -194,6 +194,8 @@ impl<'gc> Snapper<'gc> {
             Val::FloatArray(a) => self.node(Gc::as_ptr(a.0) as *const (), v),
             Val::Dict(d) => self.node(Gc::as_ptr(d.0) as *const (), v),
             Val::Instance(i) => self.node(Gc::as_ptr(i.0) as *const (), v),
+            Val::InlineStruct(_) => return Err(SnapError::Unshareable("value_struct")),
+            Val::RegionInstance(_) => return Err(SnapError::Unshareable("region_instance")),
             Val::Closure(c) => self.node(Gc::as_ptr(c.0) as *const (), v),
             // r[impl game.state.dataframe]
             #[cfg(feature = "dataframe")]

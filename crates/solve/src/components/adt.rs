@@ -421,5 +421,7 @@ bitflags! {
         /// and unary ops on this adt typecheck against the impl's operand
         /// shapes at runtime instead of failing at solve time.
         const HAS_OPS = 1 << 3;
+        /// `value struct` / `#[value] struct`: inline unboxed scalar aggregate.
+        const IS_VALUE = 1 << 4;
     }
 }

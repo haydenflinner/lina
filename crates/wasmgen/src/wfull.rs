@@ -616,6 +616,7 @@ pub fn emit_waffle_ir(
             &entry_locals,
             entry_base,
             &ctx,
+            hp_g,
             fuel_g,
             pause_g,
             if opts.coverage { cov0 + 0 } else { NO_COV },
@@ -844,6 +845,8 @@ struct WFx<'a> {
     entry_locals: &'a HashSet<u32>,
     entry_base: u32,
     ctx: &'a Statics,
+    hp_g: Global,
+    region_marks: Vec<Value>,
     fuel_g: Option<Global>,
     pause_g: Option<Global>,
     cov_base: u32,
@@ -1799,6 +1802,27 @@ impl<'a> WFx<'a> {
             Inst::TraceEdge { .. } => {}
             // nor a debugger: the shadow copy is dropped
             Inst::Shadow { .. } => {}
+            Inst::EnterRegion => {
+                let mark = self.emit(
+                    WOp::GlobalGet {
+                        global_index: self.hp_g,
+                    },
+                    &[],
+                    &[WTy::I32],
+                );
+                self.region_marks.push(mark);
+            }
+            Inst::ExitRegion => {
+                if let Some(mark) = self.region_marks.pop() {
+                    self.emit(
+                        WOp::GlobalSet {
+                            global_index: self.hp_g,
+                        },
+                        &[mark],
+                        &[],
+                    );
+                }
+            }
             Inst::Return(_) | Inst::Raise(_) | Inst::Panic => {
                 // terminators — consumed by the block loop
             }
@@ -2603,6 +2627,7 @@ fn wbody_full(
     entry_locals: &HashSet<u32>,
     entry_base: u32,
     ctx: &Statics,
+    hp_g: Global,
     fuel_g: Option<Global>,
     pause_g: Option<Global>,
     cov_base: u32,
@@ -2688,6 +2713,8 @@ fn wbody_full(
         entry_locals,
         entry_base,
         ctx,
+        hp_g,
+        region_marks: Vec::new(),
         fuel_g,
         pause_g,
         cov_base,

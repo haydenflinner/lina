@@ -134,6 +134,10 @@ pub enum Inst {
         local: Local,
         value: InstId,
     },
+    /// Enter a lexical scoped region arena (`region r { ... }`).
+    EnterRegion,
+    /// Exit the innermost lexical scoped region arena, resetting it in O(1).
+    ExitRegion,
 }
 
 impl Inst {
@@ -185,7 +189,9 @@ impl Inst {
             | Inst::ForNext { .. }
             | Inst::Switch { .. }
             | Inst::TraceEdge { .. }
-            | Inst::Shadow { .. } => true,
+            | Inst::Shadow { .. }
+            | Inst::EnterRegion
+            | Inst::ExitRegion => true,
             // pure value producers: droppable when their result is unused.
             Inst::Constant(..)
             | Inst::GetLocal(..)
@@ -264,7 +270,9 @@ impl Inst {
             | Inst::ForNext { .. }
             | Inst::Switch { .. }
             | Inst::TraceEdge { .. }
-            | Inst::Shadow { .. } => false,
+            | Inst::Shadow { .. }
+            | Inst::EnterRegion
+            | Inst::ExitRegion => false,
         }
     }
 }
@@ -389,6 +397,8 @@ impl IrDisplay for Inst {
             Inst::IsInstance { src, adt } => format!("is_instance {src} @{}", adt.index()),
             Inst::TraceEdge { callee } => format!("trace_edge @{}", callee.index()),
             Inst::Shadow { local, value } => format!("shadow {local}: {value}"),
+            Inst::EnterRegion => "enter_region".into(),
+            Inst::ExitRegion => "exit_region".into(),
             Inst::Switch {
                 scrut,
                 base,
@@ -593,10 +603,18 @@ impl BlockWriter<'_> {
 
     /// Reads the layout adt id that the solver shadowed onto a pattern's path expression.
     fn layout_adt(&self, path: &parse::Expr) -> AdtId {
-        match self.ir.resolutions.node_ty(&path.id()) {
+        match self.ir.resolutions.node_ty(&path.id()).map(|t| t.ungraded()) {
             Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) => *adt,
             other => panic!("solver should have shadowed path with an adt type, got {other:?}",),
         }
+    }
+
+    pub(crate) fn enter_region(&mut self) -> InstId {
+        self.instruct(Inst::EnterRegion)
+    }
+
+    pub(crate) fn exit_region(&mut self) -> InstId {
+        self.instruct(Inst::ExitRegion)
     }
 
     pub(crate) fn id(&self) -> BlockId {

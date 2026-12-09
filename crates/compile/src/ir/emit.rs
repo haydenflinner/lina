@@ -628,7 +628,7 @@ impl Emit for Access {
 }
 
 impl Emit for Block {
-    fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
+    fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         // plumbing (entry/continuation jumps, implicit-null yield) inherits the
         // enclosing Expr's Real loc set by `Lower for Expr` -- good enough for any
         // runtime fault attribution here, and Lower::lower / Ir::stmt restore precise
@@ -636,6 +636,12 @@ impl Emit for Block {
         let block_id = ir.push_block("block");
         ir.current().jump(block_id);
         ir.target(block_id);
+
+        let is_region = ir.resolutions.region_blocks.contains(&id);
+        if is_region {
+            ir.current().enter_region();
+            ir.current_body_mut().region_depth += 1;
+        }
 
         struct CleanupUse(bool);
         impl parse::Visitor for CleanupUse {
@@ -674,6 +680,12 @@ impl Emit for Block {
             }
             ir.current_body_mut().cleanup_scopes.pop();
         }
+        if is_region {
+            if result.is_some() {
+                ir.current().exit_region();
+            }
+            ir.current_body_mut().region_depth -= 1;
+        }
         let value = result?;
 
         let continuation = ir.push_block("continuation");
@@ -692,7 +704,9 @@ impl Emit for Break {
         };
 
         let floor = ir.current_body().loop_stack.last().unwrap().cleanup_depth;
+        let rfloor = ir.current_body().loop_stack.last().unwrap().region_depth;
         ir.finish_cleanup_scopes(floor);
+        ir.exit_regions_to(rfloor);
         let block = ir.current_block_id();
         let this_loop = ir
             .loop_stack_mut()
@@ -1437,7 +1451,9 @@ impl Emit for Collect {
     fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let value = self.value.lower(ir)?;
         let floor = ir.current_body().loop_stack.last().unwrap().cleanup_depth;
+        let rfloor = ir.current_body().loop_stack.last().unwrap().region_depth;
         ir.finish_cleanup_scopes(floor);
+        ir.exit_regions_to(rfloor);
         let block = ir.current_block_id();
         let this_loop = ir
             .loop_stack_mut()
@@ -1461,7 +1477,9 @@ impl Emit for Collect {
 impl Emit for Continue {
     fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let floor = ir.current_body().loop_stack.last().unwrap().cleanup_depth;
+        let rfloor = ir.current_body().loop_stack.last().unwrap().region_depth;
         ir.finish_cleanup_scopes(floor);
+        ir.exit_regions_to(rfloor);
         let block = ir.current_block_id();
         let this_loop = ir
             .loop_stack_mut()
@@ -1691,8 +1709,11 @@ impl Emit for For {
             ir.target(body);
             ir.pattern(&self.binding, Some(value))?;
             let cleanup_depth = ir.current_body().cleanup_scopes.len();
-            ir.loop_stack_mut()
-                .push(LoopCtx::new(header, exit, collection, cleanup_depth));
+            let region_depth = ir.current_body().region_depth;
+            ir.loop_stack_mut().push(
+                LoopCtx::new(header, exit, collection, cleanup_depth)
+                    .with_region_depth(region_depth),
+            );
             self.body.lower(ir).map(|_| ir.current().jump(header));
             let LoopCtx {
                 mut breaks,
@@ -1800,8 +1821,11 @@ impl Emit for For {
         }
 
         let cleanup_depth = ir.current_body().cleanup_scopes.len();
-        ir.loop_stack_mut()
-            .push(LoopCtx::new(latch, exit, collection, cleanup_depth));
+        let region_depth = ir.current_body().region_depth;
+        ir.loop_stack_mut().push(
+            LoopCtx::new(latch, exit, collection, cleanup_depth)
+                .with_region_depth(region_depth),
+        );
         self.body.lower(ir).map(|_| ir.current().jump(latch));
         let LoopCtx {
             mut breaks,
@@ -2290,12 +2314,11 @@ impl Emit for Loop {
         ir.current().jump(body_block);
 
         let cleanup_depth = ir.current_body().cleanup_scopes.len();
-        ir.loop_stack_mut().push(LoopCtx::new(
-            body_block,
-            exit_block,
-            collection,
-            cleanup_depth,
-        ));
+        let region_depth = ir.current_body().region_depth;
+        ir.loop_stack_mut().push(
+            LoopCtx::new(body_block, exit_block, collection, cleanup_depth)
+                .with_region_depth(region_depth),
+        );
 
         ir.in_block(body_block, |block| {
             if block.emit_expr(&self.body).is_some() {
@@ -2562,6 +2585,7 @@ impl Emit for Return {
             None => ir.current().constant(Constant::Null),
         };
         ir.finish_cleanup_scopes(0);
+        ir.exit_regions_to(0);
         ir.current().ret(value);
         None
     }
@@ -2640,6 +2664,7 @@ impl Emit for Propagate {
         };
         ir.target(fail_block);
         ir.finish_cleanup_scopes(0);
+        ir.exit_regions_to(0);
         match how {
             Propagation::ReturnNull => {
                 let null = ir.current().constant(Constant::Null);
@@ -2709,12 +2734,11 @@ impl Emit for While {
         ir.current().jump(condition_block);
 
         let cleanup_depth = ir.current_body().cleanup_scopes.len();
-        ir.loop_stack_mut().push(LoopCtx::new(
-            condition_block,
-            exit,
-            collection,
-            cleanup_depth,
-        ));
+        let region_depth = ir.current_body().region_depth;
+        ir.loop_stack_mut().push(
+            LoopCtx::new(condition_block, exit, collection, cleanup_depth)
+                .with_region_depth(region_depth),
+        );
 
         let needs_null_test = self
             .binding

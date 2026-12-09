@@ -298,7 +298,7 @@ fn operands_of(inst: &Inst) -> Vec<(InstId, Option<&'static str>)> {
         }
         Inst::NewInstance { fields, .. } => fields.iter().map(|f| (*f, None)).collect(),
         Inst::IsInstance { src, .. } => vec![(*src, None)],
-        Inst::TraceEdge { .. } => vec![],
+        Inst::TraceEdge { .. } | Inst::EnterRegion | Inst::ExitRegion => vec![],
         Inst::Shadow { value, .. } => vec![(*value, None)],
     }
 }
@@ -329,6 +329,8 @@ fn node_label(ir: &Ir, inst: &Inst, body_names: &HashMap<BodyId, &str>) -> Strin
             body_names.get(callee).copied().unwrap_or("?")
         ),
         Inst::Shadow { .. } => "shadow".to_string(),
+        Inst::EnterRegion => "enter_region".to_string(),
+        Inst::ExitRegion => "exit_region".to_string(),
         Inst::In(_, _, condition) => if *condition { "in" } else { "not in" }.to_string(),
         Inst::Format(_) => "format".to_string(),
         Inst::RefBody(body) => format!("fn {}", body_names.get(body).copied().unwrap_or("?")),

@@ -64,6 +64,7 @@ use unify::*;
 mod dims;
 mod exact_grades;
 mod grades;
+mod regions;
 mod unions;
 pub use grades::{Use, UseInfo};
 pub mod errors;
@@ -88,6 +89,7 @@ mod tests {
     mod solve_modules;
     mod solve_options;
     mod solve_pacts;
+    mod solve_regions;
     mod solve_results;
     mod solve_structs;
     mod solve_unions;

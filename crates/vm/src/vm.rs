@@ -789,10 +789,12 @@ impl Vm {
             show_bodies,
             field_tys: _,
             value_adts,
+            unboxed_adts,
             tests,
             units,
         } = program;
         self.value_adts = value_adts.into_values().collect();
+        let unboxed_adts: Vec<bool> = unboxed_adts.into_values().collect();
         self.units = units;
         self.entry = entry;
         self.code = Decoder { bytes, ip: 0 };
@@ -865,6 +867,8 @@ impl Vm {
             *state.struct_names.borrow_mut(mc) = struct_names.into_values().collect();
             *state.field_names.borrow_mut(mc) = field_names;
             *state.variant_ordinals.borrow_mut(mc) = variant_ordinals;
+            *state.unboxed_adts.borrow_mut(mc) = unboxed_adts;
+            state.regions.borrow_mut(mc).clear();
             // refresh the debug fixture's loc tables so `std::dbg` maps (chunk, ip) → loc
             // against the program just loaded, never a stale one
             let dbg = state.fixtures.get::<DebugInfo>();
@@ -1015,6 +1019,24 @@ impl Vm {
     /// The limit [`set_mem_budget`](Self::set_mem_budget) set.
     pub fn mem_budget(&self) -> usize {
         self.arena.mutate(|_, state| state.mem.limit.get())
+    }
+
+    /// Cumulative GC bytes charged since the last settle or reset.
+    pub fn gc_bytes_charged(&self) -> usize {
+        self.arena.mutate(|_, state| state.mem.since.get())
+    }
+
+    /// Reset the per-run GC charge counter (`mem.since`) to zero for delta measurements.
+    pub fn reset_gc_charge_counter(&mut self) {
+        self.arena.mutate(|_, state| state.mem.since.set(0));
+    }
+
+    /// Scoped region arena counters: `(total_allocs, total_resets, live_slots)`.
+    pub fn region_stats(&self) -> (u64, u64, usize) {
+        self.arena.mutate(|_, state| {
+            let r = state.regions.borrow();
+            (r.total_allocs, r.total_resets, r.live_slots())
+        })
     }
 
     /// The budget's current upper bound on heap bytes: measured at the last settle plus charged
@@ -2630,6 +2652,12 @@ pub(crate) fn step_one<'gc>(
                 .get::<crate::fixtures::Trace>()
                 .call(frames.last().unwrap().chunk.index() as u32, callee);
         }
+        OpCode::EnterRegion => {
+            ctx.enter_region();
+        }
+        OpCode::ExitRegion => {
+            ctx.exit_region();
+        }
         OpCode::JumpIf => {
             let cond = Reg::decode(code);
             let target = code.u32() as usize;
@@ -2680,6 +2708,8 @@ pub(crate) fn step_one<'gc>(
             }
             let v = match receiver {
                 Val::Instance(i) => i.0.borrow().fields[slot],
+                Val::InlineStruct(s) => s.get_field(slot),
+                Val::RegionInstance(r) => ctx.region_get_field(r, slot)?,
                 Val::Array(a) => a.0.borrow()[slot],
                 // positional `v.k` reads box the element back out
                 Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow().at(slot),
@@ -2700,6 +2730,15 @@ pub(crate) fn step_one<'gc>(
             let frozen = |_| RtErr::const_write();
             match receiver {
                 Val::Instance(i) => i.0.try_borrow_mut(&ctx).map_err(frozen)?.fields[slot] = value,
+                Val::InlineStruct(mut s) => {
+                    if !s.try_set_field(slot, value) {
+                        return Err(RtErr::Custom(
+                            "non-scalar write to unboxed value struct".into(),
+                        ));
+                    }
+                    wr!(regs, receiver_reg, Val::InlineStruct(s));
+                }
+                Val::RegionInstance(r) => ctx.region_set_field(r, slot, value)?,
                 Val::Array(a) => a.0.try_borrow_mut(&ctx).map_err(frozen)?[slot] = value,
                 Val::IntArray(a) | Val::FloatArray(a) => {
                     a.0.try_borrow_mut(&ctx)
@@ -3762,6 +3801,21 @@ pub fn cold_dispatch<'gc>(
             let dst = Reg::decode(code);
             let adt = code.u32();
             let len = code.u8() as usize;
+            if ctx.is_unboxed_adt(adt) && len <= crate::region::INLINE_VALUE_FIELDS {
+                let mut vals = [Val::Null; crate::region::INLINE_VALUE_FIELDS];
+                for slot in vals.iter_mut().take(len) {
+                    let reg = Reg::decode(code);
+                    *slot = rd!(regs, reg);
+                }
+                if let Some(inline) = crate::region::InlineStruct::try_new(adt, &vals[..len]) {
+                    wr!(regs, dst, Val::InlineStruct(inline));
+                    return Ok(Flow::Next);
+                }
+                let fields = Fields::new(vals[..len].to_vec());
+                let inst = ctx.new_instance(adt, fields);
+                wr!(regs, dst, Val::Instance(inst));
+                return Ok(Flow::Next);
+            }
             let fields = if len <= INLINE_FIELDS {
                 let mut data = [Val::Null; INLINE_FIELDS];
                 for slot in data.iter_mut().take(len) {
@@ -3780,15 +3834,24 @@ pub fn cold_dispatch<'gc>(
                 }
                 Fields::Spilled(v)
             };
-            let inst = ctx.new_instance(adt, fields);
-            wr!(regs, dst, Val::Instance(inst));
+            if ctx.in_region() {
+                let r = ctx.new_region_instance(adt, fields);
+                wr!(regs, dst, Val::RegionInstance(r));
+            } else {
+                let inst = ctx.new_instance(adt, fields);
+                wr!(regs, dst, Val::Instance(inst));
+            }
         }
         OpCode::Panic => return Err(RtErr::MatchPanicReached),
         OpCode::IsInstance => {
             let dst = Reg::decode(code);
             let src = Reg::decode(code);
             let adt = code.u32();
-            let matches = crate::val_is_instance(&rd!(regs, src), adt);
+            let val = rd!(regs, src);
+            let matches = match val {
+                Val::RegionInstance(r) => ctx.region_struct_id(r) == Some(adt),
+                _ => crate::val_is_instance(&val, adt),
+            };
             wr!(regs, dst, Val::Bool(matches));
         }
         OpCode::NewClosure => {

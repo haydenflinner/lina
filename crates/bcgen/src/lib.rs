@@ -425,6 +425,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Panic {}
             | Op::TraceEdge { .. }
             | Op::Shadow { .. }
+            | Op::EnterRegion {}
+            | Op::ExitRegion {}
             | Op::Raise { .. } => {}
         }
     }
@@ -1877,6 +1879,12 @@ fn emit_op(
         Op::TraceEdge { .. } => {}
         // no debugger reads a bcgen frame: the shadow copy is dropped
         Op::Shadow { .. } => {}
+        Op::EnterRegion {} => {
+            wln!("ctx.enter_region(); code.ip = {next};");
+        }
+        Op::ExitRegion {} => {
+            wln!("ctx.exit_region(); code.ip = {next};");
+        }
         Op::Raise { val } => {
             wln!("let err = rd(regs, {});", reg(*val));
             wln!("let rv = Val::Raised(Gc::new(ctx.mutation(), err));");

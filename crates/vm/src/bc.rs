@@ -2110,6 +2110,7 @@ pub mod jit {
         src: usize,
         slot: usize,
         kind: u8,
+        ctx: Ctx<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
         unsafe {
@@ -2125,6 +2126,14 @@ pub mod jit {
             }
             let v = match receiver {
                 Val::Instance(i) => i.0.borrow().fields[slot],
+                Val::InlineStruct(s) => s.get_field(slot),
+                Val::RegionInstance(r) => match ctx.region_get_field(r, slot) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        *out = Err(e);
+                        return 1;
+                    }
+                },
                 Val::Array(a) => a.0.borrow()[slot],
                 Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow().at(slot),
                 Val::Null => {
@@ -2151,10 +2160,25 @@ pub mod jit {
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
         unsafe {
-            let receiver = *regs.add(receiver);
+            let recv_val = *regs.add(receiver);
             let value = *regs.add(value);
-            match receiver {
+            match recv_val {
                 Val::Instance(i) => i.0.borrow_mut(&ctx).fields[slot] = value,
+                Val::InlineStruct(mut s) => {
+                    if !s.try_set_field(slot, value) {
+                        *out = Err(RtErr::Custom(
+                            "non-scalar write to unboxed value struct".into(),
+                        ));
+                        return 1;
+                    }
+                    *regs.add(receiver) = Val::InlineStruct(s);
+                }
+                Val::RegionInstance(r) => {
+                    if let Err(e) = ctx.region_set_field(r, slot, value) {
+                        *out = Err(e);
+                        return 1;
+                    }
+                }
                 Val::Array(a) => a.0.borrow_mut(&ctx)[slot] = value,
                 Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow_mut(&ctx).set(ctx, slot, value),
                 Val::Null => {
@@ -2283,6 +2307,16 @@ pub mod jit {
         ctx: Ctx<'gc>,
     ) {
         unsafe {
+            if ctx.is_unboxed_adt(adt) && nfields <= crate::region::INLINE_VALUE_FIELDS {
+                let mut vals = [Val::Null; crate::region::INLINE_VALUE_FIELDS];
+                for (i, slot) in vals.iter_mut().enumerate().take(nfields) {
+                    *slot = *regs.add(*fields_idx.add(i) as usize);
+                }
+                if let Some(inline) = crate::region::InlineStruct::try_new(adt, &vals[..nfields]) {
+                    *regs.add(d) = Val::InlineStruct(inline);
+                    return;
+                }
+            }
             let fields = if nfields <= INLINE_FIELDS {
                 let mut data = [Val::Null; INLINE_FIELDS];
                 for (i, slot) in data.iter_mut().enumerate().take(nfields) {
@@ -2299,8 +2333,20 @@ pub mod jit {
                         .collect(),
                 )
             };
-            *regs.add(d) = Val::Instance(ctx.new_instance(adt, fields));
+            if ctx.in_region() {
+                *regs.add(d) = Val::RegionInstance(ctx.new_region_instance(adt, fields));
+            } else {
+                *regs.add(d) = Val::Instance(ctx.new_instance(adt, fields));
+            }
         }
+    }
+
+    pub unsafe extern "C" fn enter_region<'gc>(ctx: Ctx<'gc>) {
+        ctx.enter_region();
+    }
+
+    pub unsafe extern "C" fn exit_region<'gc>(ctx: Ctx<'gc>) {
+        ctx.exit_region();
     }
 
     /// `Op::NewClosure`.
@@ -2718,7 +2764,7 @@ pub mod nat {
         mj_unary = unary(regs: *mut Val<'gc>, d: usize, op: u8, s: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_get_index = get_index(regs: *mut Val<'gc>, d: usize, s: usize, i: usize, kind: u8, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_set_index = set_index(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_get_field = get_field(regs: *mut Val<'gc>, d: usize, src: usize, slot: usize, kind: u8, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_get_field = get_field(regs: *mut Val<'gc>, d: usize, src: usize, slot: usize, kind: u8, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_set_field = set_field(regs: *mut Val<'gc>, receiver: usize, slot: usize, value: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, ctx: Ctx<'gc>);
         mj_insert = insert(regs: *mut Val<'gc>, dict: usize, key: u32, value: usize, ctx: Ctx<'gc>, strs: *const StrInterner);
@@ -2729,6 +2775,8 @@ pub mod nat {
         mj_new_array = new_array(regs: *mut Val<'gc>, d: usize, ctx: Ctx<'gc>);
         mj_new_dict = new_dict(regs: *mut Val<'gc>, d: usize, ctx: Ctx<'gc>);
         mj_new_instance = new_instance(regs: *mut Val<'gc>, d: usize, adt: u32, fields_idx: *const u32, nfields: usize, ctx: Ctx<'gc>);
+        mj_enter_region = enter_region(ctx: Ctx<'gc>);
+        mj_exit_region = exit_region(ctx: Ctx<'gc>);
         mj_new_closure = new_closure(regs: *mut Val<'gc>, d: usize, body: u32, caps_idx: *const u32, ncaps: usize, ctx: Ctx<'gc>);
         mj_call_native = call_native(thread: *mut ThreadState<'gc>, regs: *mut Val<'gc>, d: usize, id: u32, args_idx: *const u32, nargs: usize, code: *mut Decoder, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_call_target = call_target(regs: *const Val<'gc>, callee: usize, signatures: *const IdVec<BodyId, Option<Function>>, body: *mut u32, caps: *mut *const Val<'gc>, ncaps: *mut usize, out: *mut RtResult<Flow<'gc>>) -> u8;

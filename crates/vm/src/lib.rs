@@ -17,6 +17,8 @@ pub mod freeze;
 mod heap;
 pub use heap::*;
 pub mod mem;
+pub mod region;
+pub use region::{InlineStruct, RegionRef, RegionStack};
 mod native;
 pub use native::*;
 pub mod fixtures;
@@ -79,6 +81,7 @@ pub fn val_is_instance(v: &Val<'_>, adt: u32) -> bool {
         #[cfg(feature = "dataframe")]
         _ if id == AdtId::PRIM_FRAME => matches!(v, Val::DataFrame(_)),
         Val::Instance(i) => i.0.borrow().struct_id == adt,
+        Val::InlineStruct(s) => s.struct_id() == adt,
         _ => false,
     }
 }

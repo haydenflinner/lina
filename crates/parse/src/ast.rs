@@ -34,9 +34,12 @@ pub struct Ast {
     /// The axis a direction word put on an expression (`up 50.0px`), by the node the
     /// parser wrapped the operand in. The sign is already in the wrapper.
     directions: HashMap<NodeId, Dim>,
+    /// Scoped arena blocks (`region r { ... }`), keyed by the block `Expr`'s `NodeId`.
+    region_blocks: HashMap<NodeId, String>,
 }
 impl Ast {
     /// Creates a new Ast with the given statements.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         name: String,
         src: NamedSource<Arc<str>>,
@@ -47,6 +50,7 @@ impl Ast {
         quantity_units: HashMap<NodeId, String>,
         exact_literals: std::collections::HashSet<NodeId>,
         directions: HashMap<NodeId, Dim>,
+        region_blocks: HashMap<NodeId, String>,
     ) -> Self {
         Self {
             name,
@@ -58,7 +62,13 @@ impl Ast {
             quantity_units,
             exact_literals,
             directions,
+            region_blocks,
         }
+    }
+
+    /// Scoped region blocks (`region r { ... }`) declared in this file.
+    pub fn region_blocks(&self) -> impl Iterator<Item = (NodeId, &str)> + '_ {
+        self.region_blocks.iter().map(|(id, name)| (*id, name.as_str()))
     }
 
     /// The number literals written with `#` (`#1.10`), which are `dec`.
@@ -113,6 +123,8 @@ impl Ast {
         exact_literals.extend(right.exact_literals);
         let mut directions = left.directions;
         directions.extend(right.directions);
+        let mut region_blocks = left.region_blocks;
+        region_blocks.extend(right.region_blocks);
         Self {
             name,
             src,
@@ -123,6 +135,7 @@ impl Ast {
             quantity_units,
             exact_literals,
             directions,
+            region_blocks,
         }
     }
 

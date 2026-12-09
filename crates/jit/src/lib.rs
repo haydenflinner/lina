@@ -169,7 +169,7 @@ pub(crate) static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec!("mj_unary", jit::unary, [P, P, I8, P, Ctx, P], U8),
         spec!("mj_get_index", jit::get_index, [P, P, P, P, I8, Ctx, P], U8),
         spec!("mj_set_index", jit::set_index, [P, P, P, P, Ctx, P], U8),
-        spec!("mj_get_field", jit::get_field, [P, P, P, P, I8, P], U8),
+        spec!("mj_get_field", jit::get_field, [P, P, P, P, I8, Ctx, P], U8),
         spec!("mj_set_field", jit::set_field, [P, P, P, P, Ctx, P], U8),
         spec!("mj_push", jit::push, [P, P, P, Ctx], Void),
         spec!("mj_insert", jit::insert, [P, P, I32, P, Ctx, P], Void),
@@ -219,6 +219,8 @@ pub(crate) static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec!("mj_call_body", jit::call_body, [P, P, P, P, P, P], U64),
         spec!("mj_call_dyn", jit::call_dyn, [P, P, P, P, P, P, P], U64),
         spec!("mj_format", jit::format, [P, P, P, Ctx, P, P], U8),
+        spec!("mj_enter_region", jit::enter_region, [Ctx], Void),
+        spec!("mj_exit_region", jit::exit_region, [Ctx], Void),
     ]
 });
 
@@ -283,6 +285,8 @@ pub(crate) enum H {
     CallBody,
     CallDyn,
     Format,
+    EnterRegion,
+    ExitRegion,
 }
 
 impl H {
@@ -301,7 +305,11 @@ impl H {
 fn module_with_helpers(
     opt_level: &str,
 ) -> Result<(JITModule, cranelift_codegen::ir::Signature, Vec<FuncId>), Error> {
-    debug_assert_eq!(SPECS.len(), H::Format as usize + 1, "H/SPECS order drifted");
+    debug_assert_eq!(
+        SPECS.len(),
+        H::ExitRegion as usize + 1,
+        "H/SPECS order drifted"
+    );
     let mut flags = cranelift_codegen::settings::builder();
     flags
         .set("opt_level", opt_level)

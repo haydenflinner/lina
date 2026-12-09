@@ -445,6 +445,8 @@ pub struct Solver {
     pub(crate) ast_quantities: FxHashMap<NodeId, shared::units::Dim>,
     /// `#1.10` literals from every file: `dec` wherever they stand.
     pub(crate) exact_literals: rustc_hash::FxHashSet<NodeId>,
+    /// Scoped region blocks (`region r { ... }`) merged from every solved ast.
+    pub(crate) region_blocks: FxHashMap<NodeId, String>,
     /// The unit text as written for each literal in `ast_quantities`, so diagnostics can
     /// name `ft` rather than collapsing it to `length (m)`.
     pub(crate) ast_quantity_units: FxHashMap<NodeId, String>,
@@ -798,6 +800,7 @@ impl Solver {
             data_resolver: None,
             ast_quantities: FxHashMap::default(),
             exact_literals: Default::default(),
+            region_blocks: FxHashMap::default(),
             ast_quantity_units: FxHashMap::default(),
             unit_consts: FxHashMap::default(),
             const_dims: Vec::new(),
@@ -1103,6 +1106,13 @@ impl Solver {
         self.library.get(name).copied()
     }
 
+    pub(crate) fn closure_captures_for(&self, closure_id: NodeId) -> Vec<DecId> {
+        self.closure_captures
+            .get(&closure_id)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     pub fn solve(&mut self, ast: &Ast) -> Result<()> {
         self.solve_all([ast])
     }
@@ -1125,6 +1135,8 @@ impl Solver {
         for ast in &asts {
             self.ast_quantities.extend(ast.quantities());
             self.exact_literals.extend(ast.exact_literals());
+            self.region_blocks
+                .extend(ast.region_blocks().map(|(id, name)| (id, name.to_string())));
             self.ast_quantity_units.extend(
                 ast.quantity_units()
                     .map(|(id, unit)| (id, unit.to_string())),
@@ -1321,6 +1333,9 @@ impl Solver {
         // lint-oriented grades pass. r[impl grade.phase1]
         crate::exact_grades::check(self, &asts)?;
         lap("exact grades");
+        // value structs and lexical region-escape checking
+        crate::regions::check(self, &asts)?;
+        lap("regions");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())

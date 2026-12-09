@@ -42,6 +42,12 @@ pub enum Val<'gc> {
     FloatArray(FloatArray<'gc>),
     Dict(Dict<'gc>),
     Instance(Instance<'gc>),
+    /// Unboxed inline scalar-aggregate `value struct` (up to 4 scalar fields).
+    /// Stored directly inside `Val` with zero `Gc<RefLock<...>>` allocation.
+    InlineStruct(crate::region::InlineStruct),
+    /// Bump-allocated instance living inside an active lexical `region r { ... }`
+    /// arena (`State::regions`), freed in O(1) on region exit with zero GC traffic.
+    RegionInstance(crate::region::RegionRef),
     Closure(Closure<'gc>),
     /// A `raise`d value in flight — the payload is whatever `raise` was
     /// handed (a `str` note, a dict of context, a resume token), boxed on
@@ -134,6 +140,8 @@ impl<'gc> PartialEq for Val<'gc> {
                     a.struct_id == b.struct_id && a.fields.as_slice() == b.fields.as_slice()
                 }
             }
+            (Val::InlineStruct(a), Val::InlineStruct(b)) => a.eq_values(*b),
+            (Val::RegionInstance(a), Val::RegionInstance(b)) => a == b,
             (Val::Closure(a), Val::Closure(b)) => Gc::ptr_eq(a.0, b.0),
             (Val::Raised(a), Val::Raised(b)) => *a == *b,
             // an in-progress Expr tree has no structural equality -- same handle only, like
@@ -949,6 +957,12 @@ pub fn hash_key<H: std::hash::Hasher>(v: &Val<'_>, h: &mut H) {
                 hash_key(x, h);
             }
         }
+        Val::InlineStruct(s) => {
+            h.write_u32(s.struct_id());
+            for i in 0..s.len() {
+                hash_key(&s.get_field(i), h);
+            }
+        }
         _ => h.write_u8(0xFF),
     }
 }
@@ -997,6 +1011,16 @@ pub fn key_label(v: &Val<'_>) -> String {
                         out.push_str(", ");
                     }
                     part(x, out);
+                }
+                out.push('}');
+            }
+            Val::InlineStruct(s) => {
+                out.push('{');
+                for i in 0..s.len() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    part(&s.get_field(i), out);
                 }
                 out.push('}');
             }
@@ -1673,6 +1697,12 @@ impl<'gc> Val<'gc> {
                         .collect(),
                 )
             }),
+            Val::InlineStruct(s) => Captured::Instance(
+                (0..s.len())
+                    .map(|i| s.get_field(i).capture_at(path))
+                    .collect(),
+            ),
+            Val::RegionInstance(_) => Captured::Other,
             Val::Fn(body_id) => Captured::Fn(body_id),
             Val::Raised(s) => Captured::Raised(Box::new((*s).capture_at(path))),
             Val::Closure(_) => Captured::Other,
@@ -1920,6 +1950,34 @@ impl<'gc> Val<'gc> {
                     variant,
                 }
             }),
+            Val::InlineStruct(s) => {
+                let struct_id = s.struct_id() as usize;
+                let type_name = struct_names
+                    .get(struct_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("@{struct_id}"));
+                let names = field_names.get(struct_id);
+                let fields = (0..s.len())
+                    .map(|i| {
+                        let name = names
+                            .and_then(|n| n.get(i))
+                            .cloned()
+                            .unwrap_or_else(|| i.to_string());
+                        (
+                            name,
+                            s.get_field(i)
+                                .inspect(struct_names, field_names, variant_ordinals, seen),
+                        )
+                    })
+                    .collect();
+                let variant = variant_ordinals.get(struct_id).copied().flatten();
+                Inspect::Instance {
+                    type_name,
+                    fields,
+                    variant,
+                }
+            }
+            Val::RegionInstance(_) => Inspect::Other,
             Val::Fn(body_id) => Inspect::Fn(body_id),
             Val::Raised(s) => Inspect::Raised(Box::new(guarded(
                 Gc::as_ptr(s) as *const (),
@@ -2102,6 +2160,40 @@ impl<'gc> Val<'gc> {
                         }
                     },
                 ),
+                Val::InlineStruct(s) => {
+                    let struct_id = s.struct_id() as usize;
+                    let type_name = struct_names
+                        .get(struct_id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("@{struct_id}"));
+                    let names = field_names.get(struct_id);
+                    let fields = (0..s.len())
+                        .map(|i| {
+                            let name = names
+                                .and_then(|n| n.get(i))
+                                .cloned()
+                                .unwrap_or_else(|| i.to_string());
+                            (
+                                name,
+                                walk(
+                                    s.get_field(i),
+                                    struct_names,
+                                    field_names,
+                                    variant_ordinals,
+                                    seen,
+                                    budget,
+                                ),
+                            )
+                        })
+                        .collect();
+                    let variant = variant_ordinals.get(struct_id).copied().flatten();
+                    Inspect::Instance {
+                        type_name,
+                        fields,
+                        variant,
+                    }
+                }
+                Val::RegionInstance(_) => Inspect::Other,
                 Val::Fn(body_id) => Inspect::Fn(body_id),
                 Val::Raised(s) => Inspect::Raised(Box::new(guarded(
                     Gc::as_ptr(s) as *const (),
@@ -2583,6 +2675,11 @@ pub fn law_eq<'gc>(a: Val<'gc>, b: Val<'gc>) -> bool {
             x.struct_id == y.struct_id
                 && x.fields.len() == y.fields.len()
                 && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| law_eq(*p, *q))
+        }
+        (Val::InlineStruct(x), Val::InlineStruct(y)) => {
+            x.struct_id() == y.struct_id()
+                && x.len() == y.len()
+                && (0..x.len()).all(|i| law_eq(x.get_field(i), y.get_field(i)))
         }
         _ => a == b,
     }

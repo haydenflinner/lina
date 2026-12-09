@@ -288,7 +288,7 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
     (
         H::GetField,
         "mj_get_field",
-        &[Pt::P, Pt::P, Pt::P, Pt::P, Pt::I8, Pt::P],
+        &[Pt::P, Pt::P, Pt::P, Pt::P, Pt::I8, Ctx, Pt::P],
         Hr::U8,
     ),
     (
@@ -596,6 +596,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Panic {}
             | Op::TraceEdge { .. }
             | Op::Shadow { .. }
+            | Op::EnterRegion {}
+            | Op::ExitRegion {}
             | Op::Raise { .. } => {}
         }
     }
@@ -3004,7 +3006,10 @@ impl<'a> Em<'a> {
             }
             // jit bodies bypass call tracing like bcgen ones; no debugger
             // reads a jit frame: the shadow copy is dropped.
-            Op::TraceEdge { .. } | Op::Shadow { .. } => {
+            Op::TraceEdge { .. }
+            | Op::Shadow { .. }
+            | Op::EnterRegion {}
+            | Op::ExitRegion {} => {
                 let nb = self.next_blk(i);
                 self.br(&nb);
             }
@@ -3902,6 +3907,8 @@ impl<'a> Em<'a> {
                 A::V(s),
                 A::V(sl),
                 A::I8(kk),
+                A::P(self.env.ctx0.clone()),
+                A::P(self.env.ctx1.clone()),
                 A::P(self.env.out.clone()),
             ],
             dst,
