@@ -31,7 +31,7 @@ test_ty!(
     "fn foo(a: int = 0) {}",
     "foo" => func!((Int) -> Unit)
 );
-// r[verify mimas.fn.inferred]
+// r[verify lina.fn.inferred]
 test_ty!(
     infer_unannotated_params,
     "fn identity(a) -> int { a }
@@ -521,7 +521,7 @@ test_ty!(
 test_fail!(tests_list_requires_bool, "#[tests] [ 1 ]");
 
 // a second `fn g` in one scope is an error, not a silent replace
-// r[verify mimas.fn.no-shadow]
+// r[verify lina.fn.no-shadow]
 #[test]
 fn duplicate_fn_names_the_first_definition() {
     use super::solve_test_utils::*;
@@ -539,7 +539,7 @@ fn duplicate_fn_names_the_first_definition() {
 
 // a closure captures by reference, so SICP's `make-withdraw` checks: the
 // write to the captured `b` is the one binding every call shares.
-// r[verify mimas.closure.capture-ref]
+// r[verify lina.closure.capture-ref]
 test_ty!(
     closure_write_to_a_captured_local_checks,
     "fn make_withdraw(start: int) -> (int) -> int {
@@ -548,13 +548,13 @@ test_ty!(
      }",
     "make_withdraw" => func!((Int) -> func!((Int) -> Int))
 );
-// r[verify mimas.closure.capture-ref]
+// r[verify lina.closure.capture-ref]
 test_ty!(
     nested_closure_write_to_outer_closure_local,
     "fn f() -> int { let g = || { let n = 0; let h = || { n = 1; }; h(); n }; g() }",
     "f" => func!(() -> Int)
 );
-// r[verify mimas.closure.capture-ref]
+// r[verify lina.closure.capture-ref]
 test_ty!(
     closure_member_and_own_local_writes_stay_legal,
     "struct S { b: int }

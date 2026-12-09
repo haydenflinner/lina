@@ -75,7 +75,7 @@ test_vm!(
 // whose first scalar field is 1) instead of descending or failing, so `print`/`display`
 // say something useful about a doubly linked list.
 test_vm!(
-    // r[verify mimas.display.cycle]
+    // r[verify lina.display.cycle]
     displaying_a_reference_cycle_shows_a_back_reference,
     "struct Node { next: Node?, prev: Node?, val: int }
      let a = Node { next = null, prev = null, val = 1 };
@@ -88,7 +88,7 @@ test_vm!(
 // numbers 0, strs "", bools false, collections empty, options null, nested
 // structs defaulted recursively. an `impl` member named `default` shadows it.
 test_vm!(
-    // r[verify mimas.struct.default]
+    // r[verify lina.struct.default]
     default_ctor_all_member_kinds,
     "struct Foo { a: int, f: float, s: str, ok: bool, xs: [int], m: {int}, t: (int, str), maybe: int? }",
     "Foo::default()" => instance!(Foo {
@@ -129,7 +129,7 @@ test_fail!(
     "struct S { a: int } let s = S::default(1);"
 );
 
-// r[verify mimas.union.inject]
+// r[verify lina.union.inject]
 test_vm!(
     union_members_inject_and_is_tests_runtime_tags,
     "struct UCar { wheels: int }
@@ -140,7 +140,7 @@ test_vm!(
     "uclassify(UCar { wheels = 4 })" => Int(1),
 );
 
-// r[verify mimas.union.narrow]
+// r[verify lina.union.narrow]
 test_vm!(
     union_is_narrows_positive_and_negative_branches,
     "type UShape = int | str
@@ -150,7 +150,7 @@ test_vm!(
     "ustr(\"ok\")" => str!("ok"),
 );
 
-// r[verify mimas.union.difference]
+// r[verify lina.union.difference]
 test_vm!(
     union_difference_removes_a_member,
     "struct DCar { wheels: int }
@@ -165,7 +165,7 @@ test_vm!(
 // strict list invariance: `[Car]` is not `[Car | Truck]` merely because Car
 // is a member — a *named* `[LCar]` must not serve a `[LVehicle]` slot, or a
 // push through the wide name lands a `LTruck` in the narrow one's storage.
-// r[verify mimas.union.invariant]
+// r[verify lina.union.invariant]
 test_fail!(
     union_list_invariance,
     "struct LCar { wheels: int }
@@ -178,7 +178,7 @@ test_fail!(
 
 // …but a list *literal* still takes each entry into the union — the literal
 // is freshly made in the slot, so per-entry injection is safe.
-// r[verify mimas.union.invariant]
+// r[verify lina.union.invariant]
 test_vm!(
     union_list_literal_injects_per_entry,
     "struct LCar { wheels: int }
@@ -189,13 +189,13 @@ test_vm!(
 );
 
 // two sequence types share one runtime tag, so they cannot both be union
-// members. r[verify mimas.union.disjoint]
+// members. r[verify lina.union.disjoint]
 test_fail!(
     union_rejects_overlapping_sequence_tags,
     "type BadUnion = [int] | (int, int)"
 );
 
-// r[verify mimas.union.alias.generic]
+// r[verify lina.union.alias.generic]
 test_vm!(
     generic_alias_expands_and_null_normalizes_to_option,
     "struct GCar { wheels: int }
@@ -205,7 +205,7 @@ test_vm!(
 );
 
 // Type arms narrow the scrutinee inside their own arm, and the named members
-// together exhaust the union. r[verify mimas.union.match]
+// together exhaust the union. r[verify lina.union.match]
 test_vm!(
     union_match_type_arms_narrow_and_exhaust,
     "struct MACar { wheels: int }
@@ -222,7 +222,7 @@ test_vm!(
 );
 
 // A plain binding after a type arm binds the union difference that remains.
-// r[verify mimas.union.match]
+// r[verify lina.union.match]
 test_vm!(
     union_match_binder_after_type_arm_gets_difference,
     "struct MBCar { wheels: int }
@@ -243,7 +243,7 @@ test_vm!(
 );
 
 // A named-member match with no catch-all must cover every union member.
-// r[verify mimas.union.exhaustive]
+// r[verify lina.union.exhaustive]
 test_fail!(
     union_match_reports_missing_member,
     "struct MCCar { wheels: int }
@@ -259,7 +259,7 @@ test_fail!(
 );
 
 // A type arm outside the scrutinee union is a type error, not an unreachable
-// runtime branch. r[verify mimas.union.match]
+// runtime branch. r[verify lina.union.match]
 test_fail!(
     union_match_rejects_unrelated_type_arm,
     "struct MDCar { wheels: int }
@@ -276,7 +276,7 @@ test_fail!(
 );
 
 // Struct patterns test their type before reading fields on a union.
-// r[verify mimas.union.match]
+// r[verify lina.union.match]
 test_vm!(
     union_match_struct_patterns_test_then_bind_fields,
     "struct MSCar { wheels: int }
@@ -293,7 +293,7 @@ test_vm!(
 );
 
 // `T | null` is an option outside the match, while its member arms still
-// narrow the non-null value inside the arm. r[verify mimas.union.match]
+// narrow the non-null value inside the arm. r[verify lina.union.match]
 test_vm!(
     union_option_match_takes_null_and_member_arms,
     "struct MOCar { wheels: int }
@@ -312,7 +312,7 @@ test_vm!(
 );
 
 // Enum variants are union members and variant arms exhaust them.
-// r[verify mimas.union.exhaustive]
+// r[verify lina.union.exhaustive]
 test_vm!(
     union_of_enum_variants_matches_variant_arms,
     "enum MEKind { MEA(int), MEB(int) }
@@ -328,7 +328,7 @@ test_vm!(
 );
 
 // A literal arm is a probe on its primitive member, not a type error on the
-// whole union. r[verify mimas.union.match]
+// whole union. r[verify lina.union.match]
 test_vm!(
     union_match_literal_arms_probe_primitive_members,
     "type MLVal = int | str
@@ -345,7 +345,7 @@ test_vm!(
 );
 
 // When the proven branch returns, the rest of the block sees the negative
-// narrow. r[verify mimas.union.narrow.exit]
+// narrow. r[verify lina.union.narrow.exit]
 test_vm!(
     union_early_return_narrows_rest_of_block,
     "type MXVal = int | str
@@ -358,7 +358,7 @@ test_vm!(
 );
 
 // Rebinding the narrowed name inside the proven region would make later
-// narrowed reads unsound. r[verify mimas.union.narrow.stable]
+// narrowed reads unsound. r[verify lina.union.narrow.stable]
 test_fail!(
     union_narrowed_binding_cannot_be_reassigned,
     "type MAVal = int | str
@@ -369,7 +369,7 @@ test_fail!(
 );
 
 // An exiting branch narrows the continuation to the other side of the
-// test even when the test had an `else`. r[verify mimas.union.narrow.exit]
+// test even when the test had an `else`. r[verify lina.union.narrow.exit]
 test_vm!(
     union_if_else_exit_narrows_after_join,
     "type JVal = int | str
@@ -389,7 +389,7 @@ test_vm!(
 );
 
 // Equality with null narrows a stable option binding in both directions.
-// r[verify mimas.union.narrow.null]
+// r[verify lina.union.narrow.null]
 test_vm!(
     union_null_equality_narrows_option,
     "fn nonnull(x: int?) -> int { if x != null { x + 1 } else { 0 } }
@@ -404,7 +404,7 @@ test_vm!(
 );
 
 // `#A | #B` is a closed atom set. Literals in that slot carry their one
-// atom's type, and atom arms exhaust the set. r[verify mimas.union.atoms]
+// atom's type, and atom arms exhaust the set. r[verify lina.union.atoms]
 test_vm!(
     union_atom_set_injects_matches_and_narrows,
     "type AInCall = #In | #Call
@@ -421,7 +421,7 @@ test_vm!(
 );
 
 // An atom outside a closed set is not a member merely because every atom
-// shares the open `atom` enum at runtime. r[verify mimas.union.atoms]
+// shares the open `atom` enum at runtime. r[verify lina.union.atoms]
 test_fail!(
     union_atom_set_rejects_atom_outside_set,
     "type AInCall2 = #In | #Call
@@ -430,7 +430,7 @@ test_fail!(
 );
 
 // A common field reads through each member's own slot; the layouts chosen
-// here put `x` in different positions. r[verify mimas.union.field]
+// here put `x` in different positions. r[verify lina.union.field]
 test_vm!(
     union_common_field_reads_each_member_slot,
     "struct FCar { wheels: int, x: int }
@@ -442,7 +442,7 @@ test_vm!(
 );
 
 // The same common-field rule reaches struct enum variants once narrowing or
-// injection has put their layouts in the union. r[verify mimas.union.field]
+// injection has put their layouts in the union. r[verify lina.union.field]
 test_vm!(
     union_common_field_reads_variant_layouts,
     "enum VImg { VRect { x: int, w: int }, VEllipse { x: int, h: int }, VCam }
@@ -460,7 +460,7 @@ test_vm!(
 );
 
 // A common-field write stores through the member layout the value actually
-// carries. r[verify mimas.union.field]
+// carries. r[verify lina.union.field]
 test_vm!(
     union_common_field_writes_each_member_slot,
     "struct WCar { wheels: int, x: int }
@@ -471,7 +471,7 @@ test_vm!(
     "wset(WTruck { x = 20, axles = 2 })" => Int(7),
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_vm!(
     union_common_pact_method_dispatches_each_member,
     "pact Label { fn label(self) -> str; }
@@ -485,7 +485,7 @@ test_vm!(
     "label_of(B { n = 7 })" => str!("b7")
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_vm!(
     union_variant_members_dispatch_through_enum_pact_impl,
     "pact Tag { fn tag(self) -> str; }
@@ -501,7 +501,7 @@ test_vm!(
     "tag_of(E::Y)" => str!("y")
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_fail!(
     union_method_requires_a_common_pact,
     "pact Label { fn label(self) -> str; }
@@ -511,7 +511,7 @@ test_fail!(
      fn f(u: U) -> str { u.label() }"
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_vm!(
     union_whose_members_implement_a_pact_fits_the_pact,
     "pact Label { fn label(self) -> str; }
@@ -525,7 +525,7 @@ test_vm!(
     "forward(PB)" => str!("pb")
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_vm!(
     union_inherent_method_dispatches_each_member,
     "struct IA { x: int }
@@ -538,7 +538,7 @@ test_vm!(
     "plus_three(IB { x = 4 })" => Int(10)
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_vm!(
     union_inherent_method_on_enum_parent_calls_the_shared_impl,
     "enum IE { IX, IY }
@@ -553,7 +553,7 @@ test_vm!(
     "use_enum(IE::IY)" => str!("y")
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_fail!(
     union_inherent_method_requires_one_signature,
     "struct MA; struct MB;
@@ -563,7 +563,7 @@ test_fail!(
      fn f(u: MU) -> int { u.value() }"
 );
 
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_fail!(
     union_with_a_member_outside_the_pact_does_not_fit_the_pact,
     "pact PL { fn label(self) -> str; }
@@ -575,7 +575,7 @@ test_fail!(
 );
 
 // `&&` carries the left test's proven truth into the right operand and
-// into the branch. r[verify mimas.union.narrow]
+// into the branch. r[verify lina.union.narrow]
 test_vm!(
     union_null_and_narrows_right_operand,
     "fn andread(x: int?) -> int {
@@ -591,7 +591,7 @@ test_vm!(
 );
 
 // An `||` whose proven branch exits leaves both tests false, so the
-// remaining union is the difference of both. r[verify mimas.union.narrow]
+// remaining union is the difference of both. r[verify lina.union.narrow]
 test_vm!(
     union_or_exit_narrows_both_false,
     "type LNVal = int | str | bool
@@ -605,7 +605,7 @@ test_vm!(
 );
 
 // Negation swaps the narrowing branches of a type test.
-// r[verify mimas.union.narrow]
+// r[verify lina.union.narrow]
 test_vm!(
     union_not_is_swaps_narrowing,
     "type NTVal = int | str
@@ -618,7 +618,7 @@ test_vm!(
 );
 
 // An operator whose pact every member implements dispatches to the runtime
-// member. r[verify mimas.union.method]
+// member. r[verify lina.union.method]
 test_vm!(
     union_operator_dispatches_shared_pact,
     "pact Scalable { fn mul(self, n: int) -> int; }
@@ -633,7 +633,7 @@ test_vm!(
 );
 
 // A unary operator uses the same shared-pact dispatch.
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_vm!(
     union_unary_operator_dispatches_shared_pact,
     "pact Negable { fn neg(self) -> int; }
@@ -649,7 +649,7 @@ test_vm!(
 
 // A `Self` operand would let different runtime members meet inside one
 // member's implementation, so the union operator does not apply.
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 test_fail!(
     union_operator_rejects_a_self_typed_operand,
     "pact AddSelf { fn add(self, rhs: Self) -> int; }

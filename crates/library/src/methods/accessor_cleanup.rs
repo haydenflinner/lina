@@ -10,7 +10,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(__cleanup_promote);
 }
 
-// r[impl mimas.sub.end]
+// r[impl lina.sub.end]
 #[native]
 #[effects()]
 fn __cleanup_register<'gc>(ctx: Ctx<'gc>, action: anon::Fn0<'gc, ()>) {
@@ -47,7 +47,7 @@ fn __place_live(lifetime: &[bool]) -> Result<(), RtErr> {
 /// re-read at the use, `gen` the length at the lend. Different object
 /// (`s.items = packed` under `&s.items[i]`) or a different length
 /// (`xs.push` since the lend) faults the use.
-// r[impl mimas.place.stale]
+// r[impl lina.place.stale]
 #[native]
 #[effects()]
 fn __seq_fresh<'gc>(cap: vm::Val<'gc>, gen0: vm::Val<'gc>) -> Result<(), RtErr> {

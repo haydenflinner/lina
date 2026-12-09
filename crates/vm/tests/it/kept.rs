@@ -34,7 +34,7 @@ fn warnings(vm: &Vm) -> Vec<String> {
     vm.warnings().iter().map(|w| format!("{w:?}")).collect()
 }
 
-// r[verify mimas.kept]
+// r[verify lina.kept]
 #[test]
 fn a_kept_program_loads_as_a_compile_does() {
     let files = [("<compile>", PROGRAM)];
@@ -61,7 +61,7 @@ fn a_kept_program_loads_as_a_compile_does() {
     assert_eq!(test_value(&mut late), Captured::Int(15));
 }
 
-// r[verify mimas.kept]
+// r[verify lina.kept]
 #[test]
 fn a_kept_program_refuses_another_library() {
     // the program's native ids name the natives of the library it was
@@ -78,7 +78,7 @@ fn a_kept_program_refuses_another_library() {
     assert_eq!(test_value(&mut again), Captured::Int(8));
 }
 
-// r[verify mimas.kept]
+// r[verify lina.kept]
 #[test]
 fn a_compile_error_keeps_nothing() {
     assert!(Vm::compile_files_kept(&[("<compile>", "let TEST_VALUE = nope(1);")], nothing, None, false).is_err());

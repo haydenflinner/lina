@@ -273,7 +273,7 @@ impl SourceFile {
         Diagnostic {
             range,
             severity: Some(DiagnosticSeverity::Error),
-            source: Some("mimas".to_owned()),
+            source: Some("lina".to_owned()),
             message: message.into(),
             ..Default::default()
         }

@@ -6,7 +6,7 @@ const HEAD: &str = "fn head(l: [int]) -> int! {
     l[0]
 }";
 
-// r[verify mimas.atom.display]
+// r[verify lina.atom.display]
 test_run_display!(
     atom_display,
     "#EmptyList" => "#EmptyList",
@@ -16,7 +16,7 @@ test_run_display!(
     "[#A, #B]" => "[#A, #B]",
 );
 
-// r[verify mimas.atom.equality]
+// r[verify lina.atom.equality]
 test_run_display!(
     atom_equality,
     "#A == #A" => "true",
@@ -26,7 +26,7 @@ test_run_display!(
     "[#A, #B, #A].contains(#B)" => "true",
 );
 
-// r[verify mimas.atom.raise]
+// r[verify lina.atom.raise]
 test_run_display!(
     atom_raise_absolve_match,
     HEAD,
@@ -36,7 +36,7 @@ test_run_display!(
     "head([]) absolve |e| if e == #EmptyList(\"the list was empty\") { 1 } else { 2 }" => "1",
 );
 
-// r[verify mimas.atom.raise]
+// r[verify lina.atom.raise]
 // `raise "text"` keeps working beside atoms
 test_run_display!(
     string_raise_still_works,
@@ -44,7 +44,7 @@ test_run_display!(
     "s() absolve |e| match e { \"plain\" => 1, _ => 2 }" => "1",
 );
 
-// r[verify mimas.atom.type]
+// r[verify lina.atom.type]
 test_run_display!(
     atom_in_fields_and_branches,
     "struct Job { state: atom }",
@@ -53,10 +53,10 @@ test_run_display!(
     "match (if true { #Many } else { #Few }) { #Many => \"many\", #Few => \"few\" }" => "many",
 );
 
-// r[verify mimas.atom.const]
+// r[verify lina.atom.const]
 test_run_display!(atom_const, "const C = #Fixed", "C" => "#Fixed");
 
-// r[verify mimas.atom.enum]
+// r[verify lina.atom.enum]
 test_run_display!(
     atom_fits_enum,
     "enum Day { Mon, Tue, Wed }

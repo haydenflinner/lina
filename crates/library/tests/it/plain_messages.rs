@@ -9,7 +9,7 @@ fn refused(src: &str) -> String {
 }
 
 // `≈` checks dimensions as `==` does.
-// r[verify mimas.unit.dimension]
+// r[verify lina.unit.dimension]
 #[test]
 fn approx_compares_one_dimension() {
     let err = refused("check 1.0px ≈ 1.0s\n");
@@ -19,7 +19,7 @@ fn approx_compares_one_dimension() {
 }
 
 // `B { ..b, up = false }` says the spread comes last.
-// r[verify mimas.struct.update]
+// r[verify lina.struct.update]
 #[test]
 fn a_spread_before_fields_says_it_comes_last() {
     let err = refused("struct B { up: bool, n: int }\nlet b = B { up = true, n = 1 }\nlet c = B { ..b, up = false }\n");
@@ -28,7 +28,7 @@ fn a_spread_before_fields_says_it_comes_last() {
 }
 
 // `1 < 2 ∧ 2 < 3`: `∧` is a named operator; the error says `&&`.
-// r[verify mimas.op.named]
+// r[verify lina.op.named]
 #[test]
 fn a_logic_glyph_points_at_the_keyboard_form() {
     let err = refused("let ok = 1 < 2 ∧ 2 < 3\n");
@@ -49,7 +49,7 @@ fn a_tuple_slot_write_says_to_build_a_new_tuple() {
 
 // Any whole power of `rad` meets a plain number, as `rad` does: dividing
 // by `PI` gives `1/rad`, and `ln`, `exp` and `sqrt` take `2.0 * PI`.
-// r[verify mimas.unit.trig]
+// r[verify lina.unit.trig]
 #[test]
 fn powers_of_radians_meet_plain_numbers() {
     let src = "use std::math::PI\nlet t = 2.0\nlet deg = t * 180.0 / PI - 137.0\n\

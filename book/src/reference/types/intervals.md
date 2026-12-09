@@ -2,7 +2,7 @@
 
 An estimate isn't a point. The grant might be $24k or $36k; the sun might deliver 3.8 or 4.6 peak hours. An `Interval` carries the plausible range and a best guess together, through ordinary arithmetic:
 
-```mimas
+```lina
 let grant = Interval::pm(30000.0, 0.10);   // 27000 … 33000, best guess 30000
 let net = 60000.0 - grant * 1.0;           // 27000 … 33000, still an Interval
 print(net.lo);                              // 27000
@@ -24,7 +24,7 @@ print(net.hi);                              // 33000
 
 Or write the two `±` forms directly — the plus-minus interval literal:
 
-```mimas
+```lina
 let grant = 30000 ± 10%;   // 27000 … 33000 — `d%` is percent-of-x, like `pm`
 let depth = 100.0 ± 0.5;   // 99.5 … 100.5 — a bare `d` is absolute, like `within`
 ```

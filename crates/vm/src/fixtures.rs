@@ -665,7 +665,7 @@ impl Rng {
     /// `with rng`'s install half (`__fx_rng_push`): save the current
     /// state+script on the scope stack, keyed by `depth`, and install the
     /// scope's own. `depth` is the live frame count the pushing native saw.
-    // r[impl mimas.fx.with]
+    // r[impl lina.fx.with]
     pub fn push_with(&self, depth: usize, state: Option<u64>, script: VecDeque<f64>) {
         let saved = WithScope {
             depth,
@@ -692,7 +692,7 @@ impl Rng {
     /// them inside one). Popping deepest-first leaves the *shallowest*
     /// orphan's saved state in `saved` — the state the oldest dead scope was
     /// keeping for its outside, which is what the survivors should see.
-    // r[impl mimas.fx.with.restore]
+    // r[impl lina.fx.with.restore]
     pub fn reconcile(&self, depth: usize) {
         let saved = {
             let mut with = self.with.borrow_mut();
@@ -913,7 +913,7 @@ impl BlockChecks {
     }
 }
 
-/// What the one renderer needs beyond the value (r[impl mimas.display.one]):
+/// What the one renderer needs beyond the value (r[impl lina.display.one]):
 /// each display site's static shape (`print`, `dbg`, `warn`, a top-level
 /// echo), the shapes f-string holes name by index (`__shown`), each struct's
 /// field shapes (declared units), and the unit the page wrote for each
@@ -925,11 +925,11 @@ pub struct DisplayShapes {
     pub fields: RefCell<Vec<Vec<shared::units::Shape>>>,
     pub units: RefCell<HashMap<shared::units::Dim, shared::units::Shown>>,
     /// Per struct id, the body of the type's `show` when it implements
-    /// `Show` (r[impl mimas.show.runtime]).
+    /// `Show` (r[impl lina.show.runtime]).
     pub show_bodies: RefCell<Vec<Option<BodyId>>>,
 }
 
-/// What a `show` call gave, for the renderer (r[impl mimas.show.runtime]).
+/// What a `show` call gave, for the renderer (r[impl lina.show.runtime]).
 pub enum ShowText {
     /// The text `show` returned.
     Text(String),
@@ -937,7 +937,7 @@ pub enum ShowText {
     Failed(String),
 }
 
-/// The runtime half of `Show` (r[impl mimas.show.runtime]). A display that
+/// The runtime half of `Show` (r[impl lina.show.runtime]). A display that
 /// meets a value whose type implements `Show` asks for its `show` result
 /// here. Missing, it records the value in `pending` and the display fails
 /// with `RtErr::ShowPending`; the dispatch loop runs each pending `show` on
@@ -958,7 +958,7 @@ pub struct ShowCalls {
     pub texts: RefCell<HashMap<ShowKey, ShowText>>,
     pub pending: RefCell<Vec<(ShowKey, crate::Stashed, BodyId)>>,
     /// The `show` bodies on the stack: while `T`'s `show` runs, every `T`
-    /// displays built-in (r[impl mimas.show.self]).
+    /// displays built-in (r[impl lina.show.self]).
     pub running: RefCell<Vec<BodyId>>,
     /// The op count (`Trace::ops_total`) of the replayed op: the texts are
     /// good for that op alone.
@@ -1047,7 +1047,7 @@ struct InferenceWithScope {
 /// deterministic offline replay handler (`with inference = ... { ... }` and
 /// `std::inference::replay_*`). Zero network calls happen unless a host explicitly
 /// registers a live hook via [`InferenceHost::set_host_hook`].
-// r[impl mimas.fx.inference]
+// r[impl lina.fx.inference]
 #[derive(Default)]
 pub struct InferenceHost {
     state: RefCell<InferenceState>,
@@ -1103,7 +1103,7 @@ impl InferenceHost {
 
     /// `with inference = <spec>` install half: save current replay state keyed by `depth`
     /// and install the scoped queue/table (or checkpoint when `keep_current` is true).
-    // r[impl mimas.fx.with] r[impl mimas.fx.inference]
+    // r[impl lina.fx.with] r[impl lina.fx.inference]
     pub fn push_with(
         &self,
         depth: usize,
@@ -1141,7 +1141,7 @@ impl InferenceHost {
     }
 
     /// Restore any `with inference` scopes orphaned by an unwind past `depth`.
-    // r[impl mimas.fx.with.restore]
+    // r[impl lina.fx.with.restore]
     pub fn reconcile(&self, depth: usize) {
         let saved = {
             let mut with = self.with.borrow_mut();

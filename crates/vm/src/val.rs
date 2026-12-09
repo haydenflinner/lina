@@ -88,7 +88,7 @@ pub enum Val<'gc> {
 /// (a Z-set and a plain table). `bin` raises that error; `PartialEq`, which
 /// cannot, answers `false`. `PartialEq` has no `Ctx`, so this is a static hook
 /// rather than an `InstanceOps` fixture.
-/// r[impl mimas.query.zset.equal]
+/// r[impl lina.query.zset.equal]
 #[cfg(feature = "dataframe")]
 pub static FRAME_EQ: std::sync::OnceLock<
     fn(&polars::frame::DataFrame, &polars::frame::DataFrame) -> Result<Option<bool>, String>,
@@ -322,7 +322,7 @@ impl<'gc> Val<'gc> {
     }
 
     /// Remove one slot without demoting primitive stores or allocating a copy.
-    // r[impl mimas.place.list-remove]
+    // r[impl lina.place.list-remove]
     pub fn seq_remove(self, ctx: Ctx<'gc>, index: usize) -> RtResult<Val<'gc>> {
         if index >= self.seq_len().ok_or(RtErr::IndexOutOfBounds)? {
             return Err(RtErr::IndexOutOfBounds);
@@ -344,7 +344,7 @@ impl<'gc> Val<'gc> {
 
     /// Insert `value` at `index` without demoting primitive stores when the
     /// value fits. A mismatched scalar demotes the store to `Vals`, the same
-    /// way any other heterogeneous write would. r[impl mimas.place.list-insert]
+    /// way any other heterogeneous write would. r[impl lina.place.list-insert]
     pub fn seq_insert(self, ctx: Ctx<'gc>, index: usize, value: Val<'gc>) -> RtResult<()> {
         if index > self.seq_len().ok_or(RtErr::IndexOutOfBounds)? {
             return Err(RtErr::IndexOutOfBounds);
@@ -883,7 +883,7 @@ impl<'gc> ArrayStore<'gc> {
 // that two values `==` calls equal hash the same (`1`, `1.0` and `1dec` are one key), and
 // compares with `Val`'s own `==`. A string key hashes exactly as a bare `Str` did, so a
 // string-keyed dict pays one tag test over the old `HashMap<Str, usize>`.
-// r[impl mimas.dict.key]
+// r[impl lina.dict.key]
 #[derive(Debug)]
 pub struct DictMap<'gc, V = Val<'gc>> {
     // entries holds (key, value) in insertion order for stable positional iteration; index maps
@@ -929,7 +929,7 @@ impl std::hash::Hash for Key<'_> {
 ///
 /// A value that cannot be a key (a dict, a function) hashes as a constant: lookups with
 /// one only miss, since nothing like it is ever stored.
-/// r[impl mimas.dict.key.hash]
+/// r[impl lina.dict.key.hash]
 pub fn hash_key<H: std::hash::Hasher>(v: &Val<'_>, h: &mut H) {
     use std::hash::Hash;
     match v {
@@ -1504,7 +1504,7 @@ pub const INSPECT_TABLE_ROWS: usize = 40;
 /// always shows. The data and `==` do not change; only the print, the
 /// card's table and `show_*` tables read this. The CLI's print
 /// (`heap.rs`), [`Inspect::Table`] and [`crate::table_data`] share it.
-/// r[impl mimas.query.zset.display]
+/// r[impl lina.query.zset.display]
 #[cfg(feature = "dataframe")]
 pub fn shown_frame(df: &polars::frame::DataFrame) -> std::borrow::Cow<'_, polars::frame::DataFrame> {
     use shared::weights::{USER_W, WEIGHT_COL};
@@ -2336,7 +2336,7 @@ pub fn bin<'gc>(this: Val<'gc>, ctx: Ctx<'gc>, other: Val<'gc>, op: BinOp) -> Rt
 
     /// `dec` arithmetic: exact for `+ - *`, 16 digits for `/`, and an
     /// error, never a dropped digit, when the exact answer doesn't fit.
-    // r[impl mimas.dec]
+    // r[impl lina.dec]
     fn dec_bin<'gc>(op: BinOp, a: shared::dec::Dec, b: shared::dec::Dec) -> RtResult<Val<'gc>> {
         use shared::dec::DecError;
         let fault = |e: DecError| match e {
@@ -2489,7 +2489,7 @@ pub fn bin<'gc>(this: Val<'gc>, ctx: Ctx<'gc>, other: Val<'gc>, op: BinOp) -> Rt
         }
         // two frames of weight kinds that do not meet (a Z-set and a plain
         // table) are an error that names the conversion, not a quiet `false`
-        // r[impl mimas.query.zset.kind-mix]
+        // r[impl lina.query.zset.kind-mix]
         #[cfg(feature = "dataframe")]
         (op @ (BinOp::Identity | BinOp::NotEqual), Val::DataFrame(a), Val::DataFrame(b)) => {
             let same = Gc::ptr_eq(a.0, b.0) || {
@@ -2674,7 +2674,7 @@ mod inline_string_tests {
 /// floats are equal when they differ by less than a part in 10⁹ of the
 /// larger magnitude (at least 1), so a law such as associativity holds on
 /// float fields up to rounding. Lists and struct fields compare item by
-/// item the same way; everything else is `==` (r[impl mimas.pact.law.float]).
+/// item the same way; everything else is `==` (r[impl lina.pact.law.float]).
 pub fn law_eq<'gc>(a: Val<'gc>, b: Val<'gc>) -> bool {
     fn close(x: f64, y: f64) -> bool {
         if x == y || (x.is_nan() && y.is_nan()) {

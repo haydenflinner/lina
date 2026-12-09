@@ -10,7 +10,7 @@ fn alpha_of(i: Img) -> float { match i { Img::Group { alpha, .. } => alpha, Img:
 fn w_of(i: Img) -> px { match i { Img::Group { w, .. } => w, Img::Dot { .. } => 0.0px } }";
 
 test_run!(
-    // r[verify mimas.enum.field-default]
+    // r[verify lina.enum.field-default]
     a_variant_literal_may_leave_out_a_defaulted_field,
     SRC,
     "alpha_of(Img::Group { kids: [] })" => "1.0",
@@ -21,7 +21,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.enum.field-default]
+    // r[verify lina.enum.field-default]
     // a defaulted field keeps its unit through the dims pass
     a_defaulted_field_keeps_its_unit,
     SRC,
@@ -29,7 +29,7 @@ test_run!(
 );
 
 #[test]
-// r[verify mimas.enum.field-default]
+// r[verify lina.enum.field-default]
 fn a_defaulted_field_displays_and_checks_units() {
     use std::{cell::RefCell, rc::Rc};
     let src = format!("{SRC}\nprint(Img::Group {{ kids: [] }})\nprint(Img::Group {{ kids: [], w: 0.0px }})\n");
@@ -51,7 +51,7 @@ fn a_defaulted_field_displays_and_checks_units() {
 }
 
 test_fail!(
-    // r[verify mimas.enum.field-default]
+    // r[verify lina.enum.field-default]
     // a field without a default must still be written
     a_variant_field_without_a_default_is_required,
     "enum E { V { a: int, b: float = 1.0 } }\nlet TEST_VALUE = E::V { b: 2.0 };"

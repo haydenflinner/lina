@@ -1,8 +1,8 @@
 //! WASI Preview 2 (`wasi:http/incoming-handler@0.2.0` + Component Model) export tests.
 //! Inspired by Vera (Alasdair Allan, https://veralang.dev/).
 
-use mimas::vm::Vm;
-use mimas_wasmgen::{
+use lina::vm::Vm;
+use lina_wasmgen::{
     Opts,
     wasi_p2::{WasiP2Config, emit_wasi_p2},
 };
@@ -38,11 +38,11 @@ fn double_it(n: int) -> int {
 }
 "#;
 
-// r[verify mimas.wasm.wasi-p2]
+// r[verify lina.wasm.wasi-p2]
 #[test]
 fn emits_valid_wasi_p2_component_and_runs_pure_exports() {
     let (program, ir, _s) =
-        Vm::compile_parts_ir(&[("<pure>", PURE_SRC)], |api| mimas::library::std(api))
+        Vm::compile_parts_ir(&[("<pure>", PURE_SRC)], |api| lina::library::std(api))
             .expect("compile");
     let cfg = WasiP2Config {
         package: "nina:math-demo@0.1.0".into(),
@@ -102,11 +102,11 @@ fn emits_valid_wasi_p2_component_and_runs_pure_exports() {
     assert_eq!(p2, p1 + 16);
 }
 
-// r[verify mimas.wasm.wasi-p2]
+// r[verify lina.wasm.wasi-p2]
 #[test]
 fn emits_valid_wasi_http_incoming_handler_component_and_executes_adapter() {
     let (program, ir, _s) =
-        Vm::compile_parts_ir(&[("<http>", HTTP_SRC)], |api| mimas::library::std(api))
+        Vm::compile_parts_ir(&[("<http>", HTTP_SRC)], |api| lina::library::std(api))
             .expect("compile");
     let cfg = WasiP2Config {
         package: "nina:http-demo@0.1.0".into(),

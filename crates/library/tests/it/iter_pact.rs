@@ -21,8 +21,8 @@ fn rejected(src: &str, needle: &str) {
     assert!(text.contains(needle), "`{src}`: expected `{needle}` in:\n{text}");
 }
 
-// r[verify mimas.std.iter]
-// r[verify mimas.protocol.iter]
+// r[verify lina.std.iter]
+// r[verify lina.protocol.iter]
 #[test]
 fn a_user_type_walks_through_iter() {
     let run = |src: &str| test_runner::render(DECK, src);
@@ -37,7 +37,7 @@ fn a_user_type_walks_through_iter() {
     assert_eq!(run("d.filter(|c| c.len() == 3).to_list()"), "[\"ace\", \"two\"]");
 }
 
-// r[verify mimas.pact.assoc-type]
+// r[verify lina.pact.assoc-type]
 #[test]
 fn an_impl_fixes_every_associated_type() {
     rejected(
@@ -55,7 +55,7 @@ fn an_impl_fixes_every_associated_type() {
     );
 }
 
-// r[verify mimas.pact.assoc-type]
+// r[verify lina.pact.assoc-type]
 #[test]
 fn a_bounded_params_item_is_opaque() {
     // a generic body cannot assume the item is an `int`
@@ -67,7 +67,7 @@ fn a_bounded_params_item_is_opaque() {
     rejected(&format!("{DECK}\nlet n = count(5);"), "Iter");
 }
 
-// r[verify mimas.pact.assoc-type]
+// r[verify lina.pact.assoc-type]
 #[test]
 fn a_default_body_names_the_associated_type() {
     let pre = "pact Source {
@@ -84,8 +84,8 @@ fn a_default_body_names_the_associated_type() {
     assert_eq!(test_runner::render(pre, "Dice { faces: [6, 5] }.pair().0 + 1"), "7");
 }
 
-// r[verify mimas.std.iter.builtin]
-// r[verify mimas.impl.builtin-shape]
+// r[verify lina.std.iter.builtin]
+// r[verify lina.impl.builtin-shape]
 #[test]
 fn the_built_in_shapes_meet_the_bound() {
     let run = |src: &str| test_runner::render(DECK, src);
@@ -111,7 +111,7 @@ fn has<T: Iter>(xs: T, want: T::Item) -> bool {
     false
 }";
 
-// r[verify mimas.pact.assoc-path]
+// r[verify lina.pact.assoc-path]
 #[test]
 fn an_associated_type_path_reads_in_a_signature() {
     let run = |src: &str| test_runner::render(PATHS, src);
@@ -126,7 +126,7 @@ fn an_associated_type_path_reads_in_a_signature() {
     rejected(&format!("{PATHS}\nlet a = has([1, 2], \"x\");"), "int");
 }
 
-// r[verify mimas.pact.member-generic]
+// r[verify lina.pact.member-generic]
 #[test]
 fn a_pact_member_takes_its_own_type_parameters() {
     let pre = "pact Boxy {
@@ -150,7 +150,7 @@ fn a_pact_member_takes_its_own_type_parameters() {
     );
 }
 
-// r[verify mimas.iter.pact-combinators]
+// r[verify lina.iter.pact-combinators]
 #[test]
 fn the_combinators_are_iter_methods() {
     let pre = format!(

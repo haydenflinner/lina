@@ -42,7 +42,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("sum", sum_float);
     // the reductions behind `∑ ∏ ⨅ ⨆`: `product`, and meet/join -- `inf` is
     // all-of for bools and min for numbers, `sup` any-of and max
-    // `a ⋅ b` on two lists: the dot product (r[impl mimas.glyph.dot.list])
+    // `a ⋅ b` on two lists: the dot product (r[impl lina.glyph.dot.list])
     api.add_method_named("dot", dot_int);
     api.add_method_named("dot", dot_float);
     api.add_method_named("product", product_int);
@@ -68,10 +68,10 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("argsort", argsort_int);
     api.add_method_named("argsort", argsort_float);
     api.add_method(reorder);
-    // r[impl mimas.slice]
+    // r[impl lina.slice]
     api.add_method(slice);
     api.add_method(slice_from);
-    // r[impl mimas.sorted]
+    // r[impl lina.sorted]
     api.add_method_named("sorted", sorted_int);
     api.add_method(reversed);
     api.add_method(shuffled);
@@ -109,7 +109,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// Creates an empty array. This is the same as writing `[]`, and like `[]` it needs a type
 /// annotation if nothing else tells the compiler what it will hold.
 ///
-/// ```mimas
+/// ```lina
 /// let xs: [int] = array::new();
 /// xs.push(1); // xs is now [1]
 /// ```
@@ -121,7 +121,7 @@ fn new<'gc>() -> Vec<anon::T<'gc>> {
 /// Creates an array of `len` elements, each a copy of `value`. The copies are deep, so filling
 /// with an array gives each slot its own array.
 ///
-/// ```mimas
+/// ```lina
 /// let grid = array::new_filled([0, 0], 2);
 /// grid[0].push(1);
 /// // grid is [[0, 0, 1], [0, 0]]
@@ -137,7 +137,7 @@ fn new_filled<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>, len: i64) -> Result<Vec<ano
 #[native]
 /// Returns the number of elements.
 ///
-/// ```mimas
+/// ```lina
 /// let n = [3, 1, 2].len(); // 3
 /// ```
 fn len(_arr: &[Val<'gc>]) -> usize {
@@ -148,7 +148,7 @@ fn len(_arr: &[Val<'gc>]) -> usize {
 /// Returns whether any element equals `value`. This is the same check as the
 /// [`in` operator](../reference/collections/in-expressions.md).
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2, 3];
 /// let a = xs.contains(2); // true
 /// let b = 2 in xs;        // true
@@ -160,7 +160,7 @@ fn contains(_arr: &[anon::T<'gc>], _val: anon::T<'gc>) -> bool {
 #[native]
 /// Appends `value` to the end of the array.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2];
 /// xs.push(3); // xs is now [1, 2, 3]
 /// ```
@@ -171,7 +171,7 @@ fn push(_arr: &mut Vec<anon::T<'gc>>, _val: anon::T<'gc>) {
 #[native]
 /// Removes the last element and returns it, or returns `null` if the array is empty.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2];
 /// let last = xs.pop(); // 2, and xs is now [1]
 /// ```
@@ -183,7 +183,7 @@ fn pop(arr: &mut Vec<anon::T<'gc>>) -> Option<anon::T<'gc>> {
 #[effects(rng)]
 /// Puts the elements in a random order.
 ///
-/// ```mimas
+/// ```lina
 /// let deck = [1, 2, 3, 4];
 /// deck.shuffle();
 /// ```
@@ -201,7 +201,7 @@ fn shuffle<'gc>(ctx: Ctx<'gc>, arr: &mut Vec<anon::T<'gc>>) {
 /// form). This is the Z-set's +1 weight spelled arithmetically; `xs +
 /// ys` below is the union.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2] + 3; // [1, 2, 3]
 /// ```
 fn add<'gc>(
@@ -221,7 +221,7 @@ fn add<'gc>(
 #[native]
 /// `xs + ys` — the union: every `y` after every `x`, one new array.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2] + [3, 4]; // [1, 2, 3, 4]
 /// ```
 fn union<'gc>(
@@ -248,7 +248,7 @@ fn union<'gc>(
 /// no-op when `x` isn't there; `{int}` Z-sets can go negative, arrays
 /// can't). `xs - ys` below removes each `y` in turn.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2, 1] - 1; // [2, 1]
 /// ```
 fn sub<'gc>(_ctx: Ctx<'gc>, arr: &[anon::T<'gc>], val: anon::T<'gc>) -> Vec<anon::T<'gc>> {
@@ -263,7 +263,7 @@ fn sub<'gc>(_ctx: Ctx<'gc>, arr: &[anon::T<'gc>], val: anon::T<'gc>) -> Vec<anon
 /// `xs - ys` — drops the first `==` match of each `y`, in order.
 /// `xs - xs` empties.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2, 3] - [3, 9]; // [1, 2]
 /// ```
 fn minus<'gc>(_ctx: Ctx<'gc>, arr: &[anon::T<'gc>], other: Array<'gc>) -> Vec<anon::T<'gc>> {
@@ -288,7 +288,7 @@ fn minus<'gc>(_ctx: Ctx<'gc>, arr: &[anon::T<'gc>], other: Array<'gc>) -> Vec<an
 #[native]
 /// Appends every element of `other`, in order. `other` is unchanged.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2];
 /// xs.extend([3, 4]); // xs is now [1, 2, 3, 4]
 /// ```
@@ -313,7 +313,7 @@ fn extend<'gc>(ctx: Ctx<'gc>, arr: &mut Vec<Val<'gc>>, other: Array<'gc>) -> Res
 #[native]
 /// Returns a new array pairing each element with its index.
 ///
-/// ```mimas
+/// ```lina
 /// for (i, name) in ["ant", "bee"].enumerate() {
 ///     print(f"{i}: {name}"); // 0: ant, then 1: bee
 /// }
@@ -327,7 +327,7 @@ fn enumerate(arr: &[anon::T<'gc>]) -> Vec<(usize, anon::T<'gc>)> {
 /// Returns a new array with the elements of each inner array, in order. Only one level is
 /// removed: a `[[[int]]]` flattens to a `[[int]]`.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [[1, 2], [], [3]].flatten(); // [1, 2, 3]
 /// ```
 fn flatten(arr: Vec<Vec<anon::T<'gc>>>) -> Vec<anon::T<'gc>> {
@@ -338,7 +338,7 @@ fn flatten(arr: Vec<Vec<anon::T<'gc>>>) -> Vec<anon::T<'gc>> {
 #[effects(rng)]
 /// Returns a random element, or `null` if the array is empty.
 ///
-/// ```mimas
+/// ```lina
 /// let loot = ["sword", "shield", "potion"];
 /// let drop = loot.choose() ?? "nothing";
 /// ```
@@ -354,7 +354,7 @@ fn choose<'gc>(ctx: Ctx<'gc>, arr: &[Val<'gc>]) -> Option<anon::T<'gc>> {
 /// Returns the strings joined together with `separator` between each one. Only `[str]` has
 /// `join`, so convert other arrays first:
 ///
-/// ```mimas
+/// ```lina
 /// let a = ["a", "b", "c"].join(", "); // "a, b, c"
 /// let b = (for n in [1, 2, 3] collect n.to_str()).join("-"); // "1-2-3"
 /// ```
@@ -366,7 +366,7 @@ fn join(arr: &[&str], sep: &str) -> String {
 #[native]
 /// Keeps every string in the list that matches the regular expression `pattern`.
 ///
-/// ```mimas
+/// ```lina
 /// let hits = ["ok 1", "FAIL 2", "FAIL 3"].grep("^FAIL");
 /// // hits is ["FAIL 2", "FAIL 3"]
 /// ```
@@ -386,7 +386,7 @@ fn grep(arr: &[&str], pattern: &str) -> Raisable<Vec<String>> {
 /// Replaces every match of regular expression `pattern` in each string with `replacement`
 /// (supports `$1`, `$2`, `${name}` capture groups).
 ///
-/// ```mimas
+/// ```lina
 /// let xs = ["a=1", "b=2"].sed("(\\w+)=(\\d+)", "$2:$1");
 /// // xs is ["1:a", "2:b"]
 /// ```
@@ -405,7 +405,7 @@ fn sed(arr: &[&str], pattern: &str, replacement: &str) -> Raisable<Vec<String>> 
 /// Replaces the first match of regular expression `pattern` in each string with `replacement`
 /// (supports `$1`, `$2`, `${name}` capture groups).
 ///
-/// ```mimas
+/// ```lina
 /// let xs = ["aa", "aba"].sed_first("a", "x");
 /// // xs is ["xa", "xba"]
 /// ```
@@ -444,7 +444,7 @@ vm::inventory::submit! {
 #[native]
 /// Returns whether the array has no elements.
 ///
-/// ```mimas
+/// ```lina
 /// let xs: [int] = [];
 /// let empty = xs.is_empty(); // true
 /// ```
@@ -455,7 +455,7 @@ fn is_empty(arr: &[Val<'gc>]) -> bool {
 #[native]
 /// Returns the maximum value present in the array.
 ///
-/// ```mimas
+/// ```lina
 /// let a: [int] = [0, 1, 2];
 /// let int_max = a.max(); // 2
 ///
@@ -469,7 +469,7 @@ fn max_int(arr: &[i64]) -> Option<i64> {
 #[native]
 /// Returns the minimum value present in the array.
 ///
-/// ```mimas
+/// ```lina
 /// let a: [int] = [0, 1, 2];
 /// let int_min = a.min(); // 0
 ///
@@ -483,7 +483,7 @@ fn min_int(arr: &[i64]) -> Option<i64> {
 #[native]
 /// Returns the maximum value present in the array.
 ///
-/// ```mimas
+/// ```lina
 /// let a: [int] = [0, 1, 2];
 /// let int_max = a.max(); // 2
 ///
@@ -497,7 +497,7 @@ fn max_float(arr: &[f64]) -> Option<f64> {
 #[native]
 /// Returns the minimum value present in the array.
 ///
-/// ```mimas
+/// ```lina
 /// let a: [int] = [0, 1, 2];
 /// let int_min = a.min(); // 0
 ///
@@ -511,7 +511,7 @@ fn min_float(arr: &[f64]) -> Option<f64> {
 #[native]
 /// Returns the sum of all values in the array.
 ///
-/// ```mimas
+/// ```lina
 /// let a: [int] = [0, 1, 2];
 /// let int_sum = a.sum(); // 3
 ///
@@ -525,7 +525,7 @@ fn sum_int(arr: &[i64]) -> i64 {
 #[native]
 /// Returns the sum of all values in the array.
 ///
-/// ```mimas
+/// ```lina
 /// let a: [int] = [0, 1, 2];
 /// let int_sum = a.sum(); // 3
 ///
@@ -544,7 +544,7 @@ fn sum_float(arr: &[f64]) -> f64 {
 /// example, if the maximum value in this array is at index 3, the first element of the returned
 /// array will be `3`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = [5, 0, 2, 4];
 /// let a_sorted = [0, 3, 2, 1];
 ///
@@ -562,7 +562,7 @@ fn argsort_int(keys: &[i64]) -> Vec<i64> {
 /// example, if the maximum value in this array is at index 3, the first element of the returned
 /// array will be `3`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = [5, 0, 2, 4];
 /// let a_sorted = [0, 3, 2, 1];
 ///
@@ -680,7 +680,7 @@ fn zip<'gc>(a: &[anon::T<'gc>], b: &[anon::U<'gc>]) -> Vec<(anon::T<'gc>, anon::
 ///
 /// An index that is negative or past the end is a runtime error, and the array is left unchanged.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = ["a", "b", "c"];
 /// xs.reorder([2, 0, 1]); // xs is now ["c", "a", "b"]
 /// xs.reorder([0, 0]);    // xs is now ["c", "c"]
@@ -709,7 +709,7 @@ fn clamp_index(n: i64, len: usize) -> usize {
 /// is this. Bounds past either end are clamped, so `[1, 2, 3].slice(1, 99)`
 /// is `[2, 3]`, and a slice that runs backward is empty.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [10, 20, 30, 40];
 /// let mid = xs[1..3]; // [20, 30]
 /// ```
@@ -721,7 +721,7 @@ fn slice(arr: Vec<anon::T<'gc>>, a: i64, b: i64) -> Vec<anon::T<'gc>> {
 #[native]
 /// The elements from position `a` to the end. `xs[a..]` is this.
 ///
-/// ```mimas
+/// ```lina
 /// let rest = [10, 20, 30][1..]; // [20, 30]
 /// ```
 fn slice_from(arr: Vec<anon::T<'gc>>, a: i64) -> Vec<anon::T<'gc>> {
@@ -732,10 +732,10 @@ fn slice_from(arr: Vec<anon::T<'gc>>, a: i64) -> Vec<anon::T<'gc>> {
 #[native]
 /// A copy of the list, last item first. The list itself is unchanged.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2, 3].reversed(); // [3, 2, 1]
 /// ```
-// r[impl mimas.list.reversed]
+// r[impl lina.list.reversed]
 fn reversed(arr: Vec<anon::T<'gc>>) -> Vec<anon::T<'gc>> {
     let mut out = arr;
     out.reverse();
@@ -745,11 +745,11 @@ fn reversed(arr: Vec<anon::T<'gc>>) -> Vec<anon::T<'gc>> {
 #[native]
 /// Reverses the list in place, last item first.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [1, 2, 3];
 /// xs.reverse(); // xs is now [3, 2, 1]
 /// ```
-// r[impl mimas.list.reversed]
+// r[impl lina.list.reversed]
 fn reverse(arr: &mut Vec<anon::T<'gc>>) {
     arr.reverse();
 }
@@ -757,7 +757,7 @@ fn reverse(arr: &mut Vec<anon::T<'gc>>) {
 #[native]
 /// A sorted copy of the list, smallest first. The list itself is unchanged.
 ///
-/// ```mimas
+/// ```lina
 /// let xs = [3, 1, 2].sorted(); // [1, 2, 3]
 /// ```
 fn sorted_int(arr: &[i64]) -> Vec<i64> {
@@ -794,7 +794,7 @@ fn product_int(arr: &[i64]) -> Result<i64, RtErr> {
 /// The dot product of two lists of one length, `a ⋅ b`: the sum of the
 /// products of matching items. Lists of different lengths are an error.
 ///
-/// ```mimas
+/// ```lina
 /// let d = [1.0, 2.0] ⋅ [3.0, 4.0]; // 11.0
 /// ```
 fn dot_float(arr: &[f64], other: Vec<f64>) -> Result<f64, RtErr> {
@@ -933,7 +933,7 @@ fn sup_float_rows(arr: Vec<Vec<f64>>) -> Vec<Option<f64>> {
 }
 
 /// Removes one slot and shifts the following elements left.
-// r[impl mimas.place.list-remove]
+// r[impl lina.place.list-remove]
 #[native]
 fn remove<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc, 0>, index: i64) -> Result<anon::T<'gc>, RtErr> {
     let index = usize::try_from(index).map_err(|_| RtErr::IndexOutOfBounds)?;
@@ -948,7 +948,7 @@ vm::inventory::submit! {
 
 /// Inserts `value` before slot `index` — `xs.insert(xs.len(), v)` is
 /// `xs.push(v)` — shifting the following elements right.
-// r[impl mimas.place.list-insert]
+// r[impl lina.place.list-insert]
 #[native]
 fn insert<'gc>(
     ctx: Ctx<'gc>,
@@ -964,7 +964,7 @@ vm::inventory::submit! {
     vm::api::NativeMutates { path: concat!(module_path!(), "::insert"), index: 0 }
 }
 
-// r[impl mimas.list.get]
+// r[impl lina.list.get]
 #[native]
 #[effects()]
 fn get<'gc>(arr: anon::SeqOf<'gc, 0>, index: i64) -> Option<anon::T<'gc>> {
@@ -975,7 +975,7 @@ fn get<'gc>(arr: anon::SeqOf<'gc, 0>, index: i64) -> Option<anon::T<'gc>> {
 #[effects(rng)]
 /// A copy of the list in a random order. The list itself is unchanged
 /// (`shuffle` mixes it in place).
-// r[impl mimas.list.shuffled]
+// r[impl lina.list.shuffled]
 fn shuffled<'gc>(ctx: Ctx<'gc>, arr: Vec<anon::T<'gc>>) -> Vec<anon::T<'gc>> {
     let mut out = arr;
     for i in (1..out.len()).rev() {

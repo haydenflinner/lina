@@ -8,11 +8,11 @@
 //! - Tests run 100% offline and deterministically via `with inference = [...] { ... }`,
 //!   `with inference = { "prompt": "reply" } { ... }`, or `std::inference::replay_*`,
 //!   with zero accidental network calls.
-// r[impl mimas.fx.inference]
+// r[impl lina.fx.inference]
 
 use std::collections::{HashMap, VecDeque};
 
-use macros::{MimasStruct, native};
+use macros::{LinaStruct, native};
 use vm::{
     Ctx, RtErr, Val, anon,
     api::Api,
@@ -41,7 +41,7 @@ fn depth(ctx: Ctx<'_>) -> usize {
 }
 
 /// Structured response from a typed inference call (`std::inference::complete_with`).
-#[derive(Debug, Clone, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct InferenceResponse {
     pub text: String,
     pub model: String,
@@ -180,7 +180,7 @@ fn clear_handler<'gc>(ctx: Ctx<'gc>) {
 /// - `{str: str}`: deterministic prompt -> response dictionary (`"*"` fallback),
 /// - `str`: single-item response queue,
 /// - `()`: checkpoint/restore the enclosing handler state.
-// r[impl mimas.fx.with] r[impl mimas.fx.inference]
+// r[impl lina.fx.with] r[impl lina.fx.inference]
 #[native]
 #[effects(inference)]
 fn __fx_inference_push<'gc>(ctx: Ctx<'gc>, spec: anon::T<'gc>) -> Result<(), RtErr> {
@@ -226,7 +226,7 @@ fn __fx_inference_push<'gc>(ctx: Ctx<'gc>, spec: anon::T<'gc>) -> Result<(), RtE
 }
 
 /// Internal: `with inference` restore half.
-// r[impl mimas.fx.with] r[impl mimas.fx.inference]
+// r[impl lina.fx.with] r[impl lina.fx.inference]
 #[native]
 #[effects(inference)]
 fn __fx_inference_pop<'gc>(ctx: Ctx<'gc>) {

@@ -171,7 +171,7 @@ test_run!(
     "safe_step(0) + safe_step(4)" => "6"
 );
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_runtime_trap_reports_backtrace_and_spec_ref() {
     // Non-discharged postcondition that fails on an opaque negative input at runtime.
@@ -193,7 +193,7 @@ outer(neg);
         .0
         .downcast_ref::<vm::LocatedRtErr>()
         .expect("fault should be LocatedRtErr");
-    assert_eq!(rt.spec_ref(), Some("mimas.contract.ensures"));
+    assert_eq!(rt.spec_ref(), Some("lina.contract.ensures"));
     assert!(
         rt.backtrace.len() >= 2,
         "expected multi-frame backtrace, got {:?}",
@@ -204,15 +204,15 @@ outer(neg);
         rendered.contains("ensures `result >= 0` failed in `inner`"),
         "{rendered}"
     );
-    assert!(rendered.contains("mimas.contract.ensures"), "{rendered}");
+    assert!(rendered.contains("lina.contract.ensures"), "{rendered}");
     assert!(rendered.contains("outer"), "{rendered}");
     let agent_diag = rt.to_agent_diagnostic();
     assert_eq!(agent_diag.code, "R0302");
-    assert_eq!(agent_diag.spec_ref.as_deref(), Some("mimas.contract.ensures"));
+    assert_eq!(agent_diag.spec_ref.as_deref(), Some("lina.contract.ensures"));
     assert!(agent_diag.rationale.contains("stack backtrace:"));
 }
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_early_return_traps_on_violation() {
     let src = r#"
@@ -229,12 +229,12 @@ early_bad(2);
         .0
         .downcast_ref::<vm::LocatedRtErr>()
         .expect("fault should be LocatedRtErr");
-    assert_eq!(rt.spec_ref(), Some("mimas.contract.ensures"));
+    assert_eq!(rt.spec_ref(), Some("lina.contract.ensures"));
     let rendered = format!("{err:?}");
     assert!(rendered.contains("got -3"), "{rendered}");
 }
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_arbitrary_property_check_finds_counterexample() {
     // `twice(x)` is never called at top level, yet `run_ensures_checks` finds x = -1!

@@ -4,8 +4,8 @@
 use crate::test_runner;
 
 test_run!(
-    // r[verify mimas.macro.declare]
-    // r[verify mimas.macro.expr]
+    // r[verify lina.macro.declare]
+    // r[verify lina.macro.expr]
     macro_expands_in_an_expression,
     "macro twice($e:expr) { $e * 2 }",
     "twice!(21)" => "42",
@@ -24,8 +24,8 @@ macro pick {
 "#;
 
 test_run!(
-    // r[verify mimas.macro.match]
-    // r[verify mimas.macro.repeat]
+    // r[verify lina.macro.match]
+    // r[verify lina.macro.repeat]
     macro_rules_pick_the_first_match,
     SQUARE_OR_SUM,
     "pick!(square 7)" => "49",
@@ -45,8 +45,8 @@ macro max_of {
 "#;
 
 test_run!(
-    // r[verify mimas.macro.recursion]
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.recursion]
+    // r[verify lina.macro.hygiene]
     macro_recurses,
     MAX_OF,
     "max_of!(3)" => "3",
@@ -65,7 +65,7 @@ let x = 5
 "#;
 
 test_run!(
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.hygiene]
     macro_locals_dont_capture_the_call_site,
     DOUBLE,
     // the template's `x` is not the page's `x`
@@ -75,7 +75,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.hygiene]
     macro_names_from_the_call_site_bind_at_the_call_site,
     r#"
 macro define($name:ident, $value:expr) {
@@ -87,7 +87,7 @@ define!(answer, 6 * 7)
 );
 
 test_run!(
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.hygiene]
     macro_fstring_names_the_template_local,
     r#"
 macro show($e:expr) {
@@ -119,7 +119,7 @@ record!(Pet { name: str, legs: int })
 "#;
 
 test_run!(
-    // r[verify mimas.macro.stmt]
+    // r[verify lina.macro.stmt]
     macro_writes_items,
     RECORD,
     "Point::new(1.5, 2.0).y" => "2.0",
@@ -140,7 +140,7 @@ let want = 2
 "#;
 
 test_run!(
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.hygiene]
     macro_check_helper,
     EXPECT,
     "expect!(2 + 2, 4)" => r#""ok""#,
@@ -163,7 +163,7 @@ fn first_error(src: &str) -> (String, String) {
 }
 
 #[test]
-// r[verify mimas.macro.no-match]
+// r[verify lina.macro.no-match]
 fn macro_no_rule_matches() {
     let src = "macro pair($a:expr, $b:expr) { ($a, $b) }\nlet p = pair!(1);";
     let (message, label) = first_error(src);
@@ -172,7 +172,7 @@ fn macro_no_rule_matches() {
 }
 
 #[test]
-// r[verify mimas.macro.call-site-errors]
+// r[verify lina.macro.call-site-errors]
 fn macro_type_error_points_into_the_call() {
     let src = "macro inc($e:expr) { $e + 1 }\nlet n = inc!(\"one\");";
     let (_, label) = first_error(src);
@@ -185,7 +185,7 @@ fn macro_type_error_points_into_the_call() {
 }
 
 #[test]
-// r[verify mimas.macro.hygiene]
+// r[verify lina.macro.hygiene]
 fn macro_locals_stay_inside() {
     let src = "macro hide() { let secret = 3 }\nhide!()\nlet n = secret;";
     let (message, label) = first_error(src);
@@ -194,7 +194,7 @@ fn macro_locals_stay_inside() {
 }
 
 #[test]
-// r[verify mimas.macro.recursion-limit]
+// r[verify lina.macro.recursion-limit]
 fn macro_endless_recursion_stops() {
     let src = "macro forever($e:expr) { forever!($e) }\nlet n = forever!(1);";
     let (message, label) = first_error(src);
@@ -203,7 +203,7 @@ fn macro_endless_recursion_stops() {
 }
 
 #[test]
-// r[verify mimas.macro.declare]
+// r[verify lina.macro.declare]
 fn macro_template_names_unknown_fragment() {
     let src = "macro bad($a:expr) { $b }\nlet n = 1;";
     let (message, _) = first_error(src);
@@ -211,7 +211,7 @@ fn macro_template_names_unknown_fragment() {
 }
 
 test_run!(
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.hygiene]
     macro_hygiene_keeps_variants_fields_and_shorthand,
     r#"
 struct Pair { left: int, right: int }
@@ -244,7 +244,7 @@ let left = 7
 );
 
 test_run!(
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.hygiene]
     macro_nested_expansions_keep_their_own_locals,
     r#"
 macro add_one($e:expr) {
@@ -262,7 +262,7 @@ let n = 40
 );
 
 test_run!(
-    // r[verify mimas.macro.stmt]
+    // r[verify lina.macro.stmt]
     macro_statements_join_the_block,
     r#"
 macro bump($name:ident) {
@@ -280,7 +280,7 @@ fn count() -> int {
 );
 
 test_run!(
-    // r[verify mimas.macro.call]
+    // r[verify lina.macro.call]
     macro_calls_take_any_bracket_and_leave_unwrap_alone,
     r#"
 macro list_of($($x:expr),*) { [$($x),*] }
@@ -297,7 +297,7 @@ let macro = 3
 );
 
 #[test]
-// r[verify mimas.macro.call]
+// r[verify lina.macro.call]
 fn macro_from_an_earlier_file() {
     let kit = "macro squared($e:expr) {\n    let v = $e\n    v * v\n}\n";
     let page = "let v = 3\nlet TEST_VALUE = squared!(v + 1) + v;";
@@ -308,7 +308,7 @@ fn macro_from_an_earlier_file() {
 }
 
 test_run!(
-    // r[verify mimas.macro.hygiene]
+    // r[verify lina.macro.hygiene]
     macro_hygiene_covers_list_comprehensions,
     r#"
 struct Pair { left: int, right: int }

@@ -1,10 +1,10 @@
 //! `library::std` is the standard-library install closure passed to [`vm::Vm::install_library`].
-//! It registers everything explicitly (the `#[native]` fns + `#[derive(MimasEnum)]` adts) so the
+//! It registers everything explicitly (the `#[native]` fns + `#[derive(LinaEnum)]` adts) so the
 //! std lib reaches every host with zero build config -- `library::std` directly names each item, so
-//! they're always linked. (Authoring via `#[mimas]` would defer registration through `inventory`,
+//! they're always linked. (Authoring via `#[lina]` would defer registration through `inventory`,
 //! which only collects items whose object file is linked; for a dependency rlib like this, that
 //! isn't guaranteed without the host setting `codegen-units = 1`. We eat the explicit boilerplate
-//! here so downstream doesn't have to, because we love you. `#[mimas]` + the VM's install-time
+//! here so downstream doesn't have to, because we love you. `#[lina]` + the VM's install-time
 //! sweep stay available for a *host's own* natives, which are reliably linked when defined in their
 //! binary.)
 mod methods {
@@ -69,7 +69,7 @@ pub mod zset;
 /// step keeps the low bits that rounding dropped and adds them back at the
 /// end, so ten `0.1`s make `1.0` and `1e16 + 1 - 1e16` makes `1.0`. It
 /// costs about a third of a nanosecond per number over a plain sum.
-/// r[impl mimas.agg.compensated]
+/// r[impl lina.agg.compensated]
 pub fn fsum(xs: impl IntoIterator<Item = f64>) -> f64 {
     let (mut s, mut c) = (0.0f64, 0.0f64);
     for x in xs {
@@ -96,48 +96,48 @@ use vm::api::Api;
 /// natives explicitly (into both the solver metadata and the arena callable table).
 /// Std's operations on the built-in opps, written in mimas (`opp.mim`) and
 /// shipped with std through `Library::add_source`.
-pub const OPP_SRC: &str = include_str!("opp.mim");
+pub const OPP_SRC: &str = include_str!("opp.lina");
 /// Approximate equality, the `Approx` pact behind `a ≈ b`, written in mimas
 /// (`approx.mim`) and shipped with std.
-pub const APPROX_SRC: &str = include_str!("approx.mim");
+pub const APPROX_SRC: &str = include_str!("approx.lina");
 
 /// Abelian groups, streams over any of them and tallies (light Z-sets),
 /// written in mimas (`group.mim`) and shipped with std.
-pub const GROUP_SRC: &str = include_str!("group.mim");
+pub const GROUP_SRC: &str = include_str!("group.lina");
 
 /// Incremental operators over the group kit's streams and tallies: `∫`,
 /// `∇` and `z⁻¹` one step at a time, and map, filter, join, distinct and
 /// group-by that turn a change into the output's change with kept state
 /// (DBSP's `q^Δ` per operator), written in mimas (`incremental.mim`) and
 /// shipped with std.
-pub const INCREMENTAL_SRC: &str = include_str!("incremental.mim");
+pub const INCREMENTAL_SRC: &str = include_str!("incremental.lina");
 
 /// Streams of Z-sets (`stream(zs)`), the stream glyphs' methods
 /// (`∫ ∇ Δ Δ⁻¹ z⁻¹`) and `incremental` (`q^Δ`), written in mimas
 /// (`zset.mim`) and shipped with `std::polars`.
 #[cfg(feature = "dataframe")]
-pub const ZSET_SRC: &str = include_str!("zset.mim");
+pub const ZSET_SRC: &str = include_str!("zset.lina");
 
 /// `Show` and `Ord`, the protocols `print`, f-strings and `<` read
-/// (`protocols.mim`), shipped with std. r[impl mimas.protocol.show]
-pub const PROTOCOLS_SRC: &str = include_str!("protocols.mim");
+/// (`protocols.mim`), shipped with std. r[impl lina.protocol.show]
+pub const PROTOCOLS_SRC: &str = include_str!("protocols.lina");
 
 /// Higher-level methods (`join_with`) and `Show` impl on `Template` (`t"..."`).
-pub const TEMPLATE_SRC: &str = include_str!("template.mim");
+pub const TEMPLATE_SRC: &str = include_str!("template.lina");
 /// `Show` impl on flat `std::Path`.
-pub const PATH_SRC: &str = include_str!("path.mim");
+pub const PATH_SRC: &str = include_str!("path.lina");
 /// `Show` impls on flat `std::Sqlite` and `std::sqlite::SqlValue`.
 #[cfg(feature = "sqlite")]
-pub const SQLITE_SRC: &str = include_str!("sqlite.mim");
+pub const SQLITE_SRC: &str = include_str!("sqlite.lina");
 
 /// Exact forward-mode automatic differentiation (`Dual`, `autodiff`, `autodiff_grad`).
-pub const AUTODIFF_SRC: &str = include_str!("autodiff.mim");
+pub const AUTODIFF_SRC: &str = include_str!("autodiff.lina");
 /// APL / Vector Pascal array helpers (`ι`, `iota`, `scan`, `reduce`).
-pub const ARRAY_OPS_SRC: &str = include_str!("array_ops.mim");
+pub const ARRAY_OPS_SRC: &str = include_str!("array_ops.lina");
 
 /// `Arbitrary`, the pact a law's expansion uses to draw and shrink sample
 /// values (`arb.mim`), shipped with std.
-pub const ARB_SRC: &str = include_str!("arb.mim");
+pub const ARB_SRC: &str = include_str!("arb.lina");
 
 /// The natives generated code can call into: `inout` arms defer
 /// cleanup through `__cleanup_*` and guard borrows with
@@ -233,18 +233,18 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
 
 #[cfg(test)]
 mod tests {
-    // `#[mimas]` items local to this test binary -- mirrors how a downstream *binary* registers its
+    // `#[lina]` items local to this test binary -- mirrors how a downstream *binary* registers its
     // own natives, and exercises the VM's install-time inventory sweep for each item kind. binary-
     // local submissions are always linked, so this is reliable regardless of codegen-units.
-    #[vm::mimas(testing)]
+    #[vm::lina(testing)]
     fn answer() -> i64 {
         42
     }
 
-    #[vm::mimas(testing)]
+    #[vm::lina(testing)]
     const ANSWER: i64 = 42;
 
-    #[vm::mimas]
+    #[vm::lina]
     struct Point(i64, i64);
 
     #[test]
@@ -254,9 +254,9 @@ mod tests {
             "use std::fs; fs::cwd();",          // explicit std module fn
             "std::parse::from_json(\"null\");", // explicit std fn + Value adt
             "use std::math::PI; print(PI);",    // explicit std const
-            "print(testing::answer());",        // host #[mimas] fn, collected via the VM sweep
-            "print(testing::ANSWER);",          // host #[mimas] const, collected via the VM sweep
-            "print(Point(1, 2));",              // host #[mimas] struct adt, constructed in mimas
+            "print(testing::answer());",        // host #[lina] fn, collected via the VM sweep
+            "print(testing::ANSWER);",          // host #[lina] const, collected via the VM sweep
+            "print(Point(1, 2));",              // host #[lina] struct adt, constructed in mimas
         ];
         for src in snippets {
             vm::Vm::compile(src, crate::std)

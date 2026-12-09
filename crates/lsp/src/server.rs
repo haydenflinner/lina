@@ -220,7 +220,7 @@ impl<'a> Server<'a> {
         let root = path
             .ancestors()
             .skip(1)
-            .find(|dir| dir.join("main.mim").is_file())
+            .find(|dir| dir.join("main.lina").is_file() || dir.join("main.mim").is_file() || dir.join("main.mimas").is_file())
             .unwrap_or(path)
             .to_path_buf();
         let mut paths = if root == path {

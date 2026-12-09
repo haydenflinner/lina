@@ -1,5 +1,5 @@
-// r[verify mimas.sub.call]
-// r[verify mimas.sub.select]
+// r[verify lina.sub.call]
+// r[verify lina.sub.select]
 test_run!(
     grid_get_set_and_compound,
     "struct Grid { width: int, cells: [int], writes: [int] }
@@ -18,7 +18,7 @@ test_run!(
     "g.writes" => "[10, 17]",
 );
 
-// r[verify mimas.yield.place]
+// r[verify lina.yield.place]
 test_run!(
     inout_freezes_the_storage_slot,
     "struct Grid { cells: [int], events: [str], indices: [int] }
@@ -38,7 +38,7 @@ test_run!(
     "g.events" => "[\"before\"]",
 );
 
-// r[verify mimas.sub.remove]
+// r[verify lina.sub.remove]
 test_run!(
     removal_uses_the_projecting_collection,
     "struct Element { touched: bool }
@@ -81,8 +81,8 @@ test_fail!(
     "struct G { a: [int] } impl G { subscript(i: int) -> int { get { self.a[i] } } } let g = G { a = [1] }; g[0].remove();",
 );
 
-// r[verify mimas.place.marker]
-// r[verify mimas.place.let]
+// r[verify lina.place.marker]
+// r[verify lina.place.let]
 test_run!(
     borrowed_accessor_keeps_its_original_storage_and_policy,
     "struct Grid { cells: [int], gone: [bool], calls: [int] }
@@ -126,7 +126,7 @@ test_run!(
     "record.x" => "7",
 );
 
-// r[verify mimas.place.list-remove]
+// r[verify lina.place.list-remove]
 test_run!(
     builtin_removal_dispatches_on_the_list_place,
     "struct E { called: bool }
@@ -138,7 +138,7 @@ test_run!(
     "e.called" => "false",
 );
 
-// r[verify mimas.place.list-remove]
+// r[verify lina.place.list-remove]
 test_run!(
     nested_list_slot_removal_shifts_the_inner_list,
     "let xs = [[1, 2], [3, 4]];
@@ -164,7 +164,7 @@ test_run!(
     "g.writes" => "[8, 10]",
 );
 
-// r[verify mimas.sub.end]
+// r[verify lina.sub.end]
 test_run!(
     finalizers_bracket_reads_writes_and_compound_updates,
     "struct G { cells: [int], log: [int] }
@@ -178,7 +178,7 @@ test_run!(
     "g.log" => "[10, 3, 10, 7, 10, 9]",
 );
 
-// r[verify mimas.sub.cleanup-order]
+// r[verify lina.sub.cleanup-order]
 test_run!(
     borrowed_finalizers_follow_scope_and_run_in_reverse_order,
     "struct G { cells: [int], log: [int] }
@@ -246,7 +246,7 @@ test_fail!(
     "let xs = [1px]; let p = &xs[0]; p = 2s;",
 );
 
-// r[verify mimas.sub.same-name]
+// r[verify lina.sub.same-name]
 test_fail!(
     accessor_names_cannot_hide_fields_or_methods,
     "struct G { first: int } impl G { subscript first() -> int { get { 3 } } }",
@@ -315,8 +315,8 @@ fn place_aliases_survive_vm_snapshot_restore() {
     assert_eq!(vm.call_fn_result("read").unwrap().to_string(), "3");
 }
 
-// r[verify mimas.sub.end]
-// r[verify mimas.sub.cleanup-fault]
+// r[verify lina.sub.end]
+// r[verify lina.sub.cleanup-fault]
 #[test]
 fn faults_run_finalizers_and_preserve_the_original_error() {
     let mut vm = vm::Vm::execute(
@@ -335,7 +335,7 @@ fn faults_run_finalizers_and_preserve_the_original_error() {
     assert_eq!(vm.call_fn_result("log").unwrap().to_string(), "[1, 0]");
 }
 
-// r[verify mimas.sub.cleanup-budget]
+// r[verify lina.sub.cleanup-budget]
 #[test]
 fn exhausted_fuel_still_runs_bounded_cleanup() {
     let mut vm = vm::Vm::execute(
@@ -449,7 +449,7 @@ fn recursive_cleanup_faults_respect_the_native_stack_limit() {
     assert_eq!(vm.call_fn_result("alive").unwrap().to_string(), "7");
 }
 
-// r[verify mimas.list.get]
+// r[verify lina.list.get]
 test_run!(
     indexed_get_is_safe_at_both_bounds,
     "let xs = [3, 4];",
@@ -483,7 +483,7 @@ fn indexed_get_and_remove_preserve_primitive_storage() {
     assert_eq!(vm.call_fn_result("result").unwrap().to_string(), "true");
 }
 
-// r[verify mimas.generator.member]
+// r[verify lina.generator.member]
 test_run!(
     member_generator_subscript_is_a_lazy_view,
     "struct S { xs: [int], floor: int }
@@ -500,7 +500,7 @@ test_run!(
     "pull()" => "2",
 );
 
-// r[verify mimas.generator.member]
+// r[verify lina.generator.member]
 test_run!(
     member_generator_runs_lazily_between_pulls,
     "struct S { xs: [int], log: [int] }
@@ -516,7 +516,7 @@ test_run!(
     "drained()" => "null",
 );
 
-// r[verify mimas.generator.member]
+// r[verify lina.generator.member]
 test_run!(
     member_generator_takes_bracket_keys,
     "struct S { xs: [int] }
@@ -536,7 +536,7 @@ test_run!(
     "wide()" => "[1, 2, 3]",
 );
 
-// r[verify mimas.generator.member]
+// r[verify lina.generator.member]
 test_fail!(
     member_generator_rejects_writes_and_borrows,
     "struct S { xs: [int] }
@@ -549,7 +549,7 @@ test_fail!(
      let p = &s.live;",
 );
 
-// r[verify mimas.generator.member]
+// r[verify lina.generator.member]
 test_fail!(
     member_generator_rejects_null_and_unit_elements,
     "struct S { xs: [int] }
@@ -562,7 +562,7 @@ test_fail!(
 // parameter is a write that lasts, and the parameter stays a plain register
 // (`lessons/dsa-heap.mimas` walks `at` up the heap this way)
 test_run!(
-    // r[verify mimas.closure.capture-generator]
+    // r[verify lina.closure.capture-generator]
     a_generator_writes_its_own_parameter,
     "subscript countdown(n: int) -> int { while n > 0 { yield n; n -= 1; } }
      let xs = for x in countdown(3) collect x;",

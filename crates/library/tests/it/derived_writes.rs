@@ -6,7 +6,7 @@
 
 // ordinary member writes through a plain parameter need no `&` -- the same
 // handle-mutation model Java, Python and JavaScript have.
-// r[verify mimas.fn.writes]
+// r[verify lina.fn.writes]
 test_run!(
     plain_param_member_writes_reach_caller,
     "struct Point { x: int, y: int }
@@ -24,7 +24,7 @@ test_run!(
 
 // re-storing an `inout` parameter's binding writes the caller's slot -- the
 // same act that on a plain parameter only rebinds the local copy.
-// r[verify mimas.fn.writes]
+// r[verify lina.fn.writes]
 test_run!(
     inout_param_restore_writes_caller,
     "fn set(n: inout int) { n = 42; }
@@ -37,7 +37,7 @@ test_run!(
 // writes derived through a call chain feed the in-place loop's freeze: a
 // helper whose body pushes the collection is the same violation a direct
 // `xs.push` is.
-// r[verify mimas.for.inplace-freeze]
+// r[verify lina.for.inplace-freeze]
 test_fail!(
     derived_writes_freeze_helper_calls,
     "fn poke(xs: [int]) { xs.push(9); }
@@ -55,7 +55,7 @@ test_fail!(
 
 // a helper that writes a *different* collection stays legal inside the
 // frozen loop.
-// r[verify mimas.for.inplace-freeze]
+// r[verify lina.for.inplace-freeze]
 test_run!(
     derived_writes_disjoint_helper_ok,
     "fn poke(ys: [int]) { ys.push(9); }
@@ -70,7 +70,7 @@ test_run!(
 
 // mutating the iterated collection through an alias slips the static guard;
 // the loop's latch faults deterministically instead of walking forever.
-// r[verify mimas.for.iter-mutate]
+// r[verify lina.for.iter-mutate]
 test_fail!(
     iter_mutate_alias_faults,
     "let xs = [1, 2, 3];
@@ -82,7 +82,7 @@ test_fail!(
 
 // a lent or kept place outliving a shape change of its own container faults
 // on the next use.
-// r[verify mimas.place.stale]
+// r[verify lina.place.stale]
 test_fail!(
     stale_place_faults,
     "let xs = [1, 2, 3];
@@ -110,7 +110,7 @@ test_fail!(
 
 // rebinding the binding the place was minted from detaches it -- the kept
 // place still writes the old container.
-// r[verify mimas.place.stale]
+// r[verify lina.place.stale]
 test_run!(
     stale_place_detach_on_rebind_ok,
     "let xs = [1, 2, 3];
@@ -124,7 +124,7 @@ test_run!(
 // re-storing a by-value parameter's binding warns that the caller never
 // sees it -- `n = 0` and `p = T{..}` alike -- while member writes and
 // `inout` re-stores stay quiet.
-// r[verify mimas.lint.param-write]
+// r[verify lina.lint.param-write]
 #[test]
 fn param_write_dies_warns() {
     let files = [(
@@ -145,7 +145,7 @@ fn param_write_dies_warns() {
     assert_eq!(hits.len(), 2, "{:?}", audit.warnings);
 }
 
-// r[verify mimas.lint.param-write]
+// r[verify lina.lint.param-write]
 #[test]
 fn param_writes_that_reach_do_not_warn() {
     let files = [(
@@ -169,7 +169,7 @@ fn param_writes_that_reach_do_not_warn() {
     );
 }
 
-// r[verify mimas.fn.writes]
+// r[verify lina.fn.writes]
 test_run!(
     sig_reports_derived_writes,
     "struct W { tour: int, xs: [int] }
@@ -186,7 +186,7 @@ test_run!(
     "TEST_VALUE" => r#"["n"]"#,
 );
 
-// r[verify mimas.place.field]
+// r[verify lina.place.field]
 test_run!(
     place_fields_write_through,
     "struct Cur { p: __RemovablePlace<int> }
@@ -209,7 +209,7 @@ test_run!(
     "TEST_VALUE" => "2.5",
 );
 
-// r[verify mimas.place.field]
+// r[verify lina.place.field]
 test_run!(
     place_list_elements_read_through,
     "let xs = [10, 20]
@@ -233,7 +233,7 @@ test_fail!(
 // a fn that recurses into a part of its own param grows its derived
 // write path one step per fixpoint round. The path stops at a fixed
 // depth, so the solve ends (man-kit's `warp_m` shape hung the page).
-// r[verify mimas.fn.writes]
+// r[verify lina.fn.writes]
 test_run!(
     recursive_part_writes_settle,
     "struct N { v: int, kids: [N] }

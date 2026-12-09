@@ -4,7 +4,7 @@
 //! expands to a value. The `=>` form hands the declaration to a macro
 //! of yours as tokens, so a macro can write code from it.
 //!
-//! ```mimas
+//! ```lina
 //! /// Twice a number.
 //! fn double(x: float) -> float { x * 2.0 }
 //!
@@ -223,7 +223,7 @@ pub(super) fn begin_first_pass(rerun: &mut Rerun<'_>) {
 
 /// The end of a first pass: whether some call would answer differently
 /// with the whole file read, or named something missing.
-// r[impl mimas.reflect.below]
+// r[impl lina.reflect.below]
 pub(super) fn finish_first_pass() -> bool {
     DECLS.with(|d| {
         let mut d = d.borrow_mut();
@@ -387,7 +387,7 @@ impl<'s> Parser<'s> {
     /// Remembers a top-level declaration, so the reflection macros can
     /// answer for it. `first` is the index of the item's first token,
     /// where its doc comment hangs.
-    // r[impl mimas.reflect.visible]
+    // r[impl lina.reflect.visible]
     pub(super) fn record_decl(&mut self, item: &Item, first: usize) {
         match item.kind() {
             ItemKind::Function(f) if !f.is_method() => {
@@ -462,7 +462,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Remembers each `fn` member of an impl (or of a struct body) as
-    /// `Type::name`. r[impl mimas.reflect.methods]
+    /// `Type::name`. r[impl lina.reflect.methods]
     pub(super) fn record_impl_members(&mut self, i: &Impl) {
         for member in &i.items {
             if let ItemKind::Function(f) = member.kind() {
@@ -537,7 +537,7 @@ impl<'s> Parser<'s> {
 
     /// Reports each mark on a function that no `fns!` call read. Called
     /// once the whole source is parsed.
-    // r[impl mimas.reflect.mark]
+    // r[impl lina.reflect.mark]
     pub(super) fn unread_marks(&mut self) {
         for (name, at) in std::mem::take(&mut self.pending_marks) {
             if !mark_is_read(&name) {
@@ -649,7 +649,7 @@ impl<'s> Parser<'s> {
             ));
         }
         for (tok, m) in toks.into_iter().zip(meta) {
-            // r[impl mimas.macro.call-site-errors]
+            // r[impl lina.macro.call-site-errors]
             out.push((Tok::new(tok.kind, call.into()), TokMeta { mark, ..m }));
         }
         if open_brace {
@@ -710,11 +710,11 @@ impl<'s> Parser<'s> {
 }
 
 /// What one reflection call answers from the table `d`.
-// r[impl mimas.reflect.sig]
-// r[impl mimas.reflect.fns]
-// r[impl mimas.reflect.fields]
-// r[impl mimas.reflect.variants]
-// r[impl mimas.reflect.hand]
+// r[impl lina.reflect.sig]
+// r[impl lina.reflect.fns]
+// r[impl lina.reflect.fields]
+// r[impl lina.reflect.variants]
+// r[impl lina.reflect.hand]
 fn answer(d: &Decls, name: &str, target: Option<&str>, mac: Option<&str>) -> Answer {
     let need = |what: &str| -> std::result::Result<&str, Answer> {
         target.ok_or_else(|| {
@@ -1094,7 +1094,7 @@ fn lower_fn(f: &FnRec) -> Lowered {
 
 impl FnRec {
     /// The `FnGraph` value `graph!(name)` expands to.
-    // r[impl mimas.reflect.graph]
+    // r[impl lina.reflect.graph]
     fn graph_value(&self) -> String {
         let lowered = lower_fn(self);
         let nodes: Vec<String> = lowered

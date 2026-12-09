@@ -18,7 +18,7 @@
 //! exception: a set is presence, so it counts as weight 1 wherever a
 //! weight is needed. Questions about presence (`x ∈ z`, emptiness) need
 //! no conversion, since they give a `bool`, not a table.
-//! r[impl mimas.query.zset.kinds]
+//! r[impl lina.query.zset.kinds]
 
 /// The weight column's name inside a frame. A page writes `w` for it
 /// inside `query z { … }`, and the display shows it as `w`.
@@ -123,7 +123,7 @@ fn fix(a: Kind, b: Kind) -> &'static str {
 /// The error for `op` on a `a` and a `b` that are not [`compatible`]:
 /// "comparing a Z-set with a plain table: lift the table with
 /// `query z { t }`, or drop the weights with `.unweighted()`".
-/// r[impl mimas.query.zset.kind-mix]
+/// r[impl lina.query.zset.kind-mix]
 pub fn mix_message(op: &str, a: Kind, b: Kind) -> String {
     format!("{}: {}", phrase(op, a, b), fix(a, b))
 }
@@ -148,7 +148,7 @@ pub fn plain_join_message(kind: Kind) -> String {
 }
 
 /// The error for `k * z` with a real `k` on a Z-set.
-/// r[impl mimas.query.zset.scale-real]
+/// r[impl lina.query.zset.scale-real]
 pub fn float_scale_message() -> String {
     "scaling a Z-set by a float: a Z-set's weights are counts. Write `k · z.weighted()` for \
      real weights, or scale by an int"

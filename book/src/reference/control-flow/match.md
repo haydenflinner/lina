@@ -2,7 +2,7 @@
 
 A `match` compares a value against a series of patterns and runs the first arm that fits. Each arm is `pattern => expression`, and arms are separated by commas.
 
-```mimas
+```lina
 match status {
     0 => print("idle"),
     1 => print("running"),
@@ -13,7 +13,7 @@ match status {
 
 Like everything else in this section, `match` is an expression -- every arm yields a value, and the whole `match` evaluates to it:
 
-```mimas
+```lina
 let label = match status {
     0 => "idle",
     1 => "running",
@@ -25,7 +25,7 @@ let label = match status {
 
 mimas supports a wide range of patterns:
 
-```mimas
+```lina
 match value {
     0 => "zero",                 // literal
     1 | 2 | 3 => "small",        // multiple literals (an "or" pattern)
@@ -48,7 +48,7 @@ A few things to keep in mind:
 
 mimas checks matches for exhaustiveness using the same Maranget-style analysis as Rust: the compiler proves that every possible value is covered.
 
-```mimas
+```lina
 enum Flag { On, Off }
 
 match flag {
@@ -65,7 +65,7 @@ You have two ways to deliberately *not* enumerate every case.
 
 A bare identifier (or `_`) at the end soaks up everything that's left, which satisfies the exhaustiveness check:
 
-```mimas
+```lina
 match flag {
     Flag::On => do_thing(),
     _ => {},
@@ -76,7 +76,7 @@ match flag {
 
 When you're certain the remaining cases can't occur, end the `match` with a bare `!`. It promises exhaustiveness and, if execution ever actually reaches it, raises a runtime error.
 
-```mimas
+```lina
 let n = match command {
     "go" => 1,
     "stop" => 2,
@@ -89,7 +89,7 @@ Because the `!` arm has the [never type](../special-types.md), it doesn't add to
 ````admonish warning title="Guards don't count toward exhaustiveness"
 An arm with a guard might not fire, so the compiler can't treat it as covering its pattern. You'll still need a catch-all even when a guarded arm "looks" total:
 
-```mimas
+```lina
 match flag {
     Flag::On => {},
     Flag::Off if quiet() => {}, // doesn't fully cover `Flag::Off`

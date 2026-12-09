@@ -48,11 +48,11 @@ fn same_package_siblings_visible_without_reexport_or_mod_rs() {
     let pkg = TempPkg::new("siblings");
     // Root directory has two sibling `.mimas` files and ZERO mod.rs / index files.
     pkg.write(
-        "helpers.mimas",
+        "helpers.lina",
         "struct Pair { a: int, b: int }\nfn private_add(p: Pair) -> int { p.a + p.b }\n",
     );
     pkg.write(
-        "main.mimas",
+        "main.lina",
         "fn run() -> int { let p = Pair { a = 19, b = 23 }; private_add(p) }\n",
     );
 
@@ -72,17 +72,17 @@ fn cross_package_explicit_import_and_multi_file_imported_package() {
     // `ops.mimas` directly uses `Vec2` and private `raw_dot` from `vec.mimas`
     // without any `use` or `mod.rs`!
     pkg.write(
-        "math/vec.mimas",
+        "math/vec.lina",
         "pub struct Vec2 { pub x: float, pub y: float }\n\
          fn raw_dot(a: Vec2, b: Vec2) -> float { a.x * b.x + a.y * b.y }\n",
     );
     pkg.write(
-        "math/ops.mimas",
+        "math/ops.lina",
         "pub fn dot(a: Vec2, b: Vec2) -> float { raw_dot(a, b) }\n\
          pub fn scale(v: Vec2, k: float) -> Vec2 { Vec2 { x = v.x * k, y = v.y * k } }\n",
     );
     pkg.write(
-        "main.mimas",
+        "main.lina",
         "use \"./math\";\n\
          use math::Vec2;\n\
          pub fn compute() -> float {\n\
@@ -109,15 +109,15 @@ fn cross_package_explicit_import_and_multi_file_imported_package() {
 fn private_symbol_in_imported_package_stays_hidden_externally() {
     let pkg = TempPkg::new("privacy");
     pkg.write(
-        "secret/a.mimas",
+        "secret/a.lina",
         "fn hidden() -> int { 99 }\n",
     );
     pkg.write(
-        "secret/b.mimas",
+        "secret/b.lina",
         "pub fn exposed() -> int { hidden() }\n",
     );
     pkg.write(
-        "main.mimas",
+        "main.lina",
         "use \"./secret\";\nfn bad() -> int { secret::hidden() }\n",
     );
 
@@ -132,9 +132,9 @@ fn private_symbol_in_imported_package_stays_hidden_externally() {
 #[test]
 fn cyclic_package_import_direct_rejected() {
     let pkg = TempPkg::new("cycle2");
-    pkg.write("main.mimas", "use \"./a\";\nfn run() -> int { a::x() }\n");
-    pkg.write("a/a.mimas", "use \"../b\";\npub fn x() -> int { b::y() }\n");
-    pkg.write("b/b.mimas", "use \"../a\";\npub fn y() -> int { a::x() }\n");
+    pkg.write("main.lina", "use \"./a\";\nfn run() -> int { a::x() }\n");
+    pkg.write("a/a.lina", "use \"../b\";\npub fn x() -> int { b::y() }\n");
+    pkg.write("b/b.lina", "use \"../a\";\npub fn y() -> int { a::x() }\n");
 
     let err = load_package_dir(&pkg.0).unwrap_err();
     match &err {
@@ -149,17 +149,17 @@ fn cyclic_package_import_direct_rejected() {
 #[test]
 fn cyclic_package_import_transitive_three_way_rejected() {
     let pkg = TempPkg::new("cycle3");
-    pkg.write("main.mimas", "use \"./alpha\";\nfn run() -> int { alpha::f() }\n");
+    pkg.write("main.lina", "use \"./alpha\";\nfn run() -> int { alpha::f() }\n");
     pkg.write(
-        "alpha/f.mimas",
+        "alpha/f.lina",
         "use \"../beta\";\npub fn f() -> int { beta::g() }\n",
     );
     pkg.write(
-        "beta/g.mimas",
+        "beta/g.lina",
         "use \"../gamma\";\npub fn g() -> int { gamma::h() }\n",
     );
     pkg.write(
-        "gamma/h.mimas",
+        "gamma/h.lina",
         "use \"../alpha\";\npub fn h() -> int { alpha::f() }\n",
     );
 

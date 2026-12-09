@@ -1,5 +1,5 @@
 [package]
-name = "mimas-api"
+name = "lina-api"
 version = "0.2.0"
 edition = "2024"
 description = "Shared API definitions for the mimas language. Internal to mimas; not intended for direct use."
@@ -13,4 +13,4 @@ name = "api"
 path = "src/lib.rs"
 
 [dependencies]
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }

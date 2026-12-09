@@ -37,7 +37,7 @@ fn let_value(src: &str) -> crate::Expr {
     l.right.clone()
 }
 
-// r[verify mimas.union.alias]
+// r[verify lina.union.alias]
 #[test]
 fn type_alias_item() {
     let ast = parse("type Vehicle = Car | Truck | Bike;");
@@ -55,7 +55,7 @@ fn type_alias_item() {
     assert_eq!(names, ["Car", "Truck", "Bike"]);
 }
 
-// r[verify mimas.union.alias]
+// r[verify lina.union.alias]
 #[test]
 fn type_alias_generic_and_public() {
     let ast = parse("pub type Tree<T> = Leaf<T> | Node<T>;");
@@ -75,7 +75,7 @@ fn type_alias_generic_and_public() {
     );
 }
 
-// r[verify mimas.union.syntax]
+// r[verify lina.union.syntax]
 #[test]
 fn union_precedence_and_difference() {
     let ann = let_annotation("let f: (int) -> int | str = g;");
@@ -93,7 +93,7 @@ fn union_precedence_and_difference() {
     assert_eq!(ann.to_string(), "(Car | Truck)?");
 }
 
-// r[verify mimas.union.atoms]
+// r[verify lina.union.atoms]
 #[test]
 fn atom_members() {
     let ann = let_annotation("let k: #In | #Call | #None = k;");
@@ -112,7 +112,7 @@ fn atom_members() {
     );
 }
 
-// r[verify mimas.union.syntax]
+// r[verify lina.union.syntax]
 #[test]
 fn closure_unions_need_parentheses() {
     parse("let f = |v: (Car | Truck)| v;");
@@ -128,7 +128,7 @@ fn closure_unions_need_parentheses() {
     assert!(matches!(closure.body.kind(), ExprKind::Evaluation(_)), "{e}");
 }
 
-// r[verify mimas.union.is]
+// r[verify lina.union.is]
 #[test]
 fn is_type_test() {
     let e = let_value("let b = v is Car;");
@@ -144,7 +144,7 @@ fn is_type_test() {
     assert_eq!(is.ty.to_string(), "Car | Truck");
 }
 
-// r[verify mimas.union.is]
+// r[verify lina.union.is]
 #[test]
 fn is_binds_like_equality() {
     let e = let_value("let b = v is Car && go;");
@@ -155,13 +155,13 @@ fn is_binds_like_equality() {
     assert!(matches!(logical.left.kind(), ExprKind::Is(_)), "{e}");
 }
 
-// r[verify mimas.union.match]
+// r[verify lina.union.match]
 #[test]
 fn type_keyword_match_arm_parses() {
     parse("let x = match v { str => 1, Car => 2, _ => 0 };");
 }
 
-// r[verify mimas.union.alias]
+// r[verify lina.union.alias]
 #[test]
 fn type_stays_a_name_and_nested_alias_is_an_error() {
     parse("let type = 1;");

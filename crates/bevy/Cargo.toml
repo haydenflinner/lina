@@ -1,25 +1,25 @@
 [package]
-name = "mimas-bevy"
+name = "lina-bevy"
 version = "0.2.0"
 edition = "2024"
 description = "A plugin for Bevy to support the usage of mimas for scripting."
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/imlazyeye/mimas"
+repository = "https://github.com/haydenflinner/lina"
 homepage = "https://mim.as"
 rust-version = "1.95"
 readme = "../../README.md"
-documentation = "https://docs.rs/mimas-bevy"
+documentation = "https://docs.rs/lina-bevy"
 keywords = ["scripting", "language", "embedded", "gamedev", "interpreter"]
 categories = ["compilers", "game-development"]
 
 [dependencies]
-api = { package = "mimas-api", path = "../api", version = "0.2.0" }
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
-library = { package = "mimas-library", path = "../library", version = "0.2.0" }
-macros = { package = "mimas-macros", path = "../macros", version = "0.2.0" }
-parse = { package = "mimas-parse", path = "../parse", version = "0.2.0" }
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0" }
+api = { package = "lina-api", path = "../api", version = "0.2.0" }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
+library = { package = "lina-library", path = "../library", version = "0.2.0" }
+macros = { package = "lina-macros", path = "../macros", version = "0.2.0" }
+parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0" }
 miette = { version = "7.6", features = ["fancy"] }
 bevy = { version = "0.19.1", default-features = false, features = [
     "std",

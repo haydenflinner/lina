@@ -20,7 +20,7 @@ fn pick(n: int) -> int { if n > 5 { sum(P { x: n, y: 1 }) } else { tri(n) } }
 let TEST_VALUE = sum(scale(P { x: 1, y: 2 }, 3)) + tri(10) + pick(7);
 ";
 
-// r[verify mimas.bodycache]
+// r[verify lina.bodycache]
 #[test]
 fn a_recompile_takes_every_body_from_the_cache() {
     // the store is process-wide, and the other tests here compile PROGRAM
@@ -29,17 +29,17 @@ fn a_recompile_takes_every_body_from_the_cache() {
     let program = PROGRAM.replace("if n == 0 { 0 }", "if n <= 0 { 0 }");
     assert_eq!(value(&program), Captured::Int(9 + 55 + 8));
     let (_, cold_misses) = compile::body_cache_stats();
-    assert!(cold_misses > 0 || std::env::var("MIMAS_BODYCACHE").is_ok_and(|v| v == "0"));
+    assert!(cold_misses > 0 || std::env::var("LINA_BODYCACHE").or_else(|_| std::env::var("MIMAS_BODYCACHE")).is_ok_and(|v| v == "0"));
     assert_eq!(value(&program), Captured::Int(9 + 55 + 8));
     let (hits, misses) = compile::body_cache_stats();
-    if std::env::var("MIMAS_BODYCACHE").is_ok_and(|v| v == "0") {
+    if std::env::var("LINA_BODYCACHE").or_else(|_| std::env::var("MIMAS_BODYCACHE")).is_ok_and(|v| v == "0") {
         return;
     }
     assert_eq!(misses, 0, "an unchanged program missed");
     assert!(hits >= 4, "only {hits} hits");
 }
 
-// r[verify mimas.bodycache]
+// r[verify lina.bodycache]
 #[test]
 fn an_edit_recompiles_what_it_touched_and_runs_the_new_code() {
     assert_eq!(value(PROGRAM), Captured::Int(9 + 55 + 8));
@@ -47,7 +47,7 @@ fn an_edit_recompiles_what_it_touched_and_runs_the_new_code() {
     let edited = PROGRAM.replace("if n == 0 { 0 }", "if n == 0 { 100 }");
     assert_eq!(value(&edited), Captured::Int(9 + 155 + 8));
     let (hits, misses) = compile::body_cache_stats();
-    if std::env::var("MIMAS_BODYCACHE").is_ok_and(|v| v == "0") {
+    if std::env::var("LINA_BODYCACHE").or_else(|_| std::env::var("MIMAS_BODYCACHE")).is_ok_and(|v| v == "0") {
         return;
     }
     assert!(misses >= 1, "the edited body hit");
@@ -57,7 +57,7 @@ fn an_edit_recompiles_what_it_touched_and_runs_the_new_code() {
     assert_eq!(compile::body_cache_stats().1, 0);
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_changed_struct_recompiles_the_bodies_that_read_it() {
     // `get` is the same text in both programs; only the type of `P.x` moves
@@ -105,7 +105,7 @@ fn through_the_edits(programs: &[&str]) -> Vec<Captured> {
     cold
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn an_edit_to_an_inlined_callee_reaches_its_callers() {
     // `inc` is small, so the optimizer copies it into `twice`, and
@@ -121,7 +121,7 @@ let TEST_VALUE = far(3);
     assert_eq!(got, vec![Captured::Int(10), Captured::Int(14), Captured::Int(10), Captured::Int(14), Captured::Int(10)]);
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_global_that_moves_is_read_where_it_is() {
     // `read` names two globals. A `let` added above them moves their
@@ -150,7 +150,7 @@ let TEST_VALUE = read();
     assert_eq!(got[3..], got[..3]);
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_global_whose_type_moves_recompiles_its_readers() {
     // `show` reads `G`. Its text stands while `G` goes from an int to a
@@ -177,7 +177,7 @@ let TEST_VALUE = show().x + 1;
     assert_eq!(got[..3], [Captured::Int(4), Captured::Float(4.5), Captured::Int(10)]);
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_field_that_moves_is_read_at_its_new_slot() {
     // `gety` reads `p.y` by name. A field added ahead of it moves the slot.
@@ -203,7 +203,7 @@ let TEST_VALUE = gety(mk());
     assert_eq!(got[..3], [Captured::Int(2), Captured::Int(7), Captured::Int(2)]);
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_struct_that_starts_to_be_written_is_shared_again() {
     // With no write to a `C`, the optimizer treats `C` as a value and
@@ -227,7 +227,7 @@ let TEST_VALUE = twin(poked());
     assert_eq!(got, vec![Captured::Int(2), Captured::Int(10), Captured::Int(2), Captured::Int(10)]);
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_variant_that_moves_keeps_its_arm() {
     // `size` has a wildcard arm, so its text stands while the enum's
@@ -251,7 +251,7 @@ let TEST_VALUE = size(Sh::Line(7)) * 10 + size(Sh::Box(2, 3)) + size(Sh::Dot);
     assert!(got.iter().all(|v| *v == Captured::Int(70)), "{got:?}");
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_local_that_a_closure_starts_to_write_becomes_a_cell() {
     // In `a` nothing captures `n`. In `b` a closure writes it, so `n`
@@ -277,7 +277,7 @@ let TEST_VALUE = count();
     assert_eq!(got, vec![Captured::Int(10), Captured::Int(20), Captured::Int(10), Captured::Int(20)]);
 }
 
-// r[verify mimas.bodycache.key]
+// r[verify lina.bodycache.key]
 #[test]
 fn a_generic_body_is_a_hit_on_the_next_compile() {
     // The solver numbers type parameters from a counter that runs on
@@ -290,14 +290,14 @@ fn swap<T>(p: Pair<T>) -> Pair<T> { Pair { a = p.b, b = p.a } }
 let TEST_VALUE = first(swap(Pair { a = 4, b = 9 })) * 100 + first(Pair { a = 6, b = 0 });
 ";
     assert_eq!(through_the_edits(&[program, program]), vec![Captured::Int(906), Captured::Int(906)]);
-    if std::env::var("MIMAS_BODYCACHE").is_ok_and(|v| v == "0") {
+    if std::env::var("LINA_BODYCACHE").or_else(|_| std::env::var("MIMAS_BODYCACHE")).is_ok_and(|v| v == "0") {
         return;
     }
     assert_eq!(value(program), Captured::Int(906));
     assert_eq!(compile::body_cache_stats().1, 0, "a generic body missed on a text met before");
 }
 
-// r[verify mimas.bodycache]
+// r[verify lina.bodycache]
 #[test]
 fn a_walk_through_many_edits_matches_cold_compiles() {
     // One program with five places that each have two forms: 32 texts.
@@ -348,13 +348,13 @@ let TEST_VALUE = run(1) * 1000 + norm(mk()) + apply(Op::Add(5), 2);
     }
 }
 
-// r[verify mimas.bodycache.modes]
+// r[verify lina.bodycache.modes]
 #[test]
 fn the_modes_last_for_one_closure() {
     // `body_cache_off` and `body_cache_verified` set this thread's mode
     // and put the old one back, also when they nest.
     let program = PROGRAM.replace("if n == 0 { 0 }", "if n < 1 { 0 }");
-    if std::env::var("MIMAS_BODYCACHE").is_ok() {
+    if std::env::var("LINA_BODYCACHE").or_else(|_| std::env::var("MIMAS_BODYCACHE")).is_ok() {
         return;
     }
     assert_eq!(value(&program), Captured::Int(9 + 55 + 8));

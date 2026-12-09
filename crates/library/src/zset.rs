@@ -35,8 +35,8 @@
 //! These are pure frame transforms, so the VM natives
 //! (`std_lib::dataframe`) and the generated-Rust runtime (`host/eval`'s
 //! `pl.rs`) share one implementation.
-//! r[impl mimas.query.zset]
-//! r[impl mimas.query.zset.kinds]
+//! r[impl lina.query.zset]
+//! r[impl lina.query.zset.kinds]
 
 use polars::prelude::*;
 pub use shared::weights::{Kind, USER_W};
@@ -63,7 +63,7 @@ fn fail<T>(msg: String) -> PolarsResult<T> {
 }
 
 /// The kind of `df`: what its weight column holds, or `Plain` without one.
-/// r[impl mimas.query.zset.kinds]
+/// r[impl lina.query.zset.kinds]
 pub fn kind_of(df: &DataFrame) -> Kind {
     match df.column(W) {
         Ok(c) => {
@@ -76,7 +76,7 @@ pub fn kind_of(df: &DataFrame) -> Kind {
 }
 
 /// An error unless a `a` and a `b` may meet in `op` without a conversion.
-/// r[impl mimas.query.zset.kind-mix]
+/// r[impl lina.query.zset.kind-mix]
 pub fn check_mix(op: &str, a: &DataFrame, b: &DataFrame) -> PolarsResult<()> {
     let (ka, kb) = (kind_of(a), kind_of(b));
     if compatible(ka, kb) { Ok(()) } else { fail(mix_message(op, ka, kb)) }
@@ -94,7 +94,7 @@ fn weights_of(df: &DataFrame, what: &str) -> PolarsResult<DataFrame> {
 }
 
 /// Whether `df`'s weights are real numbers: its weight column holds floats.
-/// r[impl mimas.query.zset.real]
+/// r[impl lina.query.zset.real]
 pub fn is_real(df: &DataFrame) -> bool {
     df.column(W).is_ok_and(|c| c.dtype().is_float())
 }
@@ -153,11 +153,11 @@ pub fn not_int_message(ty: &str) -> String {
 /// numbers, that column becomes the weights. A `w` of another type is an
 /// error. A set's `true` becomes 1. A Z-set or a weighted table stays as it
 /// is. This is the one place a plain table becomes a Z-set.
-/// r[impl mimas.query.zset.weight]
-/// r[impl mimas.query.zset.adopt]
-/// r[impl mimas.query.zset.reject]
-/// r[impl mimas.query.zset.real]
-/// r[impl mimas.query.zset.lift]
+/// r[impl lina.query.zset.weight]
+/// r[impl lina.query.zset.adopt]
+/// r[impl lina.query.zset.reject]
+/// r[impl lina.query.zset.real]
+/// r[impl lina.query.zset.lift]
 pub fn weigh(df: &DataFrame) -> PolarsResult<DataFrame> {
     match kind_of(df) {
         Kind::ZSet | Kind::Weighted => return Ok(df.clone()),
@@ -185,7 +185,7 @@ pub fn weigh(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// Rows whose weights sum to zero drop out; for real weights only an exact
 /// 0 does. A row keeps the position where it first appears, so a sorted
 /// frame stays sorted. The weight column moves to the end.
-/// r[impl mimas.query.zset.consolidate]
+/// r[impl lina.query.zset.consolidate]
 pub fn consolidate(df: &DataFrame) -> PolarsResult<DataFrame> {
     let df = weigh(df)?;
     let real = is_real(&df);
@@ -216,7 +216,7 @@ pub const POSITIVE: &str = "__z_positive";
 /// a value. Each row counts once, whatever its weight: `min`, `max`,
 /// `first`, `last` and `n_unique` do not change with copies, and
 /// `unweighted_median` counts each distinct row once.
-/// r[impl mimas.query.zset.aggregate.other]
+/// r[impl lina.query.zset.aggregate.other]
 pub fn positive(e: Expr) -> Expr {
     e.filter(col(W).gt(lit(0i64)))
 }
@@ -247,8 +247,8 @@ pub const MEDIAN: &str = "__z_median";
 /// add up to exactly 0, or when the least sum holds at two places with more
 /// between them, there is no single middle, and that is an error too. An
 /// aggregate over no rows is null.
-/// r[impl mimas.query.zset.aggregate.median]
-/// r[impl mimas.query.zset.median.signed]
+/// r[impl lina.query.zset.aggregate.median]
+/// r[impl lina.query.zset.median.signed]
 pub fn weighted_median(e: Expr) -> Expr {
     as_struct(vec![e.alias("x"), col(W).cast(DataType::Float64).alias(W)]).agg_with_fmt_str(
         |c: Column| {
@@ -356,7 +356,7 @@ pub fn join_type(how: &str) -> Option<JoinType> {
 /// rows it pairs. A side with no match (a left join's unmatched row) has a
 /// null weight, which counts as 1, so the matched side's weight carries
 /// through unchanged. The product is real when either side's weights are.
-/// r[impl mimas.query.zset.join]
+/// r[impl lina.query.zset.join]
 pub fn join(
     left: &DataFrame,
     right: &DataFrame,
@@ -370,8 +370,8 @@ pub fn join(
 /// `join links (node == src)` pairs a left row with a right row when the
 /// left's `node` equals the right's `src`. The right's key columns drop out,
 /// since on every matched row they hold what the left's key columns hold.
-/// r[impl mimas.query.zset.join]
-/// r[impl mimas.query.join-on]
+/// r[impl lina.query.zset.join]
+/// r[impl lina.query.join-on]
 pub fn join_on(
     left: &DataFrame,
     right: &DataFrame,
@@ -384,7 +384,7 @@ pub fn join_on(
     // (a plain table at weight 1), and a Z-set beside a weighted table joins
     // as reals. The no-mixing rule is for the operators on values outside a
     // query block.
-    // r[impl mimas.query.zset.block-lifts]
+    // r[impl lina.query.zset.block-lifts]
     let (left, right) = (weigh(left)?, weigh(right)?);
     let real = is_real(&left) || is_real(&right);
     let lk: Vec<Expr> = left_on.iter().map(|n| col(n.as_str())).collect();
@@ -441,7 +441,7 @@ impl Keep {
 /// One row for each distinct value of the `names` columns, chosen by
 /// `keep`. With no names, every distinct row once, in input order. This is
 /// plain `distinct`: it reads no weights.
-/// r[impl mimas.query.zset.coalesce]
+/// r[impl lina.query.zset.coalesce]
 pub fn unique_by(df: &DataFrame, names: &[String], keep: Keep) -> PolarsResult<DataFrame> {
     let subset = if names.is_empty() { None } else { Some(names) };
     match keep {
@@ -459,8 +459,8 @@ pub fn unique_by(df: &DataFrame, names: &[String], keep: Keep) -> PolarsResult<D
 /// The set of rows with positive weight, each at weight 1. With `names`,
 /// one row for each distinct value of those columns, chosen by `keep`
 /// from the consolidated rows of positive weight.
-/// r[impl mimas.query.zset.distinct]
-/// r[impl mimas.query.zset.coalesce]
+/// r[impl lina.query.zset.distinct]
+/// r[impl lina.query.zset.coalesce]
 pub fn distinct(df: &DataFrame, names: &[String], keep: Keep) -> PolarsResult<DataFrame> {
     let present = added(df)?;
     let present = if names.is_empty() {
@@ -474,7 +474,7 @@ pub fn distinct(df: &DataFrame, names: &[String], keep: Keep) -> PolarsResult<Da
 /// `t.as_set()`: presence, a set. The rows of positive weight of a Z-set or
 /// a weighted table, or the distinct rows of a plain table, each once with
 /// weight `true`. It drops the counts, so it goes down a kind.
-/// r[impl mimas.query.zset.as_set]
+/// r[impl lina.query.zset.as_set]
 pub fn as_set(df: &DataFrame) -> PolarsResult<DataFrame> {
     let rows = match kind_of(df) {
         Kind::Plain => unique_by(df, &[], Keep::First)?,
@@ -491,7 +491,7 @@ fn to_set(df: DataFrame) -> PolarsResult<DataFrame> {
 
 /// `-z`: every weight negated, so `z + -z` is empty. It undoes a change.
 /// The result is consolidated.
-/// r[impl mimas.query.zset.negate]
+/// r[impl lina.query.zset.negate]
 pub fn negate(df: &DataFrame) -> PolarsResult<DataFrame> {
     let df = &weights_of(df, "negating")?;
     if is_real(df) {
@@ -504,7 +504,7 @@ pub fn negate(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// gives the empty Z-set, which keeps the columns. The result is
 /// consolidated. A weight that overflows an `i64` is an error. A weighted
 /// table with real weights scales as reals.
-/// r[impl mimas.query.zset.scale]
+/// r[impl lina.query.zset.scale]
 pub fn scale(df: &DataFrame, k: i64) -> PolarsResult<DataFrame> {
     let df = &weights_of(df, "scaling")?;
     if is_real(df) {
@@ -534,8 +534,8 @@ pub fn scale(df: &DataFrame, k: i64) -> PolarsResult<DataFrame> {
 /// with `z`'s columns. A set scales as weight 1, so `0.5 · s` is a weighted
 /// table. A Z-set's weights are counts, so a real factor on one is an error
 /// that names `k · z.weighted()`.
-/// r[impl mimas.query.zset.real]
-/// r[impl mimas.query.zset.scale-real]
+/// r[impl lina.query.zset.real]
+/// r[impl lina.query.zset.scale-real]
 pub fn scale_real(df: &DataFrame, k: f64) -> PolarsResult<DataFrame> {
     if kind_of(df) == Kind::ZSet {
         return fail(float_scale_message());
@@ -555,7 +555,7 @@ pub fn scale_not_int_message(ty: &str) -> String {
 
 /// `z.added()`: the positive part, Z⁺. The consolidated rows of positive
 /// weight, at their weights.
-/// r[impl mimas.query.zset.parts]
+/// r[impl lina.query.zset.parts]
 pub fn added(df: &DataFrame) -> PolarsResult<DataFrame> {
     run(consolidate(&weights_of(df, "taking the positive part of")?)?.lazy().filter(col(W).gt(lit(0i64))))
 }
@@ -563,7 +563,7 @@ pub fn added(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// `z.removed()`: the negative part, Z⁻, at positive weights. The
 /// consolidated rows of negative weight, each weight negated. So
 /// `z == z.added() - z.removed()`.
-/// r[impl mimas.query.zset.parts]
+/// r[impl lina.query.zset.parts]
 pub fn removed(df: &DataFrame) -> PolarsResult<DataFrame> {
     let df = &weights_of(df, "taking the negative part of")?;
     let real = is_real(df);
@@ -576,7 +576,7 @@ pub fn removed(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// `z.size() == z.added().size() + z.removed().size()`, and a Z-set is
 /// empty exactly when its size is 0. A weighted table's size is the real
 /// sum, its ℓ¹ norm, which [`norm`] gives.
-/// r[impl mimas.query.zset.size]
+/// r[impl lina.query.zset.size]
 pub fn size(df: &DataFrame) -> PolarsResult<i64> {
     let df = &weights_of(df, "the size of")?;
     if is_real(df) {
@@ -600,8 +600,8 @@ pub fn size(df: &DataFrame) -> PolarsResult<i64> {
 
 /// ‖Z‖ for either kind of weight: [`size`] as a whole number for a Z-set,
 /// and the sum of the absolute real weights for a weighted table.
-/// r[impl mimas.query.zset.size]
-/// r[impl mimas.query.zset.real]
+/// r[impl lina.query.zset.size]
+/// r[impl lina.query.zset.real]
 pub fn norm(df: &DataFrame) -> PolarsResult<Weight> {
     if !is_real(df) {
         return size(df).map(Weight::Int);
@@ -617,7 +617,7 @@ pub fn norm(df: &DataFrame) -> PolarsResult<Weight> {
 /// a row of weight 2 is two copies and a row of weight 0.5 is half of one.
 /// Any other shape is an error that says what the table holds. The value
 /// comes back as its column holds it.
-/// r[impl mimas.query.item]
+/// r[impl lina.query.item]
 pub fn item(df: &DataFrame) -> PolarsResult<AnyValue<'static>> {
     let err = |msg: String| PolarsError::ComputeError(msg.into());
     let names: Vec<String> = df
@@ -742,7 +742,7 @@ fn bag_op(a: &DataFrame, b: &DataFrame, larger: bool, op: &str) -> PolarsResult<
 /// its set case. A row of negative weight on either side is an error.
 /// `∪` is not linear, so it has no incremental shortcut: `(a ∪ b)^Δ` needs the
 /// states, not only the changes.
-/// r[impl mimas.query.zset.bag-ops]
+/// r[impl lina.query.zset.bag-ops]
 pub fn union(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
     bag_op(a, b, true, "∪")
 }
@@ -751,7 +751,7 @@ pub fn union(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
 /// Each row weighs the smaller of its weights in `a` and in `b`, so on two
 /// sets it is the set intersection. A row of negative weight on either side
 /// is an error. `∩` is not linear either.
-/// r[impl mimas.query.zset.bag-ops]
+/// r[impl lina.query.zset.bag-ops]
 pub fn intersect(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
     bag_op(a, b, false, "∩")
 }
@@ -760,7 +760,7 @@ pub fn intersect(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
 /// partner's within float rounding (the `Approx` rule for `float`: a
 /// trillionth of the larger, or 1e-15 near zero). A row only one side has
 /// must weigh about 0. Tables whose column names differ are not equal.
-/// r[impl mimas.query.zset.approx]
+/// r[impl lina.query.zset.approx]
 pub fn approx_equal(a: &DataFrame, b: &DataFrame) -> PolarsResult<bool> {
     check_mix("≈", a, b)?;
     let (a, b) = (&weights_of(a, "≈")?, &weights_of(b, "≈")?);
@@ -803,7 +803,7 @@ pub fn approx_equal(a: &DataFrame, b: &DataFrame) -> PolarsResult<bool> {
 /// `z.unweighted()`: the weights dropped. A plain table of the consolidated
 /// rows of positive weight, each once, with no weights. A plain table stays
 /// as it is.
-/// r[impl mimas.query.zset.unweighted]
+/// r[impl lina.query.zset.unweighted]
 pub fn unweighted(df: &DataFrame) -> PolarsResult<DataFrame> {
     if kind_of(df) == Kind::Plain {
         return Ok(df.clone());
@@ -815,7 +815,7 @@ pub fn unweighted(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// presence becomes 1.0, so nothing is lost. A weighted table stays as it
 /// is. A plain table has no weights to make real: lift it with `query z`
 /// first.
-/// r[impl mimas.query.zset.weighted]
+/// r[impl lina.query.zset.weighted]
 pub fn weighted(df: &DataFrame) -> PolarsResult<DataFrame> {
     if kind_of(df) == Kind::Plain {
         return fail(
@@ -831,7 +831,7 @@ pub fn weighted(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// `w.counts()`: a weighted table as a Z-set, each weight made an int. A
 /// weight that is not a whole number is an error that names it, since a
 /// count cannot hold it. A Z-set stays as it is, and a set counts 1 per row.
-/// r[impl mimas.query.zset.counts]
+/// r[impl lina.query.zset.counts]
 pub fn counts(df: &DataFrame) -> PolarsResult<DataFrame> {
     let z = consolidate(&weights_of(df, "counting")?)?;
     if !is_real(&z) {
@@ -858,7 +858,7 @@ pub fn counts(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// weighs. A row of negative weight has no copies to repeat, so it is an
 /// error. A weighted table must be made counts first. A set gives its rows
 /// once each, and a plain table stays as it is.
-/// r[impl mimas.query.zset.expand]
+/// r[impl lina.query.zset.expand]
 pub fn expand(df: &DataFrame) -> PolarsResult<DataFrame> {
     match kind_of(df) {
         Kind::Plain => return Ok(df.clone()),
@@ -892,7 +892,7 @@ pub fn expand(df: &DataFrame) -> PolarsResult<DataFrame> {
 /// `z.weights_as(name)`: a plain table of the consolidated rows with the
 /// weights in an ordinary column called `name`, last. It is how a page
 /// reads the weights as data, such as ranks in a sorted list.
-/// r[impl mimas.query.zset.weights-as]
+/// r[impl lina.query.zset.weights-as]
 pub fn weights_as(df: &DataFrame, name: &str) -> PolarsResult<DataFrame> {
     if kind_of(df) == Kind::Set {
         let mut out = df.clone();
@@ -914,7 +914,7 @@ pub fn weights_as(df: &DataFrame, name: &str) -> PolarsResult<DataFrame> {
 /// a value for each column of `z` by name. A plain table holds a row when
 /// it has it at all. It answers a question about presence, so it needs no
 /// conversion on any kind.
-/// r[impl mimas.query.zset.member]
+/// r[impl lina.query.zset.member]
 pub fn contains(df: &DataFrame, row: &[(String, AnyValue<'static>)]) -> PolarsResult<bool> {
     let names: Vec<String> =
         df.get_column_names().iter().map(|n| n.to_string()).filter(|n| n != W).collect();
@@ -968,7 +968,7 @@ pub fn contains_value(df: &DataFrame, v: AnyValue<'static>) -> PolarsResult<bool
 /// `zs.integrate()`: DBSP's I over a stream of Z-sets. Item `i` is the sum
 /// of items `0..=i`, so the list keeps its length. Each item is
 /// consolidated. All the items need the same column names.
-/// r[impl mimas.query.zset.integrate]
+/// r[impl lina.query.zset.integrate]
 pub fn integrate(zs: &[DataFrame]) -> PolarsResult<Vec<DataFrame>> {
     let mut out: Vec<DataFrame> = Vec::with_capacity(zs.len());
     for z in zs {
@@ -986,7 +986,7 @@ pub fn integrate(zs: &[DataFrame]) -> PolarsResult<Vec<DataFrame>> {
 /// input item `i - 1`, so the list keeps its length and drops its last
 /// item. Each item is consolidated. Item by item,
 /// `zs.differentiate()` is `zs` minus `zs.delay()` (D = 1 − z⁻¹).
-/// r[impl mimas.query.zset.delay]
+/// r[impl lina.query.zset.delay]
 pub fn delay(zs: &[DataFrame]) -> PolarsResult<Vec<DataFrame>> {
     let Some(first) = zs.first() else {
         return Ok(vec![]);
@@ -1003,7 +1003,7 @@ pub fn delay(zs: &[DataFrame]) -> PolarsResult<Vec<DataFrame>> {
 /// and item `i` is item `i` minus item `i - 1` (the stream minus its
 /// delay, z⁻¹). Each item is consolidated, so
 /// `zs.integrate().differentiate()` equals `zs` item by item as Z-sets.
-/// r[impl mimas.query.zset.differentiate]
+/// r[impl lina.query.zset.differentiate]
 pub fn differentiate(zs: &[DataFrame]) -> PolarsResult<Vec<DataFrame>> {
     let mut out = Vec::with_capacity(zs.len());
     for (i, z) in zs.iter().enumerate() {
@@ -1095,13 +1095,13 @@ fn combine(a: &DataFrame, b: &DataFrame, negate: bool, op: &str) -> PolarsResult
 /// `a + b`: every row of both, consolidated, so the weights of equal rows
 /// add and a row whose weights come to 0 drops out. A frame with no `w`
 /// counts each row at weight 1.
-/// r[impl mimas.query.zset.add]
+/// r[impl lina.query.zset.add]
 pub fn add(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
     combine(a, b, false, "+")
 }
 
 /// `a - b`: `a + b` with `b`'s weights negated. It equals `changes(a, b)`.
-/// r[impl mimas.query.zset.add]
+/// r[impl lina.query.zset.add]
 pub fn sub(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
     combine(a, b, true, "-")
 }
@@ -1114,8 +1114,8 @@ pub fn is_zset(df: &DataFrame) -> bool {
 /// `a == b` on two frames. Two plain tables give `None`: they compare row
 /// by row. Two kinds that do not meet are the mix error. Otherwise the two
 /// compare as Z-sets ([`equal`]).
-/// r[impl mimas.query.zset.equal]
-/// r[impl mimas.query.zset.kind-mix]
+/// r[impl lina.query.zset.equal]
+/// r[impl lina.query.zset.kind-mix]
 pub fn frame_eq(a: &DataFrame, b: &DataFrame) -> Result<Option<bool>, String> {
     let (ka, kb) = (kind_of(a), kind_of(b));
     if ka == Kind::Plain && kb == Kind::Plain {
@@ -1131,7 +1131,7 @@ pub fn frame_eq(a: &DataFrame, b: &DataFrame) -> Result<Option<bool>, String> {
 /// rows come in and however the equal rows are split. It holds exactly when
 /// `(a - b).size() == 0`. Frames whose column names differ are not equal.
 /// Real weights compare exactly; `≈` ([`approx_equal`]) allows for rounding.
-/// r[impl mimas.query.zset.equal]
+/// r[impl lina.query.zset.equal]
 pub fn equal(a: &DataFrame, b: &DataFrame) -> bool {
     let names = |df: &DataFrame| {
         let mut n: Vec<String> = df.get_column_names().iter().map(|n| n.to_string()).collect();
@@ -1146,7 +1146,7 @@ pub fn equal(a: &DataFrame, b: &DataFrame) -> bool {
 /// two rows it pairs. The result is consolidated, `w` last. Two tables with
 /// no column in common are an error, since a join on nothing pairs every
 /// row with every row.
-/// r[impl mimas.query.zset.join-op]
+/// r[impl lina.query.zset.join-op]
 pub fn natural_join(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
     check_mix("⋈", a, b)?;
     let sets = kind_of(a) == Kind::Set && kind_of(b) == Kind::Set;
@@ -1173,7 +1173,7 @@ pub fn natural_join(a: &DataFrame, b: &DataFrame) -> PolarsResult<DataFrame> {
 /// weights and the rows of `old` at negated weights, consolidated. A row in
 /// both cancels; a row only in `new` has a positive weight; a row only in
 /// `old` has a negative weight. It is `new - old`.
-/// r[impl mimas.query.zset.changes]
+/// r[impl lina.query.zset.changes]
 pub fn changes(new: &DataFrame, old: &DataFrame) -> PolarsResult<DataFrame> {
     // `changes` names the lift: two plain tables give the Z-set between them
     if kind_of(new) == Kind::Plain && kind_of(old) == Kind::Plain {

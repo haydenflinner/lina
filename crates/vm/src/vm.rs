@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use crate::{
     Closure, Ctx, DictMap, Fields, Frame, INLINE_FIELDS, Inspect, LocatedRtErr, RtErr, RtResult,
     Sources, StackFrame, Stashed, State, ThreadState, Val,
-    conversion::{Args, MimasType},
+    conversion::{Args, LinaType},
     fixtures::DebugInfo,
 };
 
@@ -897,7 +897,7 @@ impl Vm {
                 .get::<crate::fixtures::PrintDims>()
                 .shown
                 .borrow_mut() = echo_units;
-            // r[impl mimas.display.one] what the renderer knows beyond values
+            // r[impl lina.display.one] what the renderer knows beyond values
             let shapes = state.fixtures.get::<crate::fixtures::DisplayShapes>();
             *shapes.sites.borrow_mut() = print_shapes;
             *shapes.holes.borrow_mut() = hole_shapes;
@@ -953,7 +953,7 @@ impl Vm {
             trace.push_frame(u32::MAX, entry_body.index() as u32);
             // the frames every `with rng` / `with inference` scope hung on are gone — restore
             // the state the outermost one saved
-            // r[impl mimas.fx.with.restore]
+            // r[impl lina.fx.with.restore]
             ctx.fixture::<crate::fixtures::Rng>().reconcile(0);
             ctx.fixture::<crate::fixtures::InferenceHost>().reconcile(0);
         });
@@ -1587,7 +1587,7 @@ impl CallSlot {
 /// Push a scratch register past the top frame's window for a host-made call to return into,
 /// and name it relative to the top frame's base. Returning into the caller's `r0` instead
 /// overwrote whatever lived there, and the old save-and-restore of `r0` undid a callee's write
-/// to a top-level `let` held in that slot. r[impl mimas.global.host-call]
+/// to a top-level `let` held in that slot. r[impl lina.global.host-call]
 fn push_return_slot(thread: &mut ThreadState<'_>) -> (usize, Reg) {
     let base = thread.frames.last().unwrap().base;
     let scratch = thread.regs.len();
@@ -1666,7 +1666,7 @@ macro_rules! wr {
 // load-bearing: it puts the cold call in tail position so the arm forwards the helper's
 // `RtResult<Flow>` verbatim -- no per-arm Err-widening, and the operands are consumed by value by
 // the cold fn and never read again here, so they never need a stack home across the tag check.
-// r[impl mimas.int.checked]
+// r[impl lina.int.checked]
 macro_rules! int_arith {
     ($regs:ident, $code:ident, $ctx:ident, $checked:ident, $op:expr) => {{
         let dst = Reg::decode($code);
@@ -1873,7 +1873,7 @@ fn run_dispatch<'gc>(
     stop_depth: usize,
 ) -> Result<bool, Error> {
     // op replays for `show` are on for this dispatch, and back as they were
-    // after it (r[impl mimas.show.runtime])
+    // after it (r[impl lina.show.runtime])
     let replay_outer = ctx.state().show_replay.replace(true);
     let mut result = run_dispatch_inner(
         ctx, code, chunks, signatures, strs, sources, thread, bc, fuel, stop_depth,
@@ -1904,9 +1904,9 @@ fn run_dispatch<'gc>(
     result
 }
 
-// r[impl mimas.sub.end]
-// r[impl mimas.sub.cleanup-fault]
-// r[impl mimas.sub.cleanup-budget]
+// r[impl lina.sub.end]
+// r[impl lina.sub.cleanup-fault]
+// r[impl lina.sub.cleanup-budget]
 #[allow(clippy::too_many_arguments)]
 fn unwind_cleanups<'gc>(
     ctx: Ctx<'gc>,
@@ -2257,7 +2257,7 @@ fn run_dispatch_inner<'gc>(
                 // (regs[base..base+count]), refreshed after every resize/truncate
                 // below. The pointer is the only live reference into the window.
                 let regs = unsafe { std::slice::from_raw_parts_mut(regs_ptr, regs_len) };
-                // r[impl mimas.show.runtime] in this lane an op that displays a
+                // r[impl lina.show.runtime] in this lane an op that displays a
                 // `Show` value may stop, have its `show`s run, and run again
                 step_one(regs, code, ctx, strs, &thread.frames)
             }
@@ -2285,9 +2285,9 @@ fn run_dispatch_inner<'gc>(
                 (regs_ptr, regs_len) = window(thread, chunks);
             }
             Ok(Flow::Call { target, dst, args }) => {
-                // r[impl mimas.generator.pull]
-                // r[impl mimas.generator.end]
-                // r[impl mimas.generator.budget]
+                // r[impl lina.generator.pull]
+                // r[impl lina.generator.end]
+                // r[impl lina.generator.budget]
                 if let CallTarget::Closure(c) = &target {
                     if let Some(saved) = c.0.generator {
                         if Gc::ptr_eq(ctx.thread(), ctx.state().thread) {
@@ -2465,7 +2465,7 @@ fn run_dispatch_inner<'gc>(
                 }
                 (regs_ptr, regs_len) = window(thread, chunks);
             }
-            // r[impl mimas.show.runtime] an op that displayed a `Show` value
+            // r[impl lina.show.runtime] an op that displayed a `Show` value
             // stopped: run the `show`s it left pending, then replay it
             // (the `run_dispatch` wrapper runs them and enters again here)
             Err(RtErr::ShowPending) => {
@@ -2490,13 +2490,13 @@ fn run_dispatch_inner<'gc>(
 }
 
 /// The ops one `show` call may spend before its value falls back to the
-/// built-in form (r[impl mimas.show.runtime]).
+/// built-in form (r[impl lina.show.runtime]).
 const SHOW_OPS: u64 = 1_000_000;
 
 /// Runs the `show` of each value a display left pending, each on a thread
 /// of its own under its own op budget, and keeps the texts for the replayed
 /// op. A `show` that faults or runs out of ops leaves a note instead; the
-/// value then prints in its built-in form (r[impl mimas.show.runtime]).
+/// value then prints in its built-in form (r[impl lina.show.runtime]).
 #[allow(clippy::too_many_arguments)]
 #[cold]
 #[inline(never)]
@@ -3176,7 +3176,7 @@ pub(crate) fn frame_local<'gc>(
 }
 
 /// A named local's value in its register: a local in a capture cell reads the
-/// cell's one slot. r[impl mimas.closure.capture-cell]
+/// cell's one slot. r[impl lina.closure.capture-cell]
 fn slot_val<'gc>(chunk: &Chunk, reg: Reg, window: &[Val<'gc>]) -> Val<'gc> {
     let v = window[reg.index()];
     if chunk.cells.contains(&reg)
@@ -3678,7 +3678,7 @@ pub fn get_index<'gc>(
             let v = a.0.borrow();
             v.get(pos(i, v.len())?).unwrap()
         }
-        // r[impl mimas.dict.key.index]
+        // r[impl lina.dict.key.index]
         (Val::Dict(d), Val::Str(key)) => d.0.borrow().get(&key).copied().unwrap_or(Val::Null),
         // a `for` loop's walk: the `i`th entry as a `(key, value)` pair
         (Val::Dict(d), Val::Int(i)) if kind == AccessKind::Entry => {
@@ -3796,7 +3796,7 @@ pub fn contains<'gc>(needle: Val<'gc>, haystack: Val<'gc>, condition: bool) -> V
     let c = match haystack {
         Val::Array(a) => a.0.borrow().contains(&needle),
         Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow().contains(needle),
-        // r[impl mimas.dict.key.in]
+        // r[impl lina.dict.key.in]
         Val::Dict(d) => d.0.borrow().contains(needle),
         Val::Str(s) => {
             let Val::Str(n) = needle else { todo!() };
@@ -4042,7 +4042,7 @@ pub fn cold_dispatch<'gc>(
                     OpFormatPart::Value(reg) => ctx.render_text_into(&mut text, rd!(regs, reg))?,
                 }
             }
-            // every hole's `show`s are asked for at once (r[impl mimas.show.runtime])
+            // every hole's `show`s are asked for at once (r[impl lina.show.runtime])
             ctx.shows_ready()?;
             wr!(regs, dst, Val::Str(ctx.intern(&text)));
         }
@@ -4412,7 +4412,7 @@ impl Vm {
     /// Calls a fn by `::` path (`"update"`, `"game::tick"`) once the program has [run](Self::run).
     /// Arguments and `R` are checked against the signature first; trailing defaults may be left
     /// out; a fault leaves the Vm usable.
-    pub fn call<R: for<'gc> MimasType<'gc>>(
+    pub fn call<R: for<'gc> LinaType<'gc>>(
         &mut self,
         path: &str,
         args: impl Args,
@@ -4430,7 +4430,7 @@ impl Vm {
         then: impl for<'gc> FnOnce(Ctx<'gc>) -> T,
     ) -> Result<(R, T), Error>
     where
-        R: for<'gc> MimasType<'gc>,
+        R: for<'gc> LinaType<'gc>,
     {
         let root = Rc::clone(&self.root);
         let Some(f) = root.function(path) else {
@@ -4439,7 +4439,7 @@ impl Vm {
         f.check(
             path,
             &args.tys(&self.registry),
-            R::mimas_ty(&self.registry).as_ref(),
+            R::lina_ty(&self.registry).as_ref(),
         )?;
         self.call_function(f, args, then)
     }
@@ -4454,7 +4454,7 @@ impl Vm {
         then: impl for<'gc> FnOnce(Ctx<'gc>) -> T,
     ) -> Result<(R, T), Error>
     where
-        R: for<'gc> MimasType<'gc>,
+        R: for<'gc> LinaType<'gc>,
     {
         shared::units::install(&self.units);
         self.mem_boundary();
@@ -4494,7 +4494,7 @@ impl Vm {
     /// [`Ctx::stash`] -- a fn, or a closure, which is called with whatever it captured. Argument
     /// and return types aren't checked: read the shape with [`signature`](Self::signature) first
     /// if the value came from somewhere the host doesn't control.
-    pub fn call_value<R: for<'gc> MimasType<'gc>>(
+    pub fn call_value<R: for<'gc> LinaType<'gc>>(
         &mut self,
         f: &Stashed,
         args: impl Args,
@@ -4512,7 +4512,7 @@ impl Vm {
         then: impl for<'gc> FnOnce(Ctx<'gc>) -> T,
     ) -> Result<(R, T), Error>
     where
-        R: for<'gc> MimasType<'gc>,
+        R: for<'gc> LinaType<'gc>,
     {
         shared::units::install(&self.units);
         self.mem_boundary();
@@ -4658,7 +4658,7 @@ impl Vm {
     /// Runs only auto-generated `ensures <fn>: ...` property-test checks (skipping
     /// top-level user execution) under a per-check op budget, returning any failing
     /// counterexample reports with full spans, backtraces, and `spec_ref`.
-    // r[impl mimas.contract.ensures]
+    // r[impl lina.contract.ensures]
     pub fn run_ensures_checks(&mut self, op_budget: u64) -> Vec<(String, Error)> {
         let names: Vec<String> = self
             .tests
@@ -5657,7 +5657,7 @@ impl Vm {
     /// [`Self::compile_files_opts`], and the compiled program to keep: a
     /// host hands it to [`Self::from_kept`] for each further Vm it wants
     /// on the same files, and that Vm costs no compile.
-    // r[impl mimas.kept]
+    // r[impl lina.kept]
     pub fn compile_files_kept<F>(
         files: &[(&str, &str)],
         install_lib: F,
@@ -5689,7 +5689,7 @@ impl Vm {
     /// solve or codegen. `install_lib` must install the library the compile
     /// had. `None` when it installs another one (the program's native ids
     /// would name other natives): compile again then.
-    // r[impl mimas.kept]
+    // r[impl lina.kept]
     pub fn from_kept<F>(kept: &Kept, install_lib: F) -> Option<Self>
     where
         F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
@@ -6030,7 +6030,7 @@ pub use crate::val::Captured;
 /// since the last one, to stderr. A no-op when the variable is unset, and
 /// it never reads the clock then (`Instant::now` panics on wasm32).
 pub(crate) fn compile_lap() -> impl FnMut(&str) {
-    let mut last = std::env::var_os("MIMAS_COMPILE_TIMING").map(|_| std::time::Instant::now());
+    let mut last = std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).map(|_| std::time::Instant::now());
     move |step: &str| {
         if let Some(prev) = last {
             let now = std::time::Instant::now();

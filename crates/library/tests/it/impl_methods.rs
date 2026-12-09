@@ -1,12 +1,12 @@
-use vm::{Ctx, mimas};
+use vm::{Ctx, lina};
 
-#[mimas]
+#[lina]
 struct Player {
     name: String,
     health: i64,
 }
 
-#[mimas]
+#[lina]
 impl Player {
     const MAX_HEALTH: i64 = 100;
 
@@ -111,14 +111,14 @@ fn assoc_const() {
     assert_eq!(run(r#"let TEST_VALUE = Player::MAX_HEALTH;"#), "100");
 }
 
-// `#[mimas]` items submit their declared parameter names through the `NativeMeta` inventory,
+// `#[lina]` items submit their declared parameter names through the `NativeMeta` inventory,
 // which install joins onto the record -- `param_names` is parallel to `parameters`, with the
 // receiver dropped for methods and the `Ctx` arg dropped for both shapes.
 #[test]
 fn param_names_come_from_the_signatures() {
     use api::ApiEntry;
     let library = vm::Vm::new().install_library(library::std);
-    // the test's `#[mimas] struct Player` registers methods/assoc fns on an adt whose id we
+    // the test's `#[lina] struct Player` registers methods/assoc fns on an adt whose id we
     // read back off a known method rather than name-matching `adts()` (test modules in the
     // same binary may register their own)
     let damage = library
@@ -171,7 +171,7 @@ fn param_names_come_from_the_signatures() {
 }
 
 #[test]
-// r[verify mimas.union.method]
+// r[verify lina.union.method]
 fn union_inherent_native_method_dispatches_each_primitive() {
     assert_eq!(
         run(r#"

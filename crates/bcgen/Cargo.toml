@@ -1,5 +1,5 @@
 [package]
-name = "mimas-bcgen"
+name = "lina-bcgen"
 version = "0.2.0"
 edition = "2024"
 description = "Futamura-1 specialization of the mimas interpreter: emits one chunk-specialized `step_one` body fn per bytecode body. Unspecialized ops delegate back to the interpreter's own dispatch, so generated modules are always total."
@@ -12,4 +12,4 @@ rust-version.workspace = true
 name = "bcgen"
 
 [dependencies]
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }

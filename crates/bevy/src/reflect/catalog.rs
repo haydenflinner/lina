@@ -18,7 +18,7 @@ use vm::{
     ApiAdtKind, ApiVariantFields, Registry, Ty,
     adt::{ApiAdtDescriptor, ApiVariantShape},
     api::Api,
-    conversion::MimasType,
+    conversion::LinaType,
 };
 
 /// Every reflected type scripts can use, built from Bevy's type registry. `order` lists field
@@ -60,7 +60,7 @@ impl Catalog {
                 Kind::Int(_) => Ty::Int,
                 Kind::F32 | Kind::F64 => Ty::Float,
                 Kind::Str => Ty::Str,
-                Kind::Entity => ScriptEntity::mimas_ty(registry).expect(REGISTERED),
+                Kind::Entity => ScriptEntity::lina_ty(registry).expect(REGISTERED),
                 Kind::Option(inner) => Ty::Option(Box::new(ty(registry, inner))),
                 Kind::List(inner) => Ty::array(ty(registry, inner)),
                 Kind::Vec2 | Kind::Vec3 | Kind::Quat | Kind::Type(_) => {
@@ -125,7 +125,7 @@ impl Catalog {
                 let ty = Ty::adt(binding.adt_id);
                 api.add_assoc_described(ty.clone(), "default", vec![], ty, move |ctx, _| {
                     let value =
-                        Convert::to_mimas(ctx, info, default.default().as_partial_reflect());
+                        Convert::to_lina(ctx, info, default.default().as_partial_reflect());
                     Ok(value.expect("a value of a catalog type always converts"))
                 });
             }

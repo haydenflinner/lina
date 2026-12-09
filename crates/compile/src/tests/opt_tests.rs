@@ -277,7 +277,7 @@ fn a_dissolved_struct_local_keeps_a_shadow_per_field() {
     }
 }
 
-// r[verify mimas.opt.linear]
+// r[verify lina.opt.linear]
 #[test]
 fn struct_phi_split_scans_a_body_once_not_once_per_phi() {
     // 400 `if`s, each a phi of a float: none is a struct, so none splits,

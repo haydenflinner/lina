@@ -36,7 +36,7 @@ fn assert_unbound(vm: &mut Vm, names: &[&str]) {
     }
 }
 
-// r[verify mimas.inspect.scoped]
+// r[verify lina.inspect.scoped]
 #[test]
 fn a_collect_loop_leaves_no_top_level_name() {
     let mut vm = Vm::execute(
@@ -54,7 +54,7 @@ fn a_collect_loop_leaves_no_top_level_name() {
     assert_eq!(entry_names(&mut vm), ["words", "xs"]);
 }
 
-// r[verify mimas.inspect.scoped]
+// r[verify lina.inspect.scoped]
 #[test]
 fn loop_statements_and_their_bodies_leave_no_top_level_name() {
     let mut vm = Vm::execute(
@@ -80,7 +80,7 @@ fn loop_statements_and_their_bodies_leave_no_top_level_name() {
     assert_eq!(entry_names(&mut vm), ["grid", "n", "total"]);
 }
 
-// r[verify mimas.inspect.scoped]
+// r[verify lina.inspect.scoped]
 #[test]
 fn block_and_match_arm_locals_leave_no_top_level_name() {
     let mut vm = Vm::execute(
@@ -97,7 +97,7 @@ fn block_and_match_arm_locals_leave_no_top_level_name() {
     assert_eq!(entry_names(&mut vm), ["s", "v", "w"]);
 }
 
-// r[verify mimas.inspect.scoped]
+// r[verify lina.inspect.scoped]
 // The other forms that bind per pass or per branch: a comprehension (a
 // `for … collect` underneath), a walk over a dict's entries, a `while let`
 // and an `if let`. A top-level destructuring `let` is still top level.
@@ -134,7 +134,7 @@ fn comprehensions_and_bound_conditions_leave_no_top_level_name() {
     );
 }
 
-// r[verify mimas.inspect.by-name]
+// r[verify lina.inspect.by-name]
 // A loop variable that reuses a top-level `let`'s name leaves the `let` as the
 // name's binding.
 #[test]
@@ -149,7 +149,7 @@ fn a_top_level_let_keeps_its_name_past_a_loop_that_reuses_it() {
     assert_eq!(entry_names(&mut vm), ["i", "ys"]);
 }
 
-// r[verify mimas.inspect.scoped]
+// r[verify lina.inspect.scoped]
 // A fn called from inside a top-level loop cannot name the loop's variable,
 // so its frame does not list it among the globals it sees.
 #[test]
@@ -181,7 +181,7 @@ fn a_callee_frame_does_not_see_the_callers_loop_variable() {
     assert!(in_callee, "the loop never called `bump`");
 }
 
-// r[verify mimas.inspect.scoped-debug]
+// r[verify lina.inspect.scoped-debug]
 // The step debugger shows the locals of the code it stands in: compiled for
 // it, the entry frame still lists a top-level loop's binding while the loop
 // runs. A local the compiler made (`$fidx`) never shows.
@@ -228,7 +228,7 @@ fn frames_to_end(vm: &mut Vm) -> usize {
     }
 }
 
-// r[verify mimas.inspect.scoped-carry]
+// r[verify lina.inspect.scoped-carry]
 // A live edit carries a paused top-level loop's state by name (`Vm::rebind`):
 // the loop resumes where it stood, not from its first pass. The loop's binding
 // and its index are out of the top-level bindings, so rebind must still find

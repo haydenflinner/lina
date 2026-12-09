@@ -1,8 +1,8 @@
 //! Dump `emit_waffle_ir` output for node execution checks: `dump_ir <out.wasm>`
 //! prints `b{body} -> name` lines then writes the module.
 
-use mimas::vm::Vm;
-use mimas_wasmgen::{Opts, wfull::emit_waffle_ir};
+use lina::vm::Vm;
+use lina_wasmgen::{Opts, wfull::emit_waffle_ir};
 
 const SRC: &str = r#"
 fn fib(n: int) -> int {
@@ -54,13 +54,13 @@ fn main() {
         .map(|p| std::fs::read_to_string(&p).expect("read src"))
         .unwrap_or_else(|| SRC.to_string());
     let (program, ir, _s) =
-        Vm::compile_parts_ir(&[("<t>", &src)], |api| mimas::library::std(api)).expect("compile");
+        Vm::compile_parts_ir(&[("<t>", &src)], |api| lina::library::std(api)).expect("compile");
     let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0)
         .expect("emit_waffle_ir");
 
     let mut names = std::collections::HashMap::new();
     fn walk(
-        m: &mimas::vm::Module,
+        m: &lina::vm::Module,
         prefix: &str,
         names: &mut std::collections::HashMap<usize, String>,
     ) {

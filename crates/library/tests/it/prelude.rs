@@ -35,7 +35,7 @@ fn print_names_the_unit() {
 // a bare expression at the top level echoes its value at its line once a
 // host turns echoes on, and so does a top-level `let NAME`; a print (unit),
 // a check line, a destructuring let and a let inside a fn stay silent
-// r[verify mimas.echo] r[verify mimas.stmt.trailing] r[verify mimas.echo.let]
+// r[verify lina.echo] r[verify lina.stmt.trailing] r[verify lina.echo.let]
 #[test]
 fn top_level_expressions_echo() {
     let src = "3 + 5\nlet x = 2;\nx * 3\nprint(\"hi\");\nfn f() -> int { let y = 9; y - 2 }\nf()\nlet (a, b) = (1, 2);\n\"go\" + \"!\"";
@@ -73,7 +73,7 @@ fn top_level_expressions_echo() {
 // with a host's limit set, a value that holds more items than the limit
 // echoes as a stub and is not formatted; a value at the limit, and every
 // value with no limit set, echoes whole
-// r[verify mimas.echo.heavy]
+// r[verify lina.echo.heavy]
 #[test]
 fn a_heavy_value_echoes_as_a_stub() {
     let src = "let small = [1, 2, 3];\nlet big = [i for i in 0 .. 9];\nstruct P { xs: [int] }\nlet held = P { xs = [i for i in 0 .. 9] };\nlet flat = [[1, 2], [3, 4, 5, 6, 7, 8]];\nlet edge = [i for i in 0 .. 8];";
@@ -104,7 +104,7 @@ fn a_heavy_value_echoes_as_a_stub() {
 
 // an echo carries its unit, a `let`'s and a bare expression's alike — the
 // value a host shows beside the line reads `28.0 usd`, not `28.0`
-// r[verify mimas.echo.let]
+// r[verify lina.echo.let]
 #[test]
 fn echoes_carry_units() {
     let src = "let pv = 25kW;\nlet bill = pv * 8h * 0.14usd/kWh;\n3kg + 2kg\nlet n = 4;\nlet m = { let inner = 7; inner + 1 };\nfor i in 0..2 { let j = i; }";
@@ -136,7 +136,7 @@ fn echo_texts(src: &str) -> Vec<String> {
 // an echo shows a quantity in the unit the program wrote for its dimension,
 // not the coherent unit: pounds stay pounds, a list shows its unit once, a
 // ratio of two written units composes, and base-unit round-off is trimmed
-// r[verify mimas.echo.unit]
+// r[verify lina.echo.unit]
 #[test]
 fn echoes_show_units_as_written() {
     let src = "let qty = [12lb, 8lb, 3lb];
@@ -153,7 +153,7 @@ let run = 5km + 300m;";
 
 // free aggregates over lists keep the unit; `count` counts trues or rows;
 // the `_by` forms group by key text in first-seen order
-// r[verify mimas.agg.free] r[verify mimas.agg.by]
+// r[verify lina.agg.free] r[verify lina.agg.by]
 #[test]
 fn free_aggregates() {
     let src = "let qty = [12lb, 8lb, 3lb];
@@ -201,7 +201,7 @@ test_fail!(
 // the shipped prelude — solve's builtin.mim plus library's <std::opp> and
 // every std_lib .mim — lints warning-free (unused bindings, dead stores,
 // must_use discards): the grades pass is part of the contract pages rely on
-// r[verify mimas.std.lint-clean]
+// r[verify lina.std.lint-clean]
 #[test]
 fn builtins_compile_warning_free() {
     let vm = vm::Vm::execute("", library::std).expect("prelude compiles");
@@ -209,7 +209,7 @@ fn builtins_compile_warning_free() {
     assert!(warnings.is_empty(), "warnings:\n{}", warnings.join("\n"));
 }
 
-// r[verify mimas.prelude.shadow]
+// r[verify lina.prelude.shadow]
 // A user type may take a built-in opp's name: the built-in's own impls
 // bound before the user file hoisted, and user code sees the user's type.
 // (The built-ins themselves keep descriptive names -- `StartEnd`,
@@ -227,8 +227,8 @@ test_run!(
     "StartEnd::End.pad([1], 2, 0) == [1, 0]" => "true",
 );
 
-// r[verify mimas.opp.glyph]
-// r[verify mimas.ident.symbols]
+// r[verify lina.opp.glyph]
+// r[verify lina.ident.symbols]
 // An opp's ends may carry glyphs (`glyph` on `Opp` defaults to `""`), the
 // prelude ships them, and an end may be a glyph itself.
 test_run!(
@@ -246,7 +246,7 @@ test_run!(
     "true.glyph() + false.glyph() + (!true).glyph()" => "\"✓✗✗\"",
 );
 
-// r[verify mimas.enum.glyph]
+// r[verify lina.enum.glyph]
 // plain enum variants carry glyphs the same way; the synthesized method is inherent
 test_run!(
     enum_glyphs,
@@ -256,7 +256,7 @@ test_run!(
     "row([Suit::Spades, Suit::Clubs])" => "\"♠♣\"",
 );
 
-// r[verify mimas.notation.user]
+// r[verify lina.notation.user]
 // A page's own tagged literal: `tag"…"` lowers to `__lit_tag("…")`, which
 // the page may define directly or through the `notation` spelling.
 test_run!(
@@ -278,7 +278,7 @@ test_run!(
 
 // the shape a table card's question lines lower to: per-row blocks over
 // index lists keep the columns' units, so `sum(qty * price)` reads in usd
-// r[verify mimas.echo.unit]
+// r[verify lina.echo.unit]
 #[test]
 fn row_blocks_keep_units() {
     let src = "let __q = [12lb, 8lb, 3lb];\nlet __p = [1.1usd/lb, 1.4usd/lb, 0.9usd/lb];\nlet v = for __i in [0, 1, 2] collect { let qty = __q[__i]; let price = __p[__i]; qty * price };\nsum(v)\nlet r = [0, 1, 2].filter(|__i: int| { let qty = __q[__i]; qty < 5lb });\nfor __i in r collect __q[__i]";
@@ -289,7 +289,7 @@ fn row_blocks_keep_units() {
 }
 
 // a unit times itself echoes as its square
-// r[verify mimas.echo.unit]
+// r[verify lina.echo.unit]
 #[test]
 fn a_unit_times_itself_echoes_as_its_square() {
     assert_eq!(echo_texts("3px * 4px\n2m * 5m"), ["12 px²", "10 m²"]);
@@ -297,7 +297,7 @@ fn a_unit_times_itself_echoes_as_its_square() {
 
 // a declared unit counts as written before the value's own literals: a
 // `[lb]` list holding a `2kg` cell echoes in pounds
-// r[verify mimas.echo.unit]
+// r[verify lina.echo.unit]
 #[test]
 fn declared_units_win() {
     assert_eq!(
@@ -309,7 +309,7 @@ fn declared_units_win() {
 // the shipped `Id<T>` is a nominal entity key: `Id<Thing>` and
 // `Id<Hand>` are distinct types even though both wrap an `int`, and an
 // `Id`-taking member subscript is the idiomatic store lookup.
-// r[verify mimas.id.newtype]
+// r[verify lina.id.newtype]
 test_run!(
     id_newtype_indexes_its_store,
     "struct Thing { id: int, speed: float }
@@ -326,7 +326,7 @@ test_run!(
     "TEST_VALUE" => "[2.0, 1, null]",
 );
 
-// r[verify mimas.id.newtype]
+// r[verify lina.id.newtype]
 test_fail!(
     a_wrong_tagged_id_cannot_index,
     "struct Thing { id: int }

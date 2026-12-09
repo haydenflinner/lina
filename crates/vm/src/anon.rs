@@ -66,7 +66,7 @@ pub fn as_dict_mut<'a, 'gc, const N: u32>(
 }
 
 /// Placeholder for a one-argument callable in a native signature: `Fn1<'gc, A, R>` registers as
-/// `(A) -> R`, where `A` and `R` are any [`MimasType`](crate::conversion::MimasType) --
+/// `(A) -> R`, where `A` and `R` are any [`LinaType`](crate::conversion::LinaType) --
 /// [`Anon`] slots for genericity (`map`'s `Fn1<T, U>`), or concrete types (`mapi`'s
 /// `Fn2<i64, T, U>` pins the index param to `int`).
 ///

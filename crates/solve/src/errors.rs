@@ -502,7 +502,7 @@ pub struct LogicGlyph {
 }
 
 /// A named operator (`∧`, `⋅`, `×`, …) between two values neither of whose
-/// types has its method. r[impl mimas.op.named]
+/// types has its method. r[impl lina.op.named]
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{op}` has no meaning here")]
 #[diagnostic(help(
@@ -745,7 +745,7 @@ pub struct InvalidAccess {
 }
 
 /// A dict key type that cannot be a key: a list, a dict, a function or `()`.
-/// r[impl mimas.dict.key.refused]
+/// r[impl lina.dict.key.refused]
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{ty}` cannot be a dict key: {why}")]
 #[diagnostic(help(
@@ -939,7 +939,7 @@ pub struct MultipleNotationDeclarations {
 }
 
 /// A bare name that two `//# page:` regions define, met where neither is
-/// the use's own region nor the page's. r[impl mimas.region.bare]
+/// the use's own region nor the page's. r[impl lina.region.bare]
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{name}` is defined by more than one included page: {spellings}")]
 #[diagnostic(help("write the one you mean with its page: {spellings}"))]
@@ -1428,7 +1428,7 @@ pub struct PactConstNotFound {
 }
 
 /// A pact declared the same function name twice without the two being
-/// operator-shaped overloads with different operand types. r[impl mimas.pact.overload]
+/// operator-shaped overloads with different operand types. r[impl lina.pact.overload]
 #[derive(Error, Debug, Diagnostic)]
 #[error("pact function declared twice")]
 #[diagnostic(help(
@@ -1445,7 +1445,7 @@ pub struct DuplicatePactFunction {
 }
 
 /// An overloaded pact function carries a default body, which the impl
-/// pairing can't attribute to one overload. r[impl mimas.pact.overload]
+/// pairing can't attribute to one overload. r[impl lina.pact.overload]
 #[derive(Error, Debug, Diagnostic)]
 #[error("an overloaded pact function cannot have a default body")]
 pub struct PactOverloadDefault {
@@ -1597,7 +1597,7 @@ pub struct ZsetWeightNotInt {
 /// An operation on two tables whose weight kinds do not meet, such as a
 /// Z-set and a plain table, or a Z-set scaled by a float. The message names
 /// the written conversion (`shared::weights::mix_message`).
-/// r[impl mimas.query.zset.kind-mix]
+/// r[impl lina.query.zset.kind-mix]
 #[derive(Error, Debug, Diagnostic)]
 #[error("{msg}")]
 pub struct ZsetKindMix {
@@ -1740,7 +1740,7 @@ pub struct WhereViolation {
 
 /// A function's body provably violates one of its own `ensures` postconditions —
 /// const-folding or linear-interval analysis shows the postcondition cannot hold.
-// r[impl mimas.contract.ensures]
+// r[impl lina.contract.ensures]
 #[derive(Error, Debug, Diagnostic)]
 #[error("`ensures` postcondition cannot hold")]
 #[diagnostic(help(
@@ -1818,7 +1818,7 @@ pub struct DeadStore {
 /// A store to a plain parameter's binding that dies at the body's end.
 /// The param is a local copy: `n = 0` inside `f(n: int)` never reaches
 /// the caller's value, which is the beginner trap this names.
-// r[impl mimas.lint.param-write]
+// r[impl lina.lint.param-write]
 #[derive(Error, Debug, Diagnostic)]
 #[error("this write to `{name}` stays inside the call")]
 #[diagnostic(
@@ -2031,7 +2031,7 @@ pub struct IncludeGrantDenied {
 }
 
 /// A fn the spliced-in page declares needs effects beyond the grant its
-/// `use` declared (r[impl mimas.use.page.grant-check]).
+/// `use` declared (r[impl lina.use.page.grant-check]).
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{name}`'s `fn {fn_name}` needs {missing} beyond the granted {granted}")]
 #[diagnostic(help(
@@ -2155,7 +2155,7 @@ pub struct InoutDefault {
 /// A post (`Post<T>`, a point: a position, an instant, an index) or a
 /// stream of posts used where only a panel (a difference) has a meaning:
 /// `p + q`, `k * p`, `-p`, `∫ ps`, a stream of posts with no start, or two
-/// streams of different lengths zipped. r[impl mimas.group.affine.errors]
+/// streams of different lengths zipped. r[impl lina.group.affine.errors]
 #[derive(Error, Debug, Diagnostic)]
 #[error("{msg}")]
 #[diagnostic(code(affine))]
@@ -2171,7 +2171,7 @@ pub struct AffineMisuse {
 }
 
 /// `#Wedd` where a declared enum is expected and has no such variant
-/// (r[impl mimas.atom.enum.missing]).
+/// (r[impl lina.atom.enum.missing]).
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{atom}` is not a variant of `{enum_name}`")]
 pub struct AtomNotInEnum {
@@ -2200,7 +2200,7 @@ pub struct AtomPayloadMismatch {
 }
 
 /// An atom arm naming an atom that no code in the program makes
-/// (r[impl mimas.atom.match.unknown]).
+/// (r[impl lina.atom.match.unknown]).
 #[derive(Error, Debug, Diagnostic)]
 #[error("no code makes `{atom}`")]
 pub struct UnknownAtom {
@@ -2214,7 +2214,7 @@ pub struct UnknownAtom {
 }
 
 /// An atom arm naming an atom outside the scrutinee's inferred set
-/// (r[impl mimas.atom.match.unknown]).
+/// (r[impl lina.atom.match.unknown]).
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{atom}` can't reach this match")]
 pub struct AtomOutsideSet {
@@ -2230,7 +2230,7 @@ pub struct AtomOutsideSet {
 
 /// A pact's type arguments that do not fit its parameters: too many, one
 /// missing with no default, or arguments on a pact that declares none
-/// (r[impl mimas.pact.params]).
+/// (r[impl lina.pact.params]).
 #[derive(Error, Debug, Diagnostic)]
 #[error("{msg}")]
 #[diagnostic(code(pact_args))]
@@ -2244,7 +2244,7 @@ pub struct PactArgs {
 }
 
 /// A call or an operator on a type with several impls of one pact, where
-/// the argument's type does not pick one (r[impl mimas.pact.params.pick]).
+/// the argument's type does not pick one (r[impl lina.pact.params.pick]).
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{member}` on `{ty}` could be any of {count} impls: {impls}")]
 #[diagnostic(help("give the argument a type that picks one, for example with `let x: T = …`"))]
@@ -2261,7 +2261,7 @@ pub struct AmbiguousImpl {
 
 /// A bare `Text` where enum `Img` is expected, while `Text` also names
 /// something else visible there (a struct, a const, a fn, a local): never
-/// resolved silently either way (r[impl mimas.enum.bare.clash]).
+/// resolved silently either way (r[impl lina.enum.bare.clash]).
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{name}` is both `{enum_name}::{name}` and {other} here")]
 #[diagnostic(help("write `{enum_name}::{name}` for the variant"))]

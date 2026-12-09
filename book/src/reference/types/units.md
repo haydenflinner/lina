@@ -2,7 +2,7 @@
 
 Numbers with units keep their meaning. Write a unit straight after a number and mimas checks that the arithmetic makes sense:
 
-```mimas
+```lina
 const LOAD = 25kW;                       // power
 const HOURS = 8h;                        // time
 let energy = LOAD * HOURS;               // 25kW * 8h is energy: 200 kWh
@@ -18,7 +18,7 @@ A unit is a name glued to a number: `25kW`, `3.5m`, `90deg`, `6pct`, `0.14usd/kW
 
 Where a type goes, the same names mean "a float measured in this":
 
-```mimas
+```lina
 fn cost(energy: kWh, price: usd/kWh) -> usd {
     energy * price
 }
@@ -55,7 +55,7 @@ Money, music, pitch, data and the graphics units are dimensions of their own: `u
 
 `index` (or `idx`) is the odd one out: it's the only unit that annotates as `int`, because a position into a collection has to be one — `xs[i]` takes it directly. It's still its own dimension, so an index can't mix with a quantity: `i + 3px` and `let p: px = i` are errors. But plain numbers convert freely, since stepping and bounds-checking are the whole point of an index: `i += 1`, `i < xs.len()`, and `f(3)` into an `i: index` parameter all just work.
 
-```mimas
+```lina
 struct Cursor { xs: [str], i: index }
 
 let c = Cursor { xs = ["a", "b", "c"], i = 0 };
@@ -78,7 +78,7 @@ Native functions can declare their units too: a Rust parameter wrapped in a unit
 
 An `Interval` of quantities is an interval *in that unit*. `Interval::pm(30000.0usd, 0.1)` is a range of dollars; `+ - * /` carry the unit through it like they do for a single number, and `.lo`, `.mid`, `.hi` come out as plain quantities. Write the type as `Interval<usd>`:
 
-```mimas
+```lina
 fn payback(net: Interval<usd>, saved: Interval<usd>) -> Interval<yr> {
     net / saved * 1yr
 }
@@ -90,7 +90,7 @@ Table columns are bare numbers until you say what they measure. `df.pull_as("kwh
 
 `q.to("unit")` turns a quantity into a plain float in that unit, and the compiler checks the unit measures the same kind of thing:
 
-```mimas
+```lina
 let e = 25kW * 4h;
 print(e.to("kWh"));   // 100
 print(e.to("kW"));    // compile error: cannot express energy (J) in kW
@@ -102,7 +102,7 @@ Printing a quantity shows its base-unit value with its unit (`25kW` prints `2500
 
 A quantity can also say *which axis it runs along* and *which reading is positive*. A direction after the value is a convention claim, not a negation — `40.0px↓` is the float `+40.0` measured down-positive:
 
-```mimas
+```lina
 const PADDLE_SPEED = 460.0px/s;
 let p: px↕ = 330.0px;
 p += PADDLE_SPEED↑ * dt;        // a speed measured up-positive, along y
@@ -113,7 +113,7 @@ let w = 3.0px←;                 // 3 px measured left-positive
 
 The builtin axes are `x` (`left`, `right`; `← →`), `y` (`down`, `up`; `↓ ↑` — up is positive, the way the games draw), `z` (`outward`, `inward`; `⊙ ⊗`) and `t` (`earlier`, `later`; `⏪ ⏩`). A program declares its own with the negative end first:
 
-```mimas
+```lina
 axis flow (out, in);
 let bal = 10usd@in + 4usd@out;   // 6 usd along flow
 axis y (south, north);           // renames y's words; `south` is now the negative end
@@ -124,7 +124,7 @@ A direction without a glyph spells `@word` (`5usd@in`); a builtin word with a gl
 
 In a type, the axis goes after the unit: `px↕`, `px/s↔`, `usd@flow` (`@name` for any axis, glyph or not). A direction glyph on a *type* claims a convention: `wpx↑` is world pixels read up-positive. A literal takes the same suffixes: `40.0px↕`, `40.0px↑`.
 
-```mimas
+```lina
 fn paddle(top: px↕) -> px↕ { top + 110.0px↓ }
 fn rise(dy: wpx↑) -> wpx↑ { dy }
 fn pay(bal: usd@flow, amt: usd@flow) -> usd@flow { bal + amt }

@@ -9,7 +9,7 @@ fn rejected(src: &str, needle: &str) {
     assert!(text.contains(needle), "`{src}`: expected `{needle}` in:\n{text}");
 }
 
-// r[verify mimas.impl.generic]
+// r[verify lina.impl.generic]
 #[test]
 fn a_number_on_the_left_goes_through_the_pact() {
     let s = "let s = stream([1, 2, 3])\nlet f = stream([0.5, 1.5])";
@@ -21,7 +21,7 @@ fn a_number_on_the_left_goes_through_the_pact() {
     assert_eq!(test_runner::render("let p = post(5.0)", "(1.5 + p).at"), "6.5");
 }
 
-// r[verify mimas.impl.generic]
+// r[verify lina.impl.generic]
 #[test]
 fn a_page_writes_its_own_generic_impl() {
     let src = "struct Box<T> { v: T }

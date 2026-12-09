@@ -24,7 +24,7 @@ impl Needs {
     /// The declaration as an effect set. The parser validates the
     /// names, so an unknown word contributes nothing here (it already
     /// reported at parse).
-    // r[impl mimas.fx.needs]
+    // r[impl lina.fx.needs]
     pub fn needs_fx(&self) -> Fx {
         self.names
             .iter()

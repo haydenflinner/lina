@@ -1,5 +1,5 @@
 //! First-class `Percent` ratio type (`10%`, `x%`).
-//! r[verify mimas.num.percent]
+//! r[verify lina.num.percent]
 
 test_run!(
     percent_arithmetic_display_and_ratios,

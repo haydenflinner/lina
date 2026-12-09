@@ -6,13 +6,13 @@ mimas has two tiers of failure: an unrecoverable **panic** that tears down the V
 
 The blunt instrument is `panic`. It immediately halts the VM with a message -- use it for "this should never happen" situations.
 
-```mimas
+```lina
 panic("unreachable state");
 ```
 
 `todo` is `panic`'s cousin for unfinished code; it halts the same way and even lets you omit the message.
 
-```mimas
+```lina
 fn not_done_yet() -> int {
     todo("implement me")
 }
@@ -24,7 +24,7 @@ Since both diverge, they have the [never type](./special-types.md) and slot into
 
 For failure a caller can actually deal with, a function returns a **result**, written by suffixing its return type with `!`. Inside such a function, `raise` produces an error.
 
-```mimas
+```lina
 fn parse_port(text: str) -> int! { // the `!` lets this function `raise`
     let n = text.to_int();
     if n == null {
@@ -52,7 +52,7 @@ A result has to be dealt with before you can use the value inside it. There are 
 
 The postfix `!` -- the same operator that unwraps an [option](./options.md#unwrapping) -- pulls the success value out of a result. If the result turned out to be a raised error, that becomes a runtime error and execution stops.
 
-```mimas
+```lina
 let port: int = parse_port("8080")!; // 8080 -- or a hard stop if it had raised
 ```
 
@@ -64,7 +64,7 @@ Coming from Rust, the `!` here is *not* the `?` operator. It doesn't bubble an e
 
 `absolve` consumes a result and guarantees a plain value. You give it a closure that receives the error string; if the result raised, your closure runs and its value is used instead.
 
-```mimas
+```lina
 let port: int = parse_port(input) absolve |err| {
     print(f"bad config: {err}");
     8080 // fall back to a default

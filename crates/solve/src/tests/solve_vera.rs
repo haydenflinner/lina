@@ -42,7 +42,7 @@ fn solve_plain(src: &str) -> (Solver, Vec<crate::Error>, Vec<miette::Report>) {
 
 // ---- 1. Structured JSON diagnostics ----
 
-// r[verify mimas.diag.json]
+// r[verify lina.diag.json]
 #[test]
 fn json_diagnostic_schema_on_parse_error() {
     let src = "let x = 1 let y = 2;";
@@ -51,7 +51,7 @@ fn json_diagnostic_schema_on_parse_error() {
     let diag = report_to_agent_diagnostic(&errs[0]);
     assert_eq!(diag.severity, "error");
     assert_eq!(diag.code, "E0101");
-    assert_eq!(diag.spec_ref.as_deref(), Some("mimas.block.semicolon"));
+    assert_eq!(diag.spec_ref.as_deref(), Some("lina.block.semicolon"));
     assert!(diag.span.is_some());
     let fix = diag.suggested_fix.as_ref().expect("expected concrete suggested_fix");
     assert_eq!(fix.replacement, ";");
@@ -62,21 +62,21 @@ fn json_diagnostic_schema_on_parse_error() {
         "\"span\":",
         "\"message\":",
         "\"rationale\":",
-        "\"spec_ref\":\"mimas.block.semicolon\"",
+        "\"spec_ref\":\"lina.block.semicolon\"",
         "\"suggested_fix\":",
     ] {
         assert!(json.contains(key), "missing {key} in {json}");
     }
 }
 
-// r[verify mimas.diag.json]
+// r[verify lina.diag.json]
 #[test]
 fn json_diagnostic_on_type_mismatch_and_float_div() {
     let (_s, errs, _) = solve_plain("let x: int = 1.5;");
     assert!(!errs.is_empty());
     let d = report_to_agent_diagnostic(&errs[0]);
     assert_eq!(d.code, "E0201");
-    assert_eq!(d.spec_ref.as_deref(), Some("mimas.let.type-fixed"));
+    assert_eq!(d.spec_ref.as_deref(), Some("lina.let.type-fixed"));
     assert_eq!(
         d.suggested_fix.as_ref().map(|f| f.replacement.as_str()),
         Some(".to_int()")
@@ -86,14 +86,14 @@ fn json_diagnostic_on_type_mismatch_and_float_div() {
     assert!(!errs2.is_empty());
     let d2 = report_to_agent_diagnostic(&errs2[0]);
     assert_eq!(d2.code, "E0202");
-    assert_eq!(d2.spec_ref.as_deref(), Some("mimas.num.div"));
+    assert_eq!(d2.spec_ref.as_deref(), Some("lina.num.div"));
     assert_eq!(
         d2.suggested_fix.as_ref().map(|f| f.replacement.as_str()),
         Some("div")
     );
 }
 
-// r[verify mimas.diag.json]
+// r[verify lina.diag.json]
 #[test]
 fn json_diagnostic_on_where_and_ensures_violations() {
     let (_s, errs, _) = solve_plain(
@@ -102,7 +102,7 @@ fn json_diagnostic_on_where_and_ensures_violations() {
     assert!(!errs.is_empty());
     let d = report_to_agent_diagnostic(&errs[0]);
     assert_eq!(d.code, "E0301");
-    assert_eq!(d.spec_ref.as_deref(), Some("mimas.contract.where"));
+    assert_eq!(d.spec_ref.as_deref(), Some("lina.contract.where"));
     assert!(d.rationale.contains("n > 0"));
 
     let (_s2, errs2, _) = solve_plain(
@@ -111,16 +111,16 @@ fn json_diagnostic_on_where_and_ensures_violations() {
     assert!(!errs2.is_empty(), "expected static EnsuresViolation");
     let d2 = report_to_agent_diagnostic(&errs2[0]);
     assert_eq!(d2.code, "E0302");
-    assert_eq!(d2.spec_ref.as_deref(), Some("mimas.contract.ensures"));
+    assert_eq!(d2.spec_ref.as_deref(), Some("lina.contract.ensures"));
     assert!(d2.suggested_fix.is_some());
 
     let envelope = reports_to_json(&errs2, &[], &[], 1);
     assert!(envelope.contains("\"ok\":false"));
     assert!(envelope.contains("\"error_count\":1"));
-    assert!(envelope.contains("\"spec_ref\":\"mimas.contract.ensures\""));
+    assert!(envelope.contains("\"spec_ref\":\"lina.contract.ensures\""));
 }
 
-// r[verify mimas.diag.json]
+// r[verify lina.diag.json]
 #[test]
 fn json_diagnostic_on_unused_binding_warning() {
     let (_s, errs, warns) = solve_plain("fn f() -> int { let unused_var = 7; 1 }");
@@ -138,7 +138,7 @@ fn json_diagnostic_on_unused_binding_warning() {
 
 // ---- 2. `ensures` static discharge & refutation ----
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_const_folding_discharges_and_refutes() {
     let (solver, errs, _) = solve_plain("fn forty_two() -> int ensures result == 42 { 40 + 2 }");
@@ -152,7 +152,7 @@ fn ensures_const_folding_discharges_and_refutes() {
     assert_eq!(d.code, "E0302");
 }
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_linear_interval_discharges_abs_and_where_propagation() {
     let src = r#"
@@ -174,7 +174,7 @@ fn inc_pos(x: int) -> int where x >= 5 ensures result >= 6, result > x {
     );
 }
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_affine_refutes_impossible_postcondition() {
     let (_s, errs, _) = solve_plain("fn bad_inc(x: int) -> int ensures result > x { x - 1 }");
@@ -182,7 +182,7 @@ fn ensures_affine_refutes_impossible_postcondition() {
     assert_eq!(report_to_agent_diagnostic(&errs[0]).code, "E0302");
 }
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_indeterminate_remains_for_runtime_check() {
     let (solver, errs, _) = solve_plain("fn twice(x: int) -> int ensures result >= x { x * 2 }");
@@ -196,7 +196,7 @@ fn ensures_indeterminate_remains_for_runtime_check() {
 
 // ---- 3. `Fx::INFERENCE` effect tracking ----
 
-// r[verify mimas.fx.inference]
+// r[verify lina.fx.inference]
 #[test]
 fn inference_effect_rejected_by_pure_needs_and_const() {
     // Pure page (`needs {}`) calling an `inference` native must fail with E0305 + mimas.fx.inference.
@@ -206,7 +206,7 @@ fn inference_effect_rejected_by_pure_needs_and_const() {
     assert!(!errs.is_empty(), "expected NeedsExceeded on pure page calling inference");
     let d = report_to_agent_diagnostic(&errs[0]);
     assert_eq!(d.code, "E0305");
-    assert_eq!(d.spec_ref.as_deref(), Some("mimas.fx.inference"));
+    assert_eq!(d.spec_ref.as_deref(), Some("lina.fx.inference"));
     assert!(
         d.suggested_fix
             .as_ref()
@@ -236,5 +236,5 @@ fn inference_effect_rejected_by_pure_needs_and_const() {
     assert!(!errs_c.is_empty(), "expected ImpureConst for inference in const");
     let dc = report_to_agent_diagnostic(&errs_c[0]);
     assert_eq!(dc.code, "E0306");
-    assert_eq!(dc.spec_ref.as_deref(), Some("mimas.fx.inference"));
+    assert_eq!(dc.spec_ref.as_deref(), Some("lina.fx.inference"));
 }

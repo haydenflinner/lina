@@ -39,11 +39,11 @@ thread_local! {
 }
 
 fn enabled() -> bool {
-    !matches!(std::env::var("MIMAS_SOLVECKPT"), Ok(v) if v == "0" || v.is_empty())
+    !matches!(std::env::var("LINA_SOLVECKPT").or_else(|_| std::env::var("MIMAS_SOLVECKPT")), Ok(v) if v == "0" || v.is_empty())
 }
 
 fn trace() -> bool {
-    matches!(std::env::var("MIMAS_SOLVECKPT"), Ok(v) if v == "trace")
+    matches!(std::env::var("LINA_SOLVECKPT").or_else(|_| std::env::var("MIMAS_SOLVECKPT")), Ok(v) if v == "trace")
 }
 
 fn refuse(why: &str) -> Option<ForeignCheckpoint> {

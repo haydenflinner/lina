@@ -2,7 +2,7 @@
 
 A `for` loop walks over the elements of something iterable, binding each one in turn.
 
-```mimas
+```lina
 let xs = [10, 20, 30];
 for x in xs {
     print(x); // 10, then 20, then 30
@@ -18,7 +18,7 @@ for x in xs {
 | `str` | each character, as a one-character `str` |
 | `int` | the numbers `0` up to (but not including) the value |
 
-```mimas
+```lina
 for pair in { x : 1, y : 2 } {
     print(pair); // [x, 1], then [y, 2]
 }
@@ -35,7 +35,7 @@ for i in 3 {
 ````admonish tip title="Need the index?"
 Call `.enumerate()` on an array to pair each element with its position. The binding is a pattern, so a tuple binding pulls the pair apart in place:
 
-```mimas
+```lina
 for (i, v) in ["a", "b"].enumerate() {
     print(f"{i}: {v}"); // 0: a, then 1: b
 }
@@ -50,7 +50,7 @@ Tuples are intentionally *not* iterable: each position can hold a different type
 
 Like [`while`](./while.md), a `for` loop isn't guaranteed to run -- the collection might be empty -- so a value it breaks comes back as an [option](../options.md).
 
-```mimas
+```lina
 let first_big: int? = for n in numbers {
     if n > 100 {
         break n; // -> int?, since `numbers` could be empty
@@ -63,7 +63,7 @@ A `for` loop that never breaks a value evaluates to `()`. To *build* a value out
 ```admonish warning title="Mutation during iteration"
 Do not mutate a collection while you are iterating over it. The compiler rejects direct cases -- writing to it by index (`xs[i] = v`) or calling a method that modifies it (`xs.push(0)`, `d.insert(k, v)`) inside the loop body:
 
-```mimas
+```lina
 let xs = [1, 2];
 for x in xs {
     xs.push(x); // error: cannot mutate `xs` while iterating over it

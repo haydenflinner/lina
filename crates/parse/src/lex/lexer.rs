@@ -279,7 +279,7 @@ pub fn inherited_shadow(files: &[(&str, &str)]) -> Vec<[bool; 3]> {
 /// `source` split at its `PAGE_MARK` lines into pages, each with its
 /// shadow set (`shadow_sets`), as `(byte start, set)`. A source without
 /// marks is one page.
-// r[impl mimas.op.shadow]
+// r[impl lina.op.shadow]
 /// Pre-scan `source` (outside prose islands and line comments) for
 /// `notation <name>(<param>: Template` or `fn __lit_<name>(<param>: Template`
 /// declarations so `name"…{expr}…"` lexes with interpolation rules while plain
@@ -462,7 +462,7 @@ impl<'s> Lexer<'s> {
     /// `1.7976931348623157e308` (`float::MAX` as it prints) overflowed to
     /// infinity and `1e-7` could miss the nearest double by a bit. A
     /// float's text has to read back as the float that printed it.
-    // r[impl mimas.num.text]
+    // r[impl lina.num.text]
     fn with_exponent(&mut self, start: usize, mantissa: f64) -> Option<f64> {
         let source = self.source;
         let stream = &mut self.char_stream;
@@ -692,7 +692,7 @@ impl<'s> Lexer<'s> {
     /// ```` ``` ```` with text beside it is just island text. An island
     /// that never closes runs to end of input and reports on the opener.
     /// Returns the whole island, fences included.
-    // r[impl mimas.prose.island]
+    // r[impl lina.prose.island]
     fn construct_prose_island(&mut self, start: usize) -> &'s str {
         let mut at = start;
         let mut close = None;
@@ -776,14 +776,14 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
             let can_extend = stream.position() > start;
             // `q^Δ` is `q` then the incremental-version postfix, not one name:
             // a `^Δ` that ends the name stays out of it
-            // r[impl mimas.query.zset.incremental]
+            // r[impl lina.query.zset.incremental]
             let at = stream.position();
             if can_extend && ends_incremental(&src[at..]) {
                 stream.reset_peeks();
                 break;
             }
             // `^` is the power operator, never part of a name: `x^2` is
-            // `x ^ 2` (r[impl mimas.op.pow] r[impl mimas.ident.symbols])
+            // `x ^ 2` (r[impl lina.op.pow] r[impl lina.ident.symbols])
             if can_extend
                 && stream.match_peek_with(|c: char| c == '-')
                 && stream.match_peek_with(is_continue)
@@ -820,7 +820,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 && before.len() >= 2
                 && before[before.len() - 2].is_ascii_digit())
         }) {
-            // `1,000,000`, `1,234.50`: commas group thousands (r[impl mimas.num.groups])
+            // `1,000,000`, `1,234.50`: commas group thousands (r[impl lina.num.groups])
             for _ in 0..len {
                 self.char_stream.match_chomp_with(|_| true);
             }
@@ -842,7 +842,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
             self.with_unit(TokKind::Float(float), float)
         } else if rest.starts_with(|c: char| c.is_ascii_digit()) {
             match self.construct_integer(true) {
-                // r[impl mimas.num.exponent]
+                // r[impl lina.num.exponent]
                 // `1e-6`, `2e3`: an exponent on an int mantissa makes a float;
                 // `1e` or `1else` is an int then whatever follows, as before
                 Some(int) => match self.with_exponent(start, int as f64) {
@@ -865,7 +865,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
         } else if let Some(body) = rest.strip_prefix("f\"") {
             TokKind::FString(self.construct_quoted(start, body, fstring_end(body)))
         } else if let Some(body) = rest.strip_prefix("t\"") {
-            // r[impl mimas.str.template]
+            // r[impl lina.str.template]
             TokKind::TString(self.construct_quoted(start, body, fstring_end(body)))
         } else if let Some(body) = rest.strip_prefix('"') {
             TokKind::String(self.construct_quoted(start, body, string_end(body)))
@@ -874,7 +874,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
             // the lines up to its closing ``` are swallowed verbatim
             TokKind::ProseIsland(self.construct_prose_island(start))
         } else if let Some(glyph) = stream_glyph(rest) {
-            // r[impl mimas.query.zset.stream-ops]
+            // r[impl lina.query.zset.stream-ops]
             // `∫ s`, `∇ s`, `Δ s`, `z⁻¹ s`: a prefix stream operator (see `STREAM_OPS`)
             for _ in glyph.chars() {
                 self.char_stream.match_chomp_with(|_| true);
@@ -926,7 +926,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
 
                 lexeme => TokKind::Ident(lexeme),
             };
-            // r[impl mimas.str.tagged]
+            // r[impl lina.str.tagged]
             // `tag"…"` -- a name glued to a string (no blank between) is a
             // tagged literal: `pat"bd sd"`, `keys"right@5 up@2"`. Keywords
             // never tag (`f"…"` was taken above as the f-string).
@@ -1133,7 +1133,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 // the word spellings. No assignment forms.
                 '⍲' => TokKind::Nand,
                 '⍱' => TokKind::Nor,
-                // r[impl mimas.op.glyphs]
+                // r[impl lina.op.glyphs]
                 // the named operators (see `TokKind::Wedge`): symbols the
                 // lexer knows and only a method gives meaning to —
                 // `∧`/`∨` stay wedge/vee (they are not `&&`/`||` spellings;
@@ -1152,16 +1152,16 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 '∪' => TokKind::Union,
                 '⊖' => TokKind::Ominus,
                 '⊎' => TokKind::Uplus,
-                // r[impl mimas.query.zset.notation]
+                // r[impl lina.query.zset.notation]
                 // the Z-set notation: `z⁺`, `z⁻`, `‖z‖`, `a ⋈ b`
                 '⁺' => TokKind::SupPlus,
                 '⁻' => TokKind::SupMinus,
                 'ᵀ' => TokKind::SupT,
                 '‖' => TokKind::Norm,
                 '⋈' => TokKind::Bowtie,
-                // r[impl mimas.op.approx]
+                // r[impl lina.op.approx]
                 '≈' => TokKind::Approx,
-                // r[impl mimas.op.cmp-glyphs]
+                // r[impl lina.op.cmp-glyphs]
                 // the comparison and membership glyphs are the ASCII tokens:
                 // the AST prints `!=`, `<=`, `>=`, `in`, `!in`
                 '≠' => TokKind::BangEqual,
@@ -1253,7 +1253,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
     }
 }
 
-// r[impl mimas.ident.symbols]
+// r[impl lina.ident.symbols]
 /// Symbols a name may be made of besides letters, digits and `_`: the
 /// arrows, geometric shapes, miscellaneous symbols, dingbats and emoji
 /// blocks, plus the variation selector and joiner emoji sequences need --
@@ -1313,8 +1313,8 @@ pub fn is_symbol_ident(c: char) -> bool {
 /// slashes up) and `/***` (three stars up) — are literal comments:
 /// "commented out harder", usually dead code, so the editor keeps them
 /// in mono. Everything else is a plain comment.
-// r[impl mimas.comment.doc]
-// r[impl mimas.comment.literal]
+// r[impl lina.comment.doc]
+// r[impl lina.comment.literal]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommentKind {
     Plain,
@@ -1353,7 +1353,7 @@ fn block_comment_kind(first: Option<char>, second: Option<char>) -> CommentKind 
 /// only a line whose whole content is ```` ``` ```` leaves. The same
 /// boundary the lexer swallows on, so line scans (`use`, `fn and`,
 /// `//# page:`) never read island text as code.
-// r[impl mimas.prose.island]
+// r[impl lina.prose.island]
 pub fn line_in_island(line: &str, in_island: &mut bool) -> bool {
     if *in_island {
         if line.trim() == "```" {
@@ -1428,7 +1428,7 @@ pub(crate) fn interp_end(text: &str) -> Option<usize> {
 /// answer is its length in bytes, its text without the commas, and whether
 /// it is a float. `None` when there is no comma group, so `[1, 2]` and
 /// `f(a,b)` lex as before; `f(1,234)` is the one number 1234.
-// r[impl mimas.num.groups]
+// r[impl lina.num.groups]
 fn grouped_number(rest: &str) -> Option<(usize, String, bool)> {
     let b = rest.as_bytes();
     let digit = |i: usize| i < b.len() && b[i].is_ascii_digit();
@@ -1439,7 +1439,7 @@ fn grouped_number(rest: &str) -> Option<(usize, String, bool)> {
     if i == 0 {
         return None;
     }
-    // only well-formed thousands notation groups (r[impl mimas.num.groups]):
+    // only well-formed thousands notation groups (r[impl lina.num.groups]):
     // the leading group has 1-3 digits and no leading `0`, so `0,128`,
     // `0,100` and `1234,567` never group
     if i > 3 || b[0] == b'0' || b[..i].contains(&b'_') {

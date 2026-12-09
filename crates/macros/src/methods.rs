@@ -12,13 +12,13 @@ pub fn expand_impl(mut block: ItemImpl) -> Result<TokenStream2, syn::Error> {
     if let Some((_, path, _)) = &block.trait_ {
         return Err(syn::Error::new_spanned(
             path,
-            "`#[mimas]` supports only inherent impls",
+            "`#[lina]` supports only inherent impls",
         ));
     }
     if !block.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &block.generics,
-            "`#[mimas]` impls cannot be generic -- mimas has no generics",
+            "`#[lina]` impls cannot be generic -- mimas has no generics",
         ));
     }
     let self_ident = match &*block.self_ty {
@@ -26,7 +26,7 @@ pub fn expand_impl(mut block: ItemImpl) -> Result<TokenStream2, syn::Error> {
         _ => None,
     }
     .ok_or_else(|| {
-        syn::Error::new_spanned(&block.self_ty, "`#[mimas]` impls need a plain type name")
+        syn::Error::new_spanned(&block.self_ty, "`#[lina]` impls need a plain type name")
     })?;
 
     let mut out = TokenStream2::new();
@@ -90,7 +90,7 @@ pub fn expand_impl(mut block: ItemImpl) -> Result<TokenStream2, syn::Error> {
             other => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "`#[mimas]` impls support only fns and consts",
+                    "`#[lina]` impls support only fns and consts",
                 ));
             }
         }
@@ -121,7 +121,7 @@ fn method_shim(
     {
         return Err(syn::Error::new_spanned(
             &method.sig.generics,
-            "`#[mimas]` methods cannot be generic -- mimas has no generics",
+            "`#[lina]` methods cannot be generic -- mimas has no generics",
         ));
     }
 
@@ -130,7 +130,7 @@ fn method_shim(
             if r.colon_token.is_some() {
                 return Err(syn::Error::new_spanned(
                     r,
-                    "`#[mimas]` methods take `self`, `&self`, or `&mut self`",
+                    "`#[lina]` methods take `self`, `&self`, or `&mut self`",
                 ));
             }
             Some(r.clone())
@@ -146,7 +146,7 @@ fn method_shim(
             let Pat::Ident(p) = &*pt.pat else {
                 return Err(syn::Error::new_spanned(
                     &pt.pat,
-                    "`#[mimas]` method parameters must be plain names",
+                    "`#[lina]` method parameters must be plain names",
                 ));
             };
             call_args.push(p.ident.clone());
@@ -162,7 +162,7 @@ fn method_shim(
         sig: method.sig.clone(),
         block: parse_quote!({}),
     };
-    shim.sig.ident = format_ident!("__mimas_{}_{}", self_ident, name);
+    shim.sig.ident = format_ident!("__lina_{}_{}", self_ident, name);
     if receiver.is_some() {
         let inputs = shim.sig.inputs.into_iter().skip(1).collect();
         shim.sig.inputs = inputs;

@@ -58,7 +58,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.num.convert]
+    // r[verify lina.num.convert]
     int_to_float,
     "(3).to_float()" => "3.0",
     "(0).to_float()" => "0.0",
@@ -130,7 +130,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.num.convert]
+    // r[verify lina.num.convert]
     float_to_int_negative_truncates_toward_zero,
     "(-3.7).to_int()" => "-3",
     "(-3.2).to_int()" => "-3",
@@ -341,7 +341,7 @@ test_fail!(
     r#"f"{3.max}";"#,
 );
 
-// r[verify mimas.num.text]
+// r[verify lina.num.text]
 // a float's text reads back as the same float: `print`, `"{x}"` and
 // `to_str()` agree, a whole number keeps its `.0`, and the corners are
 // spelled as the constants that name them
@@ -361,7 +361,7 @@ test_run!(
     "360.0" => "360.0",
 );
 
-// r[verify mimas.num.text]
+// r[verify lina.num.text]
 // the primitive serde: a float's text is mimas source, and reading it
 // back prints the same text again
 #[test]

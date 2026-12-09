@@ -34,17 +34,17 @@ use macros::native;
 use shared::Ty;
 use vm::{
     Ctx, Fields, Instance, RtErr, RtResult, Val,
-    adt::{ApiAdtDescriptor, ApiVariantShape, InstanceOf, MimasAdt},
+    adt::{ApiAdtDescriptor, ApiVariantShape, InstanceOf, LinaAdt},
     anon,
     api::Api,
-    conversion::{MimasType, TypeError},
+    conversion::{LinaType, TypeError},
 };
 
 /// Marker for the `Iso` adt — like `DataFrameTy`, it exists so `Ty::Adt` has
 /// something to hang off; the runtime value is an `Instance` laid out as above.
 pub(crate) struct IsoTy;
 
-impl MimasAdt for IsoTy {
+impl LinaAdt for IsoTy {
     fn descriptor(_reg: &Registry) -> ApiAdtDescriptor {
         ApiAdtDescriptor {
             name: "Iso",
@@ -60,8 +60,8 @@ impl MimasAdt for IsoTy {
     }
 }
 
-impl<'gc> MimasType<'gc> for IsoTy {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for IsoTy {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<IsoTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -83,11 +83,11 @@ impl<'gc> MimasType<'gc> for IsoTy {
 /// `f` against `F`. Resolves the family's single adt through `IsoTy`'s TypeId.
 pub(crate) struct Iso<S, F>(PhantomData<fn(S) -> F>);
 
-impl<'gc, S: MimasType<'gc>, F: MimasType<'gc>> MimasType<'gc> for Iso<S, F> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc, S: LinaType<'gc>, F: LinaType<'gc>> LinaType<'gc> for Iso<S, F> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::Adt(
             reg.get::<IsoTy>()?.adt_id,
-            vec![S::mimas_ty(reg)?, F::mimas_ty(reg)?],
+            vec![S::lina_ty(reg)?, F::lina_ty(reg)?],
         ))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -180,7 +180,7 @@ fn deep_clone<'gc>(ctx: Ctx<'gc>, v: anon::T<'gc>) -> anon::T<'gc> {
 /// `__freeze(v)`: make `v` read-only all the way down and give it back. The
 /// compiler calls it on the value of each `const`, once, where the value is
 /// built. Not for programs to call: a name with `__` is the compiler's.
-// r[impl mimas.const.frozen]
+// r[impl lina.const.frozen]
 #[native]
 fn __freeze<'gc>(ctx: Ctx<'gc>, v: anon::T<'gc>) -> anon::T<'gc> {
     ctx.freeze(v.0);

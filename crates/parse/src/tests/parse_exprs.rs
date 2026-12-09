@@ -165,7 +165,7 @@ expr_test!(
     )
 );
 
-// r[verify mimas.array.comprehension]
+// r[verify lina.array.comprehension]
 expr_test!(
     list_comprehension,
     "[a for x in xs]",
@@ -581,7 +581,7 @@ expr_test!(
 
 expr_test!(
     // `;` keeps `-b` a fresh unary tail — a bare `a\n-b` is refused
-    // (r[verify mimas.line.plusminus]).
+    // (r[verify lina.line.plusminus]).
     semicolon_consequences_block,
     "{
         c = a;
@@ -610,7 +610,7 @@ expr_test!(
     )
 );
 
-// r[verify mimas.line.infix]
+// r[verify lina.line.infix]
 expr_test!(
     leading_infix_keeps_precedence,
     "a
@@ -623,7 +623,7 @@ expr_test!(
     )
 );
 
-// r[verify mimas.line.plusminus]
+// r[verify lina.line.plusminus]
 expr_test!(
     leading_plus_minus_keep_precedence,
     "1
@@ -642,7 +642,7 @@ expr_test!(
     )
 );
 
-// r[verify mimas.line.infix]
+// r[verify lina.line.infix]
 expr_test!(
     leading_infix_crosses_comments_and_blank_lines,
     "a // first
@@ -762,7 +762,7 @@ expr_test!(
 );
 
 // `^` is the power, never part of a name: `x^2 + 1` is `(x ^ 2) + 1`
-// r[verify mimas.op.pow] r[verify mimas.ident.symbols]
+// r[verify lina.op.pow] r[verify lina.ident.symbols]
 expr_test!(
     caret_is_power,
     "x^2 + 1",
@@ -1014,7 +1014,7 @@ expr_test!(
     ])
 );
 
-// r[verify mimas.str.tagged]
+// r[verify lina.str.tagged]
 // `tag"…"` is sugar for `__lit_tag("…")` -- the host registers one prelude
 // native per tag, and the literal is checked and typed through it.
 expr_test!(
@@ -2081,7 +2081,7 @@ fn pipe_is_rejected() {
 
 // `x ± y` desugars uniformly to `Interval::tol(x, y)`: whether `y` is relative
 // (`Percent`) or absolute (a number) is decided by `y`'s type, not syntax.
-// r[verify mimas.interval.literal]
+// r[verify lina.interval.literal]
 #[test]
 fn plus_minus_absolute() {
     assert_eq!(parse_expr("x ± 0.5"), "Interval::tol(x, 0.5)");
@@ -2133,7 +2133,7 @@ fn plus_minus_tolerance_may_be_complex() {
 
 // `x%` hugs its operand and constructs a first-class `Percent` (`Percent::of(x)`).
 // A `%` with an operand on each side is infix `mod`, spaced or glued.
-// r[verify mimas.num.percent]
+// r[verify lina.num.percent]
 #[test]
 fn percent_postfix() {
     assert_eq!(parse_expr("50%"), "Percent::of(50)");
@@ -2153,7 +2153,7 @@ fn spaced_percent_is_infix_modulo() {
     assert!(parser.errors().is_empty());
 }
 
-// r[verify mimas.num.percent]
+// r[verify lina.num.percent]
 #[test]
 fn glued_percent_between_operands_is_infix_modulo() {
     // `a%b` can't be postfix — nothing may follow `x%` — so a `%` glued
@@ -2175,7 +2175,7 @@ fn glued_percent_between_operands_is_infix_modulo() {
 // context-switched by destructuring or indexing, so tuple/shape math stays sound.
 #[test]
 fn obelus_and_div_are_unconditional_integer_division() {
-    // r[verify mimas.index.div]
+    // r[verify lina.index.div]
     assert_eq!(parse_expr("a ÷ b"), "a ÷ b");
     assert_eq!(parse_expr("a div b"), "a ÷ b");
     assert_eq!(parse_expr("(a ÷ b).0"), "(a ÷ b).0");
@@ -2186,7 +2186,7 @@ fn obelus_and_div_are_unconditional_integer_division() {
     assert_eq!(format!("{}", own[1]), "let div = 1;");
 }
 
-// r[verify mimas.struct.update]
+// r[verify lina.struct.update]
 // `Foo { x = 1, ..base }` -- the listed fields, then the rest from `base`
 expr_test!(
     struct_update_literal,
@@ -2213,7 +2213,7 @@ expr_test!(
 // so nothing downstream learns a new node; `with` stays a plain name in
 // every other shape.
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 expr_test!(
     with_desugars_to_push_pop,
     "with rng = 7 { 42 }",
@@ -2239,7 +2239,7 @@ expr_test!(
     }
 );
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 expr_test!(
     with_yields_its_body,
     "with rng = seed { 1 + 2 }",
@@ -2275,7 +2275,7 @@ fn with_errors(source: &str) -> Vec<String> {
     errors.iter().map(ToString::to_string).collect()
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_unknown_effect_named() {
     let errs = with_errors("let _x = with speed = 7 { 1 };");
@@ -2285,7 +2285,7 @@ fn with_unknown_effect_named() {
     );
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_only_rng_scopes_yet() {
     let errs = with_errors("let _x = with net = m { fetch() };");
@@ -2296,7 +2296,7 @@ fn with_only_rng_scopes_yet() {
     );
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_wants_a_block_body() {
     let errs = with_errors("let _x = with rng = 7;");
@@ -2306,7 +2306,7 @@ fn with_wants_a_block_body() {
     );
 }
 
-// r[verify mimas.fx.with.exits]
+// r[verify lina.fx.with.exits]
 #[test]
 fn with_refuses_boundary_exits() {
     // a structured exit skips the desugared restore — refused at parse
@@ -2326,7 +2326,7 @@ fn with_refuses_boundary_exits() {
     }
 }
 
-// r[verify mimas.fx.with.exits]
+// r[verify lina.fx.with.exits]
 #[test]
 fn with_allows_bound_exits() {
     // a loop inside the region binds its own `break`/`continue`; a closure
@@ -2342,7 +2342,7 @@ fn with_allows_bound_exits() {
     assert!(errors.is_empty(), "{errors:?}");
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_stays_a_name_elsewhere() {
     // `with` is contextual: a call, a binding, an `==` (not `=`) — all plain
@@ -2377,7 +2377,7 @@ expr_test!(
 );
 
 // `@owner/page` is a str value of its own text — page ops that take
-// `"@owner/name"` spell it without quotes. r[verify mimas.path-literal]
+// `"@owner/name"` spell it without quotes. r[verify lina.path-literal]
 expr_test!(
     page_path_literal,
     "@devon/market",
@@ -2391,7 +2391,7 @@ expr_test!(
 );
 
 // `open @devon/market` — juxtaposition applies `open` to the path.
-// r[verify mimas.path-literal]
+// r[verify lina.path-literal]
 expr_test!(
     page_path_is_a_juxta_arg,
     "open @devon/market",
@@ -2405,7 +2405,7 @@ expr_test!(
 
 // A glued `@` stays the direction spelling: `x@y/2` is `(x@y)/2` —
 // the axis tag then a divide — never `x` applied to `@y/2`.
-// r[verify mimas.path-literal]
+// r[verify lina.path-literal]
 expr_test!(
     glued_at_stays_a_direction_then_divide,
     "x@y/2",
@@ -2435,7 +2435,7 @@ fn owner_alone_is_not_a_path() {
 }
 
 // in an arm, a bare capitalized name is a variant pattern, never a binding;
-// a lowercase name still binds (r[verify mimas.enum.bare])
+// a lowercase name still binds (r[verify lina.enum.bare])
 #[test]
 fn bare_capital_in_an_arm_is_a_variant() {
     let lexer = crate::lex::Lexer::new("match d { Up => 1, x => 2 }", 0, "test".into());

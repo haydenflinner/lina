@@ -15,24 +15,24 @@ fn emits_func_per_chunk_and_body_table() {
     )
     .expect("compiles");
     let (hashes, text) =
-        mimas_plgen::emit_module(&program, &vm::bc::jit::layout(), false, 0);
+        lina_plgen::emit_module(&program, &vm::bc::jit::layout(), false, 0);
     assert!(text.starts_with("builtin.module @mimas_pliron {"));
     // one llvm.func per distinct chunk content plus the exported globals
     for (i, _) in program.chunks.iter() {
         assert!(
             text.contains(&format!(
                 "llvm.func @{}",
-                mimas_plgen::body_sym(hashes[i.index()])
+                lina_plgen::body_sym(hashes[i.index()])
             )),
             "missing func for chunk {}",
             i.index()
         );
     }
-    assert!(text.contains(mimas_plgen::BODIES_GLOBAL));
-    assert!(text.contains(mimas_plgen::NBODIES_GLOBAL));
+    assert!(text.contains(lina_plgen::BODIES_GLOBAL));
+    assert!(text.contains(lina_plgen::NBODIES_GLOBAL));
     // extern decls for the helper surface — the companion-runtime symbols,
     // each carrying llvm_func_attrs in the outlined_attributes trailer
-    for name in mimas_plgen::spec_names() {
+    for name in lina_plgen::spec_names() {
         assert!(text.contains(&format!("llvm.func @{name}:")), "missing {name}");
     }
     assert!(
@@ -64,11 +64,11 @@ fn thin_bodies_do_not_dedup() {
     )
     .expect("compiles");
     assert!(program.chunks.len() >= 3, "expected main + f + g");
-    let (hashes, texts) = mimas_plgen::emit_bodies_t(
+    let (hashes, texts) = lina_plgen::emit_bodies_t(
         &program,
         &vm::bc::jit::layout(),
         false,
-        &|_| mimas_plgen::Tier::Thin,
+        &|_| lina_plgen::Tier::Thin,
         0,
     );
     let unique: std::collections::HashSet<_> = hashes.iter().collect();
@@ -100,11 +100,11 @@ fn segmented_body_emits_segments_and_trampolines() {
         .unwrap();
     let nops = program.ops(compile::BodyId::from(big as u32)).len();
     assert!(nops > 3, "need a multi-op body, got {nops}");
-    let (hashes, texts) = mimas_plgen::emit_bodies_t(
+    let (hashes, texts) = lina_plgen::emit_bodies_t(
         &program,
         &vm::bc::jit::layout(),
         false,
-        &|_| mimas_plgen::Tier::Thick,
+        &|_| lina_plgen::Tier::Thick,
         3,
     );
     let h = format!("{:016x}", hashes[big]);

@@ -1,6 +1,6 @@
 use std::{fs, time::Instant};
 
-use mimas::vm::{ExecuteError, Vm, tier};
+use lina::vm::{ExecuteError, Vm, tier};
 
 fn run_vm(mut vm: Vm) -> Result<Vm, ExecuteError> {
     vm.run().map_err(ExecuteError::from)?;
@@ -21,29 +21,29 @@ fn usize_env(name: &str) -> Option<usize> {
 
 fn config() -> tier::Config {
     let mut config = tier::Config::default();
-    if let Ok(v) = std::env::var("MIMAS_TIER_OPT_LEVEL") {
+    if let Ok(v) = std::env::var("LINA_TIER_OPT_LEVEL").or_else(|_| std::env::var("MIMAS_TIER_OPT_LEVEL")) {
         config.knobs.opt_level = v;
     }
-    if let Ok(v) = std::env::var("MIMAS_TIER_THRESHOLD") {
+    if let Ok(v) = std::env::var("LINA_TIER_THRESHOLD").or_else(|_| std::env::var("MIMAS_TIER_THRESHOLD")) {
         config.threshold = v
             .parse()
             .unwrap_or_else(|_| panic!("invalid MIMAS_TIER_THRESHOLD={v}"));
     }
     if let Some(v) = usize_env("MIMAS_TIER_SHADOW_CAP") {
         config.knobs.shadow_cap = Some(v);
-    } else if std::env::var("MIMAS_TIER_SHADOW_CAP").is_ok() {
+    } else if std::env::var("LINA_TIER_SHADOW_CAP").or_else(|_| std::env::var("MIMAS_TIER_SHADOW_CAP")).is_ok() {
         config.knobs.shadow_cap = None;
     }
     if let Some(v) = usize_env("MIMAS_TIER_MAX_CHUNK_OPS") {
         config.admission.max_chunk_ops = Some(v);
-    } else if std::env::var("MIMAS_TIER_MAX_CHUNK_OPS").is_ok() {
+    } else if std::env::var("LINA_TIER_MAX_CHUNK_OPS").or_else(|_| std::env::var("MIMAS_TIER_MAX_CHUNK_OPS")).is_ok() {
         config.admission.max_chunk_ops = None;
     }
     if let Some(v) = usize_env("MIMAS_TIER_MAX_REGISTERS") {
         config.admission.max_registers = Some(
             u16::try_from(v).unwrap_or_else(|_| panic!("MIMAS_TIER_MAX_REGISTERS={v} does not fit u16")),
         );
-    } else if std::env::var("MIMAS_TIER_MAX_REGISTERS").is_ok() {
+    } else if std::env::var("LINA_TIER_MAX_REGISTERS").or_else(|_| std::env::var("MIMAS_TIER_MAX_REGISTERS")).is_ok() {
         config.admission.max_registers = None;
     }
     config
@@ -92,7 +92,7 @@ fn print_report(vm: &Vm) {
 
 fn main() {
     let mut mode = "async".to_string();
-    let mut report = std::env::var("MIMAS_TIER_REPORT").is_ok();
+    let mut report = std::env::var("LINA_TIER_REPORT").or_else(|_| std::env::var("MIMAS_TIER_REPORT")).is_ok();
     let mut path = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -107,18 +107,18 @@ fn main() {
     let path = path.unwrap_or_else(|| usage());
     let source = fs::read_to_string(&path).expect("failed to read script");
     let result = match mode.as_str() {
-        "off" => Vm::compile(&source, mimas::library::std).and_then(run_vm),
-        "async" | "sync" => Vm::compile(&source, mimas::library::std).and_then(|mut vm| {
+        "off" => Vm::compile(&source, lina::library::std).and_then(run_vm),
+        "async" | "sync" => Vm::compile(&source, lina::library::std).and_then(|mut vm| {
             let config = config();
             if mode == "sync" {
-                vm.enable_tiering(Box::new(mimas_jit::Compiler::new()), config);
+                vm.enable_tiering(Box::new(lina_jit::Compiler::new()), config);
             } else {
-                vm.enable_tiering_sink(Box::new(mimas_jit::CompileThread::new()), config);
+                vm.enable_tiering_sink(Box::new(lina_jit::CompileThread::new()), config);
             }
             run_vm(vm)
         }),
         "upfront" => {
-            let (program, sources) = match Vm::compile_parts(&[("<bench>", &source)], mimas::library::std) {
+            let (program, sources) = match Vm::compile_parts(&[("<bench>", &source)], lina::library::std) {
                 Ok(parts) => parts,
                 Err(e) => {
                     eprintln!("mimas error: {e}");
@@ -127,7 +127,7 @@ fn main() {
             };
             let chunk_count = program.chunks.len();
             let t = Instant::now();
-            let jitted = match mimas_jit::compile(&program) {
+            let jitted = match lina_jit::compile(&program) {
                 Ok(j) => j,
                 Err(e) => {
                     eprintln!("mimas jit error: {e}");
@@ -136,7 +136,7 @@ fn main() {
             };
             let compile_ms = t.elapsed().as_secs_f64() * 1000.0;
             let mut vm = Vm::new();
-            vm.load_prebuilt(program, sources, mimas::library::std);
+            vm.load_prebuilt(program, sources, lina::library::std);
             vm.install_bc(jitted.bodies());
             let out = run_vm(vm);
             if report {

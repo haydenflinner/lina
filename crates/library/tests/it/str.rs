@@ -432,14 +432,14 @@ test_fail!(str_has_no_pop, r#""hi".pop();"#);
 test_fail!(str_has_no_flatten, r#""hi".flatten();"#);
 
 // Strings use double quotes only; there is no character type.
-// r[verify mimas.str.literal]
+// r[verify lina.str.literal]
 test_fail!(
     single_quotes_are_not_a_string,
     "let a = 'x';",
     "let a = 'hello';",
 );
 
-// r[verify mimas.str.literal]
+// r[verify lina.str.literal]
 test_run!(
     a_character_is_a_one_character_str_and_a_literal_may_span_lines,
     "let c = \"é\";

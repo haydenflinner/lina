@@ -1,7 +1,7 @@
 //! `std::tensor` -- N-D `f32` tensors on Burn's Flex backend.
 //!
 //! `Tensor` is a real `Val` variant (`vm::val::Tensor` wrapping a dynamic-rank
-//! `burn` primitive), not a `#[mimas] struct`, so this module is only the native
+//! `burn` primitive), not a `#[lina] struct`, so this module is only the native
 //! surface: constructors, shape/linalg/activation methods, and `to_list`/`item`
 //! to get values back out. All actual burn contact is in `vm::tensor`; every
 //! fallible op surfaces as `Raised` (`t.reshape(..)!` style) rather than a panic.
@@ -116,7 +116,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("scan_mul", cumprod);
     // The order-sensitive ops ride `AscDesc`, not a bare bool — shipped as
     // library source so `Tensor` (registered above) resolves.
-    // r[impl mimas.std.order-tensor]
+    // r[impl lina.std.order-tensor]
     api.library.add_source(
         "<std::tensor::opp>",
         r#"// `AscDesc::Desc.sort(t, 0)` is `t.sort(0, true)` with its direction

@@ -3,13 +3,13 @@
 //! `cargo run --example trace -- [max_steps]` for a raw op trace, or
 //! `cargo run --example trace -- step_line [n]` to replay `Session::step_line`'s algorithm.
 
-use mimas::vm::Vm;
+use lina::vm::Vm;
 
 fn load() -> Vm {
     let home = std::env::var("HOME").unwrap();
     let path = std::path::PathBuf::from(home).join("code/dsa/scripts/main.mim");
     let source = std::fs::read_to_string(&path).unwrap();
-    mimas::compile_files(&[("main", &source)]).expect("script should compile")
+    lina::compile_files(&[("main", &source)]).expect("script should compile")
 }
 
 fn line_byte_range(source: &str, offset: usize) -> std::ops::Range<usize> {

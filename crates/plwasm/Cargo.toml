@@ -1,25 +1,25 @@
 [package]
-name = "mimas-plwasm"
+name = "lina-plwasm"
 version = "0.2.0"
 edition = "2024"
 publish = false
-description = "wasm32 companion-runtime entry for plgen-compiled mimas bodies: links a generated `mimas_pliron` wasm object (mimas_body_*/mimas_pliron_init exports, env.mj_* imports) against mimas-vm's mj_* runtime and runs a source program under install_bc — the wasm twin of the pliron-mimas dylib lane."
+description = "wasm32 companion-runtime entry for plgen-compiled mimas bodies: links a generated `mimas_pliron` wasm object (mimas_body_*/mimas_pliron_init exports, env.mj_* imports) against lina-vm's mj_* runtime and runs a source program under install_bc — the wasm twin of the pliron-mimas dylib lane."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
 
 [lib]
-name = "mimas_plwasm"
+name = "lina_plwasm"
 crate-type = ["cdylib"]
 
 [dependencies]
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
-library = { package = "mimas-library", path = "../library", version = "0.2.0", default-features = false }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
+library = { package = "lina-library", path = "../library", version = "0.2.0", default-features = false }
 # The shared fixture native table — the pliron-mimas driver registers
 # the same install; do not reintroduce a local copy.
-fixture_natives = { package = "mimas-fixture-natives", path = "../fixture-natives", version = "0.2.0" }
+fixture_natives = { package = "lina-fixture-natives", path = "../fixture-natives", version = "0.2.0" }
 # `register_custom_getrandom!` — the build passes
 # `--cfg getrandom_backend="custom"` so `rand` (via library) links on
 # wasm32-unknown-unknown without JS shims.

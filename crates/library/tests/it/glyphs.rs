@@ -2,7 +2,7 @@
 //! `fn quot_rem` or `fn compose` never changes what `∑`, `÷` or `∘` mean.
 
 test_run!(
-    // r[verify mimas.op.glyph-reserved]
+    // r[verify lina.op.glyph-reserved]
     a_page_fn_does_not_capture_a_glyph,
     "fn sum(xs: [int]) -> int { 0 }
 fn quot_rem(a: int, b: int) -> int { 0 }
@@ -22,7 +22,7 @@ fn dbl(x: int) -> int { x * 2 }",
 );
 
 test_run!(
-    // r[verify mimas.op.glyph-decl]
+    // r[verify lina.op.glyph-decl]
     // a page declares its own glyph; a use above the declaration reads too
     a_page_declares_a_glyph,
     "let early = 2 ⊛ 3;

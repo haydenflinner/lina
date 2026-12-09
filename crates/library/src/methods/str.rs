@@ -3,7 +3,7 @@ use macros::native;
 use vm::{Ctx, RtErr, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
-    // r[impl mimas.slice]
+    // r[impl lina.slice]
     api.add_method_named("slice", str_slice);
     api.add_method_named("slice_from", str_slice_from);
     api.add_method_named("reversed", str_reversed);
@@ -25,7 +25,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(chars);
     api.add_method(find);
     api.add_method(find_all);
-    // r[impl mimas.str.re-find] the regex names; `find`/`find_all` stay as
+    // r[impl lina.str.re-find] the regex names; `find`/`find_all` stay as
     // forwards until the corpus moves (a list's `find` takes a predicate)
     api.add_method_named("re_find", find);
     api.add_method_named("re_find_all", find_all);
@@ -48,7 +48,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// Returns the number of characters. This counts Unicode characters, not bytes: `"héllo".len()` is
 /// `5`.
 ///
-/// ```mimas
+/// ```lina
 /// let n = "hello".len(); // 5
 /// ```
 fn len(s: &str) -> usize {
@@ -59,7 +59,7 @@ fn len(s: &str) -> usize {
 /// Returns whether `needle` appears anywhere in the string. This is the same check as the
 /// [`in` operator](../reference/collections/in-expressions.md).
 ///
-/// ```mimas
+/// ```lina
 /// let a = "hello".contains("ell"); // true
 /// let b = "ell" in "hello";        // true
 /// ```
@@ -70,7 +70,7 @@ fn contains(s: &str, needle: &str) -> bool {
 #[native]
 /// Returns whether the string begins with `prefix`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "mimas".starts_with("mi"); // true
 /// ```
 fn starts_with(s: &str, prefix: &str) -> bool {
@@ -80,7 +80,7 @@ fn starts_with(s: &str, prefix: &str) -> bool {
 #[native]
 /// Returns whether the string ends with `suffix`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "readme.md".ends_with(".md"); // true
 /// ```
 fn ends_with(s: &str, suffix: &str) -> bool {
@@ -91,7 +91,7 @@ fn ends_with(s: &str, suffix: &str) -> bool {
 /// Returns the string with every letter in uppercase. This follows Unicode's rules, which can turn
 /// one character into several.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "Hello".to_upper();  // "HELLO"
 /// let b = "straße".to_upper(); // "STRASSE"
 /// ```
@@ -102,7 +102,7 @@ fn to_upper(s: &str) -> String {
 #[native]
 /// Returns the string with every letter in lowercase, following Unicode's rules.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "Hello".to_lower(); // "hello"
 /// ```
 fn to_lower(s: &str) -> String {
@@ -113,7 +113,7 @@ fn to_lower(s: &str) -> String {
 /// Returns the string without the whitespace at its start and end. Whitespace inside the string
 /// stays.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "  two words \n".trim(); // "two words"
 /// ```
 fn trim(s: &str) -> String {
@@ -124,7 +124,7 @@ fn trim(s: &str) -> String {
 /// Returns the string in snake case: lowercase words joined by underscores. Spaces, punctuation,
 /// and changes from lowercase to uppercase all mark where one word ends and the next begins.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "PlayerHealth".to_snake(); // "player_health"
 /// let b = "max hp".to_snake();       // "max_hp"
 /// let c = "HTTPServer".to_snake();   // "http_server"
@@ -138,7 +138,7 @@ fn to_snake(s: &str) -> String {
 /// row leave an empty string between them. An empty separator splits into the characters, the
 /// same list `chars()` gives — no empty piece at either end.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "a,b,c".split(",");     // ["a", "b", "c"]
 /// let b = "a,,b".split(",");      // ["a", "", "b"]
 /// let c = "no commas".split(","); // ["no commas"]
@@ -159,7 +159,7 @@ fn chars_of(s: &str) -> Vec<String> {
 /// Returns the string's characters, each as a one-character string, in order — what a `for`
 /// loop over a string wants. Characters are Unicode characters, not bytes, like `len()`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "hey".chars();    // ["h", "e", "y"]
 /// let b = "café".chars();   // ["c", "a", "f", "é"]
 /// let n = "banana".chars().filter(|c| c == "a").len(); // 3
@@ -172,7 +172,7 @@ fn chars(s: &str) -> Vec<String> {
 /// Returns the string's lines, without their line endings. A line can end in `\n` or `\r\n`, and
 /// a line ending at the very end of the string doesn't add an empty line.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "one\ntwo\r\nthree\n".lines(); // ["one", "two", "three"]
 /// ```
 fn lines(s: &str) -> Vec<String> {
@@ -193,7 +193,7 @@ fn lines(s: &str) -> Vec<String> {
 /// crate. Inside a mimas string, each backslash in the pattern is written twice (`"\\d+"` matches
 /// a run of digits).
 ///
-/// ```mimas
+/// ```lina
 /// let date = "2024-06-01".find("(\\d+)-(\\d+)-(\\d+)");
 /// // date is ["2024-06-01", "2024", "06", "01"]
 /// let none = "abc".find("\\d"); // null
@@ -215,7 +215,7 @@ fn find(s: &str, pattern: &str) -> Raisable<Option<Vec<String>>> {
 /// returns. Matches don't overlap. The array is empty when nothing matched, and the result is
 /// `null` only when `pattern` isn't a valid regular expression.
 ///
-/// ```mimas
+/// ```lina
 /// let pairs = "x=1, y=22".find_all("(\\w)=(\\d+)");
 /// // pairs is [["x=1", "x", "1"], ["y=22", "y", "22"]]
 /// ```
@@ -250,7 +250,7 @@ pub(crate) fn valid_regex(args: &[shared::Literal]) -> Result<(), vm::api::LitFa
 #[native]
 /// Returns the lines of the string that match the regular expression `pattern`.
 ///
-/// ```mimas
+/// ```lina
 /// let hits = "ok 1\nFAIL 2\nok 3\nFAIL 4".grep("^FAIL");
 /// // hits is ["FAIL 2", "FAIL 4"]
 /// ```
@@ -271,7 +271,7 @@ fn grep(s: &str, pattern: &str) -> Raisable<Vec<String>> {
 /// Capture groups can be referenced in `replacement` as `$1`, `$2`, `${name}` (use `$$` for a
 /// literal `$`).
 ///
-/// ```mimas
+/// ```lina
 /// let s = "a=1 b=2".sed("(\\w+)=(\\d+)", "$2:$1"); // "1:a 2:b"
 /// ```
 fn sed(s: &str, pattern: &str, replacement: &str) -> Raisable<String> {
@@ -286,7 +286,7 @@ fn sed(s: &str, pattern: &str, replacement: &str) -> Raisable<String> {
 /// Capture groups can be referenced in `replacement` as `$1`, `$2`, `${name}` (use `$$` for a
 /// literal `$`).
 ///
-/// ```mimas
+/// ```lina
 /// let s = "foo foo".sed_first("foo", "bar"); // "bar foo"
 /// ```
 fn sed_first(s: &str, pattern: &str, replacement: &str) -> Raisable<String> {
@@ -335,7 +335,7 @@ vm::inventory::submit! {
 /// Returns the string with its first character in uppercase. The rest of the string is
 /// unchanged.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "élan".capitalize();  // "Élan"
 /// let b = "hELLO".capitalize(); // "HELLO"
 /// ```
@@ -350,7 +350,7 @@ fn capitalize(s: &str) -> String {
 /// Parses the string as a base-10 `int`, or returns `null` if it isn't one. Whitespace at either
 /// end is ignored, and a leading `+` or `-` is allowed.
 ///
-/// ```mimas
+/// ```lina
 /// let a = " -12 ".to_int(); // -12
 /// let b = "12px".to_int();  // null
 /// let c = "4.2".to_int();   // null
@@ -362,7 +362,7 @@ fn to_int(s: &str) -> Option<i64> {
 #[native]
 /// Returns the Unicode code point of the first character, or `null` if the string is empty.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "A".ord(); // 65
 /// let b = "".ord();  // null
 /// ```
@@ -373,7 +373,7 @@ fn ord(s: &str) -> Option<i64> {
 #[native]
 /// Returns whether the string has no characters. A string of spaces isn't empty.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "".is_empty();  // true
 /// let b = " ".is_empty(); // false
 /// ```
@@ -384,7 +384,7 @@ fn is_empty(s: &str) -> bool {
 #[native]
 /// Returns the string with every occurrence of `needle` replaced by `replacement`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "a-b-c".replace("-", "+"); // "a+b+c"
 /// ```
 fn replace(s: &str, needle: &str, new: &str) -> String {
@@ -396,7 +396,7 @@ fn replace(s: &str, needle: &str, new: &str) -> String {
 ///
 /// A negative `count` is a runtime error.
 ///
-/// ```mimas
+/// ```lina
 /// let a = "ab".repeat(3);   // "ababab"
 /// let line = "-".repeat(20);
 /// ```
@@ -412,7 +412,7 @@ fn repeat<'gc>(ctx: Ctx<'gc>, s: &str, count: i64) -> Result<String, RtErr> {
 /// The characters from position `a` up to, not including, `b`. `s[a..b]`
 /// is this, with bounds clamped as for a list.
 ///
-/// ```mimas
+/// ```lina
 /// let word = "nina family"[0..4]; // "nina"
 /// ```
 fn str_slice(s: &str, a: i64, b: i64) -> String {
@@ -431,10 +431,10 @@ fn str_slice_from(s: &str, a: i64) -> String {
 #[native]
 /// A copy of the text, last character first.
 ///
-/// ```mimas
+/// ```lina
 /// let s = "abc".reversed(); // "cba"
 /// ```
-// r[impl mimas.list.reversed]
+// r[impl lina.list.reversed]
 fn str_reversed(s: &str) -> String {
     s.chars().rev().collect()
 }
@@ -442,11 +442,11 @@ fn str_reversed(s: &str) -> String {
 #[native]
 /// The number this text writes, or `null` when it isn't one.
 ///
-/// ```mimas
+/// ```lina
 /// let a = " 2.5 ".to_float(); // 2.5
 /// let b = "two".to_float();   // null
 /// ```
-// r[impl mimas.str.parse-option]
+// r[impl lina.str.parse-option]
 fn str_to_float(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok()
 }
@@ -454,10 +454,10 @@ fn str_to_float(s: &str) -> Option<f64> {
 #[native]
 /// The text's UTF-8 bytes, each `0` to `255`.
 ///
-/// ```mimas
+/// ```lina
 /// let b = "hé".bytes(); // [104, 195, 169]
 /// ```
-// r[impl mimas.str.bytes]
+// r[impl lina.str.bytes]
 fn bytes(s: &str) -> Vec<i64> {
     s.bytes().map(i64::from).collect()
 }
@@ -465,7 +465,7 @@ fn bytes(s: &str) -> Vec<i64> {
 #[native]
 /// The text these UTF-8 bytes spell, or `null` when they are not UTF-8 or
 /// a value is not a byte. `str::from_bytes(s.bytes())` is `s`.
-// r[impl mimas.str.bytes]
+// r[impl lina.str.bytes]
 fn from_bytes(bytes: Vec<i64>) -> Option<String> {
     let raw: Option<Vec<u8>> = bytes.iter().map(|&b| u8::try_from(b).ok()).collect();
     String::from_utf8(raw?).ok()
@@ -476,7 +476,7 @@ fn from_bytes(bytes: Vec<i64>) -> Option<String> {
 /// Returns `s` with leading `prefix` removed, or `null` when `s` does not
 /// start with `prefix`.
 ///
-/// ```mimas
+/// ```lina
 /// let title = "## hero".strip_prefix("## "); // "hero"
 /// let miss = "hero".strip_prefix("## ");     // null
 /// ```
@@ -489,7 +489,7 @@ fn strip_prefix(s: &str, prefix: &str) -> Option<String> {
 /// Returns `s` with trailing `suffix` removed, or `null` when `s` does not
 /// end with `suffix`.
 ///
-/// ```mimas
+/// ```lina
 /// let stem = "page.lit".strip_suffix(".lit"); // "page"
 /// ```
 fn strip_suffix(s: &str, suffix: &str) -> Option<String> {
@@ -501,7 +501,7 @@ fn strip_suffix(s: &str, suffix: &str) -> Option<String> {
 /// Splits `s` at the first occurrence of `delim`, returning `(before, after)`,
 /// or `null` when `delim` does not appear.
 ///
-/// ```mimas
+/// ```lina
 /// let pair = "key: a:b".split_once(": "); // ("key", "a:b")
 /// ```
 fn split_once(s: &str, delim: &str) -> Option<(String, String)> {
@@ -514,7 +514,7 @@ fn split_once(s: &str, delim: &str) -> Option<(String, String)> {
 /// Splits `s` at the last occurrence of `delim`, returning `(before, after)`,
 /// or `null` when `delim` does not appear.
 ///
-/// ```mimas
+/// ```lina
 /// let pair = "a::b::c".rsplit_once("::"); // ("a::b", "c")
 /// ```
 fn rsplit_once(s: &str, delim: &str) -> Option<(String, String)> {

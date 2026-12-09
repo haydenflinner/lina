@@ -13,7 +13,7 @@ fn oops() -> Result<(), RtErr> {
     Err(RtErr::Custom("oops!"));
 }
 ```
-```mimas
+```lina
 // mimas
 oops(); // runtime error: oops!
 ```
@@ -35,7 +35,7 @@ fn test(b: bool) -> Raisable<()> {
     }
 }
 ```
-```mimas
+```lina
 // mimas
 test(false) absolve |e| print(e); // > not true!
 ```

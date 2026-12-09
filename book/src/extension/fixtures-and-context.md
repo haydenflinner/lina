@@ -81,7 +81,7 @@ fn process_request(ctx: Ctx) -> Option<Request> {
 }
 ```
 
-```mimas
+```lina
 // mimas
 let request = process_request()!;
 print(request);

@@ -85,7 +85,7 @@ fn region_key(region: &str, name: &str) -> String {
 /// The macro `name` as a call in `region` sees it: its own region's, then
 /// the page's, then the one region that declares it. `Err` lists the
 /// regions when two declare it and neither is the call's or the page's.
-// r[impl mimas.region.macro]
+// r[impl lina.region.macro]
 fn lookup_in(name: &str, region: &str) -> std::result::Result<Option<Rc<MacroDef>>, Vec<String>> {
     MACROS.with(|m| {
         let m = m.borrow();
@@ -560,7 +560,7 @@ impl<'s> Parser<'s> {
     /// Whether the next tokens are a macro declaration: `macro name(` or
     /// `macro name {`, the name on the word's line. `macro` stays a name
     /// anywhere else.
-    // r[impl mimas.macro.declare]
+    // r[impl lina.macro.declare]
     pub(super) fn macro_intro(&self) -> bool {
         matches!(self.peek(), TokKind::Ident("macro"))
             && matches!(self.nth(1), TokKind::Ident(_))
@@ -701,7 +701,7 @@ impl<'s> Parser<'s> {
 
     /// A macro call as a statement. The expansion's tokens replace the call
     /// and the parser reads on from them.
-    // r[impl mimas.macro.stmt]
+    // r[impl lina.macro.stmt]
     pub(super) fn stmt_macro(&mut self) -> BlockElement {
         let start = self.next_start();
         let at = self.next;
@@ -725,7 +725,7 @@ impl<'s> Parser<'s> {
     }
 
     /// A macro call in an expression: `name` was just taken, `!` is next.
-    // r[impl mimas.macro.expr]
+    // r[impl lina.macro.expr]
     pub(super) fn expr_macro(&mut self, name: Expr) -> Expr {
         let start = name.span().start();
         let at = self.next - 1;
@@ -799,7 +799,7 @@ impl<'s> Parser<'s> {
             self.reject_stmt(self.unexpected_token());
             return false;
         };
-        // r[impl mimas.macro.call-site-errors]
+        // r[impl lina.macro.call-site-errors]
         // every token the template writes is located at the whole call
         let call = Location::new(
             self.file_id,
@@ -811,7 +811,7 @@ impl<'s> Parser<'s> {
                     .max(self.tokens[at].span().start()),
             ),
         );
-        // r[impl mimas.macro.recursion]
+        // r[impl lina.macro.recursion]
         // a call a template wrote nests one deeper than the expansion it sits in
         let outer = self.meta[at].mark;
         let depth = if outer == 0 {
@@ -821,7 +821,7 @@ impl<'s> Parser<'s> {
         };
         if depth > MAX_DEPTH || self.hygiene.expansions >= MAX_EXPANSIONS {
             self.next = close + 1;
-            // r[impl mimas.macro.recursion-limit]
+            // r[impl lina.macro.recursion-limit]
             self.macro_error(
                 call,
                 format!("`{name}!` expands too deep (more than {MAX_DEPTH} levels)"),
@@ -830,7 +830,7 @@ impl<'s> Parser<'s> {
             return false;
         }
 
-        // r[impl mimas.macro.match]
+        // r[impl lina.macro.match]
         // The first rule whose pattern takes every token of the call wins.
         let tail = self.tokens.len() - close;
         let mut found = None;
@@ -847,7 +847,7 @@ impl<'s> Parser<'s> {
         let close = self.tokens.len() - tail;
         let Some((arm, binds)) = found else {
             self.next = close + 1;
-            // r[impl mimas.macro.no-match]
+            // r[impl lina.macro.no-match]
             self.macro_error(
                 call,
                 format!("no rule of `{name}!` matches this call"),
@@ -952,7 +952,7 @@ impl<'s> Parser<'s> {
                     let wrap = *kind == Frag::Expr && needs_parens(&tokens);
                     binds.insert(name, Bind::One(tokens, wrap));
                 }
-                // r[impl mimas.macro.repeat]
+                // r[impl lina.macro.repeat]
                 Matcher::Repeat(inner, sep, rep) => {
                     let mut names = vec![];
                     pattern_names(inner, &mut names);
@@ -1176,7 +1176,7 @@ impl<'s> Parser<'s> {
     /// A name a template binds: renamed for this expansion, so it can't
     /// capture or be seen by the call site's names. `_` binds nothing and
     /// stays as it is.
-    // r[impl mimas.macro.hygiene]
+    // r[impl lina.macro.hygiene]
     pub(super) fn hygiene_bind(&mut self, ident: Ident) -> Ident {
         let Some(&mark) = self.hygiene.marks.get(&ident.id) else {
             return ident;

@@ -18,7 +18,7 @@ pub trait Query: Located {
         // vid arm and re-unify inside register_sub with the found/expected roles reversed
         // (the cross-module-const inverted-mismatch bug).
         // a bare-brace literal takes its meaning from the slot it fills
-        // r[impl mimas.record.context]
+        // r[impl lina.record.context]
         if let Some(expr) = self.contract_expr() {
             solver.hint_records(expr, &ty);
             solver.hint_constructor(expr, &ty);
@@ -94,7 +94,7 @@ impl Query for Expr {
             }
         }
 
-        // `#1.10` is a `dec` wherever it stands (r[impl mimas.dec.exact-literal])
+        // `#1.10` is a `dec` wherever it stands (r[impl lina.dec.exact-literal])
         if solver.exact_literals.contains(&self.id()) && !solver.dec_literals.contains(&self.id()) {
             solver.dec_literal(self);
         }
@@ -103,7 +103,7 @@ impl Query for Expr {
             ExprKind::Literal(Literal::Null) => Ok(Ty::Null),
             ExprKind::Literal(Literal::Unit) => Ok(Ty::Unit),
             ExprKind::Literal(Literal::String(_)) => Ok(Ty::Str),
-            // r[impl mimas.dec.literal]
+            // r[impl lina.dec.literal]
             ExprKind::Literal(Literal::Int(_) | Literal::Float(_))
                 if solver.dec_literals.contains(&self.id()) && solver.dec_ty().is_some() =>
             {
@@ -129,7 +129,7 @@ impl Query for Expr {
                     println!("{}", utils::Printer::query(self));
 
                     let solved = inner(self).solve(self.id(), self.location(), solver);
-                    // r[impl mimas.group.affine.errors]
+                    // r[impl lina.group.affine.errors]
                     let solved = match self.kind() {
                         ExprKind::Call(call) => crate::affine::after_call(solver, call, solved),
                         _ => solved,
@@ -143,7 +143,7 @@ impl Query for Expr {
                             // accessor subscript (`w.a[i]`) is skipped:
                             // its `inout`/`remove` invocations own the
                             // place semantics, not the descriptor read.
-                            // r[impl mimas.place.field]
+                            // r[impl lina.place.field]
                             let place_member = match self.kind() {
                                 ExprKind::Access(access @ Access::Dot { .. }) => Some(access),
                                 ExprKind::Access(access @ Access::Square { .. })

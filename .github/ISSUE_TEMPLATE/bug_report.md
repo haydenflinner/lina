@@ -14,7 +14,7 @@ labels: bug
 
 <!-- The smallest .mim source that shows the problem. If it needs a Rust host, include that too. -->
 
-```mimas
+```lina
 
 ```
 

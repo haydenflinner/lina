@@ -700,7 +700,7 @@ fn cpu_profile_detected() {
 /// nothing counts, the result is still correct.
 #[test]
 fn tier_inert_with_generators() {
-    let source = include_str!("../../fixtures/subscripts.mimas");
+    let source = include_str!("../../fixtures/subscripts.lina");
     let (program, sources) = parts(source);
     let (want, want_kept) = run_plain(&program, &sources);
 
@@ -1129,7 +1129,7 @@ mod speed {
         opt: &str,
     ) -> (std::time::Duration, std::time::Duration, usize) {
         let mut compiler = jit::Compiler::new();
-        let shadow_cap = match std::env::var("MIMAS_TEST_SHADOW_CAP") {
+        let shadow_cap = match std::env::var("LINA_TEST_SHADOW_CAP").or_else(|_| std::env::var("MIMAS_TEST_SHADOW_CAP")) {
             Ok(v) if v == "off" => None,
             Ok(v) => Some(v.parse::<usize>().expect("shadow cap")),
             Err(_) => Some(32),

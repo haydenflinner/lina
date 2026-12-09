@@ -23,8 +23,8 @@
 //! slot and needs no `.ix` to index a list. All nominal, all
 //! structural under `==`/`!=`, all usable wherever a type name goes.
 
-use macros::{MimasEnum, MimasStruct, native};
-use vm::conversion::MimasType;
+use macros::{LinaEnum, LinaStruct, native};
+use vm::conversion::LinaType;
 use vm::{BinOp, Ctx, RtErr, RtResult, UnaryOp, Val, api::Api};
 
 /// The shared surface every oriented vector gets — emitted per type
@@ -40,7 +40,7 @@ macro_rules! vecfam {
 
             /// `Type::new(..)` — same as the `Type { x = .. }` literal;
             /// the body is just that literal, so a `const` may hold one
-            /// (r[impl mimas.const.ctor]).
+            /// (r[impl lina.const.ctor]).
             #[native]
             #[effects()]
             pub fn new<'gc>(_ctx: Ctx<'gc> $(, $f: f64)+) -> $V {
@@ -216,20 +216,20 @@ macro_rules! orient_extra {
 }
 
 /// Column vector — read top-to-bottom. `Col2 { x = 1.0, y = 2.0 }`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, LinaStruct)]
 pub struct Col2 {
     pub x: f64,
     pub y: f64,
 }
 /// 3-component column vector.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, LinaStruct)]
 pub struct Col3 {
     pub x: f64,
     pub y: f64,
     pub z: f64,
 }
 /// 4-component column vector.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, LinaStruct)]
 pub struct Col4 {
     pub x: f64,
     pub y: f64,
@@ -237,20 +237,20 @@ pub struct Col4 {
     pub w: f64,
 }
 /// Row vector — read left-to-right: a `Col`'s transpose.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, LinaStruct)]
 pub struct Row2 {
     pub x: f64,
     pub y: f64,
 }
 /// 3-component row vector.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, LinaStruct)]
 pub struct Row3 {
     pub x: f64,
     pub y: f64,
     pub z: f64,
 }
 /// 4-component row vector.
-#[derive(Debug, Clone, Copy, Default, PartialEq, MimasStruct)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, LinaStruct)]
 pub struct Row4 {
     pub x: f64,
     pub y: f64,
@@ -260,7 +260,7 @@ pub struct Row4 {
 
 /// Which way a table — or anything two-dimensional — runs. The bare
 /// atoms: `Axis::row` / `Axis::col`.
-#[derive(Debug, Clone, Copy, PartialEq, MimasEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, LinaEnum)]
 #[allow(non_camel_case_types)]
 pub enum Axis {
     /// The row axis.

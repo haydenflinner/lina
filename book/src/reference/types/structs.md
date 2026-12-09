@@ -2,7 +2,7 @@
 
 A struct is a named product type -- it bundles several fields, each with its own type, under one name.
 
-```mimas
+```lina
 struct Player {
     name: str,
     score: int,
@@ -16,7 +16,7 @@ let p = Player {
 
 Construction uses `=` for each field (not `:`, which is reserved for type annotations). Read a field back with dot access:
 
-```mimas
+```lina
 print(p.name);  // "ada"
 print(p.score); // 0
 ```
@@ -27,7 +27,7 @@ print(p.score); // 0
 
 An `impl` can define **associated constants**, **associated functions**, and **methods**. A function becomes a method when its first parameter is `self`; `Self` refers to the struct being implemented.
 
-```mimas
+```lina
 struct Player {
     name: str,
     score: int,
@@ -53,7 +53,7 @@ print(p.is_winner());         // call a method with `.`
 
 Calling a method with dot syntax is sugar that passes the receiver in as `self`. These two lines are equivalent:
 
-```mimas
+```lina
 let won = p.is_winner();
 let won = Player::is_winner(p);
 ```
@@ -62,7 +62,7 @@ let won = Player::is_winner(p);
 
 Every struct comes with a built-in `default` associated function -- no `impl` needed. It fills each field with that type's zero value: numbers `0`, strings `""`, `false`, empty lists and dicts, `null` options, and structs are defaulted recursively.
 
-```mimas
+```lina
 struct Player {
     name: str,
     score: int,
@@ -80,7 +80,7 @@ Works for tuple structs and field-free structs too. Declaring your own `default`
 mimas has one deliberate split from Rust: dot access can *also* reach an associated item through a value, not just through the type name. This matters for [pacts](../pacts.md), where you have a value but not its concrete type name.
 
 
-```mimas
+```lina
 let p = Player::new("ada");
 print(p.MAX_SCORE);      // 100 -- the associated const, reached through the value
 print(Player::MAX_SCORE); // the same const, through the type
@@ -90,7 +90,7 @@ print(Player::MAX_SCORE); // the same const, through the type
 
 A struct can use positional fields instead of named ones, making it a **tuple struct**. Read its fields by index, like a [tuple](../collections/tuples.md).
 
-```mimas
+```lina
 struct Vec2(float, float)
 
 let v = Vec2(1.0, 2.0);
@@ -100,7 +100,7 @@ let y = v.1; // 2.0
 
 A tuple struct's bare name doubles as a **constructor value**: a function `(fields...) -> Struct` you can pass around -- while the name still works as a type in annotations.
 
-```mimas
+```lina
 struct Wrap(int)
 
 let make = Wrap;       // `make` is a function value, (int) -> Wrap
@@ -110,7 +110,7 @@ print(w.0);            // 7
 
 A field-free struct is written with empty braces or a bare `struct Name;` -- useful as a marker type or a home for associated items and pact impls.
 
-```mimas
+```lina
 struct Marker;
 ```
 
@@ -120,7 +120,7 @@ A struct literal may end with `..base`, an expression of the same struct
 type; the listed fields are as given and every other field is read from
 `base`, which is evaluated once:
 
-```mimas
+```lina
 struct P { x: int, y: int, z: int }
 let p = P { x = 1, y = 2, z = 3 };
 let q = P { y = 20, ..p }; // P { x = 1, y = 20, z = 3 }

@@ -148,7 +148,7 @@ impl Constant {
         let solve::ResolvedDeclKind::Constant(lit) = &ir.resolutions.decs[dec].kind else {
             unreachable!("emit_const_dec called on non-constant dec {dec:?}");
         };
-        // r[impl mimas.const.shared]
+        // r[impl lina.const.shared]
         // a stored const: the one value, built and frozen when the program started
         if let Some(&local) = ir.const_slots.get(&dec) {
             return Some(if ir.current_body == super::BodyId::ZERO {
@@ -200,7 +200,7 @@ impl Constant {
     }
 
     /// `value` made read-only, when std has the `__freeze` native.
-    // r[impl mimas.const.frozen]
+    // r[impl lina.const.frozen]
     fn frozen(ir: &mut Ir, value: crate::InstId) -> crate::InstId {
         match ir.resolutions.freeze_native {
             Some(native) => ir.current().call_native(native, vec![value]),
@@ -260,7 +260,7 @@ impl Constant {
     /// this one expression and never builds the struct around it. `None` when
     /// `left` is not a const struct literal with that field written out (a `..base`
     /// or a field left to its default has no initializer to take).
-    // r[impl mimas.const.read]
+    // r[impl lina.const.read]
     pub(crate) fn field_of(ir: &Ir, left: &Expr, field: &str) -> Option<Expr> {
         Self::part_of(ir, left, field, false)
     }
@@ -283,7 +283,7 @@ impl Constant {
     /// list and an index, and the buttons are never built. `None` unless every
     /// element is a struct literal with that field written out as a plain value
     /// (a number, a string, a bool).
-    // r[impl mimas.const.read]
+    // r[impl lina.const.read]
     pub(crate) fn column(ir: &mut Ir, list: &Expr, field: &str) -> Option<Self> {
         let Literal::Array(elems) = Self::view(ir, list, false)? else {
             return None;
@@ -350,7 +350,7 @@ impl Constant {
                     .map(|&d| &ir.resolutions.decs[d].kind),
                 Some(solve::ResolvedDeclKind::Variant { .. })
             ),
-            // r[impl mimas.const.ctor]
+            // r[impl lina.const.ctor]
             // a `#[ctor]` call (`Vec2::new(..)`) is the only call solve lets into
             // a const; it builds a struct, so each use site emits it
             ExprKind::Call(_) => true,

@@ -17,8 +17,8 @@ let ONS = fns!(on);
 ";
 
 test_run!(
-    // r[verify mimas.region.bare]
-    // r[verify mimas.region.qualified]
+    // r[verify lina.region.bare]
+    // r[verify lina.region.qualified]
     a_kit_and_the_page_each_hold_a_click,
     K13,
     "click(\"a\")" => "\"page handled a\"",
@@ -30,7 +30,7 @@ test_run!(
 
 // k10: the page's own `fn label` and a kit's: each side calls its own
 test_run!(
-    // r[verify mimas.region.bare]
+    // r[verify lina.region.bare]
     each_region_calls_its_own,
     "//# page: kit-a
 fn label() -> str { \"kit\" }
@@ -45,7 +45,7 @@ fn label() -> str { \"page\" }
 // k07b: the page binds `let scale` before the kit's text; the kit's own
 // call still reaches the kit's `fn scale`
 test_run!(
-    // r[verify mimas.region.own-first]
+    // r[verify lina.region.own-first]
     a_kit_resolves_its_own_names_before_a_page_let,
     "//# page: 
 let scale = 10.0
@@ -60,7 +60,7 @@ fn doubled(x: float) -> float { x * scale() }
 
 // k11: a kit's struct and the page's struct of one name stay apart
 test_run!(
-    // r[verify mimas.region.bare]
+    // r[verify lina.region.bare]
     a_kit_struct_and_a_page_struct_stay_apart,
     "//# page: kit-a
 struct Card { id: str }
@@ -74,7 +74,7 @@ struct Card { id: str, x: int }
 );
 
 #[test]
-// r[verify mimas.region.bare]
+// r[verify lina.region.bare]
 fn a_bare_name_two_kits_define_is_an_error_naming_both() {
     let err = try_execute(
         "//# page: img
@@ -90,7 +90,7 @@ let TEST_VALUE = rect();",
 }
 
 test_run!(
-    // r[verify mimas.region.qualified]
+    // r[verify lina.region.qualified]
     two_kits_reach_by_qualified_name,
     "//# page: img
 fn rect() -> int { 1 }
@@ -102,7 +102,7 @@ fn rect() -> int { 2 }
 );
 
 test_fail!(
-    // r[verify mimas.region.type-dup]
+    // r[verify lina.region.type-dup]
     // a duplicate type inside one region is an error; so is a second fn
     duplicates_inside_one_region,
     "//# page: kit-a
@@ -120,7 +120,7 @@ let TEST_VALUE = 1;",
 // C13, k03: two kits' macros of one name are a pair, each region using its
 // own, and the page reaching the one kit that declares it
 test_run!(
-    // r[verify mimas.region.macro]
+    // r[verify lina.region.macro]
     two_kits_macros_of_one_name_are_a_pair,
     "//# page: kit-a
 macro twice($e:expr) { $e * 2 }
@@ -138,7 +138,7 @@ macro thrice($e:expr) { $e * 3 }
 );
 
 #[test]
-// r[verify mimas.region.macro]
+// r[verify lina.region.macro]
 fn a_macro_two_kits_declare_is_an_error_at_a_page_call() {
     let err = format!(
         "{:?}",
@@ -156,7 +156,7 @@ let TEST_VALUE = twice!(1);",
 }
 
 #[test]
-// r[verify mimas.region.macro]
+// r[verify lina.region.macro]
 fn a_second_notation_in_one_region_says_notation() {
     let err = format!(
         "{:?}",
@@ -172,7 +172,7 @@ let TEST_VALUE = n\"abc\";",
 
 // k04 across kits: two kits' notations of one tag are a pair too
 test_run!(
-    // r[verify mimas.region.macro]
+    // r[verify lina.region.macro]
     two_kits_notations_of_one_tag,
     "//# page: kit-a
 notation n(s: str) -> int { s.len() }
@@ -188,7 +188,7 @@ fn b_n() -> int { n\"abc\" }
 // a `::` path never reads a value: a `let dict` beside the std `dict`
 // module (the host's `let page` beside `page::`)
 test_run!(
-    // r[verify mimas.path.not-value]
+    // r[verify lina.path.not-value]
     a_path_never_reads_a_value,
     "let dict = 5;\nlet D: {str: int} = dict::new();",
     "D.len() + dict" => "5",
@@ -197,7 +197,7 @@ test_run!(
 // a kit's `fn` of a std name still reaches the page when no other kit
 // declares it (std ranks after every page region), and std keeps its own
 test_run!(
-    // r[verify mimas.region.bare]
+    // r[verify lina.region.bare]
     a_kit_name_beats_std_for_the_page,
     "//# page: kit-a
 fn clamp01(x: float) -> float { 0.5 }
@@ -213,7 +213,7 @@ fn clamp01(x: float) -> float { 0.5 }
 // resolve the use to std's `Range` ("expected Range but found Range"),
 // because reading order compared the page's offset with the library file's.
 // The pad sweeps the use across std's offset.
-// r[verify mimas.decl.source-order]
+// r[verify lina.decl.source-order]
 #[test]
 fn a_page_type_beats_a_library_type_at_any_offset() {
     let lib_at = library::PROTOCOLS_SRC.find("struct Range").expect("std declares Range");

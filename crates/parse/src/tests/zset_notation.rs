@@ -17,7 +17,7 @@ fn same(notation: &str, ascii: &str) {
     assert_eq!(a.kind(), b.kind(), "`{notation}` should parse as `{ascii}`:\n{a}\n{b}");
 }
 
-// r[verify mimas.query.zset.stream-ops]
+// r[verify lina.query.zset.stream-ops]
 tok_test!(stream_glyphs: "∫ ∇ Δ z⁻¹ E⁻¹" => StreamOp("∫"), StreamOp("∇"), StreamOp("Δ"), StreamOp("z⁻¹"), StreamOp("E⁻¹"));
 tok_test!(inverse_glyphs_are_one_token: "Δ⁻¹ c ∇⁻¹ c" => StreamOp("Δ⁻¹"), Ident("c"), StreamOp("∇⁻¹"), Ident("c"));
 // a glyph that starts like a name is the operator only on its own
@@ -25,16 +25,16 @@ tok_test!(delta_in_a_name_stays_a_name: "Δt Δx2" => Ident("Δt"), Ident("Δx2"
 tok_test!(z_stays_a_name: "z zs z1" => Ident("z"), Ident("zs"), Ident("z1"));
 tok_test!(e_stays_a_name: "E s" => Ident("E"), Ident("s"));
 tok_test!(stream_glyph_glued: "∫zs" => StreamOp("∫"), Ident("zs"));
-// r[verify mimas.query.zset.notation]
+// r[verify lina.query.zset.notation]
 tok_test!(zset_postfix_glyphs: "z⁺ z⁻ ‖z‖ a ⋈ b" => Ident("z"), SupPlus, Ident("z"), SupMinus, Norm, Ident("z"), Norm, Ident("a"), Bowtie, Ident("b"));
-// r[verify mimas.query.zset.incremental]
+// r[verify lina.query.zset.incremental]
 tok_test!(incremental_postfix: "q^Δ" => Ident("q"), Incremental);
 tok_test!(incremental_after_paren: "(q)^Δ" => LeftParenthesis, Ident("q"), RightParenthesis, Incremental);
 // `^` is the power: `x^2` is three tokens, and a `^Δ` with more name after
-// it is the power of the name `Δt` (r[verify mimas.op.pow])
+// it is the power of the name `Δt` (r[verify lina.op.pow])
 tok_test!(caret_is_an_operator: "x^2 x^Δt" => Ident("x"), Caret, Int(2), Ident("x"), Caret, Ident("Δt"));
 
-// r[verify mimas.query.zset.stream-ops]
+// r[verify lina.query.zset.stream-ops]
 #[test]
 fn stream_glyphs_are_their_methods() {
     same("∫ zs", "zs.integrate()");
@@ -46,7 +46,7 @@ fn stream_glyphs_are_their_methods() {
     same("E⁻¹ zs", "zs.delay()");
 }
 
-// r[verify mimas.query.zset.precedence]
+// r[verify lina.query.zset.precedence]
 #[test]
 fn stream_glyphs_bind_like_unary_minus() {
     // postfix binds tighter: the glyph takes the whole call chain
@@ -58,8 +58,8 @@ fn stream_glyphs_bind_like_unary_minus() {
     same("2 * ∫ zs", "2 * zs.integrate()");
 }
 
-// r[verify mimas.query.zset.notation]
-// r[verify mimas.query.zset.precedence]
+// r[verify lina.query.zset.notation]
+// r[verify lina.query.zset.precedence]
 #[test]
 fn postfix_parts_bind_tightest() {
     same("z⁺", "z.added()");
@@ -73,8 +73,8 @@ fn postfix_parts_bind_tightest() {
     same("2 · z", "2 ⋅ z");
 }
 
-// r[verify mimas.query.zset.join-op]
-// r[verify mimas.query.zset.precedence]
+// r[verify lina.query.zset.join-op]
+// r[verify lina.query.zset.precedence]
 #[test]
 fn bowtie_binds_like_times() {
     same("a ⋈ b", "a.natural_join(b)");
@@ -84,7 +84,7 @@ fn bowtie_binds_like_times() {
     same("∇ a ⋈ b", "a.differentiate().natural_join(b)");
 }
 
-// r[verify mimas.query.zset.incremental]
+// r[verify lina.query.zset.incremental]
 #[test]
 fn incremental_is_a_call() {
     same("q^Δ", "incremental(q)");
@@ -93,12 +93,12 @@ fn incremental_is_a_call() {
     same("f^Δ ∘ g^Δ", "incremental(f) ∘ incremental(g)");
 }
 
-// r[verify mimas.query.zset.stream-ops]
+// r[verify lina.query.zset.stream-ops]
 #[test]
 fn a_glyph_alone_is_a_function() {
     // `Δ⁻¹ ∘ Δ`: each glyph with no operand is its method as a generic
     // function on streams of any group (`library/src/group.mim`)
-    // r[verify mimas.group.stream]
+    // r[verify lina.group.stream]
     let e = parse("Δ⁻¹ ∘ Δ");
     let crate::expr::ExprKind::Evaluation(ev) = e.kind() else { panic!("{e}") };
     assert_eq!(ev.op, crate::expr::EvaluationOp::Compose);
@@ -117,7 +117,7 @@ fn errors_of(src: &str) -> Vec<std::string::String> {
     errors.iter().map(|e| format!("{e:?}")).collect()
 }
 
-// r[verify mimas.query.zset.literal]
+// r[verify lina.query.zset.literal]
 // `zset { … }` is the lift `query z { table { … } }` writes
 #[test]
 fn zset_literal_is_the_lifted_table() {
@@ -126,7 +126,7 @@ fn zset_literal_is_the_lifted_table() {
     assert_eq!(lit.to_string(), lifted.to_string());
 }
 
-// r[verify mimas.query.zset.literal]
+// r[verify lina.query.zset.literal]
 #[test]
 fn zset_literal_needs_int_weights() {
     let missing = errors_of("let z = zset {\n    item\n    \"apple\"\n}\n");

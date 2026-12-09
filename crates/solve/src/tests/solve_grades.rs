@@ -156,7 +156,7 @@ fn self_param_reads_count() {
     assert!(w.is_empty(), "{w:?}");
 }
 
-// r[verify mimas.lint.pact-default]
+// r[verify lina.lint.pact-default]
 #[test]
 fn pact_default_params_are_the_contract() {
     let _t = TestResetter;
@@ -181,7 +181,7 @@ fn pact_impl_params_are_the_contract() {
     assert!(w.is_empty(), "{w:?}");
 }
 
-// r[verify mimas.lint.capture-reads]
+// r[verify lina.lint.capture-reads]
 #[test]
 fn a_store_read_only_by_a_closure_is_live() {
     let _t = TestResetter;
@@ -270,7 +270,7 @@ fn site_counts_are_recorded() {
 
 // ---- effect inference (`mimas.fx.infer`)
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn pure_fn_has_no_effects() {
     let _t = TestResetter;
@@ -278,7 +278,7 @@ fn pure_fn_has_no_effects() {
     assert_eq!(fn_fx("f"), Fx::empty());
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn native_declared_effects_reach_caller() {
     let _t = TestResetter;
@@ -287,7 +287,7 @@ fn native_declared_effects_reach_caller() {
     assert_eq!(fn_fx("f"), Fx::NET);
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn effects_flow_through_user_calls() {
     let _t = TestResetter;
@@ -297,7 +297,7 @@ fn effects_flow_through_user_calls() {
     assert_eq!(fn_fx("f"), Fx::NET | Fx::IO);
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn unannotated_native_is_unaudited() {
     let _t = TestResetter;
@@ -307,7 +307,7 @@ fn unannotated_native_is_unaudited() {
     assert!(fn_fx("f").contains(Fx::ANY));
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn explicit_pure_annotation_stays_pure() {
     let _t = TestResetter;
@@ -316,7 +316,7 @@ fn explicit_pure_annotation_stays_pure() {
     assert_eq!(fn_fx("f"), Fx::empty());
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn recursion_settles() {
     let _t = TestResetter;
@@ -325,7 +325,7 @@ fn recursion_settles() {
     assert_eq!(fn_fx("f"), Fx::NET);
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn script_level_effects_are_recorded() {
     let _t = TestResetter;
@@ -334,7 +334,7 @@ fn script_level_effects_are_recorded() {
     assert_eq!(script_fx(), Fx::NET);
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn script_picks_up_fn_effects() {
     let _t = TestResetter;
@@ -343,7 +343,7 @@ fn script_picks_up_fn_effects() {
     assert_eq!(script_fx(), Fx::NET);
 }
 
-// r[verify mimas.fx.infer]
+// r[verify lina.fx.infer]
 #[test]
 fn closure_call_site_is_unknown() {
     let _t = TestResetter;
@@ -643,7 +643,7 @@ fn non_must_use_discard_is_quiet() {
 
 // ---- user-facing `#[consumes]` / `#[must_use]` contracts
 
-// r[verify mimas.consumes.user-fn]
+// r[verify lina.consumes.user-fn]
 #[test]
 fn user_fn_use_after_consume_errors() {
     let _t = TestResetter;
@@ -651,14 +651,14 @@ fn user_fn_use_after_consume_errors() {
     assert!(e.contains("`ch` was consumed by `close`"), "{e}");
 }
 
-// r[verify mimas.consumes.user-fn]
+// r[verify lina.consumes.user-fn]
 #[test]
 fn user_fn_valid_consume_is_fine() {
     let _t = TestResetter;
     run("#[consumes(ch)] fn close(ch) {} fn f() { let ch = 1; close(ch); }");
 }
 
-// r[verify mimas.consumes.user-fn]
+// r[verify lina.consumes.user-fn]
 #[test]
 fn user_fn_consume_branch_poisons_join() {
     let _t = TestResetter;
@@ -666,7 +666,7 @@ fn user_fn_consume_branch_poisons_join() {
     assert!(e.contains("consumed"), "{e}");
 }
 
-// r[verify mimas.consumes.user-method]
+// r[verify lina.consumes.user-method]
 #[test]
 fn user_method_can_consume_receiver() {
     let _t = TestResetter;
@@ -674,7 +674,7 @@ fn user_method_can_consume_receiver() {
     assert!(e.contains("`h` was consumed by `finish`"), "{e}");
 }
 
-// r[verify mimas.consumes.user-method]
+// r[verify lina.consumes.user-method]
 #[test]
 fn user_method_consumption_offsets_arguments_after_self() {
     let _t = TestResetter;
@@ -684,7 +684,7 @@ fn user_method_consumption_offsets_arguments_after_self() {
     run("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); a.id }");
 }
 
-// r[verify mimas.consumes.user-must-use]
+// r[verify lina.consumes.user-must-use]
 #[test]
 fn user_must_use_result_discard_warns() {
     let _t = TestResetter;
@@ -695,7 +695,7 @@ fn user_must_use_result_discard_warns() {
     );
 }
 
-// r[verify mimas.consumes.user-must-use]
+// r[verify lina.consumes.user-must-use]
 #[test]
 fn user_must_use_result_bound_is_quiet() {
     let _t = TestResetter;
@@ -703,7 +703,7 @@ fn user_must_use_result_bound_is_quiet() {
     assert!(w.is_empty(), "{w:?}");
 }
 
-// r[verify mimas.consumes.alias]
+// r[verify lina.consumes.alias]
 #[test]
 fn consuming_one_name_consumes_direct_aliases() {
     let _t = TestResetter;
@@ -711,14 +711,14 @@ fn consuming_one_name_consumes_direct_aliases() {
     assert!(e.contains("`same` was consumed by `close`"), "{e}");
 }
 
-// r[verify mimas.consumes.alias]
+// r[verify lina.consumes.alias]
 #[test]
 fn rebirth_of_one_name_reborns_direct_aliases() {
     let _t = TestResetter;
     run("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); ch = 2; same }");
 }
 
-// r[verify mimas.consumes.user-fn]
+// r[verify lina.consumes.user-fn]
 #[test]
 fn function_value_rebind_keeps_the_consumption_contract() {
     let _t = TestResetter;
@@ -726,7 +726,7 @@ fn function_value_rebind_keeps_the_consumption_contract() {
     assert!(e.contains("`ch` was consumed by `close`"), "{e}");
 }
 
-// r[verify mimas.consumes.pact]
+// r[verify lina.consumes.pact]
 #[test]
 fn pact_dispatch_conservatively_takes_impl_consumption() {
     let _t = TestResetter;
@@ -734,7 +734,7 @@ fn pact_dispatch_conservatively_takes_impl_consumption() {
     assert!(e.contains("`h` was consumed by `finish`"), "{e}");
 }
 
-// r[verify mimas.consumes.protocol]
+// r[verify lina.consumes.protocol]
 #[test]
 fn state_indexed_protocol_accepts_the_valid_transition() {
     let _t = TestResetter;
@@ -743,7 +743,7 @@ fn state_indexed_protocol_accepts_the_valid_transition() {
     );
 }
 
-// r[verify mimas.consumes.protocol]
+// r[verify lina.consumes.protocol]
 #[test]
 fn state_indexed_protocol_rejects_reconsumption_and_wrong_state() {
     let _t = TestResetter;
@@ -943,7 +943,7 @@ fn break_path_write_inside_loop_is_live() {
 // set (`mimas.fx.needs`, `mimas.use.page.grant-narrow`,
 // `mimas.use.page.grant-check`)
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn needs_covering_inferred_passes() {
     let _t = TestResetter;
@@ -951,7 +951,7 @@ fn needs_covering_inferred_passes() {
     run("needs { net, time }; net_get();");
 }
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn inferred_beyond_needs_refuses() {
     let _t = TestResetter;
@@ -960,7 +960,7 @@ fn inferred_beyond_needs_refuses() {
     assert!(e.contains("beyond its declared `needs"), "{e}");
 }
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn empty_needs_declares_the_page_pure() {
     let _t = TestResetter;
@@ -970,7 +970,7 @@ fn empty_needs_declares_the_page_pure() {
     assert!(e.contains("needs"), "{e}");
 }
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn absent_needs_stays_permissive() {
     let _t = TestResetter;
@@ -979,7 +979,7 @@ fn absent_needs_stays_permissive() {
     run("net_get();");
 }
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn needs_bounds_what_the_page_runs() {
     let _t = TestResetter;
@@ -996,7 +996,7 @@ fn needs_bounds_what_the_page_runs() {
     assert!(e.contains("needs"), "{e}");
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_region_keeps_its_fx_requirement() {
     let _t = TestResetter;
@@ -1016,7 +1016,7 @@ fn with_region_keeps_its_fx_requirement() {
     assert!(e.contains("needs"), "{e}");
 }
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn page_needs_records_the_declaration() {
     let _t = TestResetter;
@@ -1029,7 +1029,7 @@ fn page_needs_records_the_declaration() {
     });
 }
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn spliced_pages_needs_bound_their_own_regions() {
     let _t = TestResetter;
@@ -1042,7 +1042,7 @@ fn spliced_pages_needs_bound_their_own_regions() {
     assert!(e.contains("needs"), "{e}");
 }
 
-// r[verify mimas.use.page.grant-narrow]
+// r[verify lina.use.page.grant-narrow]
 #[test]
 fn grant_within_ambient_authority_passes() {
     let _t = TestResetter;
@@ -1051,7 +1051,7 @@ fn grant_within_ambient_authority_passes() {
     run("needs { net, rng }; use \"kit\" granting { net };");
 }
 
-// r[verify mimas.use.page.grant-narrow]
+// r[verify lina.use.page.grant-narrow]
 #[test]
 fn grant_beyond_ambient_authority_refuses() {
     let _t = TestResetter;
@@ -1061,7 +1061,7 @@ fn grant_beyond_ambient_authority_refuses() {
     run("needs { unaudited }; use \"kit\" granting { unaudited };");
 }
 
-// r[verify mimas.use.page.grant-narrow]
+// r[verify lina.use.page.grant-narrow]
 #[test]
 fn grant_beyond_declared_needs_refuses() {
     let _t = TestResetter;
@@ -1069,7 +1069,7 @@ fn grant_beyond_declared_needs_refuses() {
     assert!(e.contains("exceeds this page's own authority"), "{e}");
 }
 
-// r[verify mimas.use.page.grant-narrow]
+// r[verify lina.use.page.grant-narrow]
 #[test]
 fn a_spliced_pages_grants_narrow_by_its_needs() {
     let _t = TestResetter;
@@ -1082,7 +1082,7 @@ fn a_spliced_pages_grants_narrow_by_its_needs() {
     assert!(e.contains("exceeds this page's own authority"), "{e}");
 }
 
-// r[verify mimas.use.page.grant-check]
+// r[verify lina.use.page.grant-check]
 #[test]
 fn spliced_include_effects_fit_the_grant() {
     let _t = TestResetter;
@@ -1094,7 +1094,7 @@ fn spliced_include_effects_fit_the_grant() {
     run("//# page: kit\nlet _x = 1;\n//# page: \nuse \"kit\" granting {};\n");
 }
 
-// r[verify mimas.use.page.grant-check]
+// r[verify lina.use.page.grant-check]
 #[test]
 fn spliced_include_beyond_its_grant_refuses() {
     let _t = TestResetter;
@@ -1108,7 +1108,7 @@ fn spliced_include_beyond_its_grant_refuses() {
 // A grant bounds every item the include declares, not only its top level:
 // a kit fn that draws from `rng` is refused under `granting {}`, by its name,
 // even when the page calls it from its own code.
-// r[verify mimas.use.page.grant-check]
+// r[verify lina.use.page.grant-check]
 #[test]
 fn a_grant_bounds_the_include_fns() {
     let _t = TestResetter;
@@ -1126,7 +1126,7 @@ fn a_grant_bounds_the_include_fns() {
 
 // ---- for-element dead stores
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_member_write_warns_on_computed_iterator() {
     let _t = TestResetter;
@@ -1140,7 +1140,7 @@ fn elem_member_write_warns_on_computed_iterator() {
     );
 }
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_member_write_silent_on_place_iterator() {
     let _t = TestResetter;
@@ -1154,7 +1154,7 @@ fn elem_member_write_silent_on_place_iterator() {
     );
 }
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_tuple_member_write_warns_on_call_iterator() {
     let _t = TestResetter;
@@ -1168,7 +1168,7 @@ fn elem_tuple_member_write_warns_on_call_iterator() {
     );
 }
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_member_write_warns_on_dict_pair() {
     let _t = TestResetter;
@@ -1183,7 +1183,7 @@ fn elem_member_write_warns_on_dict_pair() {
     );
 }
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_dict_value_write_through_stays_legal() {
     let _t = TestResetter;
@@ -1197,7 +1197,7 @@ fn elem_dict_value_write_through_stays_legal() {
     );
 }
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_read_and_deeper_write_are_fine() {
     let _t = TestResetter;
@@ -1212,7 +1212,7 @@ fn elem_read_and_deeper_write_are_fine() {
     );
 }
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_write_shadowed_let_is_fine() {
     let _t = TestResetter;
@@ -1226,7 +1226,7 @@ fn elem_write_shadowed_let_is_fine() {
     );
 }
 
-// r[verify mimas.for.elem-write]
+// r[verify lina.for.elem-write]
 #[test]
 fn elem_member_write_nested_loops_are_independent() {
     let _t = TestResetter;
@@ -1243,7 +1243,7 @@ fn elem_member_write_nested_loops_are_independent() {
     );
 }
 
-// r[verify mimas.for.elem-bind]
+// r[verify lina.for.elem-bind]
 #[test]
 fn destructure_member_compound_assign_errors() {
     let _t = TestResetter;
@@ -1253,7 +1253,7 @@ fn destructure_member_compound_assign_errors() {
     assert!(e.contains("cannot assign to loop variable"), "{e}");
 }
 
-// r[verify mimas.for.elem-bind]
+// r[verify lina.for.elem-bind]
 #[test]
 fn destructure_member_rebind_errors() {
     let _t = TestResetter;
@@ -1264,7 +1264,7 @@ fn destructure_member_rebind_errors() {
     assert!(e.contains("cannot assign to loop variable"), "{e}");
 }
 
-// r[verify mimas.for.elem-bind]
+// r[verify lina.for.elem-bind]
 #[test]
 fn destructure_member_field_write_stays_legal() {
     let _t = TestResetter;
@@ -1281,7 +1281,7 @@ fn destructure_member_field_write_stays_legal() {
     assert!(e.is_none(), "{e:?}");
 }
 
-// r[verify mimas.lint.loop-call.literal]
+// r[verify lina.lint.loop-call.literal]
 #[test]
 fn a_fresh_list_literal_is_not_a_scanned_collection() {
     // pic-kit's shape: `square` -> `rectangle` -> `polygon([...])`. The
@@ -1298,7 +1298,7 @@ fn a_fresh_list_literal_is_not_a_scanned_collection() {
     assert!(!w.iter().any(|m| m.contains("iterates too")), "{w:?}");
 }
 
-// r[verify mimas.lint.loop-call]
+// r[verify lina.lint.loop-call]
 #[test]
 fn handing_a_loop_an_outer_collection_still_warns() {
     let w = warns(

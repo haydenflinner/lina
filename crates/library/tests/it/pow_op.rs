@@ -12,7 +12,7 @@ fn rejected(src: &str, needle: &str) {
     assert!(text.contains(needle), "`{src}`: expected `{needle}` in:\n{text}");
 }
 
-// r[verify mimas.op.pow]
+// r[verify lina.op.pow]
 #[test]
 fn power_binds_tightest_and_groups_right() {
     assert_eq!(run("2^3^2"), "512");
@@ -27,7 +27,7 @@ fn power_binds_tightest_and_groups_right() {
     assert_eq!(run("n ^ 2"), "9");
 }
 
-// r[verify mimas.op.pow.types]
+// r[verify lina.op.pow.types]
 #[test]
 fn int_and_float_powers() {
     assert_eq!(run("n^2"), "9");
@@ -43,7 +43,7 @@ fn int_and_float_powers() {
     assert_eq!(run("{ let m: int = n^2; m }"), "9");
 }
 
-// r[verify mimas.op.pow.units]
+// r[verify lina.op.pow.units]
 #[test]
 fn a_quantity_squares_its_unit() {
     assert_eq!(test_runner::render("let w = 3.0m", "w ^ 2"), test_runner::render("", "9.0m^2"));
@@ -53,7 +53,7 @@ fn a_quantity_squares_its_unit() {
     rejected("let w = 3.0m\nlet e = 2.0\nw ^ e", "whole-number literal exponent");
 }
 
-// r[verify mimas.op.pow]
+// r[verify lina.op.pow]
 #[test]
 fn a_user_type_implements_pow() {
     let src = "struct V { x: float }
@@ -68,7 +68,7 @@ let v = V { x: 3.0 }";
     assert_eq!(test_runner::render(src, "sq(5)"), "25");
 }
 
-// r[verify mimas.ident.symbols]
+// r[verify lina.ident.symbols]
 #[test]
 fn a_caret_is_never_part_of_a_name() {
     // `x^2` was one name; now it is `x ^ 2`

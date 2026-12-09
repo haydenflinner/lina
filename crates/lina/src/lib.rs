@@ -4,30 +4,30 @@
 //! need and bundles the standard library, so embedding is two lines.
 //!
 //! ```
-//! let mut vm = mimas::compile_source(r#"print("hello from mimas");"#).unwrap();
+//! let mut vm = lina::compile_source(r#"print("hello from mimas");"#).unwrap();
 //! vm.run().unwrap();
 //! ```
 //!
 //! # Sharing Rust with a script
 //!
-//! Tag an item with [`macro@mimas`] and the script can see it, type-checked like anything native.
+//! Tag an item with [`macro@lina`] and the script can see it, type-checked like anything native.
 //! Structs, enums, free functions, and `impl` blocks all work -- note that an `impl` needs the
 //! attribute too, not just the type it belongs to.
 //!
 //! ```
-//! use mimas::mimas;
+//! use lina::lina;
 //!
-//! #[mimas]
+//! #[lina]
 //! struct User(String);
 //!
-//! #[mimas]
+//! #[lina]
 //! impl User {
 //!     fn greet(self) -> String {
 //!         format!("Hello, {}!", self.0)
 //!     }
 //! }
 //!
-//! let mut vm = mimas::compile_source(r#"print(User("mimas").greet());"#).unwrap();
+//! let mut vm = lina::compile_source(r#"print(User("mimas").greet());"#).unwrap();
 //! vm.run().unwrap();
 //! ```
 //!
@@ -48,9 +48,9 @@ pub use library;
 pub use vm;
 
 #[cfg(feature = "bevy")]
-pub use mimas_bevy as bevy;
+pub use lina_bevy as bevy;
 
-pub use macros::{MimasEnum, MimasStruct, mimas, native};
+pub use macros::{LinaEnum, LinaStruct, lina, native};
 
 pub use shared::{Literal, Ty};
 pub use vm::{Ctx, Val, Vm, api::Api};

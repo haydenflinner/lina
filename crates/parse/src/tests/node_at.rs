@@ -61,7 +61,7 @@ fn item_matches_only_on_its_name() {
     assert_eq!(node_text_at(source, 7).as_deref(), Some("P"));
 }
 
-// r[verify mimas.array.comprehension]
+// r[verify lina.array.comprehension]
 #[test]
 fn comprehension_spans_its_bracket() {
     // the loop a comprehension desugars to owns the whole `[ … ]`

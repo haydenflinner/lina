@@ -8,7 +8,7 @@ struct Seg { a: Pt, b: Pt }
 fn xsum(p: Pt) -> float { p.x + p.y }
 fn origin() -> Pt { { x: 0.0, y: 0.0 } }";
 
-// r[verify mimas.record.context]
+// r[verify lina.record.context]
 test_run!(
     records_fill_the_struct_their_slot_expects,
     PT,
@@ -26,7 +26,7 @@ test_run!(
     "{ let s: Seg = { a: { x: 0.0, y: 0.0 }, b: { x: 1.0, y: 8.0 } }; s.b.y }" => "8.0",
 );
 
-// r[verify mimas.record.literal] r[verify mimas.record.separator]
+// r[verify lina.record.literal] r[verify lina.record.separator]
 test_run!(
     records_are_dicts_by_default,
     "{ let d = { a: 1, b: 2 }; d[\"b\"]! }" => "2",
@@ -41,7 +41,7 @@ test_run!(
     "{ let d = { a: 1 b: 2 }; d[\"b\"]! }" => "2",
 );
 
-// r[verify mimas.dict.type]
+// r[verify lina.dict.type]
 test_run!(
     the_dict_type_needs_no_tilde,
     "fn total(d: {int}) -> int { d[\"a\"]! + d[\"b\"]! }",
@@ -51,7 +51,7 @@ test_run!(
     "{ let t: (int, {int}) = (1, { a: 2 }); t.1[\"a\"]! }" => "2",
 );
 
-// r[verify mimas.dict.type]
+// r[verify lina.dict.type]
 test_run!(
     an_enum_payload_takes_the_dict_type,
     "enum Box { Bag({int}), Empty }
@@ -59,7 +59,7 @@ test_run!(
     "size(Box::Bag({ a: 1, b: 2 }))" => "2",
 );
 
-// r[verify mimas.record.separator]
+// r[verify lina.record.separator]
 test_run!(
     a_lone_assignment_stays_a_block,
     // `{ x = 5 }` assigns — closures and match arms rely on it (a closure
@@ -70,7 +70,7 @@ test_run!(
     "{ let y = { 7 }; y }" => "7",
 );
 
-// r[verify mimas.record.separator]
+// r[verify lina.record.separator]
 test_run!(
     named_literals_take_colons_too,
     PT,
@@ -79,7 +79,7 @@ test_run!(
     "{ a: 1, b : 2 }[\"a\"]!" => "1",
 );
 
-// r[verify mimas.record.context]
+// r[verify lina.record.context]
 test_fail!(
     record_mistakes_are_compile_errors,
     // mixed values and no struct to fill
@@ -92,7 +92,7 @@ test_fail!(
     "struct Item { qty: lb } let i: Item = { qty: 2usd };",
 );
 
-// r[verify mimas.record.const]
+// r[verify lina.record.const]
 test_run!(
     records_fold_in_consts,
     "struct V { x: float, y: float }

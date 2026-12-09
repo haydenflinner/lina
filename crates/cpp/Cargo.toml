@@ -1,5 +1,5 @@
 [package]
-name = "mimas-cpp"
+name = "lina-cpp"
 version = "0.1.0"
 edition = "2024"
 description = "C++ frontend for mimas: parses a C++ subset with tree-sitter and emits mimas source."
@@ -18,6 +18,6 @@ arborium-cpp = "2"
 thiserror.workspace = true
 
 [dev-dependencies]
-mimas = { path = "../mimas" }
-vm = { package = "mimas-vm", path = "../vm" }
-library = { package = "mimas-library", path = "../library" }
+lina = { path = "../lina" }
+vm = { package = "lina-vm", path = "../vm" }
+library = { package = "lina-library", path = "../library" }

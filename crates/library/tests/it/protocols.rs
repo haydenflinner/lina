@@ -16,7 +16,7 @@ impl Ord for V { fn cmp(self, o: V) -> int { self.n - o.n } }
 let bag = Bag { xs = [3, 1, 2] };";
 
 test_run!(
-    // r[verify mimas.protocol.iter]
+    // r[verify lina.protocol.iter]
     a_user_type_iterates_in_for,
     BAG,
     "for x in bag collect x * 10" => "[30, 10, 20]",
@@ -24,7 +24,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.protocol.show]
+    // r[verify lina.protocol.show]
     a_user_type_writes_itself,
     BAG,
     "f\"p = {P { x = 1, y = 2 }}\"" => "\"p = <1,2>\"",
@@ -32,7 +32,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.protocol.ord]
+    // r[verify lina.protocol.ord]
     a_user_type_compares_through_cmp,
     BAG,
     "V { n = 1 } < V { n = 2 }" => "true",
@@ -46,7 +46,7 @@ test_run!(
 );
 
 #[test]
-// r[verify mimas.protocol.show]
+// r[verify lina.protocol.show]
 fn print_calls_show() {
     use std::{cell::RefCell, rc::Rc};
     let src = format!("{BAG}\nprint(P {{ x = 1, y = 2 }})\nprint(V {{ n = 3 }})\n");
@@ -60,7 +60,7 @@ fn print_calls_show() {
 }
 
 test_run!(
-    // r[verify mimas.tuple.ord]
+    // r[verify lina.tuple.ord]
     // C11: tuples order lexicographically, slot by slot
     tuples_compare,
     "struct V { n: int }\nimpl Ord for V { fn cmp(self, o: V) -> int { self.n - o.n } }",

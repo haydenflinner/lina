@@ -1,7 +1,7 @@
 //! A very basic game loop used to demonstrate how to use Fixtures and FreezeCells.
 
-use mimas::{
-    mimas,
+use lina::{
+    lina,
     vm::{
         Ctx,
         freeze::{Freeze, FreezeCell},
@@ -30,7 +30,7 @@ impl<'gc> GameCtx<'gc> for Ctx<'gc> {
 }
 
 /// Here mimas can reach into the true Game and update the score.
-#[mimas(game)]
+#[lina(game)]
 fn add_score(ctx: Ctx, n: i64) -> i64 {
     ctx.game(|g| {
         g.score += n;
@@ -48,7 +48,7 @@ fn update() {
 
 fn main() {
     let mut game = Game { score: 0 };
-    let mut vm = mimas::compile_source(SOURCE).unwrap();
+    let mut vm = lina::compile_source(SOURCE).unwrap();
     vm.run().unwrap();
 
     let game_cell = vm.fixture::<GameCell>();

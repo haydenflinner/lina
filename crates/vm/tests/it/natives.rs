@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use vm::{Captured, Ctx, MimasEnum, MimasStruct, Ty, Vm, conversion::Raisable};
+use vm::{Captured, Ctx, LinaEnum, LinaStruct, Ty, Vm, conversion::Raisable};
 
 #[track_caller]
 fn run_with(installer: impl FnOnce(&mut vm::api::Api<'_, '_>), source: &str) -> Captured {
@@ -100,17 +100,17 @@ fn parse_int(_ctx: Ctx<'_>, s: String) -> Raisable<i64> {
     s.parse::<i64>().map_err(|e| e.to_string()).into()
 }
 
-#[derive(MimasStruct, Clone, PartialEq, Debug)]
+#[derive(LinaStruct, Clone, PartialEq, Debug)]
 struct Vec2 {
     x: f64,
     y: f64,
 }
-#[derive(MimasStruct, Clone, PartialEq, Debug)]
+#[derive(LinaStruct, Clone, PartialEq, Debug)]
 struct Pair(i64, i64);
-#[derive(MimasStruct, Clone, PartialEq, Debug)]
+#[derive(LinaStruct, Clone, PartialEq, Debug)]
 struct Tag;
 
-#[derive(MimasEnum, Clone, PartialEq, Debug)]
+#[derive(LinaEnum, Clone, PartialEq, Debug)]
 enum Dir {
     North,
     South,
@@ -118,7 +118,7 @@ enum Dir {
     Vec { dx: i64, dy: i64 },
 }
 
-#[derive(MimasEnum, Clone, PartialEq, Debug)]
+#[derive(LinaEnum, Clone, PartialEq, Debug)]
 enum Tree {
     Leaf(i64),
     Branch(Vec<Tree>),
@@ -331,7 +331,7 @@ fn mod_double(_ctx: Ctx<'_>, n: i64) -> i64 {
     n * 2
 }
 
-#[derive(MimasStruct, Clone, PartialEq, Debug)]
+#[derive(LinaStruct, Clone, PartialEq, Debug)]
 struct Widget {
     id: i64,
 }
@@ -363,7 +363,7 @@ native_tests! { install_module;
         "let TEST_VALUE = widget_id(gadget::make_widget(7));" => Captured::Int(7)
 }
 
-#[derive(MimasEnum, Clone, PartialEq, Debug)]
+#[derive(LinaEnum, Clone, PartialEq, Debug)]
 enum Shape {
     Circle(f64),
     Rect { w: f64, h: f64 },

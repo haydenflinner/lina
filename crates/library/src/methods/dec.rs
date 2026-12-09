@@ -1,5 +1,5 @@
 //! `dec`'s methods, and the `to_dec` conversions into it (docs/decimal.md).
-//! r[impl mimas.dec]
+//! r[impl lina.dec]
 use macros::native;
 use shared::dec::{Dec, DecError};
 use vm::{RtErr, api::Api, conversion::{DecTy, Raisable}};
@@ -60,7 +60,7 @@ fn float_to_dec(f: f64) -> Result<Dec, RtErr> {
 
 #[native]
 /// The decimal this text writes (`"3.50"`, `"-12"`, `"1.5e3"`), or `null`
-/// when it isn't one, as `str.to_int` answers. r[impl mimas.str.parse-option]
+/// when it isn't one, as `str.to_int` answers. r[impl lina.str.parse-option]
 fn str_to_dec(s: String) -> Option<Dec> {
     s.trim().parse::<Dec>().ok()
 }

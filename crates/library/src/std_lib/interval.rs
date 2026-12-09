@@ -28,12 +28,12 @@
 //! worst *independently*, and it can't see that the same estimate used
 //! twice (`x - x`) cancels. For a tighter picture, sample.
 
-use macros::{MimasStruct, native};
-use vm::conversion::MimasType;
+use macros::{LinaStruct, native};
+use vm::conversion::LinaType;
 use vm::{BinOp, Ctx, RtErr, RtResult, UnaryOp, Val, api::Api};
 
-/// r[impl mimas.interval.type] r[impl mimas.interval.ctors]
-#[derive(Debug, Clone, Copy, MimasStruct)]
+/// r[impl lina.interval.type] r[impl lina.interval.ctors]
+#[derive(Debug, Clone, Copy, LinaStruct)]
 pub struct Interval {
     pub lo: f64,
     pub mid: f64,
@@ -308,7 +308,7 @@ mod iv {
 
     /// `x.sample(u)` — a draw from the triangular distribution (`u` in 0..1).
     #[native]
-    /// r[impl mimas.interval.sample]
+    /// r[impl lina.interval.sample]
     pub fn sample<'gc>(_ctx: Ctx<'gc>, x: Interval, u: f64) -> f64 {
         x.sample(u)
     }
@@ -381,7 +381,7 @@ mod iv {
 
     /// Infix `a <op> b` where either side is an interval and the other an
     /// interval or a plain number.
-    /// r[impl mimas.interval.arith] r[impl mimas.interval.order]
+    /// r[impl lina.interval.arith] r[impl lina.interval.order]
     pub fn bin<'gc>(ctx: Ctx<'gc>, a: Val<'gc>, b: Val<'gc>, op: BinOp) -> RtResult<Val<'gc>> {
         // Scaling an Interval by a `Percent` (`iv * 10%` or `10% * iv`):
         // only multiplication is valid — adding/comparing a ratio to an

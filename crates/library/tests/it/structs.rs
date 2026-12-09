@@ -2,7 +2,7 @@ use crate::test_runner;
 
 // `Foo { x }` is field punning — `Foo { x = x }` — and mixes with explicit fields
 test_run!(
-    // r[verify mimas.struct.shorthand]
+    // r[verify lina.struct.shorthand]
     struct_field_punning,
     "struct W { x: int, y: int }
      let x = 1;
@@ -27,7 +27,7 @@ test_fail!(
 // read-only all the way down (`mimas.const.frozen`). Code that wants to change
 // one takes a copy with `deep_clone`, and the constant stays as it is.
 test_run!(
-    // r[verify mimas.const.variant]
+    // r[verify lina.const.variant]
     const_array_of_struct_consts,
     "struct Dir { dx: float, dy: float }
      const RIGHT = Dir { dx = 1.0, dy = 0.0 };
@@ -49,7 +49,7 @@ test_run!(
 // `Vec2 { x = 1.0, y = 0.0 }` struct literal spelled as a call. Bare and
 // inside a const array (one frozen value, like a struct const).
 test_run!(
-    // r[verify mimas.const.ctor]
+    // r[verify lina.const.ctor]
     const_holds_a_ctor_call,
     "use std::math::{Vec2, Vec3};
      const ORIGIN = Vec2::new(0.0, 0.0);
@@ -81,7 +81,7 @@ test_fail!(
 // and the tail expr is the value. Field access on a literal struct and
 // defaults work too.
 test_run!(
-    // r[verify mimas.const.eval]
+    // r[verify lina.const.eval]
     const_calls_a_folding_fn,
     "fn sq(x: int) -> int { x * x }
      fn area(w: int, h: int) -> int { let s = w * h; s }
@@ -106,7 +106,7 @@ test_run!(
 
 // A method folds the same way — the dot-call's receiver is `self`'s literal.
 test_run!(
-    // r[verify mimas.const.eval]
+    // r[verify lina.const.eval]
     const_calls_a_folding_method,
     "struct V { x: float, y: float }
      impl V {
@@ -134,7 +134,7 @@ test_fail!(
 
 // a pure body that folding can't run (an assignment, a `return`, recursion)
 // is computed once before the program runs instead
-// r[verify mimas.const.computed]
+// r[verify lina.const.computed]
 test_run!(
     pure_non_folding_calls_are_computed,
     "fn f(x: int) -> int { x = x + 1; x } const A = f(1);
@@ -150,7 +150,7 @@ test_run!(
 // calls whichever implementer's `inv` the value turns out to be, at
 // runtime -- the same dispatch `x.inv()` through the pact gets.
 test_run!(
-    // r[verify mimas.pact.operator]
+    // r[verify lina.pact.operator]
     unary_operator_through_a_pact,
     "struct Dial { lo: float, hi: float }
      impl Opp for Dial { fn inv(self) -> Dial { Dial { lo = self.hi, hi = self.lo } } }
@@ -172,8 +172,8 @@ test_run!(
 // an ordinary name anywhere a type name and `{` don't follow it, and a
 // unit variant prints as its bare name.
 test_run!(
-    // r[verify mimas.opp.decl]
-    // r[verify mimas.opp.builtin]
+    // r[verify lina.opp.decl]
+    // r[verify lina.opp.builtin]
     opp_declares_a_dichotomy,
     "opp Sky { Sun, Moon }
      opp Hand { Left, Right }
@@ -188,7 +188,7 @@ test_run!(
     "match !Sky::Moon { Sky::Sun => 1, Sky::Moon => 2 }" => "1",
     "f\"{!Sky::Sun}\"" => "\"Sky::Moon\"",
     "opp + 1" => "4",
-    // r[verify mimas.opp.builtin]
+    // r[verify lina.opp.builtin]
     // the built-in pairs every program has
     "!BigSmall::Big == BigSmall::Small && !PosNeg::Neg == PosNeg::Pos" => "true",
     "!DayNight::Day == DayNight::Night && !LightDark::Light == LightDark::Dark" => "true",
@@ -199,8 +199,8 @@ test_run!(
 // Std's operations on the built-in opps, and the mirror law each obeys:
 // flipping the opp is reversing the result.
 test_run!(
-    // r[verify mimas.std.order-rank]
-    // r[verify mimas.std.side-pad]
+    // r[verify lina.std.order-rank]
+    // r[verify lina.std.side-pad]
     builtin_opp_operations_mirror,
     "fn rev<T>(xs: [T]) -> [T] {
          let out: [T] = [];
@@ -222,7 +222,7 @@ test_run!(
 // each use, like any struct const), and a const array may hold variants.
 // A tuple variant's constructor is a fn, not a value -- still rejected.
 test_run!(
-    // r[verify mimas.const.variant]
+    // r[verify lina.const.variant]
     unit_variant_consts,
     "opp Team { Blue, Red }
      enum Shape { Dot, Box(int) }
@@ -239,7 +239,7 @@ test_run!(
 // bool go wherever an `Opp` is expected -- through the same runtime dispatch
 // as an enum -- while `!b` stays the built-in op.
 test_run!(
-    // r[verify mimas.opp.builtin]
+    // r[verify lina.opp.builtin]
     bool_is_an_opp,
     "opp Sky { Sun, Moon }
      fn involutive(x: Opp) -> bool { !(!x) == x }
@@ -258,8 +258,8 @@ test_run!(
 // targeted error. A number serves static flips only: it doesn't travel as an
 // `Opp`-typed value (that dispatch tests the value's kind at runtime).
 test_run!(
-    // r[verify mimas.space.decl]
-    // r[verify mimas.opp.number]
+    // r[verify lina.space.decl]
+    // r[verify lina.opp.number]
     space_flips_every_axis,
     "opp Hand { Left, Right }
      opp Grip { Lib, Auth }
@@ -275,8 +275,8 @@ test_run!(
     "!(!f) == f" => "true",
 );
 
-// r[verify mimas.space.axes]
-// r[verify mimas.opp.number]
+// r[verify lina.space.axes]
+// r[verify lina.opp.number]
 #[test]
 fn space_fields_must_be_axes() {
     let reject = |src: &str, needle: &str| {
@@ -295,8 +295,8 @@ fn space_fields_must_be_axes() {
     reject("space Empty {}", "a `space` needs at least one axis");
 }
 
-// r[verify mimas.opp.number]
-// r[verify mimas.pact.primitive]
+// r[verify lina.opp.number]
+// r[verify lina.pact.primitive]
 // a number goes where an `Opp` is expected too: the chain tests the value's
 // kind at run time and its flip is negation
 test_run!(
@@ -308,7 +308,7 @@ test_run!(
     "involutive(1.5) && involutive(-4)" => "true",
 );
 
-// r[verify mimas.struct.update]
+// r[verify lina.struct.update]
 // `S { f = v, ..base }`: the listed fields change, the rest are read from
 // `base` once; the base must be the same struct, and an enum variant's
 // fields can't be filled this way.
@@ -364,7 +364,7 @@ test_run!(
 // lives in the callee's header as a bytecode constant, so one that would
 // allocate (a struct, a dict) is a compile error, not an internal one.
 test_run!(
-    // r[verify mimas.fn.default-const]
+    // r[verify lina.fn.default-const]
     default_param_names_a_const,
     "const K = 5;
      fn f(a: int = K) -> int { a }
@@ -381,7 +381,7 @@ test_run!(
     "n()" => "2",
 );
 test_fail!(
-    // r[verify mimas.fn.default-const]
+    // r[verify lina.fn.default-const]
     default_param_cannot_allocate,
     "struct P { x: float, y: float }
      fn h(p: P = P { x = 0.0, y = 0.0 }) -> float { p.x }",

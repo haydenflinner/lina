@@ -30,7 +30,7 @@ const MAX_INLINE_INSTS: usize = 160;
 const MAX_CALLER_INSTS: usize = 4096;
 
 pub(crate) fn enabled() -> bool {
-    std::env::var("MIMAS_OPT").map_or(true, |v| v != "0")
+    std::env::var("LINA_OPT").or_else(|_| std::env::var("MIMAS_OPT")).map_or(true, |v| v != "0")
 }
 
 /// Time per pass, for `MIMAS_COMPILE_TIMING=1` (stderr). Never reads the
@@ -51,7 +51,7 @@ pub(crate) struct OptTimes {
 impl OptTimes {
     pub(crate) fn new() -> Self {
         OptTimes {
-            on: std::env::var_os("MIMAS_COMPILE_TIMING").is_some(),
+            on: std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).is_some(),
             checkpoint: std::cell::Cell::new(None),
             ..Default::default()
         }
@@ -92,7 +92,7 @@ pub(crate) struct Global {
 
 /// `MIMAS_SSA=0` keeps the slot form (an A/B for the lanes' cost model).
 pub(crate) fn ssa_enabled() -> bool {
-    !std::env::var("MIMAS_SSA").is_ok_and(|v| v == "0")
+    !std::env::var("LINA_SSA").or_else(|_| std::env::var("MIMAS_SSA")).is_ok_and(|v| v == "0")
 }
 
 /// The whole-program half of the optimizer: self tail calls, inlining
@@ -339,7 +339,7 @@ thread_local! {
 }
 
 fn checkpoint_env_enabled() -> bool {
-    !std::env::var("MIMAS_CHECKPOINT").is_ok_and(|v| v == "0")
+    !std::env::var("LINA_CHECKPOINT").or_else(|_| std::env::var("MIMAS_CHECKPOINT")).is_ok_and(|v| v == "0")
 }
 
 /// Implementer sets are a whole-program input to every runtime dispatch a
@@ -2115,7 +2115,7 @@ fn split_struct_phis(
     // a root that does not qualify (most of them) changes nothing, and the
     // next root reuses them. Rebuilding them for every phi made this pass
     // O(phis × instructions): 10.6 s of a 10.8 s compile on wost-kit.
-    // r[impl mimas.opt.linear]
+    // r[impl lina.opt.linear]
     let mut scans: Option<(HashMap<InstId, Vec<InstId>>, HashSet<InstId>)> = None;
     let mut volatile_scan: Option<HashSet<InstId>> = None;
     let mut dirty = false;
@@ -2572,7 +2572,7 @@ pub(crate) fn value_adts(ir: &Ir, mutating: &HashSet<NativeId>) -> HashSet<AdtId
         }
     }
     if let Some(why) = unknown {
-        if std::env::var("MIMAS_DUMP_OPT").is_ok_and(|v| v == "1") {
+        if std::env::var("LINA_DUMP_OPT").or_else(|_| std::env::var("MIMAS_DUMP_OPT")).is_ok_and(|v| v == "1") {
             eprintln!("value types off: {why}");
         }
         return HashSet::new();

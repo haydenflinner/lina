@@ -8,7 +8,7 @@ use crate::{
 
 /// `type Vehicle = Car | Truck | Bike;` -- a second name for a type, declared at
 /// the top level. Visibility lives on the wrapping [Item]
-/// (r[impl mimas.union.alias] r[impl mimas.union.alias.generic]).
+/// (r[impl lina.union.alias] r[impl lina.union.alias.generic]).
 #[derive(Debug, PartialEq, Clone)]
 pub struct TypeAlias {
     pub name: Ident,

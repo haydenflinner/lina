@@ -11,7 +11,7 @@
 //! even. Comparison and equality are numeric, so `1.0 == 1.00`. A `dec`
 //! keeps the scale it was written with (`3.50` shows as `3.50`), and a sum
 //! keeps the larger scale, as a ledger does.
-//! r[impl mimas.dec]
+//! r[impl lina.dec]
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -124,7 +124,7 @@ impl Dec {
     /// and stays exact; a damping loop (`v * 0.9` each frame) or a small
     /// step added to a large position rounds where it used to fail.
     /// Only a magnitude past about 10^127 is still an error.
-    // r[impl mimas.dec.rounding]
+    // r[impl lina.dec.rounding]
     fn from_wide_rounded(c: i128, e: i32) -> Result<Dec, DecError> {
         if let Ok(d) = Dec::from_wide_exact(c, e) {
             return Ok(d);
@@ -419,7 +419,7 @@ mod tests {
         s.parse().unwrap()
     }
 
-    // r[verify mimas.dec]
+    // r[verify lina.dec]
     #[test]
     fn sums_are_exact_and_keep_the_written_scale() {
         assert_eq!(d("0.1").add(d("0.2")).unwrap(), d("0.3"));
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(set.len(), 1);
     }
 
-    // r[verify mimas.dec.rounding]
+    // r[verify lina.dec.rounding]
     #[test]
     fn a_result_past_sixteen_digits_rounds_half_even() {
         let big = d("36028797018963967");

@@ -1,7 +1,7 @@
 use crate::test_runner;
 
 // `a ≈ b` (typed `~=`): approximate equality through the std `Approx`
-// pact. `==` stays exact. r[verify mimas.op.approx]
+// pact. `==` stays exact. r[verify lina.op.approx]
 
 test_run!(
     approx_allows_for_rounding_and_eq_stays_exact,
@@ -24,7 +24,7 @@ fn a_failing_approx_assert_names_both_values() {
 }
 
 // `sum` (free and method) and `avg` compensate for rounding, as Python's
-// `sum` does. r[verify mimas.agg.compensated]
+// `sum` does. r[verify lina.agg.compensated]
 test_run!(
     float_sums_are_compensated,
     "sum([0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]) == 1.0" => "true",
@@ -59,7 +59,7 @@ fn a_failing_check_line_says_its_units() {
 
 // A `dec` carries a unit, held in the page's unit so it stays exact:
 // a price per pound times pounds, a wage per hour times hours.
-// r[verify mimas.dec.units]
+// r[verify lina.dec.units]
 test_run!(
     dec_quantities_stay_exact,
     "let price: dec<usd/lb> = 1.10usd/lb\nlet qty: dec<lb> = 12lb\nlet wage: dec<usd/h> = 25usd/h\nlet per_kg: dec<usd/kg> = 2.00usd/kg",
@@ -78,7 +78,7 @@ fn a_dec_quantity_and_a_float_quantity_dont_mix() {
 }
 
 // A `dec` literal too wide for 16 digits is a compile error, not a silent
-// 0 (2^55) or a number rounded through a float. r[verify mimas.dec.literal]
+// 0 (2^55) or a number rounded through a float. r[verify lina.dec.literal]
 #[test]
 fn a_dec_literal_that_does_not_fit_is_an_error() {
     for src in ["let b: dec = 36028797018963968\nb", "let c: dec = 99999999999999999.5\nc"] {
@@ -89,7 +89,7 @@ fn a_dec_literal_that_does_not_fit_is_an_error() {
 }
 
 // `#1.10` is an exact decimal wherever it stands, so a float line and its
-// exact twin differ by one character. r[verify mimas.dec.exact-literal]
+// exact twin differ by one character. r[verify lina.dec.exact-literal]
 test_run!(
     a_hash_literal_is_exact,
     "0.1 + 0.2 == 0.3" => "false",

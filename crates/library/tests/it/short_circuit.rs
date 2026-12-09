@@ -33,9 +33,9 @@ test_run!(
     "log.len()" => "1",
 );
 
-// r[verify mimas.generator.decl]
-// r[verify mimas.generator.pull]
-// r[verify mimas.generator.end]
+// r[verify lina.generator.decl]
+// r[verify lina.generator.pull]
+// r[verify lina.generator.end]
 test_run!(
     generator_is_lazy_and_resumable,
     "subscript count(log: [int]) -> int {
@@ -57,7 +57,7 @@ test_run!(
     "exhausted" => "null",
 );
 
-// r[verify mimas.generator.for]
+// r[verify lina.generator.for]
 test_run!(
     generator_break_keeps_cursor,
     "subscript naturals() -> int { let i = 0; loop { yield i; i += 1; } }
@@ -88,7 +88,7 @@ test_fail!(
     "subscript bad() -> int { let f = || { yield 1; }; }",
 );
 
-// r[verify mimas.generator.snapshot]
+// r[verify lina.generator.snapshot]
 #[test]
 fn generator_snapshot_replays_suspended_locals() {
     let mut vm = vm::Vm::execute(
@@ -105,7 +105,7 @@ fn generator_snapshot_replays_suspended_locals() {
     assert_eq!(vm.call_fn_result("next").unwrap().to_string(), "1");
 }
 
-// r[verify mimas.generator.budget]
+// r[verify lina.generator.budget]
 #[test]
 fn generator_shares_the_callers_fuel() {
     let mut vm = vm::Vm::compile(
@@ -192,7 +192,7 @@ test_run!(
     "xs" => "[0.25]",
 );
 
-// r[verify mimas.stmt.double-pipe]
+// r[verify lina.stmt.double-pipe]
 test_run!(
     leading_double_pipe_evaluates_and_short_circuits,
     "let log: [int] = [];
@@ -220,7 +220,7 @@ test_run!(
     "log.len()" => "1",
 );
 
-// r[verify mimas.stmt.double-pipe]
+// r[verify lina.stmt.double-pipe]
 test_run!(
     leading_double_pipe_in_conditions_and_checks,
     "let chosen = if false
@@ -234,7 +234,7 @@ test_run!(
     "n" => "2",
 );
 
-// r[verify mimas.stmt.double-pipe]
+// r[verify lina.stmt.double-pipe]
 test_run!(
     zero_argument_closures_keep_their_spelling,
     "fn make() -> () -> int { || 7 }
@@ -261,7 +261,7 @@ test_run!(
 // A line that starts `|| {` or `|| ->` opens a closure, never the right
 // side of an OR (combo C17, x03b): the closure is a statement of its own,
 // or the value a body ends with.
-// r[verify mimas.stmt.double-pipe]
+// r[verify lina.stmt.double-pipe]
 test_run!(
     a_line_starting_with_a_closure_body_is_a_closure,
     "let i = 0

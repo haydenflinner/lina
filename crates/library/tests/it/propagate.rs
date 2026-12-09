@@ -35,7 +35,7 @@ fn steps(d: {int}) -> [str]? {
     [f\"{a}\", f\"{b}\"]
 }";
 
-// r[verify mimas.propagate]
+// r[verify lina.propagate]
 test_run!(
     propagate_returns_early,
     FNS,
@@ -69,7 +69,7 @@ test_run!(
     "doubled(\"x\") absolve |e| { 0 } == 14" => "true",
 );
 
-// r[verify mimas.propagate]
+// r[verify lina.propagate]
 test_run!(
     propagate_in_closures,
     // an annotated closure returns from itself, not from the function around it
@@ -90,7 +90,7 @@ test_run!(
     "plus_one({ r: 3 })" => "null",
 );
 
-// r[verify mimas.propagate.where]
+// r[verify lina.propagate.where]
 test_fail!(
     propagate_needs_somewhere_to_go,
     // no function to return from

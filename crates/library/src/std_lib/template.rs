@@ -18,17 +18,17 @@ use macros::native;
 use shared::{Len, Ty};
 use vm::{
     BinOp, Ctx, Fields, Instance, RtErr, RtResult, Val,
-    adt::{ApiAdtDescriptor, ApiVariantShape, InstanceOf, MimasAdt},
+    adt::{ApiAdtDescriptor, ApiVariantShape, InstanceOf, LinaAdt},
     anon,
     api::Api,
-    conversion::{MimasType, TypeError},
+    conversion::{LinaType, TypeError},
 };
 
 /// One interpolation hole `{expr}` inside a `Template`: the source expression
 /// text and the live, unformatted Mimas value.
 pub struct HoleTy;
 
-impl MimasAdt for HoleTy {
+impl LinaAdt for HoleTy {
     fn descriptor(_reg: &Registry) -> ApiAdtDescriptor {
         ApiAdtDescriptor {
             name: "Hole",
@@ -47,8 +47,8 @@ impl MimasAdt for HoleTy {
     }
 }
 
-impl<'gc> MimasType<'gc> for HoleTy {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for HoleTy {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<HoleTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -67,10 +67,10 @@ impl<'gc> MimasType<'gc> for HoleTy {
 
 /// Cleavable interpolated template (`t"..."`) holding interleaved static text
 /// chunks (`strings`, always `holes.len() + 1`) and live values (`holes`).
-/// r[impl mimas.str.template]
+/// r[impl lina.str.template]
 pub struct TemplateTy;
 
-impl MimasAdt for TemplateTy {
+impl LinaAdt for TemplateTy {
     fn descriptor(reg: &Registry) -> ApiAdtDescriptor {
         let hole_ty = reg
             .get::<HoleTy>()
@@ -93,8 +93,8 @@ impl MimasAdt for TemplateTy {
     }
 }
 
-impl<'gc> MimasType<'gc> for TemplateTy {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for TemplateTy {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<TemplateTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {

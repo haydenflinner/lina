@@ -1,7 +1,7 @@
 //! `emit_waffle_ir` smoke test: scalar-heavy source must emit valid wasm.
 
-use mimas::vm::Vm;
-use mimas_wasmgen::{Opts, wfull::emit_waffle_ir};
+use lina::vm::Vm;
+use lina_wasmgen::{Opts, wfull::emit_waffle_ir};
 
 const SRC: &str = r#"
 fn fib(n: int) -> int {
@@ -47,7 +47,7 @@ let r = fib(10) + sum(20) + wh(30) + sw(2) + fl(3.5).to_int();
 #[test]
 fn emits_valid_wasm() {
     let (_program, ir, _s) =
-        Vm::compile_parts_ir(&[("<t>", SRC)], |api| mimas::library::std(api)).expect("compile");
+        Vm::compile_parts_ir(&[("<t>", SRC)], |api| lina::library::std(api)).expect("compile");
     let w = emit_waffle_ir(&ir, &_program.strs, &Opts::default(), None, None, 0, 0)
         .expect("emit_waffle_ir");
     assert!(
@@ -66,7 +66,7 @@ fn emits_valid_wasm() {
 /// `__sorted_by`, the `__stream_*` family) test a value's primitive kind
 /// with `IsInstance`, and a wasm word does not carry that kind, so those
 /// bodies stay on the VM.
-fn own_skips(program: &compile::Program, w: &mimas_wasmgen::Wasmgen, names: &[&str]) -> Vec<String> {
+fn own_skips(program: &compile::Program, w: &lina_wasmgen::Wasmgen, names: &[&str]) -> Vec<String> {
     let mut own: Vec<(usize, String)> = program
         .root
         .functions
@@ -124,7 +124,7 @@ fn dbl(n: int) -> int {
 #[test]
 fn heap_ops_emit_valid_wasm() {
     let (_program, ir, _s) =
-        Vm::compile_parts_ir(&[("<t>", HEAP_SRC)], |api| mimas::library::std(api))
+        Vm::compile_parts_ir(&[("<t>", HEAP_SRC)], |api| lina::library::std(api))
             .expect("compile");
     let w = emit_waffle_ir(&ir, &_program.strs, &Opts::default(), None, None, 0, 0)
         .expect("emit_waffle_ir");
@@ -160,7 +160,7 @@ fn items_sum() -> int {
 #[test]
 fn entry_ops_emit_valid_wasm() {
     let (_program, ir, _s) =
-        Vm::compile_parts_ir(&[("<t>", ENTRY_SRC)], |api| mimas::library::std(api))
+        Vm::compile_parts_ir(&[("<t>", ENTRY_SRC)], |api| lina::library::std(api))
             .expect("compile");
     let w = emit_waffle_ir(&ir, &_program.strs, &Opts::default(), None, None, 0, 0)
         .expect("emit_waffle_ir");
@@ -177,14 +177,14 @@ fn run_echoes(src: &str) -> Vec<f64> {
 }
 
 /// [`run_echoes`], optionally with the hosts' inline math table
-/// ([`mimas_wasmgen::math_op`]). A trap comes back as `Err`. Every other
+/// ([`lina_wasmgen::math_op`]). A trap comes back as `Err`. Every other
 /// import is a stub that returns 0, so a math native that is not inlined
 /// echoes 0, not its value.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_echoes_with(src: &str, inline_math: bool) -> Result<Vec<f64>, String> {
     use std::sync::{Arc, Mutex};
     use wasmtime::{Engine, Global, Linker, Module, Store, Val, ValType};
-    let lib = Vm::new().install_library(mimas::library::std);
+    let lib = Vm::new().install_library(lina::library::std);
     let echo_id = lib
         .natives()
         .find_map(|(id, e)| match e {
@@ -192,16 +192,16 @@ fn run_echoes_with(src: &str, inline_math: bool) -> Result<Vec<f64>, String> {
             _ => None,
         })
         .expect("echo native");
-    let mut math = mimas_wasmgen::MathNatives::new();
+    let mut math = lina_wasmgen::MathNatives::new();
     for (id, e) in lib.natives() {
         if let api::ApiEntry::Method(m) = e {
-            if let Some(op) = mimas_wasmgen::math_op(&format!("{}::{}", m.recv_ty, m.name)) {
+            if let Some(op) = lina_wasmgen::math_op(&format!("{}::{}", m.recv_ty, m.name)) {
                 math.insert(id.index() as u32, op);
             }
         }
     }
     let math = inline_math.then_some(&math);
-    let (program, ir, _s) = Vm::compile_parts_ir(&[("<t>", src)], mimas::library::std).expect("compile");
+    let (program, ir, _s) = Vm::compile_parts_ir(&[("<t>", src)], lina::library::std).expect("compile");
     let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, math, 0, 0).expect("emit");
     assert!(!w.skipped.iter().any(|s| s.body == 0), "{:?}", w.skipped);
     let engine = Engine::default();
@@ -318,7 +318,7 @@ fn warm_cache_sum(n: int) -> float {
 "#;
     let emit = || {
         let (program, ir, _s) =
-            Vm::compile_parts_ir(&[("<warm>", src)], |api| mimas::library::std(api)).expect("compile");
+            Vm::compile_parts_ir(&[("<warm>", src)], |api| lina::library::std(api)).expect("compile");
         emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0)
             .expect("emit_waffle_ir")
             .bytes

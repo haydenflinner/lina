@@ -120,7 +120,7 @@ impl Ir {
                         // it, the way a bare expression shows its value. A `let` in a test
                         // body echoes at any depth instead — the rerun of a failed check
                         // tapes every statement it ran.
-                        // r[impl mimas.echo.let]
+                        // r[impl lina.echo.let]
                         // r[impl check.tape]
                         if ir.inlined_depth == 0
                             && (ir.current_body == crate::ir::BodyId::ZERO && ir.stmt_depth == 1
@@ -285,7 +285,7 @@ impl Ir {
                 // the result of this emit is tossed out beyond whatever knock on effects it did --
                 // nothing can consume it. At the top level it first goes to `echo`, the
                 // stdlib native that records it for a host (off unless the host asks):
-                // a notebook's cell shows its last expression. r[impl mimas.echo]
+                // a notebook's cell shows its last expression. r[impl lina.echo]
                 let value = expr.lower(ir);
                 // r[impl check.tape]
                 if ir.inlined_depth == 0
@@ -319,7 +319,7 @@ impl Ir {
         self.current_body_mut().params = params.clone();
         self.emit_entry_checks(parameters, &params, wheres);
         // a param in a capture cell moves into a fresh cell before the body runs
-        // r[impl mimas.closure.capture-cell]
+        // r[impl lina.closure.capture-cell]
         for (b, &local) in parameters.iter().zip(&params) {
             if let Some(dec) = self.try_node_dec(b.left.id())
                 && self.is_cell(dec)
@@ -342,7 +342,7 @@ impl Ir {
 
     /// Lower any active non-discharged `ensures` postconditions against return `value`,
     /// storing `value` into the synthetic `result` local and trapping on failure.
-    // r[impl mimas.contract.ensures]
+    // r[impl lina.contract.ensures]
     pub(crate) fn emit_return_ensures(&mut self, value: InstId) {
         let Some(active) = self.active_ensures.clone() else {
             return;
@@ -512,7 +512,7 @@ impl Ir {
                 }
                 Some(())
             }
-            // `let P { x, y = b } = p` (C10) r[impl mimas.struct.let-pattern]
+            // `let P { x, y = b } = p` (C10) r[impl lina.struct.let-pattern]
             PatKind::Struct(head, fields) => {
                 let adt = match ir.resolutions.node_ty(&head.id()) {
                     Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) => *adt,
@@ -686,7 +686,7 @@ impl Emit for Access {
             }
             Access::Square { left, key, kind } => {
                 // `s[i]` on a struct that declares `fn index(self, i)`: that method
-                // r[impl mimas.op.index]
+                // r[impl lina.op.index]
                 if let Some(&d) = ir.resolutions.op_decs.get(&id) {
                     let left = left.lower(ir)?;
                     let key = key.lower(ir)?;
@@ -703,7 +703,7 @@ impl Emit for Access {
                 let left = left.lower(ir)?;
                 let mut key = key.lower(ir)?;
                 // `xs[0↑]`, `xs[0←]`: the index counts from the far edge
-                // (r[impl mimas.index.arrow])
+                // (r[impl lina.index.arrow])
                 if ir.resolutions.index_from_end.contains(&id) {
                     let len = ir.current().len(left);
                     let one = ir.current().constant(Constant::Int(1));
@@ -1242,7 +1242,7 @@ impl Emit for Call {
                 args.push(arg.value.lower(ir)?);
             }
             // a named-field struct: the arguments ran in source order, the
-            // instance takes them in field order (r[impl mimas.struct.positional])
+            // instance takes them in field order (r[impl lina.struct.positional])
             if let Some(slots) = ir.resolutions.ctor_slots.get(&id).cloned() {
                 let mut fields = vec![None; slots.len()];
                 for (arg, slot) in args.into_iter().zip(slots) {
@@ -1289,7 +1289,7 @@ impl Emit for Call {
             }
 
             // a union receiver whose members share one pact method likewise
-            // has no single concrete callee. r[impl mimas.union.method] dispatch over the shared pact at
+            // has no single concrete callee. r[impl lina.union.method] dispatch over the shared pact at
             // runtime; the union type has already bounded the receiver.
             if let Some(dispatch) = ir.resolutions.union_method_calls.get(&id).cloned() {
                 return emit_pact_dispatch(
@@ -1307,7 +1307,7 @@ impl Emit for Call {
             // so default methods dispatch here for free.
             // `self` inside a default body counts too: one implementer, decided at runtime
             // a bounded type param (`x: T` under `<T: Draw>`) dispatches the same way:
-            // its bounds are the pacts to search r[impl mimas.generic.bound]
+            // its bounds are the pacts to search r[impl lina.generic.bound]
             let pact_pids = ir
                 .resolutions
                 .node_ty(&left.id())
@@ -1322,7 +1322,7 @@ impl Emit for Call {
             if let Some(pids) = pact_pids {
                 let ident = right.as_ident().expect("method name is an ident");
                 // the solver noted the member it chose — an overload's key
-                // (`mul#1`) differs from the name written r[impl mimas.pact.overload]
+                // (`mul#1`) differs from the name written r[impl lina.pact.overload]
                 let method = ir
                     .resolutions
                     .node_decs
@@ -1361,7 +1361,7 @@ impl Emit for Call {
 
                 // `inout self` lends the receiver's slot: arg-0 is the place
                 // descriptor minted at solve, not the receiver's value.
-                // r[impl mimas.inout.self]
+                // r[impl lina.inout.self]
                 let receiver = match ir.resolutions.self_place_mints.get(&id).cloned() {
                     Some(marker) => marker.lower(ir)?,
                     None => left.lower(ir)?,
@@ -1451,7 +1451,7 @@ impl Emit for Call {
         let args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, None)?;
 
         // a `multi fn` call: first-match dispatch over its `method` arms,
-        // the generic's own body as the final fallback. r[impl mimas.multi]
+        // the generic's own body as the final fallback. r[impl lina.multi]
         if let Some(&gdec) = ir.resolutions.multi_calls.get(&id) {
             return dispatch_multi(ir, gdec, args);
         }
@@ -1481,7 +1481,7 @@ impl Emit for Closure {
 
         // read captures from the outer body's locals first -- `in_body` swaps context away from it.
         // A local in a capture cell passes the cell itself, so the closure and the body (and
-        // every other closure made here) hold one cell. r[impl mimas.closure.capture-shared]
+        // every other closure made here) hold one cell. r[impl lina.closure.capture-shared]
         let capture_insts: Vec<InstId> = captured_decs
             .iter()
             .map(|&dec| {
@@ -1593,7 +1593,7 @@ impl Emit for Evaluation {
     fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let out = emit_bin_op(ir, id, &self.left, self.op, &self.right)?;
         // a `dec` product of page units that don't compose to the result's:
-        // the correction, as a `dec` (r[impl mimas.dec.units])
+        // the correction, as a `dec` (r[impl lina.dec.units])
         match ir
             .resolutions
             .dec_scales
@@ -1626,7 +1626,7 @@ impl Lower for Expr {
                 // `f(&g[i])` lends the place for the call only: the borrow's
                 // pending cleanup drains when the callee returns, ahead of the
                 // block scope a `let p = &g[i]` alias would keep.
-                // r[impl mimas.inout.param]
+                // r[impl lina.inout.param]
                 let scoped = ir.resolutions.inout_calls.contains(&id) && ir.begin_cleanup_scope();
                 let out = call.emit(id, ir);
                 if scoped {
@@ -1638,7 +1638,7 @@ impl Lower for Expr {
                 }
                 // a `&binding` arg loans a one-slot cell: the callee's writes
                 // land in the cell, so the loan stores `cell[0]` back into
-                // the binding when the call returns. r[impl mimas.inout.binding]
+                // the binding when the call returns. r[impl lina.inout.binding]
                 if let Some(writebacks) = ir.resolutions.inout_writebacks.get(&id) {
                     for &(root, cell) in writebacks.clone().iter() {
                         let array = ir.read_binding(cell);
@@ -1649,7 +1649,7 @@ impl Lower for Expr {
                             ir.current().set_entry(local, v);
                         } else if ir.is_cell(root) {
                             // a captured `c` writes back into its capture cell
-                            // r[impl mimas.closure.capture-inout]
+                            // r[impl lina.closure.capture-inout]
                             let c = ir.current().get_local(local);
                             ir.current().set_field(c, 0, v);
                         } else {
@@ -1694,7 +1694,7 @@ impl Lower for Expr {
             ExprKind::Loop(loop_expr) => loop_expr.emit(id, ir),
             ExprKind::Match(m) => m.emit(id, ir),
             ExprKind::Raise(raise) => raise.emit(id, ir),
-            // r[impl mimas.atom.literal] an instance of the variant the
+            // r[impl lina.atom.literal] an instance of the variant the
             // checker picked: the `atom` one, or the declared enum's it fits
             ExprKind::Atom(atom) => {
                 let layout = *ir
@@ -1731,7 +1731,7 @@ impl Lower for Expr {
         });
         // a quantity crossing to the opposite axis convention where it
         // lands — `40px↓` into a `wpx↑` slot, `x↓ + y↑` — negates at the
-        // seam the dims pass marked (r[impl mimas.unit.direction.signed])
+        // seam the dims pass marked (r[impl lina.unit.direction.signed])
         let out = match out {
             Some(v) if ir.resolutions.sign_negs.contains(&id) => {
                 Some(ir.current().unary(UnaryOp::Negative, v))
@@ -1740,7 +1740,7 @@ impl Lower for Expr {
         };
         // the from-end position a synthesized `xs.remove(k)` carries:
         // remove `xs[len - 1 - k]`, as a read or write at `xs[k]` would
-        // (r[impl mimas.index.arrow.remove])
+        // (r[impl lina.index.arrow.remove])
         let out = match (out, ir.resolutions.flip_args.get(&id).cloned()) {
             (Some(k), Some(list)) => {
                 let xs = list.lower(ir)?;
@@ -1774,7 +1774,7 @@ impl Lower for Expr {
 impl Emit for For {
     fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let collection = loop_collects(&self.body).then(|| ir.current().new_array());
-        // r[impl mimas.generator.for]
+        // r[impl lina.generator.for]
         if matches!(
             ir.resolutions.node_ty(&self.iterator.id()),
             Some(Ty::Fn(_))
@@ -1818,7 +1818,7 @@ impl Emit for For {
             };
         }
 
-        // r[impl mimas.dict.key.for]
+        // r[impl lina.dict.key.for]
         // a dict walks its entries by position, a kind of read its own (`d[i]` on a dict
         // looks up the key `i`)
         let walk = if matches!(
@@ -1871,7 +1871,7 @@ impl Emit for For {
                     // the bound is always frozen at entry: a body that may
                     // touch len (`ys.push`, `f(xs)`, a dict add) re-checks
                     // it in the latch and faults instead of silently
-                    // growing the walk. r[impl mimas.for.iter-mutate]
+                    // growing the walk. r[impl lina.for.iter-mutate]
                     let may_mutate = body_may_mutate_len(&self.body, dict_iter);
                     let frozen = ir.current().len(target);
                     (
@@ -1929,7 +1929,7 @@ impl Emit for For {
         // can see -- an aliased binding (`let ys = xs`) or a call into a
         // body that mutates len slips past it; catch the change here so
         // the loop faults rather than walking a shifted or endless list.
-        // r[impl mimas.for.iter-mutate]
+        // r[impl lina.for.iter-mutate]
         if check_len && let Some(seq) = seq {
             let live = ir.current().len(seq);
             let same = ir
@@ -1986,7 +1986,7 @@ impl Emit for FString {
                             parts.push(FormatPart::Value(text));
                         }
                         // a hole inside `T`'s own `show` renders with `T`'s
-                        // `show` held off (r[impl mimas.show.self])
+                        // `show` held off (r[impl lina.show.self])
                         _ if let (Some(adt), Some(nid)) = (
                             ir.resolutions.built_in_holes.get(&expr.id()).copied(),
                             ir.resolutions.shown_as_native,
@@ -2012,7 +2012,7 @@ impl Emit for FString {
                         }
                         // a hole whose static shape says more than its value
                         // (a tuple, a unit) renders through `__shown`
-                        // (r[impl mimas.display.one])
+                        // (r[impl lina.display.one])
                         _ => match (
                             ir.resolutions.hole_shapes.get(&expr.id()).cloned(),
                             ir.resolutions.shown_native,
@@ -2112,7 +2112,7 @@ impl Emit for Ident {
             ResolvedDeclKind::Local | ResolvedDeclKind::Global => Some(ir.read_binding(dec)),
             ResolvedDeclKind::Item { .. } => {
                 // a `multi fn` as a value dispatches through a trampoline --
-                // the dec's own body is only its fallback. r[impl mimas.multi]
+                // the dec's own body is only its fallback. r[impl lina.multi]
                 let body = if ir.resolutions.multis.contains_key(&dec) {
                     ir.multi_trampoline(dec)
                 } else {
@@ -2184,7 +2184,7 @@ impl Emit for In {
     fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let needle = self.left.lower(ir)?;
         let target = self.right.lower(ir)?;
-        // `x ∈ t` through `t.contains(x)` (r[impl mimas.query.zset.member])
+        // `x ∈ t` through `t.contains(x)` (r[impl lina.query.zset.member])
         if let Some(&d) = ir.resolutions.op_decs.get(&id) {
             let hit = emit_op_call(ir, d, vec![target, needle])?;
             if self.condition {
@@ -2204,8 +2204,8 @@ impl Emit for Literal {
             Literal::Null => Constant::Null,
             Literal::Unit => Constant::Null,
             Literal::String(s) => Constant::Str(ir.intern_str(s)),
-            // r[impl mimas.num.literal]
-            // r[impl mimas.dec.literal]
+            // r[impl lina.num.literal]
+            // r[impl lina.dec.literal]
             Literal::Int(i) if ir.resolutions.dec_literals.contains(&id) => Constant::Dec(
                 shared::dec::Dec::from_int(*i)
                     .map(|d| d.to_bits())
@@ -2230,7 +2230,7 @@ impl Emit for Literal {
             Literal::Float(f) => Constant::Float(*f),
             Literal::Hex(h) => Constant::Int(i64::from_str_radix(h, 16).unwrap()),
             // a tuple filling a named-field struct's slot: the struct, fields
-            // in declaration order (r[impl mimas.struct.positional])
+            // in declaration order (r[impl lina.struct.positional])
             Literal::Tuple(a)
                 if matches!(
                     ir.resolutions.node_ty(&id).map(|t| match t {
@@ -2261,7 +2261,7 @@ impl Emit for Literal {
                     Some(array)
                 });
             }
-            // r[impl mimas.record.context] the solver typed a bare `{ … }` as
+            // r[impl lina.record.context] the solver typed a bare `{ … }` as
             // the struct its slot expects, or left it a dict
             Literal::Record(fields) => {
                 let struct_ty = match ir.resolutions.node_ty(&id) {
@@ -2336,7 +2336,7 @@ impl Emit for Literal {
                     .iter()
                     .map(|(key, expr)| (key.to_string(), expr.lower(ir)))
                     .collect();
-                // r[impl mimas.struct.update]
+                // r[impl lina.struct.update]
                 // `..base` is evaluated once; every field not listed is a
                 // slotted load from it (the solver proved it's this struct)
                 let base = match &s.base {
@@ -2740,7 +2740,7 @@ impl Emit for Raise {
     }
 }
 
-// r[impl mimas.propagate]
+// r[impl lina.propagate]
 impl Emit for Propagate {
     fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let value = self.expr.lower(ir)?;
@@ -2910,7 +2910,7 @@ impl Emit for While {
 /// closed union. `cases` is `(runtime tag, member method)` in solver order;
 /// arguments already hold the receiver first and are evaluated once. A
 /// single shared method (usually an impl on the parent enum) needs no tag
-/// chain at all. r[impl mimas.union.method]
+/// chain at all. r[impl lina.union.method]
 fn dispatch_union_inherent_method(
     ir: &mut Ir,
     recv: InstId,
@@ -2973,8 +2973,8 @@ fn dispatch_union_inherent_method(
 /// call the solver's `op_dispatch` already vetted: source `fn`s go `call_direct`
 /// like any method, `#[native]`s `call_native` with the receiver first.
 /// O(1) vtable/dictionary dispatch for pact-typed receivers and bounded generics
-/// (r[impl mimas.pact.operator] r[impl mimas.union.runtime] r[impl mimas.pact.primitive]
-/// r[impl mimas.pact.member-key] r[impl mimas.pact.own-method] r[impl mimas.op.pact-std]).
+/// (r[impl lina.pact.operator] r[impl lina.union.runtime] r[impl lina.pact.primitive]
+/// r[impl lina.pact.member-key] r[impl lina.pact.own-method] r[impl lina.op.pact-std]).
 /// Registers `(pids, method)` into `ir.pact_slots` and emits a single `Inst::CallPact`
 /// without scanning `ir.resolutions.adts`, keeping generic/std IR closed-world-free;
 /// `Ir::build_pact_vtables` populates the O(1) dispatch table once at link time.
@@ -2992,7 +2992,7 @@ fn dispatch_pact_method(
 /// A `multi fn` call: each `method` arm tests AND over its positions, an OR of
 /// `is_instance` per position's key set (`None` keys match anything, so an arm
 /// of wildcards is unconditional). First match wins; the generic's own body is
-/// the mandatory fallback arm. r[impl mimas.multi]
+/// the mandatory fallback arm. r[impl lina.multi]
 pub(crate) fn dispatch_multi(ir: &mut Ir, dec: DecId, args: Vec<InstId>) -> Option<InstId> {
     let multi = ir.resolutions.multis.get(&dec)?.clone();
     let merge = ir.push_block("multi_merge");
@@ -3074,7 +3074,7 @@ fn emit_bin_op(
         return emit_op_call(ir, d, vec![recv, arg]);
     }
     // an operator on a pact-typed operand: the pact's method, dispatched over
-    // the bound's implementers at runtime r[impl mimas.pact.binary]
+    // the bound's implementers at runtime r[impl lina.pact.binary]
     if let Some(p) = ir.resolutions.pact_ops.get(&id).cloned() {
         let left = left.lower(ir)?;
         let right = right.lower(ir)?;
@@ -3188,7 +3188,7 @@ fn emit_array_walk(
 
 /// `MIMAS_FUSE=0` disables array pipeline and `tail_recurse` IR fusion for A/B benchmarking.
 fn fusion_enabled() -> bool {
-    std::env::var("MIMAS_FUSE").map_or(true, |v| v != "0")
+    std::env::var("LINA_FUSE").or_else(|_| std::env::var("MIMAS_FUSE")).map_or(true, |v| v != "0")
 }
 
 /// True when `cl` can be inlined directly into the enclosing `Body` without
@@ -4972,7 +4972,7 @@ pub(crate) fn is_generic_law(name: &str) -> bool {
 /// A `dec` literal from its text: `3.50` keeps its scale, and a quantity
 /// (`12lb`, `3.50usd/lb`) is its number in the page's unit for its
 /// dimension, `factor` times the number written, exact when the units
-/// agree (r[impl mimas.dec.units]).
+/// agree (r[impl lina.dec.units]).
 fn dec_of_written(text: &str, factor: Option<f64>) -> Option<shared::dec::Dec> {
     use shared::dec::Dec;
     let split = text

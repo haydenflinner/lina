@@ -53,7 +53,7 @@ pub struct UseRecord {
 }
 
 /// Every top-level `use "…"` site in `source`, in source order.
-// r[impl mimas.use.page.target]
+// r[impl lina.use.page.target]
 pub fn use_sites(source: &str) -> Vec<UseSite> {
     let Ok(ast) = Parser::new_extending(Lexer::new(source, 0, "uses".into())).try_into_ast()
     else {
@@ -132,7 +132,7 @@ impl std::fmt::Display for GrantDenial {
 /// solver runs both halves directly on spliced source
 /// (`grades.rs`), where the includer's authority is its `needs` or
 /// ambient `Fx::ANY`.
-// r[impl mimas.use.page.grant-check]
+// r[impl lina.use.page.grant-check]
 pub fn check_grant(name: &str, required: Fx, grants: Option<Fx>) -> Result<(), GrantDenial> {
     match grants {
         Some(granted) if !required.fits(granted) => Err(GrantDenial {
@@ -168,7 +168,7 @@ mod tests {
 
     const H: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    // r[verify mimas.use.page.target]
+    // r[verify lina.use.page.target]
     #[test]
     fn target_grammar() {
         assert_eq!(use_target("kit"), UseTarget::Live("kit"));
@@ -191,8 +191,8 @@ mod tests {
         );
     }
 
-    // r[verify mimas.use.page.target]
-    // r[verify mimas.use.page.granting]
+    // r[verify lina.use.page.target]
+    // r[verify lina.use.page.granting]
     #[test]
     fn use_sites_ledger() {
         let src = "use \"kit\";\n\
@@ -213,7 +213,7 @@ mod tests {
         assert!(use_sites("use \"kit\";\nfn broken(").is_empty());
     }
 
-    // r[verify mimas.use.page.grant-check]
+    // r[verify lina.use.page.grant-check]
     #[test]
     fn grant_check_fits() {
         assert!(check_grant("kit", Fx::RNG, Some(Fx::RNG | Fx::NET)).is_ok());

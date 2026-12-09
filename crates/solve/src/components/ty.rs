@@ -152,7 +152,7 @@ impl TyExt for Ty {
         match annotation {
             // `inout` parses anywhere a type can appear but means a parameter's
             // call convention -- `bind_parameter` peels it before this sees it.
-            // r[impl mimas.inout.param]
+            // r[impl lina.inout.param]
             Annotation::Inout(kw, _) => Err(crate::errors::InoutPosition {
                 src: solver.src(kw.location),
                 at: kw.location.into(),
@@ -184,7 +184,7 @@ impl TyExt for Ty {
             }
             // `#In` names the closed atom type for that one atom. Atom layouts
             // are nominal adts, so the existing runtime tag test applies.
-            // r[impl mimas.union.atoms]
+            // r[impl lina.union.atoms]
             Annotation::Atom(ident) => {
                 let ty =
                     Ty::adt(solver.atom_variant(&ident.lexeme, None, ident.location, false)?);
@@ -217,7 +217,7 @@ impl TyExt for Ty {
                 })
             }
             Annotation::Dictionary(ty) => Ok(Ty::dict(Ty::from_annotation(*ty, solver)?)),
-            // r[impl mimas.dict.key.type]
+            // r[impl lina.dict.key.type]
             Annotation::Map(key, value, at) => {
                 let key = Ty::from_annotation(*key, solver)?;
                 if let Some(why) = solver.key_problem(&key) {
@@ -249,7 +249,7 @@ impl TyExt for Ty {
             // a declared type param (`fn map<T>`, `struct Pair<A>`) -- looked up before
             // anything else so a param named like a unit or a builtin still wins
             // an associated type named in its pact or impl (`Item`)
-            // r[impl mimas.pact.assoc-type]
+            // r[impl lina.pact.assoc-type]
             Annotation::Ty(ident)
                 if solver
                     .assoc_scope
@@ -272,13 +272,13 @@ impl TyExt for Ty {
             // a unit written where a type goes (`kW`, `usd`) is a float whose dimension the
             // checker tracks -- unless the program declares a type by that name, which wins.
             // An integer unit (`index`, `row`, `col`, `unit node: int;`) is the exception:
-            // its numbers are ints, or `xs[i]` could never take one (r[impl mimas.unit.integer])
+            // its numbers are ints, or `xs[i]` could never take one (r[impl lina.unit.integer])
             Annotation::Ty(ident)
                 if !names_a_type(solver, &ident)
                     && shared::units::lookup(&ident.lexeme).is_some() =>
             {
                 Ok(
-                    // `r: ↓` types an index position (r[impl mimas.index.arrow.param])
+                    // `r: ↓` types an index position (r[impl lina.index.arrow.param])
                     if shared::units::lookup(&ident.lexeme).unwrap().0.is_integer()
                         || shared::units::is_arrow(&ident.lexeme)
                     {
@@ -483,7 +483,7 @@ impl TyExt for Ty {
                 }
                 Ok(Ty::Float)
             }
-            // `atom`: the built-in type of every bare atom, an open set (r[impl mimas.atom.type])
+            // `atom`: the built-in type of every bare atom, an open set (r[impl lina.atom.type])
             Annotation::Ty(ident)
                 if ident.lexeme == "atom" && solver.ribs.resolve(&ident).is_none() =>
             {
@@ -521,7 +521,7 @@ impl TyExt for Ty {
                 Ok(ty)
             }
             // `T::Item`: a bounded param's associated type, opaque here
-            // (r[impl mimas.pact.assoc-path])
+            // (r[impl lina.pact.assoc-path])
             Annotation::Path(segments)
                 if segments.len() == 2
                     && let Some(owner) = solver.type_param(&segments[0])
@@ -550,7 +550,7 @@ impl TyExt for Ty {
                     };
                     // `x: V::Num` -- one enum variant's layout type, the key a
                     // `method` arm writes to dispatch on a single variant.
-                    // r[impl mimas.multi]
+                    // r[impl lina.multi]
                     if solver.adts[adt].flags.contains(AdtFlags::IS_ENUM)
                         && let Some((layout, vdec)) = solver.adts[adt]
                             .variants

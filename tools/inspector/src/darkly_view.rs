@@ -102,7 +102,7 @@ impl DarklyView {
         }
         self.loaded = true;
         let source = DARKLY_VIEW_SOURCE.replace("PATH_PLACEHOLDER", &format!("{EXAMPLE_PATH:?}"));
-        match mimas::vm::Vm::execute(&source, mimas::library::std) {
+        match lina::vm::Vm::execute(&source, lina::library::std) {
             Ok(mut vm) => match vm.resolve_name_to_string("summary") {
                 Some(Ok(text)) => self.text = Some(text),
                 Some(Err(e)) => self.error = Some(e.to_string()),

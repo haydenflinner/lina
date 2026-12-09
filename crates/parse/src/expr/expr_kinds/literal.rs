@@ -24,7 +24,7 @@ pub enum Literal {
     /// A struct literal (Foo { a: 0 })
     Struct(StructLiteral),
     /// A bare-brace literal (`{ a: 0, b: 1 }`) typed by where it goes: the struct a
-    /// slot expects, else a dict. r[impl mimas.record.literal]
+    /// slot expects, else a dict. r[impl lina.record.literal]
     Record(Vec<DictField>),
     /// A tuple literal ((0, 1))
     Tuple(Vec<Expr>),
@@ -114,7 +114,7 @@ impl TryFrom<TokKind<'_>> for Literal {
                     // makes a whole literal an `int` -- `3row` indexes, so
                     // `xs[3index]` typechecks; `3.5index` stays a float, and indexing
                     // by it is a type error like any other float key
-                    // r[impl mimas.unit.integer]
+                    // r[impl lina.unit.integer]
                     if dim.is_integer() && (n * scale).fract() == 0.0 {
                         Literal::Int((n * scale) as i64)
                     } else {

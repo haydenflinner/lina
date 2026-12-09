@@ -95,7 +95,7 @@ use shared::weights::{Kind, USER_W};
 /// The weight kind a schema shows: from its weight column's type, or a
 /// plain table when a closed schema has none. `None` when the checker
 /// cannot tell, and the runtime checks instead.
-/// r[impl mimas.query.zset.kinds]
+/// r[impl lina.query.zset.kinds]
 fn schema_kind(schema: &FrameSchema) -> Option<Kind> {
     match schema.cols.get(ZSET_W) {
         Some(c) => match c.ty.as_ref()? {
@@ -991,7 +991,7 @@ impl Solver {
         }
     }
 
-    // r[impl mimas.lit.validate]
+    // r[impl lina.lit.validate]
     /// Where a validator's fault lands: the callee unless the fault names an argument, that
     /// argument when it does, and the char span inside it when the fault gives one and the
     /// argument is a string literal. The literal's token covers its quotes, so byte offsets
@@ -1090,7 +1090,7 @@ impl Solver {
                     "__q_group" => self.q_group(id, call)?,
                     "__q_agg" => self.q_agg(id, call)?,
                     "__q_join" | "__q_join_on" => {
-                        // a plain query joins plain tables (r[impl mimas.query.zset.kind-mix])
+                        // a plain query joins plain tables (r[impl lina.query.zset.kind-mix])
                         if let Some(other) = arg(1)
                             && let Some(kind) = self.frame_kind(other)
                             && kind != Kind::Plain
@@ -1165,7 +1165,7 @@ impl Solver {
                 else {
                     return Ok(ty);
                 };
-                // `pull("w")` reads the weights (r[impl mimas.query.zset.pull-w])
+                // `pull("w")` reads the weights (r[impl lina.query.zset.pull-w])
                 let name = if name == USER_W
                     && !schema.cols.contains_key(USER_W)
                     && schema.cols.contains_key(ZSET_W)
@@ -1228,7 +1228,7 @@ impl Solver {
                 Ok(ty)
             }
             // Z-set parts: the receiver's columns with its weights last
-            // r[impl mimas.query.zset.parts]
+            // r[impl lina.query.zset.parts]
             "added" | "removed" => {
                 self.check_has_weights("taking a part of", recv)?;
                 let kind = self.frame_kind(recv).map(|k| shared::weights::joined(k, k));
@@ -1236,13 +1236,13 @@ impl Solver {
                 Ok(ty)
             }
             // presence: the receiver's columns with `bool` weights
-            // r[impl mimas.query.zset.as_set]
+            // r[impl lina.query.zset.as_set]
             "as_set" => {
                 self.z_kind_result(id, recv, Some(Kind::Set));
                 Ok(ty)
             }
             // up to real weights, and down to counts
-            // r[impl mimas.query.zset.weighted] r[impl mimas.query.zset.counts]
+            // r[impl lina.query.zset.weighted] r[impl lina.query.zset.counts]
             "weighted" | "counts" => {
                 self.check_has_weights(
                     if method == "weighted" { "`.weighted()` on" } else { "`.counts()` on" },
@@ -1253,13 +1253,13 @@ impl Solver {
                 Ok(ty)
             }
             // a plain table again: each row by its count
-            // r[impl mimas.query.zset.expand]
+            // r[impl lina.query.zset.expand]
             "expand" => {
                 self.z_kind_result(id, recv, Some(Kind::Plain));
                 Ok(ty)
             }
             // the weights as an ordinary column called `name`
-            // r[impl mimas.query.zset.weights-as]
+            // r[impl lina.query.zset.weights-as]
             "weights_as" => {
                 self.check_has_weights("`.weights_as()` on", recv)?;
                 let (Some(schema), Some(name)) =
@@ -1280,7 +1280,7 @@ impl Solver {
                 Ok(ty)
             }
             // `a ⋈ b`: weights on both sides, of kinds that meet
-            // r[impl mimas.query.zset.join-op]
+            // r[impl lina.query.zset.join-op]
             "natural_join" => {
                 if let Some(arg) = call.arguments.first() {
                     self.check_kind_mix("⋈", recv, &arg.value, call.left.location())?;
@@ -1288,7 +1288,7 @@ impl Solver {
                 Ok(ty)
             }
             // `‖z‖`: an `int` for a Z-set, a `float` for a weighted table
-            // r[impl mimas.query.zset.size] r[impl mimas.query.zset.real]
+            // r[impl lina.query.zset.size] r[impl lina.query.zset.real]
             "size" => {
                 self.check_has_weights("the size of", recv)?;
                 let Some(schema) = self.frame_schema_of(recv) else {
@@ -1301,7 +1301,7 @@ impl Solver {
                 })
             }
             // `t.item()`: the type of the one column that is not `w`
-            // r[impl mimas.query.item]
+            // r[impl lina.query.item]
             "item" => {
                 let Some(schema) = self.frame_schema_of(recv) else {
                     return Ok(ty);
@@ -1323,7 +1323,7 @@ impl Solver {
                 })
             }
             // `a ∪ b`, `a ∩ b`, `a ⊎ b`, `k ⋅ z`: the receiver's columns with `w` last
-            // r[impl mimas.query.zset.bag-ops] r[impl mimas.query.zset.cdot]
+            // r[impl lina.query.zset.bag-ops] r[impl lina.query.zset.cdot]
             "union" | "intersect" | "uplus" | "dot" | "rdot" => {
                 let arg = call.arguments.first().map(|a| a.value.clone());
                 if let Some(arg) = &arg {
@@ -1365,7 +1365,7 @@ impl Solver {
                 Ok(ty)
             }
             // the weights dropped: the receiver's columns without `w`
-            // r[impl mimas.query.zset.unweighted]
+            // r[impl lina.query.zset.unweighted]
             "unweighted" => {
                 self.z_result(id, recv, true)?;
                 Ok(ty)
@@ -1748,7 +1748,7 @@ impl Solver {
     /// the weight moves to the end, where consolidation puts it at run time. A frame
     /// argument whose `w` is known to hold something other than whole numbers can't
     /// carry weights, so it is an error here (the runtime faults on it too).
-    // r[impl mimas.query.zset.reject]
+    // r[impl lina.query.zset.reject]
     fn z_weighed(&mut self, id: NodeId, call: &Call, last: bool) -> Result<()> {
         for arg in &call.arguments {
             let Some(schema) = self.frame_schema_of(&arg.value) else {
@@ -1804,7 +1804,7 @@ impl Solver {
     /// An error when the frames `a` and `b` have weight kinds that `op`
     /// cannot mix without a written conversion. Silent when the checker does
     /// not know both kinds: the runtime checks them then.
-    /// r[impl mimas.query.zset.kind-mix]
+    /// r[impl lina.query.zset.kind-mix]
     pub(crate) fn check_kind_mix(
         &self,
         op: &str,
@@ -1897,7 +1897,7 @@ impl Solver {
 
     /// `-z` or `+z` on a `DataFrame`: the Z-set negated, or consolidated. The result
     /// has `z`'s columns with an `int` `w` last. `None` when the operand is not a frame.
-    // r[impl mimas.query.zset.negate]
+    // r[impl lina.query.zset.negate]
     pub(crate) fn frame_unary(
         &mut self,
         id: NodeId,
@@ -1919,7 +1919,7 @@ impl Solver {
     /// (`library::zset::add`). The result has the left side's columns and an `int` `w`
     /// last, and both sides must have the same column names when their schemas are
     /// known. `None` when this is not such an expression.
-    // r[impl mimas.query.zset.add]
+    // r[impl lina.query.zset.add]
     pub(crate) fn frame_evaluation(
         &mut self,
         id: NodeId,
@@ -1931,7 +1931,7 @@ impl Solver {
         let is_frame = |t: &Ty| matches!(t, Ty::Adt(a, _) | Ty::Identity(a, _) if self.adts[*a].name == "DataFrame");
         // the named operators on frames dispatch to their methods (`op_dispatch`);
         // here they get the kind checks and the result's schema first
-        // r[impl mimas.query.zset.kind-mix]
+        // r[impl lina.query.zset.kind-mix]
         let named = match ev.op {
             EvaluationOp::Union => Some("∪"),
             EvaluationOp::Intersect => Some("∩"),
@@ -1968,7 +1968,7 @@ impl Solver {
             return Ok(None);
         }
         // `k * z` and `z * k`: the Z-set scaled by a whole number
-        // r[impl mimas.query.zset.scale]
+        // r[impl lina.query.zset.scale]
         if matches!(ev.op, EvaluationOp::Multiply) && (is_frame(lhs) != is_frame(rhs)) {
             let (frame, factor, frame_ty) = if is_frame(lhs) {
                 (&ev.left, rhs, lhs)
@@ -2055,7 +2055,7 @@ impl Solver {
     }
 
     /// `k * z`: an error on a plain table, and on a Z-set when `k` is real.
-    /// r[impl mimas.query.zset.scale-real]
+    /// r[impl lina.query.zset.scale-real]
     fn check_scale(&self, frame: &Expr, real: bool, location: Location) -> Result<()> {
         self.check_has_weights("scaling", frame)?;
         if real && self.frame_kind(frame) == Some(Kind::ZSet) {
@@ -2088,7 +2088,7 @@ impl Solver {
     /// `__q_join_on(t, other, ["a"], ["x"], "kind")`: `join other (a == x)`. Each
     /// left key must be a column of `t` and each right key a column of `other`.
     /// The output is the left schema plus the right's columns other than its keys.
-    // r[impl mimas.query.join-on]
+    // r[impl lina.query.join-on]
     fn join_on_schemas(&mut self, id: NodeId, call: &Call) -> Result<()> {
         let arg = |n: usize| call.arguments.get(n).map(|a| &a.value);
         let (Some(l), Some(r)) = (arg(0), arg(1)) else {

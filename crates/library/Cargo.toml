@@ -1,5 +1,5 @@
 [package]
-name = "mimas-library"
+name = "lina-library"
 version = "0.2.0"
 edition = "2024"
 description = "Standard library for the mimas language. Internal to mimas; not intended for direct use."
@@ -13,10 +13,10 @@ name = "library"
 path = "src/lib.rs"
 
 [dependencies]
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
-api = { package = "mimas-api", path = "../api", version = "0.2.0" }
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
-macros = { package = "mimas-macros", path = "../macros", version = "0.2.0" }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
+api = { package = "lina-api", path = "../api", version = "0.2.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
+macros = { package = "lina-macros", path = "../macros", version = "0.2.0" }
 chompy.workspace = true
 heck = "0.5.0"
 regex = "1.12.3"
@@ -101,8 +101,8 @@ parquet = ["dataframe", "polars-io/parquet"]
 tensor = ["vm/tensor"]
 
 [dev-dependencies]
-parse = { package = "mimas-parse", path = "../parse", version = "0.2.0" }
-solve = { package = "mimas-solve", path = "../solve", version = "0.2.0" }
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
+parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
+solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
 inventory = "0.3"
 pretty_assertions.workspace = true

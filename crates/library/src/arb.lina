@@ -5,7 +5,7 @@
 // `int::random`/`bool::random`/`random::seed`, and a witness that breaks a
 // law walks `shrink` to the smallest candidate that still breaks it before
 // the failure is named.
-// r[impl mimas.pact.samples]
+// r[impl lina.pact.samples]
 
 /// Values a pact's laws can draw on their own. `gen` takes a `size` --
 /// bigger numbers, wilder values -- and reads the program's random stream,

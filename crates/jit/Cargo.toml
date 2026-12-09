@@ -1,5 +1,5 @@
 [package]
-name = "mimas-jit"
+name = "lina-jit"
 version = "0.2.0"
 edition = "2024"
 publish = false
@@ -10,11 +10,11 @@ homepage.workspace = true
 rust-version.workspace = true
 
 [lib]
-name = "mimas_jit"
+name = "lina_jit"
 
 [dependencies]
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
 cranelift-codegen = "0.135.2"
 cranelift-frontend = "0.135.2"
 cranelift-jit = "0.135.2"

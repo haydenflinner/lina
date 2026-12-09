@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use mimas::{library, Vm};
+use lina::{library, Vm};
 
 fn compile_once(label: &str, src: &str) {
     let start = Instant::now();

@@ -71,7 +71,7 @@ impl HostUse {
     /// The clause as an effect set; `None` when none was written. The
     /// parser validates the names, so an unknown word contributes
     /// nothing here (it already reported at parse).
-    // r[impl mimas.use.page.granting]
+    // r[impl lina.use.page.granting]
     pub fn grants_fx(&self) -> Option<Fx> {
         self.grants.as_ref().map(|grants| {
             grants
@@ -105,7 +105,7 @@ pub enum UseTarget<'a> {
 /// `@<64-hex>` is a version tail — a `@` anywhere else in the name (or
 /// a `@latest` with no name before it) is ordinary text. The grammar
 /// `store::use_target`/`pins.ts` apply, extended with `@latest`.
-// r[impl mimas.use.page.target]
+// r[impl lina.use.page.target]
 pub fn use_target(name: &str) -> UseTarget<'_> {
     match name.rsplit_once('@') {
         Some((page, "latest")) if !page.is_empty() => UseTarget::Follow(page),

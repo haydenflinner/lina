@@ -1,6 +1,6 @@
 //! `std::polars` -- a thin, fluent-method-chain surface over a real `polars::frame::DataFrame`.
 //! `DataFrame`/`PlExpr` are genuine `Val` variants (see `vm::val::DataFrame`/`vm::val::PlExpr`),
-//! not `#[mimas] struct`s decomposed into `Val::Instance` fields -- `vm`'s own operator dispatch
+//! not `#[lina] struct`s decomposed into `Val::Instance` fields -- `vm`'s own operator dispatch
 //! (`bin()` in `crates/vm/src/val.rs`) already knows how to build a `polars::prelude::Expr` tree
 //! out of `col("age") > 30 & col("city") == "SF"`, so this module only needs to wire up the
 //! DataFrame-shaped verbs (`filter`/`select`/`sort`/`group_by`+`agg`/`join`/`pivot`) plus the two
@@ -22,7 +22,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_adt::<GroupByTy>();
     // `arrange`'s `[bool]` direction flags get an `AscDesc` spelling —
     // shipped as library source so `DataFrame` (registered above) resolves.
-    // r[impl mimas.std.order-arrange]
+    // r[impl lina.std.order-arrange]
     api.library.add_source(
         "<std::df::opp>",
         r#"// `AscDesc::Desc.arrange(df, ["elapsed", "name"])` sorts every key in
@@ -465,7 +465,7 @@ fn pull<'gc>(ctx: Ctx<'gc>, df: vm::DataFrame<'gc>, name: &str) -> Raisable<vm::
     let col = {
         let d = df.0.borrow();
         // `pull("w")` on a table with weights reads the weights, the column a
-        // page names `w` (r[impl mimas.query.zset.pull-w])
+        // page names `w` (r[impl lina.query.zset.pull-w])
         let name = if name == crate::zset::USER_W && d.0.column(name).is_err() {
             crate::zset::W
         } else {
@@ -2105,8 +2105,8 @@ fn __z_join<'gc>(
 /// reals, so the result is a weighted table (`crate::zset::scale_real`).
 /// Any other operator, or a frame against another kind of value, is the
 /// usual operator error.
-/// r[impl mimas.query.zset.scale]
-/// r[impl mimas.query.zset.real]
+/// r[impl lina.query.zset.scale]
+/// r[impl lina.query.zset.real]
 fn frame_bin<'gc>(
     ctx: Ctx<'gc>,
     a: Val<'gc>,
@@ -2135,7 +2135,7 @@ fn frame_bin<'gc>(
 
 /// `-z` on a frame: every weight negated (`crate::zset::negate`). `+z` is
 /// `z` as a Z-set, consolidated. Other unary operators are the usual error.
-/// r[impl mimas.query.zset.negate]
+/// r[impl lina.query.zset.negate]
 fn frame_unary<'gc>(ctx: Ctx<'gc>, a: Val<'gc>, op: vm::UnaryOp) -> Result<Val<'gc>, vm::RtErr> {
     let Val::DataFrame(z) = a else {
         return Err(vm::RtErr::InvalidUnaryOperand);
@@ -2149,7 +2149,7 @@ fn frame_unary<'gc>(ctx: Ctx<'gc>, a: Val<'gc>, op: vm::UnaryOp) -> Result<Val<'
 }
 
 /// `z.added()`: the positive part of a Z-set, Z⁺, at its weights.
-/// r[impl mimas.query.zset.parts]
+/// r[impl lina.query.zset.parts]
 #[native]
 fn added<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     let out = crate::zset::added(&z.0.borrow().0).map_err(q_err)?;
@@ -2158,7 +2158,7 @@ fn added<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc>
 
 /// `z.removed()`: the negative part of a Z-set, Z⁻, at positive weights,
 /// so `z == z.added() - z.removed()`.
-/// r[impl mimas.query.zset.parts]
+/// r[impl lina.query.zset.parts]
 #[native]
 fn removed<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     let out = crate::zset::removed(&z.0.borrow().0).map_err(q_err)?;
@@ -2176,7 +2176,7 @@ fn weight_val<'gc>(w: crate::zset::Weight) -> vm::anon::Anon<'gc, 0> {
 /// `z.size()`, `‖z‖`: the sum of the absolute weights, the size of a change.
 /// An `int` for a Z-set and a `float` for a weighted table: the checker
 /// reads which from the table's `w` when it knows it.
-/// r[impl mimas.query.zset.size]
+/// r[impl lina.query.zset.size]
 #[native]
 fn size<'gc>(_ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::anon::Anon<'gc, 0>, vm::RtErr> {
     crate::zset::norm(&z.0.borrow().0).map(weight_val).map_err(q_err)
@@ -2184,7 +2184,7 @@ fn size<'gc>(_ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::anon::Anon<'gc
 
 /// `t.item()`: the one value of a one-row, one-column table. Any other
 /// shape faults with what the table holds (`crate::zset::item`).
-/// r[impl mimas.query.item]
+/// r[impl lina.query.item]
 #[native]
 fn item<'gc>(ctx: Ctx<'gc>, t: vm::DataFrame<'gc>) -> Result<vm::anon::Anon<'gc, 0>, vm::RtErr> {
     let (v, name) = {
@@ -2205,7 +2205,7 @@ fn item<'gc>(ctx: Ctx<'gc>, t: vm::DataFrame<'gc>) -> Result<vm::anon::Anon<'gc,
 }
 
 /// `a ∪ b`, `a.union(b)`: the bag union, the larger weight of each row.
-/// r[impl mimas.query.zset.bag-ops]
+/// r[impl lina.query.zset.bag-ops]
 #[native]
 fn union<'gc>(
     ctx: Ctx<'gc>,
@@ -2218,7 +2218,7 @@ fn union<'gc>(
 
 /// `a ∩ b`, `a.intersect(b)`: the bag intersection, the smaller weight of
 /// each row.
-/// r[impl mimas.query.zset.bag-ops]
+/// r[impl lina.query.zset.bag-ops]
 #[native]
 fn intersect<'gc>(
     ctx: Ctx<'gc>,
@@ -2230,7 +2230,7 @@ fn intersect<'gc>(
 }
 
 /// `a ⊎ b`, `a.uplus(b)`: the additive union, `a + b`.
-/// r[impl mimas.query.zset.bag-ops]
+/// r[impl lina.query.zset.bag-ops]
 #[native]
 fn uplus<'gc>(
     ctx: Ctx<'gc>,
@@ -2243,7 +2243,7 @@ fn uplus<'gc>(
 
 /// `a ≈ b` on two weighted tables (`zset.mim`'s `Approx` impl): the same
 /// rows at weights equal within float rounding.
-/// r[impl mimas.query.zset.approx]
+/// r[impl lina.query.zset.approx]
 #[native]
 fn __z_approx<'gc>(
     _ctx: Ctx<'gc>,
@@ -2254,7 +2254,7 @@ fn __z_approx<'gc>(
 }
 
 /// `z.unweighted()`: the rows of positive weight, each once, with no `w`.
-/// r[impl mimas.query.zset.unweighted]
+/// r[impl lina.query.zset.unweighted]
 #[native]
 fn unweighted<'gc>(
     ctx: Ctx<'gc>,
@@ -2266,7 +2266,7 @@ fn unweighted<'gc>(
 
 /// `z.as_set()`: the rows of positive weight at weight 1, the method
 /// spelling of the `query z` verb `distinct`.
-/// r[impl mimas.query.zset.as_set]
+/// r[impl lina.query.zset.as_set]
 #[native]
 fn as_set<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     let out = crate::zset::as_set(&z.0.borrow().0).map_err(q_err)?;
@@ -2278,7 +2278,7 @@ fn frames_of(zs: &[vm::DataFrame<'_>]) -> Vec<polars::frame::DataFrame> {
 }
 
 /// `zs.integrate()`: the running sums of a list of Z-sets, DBSP's I.
-/// r[impl mimas.query.zset.integrate]
+/// r[impl lina.query.zset.integrate]
 #[native]
 fn integrate<'gc>(
     ctx: Ctx<'gc>,
@@ -2290,7 +2290,7 @@ fn integrate<'gc>(
 
 /// `zs.delay()`: the list one step late, starting with the empty Z-set,
 /// DBSP's z⁻¹.
-/// r[impl mimas.query.zset.delay]
+/// r[impl lina.query.zset.delay]
 #[native]
 fn delay<'gc>(
     ctx: Ctx<'gc>,
@@ -2302,7 +2302,7 @@ fn delay<'gc>(
 
 /// `zs.differentiate()`: the differences of a list of Z-sets, each item
 /// minus the one before it, DBSP's D.
-/// r[impl mimas.query.zset.differentiate]
+/// r[impl lina.query.zset.differentiate]
 #[native]
 fn differentiate<'gc>(
     ctx: Ctx<'gc>,
@@ -2315,7 +2315,7 @@ fn differentiate<'gc>(
 /// `==` on two frames that are both Z-sets (an int `w` each): equal as
 /// Z-sets (`crate::zset::equal`). `None` for any other pair, which keeps
 /// the row-by-row comparison.
-/// r[impl mimas.query.zset.equal]
+/// r[impl lina.query.zset.equal]
 fn frame_eq(
     a: &polars::frame::DataFrame,
     b: &polars::frame::DataFrame,
@@ -2324,7 +2324,7 @@ fn frame_eq(
 }
 
 /// `z.weighted()`: real weights; a Z-set's counts become floats.
-/// r[impl mimas.query.zset.weighted]
+/// r[impl lina.query.zset.weighted]
 #[native]
 fn weighted<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     let out = crate::zset::weighted(&z.0.borrow().0).map_err(q_err)?;
@@ -2332,7 +2332,7 @@ fn weighted<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'
 }
 
 /// `w.counts()`: whole-number weights; a weight that is not whole faults.
-/// r[impl mimas.query.zset.counts]
+/// r[impl lina.query.zset.counts]
 #[native]
 fn counts<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     let out = crate::zset::counts(&z.0.borrow().0).map_err(q_err)?;
@@ -2340,7 +2340,7 @@ fn counts<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc
 }
 
 /// `z.expand()`: a plain table, each row repeated by its count.
-/// r[impl mimas.query.zset.expand]
+/// r[impl lina.query.zset.expand]
 #[native]
 fn expand<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     let out = crate::zset::expand(&z.0.borrow().0).map_err(q_err)?;
@@ -2348,7 +2348,7 @@ fn expand<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>) -> Result<vm::DataFrame<'gc
 }
 
 /// `z.weights_as("rank")`: a plain table with the weights in a column.
-/// r[impl mimas.query.zset.weights-as]
+/// r[impl lina.query.zset.weights-as]
 #[native]
 fn weights_as<'gc>(
     ctx: Ctx<'gc>,
@@ -2362,7 +2362,7 @@ fn weights_as<'gc>(
 /// `x ∈ t`, `t.contains(x)`: whether the row `x` is present, with weight
 /// above 0. A record gives a value for each column by field name; a plain
 /// value asks about a table of one column.
-/// r[impl mimas.query.zset.member]
+/// r[impl lina.query.zset.member]
 #[native]
 fn contains<'gc>(ctx: Ctx<'gc>, t: vm::DataFrame<'gc>, x: Val<'gc>) -> Result<bool, vm::RtErr> {
     let cell = |name: &str, v: Val<'gc>| -> Result<polars::prelude::AnyValue<'static>, vm::RtErr> {
@@ -2386,7 +2386,7 @@ fn contains<'gc>(ctx: Ctx<'gc>, t: vm::DataFrame<'gc>, x: Val<'gc>) -> Result<bo
 
 /// `a ⋈ b`, `a.natural_join(b)`: the Z-set join on every column both
 /// tables have except `w`, weights multiplied.
-/// r[impl mimas.query.zset.join-op]
+/// r[impl lina.query.zset.join-op]
 #[native]
 fn natural_join<'gc>(
     ctx: Ctx<'gc>,
@@ -2414,7 +2414,7 @@ fn scale_by<'gc>(
 
 /// `z ⋅ k`: the named-operator spelling of `z * k`, the Z-set scaled by
 /// `k`, an `int` or a `float`.
-/// r[impl mimas.query.zset.cdot]
+/// r[impl lina.query.zset.cdot]
 #[native]
 fn dot<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>, k: Val<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     scale_by(ctx, z, k)
@@ -2423,7 +2423,7 @@ fn dot<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>, k: Val<'gc>) -> Result<vm::Dat
 /// `k ⋅ z` (also typed `k · z`): `k * z`, the Z-set scaled by `k`, an
 /// `int` or a `float`. `⋅` is a named operator, so a number on its left
 /// reaches this reflected method on the frame.
-/// r[impl mimas.query.zset.cdot]
+/// r[impl lina.query.zset.cdot]
 #[native]
 fn rdot<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>, k: Val<'gc>) -> Result<vm::DataFrame<'gc>, vm::RtErr> {
     scale_by(ctx, z, k)
@@ -2433,7 +2433,7 @@ fn rdot<'gc>(ctx: Ctx<'gc>, z: vm::DataFrame<'gc>, k: Val<'gc>) -> Result<vm::Da
 /// rows of `new` keep their weights, the rows of `old` count negated, and
 /// rows in both cancel. Each row has a `w` weight: positive for a row
 /// that `new` added, negative for a row it took away.
-/// r[impl mimas.query.zset.changes]
+/// r[impl lina.query.zset.changes]
 #[native]
 fn changes<'gc>(
     ctx: Ctx<'gc>,
@@ -2446,7 +2446,7 @@ fn changes<'gc>(
 
 /// query-DSL plumbing — `join other (a == x)`: keys named differently on
 /// the two sides. The right's key columns drop out.
-/// r[impl mimas.query.join-on]
+/// r[impl lina.query.join-on]
 #[native]
 fn __q_join_on<'gc>(
     ctx: Ctx<'gc>,
@@ -2474,7 +2474,7 @@ fn __q_join_on<'gc>(
 
 /// `query z { … }` plumbing: `join other (a == x)`, keys named differently
 /// on the two sides, each pair weighing the product of its rows' weights.
-/// r[impl mimas.query.join-on]
+/// r[impl lina.query.join-on]
 #[native]
 fn __z_join_on<'gc>(
     ctx: Ctx<'gc>,
@@ -2523,7 +2523,7 @@ fn __q_join<'gc>(
 /// A plain query's `join` partner must be a plain table: a partner with
 /// weights would bring them into a result that reads none. The solver
 /// gives the same error at check time (`frames::plain_join_message`).
-/// r[impl mimas.query.zset.kind-mix]
+/// r[impl lina.query.zset.kind-mix]
 fn plain_join_side(other: &polars::frame::DataFrame) -> Result<(), vm::RtErr> {
     let kind = crate::zset::kind_of(other);
     if kind == crate::zset::Kind::Plain {

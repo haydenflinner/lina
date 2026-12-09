@@ -15,8 +15,8 @@ test_run!(
     "Quat::from_rotation_z(0.0rad).rotate_z(0.0rad).w" => "1.0",
 );
 
-// r[verify mimas.unit.angle]
-// r[verify mimas.unit.trig]
+// r[verify lina.unit.angle]
+// r[verify lina.unit.trig]
 test_run!(
     vec2_complex_plane,
     "use std::math::Vec2;",
@@ -35,7 +35,7 @@ test_run!(
     "(Vec2::new(0.0, std::math::PI).exp().x + 1.0).abs() < 1.0e-6" => "true",
 );
 
-// r[verify mimas.unit.angle]
+// r[verify lina.unit.angle]
 test_run!(
     vec3_ops,
     "use std::math::Vec3; let a = Vec3::new(1.0, 0.0, 0.0); let b = Vec3::new(0.0, 1.0, 0.0);",
@@ -52,7 +52,7 @@ test_run!(
     "(-a).x" => "-1.0",
 );
 
-// r[verify mimas.unit.angle]
+// r[verify lina.unit.angle]
 test_run!(
     quat_ops,
     "use std::math::{Quat, Vec3};",
@@ -101,7 +101,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.math.vec2-names]
+    // r[verify lina.math.vec2-names]
     // L9: the game kit's short names are the same functions
     vec2_short_names,
     "use std::math::Vec2;\nuse std::math::Vec3;",
@@ -115,7 +115,7 @@ test_run!(
 // component-wise between two vectors and broadcast a scalar on either
 // side, `-v` negates; `dot` stays a method, `cmul` the complex multiply,
 // and the short and long names both work.
-// r[verify mimas.math.vec-ops]
+// r[verify lina.math.vec-ops]
 test_run!(
     vec2_operator_forms,
     "use std::math::Vec2; let a = Vec2::new(1.0, 2.0); let b = Vec2::new(3.0, 4.0);",
@@ -141,7 +141,7 @@ test_run!(
 );
 
 // The components are f64: a value round-trips exactly.
-// r[verify mimas.math.vec2-f64]
+// r[verify lina.math.vec2-f64]
 test_run!(
     vec2_holds_f64,
     "use std::math::{Vec2, Vec3}; let p = Vec2::new(0.1, 0.2);",

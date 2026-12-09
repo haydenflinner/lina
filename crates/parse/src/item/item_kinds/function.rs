@@ -40,7 +40,7 @@ pub struct Function {
     /// Alasdair Allan, https://veralang.dev/). Discharged statically where
     /// decidable, checked with `Arbitrary` counterexamples when generatable, and
     /// enforced by a runtime trap fallback otherwise.
-    // r[impl mimas.contract.ensures]
+    // r[impl lina.contract.ensures]
     pub ensures: Vec<Expr>,
     /// The body of the function declaration.
     pub body: Expr,

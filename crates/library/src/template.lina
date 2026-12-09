@@ -1,5 +1,5 @@
 // Higher-level methods and `Show` protocol on `Template` (`t"..."`).
-// r[impl mimas.str.template]
+// r[impl lina.str.template]
 
 impl Template {
     /// Render this template by transforming each `Hole` with `f` (for example,

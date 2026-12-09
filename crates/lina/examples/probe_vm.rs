@@ -7,7 +7,7 @@ fn main() {
         "fn f(x: int) -> int { x + 1 }\ncheck f(2) == 3\n",
         "fn add3(a: int, b: int, c: int) -> int { a + b + c }\nlet x = add3(1, 10, 20, 30);\ncheck x == 61\n",
     ] {
-        match mimas::Vm::compile(src, mimas::library::std) {
+        match lina::Vm::compile(src, lina::library::std) {
             Ok(mut vm) => {
                 let results = vm.run_tests();
                 let summary: Vec<String> = results

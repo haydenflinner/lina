@@ -1,5 +1,5 @@
 [package]
-name = "mimas-vm"
+name = "lina-vm"
 version = "0.2.0"
 edition = "2024"
 description = "Register-based virtual machine for the mimas language. Internal to mimas; not intended for direct use."
@@ -13,12 +13,12 @@ name = "vm"
 path = "src/lib.rs"
 
 [dependencies]
-solve = { package = "mimas-solve", path = "../solve", version = "0.2.0" }
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
-parse = { package = "mimas-parse", path = "../parse", version = "0.2.0" }
-api = { package = "mimas-api", path = "../api", version = "0.2.0" }
-macros = { package = "mimas-macros", path = "../macros", version = "0.2.0" }
+solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
+parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
+api = { package = "lina-api", path = "../api", version = "0.2.0" }
+macros = { package = "lina-macros", path = "../macros", version = "0.2.0" }
 inventory = "0.3"
 itertools.workspace = true
 indexmap.workspace = true
@@ -27,7 +27,7 @@ gc-arena.workspace = true
 miette.workspace = true
 thiserror.workspace = true
 # `SmallVec<[Val; 8]>` sits inside `Flow::Call`, which crosses the
-# separately-compiled-body ABI (`mj_*`, plgen/`mimas-natrt`). Pin the exact
+# separately-compiled-body ABI (`mj_*`, plgen/`lina-natrt`). Pin the exact
 # version AND the layout-affecting features (`union` changes `SmallVecData`'s
 # representation) — a caret range or feature-set drift between two builds of
 # `vm` moves the `RtResult<Flow>` discriminant and native bodies misread the

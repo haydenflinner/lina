@@ -1,5 +1,5 @@
 //! Atoms: `#EmptyList`, a name that needs no declaration.
-//! r[impl mimas.atom]
+//! r[impl lina.atom]
 //!
 //! Every bare atom is a variant of one built-in enum, `atom`. A variant is
 //! minted the first time the program writes the name, so `#EmptyList`
@@ -7,7 +7,7 @@
 //! anywhere. The variant's layout adt is named `#EmptyList`, which is what
 //! the VM prints. Where a declared enum is expected, the same literal is that
 //! enum's variant instead (`#Wed` for `Day::Wed`): the checker reads the
-//! slot's type, the way a record literal does (r[impl mimas.atom.enum]).
+//! slot's type, the way a record literal does (r[impl lina.atom.enum]).
 //!
 //! Nothing declares which atoms a value can hold, so the checker infers it
 //! after the bodies are solved ([`check`]): the atoms a `T!` function can
@@ -17,7 +17,7 @@
 //! field, a native, a raised string. A closed set checks a match two ways:
 //! an arm outside the set is an error, and a missing arm is an error. An open
 //! set never makes either error; it asks only for the `_` arm any
-//! unenumerable scrutinee asks for (r[impl mimas.atom.set]).
+//! unenumerable scrutinee asks for (r[impl lina.atom.set]).
 
 use std::collections::BTreeSet;
 
@@ -42,7 +42,7 @@ use crate::{
 
 /// What an atom's payload looks like: nothing, `n` positional values, or
 /// named fields. One atom name has one shape in a program
-/// (r[impl mimas.atom.payload]).
+/// (r[impl lina.atom.payload]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
     Unit,
@@ -94,7 +94,7 @@ pub(crate) struct AtomState {
 }
 
 impl Solver {
-    /// The built-in `atom` enum (r[impl mimas.atom.type]).
+    /// The built-in `atom` enum (r[impl lina.atom.type]).
     pub(crate) fn atom_adt(&mut self) -> AdtId {
         if let Some(aid) = self.atoms.adt {
             return aid;
@@ -198,7 +198,7 @@ impl Solver {
         };
         // the layout is named `#Name`: the VM prints that, and one layout
         // per name makes instance equality compare the name, then the
-        // payload (r[impl mimas.atom.display] r[impl mimas.atom.equality])
+        // payload (r[impl lina.atom.display] r[impl lina.atom.equality])
         let qualified = format!("#{name}");
         let mut layout_adt = Adt::new_variant_layout(qualified.clone(), &variant);
         layout_adt.enum_of = Some(aid);
@@ -305,7 +305,7 @@ impl Solver {
     }
 }
 
-// r[impl mimas.atom.literal]
+// r[impl lina.atom.literal]
 impl Solve for parse::Atom {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         let name = self.name.lexeme.clone();
@@ -318,7 +318,7 @@ impl Solve for parse::Atom {
             Some(Ty::Option(inner)) => Some(*inner),
             other => other,
         };
-        // r[impl mimas.atom.enum]
+        // r[impl lina.atom.enum]
         if let Some(Ty::Adt(eid, _) | Ty::Identity(eid, _)) = hint
             && !solver.is_atom_adt(eid)
             && solver.adts[eid].flags.contains(AdtFlags::IS_ENUM)
@@ -841,7 +841,7 @@ impl<'a> Sets<'a> {
 
     /// The atoms a function can raise: its `raise`s, the raises its `?`s pass
     /// on, and the `T!` values it hands back.
-    // r[impl mimas.atom.raise]
+    // r[impl lina.atom.raise]
     fn raises_of(&mut self, dec: DecId) -> Option<Set> {
         if let Some(memo) = self.raises.get(&dec) {
             return memo.clone();
@@ -916,8 +916,8 @@ fn arm_atoms(pat: &Pat, out: &mut Vec<(String, Location, bool)>) {
 
 /// The checks that wait for every body: an atom arm names an atom some code
 /// makes, and a match over a closed set names only atoms in it and misses
-/// none (r[impl mimas.atom.set] r[impl mimas.atom.match.unknown]
-/// r[impl mimas.atom.match.exhaustive]).
+/// none (r[impl lina.atom.set] r[impl lina.atom.match.unknown]
+/// r[impl lina.atom.match.exhaustive]).
 pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
     let Some(aid) = solver.atoms.adt else {
         return Ok(());

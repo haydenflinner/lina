@@ -237,7 +237,7 @@ test_ty!(
     "1 >> 1" => Int,
 );
 test_ty!(
-    // r[verify mimas.num.div]
+    // r[verify lina.num.div]
     int_division_yields_float,
     "1 / 1" => Float,
     "7 ÷ 2" => Int,
@@ -264,13 +264,13 @@ fn float_division_in_int_slot_suggests_obelus_and_div() {
     );
 }
 test_ty!(
-    // r[verify mimas.num.percent]
+    // r[verify lina.num.percent]
     percent_spellings,
     "7 % 3" => Int,
     "7%3" => Int,
 );
 test_ty!(
-    // r[verify mimas.num.promotion]
+    // r[verify lina.num.promotion]
     int_float_mixed_arithmetic,
     "1 + 0.1" => Float,
     "1 - 0.1" => Float,
@@ -598,12 +598,12 @@ test_fail!(
     str_square_index_by_str,
     "let s = \"abc\"; let c = s[\"k\"];"
 );
-// r[verify mimas.str.index]
+// r[verify lina.str.index]
 test_fail!(string_index_assign, "let s = \"abc\"; s[0] = \"x\";");
 
 // a `()`-expected block whose tail yields a value names the missing `;`
 // and points at the tail line, not the whole block
-// r[verify mimas.block.semicolon]
+// r[verify lina.block.semicolon]
 #[test]
 fn loop_body_tail_value_names_the_semicolon() {
     let _t = TestResetter;

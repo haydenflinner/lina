@@ -6,7 +6,7 @@ This page covers the entire language with brief examples for those who want a qu
 
 *See [Variables & Constants](../reference/variables.md).*
 
-```mimas
+```lina
 let x = 0;           // inferred as int
 let y: float = 1.5;  // or annotate the type explicitly
 x = 10;              // `let` bindings are reassignable
@@ -21,7 +21,7 @@ There is no `mut` and no borrow checker -- a managed runtime handles memory, so 
 
 *See [Primitive Types](../reference/basic-types.md).*
 
-```mimas
+```lina
 let i: int   = 1_000;       // 64-bit signed; underscores ignored; 0xff hex too
 let f: float = 3.14;        // 64-bit IEEE-754
 let b: bool  = true;
@@ -38,7 +38,7 @@ Integer arithmetic is **checked**: overflow is a runtime error, never a silent w
 
 *See [Operators](../reference/operations.md).*
 
-```mimas
+```lina
 // basic math
 let foo = 5 + 4 - 3 * 2;
 let promotes: float = 5 / 2; // / always yields a float
@@ -78,7 +78,7 @@ count ~/= 2;
 
 *See [Primitive Types](../reference/basic-types.md#strings).*
 
-```mimas
+```lina
 let multi = "spans
 multiple lines";                     // the newline becomes part of the value
 
@@ -91,7 +91,7 @@ let lit = f"{{literal braces}}";     // -> "{literal braces}"
 
 *See [Collections](../reference/collections.md).*
 
-```mimas
+```lina
 // Array -- ordered, growable, single element type: [T]
 let xs: [int] = [3, 1, 2];
 xs.push(4);
@@ -120,7 +120,7 @@ const (W, H) = (3, 4); // const takes the same patterns
 
 Everything here is an **expression** -- `if`, `match`, blocks, and loops all yield values. Block braces are optional around a single expression.
 
-```mimas
+```lina
 if x == 0 {
     print("zero");
 } else if x > 0 {
@@ -138,7 +138,7 @@ let total = {     // blocks yield their final semicolon-free expression
 };
 ```
 
-```mimas
+```lina
 // match -- first arm to fit wins. exhaustiveness is checked (Maranget-style).
 // the below is to illustrate all patterns (and as such wouldn't compile).
 let label = match value {
@@ -159,7 +159,7 @@ let code = match cmd {            // end with a bare `!` to promise exhaustivene
 };
 ```
 
-```mimas
+```lina
 loop {                            // infinite until `break`
     if done() { break; }
     continue;
@@ -182,7 +182,7 @@ let evens = for n in xs {
 
 A value that may be `null` is an **option**, written `T?`. `null` exists only where a `?` invites it, so the compiler guarantees you never hit an unexpected null.
 
-```mimas
+```lina
 let maybe: int? = lookup(); // an int, or null
 // let bad = maybe + 1;     // compile error: maybe may be null
 
@@ -202,7 +202,7 @@ let n? = maybe else return; // let/else: bind, or diverge and move on
 
 Two tiers of failure: an unrecoverable **panic** that halts the VM, and a recoverable **result** (`T!`) a caller can handle.
 
-```mimas
+```lina
 panic("unreachable");           // halts the VM immediately
 todo("later");                  // panic's cousin for unfinished code (msg optional)
 
@@ -234,7 +234,7 @@ In `0.1.0` the error carried by a result is always a `str`. The plan is to move 
 
 *See [Functions & Closures](../reference/functions.md).*
 
-```mimas
+```lina
 fn square(n: int) -> int { n * n }   // body is a block; last expr returns
 fn greet(name: str) { print(name); } // no `->`: returns ()
 
@@ -257,12 +257,12 @@ fn square_of_zero() {                // inspector runs these on load
 
 Top-level `let`s are the exception to "capture nothing": they live in the script's global scope, so a `fn` sees every `let` declared *above* it and shares the same storage -- assigning to one inside a `fn` writes the shared slot, not a copy. `let`s nested inside blocks and `for` bindings stay local, and a `let` placed below the `fn` isn't visible inside it (scope follows source order).
 
-```mimas
+```lina
 let score = 0;
 fn bump() { score = score + 1; }   // reads and writes the shared `score`
 ```
 
-```mimas
+```lina
 let g = add;       // ok -- closures are values
 // let h = square; // error -- a fn isn't a value you can bind
 ```
@@ -271,7 +271,7 @@ let g = add;       // ok -- closures are values
 
 *See [Structs](../reference/types/structs.md).*
 
-```mimas
+```lina
 struct Player { name: str, score: int }
 
 let p = Player { 
@@ -306,7 +306,7 @@ struct Marker;                   // field-free marker type
 
 *See [Enums](../reference/types/enums.md).*
 
-```mimas
+```lina
 enum Shape {
     Circle(float),         // tuple variant
     Rect(float, float),
@@ -334,7 +334,7 @@ impl Shape {
 
 A **pact** is mimas's trait analogue: a named set of method, associated-function, and constant signatures a type satisfies with `impl Pact for Type`. It's how you abstract over types without generics.
 
-```mimas
+```lina
 pact Draw {
     fn draw(self);
     fn describe() { print("a shape"); } // items may ship a default
@@ -360,7 +360,7 @@ struct Widget {
 
 A plain file is a **script** -- it runs top to bottom, no `main` required. A file that opens with `module` is a **library**: it organizes items and can't run top-level code.
 
-```mimas
+```lina
 // colors.mim
 module @; // name the module after the file (or: `module graphics::colors;`)
 
@@ -372,7 +372,7 @@ pub fn mix(a: int, b: int) -> int {
 }
 ```
 
-```mimas
+```lina
 // main.mim -- a script
 use colors;               // reach items via colors::RED
 use colors::{ RED, mix }; // or pull names in directly (also `colors::*`)
@@ -396,7 +396,7 @@ impl User {
 }
 ```
 
-```mimas
+```lina
 let user = User("mimas");
 user.greet(); // -> Hello, mimas!
 ```

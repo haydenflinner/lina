@@ -15,7 +15,7 @@ fn main() {
     let mut paths: Vec<_> = fs::read_dir("fixtures")
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "mimas"))
+        .filter(|p| p.extension().is_some_and(|e| e == "lina" || e == "mimas"))
         .collect();
     paths.sort();
     for path in paths {

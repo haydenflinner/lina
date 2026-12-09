@@ -300,7 +300,7 @@ test_run!(
 );
 
 // `{:}` is the empty dict; its value type comes from where it goes
-// r[verify mimas.dict.empty-literal]
+// r[verify lina.dict.empty-literal]
 test_run!(
     empty_dict_literal,
     r#"let d: {int} = {:};
@@ -319,8 +319,8 @@ test_run!(
 
 // ---- value keys (`mimas.dict.key`) -----------------------------------------
 
-// r[verify mimas.dict.key.type]
-// r[verify mimas.dict.key.index]
+// r[verify lina.dict.key.type]
+// r[verify lina.dict.key.index]
 test_run!(
     int_keys_look_up_by_key,
     r#"let d: {int: str} = {:};
@@ -333,7 +333,7 @@ test_run!(
     "d.keys()" => "[10, 3]",
 );
 
-// r[verify mimas.dict.key.hash]
+// r[verify lina.dict.key.hash]
 test_run!(
     equal_tuples_are_one_key,
     r#"let d: {(int, int): int} = {:};
@@ -347,7 +347,7 @@ test_run!(
     "d[(3, 3)] ?? -1" => "-1",
 );
 
-// r[verify mimas.dict.key.in]
+// r[verify lina.dict.key.in]
 test_run!(
     in_takes_any_key_type,
     r#"let d: {(int, str): bool} = {:};
@@ -359,7 +359,7 @@ test_run!(
     r#""a" in names"# => "true",
 );
 
-// r[verify mimas.dict.key.for]
+// r[verify lina.dict.key.for]
 test_run!(
     for_walks_value_keys_in_order,
     r#"let d: {int: int} = {:};
@@ -416,7 +416,7 @@ test_run!(
     "count([3, 3, 3])[3]!" => "3",
 );
 
-// r[verify mimas.dict.key.copy]
+// r[verify lina.dict.key.copy]
 test_run!(
     struct_key_is_its_value_at_insert,
     r#"struct P { x: int, y: int }
@@ -463,7 +463,7 @@ fn error_text(src: &str) -> String {
     }
 }
 
-// r[verify mimas.dict.key.refused]
+// r[verify lina.dict.key.refused]
 #[test]
 fn checker_refuses_mutable_and_function_keys() {
     for (src, ty, why) in [
@@ -483,7 +483,7 @@ fn checker_refuses_mutable_and_function_keys() {
     }
 }
 
-// r[verify mimas.union.equality]
+// r[verify lina.union.equality]
 test_run!(
     union_keys_use_their_member_values,
     r#"type Keyu = int | str
@@ -494,14 +494,14 @@ test_run!(
     r#"d["one"]!"# => "11",
 );
 
-// r[verify mimas.union.equality]
+// r[verify lina.union.equality]
 #[test]
 fn a_union_key_is_refused_when_one_member_is_mutable() {
     let e = error_text("type Keyu = [int] | str\nlet d: {Keyu: int} = {:};");
     assert!(e.contains("cannot be a dict key") && e.contains("use a tuple"), "{e}");
 }
 
-// r[verify mimas.dict.key.runtime]
+// r[verify lina.dict.key.runtime]
 #[test]
 fn run_time_refuses_nan_keys() {
     let e = error_text("let f: {float: int} = {:}; let z = 0.0; f[z / z] = 1;");
@@ -510,7 +510,7 @@ fn run_time_refuses_nan_keys() {
     assert!(e.contains("NaN cannot be a dict key"), "{e}");
 }
 
-// r[verify mimas.dict.key.copy]
+// r[verify lina.dict.key.copy]
 #[test]
 fn a_key_read_back_is_read_only() {
     let e = error_text(
@@ -523,7 +523,7 @@ fn a_key_read_back_is_read_only() {
     assert!(e.contains("cannot change a constant") && e.contains("is a key a"), "{e}");
 }
 
-// r[verify mimas.dict.key.snapshot]
+// r[verify lina.dict.key.snapshot]
 #[test]
 fn value_keys_survive_snapshot_restore() {
     let mut vm = vm::Vm::execute(
@@ -546,7 +546,7 @@ fn value_keys_survive_snapshot_restore() {
 // A dict literal takes any key type `mimas.dict.key` allows (combo C15,
 // e18): ints, negative numbers, floats, enum paths, tuples and structs.
 // A bare name key stays a record field (`{x: 1}` keys the string "x").
-// r[verify mimas.dict.key.literal]
+// r[verify lina.dict.key.literal]
 test_run!(
     literal_value_keys,
     "enum C { R, G }\nstruct P { x: int }\nlet x = 5\nconst NAMES = {1: \"one\", 2: \"two\"}\n",

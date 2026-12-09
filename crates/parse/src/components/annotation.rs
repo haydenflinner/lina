@@ -35,12 +35,12 @@ pub enum Annotation {
     /// `x: inout T` -- the `inout` call convention before a parameter's type: the callee
     /// binds the place the caller lent with `&`. The keyword keeps its ident for errors.
     Inout(Ident, Box<Annotation>),
-    /// `Car | Truck | Bike`: a union of member types (r[impl mimas.union.syntax]).
+    /// `Car | Truck | Bike`: a union of member types (r[impl lina.union.syntax]).
     Union(Vec<Annotation>),
     /// `Vehicle - Bike`: the members of the left side the right side lacks
-    /// (r[impl mimas.union.difference]).
+    /// (r[impl lina.union.difference]).
     Difference(Box<Annotation>, Box<Annotation>),
-    /// `#Name` in a type position: that atom's type (r[impl mimas.union.atoms]).
+    /// `#Name` in a type position: that atom's type (r[impl lina.union.atoms]).
     Atom(Ident),
     /// `T use 1`, `T use 0..1`, `T use linear`: Granule quantitative usage grade
     /// lifted directly into `Ty::Graded`.

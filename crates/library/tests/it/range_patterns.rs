@@ -12,7 +12,7 @@ fn refused(src: &str) -> String {
 // e10: `lo..hi` excludes `hi`, `lo..=hi` includes it; negative and float
 // bounds work, a range may sit inside a tuple pattern, and the arm's own
 // guard still applies.
-// r[verify mimas.match.range]
+// r[verify lina.match.range]
 test_run!(
     a_range_arm_matches_its_bounds,
     "fn band(n: int) -> str { match n { 0..3 => \"low\", 3..10 => \"mid\", _ => \"hi\" } }",
@@ -26,7 +26,7 @@ test_run!(
     r#"match (1, 3) { (0..2, y) if y > 5 => "a", _ => "b" }"# => r#""b""#,
 );
 
-// r[verify mimas.match.range]
+// r[verify lina.match.range]
 #[test]
 fn a_range_pattern_outside_an_arm_or_in_an_or_is_refused() {
     assert!(refused("let 0..3 = 2\n").contains("only stands in a `match` arm"));
@@ -35,7 +35,7 @@ fn a_range_pattern_outside_an_arm_or_in_an_or_is_refused() {
 }
 
 // g11: the help says what to write.
-// r[verify mimas.impl.bare-name]
+// r[verify lina.impl.bare-name]
 #[test]
 fn impl_with_type_params_says_to_drop_them() {
     let err = refused("struct Box<T> { v: T }\nimpl Box<T> { fn get(self) -> T { self.v } }\n");
@@ -56,7 +56,7 @@ fn a_field_on_a_bare_option_arm_shows_the_bind_help() {
 // generator that never ended, then an L1 error; it now counts, because the
 // closure captures `i` by reference.
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     a_counting_closure_counts,
     "fn steps() -> () -> px? {
   let i = 0

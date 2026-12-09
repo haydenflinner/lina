@@ -15,7 +15,7 @@ fn count_to(n: int) -> () -> int? {
 }";
 
 test_run!(
-    // r[verify mimas.iter.combinators]
+    // r[verify lina.iter.combinators]
     combinators_on_a_type_with_iter,
     BAG,
     "bag.map(|x| x * 2).to_list()" => "[6, 2, 4]",
@@ -31,7 +31,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.iter.combinators]
+    // r[verify lina.iter.combinators]
     combinators_on_a_pull,
     BAG,
     "count_to(4).map(|x| x * x).to_list()" => "[1, 4, 9, 16]",
@@ -40,7 +40,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.iter.combinators]
+    // r[verify lina.iter.combinators]
     a_stream_iterates,
     "let s = stream([1, 2, 3]);",
     "{ let t = 0; for x in s { t += x; } t }" => "6",

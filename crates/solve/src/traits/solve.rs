@@ -97,7 +97,7 @@ fn pick_method_overload(
     location: Location,
 ) -> Result<Option<Field>> {
     // two pacts give the type `name` and nothing inherent does: say which
-    // r[impl mimas.pact.member-key]
+    // r[impl lina.pact.member-key]
     if let Some(pacts) = solver.ambiguous_members.get(&(aid, name.to_string())) {
         let names: Vec<String> = pacts
             .iter()
@@ -223,7 +223,7 @@ fn op_method_names(op: EvaluationOp) -> (&'static str, &'static str) {
         EvaluationOp::Nor => ("nor", "rnor"),
         EvaluationOp::BitShiftLeft => ("shl", "rshl"),
         EvaluationOp::BitShiftRight => ("shr", "rshr"),
-        // the named operators (r[impl mimas.op.named]): the glyph is the
+        // the named operators (r[impl lina.op.named]): the glyph is the
         // method, and nothing else gives it meaning
         EvaluationOp::Wedge => ("wedge", "rwedge"),
         EvaluationOp::Vee => ("vee", "rvee"),
@@ -307,7 +307,7 @@ fn op_method_sig(
     Ok(Some((field.dec, f)))
 }
 
-// r[impl mimas.op.method]
+// r[impl lina.op.method]
 /// `a <op> b` → `a.<name>(b)` when `a`'s type implements an operator-shaped
 /// `<name>` method, else `b.<rname>(a)` when `b`'s does. "Operator-shaped" is
 /// `self` plus exactly one operand — a same-named method of another arity just
@@ -325,7 +325,7 @@ pub(crate) fn op_dispatch(
     location: Location,
 ) -> Result<Option<Ty>> {
     // an impl's own params, freshened per use, owe their bounds here
-    // (`impl<T: B> Mul<Box<T>> for int`; r[impl mimas.impl.generic]). A
+    // (`impl<T: B> Mul<Box<T>> for int`; r[impl lina.impl.generic]). A
     // candidate the operand does not fit leaves its vars open, which owe
     // nothing.
     let prev = solver.obligation_at.replace(location);
@@ -350,7 +350,7 @@ fn op_dispatch_at(
         // meaning, so on a primitive it is the method an impl gives it
         // (`impl Approx for float` is what makes `0.1 + 0.2 ≈ 0.3` work).
         // `2.0 * v` with `v` a struct is `impl Mul<Vec2> for float`'s, when
-        // the left is the receiver (r[impl mimas.op.pact])
+        // the left is the receiver (r[impl lina.op.pact])
         let other = if swap { lhs } else { rhs };
         let struct_operand = !swap && matches!(other, Ty::Adt(..) | Ty::Identity(..));
         if (is_primitive(recv_ty) || is_dec(solver, recv_ty))
@@ -367,7 +367,7 @@ fn op_dispatch_at(
             },
         };
         // the primary method first, then its operand-typed overloads
-        // (r[impl mimas.op.overload]) — check ambiguity before probing, then
+        // (r[impl lina.op.overload]) — check ambiguity before probing, then
         // specialize and test each candidate transactionally so a failed probe
         // leaks neither substitutions, hints, nor bound obligations.
         enum OpCand {
@@ -502,7 +502,7 @@ fn pick_instance(
 
 /// Several impls of one pact give `name` (`impl Mul<Vec2> for Vec2` and
 /// `impl Mul<float> for Vec2`), and the argument's type is still open: no
-/// impl is picked, so say which could be (r[impl mimas.pact.params.pick]).
+/// impl is picked, so say which could be (r[impl lina.pact.params.pick]).
 fn ambiguous_impls_decs(
     solver: &mut Solver,
     aid: AdtId,
@@ -587,7 +587,7 @@ pub(crate) fn seq_op_dispatch(
 /// `f ∘ g` with a function on each side: a call of the prelude's
 /// `compose(f, g)`, recorded in `op_decs` so codegen calls it with the two
 /// operands in source order. `None` when no `compose` is in scope.
-// r[impl mimas.op.compose-fn]
+// r[impl lina.op.compose-fn]
 fn compose_fns(
     solver: &mut Solver,
     id: NodeId,
@@ -596,7 +596,7 @@ fn compose_fns(
     location: Location,
 ) -> Result<Option<Ty>> {
     // the reserved name: a page's own `fn compose` never changes `∘`
-    // r[impl mimas.op.glyph-reserved]
+    // r[impl lina.op.glyph-reserved]
     let name = Ident::new("__op_compose", location);
     let Some(dec) = solver.ribs.resolve(&name) else {
         return Ok(None);
@@ -658,7 +658,7 @@ fn unary_dispatch(
     // a pact-typed value, a bounded type param or a pact's `Self` (`-x` on
     // `x: T`, a law's `__Law`): the pact's `neg` owns the operator, as for
     // binary ops
-    // r[impl mimas.pact.unary]
+    // r[impl lina.pact.unary]
     let union_pacts = match ty {
         Ty::Union(members) => {
             let pids = union_common_pacts(solver, members);
@@ -801,7 +801,7 @@ fn same_inherent_signature(lhs: &FnHeader, rhs: &FnHeader) -> bool {
 /// A union receiver can call an inherent method when every member's impl
 /// table has the name at one signature. The receiver parameter is the one
 /// allowed difference; emission dispatches to the member's own method by
-/// runtime tag. r[impl mimas.union.method]
+/// runtime tag. r[impl lina.union.method]
 fn union_inherent_method(
     call_id: NodeId,
     ident: &Ident,
@@ -912,7 +912,7 @@ fn union_inherent_method(
 }
 
 /// A union receiver can call a pact method when every member implements the
-/// same pact. r[impl mimas.union.method] The pact itself is the shared signature; each impl has already
+/// same pact. r[impl lina.union.method] The pact itself is the shared signature; each impl has already
 /// been checked against it. Stage 1 still refuses `Self` outside the
 /// receiver, because that parameter or result would differ by member.
 fn union_pact_method(
@@ -976,7 +976,7 @@ fn union_pact_method(
 }
 
 /// Read a named field every member of a union carries at one type.
-/// r[impl mimas.union.field] The
+/// r[impl lina.union.field] The
 /// emitter receives each member layout's own slot because the union has no
 /// wrapper and the field need not sit in the same position.
 fn union_field_access(
@@ -1067,7 +1067,7 @@ impl Solve for Access {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         // `p.read`/`p.write`/`p.remove` are the descriptor's own calls:
         // the receiver keeps its place type instead of reading through.
-        // r[impl mimas.place.field]
+        // r[impl lina.place.field]
         if let Access::Dot { left, right, .. } = self
             && right
                 .as_ident()
@@ -1255,7 +1255,7 @@ impl Solve for Access {
                     return Ok(if optional { option!(Ty::Str) } else { Ty::Str });
                 }
 
-                // r[impl mimas.op.index]
+                // r[impl lina.op.index]
                 // `s[i]` on a type that declares an operator-shaped `index` method
                 // (`fn index(self, i: int) -> T`) calls it: a stream of Z-sets reads
                 // its steps this way
@@ -1276,7 +1276,7 @@ impl Solve for Access {
                     }
                 }
 
-                // r[impl mimas.dict.key.index]
+                // r[impl lina.dict.key.index]
                 // a known dict takes a key of its key type, whatever that type is, and
                 // answers an option: `d[(1, 2)]` on a `{(int, int): bool}` is a `bool?`
                 let known_dict = match &receiver {
@@ -1291,7 +1291,7 @@ impl Solve for Access {
                     key.fulfill_ty(kt.clone(), solver)?;
                     // `{:}` leaves the key type open: the first key settles it, and has
                     // to be a type a key can be
-                    // r[impl mimas.dict.key.refused]
+                    // r[impl lina.dict.key.refused]
                     let kt = kt.normalized(solver);
                     if let Some(why) = solver.key_problem(&kt) {
                         return Err(InvalidDictKey {
@@ -1409,7 +1409,7 @@ impl Solve for Access {
                         // `pt.0`..`pt.3` index by slot; the axis names `x` `y`
                         // `z` `t` spell the same slots, so a `(px↔, px↕)`
                         // point reads `pt.x`/`pt.y` the way it means.
-                        // r[impl mimas.tuple.axis]
+                        // r[impl lina.tuple.axis]
                         let i = match right.kind() {
                             ExprKind::Literal(Literal::Int(i)) => *i as usize,
                             ExprKind::Ident(id) => match id.lexeme.as_str() {
@@ -1450,7 +1450,7 @@ impl Solve for Access {
                     // a bound annotation, `Self` in a default body, a bounded type
                     // param (`x: T` under `<T: Draw>`), or a higher-kinded application
                     // (`x: F<A>` under `<F<_>: Functor>`): members come from the pacts
-                    // r[impl mimas.generic.bound]
+                    // r[impl lina.generic.bound]
                     Ty::Pacts(_) | Ty::Skolem(_) | Ty::Param(_) | Ty::App(_, _)
                         if solver.pacts_of(&lhs).is_some() =>
                     {
@@ -1482,7 +1482,7 @@ impl Solve for Access {
 
                         // several instances of one pact give the name (`T: Plus<T> +
                         // Plus<float>`): the call's argument picks
-                        // (r[impl mimas.pact.params.pick])
+                        // (r[impl lina.pact.params.pick])
                         if matches > 1
                             && con.is_none()
                             && let Some((p, h)) = pick_instance(solver, id, name, &lhs, location)?
@@ -1592,7 +1592,7 @@ impl Solve for Access {
                             // an option's members live on the value inside --
                             // `.x` on `T?` names the unwrap spellings. (a `?`
                             // access already unwrapped `lhs` above.)
-                            // r[impl mimas.option.access]
+                            // r[impl lina.option.access]
                             Ty::Option(_) => {
                                 let member = match right.as_ident() {
                                     Some(id) => id.lexeme.clone(),
@@ -1813,9 +1813,9 @@ impl Solve for Call {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         // a failed call whose argument is a comma-grouped number written with
         // no space (`clamp(x,100,200)`) says so: grouping applies in a call
-        // too, so `100,200` was one number (r[impl mimas.num.group-hint])
+        // too, so `100,200` was one number (r[impl lina.num.group-hint])
         // `x.plus(a)` on `x: T` with two instances of one pact among its
-        // bounds: the argument picks (r[impl mimas.pact.params.pick])
+        // bounds: the argument picks (r[impl lina.pact.params.pick])
         if let ExprKind::Access(Access::Dot { .. }) = self.left.kind()
             && let [arg] = self.arguments.as_slice()
             && arg.name.is_none()
@@ -1903,7 +1903,7 @@ fn callable_args(solver: &Solver, ty: &Ty, call: &Call, location: Location) -> O
 }
 
 /// The enum a bare capitalized name at `id` fills, when its slot expects an
-/// enum with that variant (r[impl mimas.enum.bare]).
+/// enum with that variant (r[impl lina.enum.bare]).
 fn bare_variant_slot(solver: &Solver, id: NodeId, name: &str) -> Option<AdtId> {
     let hint = solver.record_hints.get(&id)?;
     solver.enum_with_variant(hint, name)
@@ -1911,7 +1911,7 @@ fn bare_variant_slot(solver: &Solver, id: NodeId, name: &str) -> Option<AdtId> {
 
 fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
     // `Note(s)` where enum `Op` is expected: `Op::Note(s)`, the arguments
-    // as the variant's payload (r[impl mimas.enum.bare])
+    // as the variant's payload (r[impl lina.enum.bare])
     if let Some(ident) = this.left.as_ident()
         && let Some(eid) = bare_variant_slot(solver, id, &ident.lexeme)
     {
@@ -1939,7 +1939,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         return Ok(ty);
     }
     // `v(…)` on a value whose type has `fn call(this, …)` is `v.call(…)`;
-    // a type name called stays its constructor (r[impl mimas.call.call-method])
+    // a type name called stays its constructor (r[impl lina.call.call-method])
     if let Some(ident) = this.left.as_ident()
         && let Some(dec) = solver.ribs.resolve(ident)
         && matches!(
@@ -1950,7 +1950,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         let ty = this.left.query(solver)?.normalized(solver);
         // `f(a, b)` on a value whose type implements `Callable<(A, B)>`, or
         // on `f: F` under `F: Callable<…>`: `f.call((a, b))`, the arguments
-        // packed as the pact's one `Args` (r[impl mimas.callable])
+        // packed as the pact's one `Args` (r[impl lina.callable])
         if let Some(packed) = callable_args(solver, &ty, this, location) {
             let at = location;
             let rewritten = Expr::new(
@@ -2003,7 +2003,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
     // combinators over anything that iterates: a pull (`() -> T?`), or a
     // value whose type has `iter()` and no method of the name itself.
     // `to_list()` is the one conversion, also on a list.
-    // r[impl mimas.iter.combinators]
+    // r[impl lina.iter.combinators]
     if let ExprKind::Access(Access::Dot {
         left: recv, right, ..
     }) = this.left.kind()
@@ -2107,7 +2107,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
     }
     // `xs.sorted()`, `.max()`, `.min()` on a list of an `Ord` type, and
     // `sorted_by`/`max_by`/`min_by` on any list, call the std helpers
-    // over `Ord` (protocols.mim). r[impl mimas.list.sort-ord]
+    // over `Ord` (protocols.mim). r[impl lina.list.sort-ord]
     if let ExprKind::Access(Access::Dot {
         left: recv, right, ..
     }) = this.left.kind()
@@ -2159,7 +2159,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         }
     }
     // `print(v)` on a type that implements `Show` prints `v.show()`
-    // r[impl mimas.protocol.show]
+    // r[impl lina.protocol.show]
     if this.left.as_ident().is_some_and(|i| i.lexeme == "print")
         && this.arguments.len() == 1
         && this.arguments[0].name.is_none()
@@ -2200,7 +2200,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
 
     // `__fn_writes(f)` is `sig!`'s placeholder for the derived write set:
     // `[str]` now, rewritten to the literal once the grades fixpoint
-    // settles. r[impl mimas.fn.writes]
+    // settles. r[impl lina.fn.writes]
     if this
         .left
         .as_ident()
@@ -2219,7 +2219,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
     // own calls: the receiver keeps its place type. `method_intercept`
     // can reach the receiver without solving this access first, so the
     // mark lives here, not only in `Access::solve`.
-    // r[impl mimas.place.field]
+    // r[impl lina.place.field]
     if let ExprKind::Access(Access::Dot { left, right, .. }) = this.left.kind()
         && right
             .as_ident()
@@ -2231,7 +2231,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
     // `__generator_yield(__yield_value)` hands the pull its value as-is
     // -- when the bound value is a place (`yield &e` bodies annotate
     // `__yield_value: __Place<T>`) the descriptor IS the yielded value,
-    // so the ident must not place-read. r[impl mimas.generator.place]
+    // so the ident must not place-read. r[impl lina.generator.place]
     if this
         .left
         .as_ident()
@@ -2244,7 +2244,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
 
     let adt = match this.left.kind() {
         // `Pact::m(x, …)` names one pact's member: `x` seen as the pact,
-        // then `.m(…)`. r[impl mimas.pact.member-key]
+        // then `.m(…)`. r[impl lina.pact.member-key]
         ExprKind::Access(Access::DoubleColon { left, right })
             if !this.arguments.is_empty()
                 && left.as_ident().is_some_and(|i| {
@@ -2440,7 +2440,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 let ty = adt_ty.normalized(solver);
                 Ok(constructor_result_ty(solver, id, ty, layout, adt))
             }
-            // r[impl mimas.struct.positional]
+            // r[impl lina.struct.positional]
             // `Vec2(0, -1)`: the arguments fill the fields in declaration
             // order; a named one (`Vec2(y = -1, x = 0)`) fills its field by name
             Variant::Struct(variant) if !solver.adts[adt].flags.contains(AdtFlags::IS_ENUM) => {
@@ -2485,7 +2485,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 solver.shadow_expr_ty(this.left.id(), Ty::adt(layout), this.left.location())?;
                 Ok(ty)
             }
-            // r[impl mimas.enum.positional]
+            // r[impl lina.enum.positional]
             // `V::Num(3.0)`: a variant with named fields calls like a struct
             // does -- the arguments fill its fields in declaration order (a
             // named one by name). It means the braced literal, so it solves,
@@ -2562,7 +2562,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             // a pact-typed or bounded receiver calling an overloaded member
             // (`x.mul(3.0)` on `x: T` under `<T: Num>`): the key is chosen by
             // the one argument, and the noted dec carries it for emit
-            // r[impl mimas.pact.overload]
+            // r[impl lina.pact.overload]
             if let Some(pids) = solver.pacts_of(&lhs)
                 && let [arg] = call.arguments.as_slice()
                 && arg.name.is_none()
@@ -2640,7 +2640,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 let ty = solver.instantiate_native(&sig, Some((&lhs, left.location())))?;
                 // `v.mul(2.0)` beside `fn mul(this, o: V)` and `fn mul(this, k: float)`:
                 // the call picks the overload its one argument fits, the same
-                // choice `v * 2.0` makes (r[impl mimas.op.overload])
+                // choice `v * 2.0` makes (r[impl lina.op.overload])
                 pick_source_overload(solver, aid, &ident.lexeme, &recv_args, call, dec, Some(ty), None)?
             } else {
                 // a method stored on a generic adt holds `Ty::Param`s; defer specialization
@@ -2700,7 +2700,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         // the callee names a `multi fn`: emit lowers this call as runtime
         // dispatch over the method arms, not a direct call. the header's
         // own params still check the arguments against the bound types.
-        // r[impl mimas.multi]
+        // r[impl lina.multi]
         if let Some(&gdec) = solver.node_decs.get(&this.left.id())
             && solver.multis.contains_key(&gdec)
         {
@@ -2720,7 +2720,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 // argument would, so `this = next` inside writes back the
                 // caller's variable or field. arg-0 at emit is the minted
                 // descriptor instead of the receiver's value.
-                // r[impl mimas.inout.this]
+                // r[impl lina.inout.this]
                 if *kind == AccessKind::Option {
                     Err(crate::errors::SubscriptUse {
                         src: solver.src(left.location()),
@@ -2844,12 +2844,12 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         // exclusivity can check them pairwise -- `&w.tour` and
         // `&w.other` share a root without sharing a slot -- and
         // against the paths a sibling argument's derived writes reach.
-        // r[impl mimas.inout.exclusive]
+        // r[impl lina.inout.exclusive]
         let mut lent: Vec<(DecId, Vec<GuardSeg>, String, Location)> = Vec::new();
         let mut plain_roots: Vec<(DecId, Vec<GuardSeg>, usize, String, Location)> = Vec::new();
         // a lent receiver (`obj.reset()` on `inout this`) counts as a `&`
         // loan on its root: `obj.reset(&obj.f)` overlaps like any pair.
-        // r[impl mimas.inout.this]
+        // r[impl lina.inout.this]
         if let Some(marker) = solver.self_place_mints.get(&id)
             && let Some((root, path)) = solver
                 .place_sources
@@ -2875,7 +2875,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             // a closure where the parameter is plainly no function: say so
             // before its body solves against parameters nothing typed
             // (`xs.extend(|p| p.age)` takes a list, not a key fn)
-            // r[impl mimas.closure.expected]
+            // r[impl lina.closure.expected]
             if matches!(arg.value.kind(), ExprKind::Closure(_)) {
                 let want = match params[slot].ty.clone().normalized(solver) {
                     Ty::Option(inner) => inner.normalized(solver),
@@ -2916,7 +2916,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 Some((removable, mut elem)) => {
                     // an `inout` parameter takes a place, spelled `&` at the
                     // call -- a bare value has no slot to write back through.
-                    // r[impl mimas.inout.param]
+                    // r[impl lina.inout.param]
                     if !is_borrow {
                         Err(crate::errors::InoutArgument {
                             src: solver.src(arg.value.location()),
@@ -2957,7 +2957,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                     solver.inout_calls.insert(id);
                     // a `&binding` loans through a cell: the call writes
                     // `__cell[0]` back into the binding when it returns.
-                    // r[impl mimas.inout.binding]
+                    // r[impl lina.inout.binding]
                     if let Some(&writeback) = solver.binding_borrows.get(&arg.value.id()) {
                         solver
                             .inout_writebacks
@@ -2979,7 +2979,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 }
             }
         }
-        // r[impl mimas.inout.exclusive]
+        // r[impl lina.inout.exclusive]
         let callee_dec = solver.node_decs.get(&this.left.id()).copied();
         for (i, (dec, path, name, at)) in lent.iter().enumerate() {
             // two `&` loans must name disjoint places: `swap(&x, &x)`
@@ -3033,7 +3033,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         // a call under a `for` freeze could write the iterated place
         // through a body the freeze can't see -- the callee's derived
         // writes judge it after the grades fixpoint.
-        // r[impl mimas.for.inplace-freeze]
+        // r[impl lina.for.inplace-freeze]
         if !solver.iter_guards.is_empty() {
             let mut arg_roots: Vec<Option<(DecId, Vec<GuardSeg>)>> = vec![None; params.len()];
             if fn_data.is_method
@@ -3313,7 +3313,7 @@ impl Solve for Enum {
             // the rebuild drops what hoist recorded: the layout still
             // belongs to this enum, or `enum_parent` can't answer and the
             // variant-is-a-enum widening below has nothing to find.
-            // r[impl mimas.multi]
+            // r[impl lina.multi]
             layout_adt.enum_of = Some(adt);
             solver.adts[layout] = layout_adt;
         }
@@ -3351,7 +3351,7 @@ fn plexpr_overload_ty(lhs: &Ty, rhs: &Ty, solver: &Solver) -> Option<Ty> {
 /// still-unresolved (`Vid`/`Param`) -- so `t == "x"` keeps its real error rather than typing
 /// a mask that can never run.
 /// `dec` arithmetic: with a `dec` or an `int` the answer is a `dec`, exact;
-/// with a `float` it is a `float` (docs/decimal.md). r[impl mimas.dec]
+/// with a `float` it is a `float` (docs/decimal.md). r[impl lina.dec]
 pub(crate) fn dec_overload_ty(lhs: &Ty, rhs: &Ty, solver: &Solver) -> Option<Ty> {
     // `self` inside `impl … for dec` is the target as itself, `Identity(dec)`
     let is_dec = |ty: &Ty| is_dec(solver, ty);
@@ -3414,8 +3414,8 @@ impl Solve for Equality {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         solver.dec_literal_beside(&self.left, &self.right)?;
         // `d == #Wed` with `d: Day`: the atom fits the other side's enum
-        // (r[impl mimas.atom.enum])
-        // and so does a bare variant, `d == Wed` (r[impl mimas.enum.bare])
+        // (r[impl lina.atom.enum])
+        // and so does a bare variant, `d == Wed` (r[impl lina.enum.bare])
         let bare = |e: &Expr| match e.kind() {
             ExprKind::Atom(_) => true,
             ExprKind::Ident(i) => {
@@ -3460,7 +3460,7 @@ impl Solve for Equality {
             return Ok(ty);
         }
         // `a == b` on two frames whose weight kinds do not meet (a Z-set and a
-        // plain table) names the conversion (r[impl mimas.query.zset.kind-mix])
+        // plain table) names the conversion (r[impl lina.query.zset.kind-mix])
         let is_frame = |t: &Ty| matches!(t, Ty::Adt(a, _) | Ty::Identity(a, _) if solver.adts[*a].name == "DataFrame");
         if matches!(self.op, EqualityOp::Equal | EqualityOp::NotEqual)
             && is_frame(&lhs_n)
@@ -3468,13 +3468,13 @@ impl Solve for Equality {
         {
             solver.check_kind_mix("==", &self.left, &self.right, location)?;
         }
-        // a `dec` compares with a `dec`, an `int` or a `float` by value (r[impl mimas.dec])
+        // a `dec` compares with a `dec`, an `int` or a `float` by value (r[impl lina.dec])
         if dec_overload_ty(&lhs_n, &rhs_n, solver).is_some() {
             return Ok(Ty::Bool);
         }
         // `(1, 2) < (1, 3)`: tuples of one arity order lexicographically,
         // each slot through its own `<` (so a slot of an `Ord` type compares
-        // through `cmp`) r[impl mimas.tuple.ord]
+        // through `cmp`) r[impl lina.tuple.ord]
         if !matches!(self.op, EqualityOp::Equal | EqualityOp::NotEqual)
             && let (Ty::Tuple(a), Ty::Tuple(b)) = (&lhs_n, &rhs_n)
             && a.len() == b.len()
@@ -3605,7 +3605,7 @@ impl Solve for Equality {
                 return Ok(ty);
             }
             // a type that implements `Ord` and has no `lt`: `a < b` is
-            // `a.cmp(b) < 0` r[impl mimas.protocol.ord]
+            // `a.cmp(b) < 0` r[impl lina.protocol.ord]
             if let Ty::Adt(aid, _) | Ty::Identity(aid, _) = &lhs_n
                 && solver.implements_named(*aid, "Ord")
             {
@@ -3755,7 +3755,7 @@ impl Solve for Evaluation {
             solver: &Solver,
         ) -> Result<Ty> {
             // a named operator reaching here found no method on either side:
-            // say which methods would have caught it (r[impl mimas.op.named])
+            // say which methods would have caught it (r[impl lina.op.named])
             // `a ∧ b` on two bools reads as logic, but `∧`/`∨` are named
             // operators: point at `&&`/`||`
             let plain = |t: &Ty| matches!(t, Ty::Bool | Ty::Int | Ty::Float);
@@ -3899,7 +3899,7 @@ impl Solve for Evaluation {
                 // an option operand: the operator wants the value inside.
                 // Name the unwrap (and the `x?` arm binding) rather than
                 // "cannot use `+` with `int?` and `int`".
-                // r[impl mimas.option.operand]
+                // r[impl lina.option.operand]
                 (opt @ Ty::Option(_), _) | (_, opt @ Ty::Option(_)) => Err(OptionOperand {
                     src: solver.src(location),
                     at: location.into(),
@@ -3942,7 +3942,7 @@ impl Solve for Evaluation {
             return Ok(ty);
         }
         // a pact-typed operand whose pacts declare neither method: nothing
-        // could run this at runtime, so say so now r[impl mimas.pact.binary]
+        // could run this at runtime, so say so now r[impl lina.pact.binary]
         if solver.pacts_of(&lhs_n).is_some() || solver.pacts_of(&rhs_n).is_some() {
             let (method, rmethod) = op_method_names(self.op);
             return Err(UnboundOperator {
@@ -4016,7 +4016,7 @@ impl Solve for Evaluation {
                 _ => break,
             }
         }
-        // r[impl mimas.op.compose-fn]
+        // r[impl lina.op.compose-fn]
         // `f ∘ g` on two functions: the prelude's `compose(f, g)`
         if self.op == EvaluationOp::Compose
             && matches!(lhs_n, Ty::Fn(_))
@@ -4046,7 +4046,7 @@ impl Solve for Evaluation {
         )?) {
             return Ok(ty);
         }
-        // r[impl mimas.group.affine.add-posts]
+        // r[impl lina.group.affine.add-posts]
         if let Some(e) = crate::affine::binary(solver, self.op, &lhs_n, &rhs_n, location) {
             return Err(e);
         }
@@ -4054,7 +4054,7 @@ impl Solve for Evaluation {
     }
 }
 
-/// `a ^ b` is `a.pow(b)`, through the `Pow` pact (r[impl mimas.op.pow]).
+/// `a ^ b` is `a.pow(b)`, through the `Pow` pact (r[impl lina.op.pow]).
 /// On the numbers the operands are made to fit the built-in `pow`s, which
 /// stay the fast path: `int ^ int` is an `int`, a negative literal int
 /// exponent or any `float` operand gives a `float`. A literal exponent stays
@@ -4132,7 +4132,7 @@ impl Solve for For {
         // `for r in &xs` iterates element places, not element copies -- the
         // `&` is the same marker an `inout` argument wears, scoped to a
         // loop's own freeze instead of a call's loan.
-        // r[impl mimas.for.inplace]
+        // r[impl lina.for.inplace]
         let mut iterator = &self.iterator;
         while let ExprKind::Grouping(g) = iterator.kind() {
             iterator = &g.inner;
@@ -4157,7 +4157,7 @@ impl Solve for For {
         // `for v in s.live` over a place generator binds the yielded
         // `__Place` itself: `v.f =` writes through the pull's descriptor,
         // `v =` stays the loop-variable error.
-        // r[impl mimas.for.place-iter]
+        // r[impl lina.for.place-iter]
         let place_elem = match &iter_ty {
             Ty::Fn(header)
                 if header.parameters.is_empty()
@@ -4194,7 +4194,7 @@ impl Solve for For {
             Ty::Array(value, _) => {
                 solver.solve_pat(&self.binding, value.as_ref().clone())?;
             }
-            // r[impl mimas.dict.key.for]
+            // r[impl lina.dict.key.for]
             Ty::Dict(key, value) => {
                 solver.solve_pat(
                     &self.binding,
@@ -4202,7 +4202,7 @@ impl Solve for For {
                 )?;
             }
             // a type with `fn iter(self) -> () -> T?` walks through its pull:
-            // `for x in v` is `for x in v.iter()` r[impl mimas.protocol.iter]
+            // `for x in v` is `for x in v.iter()` r[impl lina.protocol.iter]
             ref t if solver.walks_by_iter(t) => {
                 solver.ribs.pop();
                 let at = self.iterator.location();
@@ -4242,7 +4242,7 @@ impl Solve for For {
         // every name a `for` pattern binds is a loop variable -- `x`, and each member
         // of `for (i, v)` too: the member holds the pass's own copy, so `v = ...` /
         // `v += ...` must hit AssignToLoopVar exactly like `x = ...` does.
-        // r[impl mimas.for.elem-bind]
+        // r[impl lina.for.elem-bind]
         for leaf in self.binding.bound_leaves() {
             if let Some(&dec_id) = solver.node_decs.get(&leaf.id()) {
                 solver.decs[dec_id].kind = DecKind::LoopVar;
@@ -4295,7 +4295,7 @@ impl Solve for For {
                 // receiver root for the loop's extent so `s.items.push`,
                 // `s.items = ` and `s = ` in the body can't stale them --
                 // the same loan `for r in &xs` takes on its iterated place.
-                // r[impl mimas.for.place-iter-freeze]
+                // r[impl lina.for.place-iter-freeze]
                 let produced_name = self
                     .iterator
                     .as_ident()
@@ -4320,7 +4320,7 @@ impl Solve for For {
             // live sets of places into it (`for v in s.live` under `for v
             // in s.live`, or over `for r in &s.items`) -- refuse like a `&`
             // lend would. A plain `for` snapshots values and never conflicts.
-            // r[impl mimas.inout.exclusive]
+            // r[impl lina.inout.exclusive]
             if guard.inplace {
                 solver.check_iter_lend(guard.dec, &guard.path, self.iterator.location())?;
             }
@@ -4359,14 +4359,14 @@ impl Solve for FString {
                 let ty = expr.query(solver)?.normalized(solver);
                 shows |= solver.shows(&ty);
                 // inside `T`'s `show`, every `T` this hole holds writes its
-                // built-in form at run time too (r[impl mimas.show.self])
+                // built-in form at run time too (r[impl lina.show.self])
                 if let Some(aid) = solver.show_self {
                     solver.built_in_holes.insert(expr.id(), aid);
                 }
             }
         }
         // a part whose type implements `Show` writes `part.show()`
-        // r[impl mimas.protocol.show]
+        // r[impl lina.protocol.show]
         if shows {
             let mut parts = Vec::with_capacity(self.parts.len());
             for part in &self.parts {
@@ -4443,7 +4443,7 @@ impl Solve for Function {
             solver.declare(left.as_ident().unwrap(), left.id(), param.ty.clone())?;
             // an `inout` param's dec holds a lent place: captures and returns
             // of it are escapes, so the name is worth remembering.
-            // r[impl mimas.inout.escape]
+            // r[impl lina.inout.escape]
             if solver.inout_params.contains(&left.id())
                 && let Some(&dec) = solver.node_decs.get(&left.id())
             {
@@ -4495,7 +4495,7 @@ impl Solve for Function {
             }
         }
 
-        // r[impl mimas.fn.inferred] an inferred `->` that stayed isolated --
+        // r[impl lina.fn.inferred] an inferred `->` that stayed isolated --
         // never unified into any param's type, at any depth -- settles to
         // `()`: a call site must not get to pin the return of a body that
         // produced nothing for it. A `->` that reaches a param stays open
@@ -4512,7 +4512,7 @@ impl Solve for Function {
         }
 
         // `ensures` postconditions solve in a child scope over the parameters plus
-        // `result` bound to the settled return type (r[impl mimas.contract.ensures]).
+        // `result` bound to the settled return type (r[impl lina.contract.ensures]).
         if !self.ensures.is_empty() {
             let ret_ty = expected_ty.clone().normalized(solver);
             solver.ribs.push_block();
@@ -4570,7 +4570,7 @@ impl Solve for Grouping {
 impl Solve for Ident {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         // `Down` where enum `Dir` is expected: `Dir::Down`, through the atom
-        // that fits its slot (r[impl mimas.enum.bare])
+        // that fits its slot (r[impl lina.enum.bare])
         if let Some(eid) = bare_variant_slot(solver, id, &self.lexeme) {
             solver.refuse_bare_clash(self, eid)?;
             let atom = Expr::new(
@@ -4624,7 +4624,7 @@ impl Solve for Ident {
                 }
                 // an inout param's place is lent for the call it arrived on --
                 // a closure that keeps it would outlive the loan.
-                // r[impl mimas.inout.escape]
+                // r[impl lina.inout.escape]
                 if solver.inout_decs.contains(&dec_id) && !crossed.is_empty() {
                     Err(crate::errors::InoutEscape {
                         src: solver.src(self.location()),
@@ -4714,7 +4714,7 @@ fn cov_probe_transparent(mut condition: &Expr) -> &Expr {
 }
 
 /// Read `x == null` / `x != null` as a narrowing test on a stable local.
-/// r[impl mimas.union.narrow.null]
+/// r[impl lina.union.narrow.null]
 /// Null is not a union member, so this stays separate from `is`: the useful
 /// fact is whether an option's outer null half remains possible.
 fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)> {
@@ -4758,7 +4758,7 @@ fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)
 /// `truth`. Composite short-circuit operators are asymmetric: `&&` proves
 /// both sides when true but nothing single-sided when false, while `||`
 /// proves both sides false when false but nothing single-sided when true.
-/// Negation swaps the outcome. r[impl mimas.union.narrow]
+/// Negation swaps the outcome. r[impl lina.union.narrow]
 fn condition_narrows(solver: &Solver, condition: &Expr, truth: bool) -> Vec<(DecId, Ty)> {
     let condition = cov_probe_transparent(condition);
     match condition.kind() {
@@ -4871,7 +4871,7 @@ impl Solve for If {
             .control_flow
             .push(Flow::Potential { positive, negative });
 
-        // Early-exit narrowing: r[impl mimas.union.narrow.exit] when one branch cannot finish, reaching the
+        // Early-exit narrowing: r[impl lina.union.narrow.exit] when one branch cannot finish, reaching the
         // rest of this block means execution came through the other branch.
         // This holds with or without an `else`; the join's flow facts say
         // which side can still fall through.
@@ -4898,7 +4898,7 @@ impl Solve for If {
 
 impl Solve for Impl {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
-        // the impl's own params, in scope as at hoist (r[impl mimas.impl.generic])
+        // the impl's own params, in scope as at hoist (r[impl lina.impl.generic])
         if self.generics.is_empty() {
             return solve_impl(self, id, location, solver);
         }
@@ -4956,14 +4956,14 @@ impl SolvePlain for Impl {
         };
 
         // `impl Mul<float> for Vec2`: the instance the arguments name
-        // (r[impl mimas.pact.params])
+        // (r[impl lina.pact.params])
         let mut pact = match solver.impl_pact(self, aid)? {
             // we clone because we're going to remove the fields to ensure they are all covered
             Some(pid) => Some((solver.pacts[pid].clone(), pid)),
             None => None,
         };
 
-        // r[impl mimas.show.self] the impl's own `show` writes its type built-in
+        // r[impl lina.show.self] the impl's own `show` writes its type built-in
         let impl_shows = pact.as_ref().is_some_and(|(p, _)| p.name == "Show");
         solver.ribs.push_impl(aid);
         // member signatures/annotations see the target's own declared params (`impl List` is
@@ -4981,7 +4981,7 @@ impl SolvePlain for Impl {
         }
         solver.enter_impl_shape(&self.shape)?;
         // `type Item = Card;`: member bodies name the impl's associated
-        // types (r[impl mimas.pact.assoc-type])
+        // types (r[impl lina.pact.assoc-type])
         let fixed: crate::FxHashMap<String, Ty> = match &pact {
             Some((_, pid)) => self
                 .assoc
@@ -5044,7 +5044,7 @@ impl SolvePlain for Impl {
             if solver.touch_node(item.id()) {
                 // inside `impl Show for T`'s `show`, a `T` displays in its
                 // built-in form, never through `show` again
-                // (r[impl mimas.show.self])
+                // (r[impl lina.show.self])
                 let outer_show = solver.show_self;
                 if impl_shows && function.name.lexeme == "show" {
                     solver.show_self = Some(aid);
@@ -5080,7 +5080,7 @@ impl SolvePlain for Impl {
             }
 
             if let Some((pact, pid)) = &mut pact {
-                // r[impl mimas.pact.overload]
+                // r[impl lina.pact.overload]
                 // the member this fn implements: by name when the name is declared once;
                 // among an overload group, the key whose operand is this fn's operand
                 let keys: Vec<String> = pact
@@ -5092,7 +5092,7 @@ impl SolvePlain for Impl {
                 // every overload whose operand instantiates to this fn's operand:
                 // for `impl Num for float`, `mul(self, o: Self)` and `mul(self, k:
                 // float)` both read `float`, and one fn implements both
-                // r[impl mimas.pact.primitive]
+                // r[impl lina.pact.primitive]
                 let chosen: Vec<String> = match keys.as_slice() {
                     [one] => vec![one.clone()],
                     [] => vec![],
@@ -5169,10 +5169,10 @@ impl SolvePlain for Impl {
             // anything left in the cloned pact is unimplemented, except functions carrying a
             // default body, which the impl may legally omit (the dispatch table was filled at
             // hoist) -- or a member a `via` impl forwards by name
-            // r[impl mimas.impl.via]
+            // r[impl lina.impl.via]
             // a method the target already has (a native type's own `neg`) answers
             // a member of the same name and arity: the impl may not declare it
-            // again, so it need not (r[impl mimas.pact.own-method])
+            // again, so it need not (r[impl lina.pact.own-method])
             // `int`, `float`, `dec` and `DataFrame` have `+`, `-` and `-x`
             // built in, so those answer `add`, `sub` and `neg` with no method
             // (and claim no method name a page's own impl might want)
@@ -5182,7 +5182,7 @@ impl SolvePlain for Impl {
             );
             // the numbers' `*`, `/` and `mod`, and a native type's registered
             // operators (`Vec2`'s), answer the operator pacts the same way
-            // (r[impl mimas.op.pact-std])
+            // (r[impl lina.op.pact-std])
             let numeric = matches!(solver.adts[aid].name.as_str(), "int" | "float" | "dec");
             let native_ops = solver.adts[aid].flags.contains(AdtFlags::HAS_OPS);
             let own = |key: &str, h: &FnHeader| {
@@ -5240,7 +5240,7 @@ impl SolvePlain for Impl {
 }
 
 impl Solve for Is {
-    // r[impl mimas.union.is]
+    // r[impl lina.union.is]
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         let scrut = self.left.query(solver)?.normalized(solver);
         let ty = Ty::from_annotation(self.ty.clone(), solver)?.normalized(solver);
@@ -5288,7 +5288,7 @@ impl Solve for In {
         // `x ∈ t` on a table or a type with a `contains(x)` method: a call of
         // that method, so a Z-set, a weighted table and a struct (a light
         // Z-set) each say what membership means
-        // r[impl mimas.query.zset.member]
+        // r[impl lina.query.zset.member]
         if let Ty::Adt(..) = rhs {
             let lhs = self.left.query(solver)?.normalized(solver);
             if let Some(t) = op_dispatch(
@@ -5310,7 +5310,7 @@ impl Solve for In {
             Ty::Array(ref inner, _) => {
                 self.left.fulfill_ty(*inner.clone(), solver)?;
             }
-            // r[impl mimas.dict.key.in]
+            // r[impl lina.dict.key.in]
             Ty::Dict(key, _) => {
                 self.left.fulfill_ty(*key, solver)?;
             }
@@ -5544,9 +5544,9 @@ impl Solve for Literal {
                 };
 
                 // a field the literal leaves out takes its declared default,
-                // `__dflt_S_x()` (r[impl mimas.struct.field-default])
+                // `__dflt_S_x()` (r[impl lina.struct.field-default])
                 // a variant's layout is named `E::V`; its defaults are
-                // `__dflt_E_V_f` (r[impl mimas.enum.field-default])
+                // `__dflt_E_V_f` (r[impl lina.enum.field-default])
                 if base.is_none() {
                     let given: Vec<String> = fields.iter().map(|(k, _)| k.to_string()).collect();
                     let sname = solver.adts[layout].name.replace("::", "_");
@@ -5598,7 +5598,7 @@ impl Solve for Literal {
                 solver.shadow_expr_ty(name.id(), Ty::adt(layout), name.location())?;
                 ty
             }
-            // r[impl mimas.record.context]
+            // r[impl lina.record.context]
             Literal::Record(fields) => {
                 // the struct the slot expects, when it expects one
                 let hint = solver
@@ -5642,7 +5642,7 @@ impl Solve for Literal {
                 }
             }
             Literal::Tuple(members) => {
-                // r[impl mimas.struct.positional]
+                // r[impl lina.struct.positional]
                 // a tuple where a named-field struct is expected fills its
                 // fields in declaration order: `cells: [(0, -1), (0, 0)]`
                 let hint = solver
@@ -5763,7 +5763,7 @@ pub(crate) fn struct_fields(
         // `p = &x` into a `__Place` field keeps the minted descriptor
         // itself as the field's value -- the only spot `&` produces a
         // stored place rather than a loan or a kept binding.
-        // r[impl mimas.place.field]
+        // r[impl lina.place.field]
         if matches!(
             target.ty.clone().normalized(solver),
             Ty::Adt(a, _)
@@ -5784,7 +5784,7 @@ pub(crate) fn struct_fields(
         value.fulfill_ty(target.ty, solver)?;
     }
 
-    // r[impl mimas.struct.update]
+    // r[impl lina.struct.update]
     // `..base`: the rest of the fields come from a value of this very
     // type -- a struct, not an enum variant, whose layout the base's
     // own variant might not share
@@ -5920,7 +5920,7 @@ fn stable_match_scrutinee(expr: &Expr, solver: &Solver) -> Option<DecId> {
 }
 
 impl Solve for Match {
-    // r[impl mimas.union.match] r[impl mimas.union.match.narrow]
+    // r[impl lina.union.match] r[impl lina.union.match.narrow]
     fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         let scrut_ty = self.identity.query(solver)?.normalized(solver);
         let scrut_dec = stable_match_scrutinee(&self.identity, solver);
@@ -5999,7 +5999,7 @@ impl Solve for Match {
 
         let body_ty = result.unwrap_or(Ty::Never);
         // a match over atoms waits for the inferred sets: a closed one is
-        // checked arm by arm after every body (r[impl mimas.atom.match.exhaustive])
+        // checked arm by arm after every body (r[impl lina.atom.match.exhaustive])
         let scrut_now = self.identity.query(solver)?.normalized(solver);
         let over_atoms = match &scrut_now {
             Ty::Adt(a, _) => solver.is_atom_adt(*a),
@@ -6063,7 +6063,7 @@ impl Solve for Return {
             .map_or(Ok(Ty::Unit), |e| e.query(solver))?;
 
         // `return &x` on an inout param: the lent place would outlive the call.
-        // r[impl mimas.inout.escape]
+        // r[impl lina.inout.escape]
         if let Some(value) = &self.value
             && let Some(source) = solver.place_sources.get(&value.id())
             && let Some((root, _)) = crate::root_and_path(source)
@@ -6149,7 +6149,7 @@ impl Solve for Unary {
                 (UnaryOp::BitwiseNot, Ty::Int) => Ok(Ty::Int),
                 (UnaryOp::Negative | UnaryOp::Positive, Ty::Int) => Ok(Ty::Int),
                 (UnaryOp::Negative | UnaryOp::Positive, Ty::Float) => Ok(Ty::Float),
-                // `-price` on a `dec` stays exact (r[impl mimas.dec])
+                // `-price` on a `dec` stays exact (r[impl lina.dec])
                 (UnaryOp::Negative | UnaryOp::Positive, Ty::Adt(id, _) | Ty::Identity(id, _))
                     if solver.adts[*id].name == "dec" =>
                 {
@@ -6194,7 +6194,7 @@ impl Solve for Unary {
         {
             return Ok(t);
         }
-        // r[impl mimas.group.affine.scale]
+        // r[impl lina.group.affine.scale]
         if let Some(e) = crate::affine::unary(solver, self.op, &ty, location) {
             return Err(e);
         }
@@ -6217,7 +6217,7 @@ impl Solve for Unwrap {
     }
 }
 
-// r[impl mimas.propagate] r[impl mimas.propagate.where]
+// r[impl lina.propagate] r[impl lina.propagate.where]
 impl Solve for parse::Propagate {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         // `expr?` is `expr`'s value, or an early exit from the enclosing
@@ -6302,7 +6302,7 @@ impl Solve for parse::Range {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
         // `a..b` outside a `for` head is a `Range` value (std
         // protocols.mim); the `for` head keeps its fast loop.
-        // r[impl mimas.range.value]
+        // r[impl lina.range.value]
         if !solver.for_ranges.contains(&id) {
             let at = location;
             let rewritten = Expr::new(
@@ -6459,7 +6459,7 @@ fn default_ctor(
         })?
     }
     // a struct with field defaults: `S::default()` is `S { x = __dflt_S_x(),
-    // ..<the memberwise default> }` (r[impl mimas.struct.field-default])
+    // ..<the memberwise default> }` (r[impl lina.struct.field-default])
     if !solver.plain_default_calls.contains(&id)
         && let ExprKind::Access(Access::DoubleColon { left, .. }) = call.left.kind()
         && let Some(variant) = solver.adts[aid].try_as_struct().cloned()
@@ -6631,7 +6631,7 @@ fn check_member_defaultable(
 /// on `aid`, the one whose operand `call`'s single positional argument fits.
 /// The primary stands when there are no overloads, the call isn't
 /// single-argument, or nothing fits (the call's own checking then reports
-/// the mismatch against the primary). r[impl mimas.op.overload]
+/// the mismatch against the primary). r[impl lina.op.overload]
 #[allow(clippy::too_many_arguments)]
 fn pick_source_overload(
     solver: &mut Solver,
@@ -6732,7 +6732,7 @@ fn overload_operand_of(ty: &Ty) -> Option<Ty> {
 /// implementers. Among an overload group the first member whose operand the
 /// other side fits wins. `Self` in the signature reads as the operand's own
 /// type, so `x * x` on `x: T` stays `T`. Recorded in `pact_ops`.
-/// r[impl mimas.pact.binary] r[impl mimas.pact.overload]
+/// r[impl lina.pact.binary] r[impl lina.pact.overload]
 #[allow(clippy::too_many_arguments)]
 fn pact_binary_dispatch(
     solver: &mut Solver,
@@ -6747,7 +6747,7 @@ fn pact_binary_dispatch(
     for (recv_ty, name, arg, swap) in [(lhs, names.0, right, false), (rhs, names.1, left, true)] {
         // A union operator dispatches when every runtime member shares the
         // operator pact. The unwrapped value then uses the same implementer
-        // chain as a pact-typed operand. r[impl mimas.union.method]
+        // chain as a pact-typed operand. r[impl lina.union.method]
         let common = match recv_ty {
             Ty::Union(members) => {
                 let pids = union_common_pacts(solver, members);
@@ -6760,7 +6760,7 @@ fn pact_binary_dispatch(
         };
         // each pact that declares the name, with its overload group: `T:
         // Mul<float> + Mul<T>` has two, and the operand picks
-        // (r[impl mimas.pact.params.pick])
+        // (r[impl lina.pact.params.pick])
         let owners: Vec<(shared::PactId, Vec<String>)> = pids
             .iter()
             .filter(|pid| solver.pacts[*pid].functions.contains_key(name))

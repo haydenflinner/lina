@@ -204,7 +204,7 @@ impl Solver {
             at: e.location(),
         }))
     }
-    // r[impl mimas.sub.call]
+    // r[impl lina.sub.call]
     pub(crate) fn subscript_read(
         &mut self,
         id: NodeId,
@@ -223,7 +223,7 @@ impl Solver {
         self.rewrites.insert(id, read);
         Ok(Some(ty))
     }
-    // r[impl mimas.sub.select]
+    // r[impl lina.sub.select]
     pub(crate) fn subscript_assignment(&mut self, id: NodeId, a: &Assignment) -> Result<bool> {
         self.check_place_write(&a.left)?;
         self.check_dead_elem_write(a);
@@ -320,8 +320,8 @@ impl Solver {
         }
     }
 
-    // r[impl mimas.sub.remove]
-    // r[impl mimas.place.list-remove]
+    // r[impl lina.sub.remove]
+    // r[impl lina.place.list-remove]
     pub(crate) fn subscript_removal(
         &mut self,
         id: NodeId,
@@ -372,7 +372,7 @@ impl Solver {
                 self.check_place_write(left)?;
                 // `xs[i].remove()` shifts the iterated collection -- the
                 // same freeze `xs.push` gets, at or above the lent place.
-                // r[impl mimas.for.inplace-freeze]
+                // r[impl lina.for.inplace-freeze]
                 if let Some((root, path)) = crate::root_and_path(collection)
                     && let Some(dec) = self.ribs.resolve(root)
                 {
@@ -423,7 +423,7 @@ impl Solver {
     /// A `__Place`-typed member (`c.p`, `ps[0]`) reads through its
     /// descriptor in value position, the same as an `inout` param reads
     /// the lent slot: `print(c.p)` sees the value, not `{read, write}`.
-    /// r[impl mimas.place.field]
+    /// r[impl lina.place.field]
     pub(crate) fn place_field_read(
         &mut self,
         id: NodeId,
@@ -519,8 +519,8 @@ impl Solver {
         self.rewrites.insert(id, rewritten);
         Ok(Some(value))
     }
-    // r[impl mimas.place.marker]
-    // r[impl mimas.place.let]
+    // r[impl lina.place.marker]
+    // r[impl lina.place.let]
     pub(crate) fn borrow_place(
         &mut self,
         id: NodeId,
@@ -538,7 +538,7 @@ impl Solver {
             return Err(self.accessor_error(at, "one place argument"));
         };
         // a `&` has no value of its own -- only a context that can lend or
-        // keep a place may hold one. r[impl mimas.place.marker]
+        // keep a place may hold one. r[impl lina.place.marker]
         if !self.allowed_borrows.contains(&id) {
             return Err(crate::errors::SubscriptUse {
                 src: self.src(at),
@@ -578,7 +578,7 @@ impl Solver {
     /// the same descriptor a `&` lend mints, minus `remove`: pulling a row
     /// out from under a suspended walk is the length mutation the loop's
     /// freeze forbids, so the yielded place is `__Place` only.
-    /// r[impl mimas.generator.place]
+    /// r[impl lina.generator.place]
     pub(crate) fn yield_place(
         &mut self,
         id: NodeId,
@@ -636,7 +636,7 @@ impl Solver {
         }
         // a place lent to this call (`inout` param or a re-lend of one)
         // can't be yielded -- it would outlive the loan.
-        // r[impl mimas.inout.escape]
+        // r[impl lina.inout.escape]
         if let Some((root, _)) = crate::root_and_path(&argument.value)
             && let Some(dec) = self.ribs.resolve(root)
             && self.inout_decs.contains(&dec)
@@ -663,7 +663,7 @@ impl Solver {
                 // the stored descriptor -- the member itself is the
                 // place, not a path into `c`. The check walks declared
                 // field types, so an `inout`-only accessor's element is
-                // never read. r[impl mimas.place.field]
+                // never read. r[impl lina.place.field]
                 if self.access_place_ty(e).is_some() {
                     // the descriptor receiver gets a fresh node: `e`'s
                     // own id still solves (and reads through) as the
@@ -718,7 +718,7 @@ impl Solver {
         // loop-variable error: the binding is the loop's, and letting the
         // place path swallow it would make `for v in s.live { v = m }` a
         // write-through while `for m in xs { m = m2 }` stays rejected.
-        // r[impl mimas.for.elem-bind]
+        // r[impl lina.for.elem-bind]
         if let ExprKind::Ident(name) = a.left.kind()
             && let Some(dec) = self.ribs.resolve(name)
             && matches!(self.decs[dec].kind, DecKind::LoopVar)
@@ -732,7 +732,7 @@ impl Solver {
         // solve's guard, but it stales an in-place `for` loan the same
         // way: writing `g` or `g.xs` under `for r in &g`/`&g.xs` replaces
         // the slot the element places resolve through.
-        // r[impl mimas.for.inplace-freeze]
+        // r[impl lina.for.inplace-freeze]
         if let Some((root_name, path)) = crate::root_and_path(&a.left)
             && let Some(dec) = self.ribs.resolve(root_name)
             && let Some(guard) = self.iter_guards.iter().find(|g| {
@@ -828,7 +828,7 @@ impl Solver {
     /// (`x.f`, `x[i]`, `x.1`) lands on it and dies with the iteration, so warn. Deeper
     /// writes (`x.f.g`) reach objects the value only references and stay live, as does
     /// every member write over a place iterator (`for x in xs` shares `xs`'s element).
-    /// r[impl mimas.for.elem-write]
+    /// r[impl lina.for.elem-write]
     fn check_dead_elem_write(&mut self, a: &Assignment) {
         let Some(root) = member_write_root(&a.left) else {
             return;
@@ -890,7 +890,7 @@ impl Solver {
                 // the slot's shape at the lend: a later grow/shrink or a
                 // wholesale swap of the container faults on the next use
                 // instead of writing a shifted or detached slot.
-                // r[impl mimas.place.stale]
+                // r[impl lina.place.stale]
                 body.push(bind(
                     &gen_name,
                     call(
@@ -930,7 +930,7 @@ impl Solver {
                 );
                 // element places the `for r in &xs` desugar mints never get
                 // `remove` -- see `element_borrows`.
-                // r[impl mimas.for.inplace.use]
+                // r[impl lina.for.inplace.use]
                 let removal = (!sized && !self.element_borrows.contains(&id)).then(|| {
                     call(
                         expr(
@@ -979,7 +979,7 @@ impl Solver {
                 // reads/writes a one-slot cell instead, and the call that
                 // holds the loan stores `__cell[0]` back into `c` when it
                 // returns -- a kept `&c` has no call boundary to write back
-                // at, so it can't exist. r[impl mimas.inout.binding]
+                // at, so it can't exist. r[impl lina.inout.binding]
                 if self.kept_borrows.contains(&id) {
                     return Err(crate::errors::SubscriptUse {
                         src: self.src(at),
@@ -1003,7 +1003,7 @@ impl Solver {
                 // the write-back re-stores `c` by name. A captured `c` is
                 // the one binding its closures share (a capture cell), so the
                 // write-back reaches every holder.
-                // r[impl mimas.closure.capture-inout]
+                // r[impl lina.closure.capture-inout]
                 if matches!(self.decs[dec].kind, DecKind::Local) {
                     self.assigned_locals.insert(dec);
                     self.lent_locals.insert(dec);
@@ -1041,7 +1041,7 @@ impl Solver {
                 // an `inout self` call mints its receiver's `&` itself, so the
                 // user sees no `&` to point at: `get_box().reset()` fails here
                 // because a temporary has no slot to write back.
-                // r[impl mimas.inout.self]
+                // r[impl lina.inout.self]
                 let message = if self.implicit_self_borrows.contains(&id) {
                     "`self` is lent to this method's `inout self` -- the receiver needs a field, a list slot, or a named variable to write back".into()
                 } else {
@@ -1080,7 +1080,7 @@ impl Solver {
         // captured container's own shape is checked. Built fresh per
         // closure: a cloned stmt shares NodeIds, and the second user's
         // idents then miss the capture pass and read Null.
-        // r[impl mimas.place.stale]
+        // r[impl lina.place.stale]
         let gen_check = || {
             Stmt::new(
                 StmtKind::Expr(call(
@@ -1244,7 +1244,7 @@ impl Solver {
     /// `builtin_place` builds a `__Place` without `remove` -- pulling an
     /// element out from under the loop is the same length mutation the
     /// root freeze forbids.
-    /// r[impl mimas.for.inplace]
+    /// r[impl lina.for.inplace]
     pub(crate) fn solve_for_in_place(
         &mut self,
         id: NodeId,
@@ -1266,7 +1266,7 @@ impl Solver {
         // an `inout` param) is refused below -- its elements would write
         // through fine, but the loan's real root lives behind the place and
         // the freeze can only hold names in this scope.
-        // r[impl mimas.for.inplace.operand]
+        // r[impl lina.for.inplace.operand]
         self.check_place_write(operand)?;
         let iter_ty = operand.query(self)?.normalized(self);
         if self.is_place_type(&iter_ty).is_some() {
@@ -1283,7 +1283,7 @@ impl Solver {
         // iterator already hands out `__Place`s, so the `&` affirms the
         // binding's place-ness rather than minting anything -- solve as
         // the plain `for`, whose element binding then holds the yielded
-        // place itself. r[impl mimas.for.place-iter]
+        // place itself. r[impl lina.for.place-iter]
         if let Ty::Fn(header) = &iter_ty
             && header.parameters.is_empty()
         {
@@ -1347,7 +1347,7 @@ impl Solver {
         // the iterated root freezes for the loop's extent: same guard a
         // plain `for` pushes (mutating calls, index writes, `&` lends) plus
         // rebinding the name itself, since `r`'s places write through it.
-        // r[impl mimas.for.inplace-freeze]
+        // r[impl lina.for.inplace-freeze]
         let guard = crate::root_and_path(operand).and_then(|(root, path)| {
             self.ribs.resolve(root).map(|dec| crate::IterGuard {
                 dec,
@@ -1379,7 +1379,7 @@ impl Solver {
             // a second `for .. in &` overlapping this root nests two live
             // loans of element places on it -- reject it like a `&` lend
             // would, above or under the first loan's path alike.
-            // r[impl mimas.inout.exclusive]
+            // r[impl lina.inout.exclusive]
             self.check_iter_lend(g.dec, &g.path, at)?;
         }
 
@@ -1527,7 +1527,7 @@ impl Solver {
 }
 
 impl Solver {
-    // r[impl mimas.sub.same-name]
+    // r[impl lina.sub.same-name]
     pub(crate) fn check_subscript_names(&self) -> Result<()> {
         for (_, adt) in self.adts.iter() {
             for (key, member) in &adt.impls {

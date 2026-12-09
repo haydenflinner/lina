@@ -1,7 +1,7 @@
 //! `std::polars` -- `to_dataframe`/`col`/`filter`/`select`/`sort` over a real polars `DataFrame`.
 //! See `crates/library/src/std_lib/dataframe.rs`.
 //!
-//! `DataFrame`/`PlExpr` are real `Val` variants, not `#[mimas] struct`s, so the harness's
+//! `DataFrame`/`PlExpr` are real `Val` variants, not `#[lina] struct`s, so the harness's
 //! `Captured` inspection (used by `test_run!`/`render`) can't see inside them -- it reports them
 //! as `Captured::Other` by design. `test_run_display!`/`render_display` sidesteps that by reading
 //! the value back through its real `Display` (the same path `print` uses) instead, which also
@@ -253,7 +253,7 @@ test_run_display!(
 └───────┴─────┴───────┘"#,
 );
 
-// r[verify mimas.std.order-arrange]
+// r[verify lina.std.order-arrange]
 test_run_display!(
     order_arrange_broadcasts_one_direction,
     EMPLOYEES,
@@ -1373,8 +1373,8 @@ const ZROWS: &str = r#"use std::polars::*;
         "b", "y"
     };"#;
 
-// r[verify mimas.query.zset.weight]
-// r[verify mimas.query.zset.consolidate]
+// r[verify lina.query.zset.weight]
+// r[verify lina.query.zset.consolidate]
 test_run!(
     zset_duplicate_rows_merge_into_one_weight,
     ZROWS,
@@ -1387,7 +1387,7 @@ test_run!(
     r#"query { dup }.col_names()"# => r#"["k", "v"]"#,
 );
 
-// r[verify mimas.query.zset.weight]
+// r[verify lina.query.zset.weight]
 test_run!(
     zset_filter_derive_rename_select_keep_the_weight,
     ZROWS,
@@ -1412,7 +1412,7 @@ test_run!(
     }.col_names()"# => r#"["tag", "w"]"#,
 );
 
-// r[verify mimas.query.zset.join]
+// r[verify lina.query.zset.join]
 test_run!(
     zset_join_multiplies_weights,
     ZROWS,
@@ -1432,7 +1432,7 @@ test_run!(
        query z { who join dz k "left" }.pull("w")! }"# => "[2, 1]",
 );
 
-// r[verify mimas.query.zset.aggregate]
+// r[verify lina.query.zset.aggregate]
 test_run!(
     zset_aggregate_counts_each_row_by_its_weight,
     ZROWS,
@@ -1497,7 +1497,7 @@ const BASKET: &str = r#"use std::polars::*;
         t[0].format(2)
     }"#;
 
-// r[verify mimas.query.zset.aggregate]
+// r[verify lina.query.zset.aggregate]
 test_run!(
     zset_aggregate_sums_by_weight,
     BASKET,
@@ -1516,7 +1516,7 @@ test_run!(
     }.pull("n")!"# => "[3]",
 );
 
-// r[verify mimas.query.zset.aggregate.other]
+// r[verify lina.query.zset.aggregate.other]
 test_run!(
     zset_min_max_read_only_rows_of_positive_weight,
     BASKET,
@@ -1577,7 +1577,7 @@ const ZMEDIAN: &str = r#"use std::polars::*;
         }.pull("m")!
     }"#;
 
-// r[verify mimas.query.zset.aggregate.median]
+// r[verify lina.query.zset.aggregate.median]
 test_run!(
     zset_median_weighs_each_row,
     ZMEDIAN,
@@ -1599,7 +1599,7 @@ test_run!(
     }.pull("m")!"# => "[1.0, 6.0]",
 );
 
-// r[verify mimas.query.zset.aggregate.other]
+// r[verify lina.query.zset.aggregate.other]
 test_run!(
     zset_unweighted_median_counts_each_row_once,
     ZMEDIAN,
@@ -1619,7 +1619,7 @@ test_run!(
     }.pull("m")!"# => "[2.5]",
 );
 
-// r[verify mimas.query.zset.add]
+// r[verify lina.query.zset.add]
 test_run!(
     zset_tables_add_and_subtract,
     r#"use std::polars::*;
@@ -1659,7 +1659,7 @@ test_run!(
        (query z { a } + query z { b }).pull("w")! }"# => "[2]",
 );
 
-// r[verify mimas.query.zset.add]
+// r[verify lina.query.zset.add]
 #[test]
 fn zset_add_with_different_columns_is_an_error() {
     let src = r#"use std::polars::*;
@@ -1688,7 +1688,7 @@ fn zset_add_with_different_columns_is_an_error() {
     assert!(err.contains("`item`"), "{err}");
 }
 
-// r[verify mimas.query.zset.distinct]
+// r[verify lina.query.zset.distinct]
 test_run!(
     zset_distinct_sets_each_weight_to_one,
     ZROWS,
@@ -1708,7 +1708,7 @@ test_run!(
        }.pull("k")! }"# => r#"["a"]"#,
 );
 
-// r[verify mimas.query.zset.consolidate]
+// r[verify lina.query.zset.consolidate]
 test_run!(
     zset_sort_and_take_see_consolidated_rows,
     ZROWS,
@@ -1727,7 +1727,7 @@ test_run!(
     }.pull("w")!"# => "[1, 2]",
 );
 
-// r[verify mimas.query.zset.changes]
+// r[verify lina.query.zset.changes]
 test_run!(
     zset_changes_is_new_minus_old,
     r#"use std::polars::*;
@@ -1761,7 +1761,7 @@ test_run!(
        changes(one_b, two).pull("w")! }"# => "[-2]",
 );
 
-// r[verify mimas.query.zset.adopt]
+// r[verify lina.query.zset.adopt]
 test_run!(
     zset_int_w_column_is_the_weights,
     r#"use std::polars::*;
@@ -1788,7 +1788,7 @@ test_run!(
     r#"weighed.col_names()"# => r#"["k", "w"]"#,
 );
 
-// r[verify mimas.query.zset.reject]
+// r[verify lina.query.zset.reject]
 #[test]
 fn zset_str_w_column_is_a_check_error() {
     let err = compile_err(
@@ -1826,7 +1826,7 @@ fn zset_str_w_column_is_a_check_error() {
     );
 }
 
-// r[verify mimas.query.zset.reject]
+// r[verify lina.query.zset.reject]
 #[test]
 fn zset_str_w_column_faults_at_run_time() {
     // a csv frame's columns are unknown to the checker; the runtime catches it
@@ -1873,7 +1873,7 @@ const ZGROUP: &str = r#"use std::polars::*;
         true
     }"#;
 
-// r[verify mimas.query.zset.negate]
+// r[verify lina.query.zset.negate]
 test_run!(
     zset_negate_undoes_a_change,
     ZGROUP,
@@ -1889,7 +1889,7 @@ test_run!(
     r#"(+pz).pull("w")!"# => "[2, 1]",
 );
 
-// r[verify mimas.query.zset.scale]
+// r[verify lina.query.zset.scale]
 test_run!(
     zset_scale_applies_a_change_k_times,
     ZGROUP,
@@ -1909,7 +1909,7 @@ test_run!(
     r#"{ let k = 4; (k * pz).pull("w")! }"# => "[8, 4]",
 );
 
-// r[verify mimas.query.zset.scale]
+// r[verify lina.query.zset.scale]
 #[test]
 fn zset_scale_by_a_str_is_an_error() {
     let err = compile_err(
@@ -1923,7 +1923,7 @@ fn zset_scale_by_a_str_is_an_error() {
     assert!(err.contains("str"), "{err}");
 }
 
-// r[verify mimas.query.zset.parts]
+// r[verify lina.query.zset.parts]
 test_run!(
     zset_added_and_removed_are_the_two_parts,
     ZGROUP,
@@ -1943,7 +1943,7 @@ test_run!(
     r#"added(a).pull("w")!"# => "[2, 3]",
 );
 
-// r[verify mimas.query.zset.size]
+// r[verify lina.query.zset.size]
 test_run!(
     zset_size_is_the_sum_of_absolute_weights,
     ZGROUP,
@@ -1958,7 +1958,7 @@ test_run!(
     r#"{ let s: int = size(a); s }"# => "6",
 );
 
-// r[verify mimas.query.zset.unweighted]
+// r[verify lina.query.zset.unweighted]
 test_run!(
     zset_unweighted_drops_the_weights,
     ZGROUP,
@@ -1972,7 +1972,7 @@ test_run!(
     r#"{ let u = a.unweighted(); u.col_names().len() }"# => "1",
 );
 
-// r[verify mimas.query.zset.unweighted]
+// r[verify lina.query.zset.unweighted]
 #[test]
 fn zset_unweighted_has_no_w_at_check_time() {
     let err = compile_err(
@@ -1985,7 +1985,7 @@ fn zset_unweighted_has_no_w_at_check_time() {
     assert!(err.contains("`w`"), "{err}");
 }
 
-// r[verify mimas.query.zset.as_set]
+// r[verify lina.query.zset.as_set]
 test_run!(
     zset_as_set_is_distinct,
     ZGROUP,
@@ -2011,7 +2011,7 @@ const ZKEEP: &str = r#"use std::polars::*;
         "apple", 3, 1
     } };"#;
 
-// r[verify mimas.query.zset.coalesce]
+// r[verify lina.query.zset.coalesce]
 test_run!(
     zset_distinct_keeps_the_row_its_policy_names,
     ZKEEP,
@@ -2049,9 +2049,9 @@ test_run!(
        query { t distinct k last }.pull("last")! }"# => "[2, 1]",
 );
 
-// r[verify mimas.query.zset.integrate]
-// r[verify mimas.query.zset.differentiate]
-// r[verify mimas.query.zset.delay]
+// r[verify lina.query.zset.integrate]
+// r[verify lina.query.zset.differentiate]
+// r[verify lina.query.zset.delay]
 test_run!(
     zset_integrate_and_differentiate_a_stream,
     ZGROUP,
@@ -2121,11 +2121,11 @@ const ZLAWS: &str = r#"use std::polars::*;
         query z { x join y item }
     }"#;
 
-// r[verify mimas.query.zset.negate]
-// r[verify mimas.query.zset.scale]
-// r[verify mimas.query.zset.parts]
-// r[verify mimas.query.zset.size]
-// r[verify mimas.query.zset.add]
+// r[verify lina.query.zset.negate]
+// r[verify lina.query.zset.scale]
+// r[verify lina.query.zset.parts]
+// r[verify lina.query.zset.size]
+// r[verify lina.query.zset.add]
 test_run!(
     zset_abelian_group_laws,
     ZLAWS,
@@ -2184,7 +2184,7 @@ const ZSTREAM: &str = r#"use std::polars::*;
         }
     }"#;
 
-// r[verify mimas.query.zset.equal]
+// r[verify lina.query.zset.equal]
 test_run!(
     zset_equality_ignores_row_order,
     ZSTREAM,
@@ -2212,10 +2212,10 @@ test_run!(
     r#"a == prices"# => "false",
 );
 
-// r[verify mimas.query.zset.stream]
-// r[verify mimas.query.zset.stream.arith]
-// r[verify mimas.query.zset.stream.equal]
-// r[verify mimas.op.index]
+// r[verify lina.query.zset.stream]
+// r[verify lina.query.zset.stream.arith]
+// r[verify lina.query.zset.stream.equal]
+// r[verify lina.op.index]
 test_run!(
     zset_stream_steps,
     ZSTREAM,
@@ -2238,10 +2238,10 @@ test_run!(
     r#"([a, b] - [b]).len()"# => "1",
 );
 
-// r[verify mimas.query.zset.stream-ops]
-// r[verify mimas.query.zset.forward-difference]
-// r[verify mimas.query.zset.sum-before]
-// r[verify mimas.query.zset.shift]
+// r[verify lina.query.zset.stream-ops]
+// r[verify lina.query.zset.forward-difference]
+// r[verify lina.query.zset.sum-before]
+// r[verify lina.query.zset.shift]
 test_run!(
     zset_stream_glyphs,
     ZSTREAM,
@@ -2271,9 +2271,9 @@ test_run!(
     r#"{ let d = ∇; d(zs) == ∇ zs }"# => "true",
 );
 
-// r[verify mimas.query.zset.notation]
-// r[verify mimas.query.zset.cdot]
-// r[verify mimas.query.zset.join-op]
+// r[verify lina.query.zset.notation]
+// r[verify lina.query.zset.cdot]
+// r[verify lina.query.zset.join-op]
 test_run!(
     zset_notation_parts_size_join,
     ZSTREAM,
@@ -2294,8 +2294,8 @@ test_run!(
        Δ (zs ⋈ p) == Δ zs ⋈ p + zs ⋈ Δ p + Δ zs ⋈ Δ p }"# => "true",
 );
 
-// r[verify mimas.query.zset.incremental]
-// r[verify mimas.op.compose-fn]
+// r[verify lina.query.zset.incremental]
+// r[verify lina.op.compose-fn]
 test_run!(
     zset_incremental_and_compose,
     ZSTREAM,
@@ -2311,9 +2311,9 @@ test_run!(
 );
 
 // the checker still refuses what the notation does not cover
-// r[verify mimas.op.compose-fn]
-// r[verify mimas.op.index]
-// r[verify mimas.query.zset.join-op]
+// r[verify lina.op.compose-fn]
+// r[verify lina.op.index]
+// r[verify lina.query.zset.join-op]
 test_fail!(
     zset_notation_refusals,
     // `∘` between functions whose types do not line up
@@ -2374,7 +2374,7 @@ const ZREAL: &str = r#"use std::polars::*;
     let xf = query z { x }.weighted();
     fn same(p: DataFrame, q: DataFrame) -> bool { p == q }"#;
 
-// r[verify mimas.query.zset.real]
+// r[verify lina.query.zset.real]
 test_run!(
     zset_real_weights_are_a_group,
     ZREAL,
@@ -2409,9 +2409,9 @@ test_run!(
     r#"query z { half }.pull("w")!"# => "[0.5]",
 );
 
-// r[verify mimas.query.zset.real]
-// r[verify mimas.query.zset.approx]
-// r[verify mimas.query.zset.equal]
+// r[verify lina.query.zset.real]
+// r[verify lina.query.zset.approx]
+// r[verify lina.query.zset.equal]
 test_run!(
     zset_real_weights_round,
     ZREAL,
@@ -2429,7 +2429,7 @@ test_run!(
     r#"‖0.0 * af‖"# => "0.0",
 );
 
-// r[verify mimas.query.join-on]
+// r[verify lina.query.join-on]
 test_run!(
     query_join_on_other_names,
     ZREAL,
@@ -2454,7 +2454,7 @@ test_run!(
        query z { r join into (node == src) select dst }.pull("w")! }"# => "[0.75]",
 );
 
-// r[verify mimas.query.join-on]
+// r[verify lina.query.join-on]
 test_fail!(
     query_join_on_refusals,
     // a condition that is not `==` pairs
@@ -2474,8 +2474,8 @@ test_fail!(
        let _j = query { a join b (k == nope) };"#,
 );
 
-// r[verify mimas.query.item]
-// r[verify mimas.query.aggregate-verb]
+// r[verify lina.query.item]
+// r[verify lina.query.aggregate-verb]
 test_run!(
     query_item_takes_one_value,
     ZREAL,
@@ -2487,7 +2487,7 @@ test_run!(
     r#"query z { a aggregate { n = count() } } == query z { a group { aggregate { n = count() } } }"# => "true",
 );
 
-// r[verify mimas.query.item]
+// r[verify lina.query.item]
 #[test]
 fn query_item_fails_loudly() {
     // two columns is a check error when the checker knows the columns
@@ -2532,7 +2532,7 @@ fn query_item_fails_loudly() {
     assert!(err.contains("0 rows"), "{err}");
 }
 
-// r[verify mimas.query.verb-ends-derive]
+// r[verify lina.query.verb-ends-derive]
 test_run!(
     query_derive_then_a_verb_on_one_line,
     ZREAL,
@@ -2543,7 +2543,7 @@ test_run!(
     r#"query { prices derive n = 1, take = 2 }.col_names()"# => r#"["item", "price", "n", "take"]"#,
 );
 
-// r[verify mimas.query.zset.bag-ops]
+// r[verify lina.query.zset.bag-ops]
 test_run!(
     zset_set_symbols,
     ZREAL,
@@ -2596,7 +2596,7 @@ test_run!(
     r#"{ let s = stream([xf, half]); (s ∩ stream([half, xf]))[0] == half }"# => "true",
 );
 
-// r[verify mimas.query.zset.bag-ops]
+// r[verify lina.query.zset.bag-ops]
 #[test]
 fn zset_set_symbols_refuse_removals() {
     let err = match test_runner::try_execute(
@@ -2638,8 +2638,8 @@ const ZSIGNED: &str = r#"use std::polars::*;
         }.item()
     }"#;
 
-// r[verify mimas.query.zset.median.signed]
-// r[verify mimas.query.zset.aggregate.median]
+// r[verify lina.query.zset.median.signed]
+// r[verify lina.query.zset.aggregate.median]
 test_run!(
     zset_median_of_a_signed_zset,
     ZSIGNED,
@@ -2651,7 +2651,7 @@ test_run!(
     r#"med(fz)"# => "3.0",
 );
 
-// r[verify mimas.query.zset.median.signed]
+// r[verify lina.query.zset.median.signed]
 #[test]
 fn zset_median_without_a_middle_is_an_error() {
     let fault = |rows: &str| {
@@ -2678,7 +2678,7 @@ fn zset_median_without_a_middle_is_an_error() {
     assert!(err.contains("no single middle"), "{err}");
 }
 
-// r[verify mimas.query.zset.display]
+// r[verify lina.query.zset.display]
 test_run_display!(
     zset_print_hides_unit_weights,
     ZREAL,
@@ -2702,7 +2702,7 @@ test_run_display!(
 └───────┴─────┘"#,
 );
 
-// r[verify mimas.query.zset.display]
+// r[verify lina.query.zset.display]
 test_run!(
     zset_display_keeps_the_data,
     ZREAL,
@@ -2728,14 +2728,14 @@ const ZKINDS: &str = r#"use std::polars::*;
     struct Item { item: str }
     fn hide(x: DataFrame) -> DataFrame { x }"#;
 
-// r[verify mimas.query.zset.kinds]
-// r[verify mimas.query.zset.lift]
-// r[verify mimas.query.zset.weighted]
-// r[verify mimas.query.zset.counts]
-// r[verify mimas.query.zset.expand]
-// r[verify mimas.query.zset.weights-as]
-// r[verify mimas.query.zset.pull-w]
-// r[verify mimas.query.zset.block-lifts]
+// r[verify lina.query.zset.kinds]
+// r[verify lina.query.zset.lift]
+// r[verify lina.query.zset.weighted]
+// r[verify lina.query.zset.counts]
+// r[verify lina.query.zset.expand]
+// r[verify lina.query.zset.weights-as]
+// r[verify lina.query.zset.pull-w]
+// r[verify lina.query.zset.block-lifts]
 test_run!(
     zset_kinds_convert_only_when_written,
     ZKINDS,
@@ -2767,7 +2767,7 @@ test_run!(
     r#"t == t"# => "true",
 );
 
-// r[verify mimas.query.zset.member]
+// r[verify lina.query.zset.member]
 test_run!(
     zset_membership_asks_about_presence,
     ZKINDS,
@@ -2791,8 +2791,8 @@ fn flat(report: &str) -> String {
     report.replace('│', " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-// r[verify mimas.query.zset.kind-mix]
-// r[verify mimas.query.zset.scale-real]
+// r[verify lina.query.zset.kind-mix]
+// r[verify lina.query.zset.scale-real]
 #[test]
 fn zset_kind_mix_is_a_check_error() {
     let err = |expr: &str| {
@@ -2837,7 +2837,7 @@ fn zset_kind_mix_is_a_check_error() {
     assert!(e.contains("a plain query joins plain tables"), "{e}");
 }
 
-// r[verify mimas.query.zset.kind-mix]
+// r[verify lina.query.zset.kind-mix]
 #[test]
 fn zset_kind_mix_faults_at_run_time() {
     // `hide` keeps the kinds from the checker; the runtime gives the same text
@@ -2872,7 +2872,7 @@ fn zset_kind_mix_faults_at_run_time() {
     assert!(e.contains("a plain query joins plain tables"), "{e}");
 }
 
-// r[verify mimas.query.zset.literal]
+// r[verify lina.query.zset.literal]
 // `zset { … }` is the lifted table: its `w` is the counts, and it adds
 // with another Z-set where a plain table would not
 test_run_display!(

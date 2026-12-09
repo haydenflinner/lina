@@ -560,7 +560,7 @@ impl Ctor {
             {
                 Some(Ctor::Variant(adt, atom.name.lexeme.clone()))
             }
-            // a bare variant arm (r[impl mimas.enum.bare])
+            // a bare variant arm (r[impl lina.enum.bare])
             parse::ExprKind::Ident(i)
                 if solver.adts[adt].flags.contains(AdtFlags::IS_ENUM)
                     && solver.adts[adt].variants.contains_key(&i.lexeme) =>
@@ -628,7 +628,7 @@ impl DerefMut for Matrix {
     }
 }
 
-// r[impl mimas.union.exhaustive]
+// r[impl lina.union.exhaustive]
 fn pat_is_wildcard(solver: &Solver, pat: &Pat) -> bool {
     match pat.kind() {
         PatKind::Ident(ident) => solver.bare_type_pat_adt(ident).is_none(),

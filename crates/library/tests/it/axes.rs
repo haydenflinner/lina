@@ -17,7 +17,7 @@
 
 use crate::test_runner;
 
-// r[verify mimas.unit.direction.signed]
+// r[verify lina.unit.direction.signed]
 test_run!(
     direction_words_claim_a_convention,
     // `50↓` is 50 in the down convention — +50 stored, and `.to` reads
@@ -37,7 +37,7 @@ test_run!(
     "(50.0px↓ + (20.0px↑)↓).to(\"px↓\")" => "30.0",
 );
 
-// r[verify mimas.unit.direction.signed]
+// r[verify lina.unit.direction.signed]
 test_run!(
     direction_glyphs_claim_the_same_convention,
     "let v: px↕ = 8.0px",
@@ -55,7 +55,7 @@ test_run!(
     "(v@y).to(\"px\")" => "8.0",
 );
 
-// r[verify mimas.unit.axis]
+// r[verify lina.unit.axis]
 #[test]
 fn a_rename_flips_the_glyph_with_the_word() {
     // y is down-positive: "50 up" in a plain `px↕` slot is −50
@@ -100,7 +100,7 @@ test_run!(
     "pay(10usd@in, 4usd@out).to(\"usd\")" => "6.0",
 );
 
-// r[verify mimas.unit.direction.refuse]
+// r[verify lina.unit.direction.refuse]
 test_run!(
     conventions_convert_at_the_boundary,
     // a `wpx↑` parameter declares the up convention — a `↓`-claimed
@@ -121,7 +121,7 @@ test_run!(
     "rise(base + (40.0wpx↓)↑).to(\"wpx\")" => "60.0",
 );
 
-// r[verify mimas.unit.direction.signed]
+// r[verify lina.unit.direction.signed]
 #[test]
 fn opposite_conventions_in_composites_still_reject() {
     // a scalar converts; a tuple's element can't be negated wholesale
@@ -131,7 +131,7 @@ fn opposite_conventions_in_composites_still_reject() {
     rejected("fn f(y: spx↓) -> spx↓ { y }\nlet a = f(1.0wpx↓);", "expected");
 }
 
-// r[verify mimas.unit.direction.refuse]
+// r[verify lina.unit.direction.refuse]
 #[test]
 fn opposite_ends_never_mix_unwritten() {
     // a slot: the H14 case, a drawing `px↑` y into a `spx↓` parameter
@@ -149,7 +149,7 @@ fn opposite_ends_never_mix_unwritten() {
     rejected("axis flow (out, in);\nlet a = 5usd@in + 4usd@out;", "point opposite ways");
 }
 
-// r[verify mimas.unit.direction.endless]
+// r[verify lina.unit.direction.endless]
 test_run!(
     a_literal_adopts_a_negative_end_slot,
     "fn up(y: px↑) -> px↑ { y }
@@ -160,7 +160,7 @@ test_run!(
     "up((h↓)↑).to(\"px↑\")" => "-3.0",
 );
 
-// r[verify mimas.unit.direction.endless]
+// r[verify lina.unit.direction.endless]
 #[test]
 fn a_computed_endless_value_names_its_direction() {
     let src = "fn up(y: px↑) -> px↑ { y }\nlet h = 3.0px;\nlet a = up(h);";
@@ -176,7 +176,7 @@ fn a_computed_endless_value_names_its_direction() {
 // it converts: a `↓` displacement adds and a `↑` one subtracts. The old
 // rule let the end-less side adopt the arrow, and `top + 34.0px↓` (y up
 // then) read as −274 in a plain `px↕` slot, with no message.
-// r[verify mimas.unit.direction.endless-sum]
+// r[verify lina.unit.direction.endless-sum]
 test_run!(
     an_endless_position_takes_a_displacement_by_its_arrow,
     "fn at(y: px↕) -> px↕ { y }
@@ -200,7 +200,7 @@ test_run!(
     "at(if false { top } else { lift }).to(\"px\")" => "-34.0",
 );
 
-// r[verify mimas.unit.sheet]
+// r[verify lina.unit.sheet]
 #[test]
 fn sheet_is_its_own_dimension() {
     rejected("let a = 3.0sheet + 2.0px;", "cannot add");
@@ -220,7 +220,7 @@ fn rejected(src: &str, needle: &str) {
     );
 }
 
-// r[verify mimas.unit.axis]
+// r[verify lina.unit.axis]
 #[test]
 fn cross_axis_arithmetic_is_rejected() {
     rejected("let a = 5.0px↑ + 3.0px←;", "cannot add");
@@ -257,7 +257,7 @@ fn the_old_prefix_spelling_is_a_named_mistake() {
     rejected("let a = 5.0px@bogus;", "neither an axis nor a direction");
 }
 
-// r[verify mimas.unit.direction.postfix]
+// r[verify lina.unit.direction.postfix]
 #[test]
 fn in_is_a_direction_word_and_still_a_keyword() {
     // `in` is the loop/membership keyword — as a direction word it only
@@ -277,7 +277,7 @@ fn in_is_a_direction_word_and_still_a_keyword() {
     assert_eq!(test_runner::render("", "2 ∈ [1, 2, 3]"), "true");
 }
 
-// r[verify mimas.unit.direction.postfix]
+// r[verify lina.unit.direction.postfix]
 #[test]
 fn a_direction_with_a_glyph_spells_the_glyph() {
     // `x@up` is a second spelling for `x↑` — the error points at the glyph
@@ -295,7 +295,7 @@ fn a_direction_with_a_glyph_spells_the_glyph() {
     .is_ok());
 }
 
-// r[verify mimas.unit.tuple]
+// r[verify lina.unit.tuple]
 test_run!(
     tuples_keep_each_slots_axis,
     "let p: (px↔, px↕) = (3.0px, 4.0px↓)
@@ -310,7 +310,7 @@ test_run!(
     "(3.0px, 4.0px).1.to(\"px\")" => "4.0",
 );
 
-// r[verify mimas.unit.norm]
+// r[verify lina.unit.norm]
 test_run!(
     norms_are_axis_parities,
     "let lx: snorm = 0.5
@@ -323,7 +323,7 @@ test_run!(
     "(lx * lx).to(\"snorm\")" => "0.25",
 );
 
-// r[verify mimas.unit.norm]
+// r[verify lina.unit.norm]
 #[test]
 fn norms_reject_cross_channel_and_quantities() {
     rejected("let lx: snorm = 0.5; let lt: unorm = 0.8; let bad = lx + lt;", "along snorm");
@@ -333,7 +333,7 @@ fn norms_reject_cross_channel_and_quantities() {
     assert!(test_runner::try_execute("let v: snorm = 0.5; let w: snorm = v;").is_ok());
 }
 
-// r[verify mimas.unit.norm]
+// r[verify lina.unit.norm]
 #[test]
 fn norm_literals_out_of_range_reject() {
     rejected("let v: snorm = 1.5;", "snorm");
@@ -351,7 +351,7 @@ fn norm_literals_out_of_range_reject() {
     assert!(test_runner::try_execute("let v: snorm = -1.0; let w: unorm = 0.0; let u: unorm = 1.0;").is_ok());
 }
 
-// r[verify mimas.tuple.axis]
+// r[verify lina.tuple.axis]
 test_run!(
     axis_names_spell_tuple_slots,
     "let p: (px↔, px↕) = (3.0px, 4.0px↓)
@@ -365,7 +365,7 @@ test_run!(
     "(p.x - 1.0px→).to(\"px\")" => "2.0",
 );
 
-// r[verify mimas.tuple.axis]
+// r[verify lina.tuple.axis]
 #[test]
 fn tuple_axis_names_reject_other_idents() {
     rejected("let p = (1.0, 2.0);\nlet a = p.w;", "dot-indexed");
@@ -374,7 +374,7 @@ fn tuple_axis_names_reject_other_idents() {
     rejected("let p: (px↔, px↕) = (1.0px, 2.0px);\nlet a = p.x + p.y;", "cannot add");
 }
 
-// r[verify mimas.unit.to]
+// r[verify lina.unit.to]
 test_run!(
     to_reads_back_across_an_axis,
     "let span: px↔ = 40.0px",
@@ -387,7 +387,7 @@ test_run!(
     "(3.0ft→).to(\"ft\")" => "3.0",
 );
 
-// r[verify mimas.unit.to]
+// r[verify lina.unit.to]
 #[test]
 fn to_still_refuses_a_real_mismatch() {
     rejected("let span: px↔ = 40.0px;\nlet a = span.to(1px↕);", "cannot express");
@@ -395,7 +395,7 @@ fn to_still_refuses_a_real_mismatch() {
     rejected("let span: px↔ = 40.0px;\nlet a = span.to(\"s\");", "cannot express");
 }
 
-// r[verify mimas.unit.tuple]
+// r[verify lina.unit.tuple]
 #[test]
 fn tuple_slots_reject_a_swapped_axis() {
     rejected("let p: (px↔, px↕) = (1.0px↑, 2.0px);", "along y");

@@ -135,7 +135,7 @@ fn reduce_literal<F: Fn(&Expr) -> Option<Literal>>(
         }
         // a bare `{ … }` folds like a dict: the literal is kept whole, and the
         // emitter makes it the struct its slot expects or a dict from the type
-        // the checker gave it (r[impl mimas.record.const])
+        // the checker gave it (r[impl lina.record.const])
         Record(fields) => {
             for (_, e) in fields.iter() {
                 if reduce(e, resolve)?.is_none() {

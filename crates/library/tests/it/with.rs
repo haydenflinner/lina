@@ -19,7 +19,7 @@ fn get(vm: &mut Vm, name: &str) -> Captured {
     vm.resolve_name(name).unwrap()
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_seed_replays() {
     let mut vm = run(
@@ -33,7 +33,7 @@ let c = with rng = 8 { int::random(1000) };
     assert_ne!(get(&mut vm, "a"), get(&mut vm, "c"));
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_draws_match_the_same_native_seed() {
     // `with rng = 7`'s stream is `random::seed(7)`'s stream — same
@@ -43,7 +43,7 @@ fn with_draws_match_the_same_native_seed() {
     assert_eq!(get(&mut vm, "inside"), get(&mut native, "outside"));
 }
 
-// r[verify mimas.fx.with.restore]
+// r[verify lina.fx.with.restore]
 #[test]
 fn with_restores_the_outer_stream() {
     // the scope draws off its own stream; the enclosing stream resumes at
@@ -70,7 +70,7 @@ let after = int::random(1000);
     );
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn nested_with_shadows_lifo() {
     let mut vm = run(
@@ -95,7 +95,7 @@ let draws = with rng = 7 {
     );
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_script_specs_exact_draws() {
     // a `[float]` spec scripts the region's draws; the script runs out and
@@ -124,7 +124,7 @@ let second = int::random(1000);
     assert_eq!(get(&mut vm, "second"), get(&mut baseline, "b"));
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_unit_checkpoints_the_live_state() {
     // `()` keeps the live stream but snapshots it — draws inside don't
@@ -149,7 +149,7 @@ let b = int::random(1000);
     assert_eq!(get(&mut vm, "b"), get(&mut baseline, "y"));
 }
 
-// r[verify mimas.fx.with.restore]
+// r[verify lina.fx.with.restore]
 #[test]
 fn fault_inside_with_restores_the_scope() {
     // `panic` unwinds the frame past the desugared pop — the fixture's
@@ -188,7 +188,7 @@ fn draw() -> int { int::random(1000) }
     assert_eq!(vm.fixture::<Rng>().with_scopes(), 0);
 }
 
-// r[verify mimas.fx.with.restore]
+// r[verify lina.fx.with.restore]
 #[test]
 fn top_level_fault_restores_the_scope() {
     let mut vm = Vm::compile(
@@ -217,7 +217,7 @@ with rng = 7 {
     assert_eq!(vm.fixture::<Rng>().state(), probe.state());
 }
 
-// r[verify mimas.fx.with]
+// r[verify lina.fx.with]
 #[test]
 fn with_in_a_check_replays() {
     // the motivating spelling: `check with rng = …` — the region is the

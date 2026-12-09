@@ -2,7 +2,7 @@
 //! one binding the enclosing body and every closure made in its scope share.
 
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     // SICP's make-withdraw, with the balance in a local of the maker
     make_withdraw_keeps_its_balance,
     "fn make_withdraw(start: int) -> (int) -> str {
@@ -23,7 +23,7 @@ let third = w(20);",
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     // SICP's own form: the balance is the maker's parameter, and two
     // accounts made by one maker keep apart
     make_withdraw_writes_its_parameter,
@@ -41,7 +41,7 @@ let c = w1(40);",
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-shared]
+    // r[verify lina.closure.capture-shared]
     // two closures made in one scope share the counter, and the body sees it
     two_closures_share_a_counter,
     "fn counter() -> int {
@@ -57,7 +57,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     // a write in the body after the closure is made reaches the closure
     a_later_write_in_the_body_reaches_the_closure,
     "fn f() -> int {
@@ -70,7 +70,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-loop]
+    // r[verify lina.closure.capture-loop]
     // each pass of a `for` binds a fresh `i`: three closures answer 0, 1, 2
     a_for_variable_is_fresh_each_pass,
     "fn f() -> [int] {
@@ -82,7 +82,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-loop]
+    // r[verify lina.closure.capture-loop]
     // the same over a list's elements
     a_for_element_is_fresh_each_pass,
     "fn f() -> [str] {
@@ -94,7 +94,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-loop]
+    // r[verify lina.closure.capture-loop]
     // a `let` in the loop body is a fresh cell each pass: each closure
     // counts on its own
     a_let_in_a_loop_body_is_fresh_each_pass,
@@ -113,7 +113,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-loop]
+    // r[verify lina.closure.capture-loop]
     // a variable declared outside the loop stays one cell: closures made
     // in every pass bump the same counter
     a_variable_outside_the_loop_is_one_cell,
@@ -130,7 +130,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-loop]
+    // r[verify lina.closure.capture-loop]
     // a `while` counter declared outside the loop is shared too
     a_while_counter_is_one_cell,
     "fn f() -> [int] {
@@ -143,7 +143,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     // a closure two levels in writes a local of the outer fn, and a local
     // of the closure between
     nested_closures_write_through,
@@ -163,7 +163,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-generator]
+    // r[verify lina.closure.capture-generator]
     // a closure inside a generator body writes a generator local; the
     // body reads it across resumptions
     a_capture_inside_a_generator,
@@ -184,7 +184,7 @@ fn all() -> [int] {
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-generator]
+    // r[verify lina.closure.capture-generator]
     // a generator body still writes its own parameter
     a_generator_writes_its_parameter,
     "subscript down(n: int) -> int {
@@ -199,7 +199,7 @@ fn all() -> [int] {
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-inout]
+    // r[verify lina.closure.capture-inout]
     // `&n` on a captured binding lends the shared binding
     a_captured_binding_lends_to_inout,
     "fn bump(x: inout int) { x += 10; }
@@ -215,7 +215,7 @@ fn f() -> int {
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     // a match arm's binding is a local like any other
     a_match_binding_is_captured_by_reference,
     "fn f(v: int) -> int {
@@ -233,7 +233,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     // a struct in a captured local: rebinding it is seen by the closure
     a_rebound_struct_is_seen,
     "struct P { x: int }
@@ -248,7 +248,7 @@ fn f() -> int {
 );
 
 #[test]
-// r[verify mimas.closure.capture-cell]
+// r[verify lina.closure.capture-cell]
 // only a captured local some assignment writes lives in a cell; a captured
 // local that nothing writes, and a written one no closure captures, stay plain
 fn only_written_captures_are_cells() {
@@ -280,7 +280,7 @@ fn only_written_captures_are_cells() {
 }
 
 #[test]
-// r[verify mimas.lint.capture-store]
+// r[verify lina.lint.capture-store]
 // a store after the closure is made is read by the closure: no dead-store
 // warning
 fn a_store_a_closure_reads_is_not_dead() {
@@ -306,7 +306,7 @@ fn a_store_a_closure_reads_is_not_dead() {
 }
 
 #[test]
-// r[verify mimas.lint.param-write]
+// r[verify lina.lint.param-write]
 // a parameter in a capture cell: the store after the closure is made is read
 // by the closure, so no "stays inside the call" warning
 fn a_captured_parameter_store_does_not_warn() {
@@ -331,7 +331,7 @@ let r = mk(1)();",
 }
 
 test_run!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     a_parameter_written_after_capture,
     "fn mk(n: int) -> () -> int {
     let g = || n;
@@ -342,7 +342,7 @@ test_run!(
 );
 
 #[test]
-// r[verify mimas.closure.capture-cell]
+// r[verify lina.closure.capture-cell]
 // a cell only where a write can follow a capture: `after` is written after
 // the closure is made, `looped` on the loop's next pass; `before` is written
 // only before any capture, and `k` is bound inside the loop and written
@@ -380,7 +380,7 @@ fn a_cell_only_where_a_write_can_follow_a_capture() {
 }
 
 test_run!(
-    // r[verify mimas.closure.capture-cell]
+    // r[verify lina.closure.capture-cell]
     // the write comes before the capture in each pass, but the next pass
     // writes after the last pass's closure was made: one shared cell
     a_write_on_the_next_pass_follows_the_capture,
@@ -394,7 +394,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.closure.capture-cell]
+    // r[verify lina.closure.capture-cell]
     // written only before the closure is made: the closure holds the final value
     a_write_before_the_capture_is_kept,
     "fn f() -> int {

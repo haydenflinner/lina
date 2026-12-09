@@ -122,7 +122,7 @@ impl Vm {
             let nb = BodyId::from(nf.chunk);
             let nc = &self.chunks[nb];
             let fname = self.chunk_name(nb).unwrap_or("<anon>");
-            // r[impl mimas.inspect.scoped-carry]
+            // r[impl lina.inspect.scoped-carry]
             // a paused frame's state includes the locals no host reads by name:
             // a loop's variable and its `$fidx` resume where they stood
             let mut names: Vec<_> = nc.locals.iter().chain(&nc.scoped).collect();

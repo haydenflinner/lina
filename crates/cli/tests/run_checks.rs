@@ -7,12 +7,12 @@ fn run(src: &str, name: &str) -> std::process::Output {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(name);
     std::fs::write(&file, src).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_mimas")).arg("run").arg(&file).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_lina")).arg("run").arg(&file).output().unwrap()
 }
 
 #[test]
 fn a_failing_check_fails_the_run() {
-    let out = run("let w = 20px\nlet xs = [1, 2, 3]\ncheck xs.len() == 3\ncheck w == 30px\n", "fail.mimas");
+    let out = run("let w = 20px\nlet xs = [1, 2, 3]\ncheck xs.len() == 3\ncheck w == 30px\n", "fail.lina");
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("20px == 30px"), "{err}");
@@ -21,7 +21,7 @@ fn a_failing_check_fails_the_run() {
 
 #[test]
 fn passing_checks_pass_the_run() {
-    let out = run("let xs = [1, 2, 3]\ncheck xs.len() == 3\ncheck xs[2] == 3\n", "pass.mimas");
+    let out = run("let xs = [1, 2, 3]\ncheck xs.len() == 3\ncheck xs[2] == 3\n", "pass.lina");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -31,27 +31,27 @@ fn odin_directory_package_runs_and_rejects_cycles() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("math")).unwrap();
     std::fs::write(
-        root.join("math/vec.mimas"),
+        root.join("math/vec.lina"),
         "pub struct Vec2 { pub x: float, pub y: float }\nfn raw_sum(v: Vec2) -> float { v.x + v.y }\n",
     )
     .unwrap();
     std::fs::write(
-        root.join("math/ops.mimas"),
+        root.join("math/ops.lina"),
         "pub fn sum(v: Vec2) -> float { raw_sum(v) }\n",
     )
     .unwrap();
     std::fs::write(
-        root.join("sibling.mimas"),
+        root.join("sibling.lina"),
         "fn bonus() -> float { 5.0 }\n",
     )
     .unwrap();
     std::fs::write(
-        root.join("main.mimas"),
+        root.join("main.lina"),
         "use \"./math\";\nuse math::Vec2;\nlet v = Vec2 { x = 10.0, y = 27.0 };\ncheck math::sum(v) + bonus() == 42.0\n",
     )
     .unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_mimas"))
+    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
         .arg("run")
         .arg(&root)
         .output()
@@ -68,11 +68,11 @@ fn odin_directory_package_runs_and_rejects_cycles() {
     let _ = std::fs::remove_dir_all(&cyc);
     std::fs::create_dir_all(cyc.join("a")).unwrap();
     std::fs::create_dir_all(cyc.join("b")).unwrap();
-    std::fs::write(cyc.join("main.mimas"), "use \"./a\";\nlet x = a::f();\n").unwrap();
-    std::fs::write(cyc.join("a/a.mimas"), "use \"../b\";\npub fn f() -> int { b::g() }\n").unwrap();
-    std::fs::write(cyc.join("b/b.mimas"), "use \"../a\";\npub fn g() -> int { a::f() }\n").unwrap();
+    std::fs::write(cyc.join("main.lina"), "use \"./a\";\nlet x = a::f();\n").unwrap();
+    std::fs::write(cyc.join("a/a.lina"), "use \"../b\";\npub fn f() -> int { b::g() }\n").unwrap();
+    std::fs::write(cyc.join("b/b.lina"), "use \"../a\";\npub fn g() -> int { a::f() }\n").unwrap();
 
-    let out_cyc = Command::new(env!("CARGO_BIN_EXE_mimas"))
+    let out_cyc = Command::new(env!("CARGO_BIN_EXE_lina"))
         .arg("check")
         .arg(&cyc)
         .output()

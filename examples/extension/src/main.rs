@@ -1,34 +1,34 @@
-use mimas::{mimas, vm::conversion::Raisable};
+use lina::{lina, vm::conversion::Raisable};
 
-#[mimas]
+#[lina]
 fn greet(name: String) -> String {
     format!("hello, {name}!")
 }
 
-#[mimas]
+#[lina]
 struct Player {
     name: String,
     health: i64,
 }
 
-#[mimas]
+#[lina]
 impl Player {
     fn damage(&mut self, amount: i64) {
         self.health -= amount;
     }
 }
 
-#[mimas]
+#[lina]
 enum Element {
     Fire,
     Water,
     Earth,
 }
 
-#[mimas(game)]
+#[lina(game)]
 const MAX_HEALTH: i64 = 100;
 
-#[mimas(game)]
+#[lina(game)]
 fn weakness(element: Element) -> Element {
     match element {
         Element::Fire => Element::Water,
@@ -37,12 +37,12 @@ fn weakness(element: Element) -> Element {
     }
 }
 
-#[mimas]
+#[lina]
 fn foo() -> Raisable<()> {
     Raisable::Raised("uh oh!".into())
 }
 
 fn main() {
-    let mut vm = mimas::compile_source(include_str!("../scripts/extension.mim")).unwrap();
+    let mut vm = lina::compile_source(include_str!("../scripts/extension.lina")).unwrap();
     vm.run().unwrap();
 }

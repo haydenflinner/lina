@@ -5,13 +5,13 @@
 //! needing `.proto` schemas — ideal for inspecting SQLite BLOB columns such as
 //! Antigravity `conversations/*.db` `gen_metadata`.
 
-use macros::{MimasStruct, native};
+use macros::{LinaStruct, native};
 use vm::{api::Api, conversion::Raisable};
 
 use super::crypto::{decode_base64_bytes, decode_hex_bytes, encode_base64_bytes};
 
 /// A single decoded protobuf wire field.
-#[derive(Debug, Clone, PartialEq, MimasStruct)]
+#[derive(Debug, Clone, PartialEq, LinaStruct)]
 pub struct ProtoField {
     pub field: i64,
     pub wire_type: i64,

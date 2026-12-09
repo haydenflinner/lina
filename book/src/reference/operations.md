@@ -13,7 +13,7 @@ mimas's operators will look familiar coming from Rust or C-family languages. Thi
 | Truncating divide | `~/` | `int`, `float` | Divides and truncates toward zero, keeping the operand type. |
 | Modulo | `%` | `int`, `float` | Remainder after division (sign follows the left operand). |
 
-```mimas
+```lina
 let a = 7 / 2;   // 3.5  (float)
 let b = 7 ~/ 2;  // 3    (int)
 let c = 7 % 2;   // 1
@@ -35,7 +35,7 @@ Comparisons produce a `bool`. Ordering (`<`, `<=`, `>`, `>=`) is defined for num
 | Less / less-or-equal | `<` `<=` | `int`, `float`, `str` |
 | Greater / greater-or-equal | `>` `>=` | `int`, `float`, `str` |
 
-```mimas
+```lina
 print(2 < 3);            // true
 print("hi" == "hi");     // true
 print("apple" < "pear"); // true
@@ -51,7 +51,7 @@ print("a" < 1);          // compile error: these types cannot be compared
 | Or | `\|\|` | `true` if either operand is true. Short-circuits. |
 | Not | `!` (prefix) | Negates a `bool`. |
 
-```mimas
+```lina
 let ok = is_ready() && !is_locked();
 ```
 
@@ -67,7 +67,7 @@ Bitwise operators work on `int`.
 | Shift left | `<<` | Shift bits left. |
 | Shift right | `>>` | Shift bits right. |
 
-```mimas
+```lina
 print(6 & 3);  // 2
 print(6 | 1);  // 7
 print(6 ⊕ 3);  // 5
@@ -78,7 +78,7 @@ print(1 << 4); // 16
 
 The `??` operator supplies a fallback when its left operand is `null`. It is short-circuiting -- the right side is only evaluated when needed -- and it belongs to the [option](./options.md) family of operators.
 
-```mimas
+```lina
 let name: str? = null;
 let shown = name ?? "anonymous"; // -> "anonymous"
 ```
@@ -87,7 +87,7 @@ let shown = name ?? "anonymous"; // -> "anonymous"
 
 Every arithmetic, bitwise, and coalescing operator has a compound-assignment form that updates a binding in place.
 
-```mimas
+```lina
 a += 1;
 a -= 1;
 a *= 2;
@@ -103,7 +103,7 @@ a ??= fallback; // assign only if `a` is currently null
 
 Pipelines are method chains — `x.f(a)` reads left to right and may wrap one step per line:
 
-```mimas
+```lina
 let result = samples
     .arrange(["rider", "clock"], [false, false])!
     .select_names(["rider", "laptime"])!;
@@ -116,7 +116,7 @@ removed — the method chain is the one spelling.)
 
 Every comparison and logic operator has its glyph, lexed to the same token as the keyboard form: `≠ ≤ ≥ ¬ ∧ ∨`, and `∈`/`∉` for `in`/`!in`.
 
-```mimas
+```lina
 if 1 ≤ x ∧ ¬ done { … }
 if c ∈ ln { … }
 ```

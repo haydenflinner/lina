@@ -24,7 +24,7 @@ fn run(
 
 #[test]
 fn cold_parity() {
-    let source = include_str!("../fixtures/cold.mimas");
+    let source = include_str!("../fixtures/cold.lina");
     assert_eq!(
         run(source, None),
         run(source, Some(generated::cold::bodies()))
@@ -55,7 +55,7 @@ fn every_op_specialized() {
 
 #[test]
 fn basic_parity() {
-    let source = include_str!("../fixtures/basic.mimas");
+    let source = include_str!("../fixtures/basic.lina");
     let bodies = generated::basic::bodies();
     assert!(!bodies.is_empty());
     assert_eq!(run(source, None), run(source, Some(bodies)));
@@ -65,7 +65,7 @@ fn basic_parity() {
 /// `Flow::Call` at the cap; both lanes must still land the same answer.
 #[test]
 fn deep_parity() {
-    let source = include_str!("../fixtures/deep.mimas");
+    let source = include_str!("../fixtures/deep.lina");
     let (v, k, e) = run(source, Some(generated::deep::bodies()));
     assert!(e.is_none(), "specialized deep run errored: {e:?}");
     assert!(matches!(v, Some(Captured::Int(400))));
@@ -74,7 +74,7 @@ fn deep_parity() {
 
 #[test]
 fn mixed_parity() {
-    let source = include_str!("../fixtures/mixed.mimas");
+    let source = include_str!("../fixtures/mixed.lina");
     assert_eq!(
         run(source, None),
         run(source, Some(generated::mixed::bodies()))
@@ -87,7 +87,7 @@ fn mixed_parity() {
 /// were a no-op and both runs ran plain).
 #[test]
 fn specialized_run_produces_values() {
-    let source = include_str!("../fixtures/basic.mimas");
+    let source = include_str!("../fixtures/basic.lina");
     let (test_value, kept, err) = run(source, Some(generated::basic::bodies()));
     assert!(err.is_none(), "specialized run errored: {err:?}");
     assert!(matches!(test_value, Some(Captured::Int(208))));
@@ -97,10 +97,10 @@ fn specialized_run_produces_values() {
 // A program that prints `Show` values nested in lists and fields prints the
 // same text on the interpreter and on bcgen bodies: a generated body's
 // display op stops for the pending `show`s and resumes at that op, as an
-// interpreted one does (r[verify mimas.show.runtime]).
+// interpreted one does (r[verify lina.show.runtime]).
 #[test]
 fn show_parity() {
-    let source = include_str!("../fixtures/show.mimas");
+    let source = include_str!("../fixtures/show.lina");
     let interpreted = run(source, None);
     assert!(
         matches!(&interpreted.0, Some(Captured::Str(s)) if s.starts_with("[dot 1, dot 2]|Box { d: dot 3, n: 4 }|")),
@@ -113,7 +113,7 @@ fn show_parity() {
 // list) runs the same on bcgen bodies as on the interpreter.
 #[test]
 fn pact_dispatch_on_built_ins_parity() {
-    let source = include_str!("../fixtures/pact_prim.mimas");
+    let source = include_str!("../fixtures/pact_prim.lina");
     let interpreted = run(source, None);
     assert!(matches!(interpreted.0, Some(Captured::Int(111100))), "{interpreted:?}");
     assert_eq!(interpreted, run(source, Some(generated::pact_prim::bodies())));

@@ -17,7 +17,7 @@ mimas is a statically typed, embeddable scripting language for Rust. It carries 
 
 ````admonish typed
 **Static typing** with inference, **user-defined types**, exhaustive **pattern matching**, and more of the same features that empower you in Rust.
-```mimas
+```lina
 let area: float? = match my_shape {
     Shape::Circle(r) => r * r * std::math::PI,
     Shape::Rectangle(w, h) => w * h,
@@ -28,7 +28,7 @@ let area: float? = match my_shape {
 
 ````admonish flexible
 **Rigorous, not rigid.** Strong inference lets you focus on your goals, not your types. Writing is intuitive, and [sub-second](./introduction/benchmarks.md#compile-speed) compile times keep you in motion.
-```mimas
+```lina
 let nums = [5, 3, 8, 1];
 let big = for n in nums { if n > 4 collect n; };
 print(f"found {big.len()}: {big}"); // -> found 2: [5, 8]
@@ -70,7 +70,7 @@ impl User {
 }
 ```
 
-```mimas
+```lina
 // mimas
 let user = User("mimas");
 user.greet(); // Hello, mimas!

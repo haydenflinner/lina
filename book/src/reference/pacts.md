@@ -6,7 +6,7 @@ It comes up most at the FFI line. A host project large enough to span several cr
 
 A **pact** fills that role. It's a named set of method, associated-function, and constant signatures -- a contract a type satisfies by writing `impl PactName for TheType { ... }` and supplying the listed items. Anywhere a type is expected, a pact can stand in, and the checker will accept any value whose type fulfills it.
 
-```mimas
+```lina
 pact Draw {
     fn draw(self);
 }
@@ -36,7 +36,7 @@ A collection literal holding several types settles on the pacts they share, whic
 
 When a function or type needs to stay generic, a declared type parameter carries pact bounds: `fn f<T: Draw + Vary>(x: T)`. Inside the item, a value of the parameter's type reaches the bounds' members, dispatching at run time to the concrete type's implementation, and `Self` in a pact's signatures reads as the parameter.
 
-```mimas
+```lina
 pact Show {
     fn show(self) -> str;
 }
@@ -52,7 +52,7 @@ Every instantiation is checked against the bounds once its type settles, and a m
 
 A pact can require constants as well as methods.
 
-```mimas
+```lina
 pact Named {
     const NAME: str;
 }
@@ -71,7 +71,7 @@ Constants are read off a **concrete type**. Unlike methods, they don't dispatch 
 
 A pact method can ship with a default body, which an implementer may use as-is or override.
 
-```mimas
+```lina
 pact Greet {
     fn name(self) -> str;
 
@@ -95,7 +95,7 @@ A default body can call the pact's other methods through `self`, including ones 
 
 Inside a pact `Self` is the implementing type. A method that works on two values of the same type spells the second one `Self`, and each implementer puts its own type there:
 
-```mimas
+```lina
 pact Plus {
     fn plus(self, other: Self) -> Self;
 }
@@ -124,7 +124,7 @@ V { x = 1 }.plus(W { y = 2 }); // error: expected Self but found W
 
 A value known only by its pact -- or by a bounded type parameter -- reaches the pact's members through [dot access](./types/structs.md#reaching-items-through-a-value): `.` is how you get at its methods.
 
-```mimas
+```lina
 fn announce(thing: Greet) {
     print(thing.hello());
 }
@@ -134,7 +134,7 @@ fn announce(thing: Greet) {
 
 An annotation can require several pacts at once with `+`:
 
-```mimas
+```lina
 struct Widget {
     item: Named + Greet,
 }
@@ -142,7 +142,7 @@ struct Widget {
 
 To make a multi-pact bound optional or a result, wrap it in parentheses first so the `?`/`!` applies to the whole thing:
 
-```mimas
+```lina
 struct Widget {
     item: (Named + Greet)?,
 }
@@ -152,7 +152,7 @@ struct Widget {
 
 A pact can say "whoever implements me must also implement these" after a colon:
 
-```mimas
+```lina
 pact Game: Draw {
     fn tick(self, inp: Input, evs: [Ev]) -> Self;
 }
@@ -166,7 +166,7 @@ Wherever `Game` bounds a value, the required pact's members are reachable throug
 
 An impl can hand the members it doesn't write to another pact's impl of the same type:
 
-```mimas
+```lina
 impl Named for Widget via Greet
 ```
 
@@ -185,7 +185,7 @@ Pacts are the youngest part of the language, and 0.1.0 ships a deliberately smal
 
 **Constants don't dispatch.** A pact constant can only be read off a concrete type. Reaching one through a pact-typed value has no answer at runtime -- every impl declares its own value, and the receiver's concrete type isn't known:
 
-```mimas
+```lina
 fn tag_of(thing: Named) -> str {
     thing.NAME // error: pact constant `NAME` can't be reached through `Named`
 }
@@ -193,7 +193,7 @@ fn tag_of(thing: Named) -> str {
 
 The workaround is to require a method instead, which does dispatch:
 
-```mimas
+```lina
 pact Named {
     fn name(self) -> str;
 }
@@ -201,7 +201,7 @@ pact Named {
 
 **Methods that take `Self` can't be called through a pact.** `Self` in a parameter means "the same type as the receiver", and a value known only by its pact doesn't say what that is -- `a.plus(b)` with both typed `Plus` could pair a `V` with a `W`. The call is rejected wherever the receiver is only known by its bound, even when the arguments happen to match:
 
-```mimas
+```lina
 fn combine(a: Plus, b: Plus) -> Plus {
     a.plus(b) // error: pact method `plus` can't be called through `Plus`
 }

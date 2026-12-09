@@ -1,5 +1,5 @@
 [package]
-name = "mimas-rsgen"
+name = "lina-rsgen"
 version = "0.2.0"
 edition = "2024"
 publish = false
@@ -10,8 +10,8 @@ homepage.workspace = true
 rust-version.workspace = true
 
 [lib]
-name = "mimas_rsgen"
+name = "lina_rsgen"
 
 [dependencies]
-parse = { package = "mimas-parse", path = "../parse", version = "0.2.0" }
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
+parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }

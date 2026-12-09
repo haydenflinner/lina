@@ -5,9 +5,9 @@ use syn::{Data, DeriveInput, Fields, Type};
 
 pub fn expand_derive(input: &DeriveInput, is_enum: bool) -> Result<TokenStream2, syn::Error> {
     let (macro_name, noun) = if is_enum {
-        ("MimasEnum", "enums")
+        ("LinaEnum", "enums")
     } else {
-        ("MimasStruct", "structs")
+        ("LinaStruct", "structs")
     };
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
@@ -66,7 +66,7 @@ pub fn expand_derive(input: &DeriveInput, is_enum: bool) -> Result<TokenStream2,
     );
 
     Ok(quote! {
-        impl #vm::adt::MimasAdt for #name {
+        impl #vm::adt::LinaAdt for #name {
             fn descriptor(reg: &#vm::Registry) -> #vm::adt::ApiAdtDescriptor {
                 #vm::adt::ApiAdtDescriptor {
                     name: #name_str,
@@ -78,8 +78,8 @@ pub fn expand_derive(input: &DeriveInput, is_enum: bool) -> Result<TokenStream2,
             }
         }
 
-        impl<'gc> #vm::conversion::MimasType<'gc> for #name {
-            fn mimas_ty(reg: &#vm::Registry) -> ::std::option::Option<#vm::Ty> {
+        impl<'gc> #vm::conversion::LinaType<'gc> for #name {
+            fn lina_ty(reg: &#vm::Registry) -> ::std::option::Option<#vm::Ty> {
                 ::std::option::Option::Some(
                     reg.ty_of_id(::std::any::TypeId::of::<Self>()).expect(#missing_build),
                 )
@@ -156,29 +156,29 @@ fn variant_tokens(
             f.named.iter().map(|f| &f.ty).collect(),
         ),
     };
-    // `#[mimas_dim("s")]` on a field declares its unit for the checker's dims pass; the
+    // `#[lina_dim("s")]` on a field declares its unit for the checker's dims pass; the
     // Rust type stays `f64`, only the descriptor carries the `Dim`. A field typed `Secs`/
-    // `Px`/… instead picks its dim up from the wrapper's `MimasType`.
+    // `Px`/… instead picks its dim up from the wrapper's `LinaType`.
     let dims: Vec<TokenStream2> = match fields {
         Fields::Named(f) => f
             .named
             .iter()
             .map(
-                |f| match f.attrs.iter().find(|a| a.path().is_ident("mimas_dim")) {
+                |f| match f.attrs.iter().find(|a| a.path().is_ident("lina_dim")) {
                     Some(attr) => match attr.parse_args::<syn::LitStr>() {
                         Ok(lit) => {
                             let name = lit.value();
                             quote!(::std::option::Option::Some(
                             #vm::units::dim_of(#lit)
-                                .expect(concat!("unknown unit in #[mimas_dim]: ", #name))))
+                                .expect(concat!("unknown unit in #[lina_dim]: ", #name))))
                         }
                         Err(_) => quote! {
-                            compile_error!("#[mimas_dim(\"unit\")] needs a unit string")
+                            compile_error!("#[lina_dim(\"unit\")] needs a unit string")
                         },
                     },
                     None => {
                         let ty = &f.ty;
-                        quote!(<#ty as #vm::conversion::MimasType<'static>>::mimas_dim(reg))
+                        quote!(<#ty as #vm::conversion::LinaType<'static>>::lina_dim(reg))
                     }
                 },
             )
@@ -194,14 +194,14 @@ fn variant_tokens(
     let descriptor_fields = match fields {
         Fields::Unit => quote!(#vm::ApiVariantFields::Unit),
         Fields::Unnamed(_) => quote!(#vm::ApiVariantFields::Tuple(::std::vec![
-            #(<#tys as #vm::conversion::MimasType<'static>>::mimas_ty(reg)
+            #(<#tys as #vm::conversion::LinaType<'static>>::lina_ty(reg)
                 .expect("field type has no concrete Ty")),*
         ])),
         Fields::Named(_) => {
             let field_names = names.iter().map(|n| n.to_string());
             quote!(#vm::ApiVariantFields::Named(::std::vec![ #((
                 #field_names.to_string(),
-                <#tys as #vm::conversion::MimasType<'static>>::mimas_ty(reg)
+                <#tys as #vm::conversion::LinaType<'static>>::lina_ty(reg)
                     .expect("field type has no concrete Ty"),
                 #dims,
             )),* ]))
@@ -215,13 +215,13 @@ fn variant_tokens(
 
     let into = quote!(#pattern => (
         #disc,
-        ::std::vec![ #(<#tys as #vm::conversion::MimasType<'gc>>::into_value(#names, ctx)),* ],
+        ::std::vec![ #(<#tys as #vm::conversion::LinaType<'gc>>::into_value(#names, ctx)),* ],
     ));
 
     let extracts: Vec<TokenStream2> = tys
         .iter()
         .map(|t| {
-            quote!(<#t as #vm::conversion::MimasType<'gc>>::from_value(
+            quote!(<#t as #vm::conversion::LinaType<'gc>>::from_value(
                 ctx,
                 it.next().ok_or_else(|| #vm::conversion::TypeError {
                     expected: "field".into(),

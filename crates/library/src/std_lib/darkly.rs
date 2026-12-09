@@ -25,7 +25,7 @@
 use std::{collections::HashMap, io::Read};
 
 use macros::native;
-use vm::{Ctx, MimasEnum, api::Api, conversion::Raisable};
+use vm::{Ctx, LinaEnum, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_adt::<vm::conversion::DarklyImageTy>();
@@ -55,7 +55,7 @@ fn height<'gc>(image: vm::DarklyImage<'gc>) -> i64 {
     image.0.0.height as i64
 }
 
-#[derive(MimasEnum)]
+#[derive(LinaEnum)]
 enum DarklyDocument {
     Document {
         name: String,
@@ -71,7 +71,7 @@ enum DarklyDocument {
 
 /// A raster layer's greyscale reveal/hide channel: `pixels[mask.id]` (the `id`, stringified)
 /// is an R8 image where 255 keeps a pixel, 0 hides it, and in-between softens the edge.
-#[derive(MimasEnum)]
+#[derive(LinaEnum)]
 enum DarklyMask {
     Mask {
         id: i64,
@@ -82,7 +82,7 @@ enum DarklyMask {
     },
 }
 
-#[derive(MimasEnum)]
+#[derive(LinaEnum)]
 enum DarklyLayer {
     Group {
         id: i64,
@@ -97,7 +97,7 @@ enum DarklyLayer {
     },
     Raster {
         /// Look this id up (stringified) in `open`'s second return value to get this layer's
-        /// actual pixels. Not a field alongside it here: `#[derive(MimasEnum)]` can't be derived
+        /// actual pixels. Not a field alongside it here: `#[derive(LinaEnum)]` can't be derived
         /// on a generic type (see `mimas-macros`' `derive.rs`), so a `DarklyLayer` value must be
         /// `'static` -- it can never hold a `Gc<'gc, ..>`-backed `DarklyImage` handle, at any
         /// field. Keeping pixels in a side table also means printing/inspecting/pattern-matching

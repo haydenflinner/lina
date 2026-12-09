@@ -8,9 +8,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use macros::{MimasEnum, MimasStruct, native};
+use macros::{LinaEnum, LinaStruct, native};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, ToSql, types::Value as RusqliteValue, types::ValueRef};
-use vm::conversion::{MimasType, Raisable};
+use vm::conversion::{LinaType, Raisable};
 use vm::{Ctx, Val, api::Api};
 
 use super::crypto::{decode_base64_bytes, encode_base64_bytes, to_hex};
@@ -21,7 +21,7 @@ use super::path::Path;
 /// Construct with `Sqlite::open(path)` (WAL-safe read-only), `Sqlite::open_rw(path)`
 /// (explicit read-write opt-in), `Sqlite::memory()` (in-memory database), or
 /// `Sqlite::from_bytes(b64)` (read-only in-memory deserialization via `sqlite3_deserialize`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, LinaStruct)]
 pub struct Sqlite {
     pub id: i64,
 }
@@ -31,7 +31,7 @@ pub struct Sqlite {
 /// BLOB payloads carry standard RFC 4648 base64 so raw bytes pass losslessly
 /// through Mimas strings into `std::proto::decode_wire`, `std::archive`, or
 /// `Sqlite::from_bytes`.
-#[derive(Debug, Clone, PartialEq, MimasEnum)]
+#[derive(Debug, Clone, PartialEq, LinaEnum)]
 pub enum SqlValue {
     Null,
     Int(i64),
@@ -41,7 +41,7 @@ pub enum SqlValue {
 }
 
 /// Metadata for a table, view, index, or trigger from `sqlite_master`.
-#[derive(Debug, Clone, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct TableInfo {
     pub name: String,
     pub kind: String,
@@ -49,7 +49,7 @@ pub struct TableInfo {
 }
 
 /// Column metadata from `PRAGMA table_info(table)`.
-#[derive(Debug, Clone, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct ColumnInfo {
     pub cid: i64,
     pub name: String,
@@ -60,7 +60,7 @@ pub struct ColumnInfo {
 }
 
 /// Index metadata from `PRAGMA index_list(table)` + `PRAGMA index_info(idx)`.
-#[derive(Debug, Clone, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct IndexInfo {
     pub seq: i64,
     pub name: String,
@@ -71,7 +71,7 @@ pub struct IndexInfo {
 }
 
 /// Foreign-key metadata from `PRAGMA foreign_key_list(table)`.
-#[derive(Debug, Clone, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct ForeignKeyInfo {
     pub id: i64,
     pub seq: i64,

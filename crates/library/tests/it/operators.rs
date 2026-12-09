@@ -25,7 +25,7 @@ let b = V { x = 3.0, y = 4.0 };
 ";
 
 test_run!(
-    // r[verify mimas.op.method]
+    // r[verify lina.op.method]
     binary_ops_dispatch_to_impl_methods,
     VEC,
     "(a + b).x" => "4.0",
@@ -186,8 +186,8 @@ let r = S { s = \"r\" };
 ";
 
 test_run!(
-    // r[verify mimas.op.glyphs]
-    // r[verify mimas.op.named]
+    // r[verify lina.op.glyphs]
+    // r[verify lina.op.named]
     named_operators_dispatch_to_their_methods,
     GA,
     "a ⋅ b" => "0.0",
@@ -208,7 +208,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.op.cmp-glyphs]
+    // r[verify lina.op.cmp-glyphs]
     comparison_and_membership_glyphs,
     "1 ≠ 2" => "true",
     "2 ≤ 2" => "true",
@@ -217,7 +217,7 @@ test_run!(
     "3 ∉ [1, 2]" => "true",
 );
 
-// r[verify mimas.op.named]
+// r[verify lina.op.named]
 // a named operator has no built-in meaning: on numbers, strings or a type
 // without the method it is an error that names the method
 test_fail!(
@@ -249,7 +249,7 @@ let b = V { x = 3.0, y = 4.0 };
 ";
 
 test_run!(
-    // r[verify mimas.op.overload]
+    // r[verify lina.op.overload]
     operators_pick_the_overload_the_operand_fits,
     OVERLOADS,
     "a * b" => "11.0",
@@ -264,7 +264,7 @@ test_run!(
     "{ let v = a; v *= 2.0; v.x }" => "2.0",
 );
 
-// r[verify mimas.op.overload]
+// r[verify lina.op.overload]
 // the same operand type twice is the duplicate it always was, and an
 // unannotated operand can't tell overloads apart
 test_fail!(

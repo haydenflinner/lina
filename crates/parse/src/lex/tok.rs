@@ -95,7 +95,7 @@ pub enum TokKind<'s> {
     Nand,
     /// `⍱` — nor; the word `nor` spells the same op.
     Nor,
-    // r[impl mimas.op.glyphs]
+    // r[impl lina.op.glyphs]
     // The named operators — Julia's idea: a fixed table of mathematical
     // symbols the lexer knows and the parser ranks, with no built-in meaning.
     // `a ∧ b` is `a.wedge(b)` (or `b.rwedge(a)`) and nothing else; on a
@@ -129,7 +129,7 @@ pub enum TokKind<'s> {
     /// `⊎` — uplus (a disjoint or multiset union).
     Uplus,
     /// `≈` (also typed `~=`) — approximately equal. A named operator that
-    /// binds like `==`: `a ≈ b` is `a.approx(b)` (r[impl mimas.op.approx]).
+    /// binds like `==`: `a ≈ b` is `a.approx(b)` (r[impl lina.op.approx]).
     Approx,
     /// `∑` `∏` `⨅` `⨆` -- a reduction is the big form of its operator; prefix, desugars to
     /// `.sum()` `.product()` `.inf()` `.sup()` (`⨅`/`⨆` are meet and join: all/min, any/max).
@@ -151,7 +151,7 @@ pub enum TokKind<'s> {
     CircledTimes,
     Rewind,
     FastForward,
-    // r[impl mimas.query.zset.stream-ops]
+    // r[impl lina.query.zset.stream-ops]
     /// A prefix stream operator, `∫ s`, `∇ s`, `Δ s` or `z⁻¹ s`: the glyph
     /// as written.
     /// [`STREAM_OPS`] names the stream method each glyph calls.
@@ -370,7 +370,7 @@ impl Display for TokKind<'_> {
 
 impl TokenKind for TokKind<'_> {}
 
-// r[impl mimas.query.zset.stream-ops]
+// r[impl lina.query.zset.stream-ops]
 /// The prefix stream operators: each glyph and the stream method it calls.
 /// The lexer reads each glyph as one [`TokKind::StreamOp`] token, and the
 /// parser turns `glyph s` into `s.method()`. A glyph alone, with no operand
@@ -560,14 +560,14 @@ impl TokKind<'_> {
                 self,
                 // `#` opens an atom arm (`#EmptyList =>`)
                 TokKind::Ident(_) | TokKind::LeftParenthesis | TokKind::Minus | TokKind::Hash
-                    // `str =>`, a member arm on a union (r[impl mimas.union.match])
+                    // `str =>`, a member arm on a union (r[impl lina.union.match])
                     | TokKind::TyKw(_)
             )
     }
 
     /// Returns if this can start a type annotation.
     pub(crate) fn starts_annotation(self) -> bool {
-        // `{float}` is the dict type too (r[impl mimas.dict.type])
+        // `{float}` is the dict type too (r[impl lina.dict.type])
         matches!(
             self,
             TokKind::Ident(_)
@@ -576,9 +576,9 @@ impl TokKind<'_> {
                 | TokKind::LeftParenthesis
                 | TokKind::LeftSquare
                 | TokKind::LeftBrace
-                // `#In`, an atom type (r[impl mimas.union.atoms])
+                // `#In`, an atom type (r[impl lina.union.atoms])
                 | TokKind::Hash
-                // `r: ↓`, an index position (r[impl mimas.index.arrow])
+                // `r: ↓`, an index position (r[impl lina.index.arrow])
                 | TokKind::UpArrow
                 | TokKind::DownArrow
                 | TokKind::LeftArrow
@@ -595,7 +595,7 @@ impl TokKind<'_> {
 
     /// Returns if this is comment trivia — `//`, `/*`, the doc comments,
     /// the literal comments and the prose islands all stay out of the
-    /// grammar the same way (r[impl mimas.comment.trivia]).
+    /// grammar the same way (r[impl lina.comment.trivia]).
     pub fn is_comment(self) -> bool {
         matches!(
             self,

@@ -234,7 +234,7 @@ test_vm!(
 );
 
 // a bare variant, in an arm, an argument and a return
-// r[verify mimas.enum.bare]
+// r[verify lina.enum.bare]
 test_vm!(
     match_bare_variant,
     "enum Dir { Up, Down, Left(int) }

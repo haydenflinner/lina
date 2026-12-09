@@ -21,7 +21,7 @@ tok_test!(hex_underscore_tail: "0xFF_FF" => Hex("FF"), Ident("_FF"));
 tok_test!(float_exponent: "1.5e3" => Float(1500.0));
 tok_test!(float_exponent_signed: "1.5e+3 1.5e-3" => Float(1500.0), Float(0.0015));
 tok_test!(float_exponent_with_underscores: "1.5e1_0" => Float(15000000000.0));
-// r[verify mimas.num.text]
+// r[verify lina.num.text]
 // the whole literal parses in one go, so a float's own text reads back as
 // the same float — a mantissa times `10^exp` rounded twice, and `float::MAX`
 // as it prints came back as infinity
@@ -30,7 +30,7 @@ tok_test!(float_exponent_reads_back_at_the_bottom: "5e-324 2.2250738585072014e-3
 tok_test!(float_exponent_is_correctly_rounded: "1e-7 1e21 1e23" => Float(1e-7), Float(1e21), Float(1e23));
 tok_test!(float_exponent_then_code: "1.5e2+1" => Float(150.0), Plus, Int(1));
 tok_test!(float_e_without_digits: "1.5else" => Float(1.5), Else);
-// r[verify mimas.num.exponent]
+// r[verify lina.num.exponent]
 // int mantissas take exponents too -- `1e-6` is one float, not `1` then `e-6` (the
 // old lex made `(x).abs() < 1e-6` fail as "`int` cannot be called"). An `e` that
 // isn't followed by digits still isn't an exponent: `1else` and `2e` stand.
@@ -234,19 +234,19 @@ tok_test!(bang_before_in_ident: "!in_range" => Bang, Ident("in_range"));
 tok_test!(plus_minus: "x ± 0.5" => Ident("x"), PlusMinus, Float(0.5));
 tok_test!(plus_minus_percent: "30000 ± 10%" => Int(30000), PlusMinus, Int(10), Percent);
 
-// r[verify mimas.ident.symbols]
+// r[verify lina.ident.symbols]
 // symbol and emoji blocks are name characters; the operator symbols stay operators
 tok_test!(symbol_names: "☀ 🌙 ↗ x⬤" => Ident("☀"), Ident("🌙"), Ident("↗"), Ident("x⬤"));
 // the move glyphs, the supplemental arrow blocks included
 tok_test!(move_glyph_names: "↻ ↺ ⇄ ⇅ ⤡ ⟳" => Ident("↻"), Ident("↺"), Ident("⇄"), Ident("⇅"), Ident("⤡"), Ident("⟳"));
 tok_test!(symbol_operators_stay: "a ⊕ b" => Ident("a"), CircledPlus, Ident("b"));
 
-// r[verify mimas.op.glyphs]
+// r[verify lina.op.glyphs]
 // the named operators are tokens of their own, with no built-in meaning
 tok_test!(named_operators_multiplicative: "a ∧ b ⋅ c · d × e ∘ f ⊠ g ⊡ h ∩ i" => Ident("a"), Wedge, Ident("b"), DotOp, Ident("c"), DotOp, Ident("d"), Cross, Ident("e"), Compose, Ident("f"), Tensor, Ident("g"), SqDot, Ident("h"), Intersect, Ident("i"));
 tok_test!(named_operators_additive: "a ∨ b ∪ c ⊖ d ⊎ e ⊞ f ⊟ g" => Ident("a"), Vee, Ident("b"), Union, Ident("c"), Ominus, Ident("d"), Uplus, Ident("e"), SqPlus, Ident("f"), SqMinus, Ident("g"));
 tok_test!(named_operator_hugs_names: "a∧b" => Ident("a"), Wedge, Ident("b"));
-// r[verify mimas.op.cmp-glyphs]
+// r[verify lina.op.cmp-glyphs]
 // the comparison and membership glyphs are the ASCII tokens
 tok_test!(comparison_glyphs: "a ≠ b ≤ c ≥ d" => Ident("a"), BangEqual, Ident("b"), LessEqual, Ident("c"), GreaterEqual, Ident("d"));
 tok_test!(membership_glyphs: "x ∈ xs ∉ ys" => Ident("x"), In, Ident("xs"), NotIn, Ident("ys"));
@@ -255,7 +255,7 @@ tok_test!(not_glyph: "¬ x" => NotWord, Ident("x"));
 tok_test!(reductions: "∑ ∏ ⨅ ⨆" => Sum, Prod, Inf, Sup);
 tok_test!(direction_glyphs: "→ ← ↑ ↓ ↔ ↕" => RightArrow, LeftArrow, UpArrow, DownArrow, LeftRightArrow, UpDownArrow);
 
-// r[verify mimas.comment.doc]
+// r[verify lina.comment.doc]
 // the doc-comment family, Rust-aligned: `///` documents the item that
 // follows, `//!` the enclosing scope; `/**`/`/*!` are the block forms.
 // Three slashes or two stars exactly — `////` and `/***` are below.
@@ -272,7 +272,7 @@ tok_test!(
 tok_test!(doc_then_inner_doc: "/// a\n//! b" => DocComment("/// a"), InnerDocComment("//! b"));
 tok_test!(inner_doc_splits_from_comment: "// a\n//! b" => Comment("// a"), InnerDocComment("//! b"));
 
-// r[verify mimas.comment.literal]
+// r[verify lina.comment.literal]
 // `////` (four slashes up) and `/***` (three stars up) are literal
 // comments — commented out harder, usually dead code — not doc comments
 tok_test!(literal_line_comment: "//// dead code" => LiteralComment("//// dead code"));
@@ -288,7 +288,7 @@ tok_test!(
 tok_test!(literal_splits_from_doc: "/// a\n//// b" => DocComment("/// a"), LiteralComment("//// b"));
 tok_test!(literal_splits_from_comment: "// a\n//// b" => Comment("// a"), LiteralComment("//// b"));
 
-// r[verify mimas.prose.island]
+// r[verify lina.prose.island]
 // a line whose content opens with ``` starts a prose island: the lines
 // up to a line whose whole content is ``` are swallowed verbatim — no
 // per-line prefix, nothing inside is lexed

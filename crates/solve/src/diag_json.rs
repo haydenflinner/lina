@@ -24,7 +24,7 @@ fn insert_at_end(span: Option<&SpanJson>) -> Option<SpanJson> {
 }
 
 /// Convert any parse or solve [`miette::Report`] into a structured [`AgentDiagnostic`].
-// r[impl mimas.diag.json]
+// r[impl lina.diag.json]
 pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
     let diag: &dyn Diagnostic = report.as_ref();
     let span = span_from_miette(diag);
@@ -39,7 +39,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: "Statements in Mimas terminate with `;` so a block's final yielded expression remains unambiguous.".into(),
-            spec_ref: Some("mimas.block.semicolon".into()),
+            spec_ref: Some("lina.block.semicolon".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "insert `;` to terminate the statement".into(),
                 replacement: ";".into(),
@@ -54,7 +54,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: "Every `{` interpolation hole inside an f-string must be closed with `}`.".into(),
-            spec_ref: Some("mimas.str.fstring".into()),
+            spec_ref: Some("lina.str.fstring".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "close the interpolation expression with `}`".into(),
                 replacement: "}".into(),
@@ -69,7 +69,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: "A one-element tuple type requires a trailing comma `(T,)` to distinguish it from grouping.".into(),
-            spec_ref: Some("mimas.unit.tuple".into()),
+            spec_ref: Some("lina.unit.tuple".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "add a trailing comma for a 1-tuple or remove the redundant parentheses".into(),
                 replacement: ",)".into(),
@@ -84,7 +84,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: "Optional types `T?` collapse nullability into a single layer (`T | null`); `T??` is disallowed.".into(),
-            spec_ref: Some("mimas.union.option".into()),
+            spec_ref: Some("lina.union.option".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "collapse `??` into a single `?`".into(),
                 replacement: "?".into(),
@@ -99,7 +99,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: "Every non-pact function declaration must supply a `{ ... }` block body.".into(),
-            spec_ref: Some("mimas.fn.inferred".into()),
+            spec_ref: Some("lina.fn.inferred".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "add an empty function body `{}`".into(),
                 replacement: " {}".into(),
@@ -109,13 +109,13 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
     }
     if let Some(e) = report.downcast_ref::<pe::Expected>() {
         let spec_ref = if e.what.contains("effect name") {
-            "mimas.fx.needs"
+            "lina.fx.needs"
         } else if e.what.contains("ensures") {
-            "mimas.contract.ensures"
+            "lina.contract.ensures"
         } else if e.what.contains("where") {
-            "mimas.contract.where"
+            "lina.contract.where"
         } else {
-            "mimas.decl.source-order"
+            "lina.decl.source-order"
         };
         return AgentDiagnostic {
             code: "E0106".into(),
@@ -130,14 +130,14 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
     if let Some(e) = report.downcast_ref::<pe::Misdirection>() {
         let spec_ref = if e.msg.contains("`with`") {
             if e.msg.contains("leave a `with` region") {
-                "mimas.fx.with.exits"
+                "lina.fx.with.exits"
             } else {
-                "mimas.fx.with"
+                "lina.fx.with"
             }
         } else if e.msg.contains("law") {
-            "mimas.pact.law"
+            "lina.pact.law"
         } else {
-            "mimas.decl.source-order"
+            "lina.decl.source-order"
         };
         return AgentDiagnostic {
             code: "E0107".into(),
@@ -165,7 +165,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
                 "Call arguments to `{}` statically falsify its `where` precondition `{}`; the compiler rejects provably failing contracts before execution.",
                 e.fn_name, e.predicate
             ),
-            spec_ref: Some("mimas.contract.where".into()),
+            spec_ref: Some("lina.contract.where".into()),
             suggested_fix: Some(SuggestedFix {
                 description: format!("pass arguments satisfying `{}` to `{}`", e.predicate, e.fn_name),
                 replacement: String::new(),
@@ -183,7 +183,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
                 "Static const-folding / linear-interval analysis proved that `{}` cannot satisfy its `ensures` postcondition `{}` ({}).",
                 e.fn_name, e.predicate, e.detail
             ),
-            spec_ref: Some("mimas.contract.ensures".into()),
+            spec_ref: Some("lina.contract.ensures".into()),
             suggested_fix: Some(SuggestedFix {
                 description: format!(
                     "update `{}`'s return expression or strengthen its `where` precondition so `{}` holds",
@@ -232,9 +232,9 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
     }
     if let Some(e) = report.downcast_ref::<se::NeedsExceeded>() {
         let spec_ref = if e.missing.contains("inference") {
-            "mimas.fx.inference"
+            "lina.fx.inference"
         } else {
-            "mimas.fx.needs"
+            "lina.fx.needs"
         };
         let inner_miss = e.missing.trim_matches(|c| c == '{' || c == '}').trim();
         let combined = if e.declared == "{}" {
@@ -262,9 +262,9 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
     }
     if let Some(e) = report.downcast_ref::<se::ImpureConst>() {
         let spec_ref = if e.effects.contains("INFERENCE") || e.effects.contains("inference") {
-            "mimas.fx.inference"
+            "lina.fx.inference"
         } else {
-            "mimas.const.computed"
+            "lina.const.computed"
         };
         return AgentDiagnostic {
             code: "E0306".into(),
@@ -311,7 +311,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
                 "Binding `{}` was already consumed by `{}` under a `#[consumes]` resource contract and cannot be read again.",
                 e.name, e.by
             ),
-            spec_ref: Some("mimas.consumes.user-fn".into()),
+            spec_ref: Some("lina.consumes.user-fn".into()),
             suggested_fix: Some(SuggestedFix {
                 description: format!("avoid using `{}` after `{}` consumes it, or pass a fresh copy", e.name, e.by),
                 replacement: String::new(),
@@ -331,7 +331,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
                 "Mimas is statically typed and does not silently coerce `{}` to `{}`.",
                 e.found, e.expected
             ),
-            spec_ref: Some("mimas.let.type-fixed".into()),
+            spec_ref: Some("lina.let.type-fixed".into()),
             suggested_fix: if e.expected == "float" && e.found == "int" {
                 Some(SuggestedFix {
                     description: "convert the integer explicitly with `.to_float()`".into(),
@@ -359,7 +359,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
                 "`/` always performs exact float division (found `{}`); integer floor division uses `div` or `÷`.",
                 e.found
             ),
-            spec_ref: Some("mimas.num.div".into()),
+            spec_ref: Some("lina.num.div".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "use integer division `div` (or `÷`) instead of `/`".into(),
                 replacement: "div".into(),
@@ -374,7 +374,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: format!("Dimensional analysis rejected incompatible physical units: {}. {}", e.label, e.help),
-            spec_ref: Some("mimas.unit.dimension".into()),
+            spec_ref: Some("lina.unit.dimension".into()),
             suggested_fix: Some(SuggestedFix {
                 description: e.help.clone(),
                 replacement: String::new(),
@@ -389,7 +389,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: "A binding initialized to `null` without a type annotation has no payload type and can never hold a non-null value.".into(),
-            spec_ref: Some("mimas.union.option".into()),
+            spec_ref: Some("lina.union.option".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "annotate the binding with an optional type, e.g. `: int?`".into(),
                 replacement: ": T?".into(),
@@ -407,7 +407,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
                 "No binding, function, or module item named `{}` exists in the active lexical scope.",
                 e.name
             ),
-            spec_ref: Some("mimas.decl.source-order".into()),
+            spec_ref: Some("lina.decl.source-order".into()),
             suggested_fix: e.help.as_ref().map(|h| SuggestedFix {
                 description: h.clone(),
                 replacement: String::new(),
@@ -422,7 +422,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: format!("`{}` was declared `const` and is deeply frozen at compile time.", e.name),
-            spec_ref: Some("mimas.const.frozen".into()),
+            spec_ref: Some("lina.const.frozen".into()),
             suggested_fix: Some(SuggestedFix {
                 description: format!("declare `{}` with `let` or clone it with `.deep_clone()` before mutating", e.name),
                 replacement: String::new(),
@@ -439,7 +439,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: format!("Type `{}` does not implement required pact `{}`.", e.ty, e.pact),
-            spec_ref: Some("mimas.pact.requires".into()),
+            spec_ref: Some("lina.pact.requires".into()),
             suggested_fix: Some(SuggestedFix {
                 description: format!("implement `impl {} for {} {{ ... }}`", e.pact, e.ty),
                 replacement: format!("impl {} for {} {{\n    // ...\n}}", e.pact, e.ty),
@@ -454,7 +454,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: format!("Match expressions must cover every possible variant or value ({}).", e.summary),
-            spec_ref: Some("mimas.union.exhaustive".into()),
+            spec_ref: Some("lina.union.exhaustive".into()),
             suggested_fix: Some(SuggestedFix {
                 description: e
                     .help
@@ -537,7 +537,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
         span,
         message,
         rationale,
-        spec_ref: Some("mimas.decl.source-order".into()),
+        spec_ref: Some("lina.decl.source-order".into()),
         suggested_fix,
     }
 }

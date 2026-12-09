@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-mimas = { path = "../../crates/mimas" }
+lina = { path = "../../crates/lina" }
 # all perf options except keeping ints at i64 for parity
 rhai = { version = "=1.26.0", features = ["unchecked", "no_closure", "no_module", "no_position", "no_custom_syntax"] }
 rune = "=0.14.2"
@@ -25,8 +25,8 @@ fabricator-compiler = { git = "https://github.com/kyren/fabricator" }
 fabricator-stdlib = { git = "https://github.com/kyren/fabricator" }
 
 [[bin]]
-name = "mimas-run"
-path = "src/mimas_run.rs"
+name = "lina-run"
+path = "src/lina_run.rs"
 
 [[bin]]
 name = "rhai-run"

@@ -12,7 +12,7 @@
 //!
 //! Only the prelude's own `Post`, `Posts` and `Stream` count: a page's
 //! `struct Post` (a market post, say) is another type and gets none of
-//! this. r[impl mimas.group.affine.errors]
+//! this. r[impl lina.group.affine.errors]
 
 use parse::{
     Access, Call, Expr, ExprKind,
@@ -78,8 +78,8 @@ const ADD_HELP: &str = "a post is a place (a position, an instant, an index), an
 
 /// `a <op> b` that no operator method claimed: the affine reading of the
 /// mistake, when a post is involved. `None` leaves the general error.
-// r[impl mimas.group.affine.add-posts]
-// r[impl mimas.group.affine.scale]
+// r[impl lina.group.affine.add-posts]
+// r[impl lina.group.affine.scale]
 pub(crate) fn binary(
     solver: &Solver,
     op: EvaluationOp,
@@ -126,7 +126,7 @@ pub(crate) fn binary(
 }
 
 /// `-p` on a post. `None` leaves the general error.
-// r[impl mimas.group.affine.scale]
+// r[impl lina.group.affine.scale]
 pub(crate) fn unary(solver: &Solver, op: UnaryOp, ty: &Ty, at: Location) -> Option<Error> {
     let k = kind(solver, ty)?;
     if !matches!(k, Kind::Post | Kind::Posts) || op != UnaryOp::Negative {
@@ -146,7 +146,7 @@ pub(crate) fn unary(solver: &Solver, op: UnaryOp, ty: &Ty, at: Location) -> Opti
 /// turns its "no field or method" into the affine reason; a `zip` of two
 /// streams gets its alignment check. Runs after the call so the receiver's
 /// type is already known and nothing solves out of its usual order.
-// r[impl mimas.group.affine.from]
+// r[impl lina.group.affine.from]
 pub(crate) fn after_call(solver: &mut Solver, call: &Call, solved: Result<Ty>) -> Result<Ty> {
     let ExprKind::Access(Access::Dot { left, right, .. }) = call.left.kind() else {
         return solved;
@@ -256,7 +256,7 @@ fn steps(solver: &mut Solver, e: &Expr) -> Option<(String, i32)> {
 /// `a.zip(b)` on two streams built from the same stream by glyphs whose
 /// lengths differ: the fencepost error, caught before the run. Lengths
 /// known only at run time are the library's check.
-// r[impl mimas.group.affine.zip]
+// r[impl lina.group.affine.zip]
 fn zip(solver: &mut Solver, left: &Expr, call: &Call) -> Result<()> {
     let [arg] = call.arguments.as_slice() else {
         return Ok(());
@@ -294,7 +294,7 @@ fn zip(solver: &mut Solver, left: &Expr, call: &Call) -> Result<()> {
 /// A mismatch between a stream of panels and a stream of posts, or a panel
 /// and a post: the hint that names the missing start. `None` for any other
 /// pair of types.
-// r[impl mimas.group.affine.from]
+// r[impl lina.group.affine.from]
 pub(crate) fn mismatch(
     solver: &Solver,
     expected: &str,

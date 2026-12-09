@@ -11,8 +11,8 @@ use std::io::Write as _;
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use macros::{MimasStruct, native};
-use vm::conversion::{MimasType, Raisable};
+use macros::{LinaStruct, native};
+use vm::conversion::{LinaType, Raisable};
 use vm::{BinOp, Ctx, RtErr, RtResult, Val, api::Api};
 
 use super::crypto::{encode_base64_bytes, sha256_bytes_hex};
@@ -21,14 +21,14 @@ use super::crypto::{encode_base64_bytes, sha256_bytes_hex};
 ///
 /// Construct with `Path("/tmp")`, `Path::here()`, `Path::cwd()`, `Path::home()`,
 /// `Path::temp()`, or `Path::mkdtemp("prefix-")`, and join segments with `/`.
-#[derive(Debug, Clone, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct Path(pub String);
 
 /// An exclusive advisory OS file lock (`flock(2)`).
 ///
 /// Held open by the VM until `.unlock()` is called or the process exits
 /// (including `SIGKILL`), so a crashed process can never leave a stale lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, LinaStruct)]
 pub struct FileLock {
     pub id: i64,
 }

@@ -1,13 +1,13 @@
 [workspace]
 
 [package]
-name = "mimas-inspector"
+name = "lina-inspector"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
 [dependencies]
-mimas = { path = "../../crates/mimas" }
+lina = { path = "../../crates/lina" }
 # just for pulling `composite.png` (a plain, already-rendered PNG) out of a `.darkly` file's zip
 # container for `darkly_view`'s preview image -- unrelated to (and much lighter than) the actual
 # `darkly` GPU paint engine. `std::darkly` itself has no concept of the composite; it's an

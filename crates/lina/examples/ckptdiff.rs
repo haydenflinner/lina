@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use api::{ApiEntry, Library};
 use compile::{BodyId, Compiler, Ir, Program};
-use mimas::{library, vm::Vm};
+use lina::{library, vm::Vm};
 use solve::{Prepared, Resolutions};
 
 fn compile_with(

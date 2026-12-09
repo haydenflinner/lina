@@ -103,20 +103,20 @@ impl IceReport {
         // init); it leaves /rustc and rustlib frames in the middle. retain only
         // frames whose source file lives in our workspace.
         let mut printer = BacktracePrinter::new();
-        if std::env::var_os("MIMAS_RAW_BACKTRACE").is_none() {
+        if std::env::var_os("LINA_RAW_BACKTRACE").or_else(|| std::env::var_os("MIMAS_RAW_BACKTRACE")).is_none() {
             printer = printer.add_frame_filter(Box::new(|frames| {
                 frames.retain(|f| {
                     let in_workspace = f.filename.as_deref().is_some_and(|p| {
                         let s = p.to_string_lossy();
                         s.contains("/crates/") || s.contains("/examples/")
                     });
-                    in_workspace && !f.name.as_deref().unwrap_or("").contains("mimas::ice::")
+                    in_workspace && !f.name.as_deref().unwrap_or("").contains("lina::ice::")
                 });
             }));
         }
         let out = color_backtrace::default_output_stream();
         let _ = printer.print_trace(&self.info.backtrace, &mut out.lock());
-        if std::env::var_os("MIMAS_RAW_BACKTRACE").is_none() {
+        if std::env::var_os("LINA_RAW_BACKTRACE").or_else(|| std::env::var_os("MIMAS_RAW_BACKTRACE")).is_none() {
             eprintln!(
                 "{}",
                 "  (set MIMAS_RAW_BACKTRACE=1 for the full untrimmed trace)"

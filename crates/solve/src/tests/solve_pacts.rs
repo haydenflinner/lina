@@ -592,7 +592,7 @@ test_ty!(
     "check(V { x = 1 }, W { y = 2 })" => Bool,
 );
 
-// r[verify mimas.self.param]
+// r[verify lina.self.param]
 // a body that reads `self` without declaring it is an error, not a codegen
 // panic (fuzz: `fn vary(self, _v: VaryAt)` mangled to `fn vary(self_v : VaryAt)`)
 test_fail!(
@@ -601,7 +601,7 @@ test_fail!(
     "struct W { n: int } impl W { fn f(x: int) -> int { self.n } }",
 );
 
-// r[verify mimas.pact.requires] r[verify mimas.pact.requires.reach]
+// r[verify lina.pact.requires] r[verify lina.pact.requires.reach]
 // `pact A: B`: an `A` bound reaches `B`'s members, and an `impl A for T`
 // owes an `impl B for T`.
 test_ty!(
@@ -616,7 +616,7 @@ test_ty!(
     "S { n = 1 }.w()" => Int,
 );
 
-// r[verify mimas.pact.requires] r[verify mimas.pact.requires.reach]
+// r[verify lina.pact.requires] r[verify lina.pact.requires.reach]
 // requires chain: `C: B`, `B: A` -- a `C` bound sees `A`
 test_ty!(
     pact_requires_transitive,
@@ -631,7 +631,7 @@ test_ty!(
     "go(S { n = 4 })" => Int,
 );
 
-// r[verify mimas.pact.requires] r[verify mimas.pact.requires.reach]
+// r[verify lina.pact.requires] r[verify lina.pact.requires.reach]
 // a generic bound through the required pact checks the impl, not the chain
 test_ty!(
     pact_requires_bound_satisfied_by_impl,
@@ -644,7 +644,7 @@ test_ty!(
     "go(S { n = 4 })" => Int,
 );
 
-// r[verify mimas.pact.requires]
+// r[verify lina.pact.requires]
 test_fail!(
     pact_requires_impl_owes_required,
     "pact B { fn b(self) -> int; }
@@ -653,14 +653,14 @@ test_fail!(
      impl A for T {}",
 );
 
-// r[verify mimas.pact.requires]
+// r[verify lina.pact.requires]
 test_fail!(
     pact_requires_non_pact_bound,
     "struct T { x: int }
      pact A: T {}",
 );
 
-// r[verify mimas.impl.via] r[verify mimas.impl.via.synth]
+// r[verify lina.impl.via] r[verify lina.impl.via.synth]
 // `impl X for T via Y` synthesizes `impl Y for T` (all `Y` members
 // defaulted) and forwards `X`'s members by name.
 test_ty!(
@@ -674,7 +674,7 @@ test_ty!(
     "T { n = 2 }.m()" => Int,
 );
 
-// r[verify mimas.impl.via] r[verify mimas.impl.via.provided]
+// r[verify lina.impl.via] r[verify lina.impl.via.provided]
 // a provided fn in the via block wins; the rest forward
 test_ty!(
     via_block_members_stay,
@@ -694,7 +694,7 @@ test_ty!(
     "T { x = 3 }.own()" => Int,
 );
 
-// r[verify mimas.impl.via]
+// r[verify lina.impl.via]
 // the via pact's own explicit impl forwards its provided members, not its
 // defaults
 test_ty!(
@@ -709,7 +709,7 @@ test_ty!(
     "T { n = 9 }.m()" => Int,
 );
 
-// r[verify mimas.impl.via] r[verify mimas.impl.via.provided]
+// r[verify lina.impl.via] r[verify lina.impl.via.provided]
 // `X`'s own default covers what `Y` doesn't name
 test_ty!(
     via_falls_back_to_own_default,
@@ -725,7 +725,7 @@ test_ty!(
     "T { n = 0 }.extra()" => Int,
 );
 
-// r[verify mimas.impl.via] r[verify mimas.impl.via.synth]
+// r[verify lina.impl.via] r[verify lina.impl.via.synth]
 test_fail!(
     via_requires_real_impl_when_members_lack_defaults,
     "pact Y {
@@ -737,7 +737,7 @@ test_fail!(
      impl X for T via Y",
 );
 
-// r[verify mimas.impl.via] r[verify mimas.impl.via.match]
+// r[verify lina.impl.via] r[verify lina.impl.via.match]
 test_fail!(
     via_signature_mismatch_rejected,
     "pact Y { fn m(self) -> int { 1 } }
@@ -746,7 +746,7 @@ test_fail!(
      impl X for T via Y",
 );
 
-// r[verify mimas.impl.via] r[verify mimas.impl.via.provided]
+// r[verify lina.impl.via] r[verify lina.impl.via.provided]
 test_fail!(
     via_uncovered_member_still_missing,
     "pact Y { fn m(self) -> int { 1 } }
@@ -758,12 +758,12 @@ test_fail!(
      impl X for T via Y",
 );
 
-// r[verify mimas.impl.via]
+// r[verify lina.impl.via]
 // `via` on an inherent impl is a parse error -- parse_validity.rs's
 // `impl_via_rejected_on_inherent` owns it
 
 // `impl<T> P<Box<T>> for int`: the impl's own param is fresh at each use,
-// so `3 * b` reads `T` off the box (r[verify mimas.impl.generic])
+// so `3 * b` reads `T` off the box (r[verify lina.impl.generic])
 test_ty!(
     impl_own_param_settles_per_use,
     "pact Scale<R> { type Out; fn mul(self, o: R) -> Out; }

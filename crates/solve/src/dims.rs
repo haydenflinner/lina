@@ -52,14 +52,14 @@ enum D {
     Arr(Box<D>),
     /// A tuple whose items may each carry a dimension — `(px↔, px↕)` a
     /// point, where a list would demand one shared dimension.
-    // r[impl mimas.unit.tuple]
+    // r[impl lina.unit.tuple]
     Tuple(Vec<D>),
     /// An `Interval` of numbers in this dimension: `lo`, `mid` and `hi` are all quantities of it,
     /// and arithmetic on it keeps the unit like arithmetic on a plain quantity does.
     Iv(Dim),
     /// A function: its parameters' dims and its return's. A closure, a
     /// `(px) -> px` annotation, a binding that holds either: calling it
-    /// checks the arguments and gives the return (r[impl mimas.unit.closure]).
+    /// checks the arguments and gives the return (r[impl lina.unit.closure]).
     Fn(Vec<D>, Box<D>),
 }
 
@@ -81,7 +81,7 @@ impl D {
 /// 0` are the whole point of writing indexes down. What the dimension is
 /// for is keeping *other* units out: `i + 3px` still clashes, and so does
 /// `r + c` between a `row` and a `col`.
-// r[impl mimas.unit.integer] r[impl mimas.unit.integer.plain]
+// r[impl lina.unit.integer] r[impl lina.unit.integer.plain]
 fn index_plain(x: Dim, y: Dim) -> bool {
     (x.is_integer() && y.is_none()) || (y.is_integer() && x.is_none())
 }
@@ -119,7 +119,7 @@ fn clash(a: &D, b: &D) -> Option<(Dim, Dim)> {
         // an arity miss the type solver's own error
         (D::Tuple(x), D::Tuple(y)) => x.iter().zip(y).find_map(|(a, b)| clash(a, b)),
         // a function fits a fn-typed slot when its parameters and its
-        // return agree (r[impl mimas.unit.closure])
+        // return agree (r[impl lina.unit.closure])
         (D::Fn(xp, xr), D::Fn(yp, yr)) => {
             xp.iter().zip(yp).find_map(|(a, b)| clash(a, b)).or_else(|| clash(xr, yr))
         }
@@ -145,7 +145,7 @@ fn signed_uncovered(want: &D, got: &D) -> bool {
 
 /// A native signature's nested dimension claim as a `D` — `Vec<Px>` checks
 /// args as `[px]`, `Vec<(PxX, PxY)>` as `(px↔, px↕)` element-wise.
-// r[impl mimas.unit.nested]
+// r[impl lina.unit.nested]
 fn dim_tree(t: &DimTree) -> D {
     match t {
         DimTree::Q(d) => D::Q(*d),
@@ -166,7 +166,7 @@ fn anon_in(t: &Ty) -> bool {
 
 /// Binds each anonymous slot in a native parameter's type to the unit
 /// of the argument `got` at that place, first argument wins
-/// (r[impl mimas.unit.generic-native]).
+/// (r[impl lina.unit.generic-native]).
 fn anon_bind(t: &Ty, got: &D, slots: &mut FxHashMap<u32, D>) {
     let got = match got {
         D::Place(inner) => &**inner,
@@ -188,7 +188,7 @@ fn anon_bind(t: &Ty, got: &D, slots: &mut FxHashMap<u32, D>) {
 }
 
 /// A native's return type with each bound anonymous slot replaced by
-/// its unit; anything else is unknown (r[impl mimas.unit.generic-native]).
+/// its unit; anything else is unknown (r[impl lina.unit.generic-native]).
 fn anon_subst(t: &Ty, slots: &FxHashMap<u32, D>) -> D {
     match t {
         Ty::Anon(n) => slots.get(n).cloned().unwrap_or(D::Any),
@@ -264,12 +264,12 @@ struct Pass<'a> {
     echo_ds: FxIndexMap<Location, D>,
     /// Each display site (`print`/`dbg`/`warn` call, top-level echo) with the
     /// shown expression and its dim, made a [`units::Shape`] at the end of the
-    /// walk (r[impl mimas.display.one]).
+    /// walk (r[impl lina.display.one]).
     site_ds: FxIndexMap<Location, (NodeId, D)>,
     /// Each f-string hole's dim, made a [`units::Shape`] at the end of the walk.
     hole_ds: FxIndexMap<NodeId, D>,
     /// A closure argument's parameter dims, from the fn-typed slot it fills
-    /// (`f: (px) -> px`), read when the closure walks (r[impl mimas.unit.closure]).
+    /// (`f: (px) -> px`), read when the closure walks (r[impl lina.unit.closure]).
     closure_hints: FxHashMap<NodeId, Vec<D>>,
     /// Each value a failing check's message interpolates, with its
     /// dimension, so the message can say the unit (r[impl check.report.units]).
@@ -277,7 +277,7 @@ struct Pass<'a> {
     /// A number written with its unit in a check (`47lb`), as written, so
     /// the message doesn't show it after a round trip through base units.
     check_texts: FxIndexMap<parse::NodeId, String>,
-    /// `dec` quantities, scaled when the pass ends (r[impl mimas.dec.units]).
+    /// `dec` quantities, scaled when the pass ends (r[impl lina.dec.units]).
     dec_notes: FxIndexMap<parse::NodeId, DecNote>,
     /// The first unit the program writes for each dimension (`12lb`, a bare `lb`
     /// constant): an echo shows a quantity of that dimension in it.
@@ -290,14 +290,14 @@ struct Pass<'a> {
     collects: Vec<Option<D>>,
     /// Exprs whose value crosses to the opposite axis convention where it
     /// lands — `40px↓` into a `wpx↑` param, `x↓ + y↑`. Emit negates them
-    /// (r[impl mimas.unit.direction.signed]).
+    /// (r[impl lina.unit.direction.signed]).
     sign_negs: rustc_hash::FxHashSet<NodeId>,
     /// `xs[i]` whose index counts from the far edge (`0↑`, `0←`): emit
-    /// reads `xs[len - 1 - i]` (r[impl mimas.index.arrow]).
+    /// reads `xs[len - 1 - i]` (r[impl lina.index.arrow]).
     index_from_end: rustc_hash::FxHashSet<NodeId>,
     /// The argument of a synthesized `xs.remove(k)` (from `xs[k].remove()`)
     /// whose position counts from the far edge, with the list it indexes:
-    /// emit removes `xs[len - 1 - k]` (r[impl mimas.index.arrow.remove]).
+    /// emit removes `xs[len - 1 - k]` (r[impl lina.index.arrow.remove]).
     flip_args: rustc_hash::FxHashMap<NodeId, Expr>,
     report: bool,
     errors: Vec<miette::Report>,
@@ -381,7 +381,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         let want_dims = std::mem::take(&mut pass.want_dims);
         let print_dims = std::mem::take(&mut pass.print_dims);
         // a print site's unit as the page writes it, for a `dec` quantity,
-        // which is held in that unit (r[impl mimas.dec.units])
+        // which is held in that unit (r[impl lina.dec.units])
         let print_shown: Vec<(Location, units::Shown)> = print_dims
             .iter()
             .filter_map(|(loc, d)| pass.shown(&D::Q(*d)).map(|s| (*loc, s)))
@@ -391,7 +391,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
             .filter_map(|(loc, d)| pass.shown(&d).map(|s| (loc, s)))
             .collect();
         let check_texts = std::mem::take(&mut pass.check_texts);
-        // r[impl mimas.display.one] each display site's shape, and the unit
+        // r[impl lina.display.one] each display site's shape, and the unit
         // the page wrote for every dimension a shape or a struct field names
         let site_ds = std::mem::take(&mut pass.site_ds);
         let print_shapes: Vec<(Location, units::Shape)> = site_ds
@@ -480,9 +480,9 @@ impl<'a> Pass<'a> {
     /// How an echo of a value in `d` shows its unit: the unit written for the
     /// dimension, else a ratio or product of two written units (`usd/lb`), else
     /// the coherent unit. `None` for a value with no known dimension.
-    /// r[impl mimas.echo.unit]
+    /// r[impl lina.echo.unit]
     /// How a value of type `ty` and dim `d` displays where its runtime value
-    /// cannot tell: tuple parentheses and units (r[impl mimas.display.one]).
+    /// cannot tell: tuple parentheses and units (r[impl lina.display.one]).
     fn shape(&self, ty: Option<&shared::Ty>, d: &D) -> units::Shape {
         use shared::Ty;
         use units::Shape;
@@ -618,7 +618,7 @@ impl<'a> Pass<'a> {
 
     /// Each struct field's display shape from its annotation, one unit per
     /// tuple slot: `p: (px, px)` shows `(1 px, 2 px)`
-    /// (r[impl mimas.display.one]). Plain shapes are left out.
+    /// (r[impl lina.display.one]). Plain shapes are left out.
     fn member_shapes(&mut self) -> Vec<((String, String), units::Shape)> {
         let mut out = Vec::new();
         let structs: Vec<(String, &'a Struct)> =
@@ -739,7 +739,7 @@ impl<'a> Pass<'a> {
     /// the range the name promises — `let lx: snorm = 1.5` is a bug the
     /// type spells. Computed values pass for now: folding a runtime check
     /// into the same boundary is a later layer.
-    // r[impl mimas.unit.norm]
+    // r[impl lina.unit.norm]
     fn range_check(&mut self, e: &'a Expr, want: &D) {
         let D::Q(d) = want else { return };
         let Some((name, lo, hi)) = units::norm_bounds(*d) else {
@@ -761,7 +761,7 @@ impl<'a> Pass<'a> {
         if let Some((w, g)) = clash(want, got) {
             // two integer units (`row` into a `col` slot) name positions of
             // different things: no `.to` converts one into the other
-            // (r[impl mimas.unit.integer.apart])
+            // (r[impl lina.unit.integer.apart])
             let help = if w.is_integer() && g.is_integer() {
                 format!(
                     "a {} and a {} never mix: pass a {} here, or a plain number",
@@ -785,7 +785,7 @@ impl<'a> Pass<'a> {
     /// slot: `cell(g, 1col, 0row)` against `cell(g: Grid, r: row, c: col)`.
     /// One error names both slots and says to swap them, in place of two
     /// "expected row, found col" errors that each read like a conversion
-    /// problem (r[impl mimas.unit.swapped]).
+    /// problem (r[impl lina.unit.swapped]).
     fn swapped_args(
         &mut self,
         c: &parse::Call,
@@ -835,11 +835,11 @@ impl<'a> Pass<'a> {
     /// computed value with no end bound for a negative-end slot. A
     /// *place* refuses opposite ends too: an `inout` slot writes back in
     /// its own convention.
-    // r[impl mimas.unit.direction.signed]
+    // r[impl lina.unit.direction.signed]
     fn expect_conv(&mut self, want: &D, got: &D, val: &'a Expr, what: &str) {
         // an index position names an edge as well as a direction: `0↑` and
         // `0↓` are different rows, so a position never re-reads by negation
-        // (r[impl mimas.index.arrow.edges])
+        // (r[impl lina.index.arrow.edges])
         if let (D::Q(w), D::Q(g)) = (want, got)
             && (w.is_position() || g.is_position())
         {
@@ -936,7 +936,7 @@ impl<'a> Pass<'a> {
     /// Opposite ends of one axis met without a written conversion. The
     /// message names both directions and the conversion to write: a
     /// direction after a value re-reads it in that end (`(y)↓`).
-    // r[impl mimas.unit.direction.refuse]
+    // r[impl lina.unit.direction.refuse]
     fn direction_clash(&mut self, at: Location, what: &str, want: Dim, got: Dim) {
         let (wg, gg) = (want.axis_suffix(), got.axis_suffix());
         self.fail(
@@ -957,7 +957,7 @@ impl<'a> Pass<'a> {
     /// A computed value that claims no end, bound for a slot that claims
     /// the negative one. It reads its positive end, so a silent pass
     /// would flip its sign; the program writes which end it measures.
-    // r[impl mimas.unit.direction.endless]
+    // r[impl lina.unit.direction.endless]
     fn endless_into_neg_end(&mut self, at: Location, what: &str, want: Dim, got: Dim) {
         let wg = want.axis_suffix();
         let pos = want.pos_axes().axis_suffix();
@@ -1016,7 +1016,7 @@ impl<'a> Pass<'a> {
             // `top = 240.0px`, `top + 34.0px↑` is 206 and `top + 34.0px↓`
             // is 274, and `300.0px + 50.0px↑` is 250. An index position
             // never re-reads by negation
-            // (r[impl mimas.unit.direction.endless-sum])
+            // (r[impl lina.unit.direction.endless-sum])
             let positions = lq.is_position() || rq.is_position();
             let neg_l = !positions && le.is_some() && Dim::neg_end_over_endless(*lq, *rq);
             let neg_r = !positions && re.is_some() && Dim::neg_end_over_endless(*rq, *lq);
@@ -1031,8 +1031,8 @@ impl<'a> Pass<'a> {
             return Some((norm(l), norm(r)));
         }
         // opposite ends: the program must write the conversion
-        // (r[impl mimas.unit.direction.refuse]); two index positions from
-        // opposite edges have none to write (r[impl mimas.index.arrow])
+        // (r[impl lina.unit.direction.refuse]); two index positions from
+        // opposite edges have none to write (r[impl lina.index.arrow])
         if let Some(at) = re.or(le).map(|e| e.location()) {
             if lq.is_position() || rq.is_position() {
                 self.fail(
@@ -1086,7 +1086,7 @@ impl<'a> Pass<'a> {
                     _ => D::Any,
                 }
             }
-            // `dec<usd>`: an exact decimal that carries a unit (r[impl mimas.dec.units])
+            // `dec<usd>`: an exact decimal that carries a unit (r[impl lina.dec.units])
             Annotation::Applied(ty, args)
                 if ty.len() == 1 && ty[0].lexeme == "dec" && args.len() == 1 =>
             {
@@ -1098,7 +1098,7 @@ impl<'a> Pass<'a> {
             Annotation::Option(inner) | Annotation::Result(inner) => self.annotation(inner),
             Annotation::Array(inner, _) => D::Arr(Box::new(self.annotation(inner))),
             // `{px}` and `{str: px}` track their values as `[px]` does
-            // (r[impl mimas.unit.dict])
+            // (r[impl lina.unit.dict])
             Annotation::Dictionary(inner) | Annotation::Map(_, inner, _) => {
                 match self.annotation(inner) {
                     D::Any => D::Any,
@@ -1108,7 +1108,7 @@ impl<'a> Pass<'a> {
             Annotation::Tuple(parts) => {
                 D::Tuple(parts.iter().map(|p| self.annotation(p)).collect())
             }
-            // `(px) -> px`: calling it checks and gives units (r[impl mimas.unit.closure])
+            // `(px) -> px`: calling it checks and gives units (r[impl lina.unit.closure])
             Annotation::Function(params, ret) => D::Fn(
                 params.iter().map(|p| self.annotation(p)).collect(),
                 Box::new(self.annotation(ret)),
@@ -1125,7 +1125,7 @@ impl<'a> Pass<'a> {
         {
             return None;
         }
-        // `r: ↓`: an index position along that axis (r[impl mimas.index.arrow])
+        // `r: ↓`: an index position along that axis (r[impl lina.index.arrow])
         units::lookup(&ident.lexeme)
             .map(|(d, _)| if units::is_arrow(&ident.lexeme) { units::INDEX.mul(d) } else { d })
     }
@@ -1234,7 +1234,7 @@ impl<'a> Pass<'a> {
                     None => got,
                 };
                 // a top-level `let`'s echo prints with its unit, like `print` does
-                // r[impl mimas.echo.let]
+                // r[impl lina.echo.let]
                 if let Some(dim) = d.dim().filter(|x| !x.is_none()) {
                     self.print_dims.insert(stmt.location(), dim);
                 }
@@ -1255,7 +1255,7 @@ impl<'a> Pass<'a> {
             }
             StmtKind::Expr(e) => {
                 // a bare expression's echo carries its unit (`25kW * 8h` shows `720000000 J`)
-                // r[impl mimas.echo]
+                // r[impl lina.echo]
                 let d = self.expr(e);
                 if let Some(dim) = d.dim().filter(|x| !x.is_none()) {
                     self.print_dims.insert(stmt.location(), dim);
@@ -1420,7 +1420,7 @@ impl<'a> Pass<'a> {
             // a native generic hands its argument back, so a zero passed
             // through one (`cov::rhs(0.0)`, the coverage probe around a
             // comparison's operand) is still the literal zero
-            // (r[impl mimas.unit.generic-native])
+            // (r[impl lina.unit.generic-native])
             ExprKind::Call(c) => self.native_passes(c).is_some_and(|args| {
                 !args.is_empty() && args.iter().all(|&i| c.arguments.get(i).is_some_and(|a| self.is_zero(&a.value)))
             }),
@@ -1491,7 +1491,7 @@ impl<'a> Pass<'a> {
             ExprKind::Unary(u) => {
                 let mut d = self.expr(&u.right);
                 // an `int` with an arrow is an index position: `4↓` counts
-                // down from the top edge (r[impl mimas.index.arrow])
+                // down from the top edge (r[impl lina.index.arrow])
                 if let (D::Q(q), Some(axis)) = (d.clone(), self.ast.direction(e.id()))
                     && self.is_int(&u.right)
                     && (q.bare().is_none() || q.is_position())
@@ -1628,7 +1628,7 @@ impl<'a> Pass<'a> {
             }
             ExprKind::Call(c) => self.call(e, c),
             ExprKind::Access(a) => self.access(e, a),
-            // r[impl mimas.unit.closure] a closure's parameters take their
+            // r[impl lina.unit.closure] a closure's parameters take their
             // annotation, else the dims its slot expects (`ap(|w| …)` with
             // `f: (px) -> px`); its return is its annotation, else its body's
             ExprKind::Closure(c) => {
@@ -1662,17 +1662,17 @@ impl<'a> Pass<'a> {
                     Some(Ty::Dict(..))
                 );
                 let item = match (&it, f.iterator.kind()) {
-                    // a dict walks `(key, value)` pairs (r[impl mimas.unit.dict])
+                    // a dict walks `(key, value)` pairs (r[impl lina.unit.dict])
                     (D::Arr(inner), _) if is_dict => D::Tuple(vec![D::Any, (**inner).clone()]),
                     (D::Arr(inner), _) => (**inner).clone(),
                     // `for i in 0← .. n`: a range of positions walks
                     // positions, so `xs[i]` counts from the named edge
-                    // (r[impl mimas.index.arrow])
+                    // (r[impl lina.index.arrow])
                     (D::Q(d), ExprKind::Range(_)) if d.bare().is_integer() => D::Q(*d),
                     (_, ExprKind::Range(_)) => PLAIN,
                     // a generator is a `() -> T?`: `for` walks its `T`s, so
                     // `subscript ws() -> px` gives `px` items
-                    // (r[impl mimas.unit.generator])
+                    // (r[impl lina.unit.generator])
                     (D::Fn(params, item), _) if params.is_empty() => (**item).clone(),
                     _ => D::Any,
                 };
@@ -1822,7 +1822,7 @@ impl<'a> Pass<'a> {
         match l {
             Literal::Float(_) | Literal::Int(_) => {
                 // a `dec` literal holds its number exactly or is an error,
-                // never a silent 0 or a rounded float (r[impl mimas.dec.literal])
+                // never a silent 0 or a rounded float (r[impl lina.dec.literal])
                 if self.solver.dec_literals.contains(&e.id())
                     && let Some(text) = self.solver.dec_texts.get(&e.id())
                 {
@@ -1907,7 +1907,7 @@ impl<'a> Pass<'a> {
                 D::Any
             }
             // a bare `{ … }` the solver made a struct checks its fields' units
-            // like `Name { … }` does r[impl mimas.record.context]
+            // like `Name { … }` does r[impl lina.record.context]
             Literal::Record(fields) => {
                 let decl = self.adt_name(e).and_then(|n| self.structs.get(&n).copied());
                 let mut gots = Vec::with_capacity(fields.len());
@@ -1929,7 +1929,7 @@ impl<'a> Pass<'a> {
                     }
                 }
                 // a dict whose values share a unit tracks as a list of it, so
-                // `d["a"]` keeps the unit (r[impl mimas.unit.dict])
+                // `d["a"]` keeps the unit (r[impl lina.unit.dict])
                 if decl.is_none() && !gots.is_empty() {
                     if let Some(D::Q(first)) = gots.first()
                         && gots.iter().all(|d| matches!(d, D::Q(x) if x == first))
@@ -1946,7 +1946,7 @@ impl<'a> Pass<'a> {
 
     fn evaluation(&mut self, e: &'a Expr, op: EvaluationOp, mut l: D, mut r: D) -> D {
         // a `dec` quantity is held in the page's unit and a float one in SI,
-        // so the two can't meet (r[impl mimas.dec.units])
+        // so the two can't meet (r[impl lina.dec.units])
         if let ExprKind::Evaluation(ev) = e.kind() {
             let q = |d: &D| d.dim().is_some_and(|x| !x.is_none());
             let (ld, rd) = (self.is_dec(&ev.left), self.is_dec(&ev.right));
@@ -2021,7 +2021,7 @@ impl<'a> Pass<'a> {
                         // a quotient of indexes stays an `index` even though
                         // the dim algebra cancels it to a plain number, and
                         // a quotient of rows stays a `row`.
-                        // r[impl mimas.index.div]
+                        // r[impl lina.index.div]
                         let is_int_div = matches!(op, EvaluationOp::Div | EvaluationOp::Obelus);
                         let d = if is_int_div && a.bare().is_integer() {
                             a.bare()
@@ -2048,7 +2048,7 @@ impl<'a> Pass<'a> {
                 }
             }
             // `a ≈ b` compares, so its sides must measure the same thing, as
-            // `==`'s must (r[impl mimas.unit.dimension])
+            // `==`'s must (r[impl lina.unit.dimension])
             EvaluationOp::Approx => {
                 if let ExprKind::Evaluation(ev) = e.kind()
                     && !self.is_zero(&ev.left)
@@ -2074,7 +2074,7 @@ impl<'a> Pass<'a> {
                 D::Any
             }
             // `a ⋅ b` on two lists of quantities: the sum of products, worth
-            // the product of the item units (r[impl mimas.glyph.dot.list])
+            // the product of the item units (r[impl lina.glyph.dot.list])
             EvaluationOp::Dot => match (&l, &r) {
                 (D::Arr(a), D::Arr(b)) => match (&**a, &**b) {
                     (D::Q(x), D::Q(y)) => D::Q(x.mul(*y)),
@@ -2149,7 +2149,7 @@ impl<'a> Pass<'a> {
                 if let ExprKind::Ident(field) = right.kind() {
                     // `p.x`/`p.y`/`p.z`/`p.t`: axis names spell tuple slots,
                     // so `(px↔, px↕)` keeps its tags through `p.x`/`p.y`.
-                    // r[impl mimas.tuple.axis]
+                    // r[impl lina.tuple.axis]
                     if let D::Tuple(ds) = &recv
                         && let Some(i) = ["x", "y", "z", "t"]
                             .iter()
@@ -2179,7 +2179,7 @@ impl<'a> Pass<'a> {
                         }
                         // a member generator read as a field, `b.wide`: worth
                         // its `() -> px?`, so `for w in b.wide` gives `px`
-                        // (r[impl mimas.unit.generator])
+                        // (r[impl lina.unit.generator])
                         if let Some(f) = self.methods.get(&(ty.clone(), field.lexeme.clone())).copied()
                             && let Some(ret) = &f.return_type
                             && let D::Fn(ps, item) = self.with_ty_params(self.adt_param_names(&ty), |s| s.annotation(ret))
@@ -2194,7 +2194,7 @@ impl<'a> Pass<'a> {
             Access::Square { left, key, .. } => {
                 let l = self.expr(left);
                 let k = self.expr(key);
-                // r[impl mimas.index.arrow] r[impl mimas.index.arrow.rows] an
+                // r[impl lina.index.arrow] r[impl lina.index.arrow.rows] an
                 // arrow names the edge an index counts from; a list of lists
                 // is row-major, so its outer list takes the vertical arrows
                 // and each row the horizontal
@@ -2238,7 +2238,7 @@ impl<'a> Pass<'a> {
         // `xs[0←].remove()` reached here as `xs.remove(0←)`: the read and
         // write paths flip a from-end index at its `xs[k]` node, which the
         // rewrite dropped, so mark the argument for emit to flip
-        // (r[impl mimas.index.arrow.remove])
+        // (r[impl lina.index.arrow.remove])
         if self.solver.synth_removal.contains(&e.id())
             && let ExprKind::Access(Access::Dot { left, .. }) = c.left.kind()
             && let Some(arg) = c.arguments.first()
@@ -2258,7 +2258,7 @@ impl<'a> Pass<'a> {
         {
             let recv = self.expr(left);
             // a std combinator's closure learns its parameters from the
-            // list's items (r[impl mimas.unit.combinator])
+            // list's items (r[impl lina.unit.combinator])
             let mut args: Vec<D> = Vec::with_capacity(c.arguments.len());
             for a in &c.arguments {
                 if matches!(a.value.kind(), ExprKind::Closure(_))
@@ -2354,7 +2354,7 @@ impl<'a> Pass<'a> {
             // `a ÷ b` is the prelude's `__op_quot_rem(a, b)` (L10's reserved
             // name; `quot_rem(a, b)` written out is the same): a whole
             // quotient worth `a / b` and a remainder worth `a`
-            // (r[impl mimas.unit.combinator])
+            // (r[impl lina.unit.combinator])
             if let Some(f) = user
                 && matches!(callee.lexeme.as_str(), "__op_quot_rem" | "quot_rem")
                 && f.parameters.iter().all(|p| p.annotation.is_none())
@@ -2366,7 +2366,7 @@ impl<'a> Pass<'a> {
                 return self.apply(f, c, &args, false, None);
             }
             // a binding that holds a function: a closure, a fn-typed
-            // parameter (r[impl mimas.unit.closure])
+            // parameter (r[impl lina.unit.closure])
             if let Some(dec) = self.dec_of(callee)
                 && let Some(D::Fn(params, ret)) = self.env.get(&dec).cloned()
             {
@@ -2386,7 +2386,7 @@ impl<'a> Pass<'a> {
                 return d;
             }
         } else if let D::Fn(params, ret) = self.expr(&c.left) {
-            // a call of a function value: `twice(f)(x)` (r[impl mimas.unit.closure])
+            // a call of a function value: `twice(f)(x)` (r[impl lina.unit.closure])
             for (i, (arg, got)) in c.arguments.iter().zip(&args).enumerate() {
                 if let Some(want) = params.get(i) {
                     self.expect_conv(want, got, &arg.value, &format!("argument {}", i + 1));
@@ -2398,7 +2398,7 @@ impl<'a> Pass<'a> {
     }
 
     /// A call the solver resolved to a native: check each argument against the slot's declared
-    /// dimension (from unit-carrying `MimasType`s like `Secs`), and the call is worth the
+    /// dimension (from unit-carrying `LinaType`s like `Secs`), and the call is worth the
     /// declared return dimension. `None` when the callee isn't native *or* declares no dims at
     /// all -- a fully dimension-agnostic native falls through so `builtin`'s special cases
     /// (`pull`, `to`, `pow`, ...) still see it.
@@ -2424,7 +2424,7 @@ impl<'a> Pass<'a> {
         {
             self.print_dims.insert(e.location(), d);
         }
-        // r[impl mimas.display.one] the shown value's shape, for every print
+        // r[impl lina.display.one] the shown value's shape, for every print
         if let ExprKind::Ident(_) = c.left.kind()
             && matches!(
                 self.solver.decs[dec].name.as_str(),
@@ -2435,7 +2435,7 @@ impl<'a> Pass<'a> {
             self.site_ds.insert(e.location(), (arg.value.id(), d.clone()));
         }
         if binding.sig.return_dim.is_none() && binding.sig.param_dims.iter().all(Option::is_none) {
-            // r[impl mimas.unit.generic-native] a native generic
+            // r[impl lina.unit.generic-native] a native generic
             // (`fn pass(p: int, v: anon::T) -> anon::T`) is worth its
             // return with each anonymous slot replaced by the unit of the
             // first argument that slot types. A method call keeps `None`
@@ -2485,7 +2485,7 @@ impl<'a> Pass<'a> {
     }
 
     /// Before a call's arguments walk: each closure argument whose parameter is
-    /// fn-typed learns that type's parameter dims (r[impl mimas.unit.closure]).
+    /// fn-typed learns that type's parameter dims (r[impl lina.unit.closure]).
     fn hint_closures(&mut self, f: &'a Function, c: &'a parse::Call, method: bool, owner: Option<&str>) {
         let params: Vec<&Binding> = f
             .parameters
@@ -2536,7 +2536,7 @@ impl<'a> Pass<'a> {
         if let Some(owner) = owner {
             scope.extend(self.adt_param_names(owner));
         }
-        // r[impl mimas.unit.generic] a type parameter takes the unit of the
+        // r[impl lina.unit.generic] a type parameter takes the unit of the
         // first argument it meets, and every later use must agree
         let tps: Vec<String> = f.type_params.iter().map(|i| i.lexeme.clone()).collect();
         let mut tmap: FxHashMap<String, D> = FxHashMap::default();
@@ -2586,7 +2586,7 @@ impl<'a> Pass<'a> {
 
     /// The dim a parameter declared `ann` asks of an argument worth `got`,
     /// binding each type parameter it names to the first unit it meets
-    /// (r[impl mimas.unit.generic]).
+    /// (r[impl lina.unit.generic]).
     fn tparam_want(&self, ann: &Annotation, got: &D, tmap: &mut FxHashMap<String, D>, tps: &[String]) -> D {
         let got = match got {
             D::Place(inner) => &**inner,
@@ -2634,7 +2634,7 @@ impl<'a> Pass<'a> {
     }
 
     /// `ann` with each bound type parameter replaced by its unit, for a
-    /// generic function's return (r[impl mimas.unit.generic]).
+    /// generic function's return (r[impl lina.unit.generic]).
     fn tparam_subst(&self, ann: &Annotation, tmap: &FxHashMap<String, D>, tps: &[String]) -> D {
         match ann {
             Annotation::Ty(id) if tps.contains(&id.lexeme) => {
@@ -2706,7 +2706,7 @@ impl<'a> Pass<'a> {
     /// quantity of their dimension, `count` is a plain number, and the `_by`
     /// forms keep the same dims per group (a grouped result reads like a list).
     /// `None` when the callee isn't one of them.
-    /// r[impl mimas.agg.free] r[impl mimas.agg.by]
+    /// r[impl lina.agg.free] r[impl lina.agg.by]
     fn aggregate(
         &mut self,
         e: &'a Expr,
@@ -2867,7 +2867,7 @@ impl<'a> Pass<'a> {
                     Some(n) if n.fract() == 0.0 && n.abs() < 100.0 => D::Q(d.powi(n as i8)),
                     _ if d.is_none() => PLAIN,
                     // `w ^ k` on a quantity: the unit's exponent must be known
-                    // (r[impl mimas.op.pow.units])
+                    // (r[impl lina.op.pow.units])
                     _ if self.solver.caret_pows.contains(&e.id()) => {
                         self.fail(
                             e.location(),
@@ -2886,7 +2886,7 @@ impl<'a> Pass<'a> {
             // Trig eats an angle or a plain number (plain reads as
             // radians, as it always has); the inverses take a plain
             // number and give back an angle — `x.asin().to("deg")`.
-            // r[impl mimas.unit.trig]
+            // r[impl lina.unit.trig]
             (D::Q(d), "sin" | "cos" | "tan") => {
                 if !(d.is_none() || *d == units::ANGLE) {
                     self.fail(
@@ -2974,7 +2974,7 @@ impl<'a> Pass<'a> {
                 // path above — axes adopt, `px↔.to(1px)` reads back the
                 // magnitude. A `str` arrives `Any` — this fires only on
                 // known numbers.
-                // r[impl mimas.unit.to]
+                // r[impl lina.unit.to]
                 if let Some(D::Q(ud)) = args.first() {
                     if Dim::sign_convertible(*ud, *d) && Dim::read_flip(*ud, *d) {
                         self.sign_negs.insert(e.id());
@@ -3000,7 +3000,7 @@ impl<'a> Pass<'a> {
                 D::Any
             }
             (D::Arr(inner), "pop" | "remove" | "get" | "max" | "min" | "sum") => (**inner).clone(),
-            // `⨅ xs` and `⨆ xs` keep the items' unit (r[impl mimas.unit.combinator])
+            // `⨅ xs` and `⨆ xs` keep the items' unit (r[impl lina.unit.combinator])
             (D::Arr(inner), "inf" | "sup" | "first" | "last") => (**inner).clone(),
             (D::Arr(_), "filter" | "sorted" | "reversed" | "sorted_by" | "shuffled") => recv.clone(),
             (D::Arr(inner), "find" | "min_by" | "max_by") => (**inner).clone(),
@@ -3022,7 +3022,7 @@ impl<'a> Pass<'a> {
             },
             (D::Arr(_), "len") => PLAIN,
             // `a ⋅ b` on two lists: the sum of products, worth the product
-            // of the item units (r[impl mimas.glyph.dot.list])
+            // of the item units (r[impl lina.glyph.dot.list])
             (D::Arr(a), "dot") => match (&**a, args.first()) {
                 (D::Q(x), Some(D::Arr(b))) => match &**b {
                     D::Q(y) => D::Q(x.mul(*y)),

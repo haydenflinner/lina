@@ -31,7 +31,7 @@ pub struct SuggestedFix {
 /// One structured diagnostic record emitted by `--json` / `--format json`.
 ///
 /// Schema: `{ code, severity, span, message, rationale, spec_ref, suggested_fix }`.
-// r[impl mimas.diag.json]
+// r[impl lina.diag.json]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentDiagnostic {
     pub code: String,
@@ -255,7 +255,7 @@ mod tests {
             span: Some(span.clone()),
             message: "missing semicolon".into(),
             rationale: "Statements in Mimas end with `;` so expression tails stay unambiguous.".into(),
-            spec_ref: Some("mimas.block.semicolon".into()),
+            spec_ref: Some("lina.block.semicolon".into()),
             suggested_fix: Some(SuggestedFix {
                 description: "insert `;` at the end of the statement".into(),
                 replacement: ";".into(),
@@ -269,7 +269,7 @@ mod tests {
             "\"span\":{",
             "\"message\":\"missing semicolon\"",
             "\"rationale\":",
-            "\"spec_ref\":\"mimas.block.semicolon\"",
+            "\"spec_ref\":\"lina.block.semicolon\"",
             "\"suggested_fix\":{",
             "\"replacement\":\";\"",
         ] {

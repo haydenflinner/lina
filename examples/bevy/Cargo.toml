@@ -8,7 +8,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
-mimas = { path = "../../crates/mimas", features = ["bevy"] }
+lina = { path = "../../crates/lina", features = ["bevy"] }
 bevy = { version = "0.19.1", default-features = false, features = ["2d"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

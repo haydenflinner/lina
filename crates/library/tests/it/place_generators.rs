@@ -3,8 +3,8 @@
 // construction rather than through heap sharing. `v =` stays the loop-variable
 // error, and the iterated store's root freezes like `for r in &xs` does.
 
-// r[verify mimas.generator.place]
-// r[verify mimas.for.place-iter]
+// r[verify lina.generator.place]
+// r[verify lina.for.place-iter]
 test_run!(
     place_generator_writes_through,
     "struct Row { v: int }
@@ -26,7 +26,7 @@ test_run!(
 );
 
 // a member read through the pull's place reads the stored slot.
-// r[verify mimas.for.place-iter]
+// r[verify lina.for.place-iter]
 test_run!(
     place_generator_member_reads,
     "struct Row { v: int }
@@ -50,7 +50,7 @@ test_run!(
 
 // `for v in &s.live` affirms the same binding -- the pull already hands out
 // places, so the `&` documents intent rather than minting anything.
-// r[verify mimas.for.place-iter]
+// r[verify lina.for.place-iter]
 test_run!(
     place_generator_borrow_iterator,
     "struct Row { v: int }
@@ -72,7 +72,7 @@ test_run!(
 );
 
 // an empty store pulls null on the first resume and the loop never runs.
-// r[verify mimas.for.place-iter]
+// r[verify lina.for.place-iter]
 test_run!(
     place_generator_empty_store,
     "struct Row { v: int }
@@ -97,7 +97,7 @@ test_run!(
 // a generator body can itself loop over a place iterator (`yield &v`
 // re-hands the pulled place), and a nested `for` inside a generator body
 // walks deeper storage (`self.bags[i].xs[j]`).
-// r[verify mimas.for.place-iter]
+// r[verify lina.for.place-iter]
 test_run!(
     place_generator_nested,
     "struct Inner { v: int }
@@ -132,7 +132,7 @@ test_run!(
 
 // a manual `it()` pull hands the descriptor, not the element -- `.read()` is
 // the explicit deref a kept `let p = &xs[i]` already spells.
-// r[verify mimas.generator.place]
+// r[verify lina.generator.place]
 test_run!(
     place_generator_manual_pull,
     "struct Row { v: int }
@@ -156,7 +156,7 @@ test_run!(
 
 // `v = other` is still the loop-variable error even though `v` is place-typed:
 // the binding is the loop's, not a slot the body may rebind.
-// r[verify mimas.for.elem-bind]
+// r[verify lina.for.elem-bind]
 test_fail!(
     place_generator_loopvar_assign_fails,
     "struct Row { v: int }
@@ -167,7 +167,7 @@ test_fail!(
 );
 
 // mixing `yield v` and `yield &e` in one body can't pick a pull type.
-// r[verify mimas.generator.place]
+// r[verify lina.generator.place]
 test_fail!(
     place_generator_mixed_yields_fail,
     "struct Store { items: [int] }
@@ -188,7 +188,7 @@ test_fail!(
 
 // a place yield can't hand out a bare binding (`yield &c`), only a
 // field/slot/accessor place.
-// r[verify mimas.generator.place]
+// r[verify lina.generator.place]
 test_fail!(
     place_generator_bad_place_operand_fails,
     "struct Store { items: [int] }
@@ -202,7 +202,7 @@ test_fail!(
 
 // `v.remove()` isn't on a yielded place: removal mid-walk would shift the
 // rows under the suspended generator.
-// r[verify mimas.generator.place]
+// r[verify lina.generator.place]
 test_fail!(
     place_generator_no_remove_fails,
     "struct Store { items: [int] }
@@ -214,7 +214,7 @@ test_fail!(
 // mutating the walked store mid-iteration is the same refusal `for r in &xs`
 // gets: pushes grow what the walk indexes, a field rebind stales open pulls,
 // and a slot write replaces what a pull names.
-// r[verify mimas.for.place-iter-freeze]
+// r[verify lina.for.place-iter-freeze]
 test_fail!(
     place_generator_freeze_fails,
     "struct Row { v: int }
@@ -241,7 +241,7 @@ test_fail!(
 
 // `for v in it` where `it` was bound from `s.live` keeps the producer freeze:
 // the let records which store the pulls reach into.
-// r[verify mimas.for.place-iter-freeze]
+// r[verify lina.for.place-iter-freeze]
 test_fail!(
     place_generator_bound_iterator_freeze_fails,
     "struct Row { v: int }
@@ -253,7 +253,7 @@ test_fail!(
 );
 
 // a bound pull name iterates the same places `s.live` would inline.
-// r[verify mimas.for.place-iter]
+// r[verify lina.for.place-iter]
 test_run!(
     place_generator_bound_iterator_writes,
     "struct Row { v: int }
@@ -276,7 +276,7 @@ test_run!(
 );
 
 // a `&` lend into the walked store is the same overlap `for r in &xs` refuses.
-// r[verify mimas.for.place-iter-freeze]
+// r[verify lina.for.place-iter-freeze]
 test_fail!(
     place_generator_lend_overlap_fails,
     "struct Row { v: int }
@@ -294,7 +294,7 @@ test_fail!(
 
 // `for r in &s.items` nested inside `for v in s.live` is two live loans on
 // the same store.
-// r[verify mimas.for.place-iter-freeze]
+// r[verify lina.for.place-iter-freeze]
 test_fail!(
     place_generator_nested_overlap_fails,
     "struct Row { v: int }
@@ -305,7 +305,7 @@ test_fail!(
 );
 
 // a `for .. in &` on a value pull can't lend -- the generator yields copies.
-// r[verify mimas.for.place-iter]
+// r[verify lina.for.place-iter]
 test_fail!(
     place_generator_borrow_of_value_iter_fails,
     "struct Store { items: [int] }
@@ -317,7 +317,7 @@ test_fail!(
 // `v += n` on a scalar place element is still the loop-variable error --
 // whole-element writes go through member syntax (`v.f =`) since `v =`/`v +=`
 // would rebind the loop's own binding.
-// r[verify mimas.for.elem-bind]
+// r[verify lina.for.elem-bind]
 test_fail!(
     place_generator_scalar_compound_assign_fails,
     "struct Store { items: [int] }

@@ -1,7 +1,7 @@
 // `x: inout T` lends the caller's place to the callee: reads and writes
 // reach the slot the `&` argument projected.
 
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_run!(
     inout_writes_back_through_struct_field,
     "struct Box { value: int }
@@ -12,7 +12,7 @@ test_run!(
     "got" => "2",
 );
 
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_run!(
     inout_reads_the_lent_place,
     "struct Box { value: int }
@@ -22,7 +22,7 @@ test_run!(
     "got" => "41",
 );
 
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_run!(
     inout_writes_back_through_subscript_place,
     "struct Grid { cells: [int] }
@@ -40,7 +40,7 @@ test_run!(
 
 // the accessor's side effects run when the place is lent, and the loan
 // ends with the call -- the callee keeps no handle it could touch later.
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_run!(
     inout_loan_ends_at_the_call,
     "struct Grid { cells: [int], log: [str] }
@@ -63,7 +63,7 @@ test_run!(
 
 // a builtin list slot is a place too -- `&xs[i]` lends it, removable
 // descriptor and all (the param only asks for read/write).
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_run!(
     inout_writes_back_through_list_slot,
     "fn bump(x: inout int) { x += 1; }
@@ -86,7 +86,7 @@ test_run!(
 );
 
 // an inout param lends onward: `g(&x)` passes the same place through.
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_run!(
     inout_lends_onward,
     "fn inner(x: inout int) { x += 1; }
@@ -117,7 +117,7 @@ test_run!(
     "got" => "12",
 );
 
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_fail!(
     inout_rejects_temporary_argument,
     "fn bump(x: inout int) { x += 1; }
@@ -125,7 +125,7 @@ test_fail!(
 );
 
 // a plain value has no slot to write back through -- the error must
-// point at the missing `&`. r[verify mimas.inout.param]
+// point at the missing `&`. r[verify lina.inout.param]
 test_fail!(
     inout_rejects_missing_ampersand,
     "struct Box { value: int }
@@ -142,7 +142,7 @@ test_fail!(
 );
 
 // disjoint field lends under one root are legal -- exclusivity compares
-// paths, not roots. r[verify mimas.inout.exclusive]
+// paths, not roots. r[verify lina.inout.exclusive]
 test_run!(
     inout_disjoint_field_loans_pass,
     "struct Box { a: int, b: int }
@@ -154,7 +154,7 @@ test_run!(
 );
 
 // the same path lent twice still collides.
-// r[verify mimas.inout.exclusive]
+// r[verify lina.inout.exclusive]
 test_fail!(
     inout_rejects_same_path_loans,
     "struct Box { a: int, b: int }
@@ -176,7 +176,7 @@ test_run!(
     "got" => "6",
 );
 
-// r[verify mimas.inout.exclusive]
+// r[verify lina.inout.exclusive]
 test_fail!(
     inout_rejects_shared_root_loans,
     "fn both(x: inout int, y: inout int) { x = y; }
@@ -186,7 +186,7 @@ test_fail!(
 
 // a sibling argument is only dangerous where the callee writes: `other.n`
 // never touches the lent `s.xs[]` path, so the loan is safe.
-// r[verify mimas.inout.exclusive]
+// r[verify lina.inout.exclusive]
 test_run!(
     inout_disjoint_write_alongside_loan,
     "struct Box { xs: [int], n: int }
@@ -198,7 +198,7 @@ test_run!(
 );
 
 // when the callee writes a path that overlaps the lend, the sibling still
-// collides. r[verify mimas.inout.exclusive]
+// collides. r[verify lina.inout.exclusive]
 test_fail!(
     inout_rejects_overlapping_write_alongside_loan,
     "struct Box { xs: [int], n: int }
@@ -207,7 +207,7 @@ test_fail!(
      f(&s.xs[0], s);",
 );
 
-// r[verify mimas.inout.escape]
+// r[verify lina.inout.escape]
 test_fail!(
     inout_param_escapes_through_closure,
     "fn f(x: inout int) { let g = || x; }
@@ -215,7 +215,7 @@ test_fail!(
      f(&xs[0]);",
 );
 
-// r[verify mimas.inout.escape]
+// r[verify lina.inout.escape]
 test_fail!(
     inout_param_escapes_through_return,
     "fn f(x: inout int) -> int { return &x; }
@@ -224,7 +224,7 @@ test_fail!(
 );
 
 // a `let` alias of the lent place keeps the same rules: `return &p`
-// hands the caller's loan back out. r[verify mimas.inout.escape]
+// hands the caller's loan back out. r[verify lina.inout.escape]
 test_fail!(
     inout_rebound_place_escapes_through_return,
     "fn f(x: inout int) -> int { let p = &x; return &p; }
@@ -232,7 +232,7 @@ test_fail!(
      f(&xs[0]);",
 );
 
-// `inout` is a call convention, not a type. r[verify mimas.inout.param]
+// `inout` is a call convention, not a type. r[verify lina.inout.param]
 test_fail!(
     inout_rejected_in_let_annotation,
     "let x: inout int = 1;",
@@ -252,7 +252,7 @@ test_fail!(
 
 // an `inout` type may be any name the param scope resolves -- a sibling
 // file's decl (the `use "…"` splice shape), a `use`-imported module member,
-// or a path -- not only a local or builtin. r[verify mimas.inout.param]
+// or a path -- not only a local or builtin. r[verify lina.inout.param]
 #[test]
 fn inout_param_type_from_host_spliced_file() {
     let kit = r#"
@@ -270,7 +270,7 @@ next(&w.tour);
         .expect("spliced-file inout param type resolves");
 }
 
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 #[test]
 fn inout_param_type_from_module_uses() {
     let kit = r#"
@@ -300,7 +300,7 @@ next(&w.tour);
     }
 }
 
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 #[test]
 fn inout_param_type_across_page_marks() {
     // the host splices `use "…"` pages in under `//# page:` marks -- the
@@ -322,13 +322,13 @@ next(&w.tour);
 
 // `x: inout s` lends a place of `s`: the callee's writes check against
 // the element dimension, like `x: s` checks its assignments.
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_fail!(
     inout_param_writes_check_the_element_dim,
     "fn f(x: inout s) { x += 1.0 }",
 );
 
-// r[verify mimas.inout.param]
+// r[verify lina.inout.param]
 test_run!(
     inout_param_writes_keep_the_element_dim,
     "fn f(x: inout s) { x += 1.0s; }
@@ -342,7 +342,7 @@ test_run!(
 // `&c` lends a whole `let` binding: the descriptor reads and writes a
 // one-slot cell, and the call stores the cell back into `c` when it
 // returns -- the tour kit's `let c = tour(); to(&c, 3)` shape.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_run!(
     inout_lends_a_whole_binding,
     "struct Tour { step: int }
@@ -355,7 +355,7 @@ test_run!(
 );
 
 // a scalar binding lends the same way -- `&n` on a bare `int`.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_run!(
     inout_lends_a_scalar_binding,
     "fn bump(x: inout int) { x += 1; }
@@ -369,7 +369,7 @@ test_run!(
 
 // `&w` on a function's own param -- the `tick(w) -> W` game-loop shape
 // where helpers take `inout` of the world struct.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_run!(
     inout_lends_a_param_binding,
     "struct Tour { step: int }
@@ -382,7 +382,7 @@ test_run!(
 );
 
 // a top-level `let` lends from inside a function's body.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_run!(
     inout_lends_a_global_binding,
     "fn bump(x: inout int) { x += 1; }
@@ -395,7 +395,7 @@ test_run!(
 );
 
 // a whole `[T]` binding lends; the callee's mutation lands in the list.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_run!(
     inout_lends_a_list_binding,
     "fn push(l: inout [int]) { l.push(9); }
@@ -406,7 +406,7 @@ test_run!(
 );
 
 // writes land when the call returns: a later read sees them, and a
-// later loan starts from them. r[verify mimas.inout.binding]
+// later loan starts from them. r[verify lina.inout.binding]
 test_run!(
     inout_writebacks_are_sequential,
     "fn bump(x: inout int) { x += 10; }
@@ -420,7 +420,7 @@ test_run!(
 );
 
 // `let p = &c` on a bare binding has no call boundary to write back at.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_fail!(
     inout_binding_lend_is_call_scoped,
     "fn bump(x: inout int) { x += 1; }
@@ -430,7 +430,7 @@ test_fail!(
 
 // `&c` of a captured binding lends the one binding the closure shares
 // with its maker: the write-back reaches the original.
-// r[verify mimas.inout.binding] r[verify mimas.closure.capture-inout]
+// r[verify lina.inout.binding] r[verify lina.closure.capture-inout]
 test_run!(
     inout_binding_lend_reaches_through_a_capture,
     "fn bump(x: inout int) { x += 1; }
@@ -446,7 +446,7 @@ test_run!(
 );
 
 // a `for` variable's binding is the loop's, not the body's.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_fail!(
     inout_binding_lend_rejects_loop_vars,
     "fn bump(x: inout int) { x += 1; }
@@ -454,7 +454,7 @@ test_fail!(
 );
 
 // two whole-binding lends of the same root alias one slot.
-// r[verify mimas.inout.exclusive]
+// r[verify lina.inout.exclusive]
 test_fail!(
     inout_binding_lends_stay_exclusive,
     "fn swap(a: inout int, b: inout int) { let t = a; a = b; b = t; }
@@ -464,7 +464,7 @@ test_fail!(
 
 // `&c` of a plain `c` can't fill an `inout s` slot any more than `c`
 // could fill `x: s` -- the place clashes on its element.
-// r[verify mimas.inout.binding]
+// r[verify lina.inout.binding]
 test_fail!(
     inout_binding_lend_checks_the_element_dim,
     "fn f(x: inout s) { x += 1.0s; }
@@ -474,7 +474,7 @@ test_fail!(
 
 // `fn reset(inout self)` lends the caller's receiver slot: `b.reset()` is
 // `reset(&b)` -- `self = next` inside replaces the caller's variable.
-// r[verify mimas.inout.self]
+// r[verify lina.inout.self]
 test_run!(
     inout_self_rebinds_the_receiver,
     "struct Box { v: int }
@@ -489,7 +489,7 @@ test_run!(
 
 // partial writes through `inout self` reach the caller's slot too --
 // `self` is the same `__Place` an `x: inout T` param holds.
-// r[verify mimas.inout.self]
+// r[verify lina.inout.self]
 test_run!(
     inout_self_member_writes_still_apply,
     "struct Box { v: int }
@@ -504,8 +504,8 @@ test_run!(
 
 // the receiver lend is path-granular like a `&` argument: `p.a.merge(&p.b)`
 // loans two disjoint fields of one root.
-// r[verify mimas.inout.self]
-// r[verify mimas.inout.exclusive]
+// r[verify lina.inout.self]
+// r[verify lina.inout.exclusive]
 test_run!(
     inout_self_lends_disjoint_sibling_paths,
     "struct Box { v: int }
@@ -520,8 +520,8 @@ test_run!(
 );
 
 // the lent receiver overlaps a `&` argument from the same root.
-// r[verify mimas.inout.self]
-// r[verify mimas.inout.exclusive]
+// r[verify lina.inout.self]
+// r[verify lina.inout.exclusive]
 test_fail!(
     inout_self_overlaps_same_root_args,
     "struct Box { v: int }
@@ -533,7 +533,7 @@ test_fail!(
 );
 
 // a temporary has no slot to write back.
-// r[verify mimas.inout.self]
+// r[verify lina.inout.self]
 test_fail!(
     inout_self_rejects_a_temporary_receiver,
     "struct Box { v: int }
@@ -546,7 +546,7 @@ test_fail!(
 
 // `xs[0].reset()` lends the element place, which the iteration freeze
 // counts like any other write.
-// r[verify mimas.inout.self]
+// r[verify lina.inout.self]
 test_fail!(
     inout_self_element_lend_hits_the_loop_freeze,
     "struct Box { v: int }

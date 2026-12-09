@@ -2,7 +2,7 @@
 
 `loop` is the simplest loop: it repeats its body forever until something stops it. Use `break` to exit and `continue` to skip to the next iteration.
 
-```mimas
+```lina
 loop {
     if done() {
         break;     // leave the loop
@@ -16,7 +16,7 @@ loop {
 
 A `loop` evaluates to whatever value you `break` with, which makes it a clean way to retry until you get a result:
 
-```mimas
+```lina
 let answer: int = loop {
     let guess = next_guess();
     if is_valid(guess) {

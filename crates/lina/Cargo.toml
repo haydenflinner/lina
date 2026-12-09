@@ -1,5 +1,5 @@
 [package]
-name = "mimas"
+name = "lina"
 version = "0.2.0"
 edition = "2024"
 description = "A flexible, statically typed scripting language for Rust."
@@ -8,23 +8,23 @@ repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
 readme = "../../README.md"
-documentation = "https://docs.rs/mimas"
+documentation = "https://docs.rs/lina"
 keywords = ["scripting", "language", "embedded", "gamedev", "interpreter"]
 categories = ["compilers", "game-development"]
 
 [lib]
-name = "mimas"
+name = "lina"
 
 [dependencies]
-api = { package = "mimas-api", path = "../api", version = "0.2.0" }
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
-library = { package = "mimas-library", path = "../library", version = "0.2.0", default-features = false }
-macros = { package = "mimas-macros", path = "../macros", version = "0.2.0" }
-parse = { package = "mimas-parse", path = "../parse", version = "0.2.0" }
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
-solve = { package = "mimas-solve", path = "../solve", version = "0.2.0" }
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
-mimas-bevy = { path = "../bevy", version = "0.2.0", optional = true }
+api = { package = "lina-api", path = "../api", version = "0.2.0" }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
+library = { package = "lina-library", path = "../library", version = "0.2.0", default-features = false }
+macros = { package = "lina-macros", path = "../macros", version = "0.2.0" }
+parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
+solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
+lina-bevy = { path = "../bevy", version = "0.2.0", optional = true }
 
 [features]
 default = ["dataframe", "darkly", "xlsx", "parquet", "tensor", "http", "sqlite", "archive"]
@@ -50,7 +50,7 @@ xlsx = ["library/xlsx"]
 # opt-out story as `xlsx`: file paths only, so it never reaches the wasm host.
 parquet = ["library/parquet"]
 op-count = ["vm/op-count"]
-bevy = ["dep:mimas-bevy"]
+bevy = ["dep:lina-bevy"]
 
 [dev-dependencies]
 criterion = "0.5"

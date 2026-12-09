@@ -33,7 +33,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 #[native]
 /// Returns the absolute value.
 ///
-/// ```mimas
+/// ```lina
 /// let a = (-7).abs(); // 7
 /// ```
 fn abs<'gc>(n: i64) -> i64 {
@@ -43,7 +43,7 @@ fn abs<'gc>(n: i64) -> i64 {
 #[native]
 /// Returns the smaller of the number and `other`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 3.min(8); // 3
 /// ```
 fn min<'gc>(a: i64, b: i64) -> i64 {
@@ -53,7 +53,7 @@ fn min<'gc>(a: i64, b: i64) -> i64 {
 #[native]
 /// Returns the larger of the number and `other`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 3.max(8);        // 8
 /// let hp = (5 - 9).max(0); // 0
 /// ```
@@ -66,7 +66,7 @@ fn max<'gc>(a: i64, b: i64) -> i64 {
 /// negative (`2.pow(-1)` is a half: write `2.0.pow(-1.0)`), and a power past `int::MAX`
 /// is an error rather than a wrapped number.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 2.pow(10); // 1024
 /// let b = 7.pow(0);  // 1
 /// let c = (-3).pow(3); // -27
@@ -82,7 +82,7 @@ fn pow<'gc>(n: i64, exponent: i64) -> Result<i64, RtErr> {
 /// Returns the number moved into the range from `low` to `high`, inclusive. A number already in
 /// the range comes back unchanged.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 15.clamp(0, 10);   // 10
 /// let b = (-3).clamp(0, 10); // 0
 /// let c = 4.clamp(0, 10);    // 4
@@ -98,7 +98,7 @@ fn clamp<'gc>(n: i64, lo: i64, hi: i64) -> Result<i64, RtErr> {
 /// Returns the number written out in base 10, with a leading `-` if it's negative. An f-string
 /// does the same inside a larger string.
 ///
-/// ```mimas
+/// ```lina
 /// let a = (-42).to_str(); // "-42"
 /// let b = f"{7} lives";   // "7 lives"
 /// ```
@@ -113,7 +113,7 @@ fn to_str<'gc>(n: i64) -> String {
 ///
 /// `len` must be greater than `0`.
 ///
-/// ```mimas
+/// ```lina
 /// let roll = int::random(6) + 1; // 1 to 6
 /// ```
 fn random<'gc>(ctx: Ctx<'gc>, len: i64) -> Result<i64, RtErr> {
@@ -129,7 +129,7 @@ fn random<'gc>(ctx: Ctx<'gc>, len: i64) -> Result<i64, RtErr> {
 /// Returns the number as a `float`. Arithmetic that mixes `int` and `float` converts on its own,
 /// but passing an `int` where a `float` is expected doesn't, and needs this first:
 ///
-/// ```mimas
+/// ```lina
 /// fn half(x: float) -> float {
 ///     x / 2.0
 /// }

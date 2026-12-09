@@ -444,7 +444,7 @@ dynamic type `any` rather than a pre-stringified `str`. `T` fulfills
 `any`; `any` fulfills only `any`, it stays quarantined until narrowed,
 which is what `match` is for:
 
-```mimas
+```lina
 enum Flow { Push, Pull }
 fn retry() -> int! { raise Flow::Push }
 
@@ -794,7 +794,7 @@ one that could lead a line. It is removed: a second spelling for call chains
 resolved to, and method chains already cover every real pipeline. The corpus
 now writes the verbs as methods:
 
-```mimas
+```lina
 samples
     .arrange(["rider", "clock"], [false, false])!
     .mutate([when(col("rider") == col("rider").shift(1),

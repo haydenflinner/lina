@@ -194,7 +194,7 @@ pub struct State<'gc> {
     #[collect(require_static)]
     pub unwinding_cleanup: Cell<bool>,
     /// On while the dispatch loop can replay the current op after running
-    /// the `show`s a display left pending (r[impl mimas.show.runtime]). A
+    /// the `show`s a display left pending (r[impl lina.show.runtime]). A
     /// field, not a fixture: the loop writes it around every op.
     #[collect(require_static)]
     pub show_replay: Cell<bool>,
@@ -446,7 +446,7 @@ impl<'gc> Ctx<'gc> {
         self.state.active_cleanups.get().borrow().len()
     }
 
-    // r[impl mimas.sub.cleanup-order]
+    // r[impl lina.sub.cleanup-order]
     pub fn take_cleanup(self, mark: usize) -> Option<Val<'gc>> {
         let depth = self
             .fixture::<crate::fixtures::DebugInfo>()
@@ -744,8 +744,8 @@ impl<'gc> Ctx<'gc> {
     /// back out of the dict is that frozen copy. A dict, a function or a NaN is refused.
     /// Lists pass here too (a tuple is a list at run time); the checker refuses a list key
     /// type before a program runs.
-    /// r[impl mimas.dict.key.runtime]
-    /// r[impl mimas.dict.key.copy]
+    /// r[impl lina.dict.key.runtime]
+    /// r[impl lina.dict.key.copy]
     pub fn dict_key(self, key: Val<'gc>) -> RtResult<Val<'gc>> {
         match key {
             Val::Str(_) | Val::Int(_) | Val::Bool(_) | Val::Dec(_) | Val::Null => Ok(key),
@@ -850,7 +850,7 @@ impl<'gc> Ctx<'gc> {
     /// already makes. The interpreter's writes turn the failure into
     /// [`RtErr::const_write`]; a write path that does not check panics, and so
     /// still cannot change the value.
-    // r[impl mimas.const.frozen]
+    // r[impl lina.const.frozen]
     pub fn freeze(self, value: Val<'gc>) {
         match value {
             Val::Array(a) => {
@@ -926,7 +926,7 @@ impl<'gc> Ctx<'gc> {
 
     /// `Err(ShowPending)` when the walk just done met `Show` values whose
     /// `show` has not run: the dispatch loop runs them and replays the op
-    /// (r[impl mimas.show.runtime]).
+    /// (r[impl lina.show.runtime]).
     #[inline(always)]
     pub fn shows_ready(self) -> RtResult<()> {
         if self.state.show_pending.get() && self.state.show_replay.get() {
@@ -955,7 +955,7 @@ impl<'gc> Ctx<'gc> {
             _ => return false,
         };
         let calls = self.fixture::<crate::fixtures::ShowCalls>();
-        // r[impl mimas.show.self] inside `T`'s own `show`, a `T` is built-in
+        // r[impl lina.show.self] inside `T`'s own `show`, a `T` is built-in
         if calls.running.borrow().contains(&body) {
             return false;
         }
@@ -1005,7 +1005,7 @@ impl<'gc> Ctx<'gc> {
 
     /// [Ctx::display] or [Ctx::to_string] (`quote` picks), following the
     /// value's static `shape`: tuple parentheses and units the runtime value
-    /// cannot tell (r[impl mimas.display.one]).
+    /// cannot tell (r[impl lina.display.one]).
     pub fn render_shaped(self, value: Val<'gc>, shape: &Shape, quote: bool) -> RtResult<String> {
         let mut out = String::new();
         self.render_into(&mut out, value, quote, 0, &mut Walk::default(), shape)?;
@@ -1065,7 +1065,7 @@ impl<'gc> Ctx<'gc> {
                     let _ = write!(out, "{d}");
                 }
                 // an `int` quantity (`q.to_int()`) shows its number too
-                // (r[impl mimas.unit.int-shown])
+                // (r[impl lina.unit.int-shown])
                 Val::Int(i) => shared::units::shown_number_into(out, i as f64 / scale),
                 _ => {
                     let x = value.as_float().unwrap_or_default();
@@ -1109,8 +1109,8 @@ impl<'gc> Ctx<'gc> {
         let Some(ptr) = ptr else {
             return self.render_node(out, value, quote, depth, path, shape);
         };
-        // r[impl mimas.display.cycle]
-        // r[impl mimas.display.cycle.full]
+        // r[impl lina.display.cycle]
+        // r[impl lina.display.cycle.full]
         // only node-shaped instances (a field that holds another instance) count as
         // aliases: a shared `Point { 1, 2 }` or a unit variant still prints in full
         let is_node = match value {
@@ -1157,7 +1157,7 @@ impl<'gc> Ctx<'gc> {
     }
 
     /// The one renderer behind `print`, f-strings, echo and check messages
-    /// (r[impl mimas.display.one]). `shape` adds what the static type knows:
+    /// (r[impl lina.display.one]). `shape` adds what the static type knows:
     /// a tuple's parentheses and a quantity's unit. A struct shows its field
     /// names and each field's declared unit.
     ///
@@ -1414,7 +1414,7 @@ impl<'gc> Ctx<'gc> {
                 }
             }
             Val::Instance(i) => {
-                // r[impl mimas.show.runtime] a type that implements `Show`
+                // r[impl lina.show.runtime] a type that implements `Show`
                 // writes itself through its `show`
                 if self.state.any_show.get()
                     && self.show_into(out, value, i.0.borrow().struct_id as usize)

@@ -32,7 +32,7 @@ fn rejected(src: &str, needle: &str) {
     assert!(text.contains(needle), "`{src}`: expected `{needle}` in:\n{text}");
 }
 
-// r[verify mimas.op.pact]
+// r[verify lina.op.pact]
 #[test]
 fn an_operator_resolves_through_the_rhs_type() {
     assert_eq!(run("(a + b).y"), "7.0");
@@ -47,8 +47,8 @@ fn an_operator_resolves_through_the_rhs_type() {
     assert_eq!(run("{ let c = a; c += b; c.x }"), "4.0");
 }
 
-// r[verify mimas.std.ops]
-// r[verify mimas.op.pact-std]
+// r[verify lina.std.ops]
+// r[verify lina.op.pact-std]
 #[test]
 fn a_bound_takes_the_numbers_and_a_user_type() {
     assert_eq!(run("sum([1, 2, 3])"), "6");
@@ -62,7 +62,7 @@ fn a_bound_takes_the_numbers_and_a_user_type() {
     assert_eq!(run("{ let m: float = sum([1.0, 2.0]); m }"), "3.0");
 }
 
-// r[verify mimas.std.ops]
+// r[verify lina.std.ops]
 #[test]
 fn a_bound_is_held_to_the_operator() {
     // `int` implements `Mul<Self>`, not `Mul<float>`
@@ -76,7 +76,7 @@ fn a_bound_is_held_to_the_operator() {
     );
 }
 
-// r[verify mimas.op.method]
+// r[verify lina.op.method]
 #[test]
 fn an_inherent_operator_method_still_works() {
     let src = "struct M { n: int }
@@ -85,7 +85,7 @@ let m = M { n: 2 }";
     assert_eq!(test_runner::render(src, "(m + m).n"), "4");
 }
 
-// r[verify mimas.pact.params.pick]
+// r[verify lina.pact.params.pick]
 #[test]
 fn an_open_operand_takes_the_left_type() {
     // an operator's open operand takes the other side's type, as it always
@@ -98,7 +98,7 @@ fn an_open_operand_takes_the_left_type() {
 // std's own types implement the operator pacts: the vectors (native
 // operators), `Stream` (a stream plus a stream, a stream plus a step, a
 // stream times a number), `Post` (a post minus a post is a panel).
-// r[verify mimas.std.ops.std-types]
+// r[verify lina.std.ops.std-types]
 #[test]
 fn std_types_implement_the_operator_pacts() {
     let vec = "use std::math::Vec2;\nlet p = Vec2::new(1.0, 2.0)\nlet q = Vec2::new(3.0, 4.0)";
@@ -122,7 +122,7 @@ fn std_types_implement_the_operator_pacts() {
 // `Add` pact in a generic fn, the way `group_laws` checks `AbelianGroup`.
 // `float`'s `+` is not associative for most values, so `float` keeps only
 // `Approx`: the last check shows the law failing there.
-// r[verify mimas.std.ops.laws]
+// r[verify lina.std.ops.laws]
 #[test]
 fn add_keeps_its_laws_where_they_hold() {
     let laws = "use std::math::Vec2;

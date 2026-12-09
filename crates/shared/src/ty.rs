@@ -22,7 +22,7 @@ pub enum Ty {
     /// yield `()`. This is not [Ty::Null], where there _could_ be a value but right now there
     /// isn't.
     ///
-    /// ```mimas
+    /// ```lina
     /// let a = {}; // `{}` yields nothing, so `a` is `()`.
     /// ```
     ///
@@ -33,7 +33,7 @@ pub enum Ty {
     /// run after it. It arises from `return`, `panic`, `todo`, and a `loop {}` that never breaks.
     /// Because a diverging branch can never actually supply a value, `!` coerces into any type.
     ///
-    /// ```mimas
+    /// ```lina
     /// let a: int = if foo() {
     ///     1
     /// } else {
@@ -86,7 +86,7 @@ pub enum Ty {
     /// does, through `vm::anon`, whose `T`, `U`, `V`, and `W` are slots 0 through 3.
     ///
     /// ```rust,ignore
-    /// #[mimas]
+    /// #[lina]
     /// fn push(arr: &mut Vec<anon::T<'gc>>, value: anon::T<'gc>) {
     ///     arr.push(value);
     /// }

@@ -16,7 +16,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// `a == b` inside a pact law's per-impl check: floats equal up to
 /// rounding, item by item through lists and struct fields (`vm::law_eq`).
 /// Law expansion writes it for each `==` of a law's body.
-/// r[impl mimas.pact.law.float]
+/// r[impl lina.pact.law.float]
 #[native]
 fn __law_eq<'gc>(a: anon::T<'gc>, b: anon::T<'gc>) -> bool {
     vm::law_eq(a.0, b.0)
@@ -37,7 +37,7 @@ fn kind(v: Val<'_>) -> &'static str {
 /// `op` on each step: `"*"` scales `xs[i]` by `k`; `"⁺"`/`"⁻"` take the
 /// parts of each table; `"∪"`, `"∩"`, `"⋈"` pair `xs[i]` with `ys[i]` over
 /// the steps both have.
-/// r[impl mimas.group.stream]
+/// r[impl lina.group.stream]
 #[native]
 fn __stream_each<'gc>(
     ctx: Ctx<'gc>,

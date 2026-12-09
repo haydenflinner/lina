@@ -33,7 +33,7 @@ impl Stored {
     ) -> Option<Val<'gc>> {
         let holder = self.holder(world, entity)?;
         let value = self.reflect.reflect(world.get_entity(holder).ok()?)?;
-        let value = Convert::to_mimas(ctx, self.info, value.as_partial_reflect());
+        let value = Convert::to_lina(ctx, self.info, value.as_partial_reflect());
         Some(value.expect("a value of a catalog type always converts"))
     }
 
@@ -124,7 +124,7 @@ impl Stored {
         entity: Entity,
     ) -> Option<Val<'gc>> {
         let taken = self.reflect.take(&mut world.get_entity_mut(entity).ok()?)?;
-        Convert::to_mimas(ctx, self.info, taken.as_partial_reflect())
+        Convert::to_lina(ctx, self.info, taken.as_partial_reflect())
     }
 
     /// The entity the value lives on (resources get an entity of their own).

@@ -12,7 +12,7 @@ Three things in mimas stand in for "no ordinary value here," and they mean genui
 
 Any expression that doesn't produce a meaningful value evaluates to the **unit type**, written `()`. An empty block, a `for` loop, a function with no return -- they all yield `()`.
 
-```mimas
+```lina
 let a: () = {};
 let b: () = loop { break; };
 ```
@@ -21,14 +21,14 @@ let b: () = loop { break; };
 
 The **never type**, written `!`, is the type of an expression that diverges -- one after which no code can run. It arises from `return`, `panic`, `todo`, and infinitely-running `loop {}`. Only the compiler can produce a `!`; you can never annotate a binding with it directly.
 
-```mimas
+```lina
 let a = loop {};       // `a` is `!` -- the loop never ends, so `a` is never assigned
 panic("oh no!");       // `panic` diverges, so it is `!`
 ```
 
 The useful part is that `!` **coerces into any type**. Because a diverging branch can never actually supply a value, the compiler lets it stand in for whatever type the surrounding code expects. That's why one arm of an `if` can bail out while the other still determines the type:
 
-```mimas
+```lina
 let a: int = if some_condition {
     0
 } else {

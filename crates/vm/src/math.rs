@@ -4,15 +4,15 @@ use glam::{DQuat, DVec2, DVec3};
 
 use crate::{
     ApiAdtKind, ApiVariantFields, Ctx, Fields, Registry, Ty, Val,
-    adt::{ApiAdtDescriptor, ApiVariantShape, MimasAdt},
-    conversion::{MimasType, TypeError},
+    adt::{ApiAdtDescriptor, ApiVariantShape, LinaAdt},
+    conversion::{LinaType, TypeError},
 };
 
-// r[impl mimas.math.vec2-f64] the std vectors hold `f64`, the width of a
+// r[impl lina.math.vec2-f64] the std vectors hold `f64`, the width of a
 // Mimas `float`, so a value round-trips through them exactly
 macro_rules! glam_struct {
     ($ty:ident as $name:literal, $new:path, $($field:ident),+) => {
-        impl MimasAdt for $ty {
+        impl LinaAdt for $ty {
             fn descriptor(_: &Registry) -> ApiAdtDescriptor {
                 ApiAdtDescriptor {
                     name: $name,
@@ -30,8 +30,8 @@ macro_rules! glam_struct {
             }
         }
 
-        impl<'gc> MimasType<'gc> for $ty {
-            fn mimas_ty(reg: &Registry) -> Option<Ty> {
+        impl<'gc> LinaType<'gc> for $ty {
+            fn lina_ty(reg: &Registry) -> Option<Ty> {
                 Some(
                     reg.ty_of_id(TypeId::of::<Self>())
                         .expect(concat!("`", stringify!($ty), "` isn't registered with mimas")),
@@ -56,7 +56,7 @@ macro_rules! glam_struct {
                 };
                 let mut fields = fields.into_iter();
                 Ok($new($(
-                    <f64 as MimasType>::from_value(ctx, fields.next().ok_or_else(|| {
+                    <f64 as LinaType>::from_value(ctx, fields.next().ok_or_else(|| {
                         TypeError { expected: stringify!($field).into(), got: "<empty>".into() }
                     })?)?
                 ),+))

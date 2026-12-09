@@ -15,7 +15,7 @@
 //! infix, so the broadcast arms are reached through tuples.
 
 use vm::Captured::*;
-use vm::conversion::MimasType;
+use vm::conversion::LinaType;
 use vm::{ArrayStore, Ctx, Val};
 
 /// Representation probe: reports the store kind a sequence arrived under

@@ -1,42 +1,42 @@
 use std::{hint::black_box, time::Duration};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mimas::{library, vm::Vm};
+use lina::{library, vm::Vm};
 
 const PROGRAMS: &[(&str, &str)] = &[
     (
         "mandelbrot",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../benchmarks/mandelbrot/mandelbrot.mim"
+            "/../../benchmarks/mandelbrot/mandelbrot.lina"
         )),
     ),
     (
         "fibonacci",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../benchmarks/fibonacci/fibonacci.mim"
+            "/../../benchmarks/fibonacci/fibonacci.lina"
         )),
     ),
     (
         "strings",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../benchmarks/strings/strings.mim"
+            "/../../benchmarks/strings/strings.lina"
         )),
     ),
     (
         "prime",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../benchmarks/prime_numbers/prime_numbers.mim"
+            "/../../benchmarks/prime_numbers/prime_numbers.lina"
         )),
     ),
     (
         "physics",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../benchmarks/physics/physics.mim"
+            "/../../benchmarks/physics/physics.lina"
         )),
     ),
 ];

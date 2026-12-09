@@ -12,7 +12,7 @@ use bevy::{
     time::TimeUpdateStrategy,
     window::PrimaryWindow,
 };
-use mimas_bevy::prelude::*;
+use lina_bevy::prelude::*;
 use vm::Ctx;
 
 /// A component scripts count with.
@@ -115,7 +115,7 @@ fn add(app: &mut App, path: &str, source: &str) -> Handle<MimasScript> {
 /// An app running `source` on one entity with a `Counter` at zero.
 fn scripted(source: &str) -> (App, Entity, Handle<MimasScript>) {
     let mut app = app(None);
-    let script = add(&mut app, "test.mim", source);
+    let script = add(&mut app, "test.lina", source);
     let entity = app
         .world_mut()
         .spawn((Script(script.clone()), Counter(0)))
@@ -323,7 +323,7 @@ fn missing_component_skips_the_hook() {
     let mut app = app(None);
     let script = add(
         &mut app,
-        "test.mim",
+        "test.lina",
         "bevy::update(|counter: Counter, score: Score| { score.0 += 1; });",
     );
     app.world_mut().spawn(Script(script));
@@ -477,7 +477,7 @@ fn bevy_types_land_in_the_bevy_module() {
     let mut app = app(None);
     let script = add(
         &mut app,
-        "test.mim",
+        "test.lina",
         "
         let spawned = bevy::Entity::spawn();
         let placed = bevy::Transform::default();
@@ -519,12 +519,12 @@ fn host_native_reaches_the_world() {
     app.script_installer(|api| {
         api.module("game").add_named(
             "spawn_counter",
-            |ctx: Ctx<'_>, n: i64| -> mimas_bevy::Entity {
+            |ctx: Ctx<'_>, n: i64| -> lina_bevy::Entity {
                 ctx.world(|world| world.spawn(Counter(n)).id().into())
             },
         );
     });
-    let script = add(&mut app, "test.mim", "game::spawn_counter(3);");
+    let script = add(&mut app, "test.lina", "game::spawn_counter(3);");
     app.world_mut().spawn(Script(script));
     run_ok(&mut app, 3);
     let counters = app
@@ -561,7 +561,7 @@ fn attach_script_loads_from_disk() {
     let mut app = app(Some("scripts"));
     let script = add(
         &mut app,
-        "test.mim",
+        "test.lina",
         "
         bevy::start(|| {
             let other = bevy::Entity::spawn();
@@ -584,7 +584,7 @@ fn module_compiles_into_every_script() {
     // assets only stick around while something holds their handle
     let _steps = add(
         &mut app,
-        "steps.mim",
+        "steps.lina",
         "
         // a comment before `module` shouldn't matter
         module @;
@@ -597,12 +597,12 @@ fn module_compiles_into_every_script() {
     );
     let direct = add(
         &mut app,
-        "direct.mim",
+        "direct.lina",
         "bevy::update(|counter: Counter| { steps::step(counter); });",
     );
     let imported = add(
         &mut app,
-        "imported.mim",
+        "imported.lina",
         "use steps::step; bevy::update(|counter: Counter| { step(counter); step(counter); });",
     );
     let a = app.world_mut().spawn((Script(direct), Counter(0))).id();
@@ -620,9 +620,9 @@ fn any_change_recompiles_every_script() {
     const SCRIPT: &str =
         "test::compiled(); bevy::update(|counter: Counter| { steps::step(counter); });";
     let mut app = app(None);
-    let steps = add(&mut app, "steps.mim", STEPS);
-    let a = add(&mut app, "a.mim", SCRIPT);
-    let b = add(&mut app, "b.mim", SCRIPT);
+    let steps = add(&mut app, "steps.lina", STEPS);
+    let a = add(&mut app, "a.lina", SCRIPT);
+    let b = add(&mut app, "b.lina", SCRIPT);
     let entity = app.world_mut().spawn((Script(a.clone()), Counter(0))).id();
     app.world_mut().spawn((Script(b), Counter(0)));
     run_ok(&mut app, 4);
@@ -645,11 +645,11 @@ fn broken_module_reports_once() {
     let mut app = app(None);
     let _steps = add(
         &mut app,
-        "steps.mim",
+        "steps.lina",
         "module @; pub fn step() { let x: int = \"nope\"; }",
     );
-    let a = add(&mut app, "a.mim", "bevy::update(|| { steps::step(); });");
-    let b = add(&mut app, "b.mim", "bevy::update(|| { steps::step(); });");
+    let a = add(&mut app, "a.lina", "bevy::update(|| { steps::step(); });");
+    let b = add(&mut app, "b.lina", "bevy::update(|| { steps::step(); });");
     app.world_mut().spawn(Script(a));
     app.world_mut().spawn(Script(b));
     run_error(&mut app, 4, "mismatched types");
@@ -661,7 +661,7 @@ fn compile_waits_for_the_folder() {
     let counted = waiting
         .world()
         .resource::<AssetServer>()
-        .load("scripts/counted.mim");
+        .load("scripts/counted.lina");
     let entity = waiting
         .world_mut()
         .spawn((Script(counted), Counter(0)))
@@ -670,7 +670,7 @@ fn compile_waits_for_the_folder() {
     settle_ok(&mut waiting, |app| counter(app, entity) > 0);
 
     let mut failed = app(Some("nowhere"));
-    let script = add(&mut failed, "test.mim", COUNT_UP);
+    let script = add(&mut failed, "test.lina", COUNT_UP);
     let entity = failed.world_mut().spawn((Script(script), Counter(0))).id();
     settle_ok(&mut failed, |app| counter(app, entity) > 0);
 }
@@ -678,13 +678,13 @@ fn compile_waits_for_the_folder() {
 #[test]
 fn named_scripts_load_without_a_folder() {
     let mut app = with(MimasPlugin::new([
-        "scripts/counted.mim",
-        "scripts/steps.mim",
+        "scripts/counted.lina",
+        "scripts/steps.lina",
     ]));
     let counted = app
         .world()
         .resource::<AssetServer>()
-        .load("scripts/counted.mim");
+        .load("scripts/counted.lina");
     let entity = app.world_mut().spawn((Script(counted), Counter(0))).id();
     settle_ok(&mut app, |app| counter(app, entity) > 0);
 }
@@ -694,7 +694,7 @@ fn options_lists_and_data_variants_round_trip() {
     let mut app = app(None);
     let script = add(
         &mut app,
-        "test.mim",
+        "test.lina",
         "
         bevy::update(|bag: Bag| {
             match bag.mood {
@@ -737,7 +737,7 @@ fn shortened_list_is_written_back() {
     let mut app = app(None);
     let script = add(
         &mut app,
-        "test.mim",
+        "test.lina",
         "bevy::update(|bag: Bag| { bag.items = [1]; });",
     );
     let bag_of_three = Bag {
@@ -763,7 +763,7 @@ fn swapped_script_stops_then_starts() {
     let mut app = app(None);
     let old = add(
         &mut app,
-        "old.mim",
+        "old.lina",
         "
         bevy::update(|counter: Counter| { counter.0 += 1; });
         bevy::stop(|score: Score| { score.0 += 100; });
@@ -771,7 +771,7 @@ fn swapped_script_stops_then_starts() {
     );
     let new = add(
         &mut app,
-        "new.mim",
+        "new.lina",
         "
         bevy::start(|score: Score| { score.0 += 1; });
         bevy::update(|counter: Counter| { counter.0 -= 1; });
@@ -809,7 +809,7 @@ fn start_retries_until_it_runs() {
     let mut app = app(None);
     let script = add(
         &mut app,
-        "test.mim",
+        "test.lina",
         "
         bevy::start(|counter: Counter| { counter.0 = 50; });
         bevy::update(|counter: Counter| { counter.0 += 1; });
@@ -884,7 +884,7 @@ fn bevy_crates_cover_the_registry() {
     assert!(reached.contains(&"bevy_transform"), "{reached:?}");
     let missing: Vec<&str> = reached
         .into_iter()
-        .filter(|name| !mimas_bevy::BEVY_CRATES.contains(name))
+        .filter(|name| !lina_bevy::BEVY_CRATES.contains(name))
         .collect();
     assert!(
         missing.is_empty(),

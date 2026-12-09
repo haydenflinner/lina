@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! let (program, sources) = Vm::compile_parts(files, std_install)?;
-//! let src = bcgen::emit(&program, "mimas::vm");   // the generated module
+//! let src = bcgen::emit(&program, "lina::vm");   // the generated module
 //! // ... write `src` into a crate that deps `mimas`, build it, and inside it:
 //! vm.load_prebuilt(program, sources, std_install);
 //! vm.install_bc(generated::bodies());
@@ -38,7 +38,7 @@ use std::{
 use compile::{BlockTarget, Constant, Op, OpFormatPart, Program, Reg};
 
 /// Emit the specialized-bodies module for `program`. `vm` is the path the
-/// generated module uses to reach the vm crate's `bc` module — `"mimas::vm"`
+/// generated module uses to reach the vm crate's `bc` module — `"lina::vm"`
 /// under the `mimas` facade, `"vm"` for a direct `mimas-vm` dep.
 pub fn emit(program: &Program, vm: &str) -> String {
     let mut w = String::new();

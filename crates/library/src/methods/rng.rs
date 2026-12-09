@@ -58,7 +58,7 @@ pub(crate) fn unit<'gc>(ctx: Ctx<'gc>) -> f64 {
 /// after this draws the same sequence a fresh session started on `seed`
 /// would. Seed `0` is legal but degenerate (xorshift pins at 0).
 ///
-/// ```mimas
+/// ```lina
 /// random::seed(42);
 /// let deal = int::random(52); // the same card every run
 /// ```
@@ -76,7 +76,7 @@ fn seed<'gc>(ctx: Ctx<'gc>, seed: i64) {
 /// scripted unit draws over the live stream, or `()` — keep the live state
 /// but restore it at the region's end (a checkpoint). Anything else
 /// faults. `__` marks it internal — source writes `with`, not this.
-// r[impl mimas.fx.with]
+// r[impl lina.fx.with]
 fn __fx_rng_push<'gc>(ctx: Ctx<'gc>, spec: anon::T<'gc>) -> Result<(), RtErr> {
     let depth = depth(ctx);
     let rng = ctx.fixture::<Rng>();
@@ -115,7 +115,7 @@ fn __fx_rng_push<'gc>(ctx: Ctx<'gc>, spec: anon::T<'gc>) -> Result<(), RtErr> {
 /// `with rng`'s restore half — pops the scope the region's push left on
 /// the fixture. Runs at the region's tail; an unwind that skips it is
 /// `reconcile`d away at the frame-truncation boundary instead.
-// r[impl mimas.fx.with]
+// r[impl lina.fx.with]
 fn __fx_rng_pop<'gc>(ctx: Ctx<'gc>) {
     let depth = depth(ctx);
     let rng = ctx.fixture::<Rng>();

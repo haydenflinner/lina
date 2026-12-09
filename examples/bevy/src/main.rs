@@ -1,7 +1,7 @@
 //! A basic brick breaker game that demonstrates how to utilize scripts with the ECS.
 
 use bevy::{camera::ScalingMode, prelude::*, sprite::Anchor};
-use mimas::{Literal, Ty, bevy::prelude::*, vm::api::Api};
+use lina::{Literal, Ty, bevy::prelude::*, vm::api::Api};
 
 fn main() {
     App::new()

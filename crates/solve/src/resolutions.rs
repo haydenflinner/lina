@@ -49,7 +49,7 @@ pub struct Resolutions {
     /// `__shown`: a value rendered by a shape, for an f-string hole.
     pub shown_native: Option<NativeId>,
     /// f-string holes inside `impl Show for T`'s `show`, with `T`
-    /// (r[impl mimas.show.self]).
+    /// (r[impl lina.show.self]).
     pub built_in_holes: rustc_hash::FxHashMap<NodeId, AdtId>,
     /// `__shown_as`: an f-string hole rendered with one type's `show` held off.
     pub shown_as_native: Option<NativeId>,
@@ -59,17 +59,17 @@ pub struct Resolutions {
     pub check_texts: rustc_hash::FxHashMap<NodeId, String>,
     /// A `dec` held in the page's unit for its dimension: a literal's
     /// factor from its written unit, or a product's correction
-    /// (r[impl mimas.dec.units]).
+    /// (r[impl lina.dec.units]).
     pub dec_scales: rustc_hash::FxHashMap<NodeId, f64>,
     /// Exprs emit negates — the dims pass marked them as crossing to the
     /// opposite axis convention where they land.
     pub sign_negs: rustc_hash::FxHashSet<NodeId>,
     /// `xs[i]` sites emit reads from the far edge, `xs[len - 1 - i]`: the
-    /// index counts `↑` or `←` (r[impl mimas.index.arrow]).
+    /// index counts `↑` or `←` (r[impl lina.index.arrow]).
     pub index_from_end: rustc_hash::FxHashSet<NodeId>,
     /// The argument of a synthesized `xs.remove(k)` (from `xs[k].remove()`)
     /// whose position counts from the far edge, with the list it indexes:
-    /// emit removes `xs[len - 1 - k]` (r[impl mimas.index.arrow.remove]).
+    /// emit removes `xs[len - 1 - k]` (r[impl lina.index.arrow.remove]).
     pub flip_args: rustc_hash::FxHashMap<NodeId, parse::Expr>,
     pub node_decs: FxIndexMap<NodeId, DecId>,
     pub rewrites: FxIndexMap<NodeId, parse::Expr>,
@@ -103,7 +103,7 @@ pub struct Resolutions {
     /// Locals that live in a capture cell: written by name and captured by a
     /// closure, so every holder reads and writes one heap slot. Codegen boxes
     /// each one where it is bound and reads it through the box.
-    /// r[impl mimas.closure.capture-cell]
+    /// r[impl lina.closure.capture-cell]
     pub capture_cells: rustc_hash::FxHashSet<DecId>,
     /// The builtin `__Cell<T>` struct (`builtin.mim`) a capture cell is an
     /// instance of.
@@ -111,7 +111,7 @@ pub struct Resolutions {
     /// The derived write sets: fn dec -> `(param position, path segments)`
     /// pairs the body may write through, calls included. `[]` names the
     /// param's whole storage; a path holds `Field` names and `Index`
-    /// wildcards rendered as segments. r[impl mimas.fn.writes]
+    /// wildcards rendered as segments. r[impl lina.fn.writes]
     pub fn_writes: FxHashMap<crate::components::DecId, Vec<(u32, Vec<String>)>>,
     /// Calls that lend a `&` argument to an `inout` parameter: emit scopes the
     /// borrow's pending cleanup to the call so the loan ends when it returns.
@@ -196,7 +196,7 @@ pub struct Resolutions {
     pub pact_ops: FxIndexMap<NodeId, PactOp>,
     /// `multi fn` generics: dec → dispatch table. Emit lowers a call in
     /// `multi_calls` as first-match dispatch over these arms, ending at the
-    /// generic's own body (the mandatory fallback). r[impl mimas.multi]
+    /// generic's own body (the mandatory fallback). r[impl lina.multi]
     pub multis: FxHashMap<DecId, ResolvedMulti>,
     /// Call sites whose callee resolved to a `multi fn`'s dec.
     pub multi_calls: FxIndexMap<NodeId, DecId>,
@@ -354,7 +354,7 @@ pub enum ResolvedDeclKind {
         takes_self: bool,
         /// Def site of the registered Rust fn for natives (`None` for user-defined items).
         src: Option<api::NativeSrc>,
-        /// The built-in's `///` docstring, harvested by `#[native]`/`#[mimas]`
+        /// The built-in's `///` docstring, harvested by `#[native]`/`#[lina]`
         /// (`Some` only when non-empty).
         doc: Option<String>,
     },
@@ -442,10 +442,10 @@ impl ResolvedAdt {
             .collect();
         // an instance's impl also answers its template, so a default body
         // (solved once, against the template) dispatches on the type
-        // (r[impl mimas.pact.params])
+        // (r[impl lina.pact.params])
         // an instance a sibling impl answers (`impl Add<T> for Box<T>` for a
         // bound's `Add<int>`) dispatches to that impl
-        // (r[impl mimas.pact.params.generic-target])
+        // (r[impl lina.pact.params.generic-target])
         let aliased: Vec<(PactId, PactId)> = solver
             .inst_alias
             .iter()
@@ -470,7 +470,7 @@ impl ResolvedAdt {
 
         // a fn that implements a pact member sits under the member's key (an
         // overload's `mul#1`), which is the name runtime dispatch looks up;
-        // everything else under its own name. r[impl mimas.pact.overload]
+        // everything else under its own name. r[impl lina.pact.overload]
         let slots = |name: &str, dec: DecId| -> Vec<(String, DecId)> {
             match solver.impl_member.get(&dec) {
                 Some(members) if !members.is_empty() => members
@@ -544,7 +544,7 @@ impl ResolvedAdt {
 
 impl From<Solver> for Resolutions {
     fn from(solver: Solver) -> Self {
-        let timing = std::env::var_os("MIMAS_COMPILE_TIMING").is_some();
+        let timing = std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).is_some();
         let clock = || timing.then(std::time::Instant::now);
         let since =
             |t: Option<std::time::Instant>| t.map_or(std::time::Duration::ZERO, |t| t.elapsed());
@@ -558,7 +558,7 @@ impl From<Solver> for Resolutions {
             .map(|(id, _)| id);
         // `MIMAS_DUMP_CAPTURE_CELLS=1` lists each local that moved to a capture
         // cell, by name and source line: the audit for a slow hot loop
-        if std::env::var_os("MIMAS_DUMP_CAPTURE_CELLS").is_some() {
+        if std::env::var_os("LINA_DUMP_CAPTURE_CELLS").or_else(|| std::env::var_os("MIMAS_DUMP_CAPTURE_CELLS")).is_some() {
             for &d in &capture_cells {
                 let dec = &solver.decs[d];
                 let src = solver.src(dec.location);
@@ -836,7 +836,7 @@ impl From<Solver> for Resolutions {
 
         // a `multi fn`'s callers dispatch through the generic's dec, so the
         // fixpoint never unioned the method arms' effects into it -- do that
-        // here, before the callers' grades are read. r[impl mimas.multi]
+        // here, before the callers' grades are read. r[impl lina.multi]
         let mut fn_effects = solver.fn_effects.clone();
         for (gdec, data) in &solver.multis {
             let union = data
@@ -963,7 +963,7 @@ impl From<Solver> for Resolutions {
 
 /// A `multi fn`'s dispatch table: its `method` arms in declaration order.
 /// Emit's chain is first-match -- an arm wins when every position passes, and
-/// the generic's own body is the final fallback. r[impl mimas.multi]
+/// the generic's own body is the final fallback. r[impl lina.multi]
 #[derive(Debug, Clone)]
 pub struct ResolvedMulti {
     pub methods: Vec<ResolvedMultiMethod>,

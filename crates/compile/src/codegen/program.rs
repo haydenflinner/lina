@@ -102,7 +102,7 @@ pub struct Program {
     pub echo_units: HashMap<Location, shared::units::Shown>,
     /// Display site (`print`/`dbg`/`warn` call, top-level echo) -> the shown
     /// value's static shape: tuple parentheses and units the runtime value
-    /// cannot tell (r[impl mimas.display.one]).
+    /// cannot tell (r[impl lina.display.one]).
     pub print_shapes: HashMap<Location, shared::units::Shape>,
     /// The shapes `__shown` renders f-string holes by, by index.
     pub hole_shapes: Vec<shared::units::Shape>,
@@ -113,7 +113,7 @@ pub struct Program {
     pub shown_units: HashMap<shared::units::Dim, shared::units::Shown>,
     /// Per adt (a variant's id too), the body of its `show` when its type
     /// implements `Show`: the renderer calls it for a nested value
-    /// (r[impl mimas.show.runtime]).
+    /// (r[impl lina.show.runtime]).
     pub show_bodies: IdVec<AdtId, Option<BodyId>>,
     /// Declared member types, parallel to `field_names` -- copied from
     /// `solve::ResolvedAdt::member_tys`. `Ty::Param`s stand for the adt's
@@ -373,14 +373,14 @@ pub struct Chunk {
     /// belongs to that construct and not to the top level. Only
     /// `Vm::rebind` reads these, so a live edit still resumes a paused loop
     /// in place. A debug compile keeps the entry body's source-named ones
-    /// in `locals` for the step debugger. r[impl mimas.inspect.scoped]
+    /// in `locals` for the step debugger. r[impl lina.inspect.scoped]
     pub scoped: HashMap<String, Reg>,
     /// Named struct locals the optimizer dissolved, by name: the registers to
     /// rebuild each from (`locals` still maps the name to its unwritten slot).
     pub shadows: HashMap<String, crate::Shadow<Reg>>,
     /// Registers of named locals that hold a capture cell, a `__Cell`
     /// instance: a frame view reads the local's value out of its one field.
-    /// r[impl mimas.closure.capture-cell]
+    /// r[impl lina.closure.capture-cell]
     pub cells: Vec<Reg>,
     // chunk-relative byte offset -> loc that applies from that offset up to the next entry.
     // sorted and deduped against the previous loc -- hermes/v8-style sparse table. consult via

@@ -128,7 +128,7 @@ impl Compiler {
         let mut bytes = Encoder::new();
         // `MIMAS_COMPILE_TIMING=1`: where codegen's time goes, to stderr.
         // The clock is read only when asked (`Instant::now` panics on wasm32).
-        let timing = std::env::var_os("MIMAS_COMPILE_TIMING").is_some();
+        let timing = std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).is_some();
         let clock = || timing.then(std::time::Instant::now);
         let since = |t: Option<std::time::Instant>| t.map_or(std::time::Duration::ZERO, |t| t.elapsed());
         let t_start = clock();
@@ -270,7 +270,7 @@ impl Compiler {
         }
         // `multi fn` trampolines aren't item bodies -- they're synthesized for
         // `ref_body`, but a `Val::Fn` still needs a signature to be called.
-        // r[impl mimas.multi]
+        // r[impl lina.multi]
         for (dec, body) in ir.multi_tramps.iter().map(|(dec, body)| (*dec, *body)) {
             let Ty::Fn(header) = ir.resolutions.decs[dec].ty.clone() else {
                 continue;
@@ -307,7 +307,7 @@ impl Compiler {
         };
         // a dump of the optimized IR wants every body optimized before any
         // is compiled, and the disasm dump wants every body compiled
-        let dump_opt = std::env::var("MIMAS_DUMP_OPT").is_ok_and(|v| v == "1");
+        let dump_opt = std::env::var("LINA_DUMP_OPT").or_else(|_| std::env::var("MIMAS_DUMP_OPT")).is_ok_and(|v| v == "1");
         let cache = match bodycache::mode() {
             _ if dump_opt || self.disasm => bodycache::Mode::Off,
             m => m,
@@ -373,7 +373,7 @@ impl Compiler {
                 }
             } else if key.is_some() {
                 misses += 1;
-                if let Ok(dir) = std::env::var("MIMAS_BODYCACHE_DUMP") {
+                if let Ok(dir) = std::env::var("LINA_BODYCACHE_DUMP").or_else(|_| std::env::var("MIMAS_BODYCACHE_DUMP")) {
                     let (_, text) = bodycache::key_text(body, &ir.resolutions, &global, config, true);
                     let _ = std::fs::write(
                         format!("{dir}/miss{}.g{}.key", body_id.index(), bodycache::generation()),
@@ -824,12 +824,12 @@ impl Compiler {
                 .iter()
                 .map(|local| local_to_reg[*local])
                 .collect();
-            // r[impl mimas.inspect.by-name]
+            // r[impl lina.inspect.by-name]
             // One name, one register: when a top-level `let` and a block local share a
             // name, the `let` is the one a host reading by name means; between two
             // locals, the later declaration (the shadowing one) wins.
             let named = named_locals(&body, &ir.resolutions);
-            // r[impl mimas.inspect.scoped]
+            // r[impl lina.inspect.scoped]
             // A host reads the top level by name, so the entry body's
             // `locals` are its top-level bindings only: a loop's variable,
             // its `$fidx` and a block's `let` go to `scoped`, which only a
@@ -923,7 +923,7 @@ impl Compiler {
                 let fresh = bodycache::Entry::new(&body_ops, &chunk);
                 match &cached {
                     Some(hit) if !hit.same(&fresh) => {
-                        if let Ok(dir) = std::env::var("MIMAS_BODYCACHE_DUMP") {
+                        if let Ok(dir) = std::env::var("LINA_BODYCACHE_DUMP").or_else(|_| std::env::var("MIMAS_BODYCACHE_DUMP")) {
                             hit.dump(&format!("{dir}/body{}.cached", body_id.index()));
                             fresh.dump(&format!("{dir}/body{}.fresh", body_id.index()));
                         }
@@ -950,7 +950,7 @@ impl Compiler {
         bodycache::record(hits, misses);
         if cache != bodycache::Mode::Off {
             bodycache::end();
-            if std::env::var_os("MIMAS_COMPILE_TIMING").is_some() {
+            if std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).is_some() {
                 eprintln!("BODYCACHE hits {hits} misses {misses}");
             }
         }
@@ -993,7 +993,7 @@ impl Compiler {
                 }
             }
         }
-        // r[impl mimas.show.runtime] each adt that implements `Show`, and each
+        // r[impl lina.show.runtime] each adt that implements `Show`, and each
         // of its variant ids, names the body of its `show`
         let shows = |i: usize, by_adt: &Vec<HashMap<String, BodyId>>| -> Option<BodyId> {
             let adt = ir.resolutions.adts.values().nth(i)?;
@@ -1307,7 +1307,7 @@ fn named_locals(body: &Body, res: &solve::Resolutions) -> HashMap<String, Local>
 /// solver makes each binding of the file's own top-level statements a
 /// global, so a `Local` dec there belongs to a construct. A debug compile
 /// keeps those, since the step debugger shows the locals of the code it
-/// stands in. r[impl mimas.inspect.scoped-debug]
+/// stands in. r[impl lina.inspect.scoped-debug]
 fn scoped_local(
     body: &Body,
     body_id: BodyId,

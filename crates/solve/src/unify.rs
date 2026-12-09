@@ -20,7 +20,7 @@ fn never_null(nullish: &Ty, other: &Ty) -> Option<String> {
 /// `T?` found where a settled non-optional type was required — the
 /// writer has an option they never unwrapped, so the mismatch names
 /// the `!`/`?` spellings instead of only the two types.
-// r[impl mimas.option.access]
+// r[impl lina.option.access]
 fn unwrapped_option(found: &Ty, expected: &Ty) -> Option<String> {
     (matches!(found, Ty::Option(_))
         && !matches!(
@@ -90,7 +90,7 @@ impl Unification {
     }
 
     /// Whether one closed union member directly implements `pid`, part of
-    /// accepting a union through a pact slot. r[impl mimas.union.method]
+    /// accepting a union through a pact slot. r[impl lina.union.method]
     ///
     /// This is deliberately conservative in unification: parameterized sibling impls
     /// still go through the solver's richer obligation path, while the common
@@ -130,7 +130,7 @@ impl Unification {
             // A union slot reads as its members. So does an enum slot when the
             // found side is a union: `E` is the union of its variant types, so
             // `E::A | E::B` injects back into `E` when those are the union's
-            // only members. r[impl mimas.enum.variant-type]
+            // only members. r[impl lina.enum.variant-type]
             let expected_members = match &*rule {
                 Ty::Union(expected) => Some(expected.clone()),
                 Ty::Adt(aid, _) | Ty::Identity(aid, _)
@@ -221,12 +221,12 @@ impl Unification {
             // `V` never fulfills `V::Num` -- direction matters, so this arm
             // fires on the found side only. The expected side is an Identity
             // when a recursive enum member mentions the enum itself (`filter_adt`
-            // rewrites that self-reference). r[impl mimas.multi]
+            // rewrites that self-reference). r[impl lina.multi]
             //
             // Value injection, so Inject-only: under `Exact` (the element of a
             // shared `[T]`/`{K: T}`, tuple slots, fn params) `[V::Num]` must not
             // alias as `[V]` -- `push(V::Other)` through the wide name corrupts
-            // the narrow one's element invariant. r[impl mimas.union.invariant]
+            // the narrow one's element invariant. r[impl lina.union.invariant]
             (Ty::Adt(lhs_adt, lhs_args), Ty::Adt(rhs_adt, rhs_args))
             | (Ty::Adt(lhs_adt, lhs_args), Ty::Identity(rhs_adt, rhs_args))
             | (Ty::Identity(lhs_adt, lhs_args), Ty::Adt(rhs_adt, rhs_args))
@@ -282,7 +282,7 @@ impl Unification {
             // a primitive fulfills a pact its library adt implements (`impl Opp for
             // bool`, `impl Num for float`: the value goes wherever the pact is
             // expected, and the dispatch chain tests its kind through a sentinel
-            // id -- `AdtId::PRIM_FLOAT`) r[impl mimas.pact.primitive]
+            // id -- `AdtId::PRIM_FLOAT`) r[impl lina.pact.primitive]
             (prim @ (Ty::Bool | Ty::Int | Ty::Float | Ty::Str), Ty::Pacts(pids))
                 if mode == Mode::Inject =>
             {
@@ -453,7 +453,7 @@ impl UnificationError {
             }
             .into();
         }
-        // r[impl mimas.group.affine.from]
+        // r[impl lina.group.affine.from]
         if let Some(e) = crate::affine::mismatch(solver, &self.expected, &self.found, location) {
             return e;
         }

@@ -1,6 +1,6 @@
 //! Dump mimas Ir block structure: `dump_cfg [src.mimas]`
 
-use mimas::vm::Vm;
+use lina::vm::Vm;
 
 const SRC: &str = r#"
 fn ife(a: int) -> int {
@@ -30,7 +30,7 @@ fn main() {
         .map(|p| std::fs::read_to_string(&p).expect("read"))
         .unwrap_or_else(|| SRC.to_string());
     let (_program, ir, _s) =
-        Vm::compile_parts_ir(&[("<t>", &src)], |api| mimas::library::std(api)).expect("compile");
+        Vm::compile_parts_ir(&[("<t>", &src)], |api| lina::library::std(api)).expect("compile");
     for (bid, body) in ir.bodies.iter() {
         println!(
             "=== body {} params={:?} locals={}",

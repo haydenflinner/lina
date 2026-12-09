@@ -85,7 +85,7 @@ enum Mode {
     /// `ArrayOf<'gc, N>` / `DictOf<'gc, N>` (the bare handles would erase N to 0).
     BorrowAnon(TokenStream2),
     /// Real typed elements, read-only -- `IntoFn` already materialized the concrete `Vec<T>` /
-    /// `HashMap<K, V>` via `MimasType::from_value`, so the prelude just rebinds the user's
+    /// `HashMap<K, V>` via `LinaType::from_value`, so the prelude just rebinds the user's
     /// borrowed view. Registered with the precise shape (`Array(Int)`, not `Array(Anon(0))`),
     /// which is what receiver-overload dispatch unifies against.
     Materialize(Vec<Type>),
@@ -226,7 +226,7 @@ fn prelude_for(name: &Ident, shape: &Shape, ctx: &Ident, original_ty: &Type) -> 
 fn reject_mut_typed(span: proc_macro2::Span) -> syn::Error {
     syn::Error::new(
         span,
-        "`&mut` typed-element collections aren't supported by #[mimas] -- mimas's gc storage holds `Val<'gc>`, not arbitrary types, so a mutable typed view would require a hidden copy-in / copy-out per call. Use `&mut Vec<Val<'gc>>` (or `&mut DictMap<'gc>`) and convert elements yourself, take a read-only `&[T]` / `&HashMap<K, V>` and return a new collection, or -- for a type-safe *generic* element -- use `&mut Vec<anon::T<'gc>>` / `&mut DictMap<'gc, anon::T<'gc>>`.",
+        "`&mut` typed-element collections aren't supported by #[lina] -- mimas's gc storage holds `Val<'gc>`, not arbitrary types, so a mutable typed view would require a hidden copy-in / copy-out per call. Use `&mut Vec<Val<'gc>>` (or `&mut DictMap<'gc>`) and convert elements yourself, take a read-only `&[T]` / `&HashMap<K, V>` and return a new collection, or -- for a type-safe *generic* element -- use `&mut Vec<anon::T<'gc>>` / `&mut DictMap<'gc, anon::T<'gc>>`.",
     )
 }
 

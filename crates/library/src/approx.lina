@@ -2,7 +2,7 @@
 // (typed `~=`) calls `a.approx(b)`. `==` stays exact; `≈` allows for the
 // rounding of floating point, so `0.1 + 0.2 ≈ 0.3` holds, and so does a
 // sum of pounds against its total, though pounds are stored as kilograms.
-// r[impl mimas.op.approx]
+// r[impl lina.op.approx]
 
 /// Values you can compare allowing for rounding.
 pact Approx {

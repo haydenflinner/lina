@@ -12,7 +12,7 @@ fn roll(sides: i64) -> i64 {
 }
 ```
 
-```mimas
+```lina
 // mimas
 print(roll(20));
 ```

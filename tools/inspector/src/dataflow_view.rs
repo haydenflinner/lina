@@ -1,6 +1,6 @@
 //! Circuit/block-diagram view of a single function's dataflow -- boxes for operations, wires for
 //! values, no "this happens, then this happens" -- as an alternative to the step debugger. See
-//! `mimas::vm::compile::function_dataflow`'s docs for exactly what's extracted and why it's
+//! `lina::vm::compile::function_dataflow`'s docs for exactly what's extracted and why it's
 //! scoped to straight-line (no branch/loop) bodies.
 
 use bevy::color::Color;
@@ -18,7 +18,7 @@ use bevy::utils::default;
 use bevy_immediate::Imm;
 use bevy_immediate::ui::{CapsUi, text::ImmUiText};
 
-use mimas::vm::{DataflowEdge, DataflowGraph, NodeKind};
+use lina::vm::{DataflowEdge, DataflowGraph, NodeKind};
 
 use crate::theme;
 
@@ -65,13 +65,13 @@ impl DataflowView {
             return;
         }
         self.cache_key = Some(key);
-        match mimas::vm::Vm::function_dataflow(
+        match lina::vm::Vm::function_dataflow(
             &[
                 ("main", display_source),
                 ("typst", crate::TYPST_MODULE_SOURCE),
                 ("img", crate::IMG_MODULE_SOURCE),
             ],
-            mimas::library::std,
+            lina::library::std,
             &self.function_name,
         ) {
             Ok(graph) => {

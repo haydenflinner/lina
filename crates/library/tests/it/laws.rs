@@ -18,7 +18,7 @@ pact Turnable {
     check |x| x.turned(⇄).turned(⇄) == x
 }";
 
-// r[verify mimas.pact.law.impl] r[verify mimas.pact.samples]
+// r[verify lina.pact.law.impl] r[verify lina.pact.samples]
 #[test]
 fn every_impl_checks_every_law() {
     let src = format!(
@@ -47,7 +47,7 @@ fn every_impl_checks_every_law() {
     assert!(laws.iter().any(|(n, _)| n == "law Turnable for Cell: |x| x.turned(⇄).turned(⇄) == x"), "{r:?}");
 }
 
-// r[verify mimas.pact.law.impl]
+// r[verify lina.pact.law.impl]
 #[test]
 fn a_broken_impl_fails_naming_the_sample() {
     let src = format!(
@@ -66,7 +66,7 @@ fn a_broken_impl_fails_naming_the_sample() {
     assert!(flip.contains("fails for x = Bad"), "{flip}");
 }
 
-// r[verify mimas.pact.law.impl]
+// r[verify lina.pact.law.impl]
 #[test]
 fn a_law_over_two_values_takes_every_pair() {
     let r = results(
@@ -81,7 +81,7 @@ fn a_law_over_two_values_takes_every_pair() {
     assert_eq!(r[0].0, "law Merge for int: |a, b| a.merge(b) == b.merge(a)");
 }
 
-// r[verify mimas.pact.samples]
+// r[verify lina.pact.samples]
 #[test]
 fn a_type_without_samples_is_told_what_to_add() {
     // a field the derived generator can't draw (a function) keeps the
@@ -100,7 +100,7 @@ fn a_type_without_samples_is_told_what_to_add() {
     assert!(msg.contains("whose laws need sample values"), "{msg}");
 }
 
-// r[verify mimas.pact.law]
+// r[verify lina.pact.law]
 #[test]
 fn a_law_is_a_closure() {
     let err = Vm::compile("pact P { fn f(self) -> int; check 1 == 1 }", |api| library::std(api))
@@ -109,7 +109,7 @@ fn a_law_is_a_closure() {
     assert!(format!("{err:?}").contains("law over the pact's values"), "{err:?}");
 }
 
-// r[verify mimas.pact.law.impl]
+// r[verify lina.pact.law.impl]
 #[test]
 fn law_checks_keep_the_programs_own_units() {
     // the generated checks parse after the program; a page's `unit` decls
@@ -128,7 +128,7 @@ fn law_checks_keep_the_programs_own_units() {
     assert!(r[0].1.is_none(), "{r:?}");
 }
 
-// r[verify mimas.pact.samples] r[verify mimas.pact.samples.arb]
+// r[verify lina.pact.samples] r[verify lina.pact.samples.arb]
 #[test]
 fn a_structs_fields_generate_its_samples() {
     // `Cell` has no `samples()`, but its `int` fields are generatable —
@@ -148,7 +148,7 @@ fn a_structs_fields_generate_its_samples() {
     assert!(laws.iter().all(|(_, e)| e.is_none()), "{r:?}");
 }
 
-// r[verify mimas.pact.samples] r[verify mimas.pact.samples.arb]
+// r[verify lina.pact.samples] r[verify lina.pact.samples.arb]
 #[test]
 fn an_enums_payloads_generate_too() {
     let src = format!(
@@ -163,7 +163,7 @@ fn an_enums_payloads_generate_too() {
     assert!(r.iter().all(|(_, e)| e.is_none()), "{r:?}");
 }
 
-// r[verify mimas.pact.samples] r[verify mimas.pact.samples.arb]
+// r[verify lina.pact.samples] r[verify lina.pact.samples.arb]
 #[test]
 fn a_failing_law_names_the_minimal_witness() {
     // `v > 3` breaks the law; the int field's shrink walks any witness
@@ -180,7 +180,7 @@ fn a_failing_law_names_the_minimal_witness() {
     assert!(err.contains("fails for x = S { v: 4 }"), "{err}");
 }
 
-// r[verify mimas.pact.samples] r[verify mimas.pact.samples.arb]
+// r[verify lina.pact.samples] r[verify lina.pact.samples.arb]
 #[test]
 fn generated_samples_replay_on_the_same_seed() {
     let src = "pact Small {
@@ -192,7 +192,7 @@ fn generated_samples_replay_on_the_same_seed() {
     assert_eq!(results(src), results(src));
 }
 
-// r[verify mimas.pact.samples] r[verify mimas.pact.samples.arb]
+// r[verify lina.pact.samples] r[verify lina.pact.samples.arb]
 #[test]
 fn an_arbitrary_impl_drives_draws_and_shrink() {
     // a declared `impl Arbitrary` overrides the derivation: gen always
@@ -212,7 +212,7 @@ fn an_arbitrary_impl_drives_draws_and_shrink() {
     assert!(err.contains("fails for x = N { v: 4 }"), "{err}");
 }
 
-// r[verify mimas.pact.law.impl]
+// r[verify lina.pact.law.impl]
 #[test]
 fn a_broken_law_on_a_primitive_shrinks_to_zero() {
     // even over the fixed primitive samples, a failing law reports the
@@ -228,7 +228,7 @@ fn a_broken_law_on_a_primitive_shrinks_to_zero() {
     assert!(err.contains("a = 0, b = 1"), "{err}");
 }
 
-// r[verify mimas.pact.samples] r[verify mimas.pact.samples.arb]
+// r[verify lina.pact.samples] r[verify lina.pact.samples.arb]
 #[test]
 fn a_recursive_type_generates_through_its_option() {
     // `next: Node?` is a carried self-edge — bounded by `size`, it
@@ -244,7 +244,7 @@ fn a_recursive_type_generates_through_its_option() {
 
 // Every `impl Add for T` checks `Add`'s laws on samples of `T`; float
 // fields compare up to rounding, so a float vector passes associativity.
-// r[verify mimas.std.ops.laws] r[verify mimas.pact.law.float]
+// r[verify lina.std.ops.laws] r[verify lina.pact.law.float]
 #[test]
 fn an_operator_impl_checks_its_laws_up_to_rounding() {
     let r = results(
@@ -261,7 +261,7 @@ fn an_operator_impl_checks_its_laws_up_to_rounding() {
 
 // A law the impl breaks fails; `#[skip_law(name, "why")]` takes that one
 // law out for that impl, and the others still run.
-// r[verify mimas.pact.law.named] r[verify mimas.pact.law.skip]
+// r[verify lina.pact.law.named] r[verify lina.pact.law.skip]
 #[test]
 fn an_impl_skips_a_named_law_with_a_reason() {
     let cat = "struct Cat { s: str }
@@ -280,7 +280,7 @@ fn an_impl_skips_a_named_law_with_a_reason() {
     assert!(laws[0].0.contains("associative") && laws[0].1.is_none(), "{skipped:?}");
 }
 
-// r[verify mimas.pact.law.skip]
+// r[verify lina.pact.law.skip]
 #[test]
 fn a_skip_needs_a_named_law_and_a_reason() {
     let bad = |attr: &str| {

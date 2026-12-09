@@ -1,5 +1,5 @@
 [package]
-name = "mimas-wasmgen"
+name = "lina-wasmgen"
 version = "0.2.0"
 edition = "2024"
 publish = false
@@ -10,18 +10,18 @@ homepage.workspace = true
 rust-version.workspace = true
 
 [lib]
-name = "mimas_wasmgen"
+name = "lina_wasmgen"
 
 [dependencies]
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
 waffle = "0.3.2"
 wasm-encoder = "0.242"
 
 [dev-dependencies]
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0" }
-mimas = { package = "mimas", path = "../mimas", version = "0.2.0" }
-api = { package = "mimas-api", path = "../api", version = "0.2.0" }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0" }
+lina = { path = "../lina", version = "0.2.0" }
+api = { package = "lina-api", path = "../api", version = "0.2.0" }
 wasmparser = "0.242"
 
 # the `wgbench` example times the interpreter against this crate's wasm

@@ -170,7 +170,7 @@ impl Place for Expr {
                 return Some(PlaceTarget::Entry(local));
             }
             // a local in a capture cell is the cell's one slot
-            // r[impl mimas.closure.capture-ref]
+            // r[impl lina.closure.capture-ref]
             if ir.is_cell(dec) {
                 let receiver = ir.current().get_local(local);
                 return Some(PlaceTarget::Field { receiver, slot: 0 });
@@ -178,7 +178,7 @@ impl Place for Expr {
             return Some(PlaceTarget::Variable(local));
         }
         // `xs[0↑] = v`: the index counts from the far edge
-        // (r[impl mimas.index.arrow])
+        // (r[impl lina.index.arrow])
         if let ExprKind::Access(Access::Square { left, key, .. }) = self.kind()
             && ir.resolutions.index_from_end.contains(&self.id())
         {

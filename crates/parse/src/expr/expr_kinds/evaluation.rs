@@ -43,7 +43,7 @@ op!(
         Nor => Nor,
         DoubleLeftCaret => BitShiftLeft,
         DoubleRightCaret => BitShiftRight,
-        // the named operators: no built-in meaning, a method each (r[impl mimas.op.glyphs])
+        // the named operators: no built-in meaning, a method each (r[impl lina.op.glyphs])
         Wedge => Wedge,
         Vee => Vee,
         DotOp => Dot,
@@ -60,10 +60,10 @@ op!(
         Union => Union,
         Ominus => Ominus,
         Uplus => Uplus,
-        // `≈`: binds like `==`, and only its method gives it meaning (r[impl mimas.op.approx])
+        // `≈`: binds like `==`, and only its method gives it meaning (r[impl lina.op.approx])
         Approx => Approx,
         // `a ^ b`: the power, right-associative and tighter than unary minus;
-        // `Parser::unary` takes it, never the infix loop (r[impl mimas.op.pow])
+        // `Parser::unary` takes it, never the infix loop (r[impl lina.op.pow])
         Caret => Pow,
     }
 );
@@ -99,7 +99,7 @@ impl EvaluationOp {
 
     /// The named operators — `∧ ⋅ × ∘ ⊠ ⊡ ∩ ∨ ∪ ⊖ ⊎ ⊞ ⊟` — have no built-in
     /// meaning on any type: each is its method (`wedge`, `dot`, …) or an
-    /// error. r[impl mimas.op.named]
+    /// error. r[impl lina.op.named]
     pub fn is_named(&self) -> bool {
         matches!(
             self,

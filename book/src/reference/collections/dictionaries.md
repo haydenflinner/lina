@@ -4,7 +4,7 @@ A dictionary is a hash map from **string keys** to values of one type, written `
 
 In a literal, keys are written as bare identifiers and values follow an `=`. You read a value back with `["key"]`.
 
-```mimas
+```lina
 let scores: {int} = {
     alice : 10,
     bob : 7,
@@ -20,7 +20,7 @@ The identifier syntax in a literal (`alice = 10`) is sugar -- the key is the str
 
 Any key might be absent, so indexing a dict hands back an [option](../options.md): `{V}` yields `V?`, never a bare `V`. A present key gives the value, a missing one gives `null`, and you handle that `null` like any other option.
 
-```mimas
+```lina
 let scores: {int} = { alice : 10 };
 
 let a: int? = scores["alice"]; // 10
@@ -31,7 +31,7 @@ let shown = b ?? 0; // 0 -- fall back when absent
 
 To reach through a nested dict, each dict hop you index past takes its own `?` -- see [option chaining](../options.md#chaining-past-the-first-optional).
 
-```mimas
+```lina
 let users: {{int}} = { alice : { score : 10 } };
 let score: int? = users["alice"]?["score"]; // 10, or null if either key is absent
 ```
@@ -40,7 +40,7 @@ let score: int? = users["alice"]?["score"]; // 10, or null if either key is abse
 
 Iterating a dict binds each entry as a `(key, value)` pair:
 
-```mimas
+```lina
 for pair in { x : 1, y : 2 } {
     print(pair); // [x, 1], then [y, 2]
 }

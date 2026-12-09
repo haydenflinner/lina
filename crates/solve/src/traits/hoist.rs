@@ -67,7 +67,7 @@ impl<'a> HoistCtx<'a> {
             "adt decls only hoist at scope level"
         );
         let ty = Ty::adt(adt_id);
-        // r[impl mimas.prelude.shadow]
+        // r[impl lina.prelude.shadow]
         if self.solver.in_prelude {
             self.solver.prelude_types.insert(ident.lexeme.clone());
             self.solver.prelude_adts.insert(ident.lexeme.clone(), adt_id);
@@ -82,7 +82,7 @@ impl<'a> HoistCtx<'a> {
             ));
         }
         // a second type of one name in one file's region is an error (C2);
-        // across regions each is its own. r[impl mimas.region.type-dup]
+        // across regions each is its own. r[impl lina.region.type-dup]
         let region = crate::components::regions::of(ident.location);
         if crate::components::regions::any()
             && !self.solver.in_prelude
@@ -142,7 +142,7 @@ impl<'a> HoistCtx<'a> {
                 };
 
                 let existing = self.solver.adts[*adt].impls.get(&ident.lexeme).cloned();
-                // r[impl mimas.op.overload]
+                // r[impl lina.op.overload]
                 // a second `fn mul` is an overload when both are operator-shaped
                 // (`self` + one operand) and the operands' declared types differ
                 // from each other's and from every overload already there;
@@ -165,7 +165,7 @@ impl<'a> HoistCtx<'a> {
                 // C3: impl members key by (pact, name). A pact member whose name
                 // the type already holds, or an inherent member whose name a pact
                 // member holds, keeps both: the pact's lives under `name@Pact`.
-                // r[impl mimas.pact.member-key]
+                // r[impl lina.pact.member-key]
                 if let Some(existing) = &existing
                     && !overload
                     && (self.solver.hoisting_pact.is_some()
@@ -428,7 +428,7 @@ impl Hoist for Impl {
         // `impl<T: B> Mul<Stream<T>> for int`: the impl's own params are in
         // scope for its whole head and body; a use of a member freshens them
         // (`specialize` mints a var for every param the target does not
-        // bind) r[impl mimas.impl.generic]
+        // bind) r[impl lina.impl.generic]
         if self.generics.is_empty() {
             return self.hoist_plain(ctx);
         }
@@ -473,7 +473,7 @@ impl HoistPlain for Impl {
 
         // `impl S<T: Bound>`: validate parameter names here before pact hoisting;
         // the actual bounds attach to impl-scoped `ParamId`s inside `enter_impl_bounds`
-        // below so `S`'s global `ParamId` is never mutated (r[impl mimas.generic.impl-bound]).
+        // below so `S`'s global `ParamId` is never mutated (r[impl lina.generic.impl-bound]).
         for tp in &self.bounds {
             if !ctx.solver.adts[adt]
                 .type_params
@@ -520,7 +520,7 @@ impl HoistPlain for Impl {
             }
         }
         // `impl Mul<float> for Vec2` implements that instance of `Mul`
-        // (r[impl mimas.pact.params]); an error in the arguments reports at solve
+        // (r[impl lina.pact.params]); an error in the arguments reports at solve
         let pid = ctx.solver.impl_pact(self, adt).ok().flatten();
         if let Some(pid) = pid
             && !ctx.solver.pact_impls.insert((pid, adt))
@@ -576,7 +576,7 @@ impl HoistPlain for Impl {
             ctx.solver
                 .enter_impl_bounds(adt, &self.target.lexeme, &self.bounds, true)?;
         // `impl Iter for [T]`: the shape's params and `Self`
-        // (r[impl mimas.impl.builtin-shape])
+        // (r[impl lina.impl.builtin-shape])
         if let Some(shape) = match ctx.solver.enter_impl_shape(&self.shape) {
             Ok(shape) => shape,
             Err(e) => {
@@ -590,7 +590,7 @@ impl HoistPlain for Impl {
             ctx.solver.impl_shapes.insert((pid, adt), shape);
         }
         // `type Item = Card;`: the impl fixes its pact's associated types,
-        // and names them in its own members (r[impl mimas.pact.assoc-type])
+        // and names them in its own members (r[impl lina.pact.assoc-type])
         let fixed = match crate::traits::assoc_fixes(ctx.solver, self, adt, pid) {
             Ok(fixed) => fixed,
             Err(e) => {
@@ -659,7 +659,7 @@ impl HoistPlain for Impl {
                     let ty = ctx.solver.graft_pact_fn(&header, &target_ty);
                     let dec = ctx.solver.pact_members[&(pid, name.clone())];
                     // the name is taken (an inherent member or another pact's): the
-                    // default lands under `name@Pact` (C3) r[impl mimas.pact.member-key]
+                    // default lands under `name@Pact` (C3) r[impl lina.pact.member-key]
                     let key = match ctx.solver.adts[adt].impls.get(&name) {
                         Some(existing) => {
                             if let Some(&t) = ctx.solver.member_pact.get(&existing.dec) {
@@ -716,7 +716,7 @@ impl Hoist for Pact {
         shared::name_pact(pact_id.index(), &self.name.lexeme);
         let prev_self = ctx.solver.pact_self.replace(pact_id);
         // `pact Add<Rhs = Self>`: the parameters read as stand-ins in the
-        // member signatures (r[impl mimas.pact.params])
+        // member signatures (r[impl lina.pact.params])
         let param_scope = match ctx.solver.declare_pact_params(pact_id, &self.params) {
             Ok(scope) => scope,
             Err(e) => {
@@ -730,7 +730,7 @@ impl Hoist for Pact {
         }
 
         // `type Item;`: a stand-in vid each impl's binding replaces
-        // (r[impl mimas.pact.assoc-type])
+        // (r[impl lina.pact.assoc-type])
         let mut assoc = FxHashMap::default();
         for item in self.items.iter() {
             if let PactItem::Type { name, .. } = item {
@@ -770,7 +770,7 @@ impl Hoist for Pact {
                     ..
                 } => {
                     // the member's own `<U>`: params a call instantiates
-                    // fresh (r[impl mimas.pact.member-generic])
+                    // fresh (r[impl lina.pact.member-generic])
                     for (_, p) in ctx.solver.declare_type_params(generics) {
                         ctx.solver.member_params.insert(p);
                     }
@@ -786,7 +786,7 @@ impl Hoist for Pact {
                         hoist_fn_header(ctx.solver, parameters, return_type, is_method, false);
                     ctx.solver.pop_type_params();
                     let header = header?;
-                    // r[impl mimas.pact.overload]
+                    // r[impl lina.pact.overload]
                     // A second fn of one name is an overload when both are operator-shaped
                     // (`self` + one operand with a written type) and the operands differ —
                     // it lives under the key `name#k`, and `pact_groups` lists the group. An
@@ -887,7 +887,7 @@ impl Hoist for Pact {
 impl Hoist for Function {
     fn hoist(&self, mut ctx: HoistCtx) -> Result<()> {
         // a `method` arm declares no name -- it attaches to the `multi fn` its
-        // name resolves to and gets a body dec of its own. r[impl mimas.multi]
+        // name resolves to and gets a body dec of its own. r[impl lina.multi]
         if self.role == FnRole::Method {
             return hoist_method(self, ctx);
         }
@@ -910,7 +910,7 @@ impl Hoist for Function {
         // be `any` -- a Vid would pin to the first call site's type and a
         // bound annotation only describes the dispatchable space, not the
         // caller's obligation. the fallback narrows with `match` like any
-        // `any`-typed value. r[impl mimas.multi.decl]
+        // `any`-typed value. r[impl lina.multi.decl]
         if self.role == FnRole::Multi {
             for (param, binding) in fn_header.parameters.iter_mut().zip(&self.parameters) {
                 if binding.annotation.is_none() {
@@ -938,7 +938,7 @@ impl Hoist for Function {
             for (index, b) in self.parameters.iter().enumerate() {
                 defaults.push(match b.right.as_ref() {
                     None => None,
-                    // r[impl mimas.fn.default-const]
+                    // r[impl lina.fn.default-const]
                     Some(expr) => match ctx.solver.default_literal(expr)? {
                         Some(lit) => Some(lit),
                         None => {
@@ -962,7 +962,7 @@ impl Hoist for Function {
             // a `multi fn` registers its bound space (as raw annotations --
             // `check_multis` resolves them once every impl is known) so the
             // `method` arms that follow can find and key against it.
-            // r[impl mimas.multi]
+            // r[impl lina.multi]
             if self.role == FnRole::Multi {
                 ctx.solver.multis.insert(
                     dec,
@@ -987,7 +987,7 @@ impl Hoist for Function {
 /// dec, give the arm a body dec of its own (seeded exactly like
 /// `ctx.write` does for a plain `fn`, minus the rib binding -- the name
 /// stays the generic's), and record its key annotations on the generic.
-/// r[impl mimas.multi]
+/// r[impl lina.multi]
 fn hoist_method(this: &Function, ctx: HoistCtx) -> Result<()> {
     let Some(gdec) = ctx.solver.ribs.resolve(&this.name) else {
         Err(crate::errors::MultiNoGeneric {
@@ -1111,7 +1111,7 @@ impl Hoist for Const {
 /// `#[consumes]`/`#[must_use]` attributes into the solver table the grades pass
 /// checks. Positions are the signature's own (`self` is slot 0), so a method's
 /// receiver can consume independently of its ordinary arguments.
-/// r[impl mimas.consumes.user-method]
+/// r[impl lina.consumes.user-method]
 fn record_user_fn_grades(
     solver: &mut Solver,
     dec: crate::components::DecId,
@@ -1160,7 +1160,7 @@ fn hoist_fn_header(
     // open Vid the body's check settles: one monotype per hole, shared across
     // call sites (`mimas.fn.inferred`). A signature with no body to read (a
     // pact item) keeps `-> ()`.
-    // r[impl mimas.fn.inferred]
+    // r[impl lina.fn.inferred]
     let expected_ty = match return_type {
         Some(a) => Ty::from_annotation(a.clone(), solver)?,
         None if infer_return_ty => Ty::Vid(solver.vid()),
@@ -1219,7 +1219,7 @@ fn overload_operand(ty: &Ty) -> Option<Ty> {
 }
 
 /// The associated types an impl fixes, `type Item = Card;`, checked against
-/// its pact's names and recorded for `fresh_vids` (r[impl mimas.pact.assoc-type]).
+/// its pact's names and recorded for `fresh_vids` (r[impl lina.pact.assoc-type]).
 pub(crate) fn assoc_fixes(
     solver: &mut Solver,
     imp: &Impl,

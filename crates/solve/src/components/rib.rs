@@ -124,7 +124,7 @@ impl Ribs {
     /// A top-level `let` from another region yields to an item of the use's
     /// own kit region: a kit's call of its own `fn scale` reaches the fn even
     /// when the page bound `let scale` before the kit's text (C9).
-    /// r[impl mimas.region.own-first]
+    /// r[impl lina.region.own-first]
     fn yields_to_region(&self, rib: &Rib, ident: &Ident) -> bool {
         if !matches!(rib.kind, RibKind::Script) || !regions::any() {
             return false;
@@ -362,7 +362,7 @@ impl Rib {
     /// the use's own file compete by position: the latest at or before the
     /// use, else the first after it (an item is hoisted). With none in that
     /// file, the latest declared (the file solved last) answers.
-    /// r[impl mimas.decl.source-order]
+    /// r[impl lina.decl.source-order]
     fn reading_order(decls: &[&(Location, DecId)], at: Location) -> Option<DecId> {
         let pos = at.span.start;
         let same: Vec<&(Location, DecId)> = decls
@@ -400,7 +400,7 @@ impl Rib {
 
     fn get(&self, ident: &Ident) -> Option<DecId> {
         // `kit_a::rect`: a region-qualified name reaches that region's item
-        // r[impl mimas.region.qualified]
+        // r[impl lina.region.qualified]
         if matches!(self.kind, RibKind::Module(_))
             && let Some((region, name)) = ident.lexeme.rsplit_once("::")
             && let Some(decls) = self.history.get(name)
@@ -417,7 +417,7 @@ impl Rib {
         {
             let at = ident.location.span.start;
             if regions::any() {
-                // r[impl mimas.region.bare]
+                // r[impl lina.region.bare]
                 let mut named: Vec<String> = Vec::new();
                 for (loc, _) in decls {
                     let r = regions::of(*loc);

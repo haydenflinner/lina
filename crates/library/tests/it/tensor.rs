@@ -226,7 +226,7 @@ test_run_display!(
 );
 
 // the `AscDesc` spellings ride the opp: `AscDesc::Desc.sort` is the `true` flag named
-// r[verify mimas.std.order-tensor]
+// r[verify lina.std.order-tensor]
 test_run_display!(
     order_spells_the_sort_direction,
     T,

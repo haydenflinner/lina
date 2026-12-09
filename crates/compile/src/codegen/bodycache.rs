@@ -55,12 +55,12 @@ pub(crate) enum Mode {
     Check,
 }
 
-// r[impl mimas.bodycache.modes]
+// r[impl lina.bodycache.modes]
 pub(crate) fn mode() -> Mode {
     if let Some(m) = MODE.get() {
         return m;
     }
-    match std::env::var("MIMAS_BODYCACHE").as_deref() {
+    match std::env::var("LINA_BODYCACHE").or_else(|_| std::env::var("MIMAS_BODYCACHE")).as_deref() {
         Ok("0") => Mode::Off,
         Ok("check") => Mode::Check,
         _ => Mode::On,
@@ -333,7 +333,7 @@ pub(crate) fn key(body: &Body, res: &Resolutions, g: &Global, config: u8) -> Key
 
 /// The key, and with `text` the text it hashes (a miss's, for
 /// `MIMAS_BODYCACHE_DUMP`: diff two compiles' to see what moved).
-// r[impl mimas.bodycache.key]
+// r[impl lina.bodycache.key]
 pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, text: bool) -> (Key, String) {
     let mut hasher = key_hasher();
     let mut dump = text.then(String::new);
@@ -634,7 +634,7 @@ pub(crate) fn record(hits: usize, misses: usize) {
 }
 
 fn cap_bytes() -> usize {
-    std::env::var("MIMAS_BODYCACHE_MB")
+    std::env::var("LINA_BODYCACHE_MB").or_else(|_| std::env::var("MIMAS_BODYCACHE_MB"))
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(64)
@@ -652,7 +652,7 @@ pub(crate) fn begin() {
     s.generation += 1;
 }
 
-// r[impl mimas.bodycache]
+// r[impl lina.bodycache]
 pub(crate) fn get(k: &Key) -> Option<Entry> {
     let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let s = s.as_mut()?;

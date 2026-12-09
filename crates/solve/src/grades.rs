@@ -373,7 +373,7 @@ struct Pass<'a> {
     /// with `[]` (the caller's slot); `xs.push(..)` on a param seeds
     /// `[]` (its whole storage). A store to a plain param's binding
     /// (`n = 0`, `p = P{..}`) is local-only and never lands here.
-    /// r[impl mimas.fn.writes]
+    /// r[impl lina.fn.writes]
     own_writes: FxHashMap<Caller, Vec<(u32, Vec<GuardSeg>)>>,
     /// Every resolved call, for the writes fixpoint: `(caller, callee,
     /// per-arg (param position, access path))`. `f(w.tour)` records
@@ -392,7 +392,7 @@ struct Pass<'a> {
     /// set by the `let` arm when its right is a `Closure` expr.
     pending_closure_dec: Option<DecId>,
     /// Which captured locals a write can follow a capture of: the ones that
-    /// need a capture cell. r[impl mimas.closure.capture-cell]
+    /// need a capture cell. r[impl lina.closure.capture-cell]
     cap: CaptureFlow,
     /// `scope_decs.len()` at the entry of each open closure body that is not
     /// a generator's run-once closure, innermost last.
@@ -411,7 +411,7 @@ struct Pass<'a> {
 /// can run after a closure that captured it was made: the write is in a
 /// closure, or it comes later in the home body than the closure, or a loop
 /// that holds both repeats it (and the local was bound outside that loop).
-/// r[impl mimas.closure.capture-cell]
+/// r[impl lina.closure.capture-cell]
 #[derive(Debug, Default, Clone)]
 pub(crate) struct CaptureFlow {
     /// Locals some write can follow a capture of.
@@ -437,14 +437,14 @@ impl CaptureFlow {
 /// corpus compiles clean under them, so on is the default: a quadratic
 /// shape is exactly the thing a call site cannot show a reader.
 fn deep_lints() -> bool {
-    !matches!(std::env::var("MIMAS_DEEP_LINT"), Ok(v) if v == "0" || v.is_empty())
+    !matches!(std::env::var("LINA_DEEP_LINT").or_else(|_| std::env::var("MIMAS_DEEP_LINT")), Ok(v) if v == "0" || v.is_empty())
 }
 
 /// Fill `solver.dec_uses`, `solver.fn_effects`, `solver.script_effects`, `solver.warnings`.
 /// Runs after `dims::check` at the tail of `solve_all`. Lints only warn, but a
 /// `#[consumes]` violation is a real refusal: `Err` fails the solve like any other pass.
 pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result<()> {
-    let timing = std::env::var_os("MIMAS_SOLVE_TIMING").is_some();
+    let timing = std::env::var_os("LINA_SOLVE_TIMING").or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING")).is_some();
     let mut last = timing.then(std::time::Instant::now);
     let mut lap = |phase: &str| {
         if let Some(prev) = last {
@@ -610,7 +610,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
 
     // fixpoint: fn_effects[f] |= union fn_fx[callee] until stable. Each round only adds bits,
     // so this terminates in at most (edge count) rounds; recursive cycles settle on their own.
-    // r[impl mimas.fx.infer]
+    // r[impl lina.fx.infer]
     loop {
         let mut grown = Vec::new();
         for (caller, callees) in &edges {
@@ -630,7 +630,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         }
     }
     lap("effects fixpoint");
-    // r[impl mimas.lint.loop-call] -- a call under an enclosing loop to a
+    // r[impl lina.lint.loop-call] -- a call under an enclosing loop to a
     // callee that iterates too is the Shlemiel shape: every outer pass
     // pays the inner collection's walk again. But the verdict has to hold
     // without the caller in the graph: `visit` calling `visit` on each
@@ -691,7 +691,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     // and never settle, so a derived path stops at `MAX_WRITE_DEPTH`
     // steps. The cut path is a prefix of the real one, so it still
     // names the storage the write lands in, only less exactly.
-    // r[impl mimas.fn.writes]
+    // r[impl lina.fn.writes]
     const MAX_WRITE_DEPTH: usize = 8;
     let mut writes: FxHashMap<DecId, Vec<(u32, Vec<GuardSeg>)>> = FxHashMap::default();
     for (caller, set) in &own_writes {
@@ -763,7 +763,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     // `__fn_writes(f)` placeholders `sig!` emitted become the literal
     // write set: `sig!(f).writes` reads `["w.tour.step"]`, param names
     // from the fn's own header; a whole-binding write is the bare name.
-    // r[impl mimas.fn.writes]
+    // r[impl lina.fn.writes]
     let asks = std::mem::take(&mut solver.fn_writes_asks);
     for (call_id, (dec, at)) in asks {
         let mut items = Vec::new();
@@ -801,7 +801,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     // A call under a `for` freeze the body's own text never saw:
     // `poke()`'s closure or `f(xs)`'s body mutates the iterated
     // collection. Deferred from solve to here, where the callee's write
-    // set is finally known. r[impl mimas.for.inplace-freeze]
+    // set is finally known. r[impl lina.for.inplace-freeze]
     for gc in &solver.guarded_calls {
         let call_writes: Vec<(DecId, Vec<GuardSeg>)> = match gc.callee {
             // `None`: the callee is a value -- a param, a returned
@@ -867,7 +867,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     // A plain argument sharing a lent root: refused at solve only when
     // the callee couldn't be resolved -- a resolvable callee's verdict
     // waits on whether it writes that slot's overlap with the lend.
-    // r[impl mimas.inout.exclusive]
+    // r[impl lina.inout.exclusive]
     for d in &solver.deferred_inout {
         let Some(callee) = d.callee else { continue };
         let Some(cw) = solver.fn_writes.get(&callee) else {
@@ -1015,7 +1015,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         }
         solver.script_effects.insert(name.clone(), file_fx);
 
-        // r[impl mimas.use.page.grant-check] a region's own code is every
+        // r[impl lina.use.page.grant-check] a region's own code is every
         // item it declares, not only its top level: each fn's inferred set
         // joins its page's grant footprint, and the fn is remembered so a
         // denied grant names it
@@ -1055,7 +1055,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             solver
                 .page_needs
                 .push((page_name(name.as_str(), page), *site, *declared));
-            // r[impl mimas.fx.needs]
+            // r[impl lina.fx.needs]
             if !inferred.fits(*declared) {
                 errors.push(
                     crate::errors::NeedsExceeded {
@@ -1071,7 +1071,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         for (site, spelled, granted) in grants {
             let page = page_of(site.span.start);
             let held = authority.get(page).map_or(Fx::ANY, |(_, fx)| *fx);
-            // r[impl mimas.use.page.grant-narrow]
+            // r[impl lina.use.page.grant-narrow]
             if !granted.fits(held) {
                 errors.push(
                     crate::errors::GrantExceeded {
@@ -1084,7 +1084,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
                     .into(),
                 );
             }
-            // r[impl mimas.use.page.grant-check] -- the spliced-in page's own
+            // r[impl lina.use.page.grant-check] -- the spliced-in page's own
             // top-level set must fit what its `use` granted. Lookup by the
             // spelled name first (`kit@latest` marks land verbatim), then the
             // version tail's page part; an unspliced name is the host's
@@ -1193,7 +1193,7 @@ impl<'a> Pass<'a> {
     /// `f(w)`'s result is still recorded as `w`-scaled work, a safe
     /// over-read for the scans fixpoint.
     fn param_roots(&self, e: &Expr) -> FxHashSet<u32> {
-        // r[impl mimas.lint.loop-call.literal]
+        // r[impl lina.lint.loop-call.literal]
         // A list literal's length is written in the source, so walking it
         // costs O(1) in whatever its elements came from. Without this,
         // `polygon([(0px, 0px), (w, 0px), (w, h), (0px, h)], c)` made
@@ -1409,7 +1409,7 @@ impl<'a> Pass<'a> {
     /// `xs[i] = `, `xs.push(..)`. Param decs seed `own_writes` with their
     /// position; a derived binding (`let xs2 = w.list`) marks each param
     /// it stands for at `[]`, the path under `w` lost to provenance.
-    /// r[impl mimas.fn.writes]
+    /// r[impl lina.fn.writes]
     fn member_write(&mut self, dec: DecId, path: Vec<GuardSeg>) {
         if let Some(&p) = self.param_pos.get(&dec) {
             self.own_writes
@@ -1655,7 +1655,7 @@ impl<'a> Pass<'a> {
                 // `fn bump(n: int) { n = 0 }` -- `n` was stored, not just
                 // ignored: say the store stays in the function rather than
                 // the weaker "never read".
-                // r[impl mimas.lint.param-write]
+                // r[impl lina.lint.param-write]
                 Site::Param if self.param_stores.contains(&dec) => ParamWriteDies {
                     src,
                     at: at.into(),
@@ -1680,7 +1680,7 @@ impl<'a> Pass<'a> {
         let mut seen_deads = FxHashSet::default();
         // a store to a local in a capture cell reaches every closure that
         // shares the cell, and one of them may read it later
-        // r[impl mimas.lint.capture-store]
+        // r[impl lina.lint.capture-store]
         let cells = self.solver.capture_cells_with(Some(&self.cap));
         for &(dec, at) in &self.dead_candidates {
             let reads = self.uses.get(&dec).map_or(Use::Never, |u| u.reads);
@@ -1699,7 +1699,7 @@ impl<'a> Pass<'a> {
             // a param's binding is a local copy -- `n = 0` unread at the
             // body's end never reached the caller, which is a different
             // story than a dead local and worth saying differently.
-            // r[impl mimas.lint.param-write]
+            // r[impl lina.lint.param-write]
             if self.param_pos.contains_key(&dec)
                 && !self.solver.inout_decs.contains(&dec)
             {
@@ -1727,7 +1727,7 @@ impl<'a> Pass<'a> {
     /// Record a whole-value rebind (`let y = x` or `y = x`) as an alias
     /// edge. Only a bare source name is a whole-cell copy; field and index
     /// projections need path-sensitive aliasing this slice does not claim.
-    /// r[impl mimas.consumes.alias]
+    /// r[impl lina.consumes.alias]
     fn note_alias(&mut self, targets: &[DecId], value: &Expr) {
         let [target] = targets else {
             return;
@@ -1787,7 +1787,7 @@ impl<'a> Pass<'a> {
     /// so the closed-world dispatch is conservative: the call takes the union
     /// of every implementer's consumed positions, exactly as effect inference
     /// unions every implementer's authority.
-    /// r[impl mimas.consumes.pact]
+    /// r[impl lina.consumes.pact]
     fn user_contract(&self, callee: Option<DecId>) -> Option<crate::solver::UserFnGrades> {
         let dec = callee?;
         if let Some(grades) = self.solver.user_fn_grades.get(&dec) {
@@ -1969,7 +1969,7 @@ impl<'a> Pass<'a> {
                     // so a pact-dispatched call edges to each method dec and
                     // the fixpoint unions their effects transitively (nested
                     // pact calls fold in the same way, cycles settle like
-                    // ordinary recursion). r[impl mimas.fx.pact-call]
+                    // ordinary recursion). r[impl lina.fx.pact-call]
                     for (mdec, _) in self.solver.member_impl_decs(dec) {
                         self.edges.entry(caller).or_default().insert(mdec);
                     }
@@ -2152,7 +2152,7 @@ impl<'a> Pass<'a> {
             StmtKind::Expr(e) => {
                 // a `#[must_use]` native's or user fn's result dropped on the
                 // floor warns (`let _x = f()` still counts as a use -- Rust agrees)
-                // r[impl mimas.consumes.user-must-use]
+                // r[impl lina.consumes.user-must-use]
                 if let ExprKind::Call(c) = e.kind()
                     && let Some(dec) = self.callee_dec(&c.left)
                     && (self
@@ -2227,7 +2227,7 @@ impl<'a> Pass<'a> {
                             // the pact fixes a default method's parameters: every
                             // impl takes them, so one the default ignores (`self`
                             // included) is the contract, not a mistake to lint
-                            // r[impl mimas.lint.pact-default]
+                            // r[impl lina.lint.pact-default]
                             let linted = s.lint_targets.len();
                             for (i, p) in parameters.iter().enumerate() {
                                 s.bind(&p.left, Site::Param, false);
@@ -2301,7 +2301,7 @@ impl<'a> Pass<'a> {
         self.own_fx.entry(caller).or_insert(Fx::empty());
         let pact_sig = std::mem::take(&mut self.in_pact_impl);
         self.in_fn(|s| {
-            // r[impl mimas.lint.pact-default]
+            // r[impl lina.lint.pact-default]
             let linted = s.lint_targets.len();
             for (i, p) in f.parameters.iter().enumerate() {
                 s.bind(&p.left, Site::Param, false);
@@ -2421,7 +2421,7 @@ impl<'a> Pass<'a> {
                 // A user `#[consumes]` contract is keyed by the callee dec.
                 // Its positions count `self` as slot 0, while `arguments` never
                 // do -- hence the receiver offset below.
-                // r[impl mimas.consumes.user-fn]
+                // r[impl lina.consumes.user-fn]
                 let graded = self.graded_callee(callee);
                 let user = self.user_contract(callee);
                 let callee_name = graded
@@ -2463,7 +2463,7 @@ impl<'a> Pass<'a> {
                 // `n = 0` on an `inout` param solved into `n.write(0)`:
                 // a whole-slot store through the lent place, so the write
                 // set records the param's `[]` path. `p.remove()` counts
-                // the same for removable places. r[impl mimas.fn.writes]
+                // the same for removable places. r[impl lina.fn.writes]
                 if let ExprKind::Access(Access::Dot { left, right, .. }) = c.left.kind()
                     && right
                         .as_ident()
@@ -2492,7 +2492,7 @@ impl<'a> Pass<'a> {
                 // receiver counts as position 0 on `x.m(..)`, matching
                 // `self` in the method's parameters; a pact call names
                 // every impl dec, since the pact dec owns no edges.
-                // r[impl mimas.lint.loop-call]
+                // r[impl lina.lint.loop-call]
                 if let Some(d) = callee {
                     let mut positions = Vec::with_capacity(c.arguments.len() + 1);
                     if let ExprKind::Access(Access::Dot { left, .. }) = c.left.kind() {
@@ -2587,7 +2587,7 @@ impl<'a> Pass<'a> {
             }
             ExprKind::Closure(c) => {
                 // captures are reads of unknown multiplicity -- ω them
-                // r[impl mimas.lint.capture-reads]
+                // r[impl lina.lint.capture-reads]
                 // and a capture reads the store it captures: the pending
                 // write is live (reads inside the body skip outer decs)
                 if let Some(caps) = self.solver.closure_captures.get(&e.id()) {

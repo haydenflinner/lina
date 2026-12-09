@@ -5,9 +5,9 @@ use syn::{Ident, Type};
 
 /// `phase` is `PHASE_ADT` or `PHASE_FN` -- adts must install before any fn that names their
 /// `Ty`, and inventory's iteration order is otherwise unspecified. The wrapper is generic over
-/// `'a, 'gc` so the fn *item* coerces to the higher-ranked fn *pointer* in `MimasReg::register`.
+/// `'a, 'gc` so the fn *item* coerces to the higher-ranked fn *pointer* in `LinaReg::register`.
 pub fn submission(unique: &Ident, phase: TokenStream2, add: TokenStream2) -> TokenStream2 {
-    let register_ident = format_ident!("__mimas_register_{}", unique);
+    let register_ident = format_ident!("__lina_register_{}", unique);
     let vm = vm_path();
     quote! {
         #[doc(hidden)]
@@ -16,8 +16,8 @@ pub fn submission(unique: &Ident, phase: TokenStream2, add: TokenStream2) -> Tok
             #add
         }
         #vm::inventory::submit! {
-            #vm::api::MimasReg {
-                phase: #vm::api::MimasReg::#phase,
+            #vm::api::LinaReg {
+                phase: #vm::api::LinaReg::#phase,
                 register: #register_ident,
             }
         }
@@ -73,7 +73,7 @@ pub fn const_literal(
     let error = || {
         syn::Error::new_spanned(
             ty,
-            "`#[mimas]` constants must be a primitive mimas type: bool, an integer, a float, or `&str`.",
+            "`#[lina]` constants must be a primitive mimas type: bool, an integer, a float, or `&str`.",
         )
     };
     // &str is a reference, not a path -- handle it before the path cases

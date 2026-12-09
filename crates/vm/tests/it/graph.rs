@@ -81,7 +81,7 @@ let alias = b;
 
 /// Displaying a cyclic list prints a short back-reference instead of recursing
 /// (or erroring): `a.next = a` renders the self-edge as `Node 1 ↺`.
-// r[verify mimas.display.cycle]
+// r[verify lina.display.cycle]
 #[test]
 fn displaying_a_cycle_shows_a_back_reference() {
     let src = r#"
@@ -164,7 +164,7 @@ fn value_types_are_flagged_on_the_graph() {
 /// list's `tail` (an alias of a node already printed) are references named by content,
 /// `Node 2 ↺`, not a second copy of the chain. A shared plain value (`Point`) and a
 /// repeated unit variant still print in full.
-// r[verify mimas.display.cycle] r[verify mimas.display.cycle.full]
+// r[verify lina.display.cycle] r[verify lina.display.cycle.full]
 #[test]
 fn display_names_revisited_nodes_by_content() {
     let src = r#"

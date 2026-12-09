@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-// r[impl mimas.num.text]
+// r[impl lina.num.text]
 /// The text of a float: the fewest digits that read back as the same
 /// value, a whole number keeping its `.0` (`2.0`, never `2`), the
 /// exponent form the lexer accepts where Rust's shortest form reaches
@@ -38,7 +38,7 @@ pub fn float_text(f: f64) -> String {
 mod tests {
     use super::float_text;
 
-    // r[verify mimas.num.text]
+    // r[verify lina.num.text]
     #[test]
     fn whole_floats_keep_their_point() {
         assert_eq!(float_text(2.0), "2.0");

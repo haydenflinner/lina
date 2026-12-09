@@ -192,7 +192,7 @@ macro_rules! id {
                 /// Sentinels an `is_instance` test reads as "is this value a
                 /// primitive of that kind" — how `impl Num for float` takes its
                 /// arm in a pact dispatch chain. Never index with them.
-                /// r[impl mimas.pact.primitive]
+                /// r[impl lina.pact.primitive]
                 pub const PRIM_INT: Self = Self(u32::MAX - 1);
                 pub const PRIM_FLOAT: Self = Self(u32::MAX - 2);
                 pub const PRIM_STR: Self = Self(u32::MAX - 3);

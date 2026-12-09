@@ -29,7 +29,7 @@ pub struct Ast {
     /// diagnostics can name the unit the user typed rather than its coherent form.
     quantity_units: HashMap<NodeId, String>,
     /// Number literals written with `#` (`#1.10`): exact decimals, a `dec`
-    /// wherever they stand (r[impl mimas.dec.exact-literal]).
+    /// wherever they stand (r[impl lina.dec.exact-literal]).
     exact_literals: std::collections::HashSet<NodeId>,
     /// The axis a direction word put on an expression (`up 50.0px`), by the node the
     /// parser wrapped the operand in. The sign is already in the wrapper.
@@ -358,7 +358,7 @@ mod own_stmts_tests {
             .collect()
     }
 
-    // r[verify mimas.prelude.shake]
+    // r[verify lina.prelude.shake]
     #[test]
     fn the_prelude_rides_only_as_far_as_the_file_reaches() {
         // no prelude name, no prelude (and `÷` is direct integer division, no prelude needed)

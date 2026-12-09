@@ -42,7 +42,7 @@ let two = R { v = 2.0 };
 ";
 
 test_run!(
-    // r[verify mimas.pact.binary]
+    // r[verify lina.pact.binary]
     binary_operators_dispatch_through_a_bound,
     NUM,
     // `x + x` on a pact-typed value, and on a bounded param
@@ -56,7 +56,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.pact.overload]
+    // r[verify lina.pact.overload]
     overloads_pick_by_operand_through_a_bound,
     NUM,
     // `x * x` is `mul(self, o: Self)`, `x * 3.0` is `mul(self, k: float)`
@@ -70,7 +70,7 @@ test_run!(
     "(two * 3.0).val()" => "6.0",
 );
 
-// r[verify mimas.pact.overload]
+// r[verify lina.pact.overload]
 // the same operand type twice, an overload with a default body, and an impl
 // that supplies only one of the two overloads are each errors
 test_fail!(
@@ -126,7 +126,7 @@ fn twice(x: Num) -> Num { x + x }
 ";
 
 test_run!(
-    // r[verify mimas.pact.primitive]
+    // r[verify lina.pact.primitive]
     primitives_implement_pacts,
     PRIM,
     // the same generic `f` on a bare float, an int and a dual
@@ -145,7 +145,7 @@ test_run!(
     "2.5 * 2.0" => "5.0",
 );
 
-// r[verify mimas.pact.primitive]
+// r[verify lina.pact.primitive]
 // a bound a primitive doesn't implement stays an error. (Re-declaring a
 // native, `sin` on float, was an error here too; since C3 it keeps both,
 // see `pact_keys::a_user_pact_reuses_a_native_name`.)
@@ -193,7 +193,7 @@ fn flip<T: Signed>(x: T) -> T { -x }
 fn flip_pact(x: Signed) -> Signed { -x }";
 
 test_run!(
-    // r[verify mimas.pact.unary]
+    // r[verify lina.pact.unary]
     unary_operators_dispatch_through_a_bound,
     SIGNED,
     // `-x` on a bounded param, on a pact-typed value, and on a pact's `Self`

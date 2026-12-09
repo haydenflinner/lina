@@ -1,7 +1,7 @@
 //! `wgbench <file.mim>` — time the interpreter against the IR-lane wasm on
 //! the same program, so coverage numbers translate into a speed number.
 //!
-//! Interpreter: `mimas::Vm` (build this example --release — a debug VM is
+//! Interpreter: `lina::Vm` (build this example --release — a debug VM is
 //! several times slower and skews the comparison). Wasm: wasmtime hosting
 //! `wfull::emit_waffle_ir`'s module with every `env` import stubbed — natives
 //! return zero-typed values, except `print`, whose args are captured so the
@@ -16,9 +16,9 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use mimas::Vm;
-use mimas_wasmgen::Opts;
-use mimas_wasmgen::wfull::emit_waffle_ir;
+use lina::Vm;
+use lina_wasmgen::Opts;
+use lina_wasmgen::wfull::emit_waffle_ir;
 use wasmtime::{Engine, Global, Linker, Module, Store, Val};
 
 fn strip_print(src: &str) -> String {
@@ -53,14 +53,14 @@ fn main() {
 
     // one compile feeds both lanes
     let (program, ir, sources) =
-        Vm::compile_parts_ir(&[("main", src.as_str())], mimas::library::std)
+        Vm::compile_parts_ir(&[("main", src.as_str())], lina::library::std)
             .unwrap_or_else(|e| panic!("compile: {e}"));
     // map native ids -> names: `print` is captured, the float methods get real
     // bodies (a stub returning 0 makes any program with `cos`/`atan2`/`clamp`
     // do different work on the two lanes, and the comparison lies)
-    let lib = Vm::new().install_library(mimas::library::std);
+    let lib = Vm::new().install_library(lina::library::std);
     let mut names: HashMap<u32, String> = HashMap::new();
-    let mut math = mimas_wasmgen::MathNatives::new();
+    let mut math = lina_wasmgen::MathNatives::new();
     for (id, e) in lib.natives() {
         let name = match e {
             api::ApiEntry::Function(f) => format!("{}::{}", f.module.join("::"), f.name),
@@ -70,7 +70,7 @@ fn main() {
         let k = id.index() as u32;
         match name.as_str() {
             n => {
-                if let Some(op) = mimas_wasmgen::math_op(n) {
+                if let Some(op) = lina_wasmgen::math_op(n) {
                     math.insert(k, op);
                 }
             }
@@ -244,7 +244,7 @@ fn main() {
     let ireps = 5;
     for _ in 0..ireps {
         let mut vm = Vm::new();
-        vm.load_prebuilt(program.clone(), sources.clone(), mimas::library::std);
+        vm.load_prebuilt(program.clone(), sources.clone(), lina::library::std);
         let t = Instant::now();
         vm.run().unwrap_or_else(|e| panic!("vm run: {e}"));
         it.push(t.elapsed().as_secs_f64());

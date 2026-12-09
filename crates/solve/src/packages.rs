@@ -66,7 +66,7 @@ impl fmt::Display for PackageError {
             PackageError::EmptyPackage(p) => {
                 write!(
                     f,
-                    "package directory `{}` contains no `.mimas` or `.mim` files",
+                    "package directory `{}` contains no `.lina`, `.mimas`, or `.mim` files",
                     p.display()
                 )
             }
@@ -98,7 +98,7 @@ fn is_mimas_source(path: &Path) -> bool {
     path.is_file()
         && matches!(
             path.extension().and_then(|e| e.to_str()),
-            Some("mimas" | "mim")
+            Some("lina" | "mimas" | "mim")
         )
 }
 

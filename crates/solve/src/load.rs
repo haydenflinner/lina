@@ -41,8 +41,8 @@ pub struct Loaded {
 /// Declarations only — a program built without std has it too. Std's
 /// opp-taking operations (`StartEnd::End.of(xs)`, `AscDesc::Desc.sort(xs)`) ship
 /// with std as library source (`Library::add_source`).
-// r[impl mimas.opp.builtin]
-pub const BUILTIN_SRC: &str = include_str!("builtin.mim");
+// r[impl lina.opp.builtin]
+pub const BUILTIN_SRC: &str = include_str!("builtin.lina");
 /// The built-in source's file name.
 pub const BUILTIN_NAME: &str = "<builtin>";
 
@@ -167,7 +167,7 @@ impl Prepared {
         let mut solver = Solver::new();
         solver.install_library(library);
         solver.set_sources(sources.clone());
-        // r[impl mimas.prelude.shadow]
+        // r[impl lina.prelude.shadow]
         // the built-in and library sources solve first, to completion: their
         // impls bind to their own types before a program is even hoisted, so
         // a user `enum PosNeg` shadows the built-in `PosNeg` for user code
@@ -228,7 +228,7 @@ impl Prepared {
         // the program's `unit` declarations build on the shipped table and
         // copy it before writing, so the next program starts clean
         // `MIMAS_SOLVE_TIMING=1`: the solve's fixed costs, to stderr
-        let timing = std::env::var_os("MIMAS_SOLVE_TIMING").is_some();
+        let timing = std::env::var_os("LINA_SOLVE_TIMING").or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING")).is_some();
         // `Instant::now` only when asked: on wasm32 it panics ("time not
         // implemented"), and the shipped solver runs there
         let mut last = timing.then(std::time::Instant::now);
@@ -355,7 +355,7 @@ pub fn mim_files(root: &Path) -> (Vec<PathBuf>, Vec<std::io::Error>) {
         match entry {
             Ok(entry) => {
                 let is_mim = entry.file_type().is_file()
-                    && entry.path().extension().and_then(|e| e.to_str()) == Some("mim");
+                    && matches!(entry.path().extension().and_then(|e| e.to_str()), Some("lina" | "mimas" | "mim"));
                 if is_mim {
                     files.push(entry.into_path());
                 }

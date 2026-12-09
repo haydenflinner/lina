@@ -19,7 +19,7 @@ const ADD_PX_S: &str = "cannot add pixels (px) and time (s)";
 
 // leak07, d12: a closure with a declared parameter unit returns its
 // declared (or computed) unit at the call.
-// r[verify mimas.unit.closure]
+// r[verify lina.unit.closure]
 #[test]
 fn a_typed_closure_keeps_its_return_unit() {
     assert!(refused("let f = |w: px| -> px { w }\nlet bad = f(1.0px) + 1.0s\n").contains(ADD_PX_S));
@@ -32,7 +32,7 @@ fn a_typed_closure_keeps_its_return_unit() {
 
 // leak08: a closure passed where `(px) -> px` is declared learns `px`
 // for its parameter, so a body that adds seconds is refused.
-// r[verify mimas.unit.closure]
+// r[verify lina.unit.closure]
 #[test]
 fn a_closure_argument_learns_its_parameter_unit() {
     let src = "fn ap(f: (px) -> px, x: px) -> px { f(x) }\nlet bad = ap(|w| w + 1.0s, 1.0px)\n";
@@ -51,7 +51,7 @@ fn a_closure_argument_learns_its_parameter_unit() {
 // d14, d11: a type parameter takes the unit of the first argument it
 // meets; a second argument of another unit is refused, and the return
 // keeps the unit.
-// r[verify mimas.unit.generic]
+// r[verify lina.unit.generic]
 #[test]
 fn a_type_parameter_carries_one_unit() {
     let big = "fn biggest<T>(a: T, b: T) -> T { if a > b { a } else { b } }\n";
@@ -69,7 +69,7 @@ fn a_type_parameter_carries_one_unit() {
 // A native generic (`fn deep_clone(v: anon::T) -> anon::T`) is worth
 // the unit of the argument its slot types, as a Nina generic is: the
 // coverage probe `cov::pass(p, v)` dropped `elixir` from the shown value.
-// r[verify mimas.unit.generic-native]
+// r[verify lina.unit.generic-native]
 #[test]
 fn a_native_generic_keeps_its_argument_unit() {
     assert!(refused("let bad = deep_clone(1.0px) + 1.0s\n").contains(ADD_PX_S));
@@ -80,7 +80,7 @@ fn a_native_generic_keeps_its_argument_unit() {
 
 // leak03, leak10: `map` gives a list of what its closure returns, and
 // `fold`'s closure learns the accumulator's and the items' units.
-// r[verify mimas.unit.combinator]
+// r[verify lina.unit.combinator]
 #[test]
 fn combinators_keep_units() {
     let xs = "let xs: [px] = [2.0px, 3.0px]\n";
@@ -96,7 +96,7 @@ fn combinators_keep_units() {
 
 // x08, u06: `⨅`/`⨆` keep the items' unit; `quot_rem` gives a quotient worth
 // `a / b` and a remainder worth `a`, and `÷` gives the quotient directly.
-// r[verify mimas.unit.combinator]
+// r[verify lina.unit.combinator]
 #[test]
 fn glyph_reductions_keep_units() {
     let src = "let ws: [px] = [3.0px, 1.0px]\nlet m = (⨅ ws)!\nlet bad = m + 1.0s\n";
@@ -109,7 +109,7 @@ fn glyph_reductions_keep_units() {
 
 // leak05: a dict whose values share a unit keeps it through `d[k]`, as
 // a `{px}` annotation does; a `for` over it walks `(key, value)` pairs.
-// r[verify mimas.unit.dict]
+// r[verify lina.unit.dict]
 #[test]
 fn dict_values_keep_their_unit() {
     assert!(refused("let d = {\"a\": 2.0px}\nlet bad = d[\"a\"]! + 1.0s\n").contains(ADD_PX_S));
@@ -118,7 +118,7 @@ fn dict_values_keep_their_unit() {
 }
 
 // x05c: `for` over a generator declared `-> px` gives `px` items.
-// r[verify mimas.unit.generator]
+// r[verify lina.unit.generator]
 #[test]
 fn generator_items_keep_their_unit() {
     let src = "subscript ws() -> px { yield 1.0px; yield 2.0px }\nfor w in ws() { let bad = w + 1.0s }\n";
@@ -128,7 +128,7 @@ fn generator_items_keep_their_unit() {
 
 // x05g: a member generator read as a field (`b.wide`) gives its
 // declared item unit in `for`.
-// r[verify mimas.unit.generator]
+// r[verify lina.unit.generator]
 #[test]
 fn a_member_generator_keeps_its_unit() {
     let bag = "struct Bag { ws: [px] }\n\

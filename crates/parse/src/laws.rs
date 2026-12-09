@@ -643,7 +643,7 @@ impl<'a> Gen<'a> {
 
 /// Expands the laws of every pact visible in `user` and `shipped` into
 /// checks on each `impl` in `user`.
-// r[impl mimas.pact.law.impl] r[impl mimas.pact.samples] r[impl mimas.pact.samples.arb]
+// r[impl lina.pact.law.impl] r[impl lina.pact.samples] r[impl lina.pact.samples.arb]
 pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
     let mut out = LawExpansion::default();
     let all = || user.iter().chain(shipped.iter());
@@ -748,7 +748,7 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
             let Some(pact) = &imp.pact else { continue };
             // a pact's laws speak of its default instance: `impl Mul<float> for
             // V` is another relation, and its laws would not type
-            // (r[impl mimas.pact.params])
+            // (r[impl lina.pact.params])
             if !imp.pact_args.is_empty() {
                 continue;
             }
@@ -756,7 +756,7 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
             // the laws speak of the closed case: an impl that fixes an
             // associated type to another type (`type Out = Area;` on a
             // length) is a different relation, and its laws would not type
-            // (r[impl mimas.pact.law.assoc])
+            // (r[impl lina.pact.law.assoc])
             let target = imp.target.lexeme.as_str();
             let closed = imp.assoc.iter().all(|(_, ann)| {
                 let t = ann.to_string();
@@ -767,7 +767,7 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
             }
             // `#[skip_law(name, "why")]`: the impl opts out of one named law,
             // with a reason; a name the pact has no law for is an error
-            // (r[impl mimas.pact.law.skip])
+            // (r[impl lina.pact.law.skip])
             let skipped: Vec<String> = item
                 .attrs()
                 .iter()
@@ -979,7 +979,7 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
             }
         }
         // `ensures` postcondition property-test checks for top-level non-generic fns
-        // whose parameter types are generatable (r[impl mimas.contract.ensures]).
+        // whose parameter types are generatable (r[impl lina.contract.ensures]).
         // Only emitted when stdlib/`Arbitrary` is installed (checks require `panic` and
         // `__ensures_witness`). Pure fns only at runtime: compile::Ir skips any
         // `__ensures_check_*` whose target function is effectful or whose ensures

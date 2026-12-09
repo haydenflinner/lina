@@ -40,7 +40,7 @@ test_multi_file!(
 );
 
 test_multi_file!(
-    // r[verify mimas.use.forms]
+    // r[verify lina.use.forms]
     singular_import_visible_in_function,
     foo => "module @; pub const BAR: int = 0;",
     fizz => "module @; use foo::BAR; pub fn buzz() -> int { BAR }";
@@ -56,7 +56,7 @@ test_multi_file!(
 );
 
 test_multi_file!(
-    // r[verify mimas.use.forms]
+    // r[verify lina.use.forms]
     multi_import_visible_in_function,
     foo => "module @; pub const BAR: int = 0; pub const BAZ: str = \"\";",
     fizz => "module @; use foo::{ BAR, BAZ }; pub fn bar() -> int { BAR } pub fn baz() -> str { BAZ }";
@@ -73,7 +73,7 @@ test_multi_file!(
 );
 
 test_multi_file!(
-    // r[verify mimas.use.forms]
+    // r[verify lina.use.forms]
     glob_import_visible_in_function,
     foo => "module @; pub const BAR: int = 0; pub const BAZ: str = \"\";",
     fizz => "module @; use foo::*; pub fn bar() -> int { BAR } pub fn baz() -> str { BAZ }";
@@ -112,7 +112,7 @@ test_multi_file!(
 );
 
 test_multi_file_fail!(
-    // r[verify mimas.module.privacy]
+    // r[verify lina.module.privacy]
     private_const_cross_module,
     foo => "module @; const SECRET: int = 0;",
     main => "let x = foo::SECRET;";
@@ -131,14 +131,14 @@ test_multi_file_fail!(
 );
 
 test_multi_file_fail!(
-    // r[verify mimas.module.privacy]
+    // r[verify lina.module.privacy]
     private_via_use_still_errors,
     foo => "module @; const SECRET: int = 0;",
     main => "use foo::SECRET; let x = SECRET;";
 );
 
 test_multi_file_fail!(
-    // r[verify mimas.module.privacy]
+    // r[verify lina.module.privacy]
     private_method_cross_module,
     foo => "module @; pub struct Bar { x: int } impl Bar { fn secret(self) -> int { 0 } }",
     main => "let b = foo::Bar { x = 0 }; let v = b.secret();";
@@ -176,7 +176,7 @@ test_multi_file_fail!(
     fizz => "module @; use foo; pub fn buzz() { let x = foo; }";
 );
 
-// r[verify mimas.use.block]
+// r[verify lina.use.block]
 // a `use` inside a block binds in the block, like a `let` -- it used to write
 // into the file's import rib, leaking the name file-wide.
 test_multi_file!(
@@ -192,7 +192,7 @@ test_multi_file_fail!(
     fizz => "module @; fn f() -> int { use foo::BAR; BAR } fn g() -> int { BAR }";
 );
 
-// r[verify mimas.module.privacy]
+// r[verify lina.module.privacy]
 // naming a private member *through* `use` is itself the error -- it used to
 // wait for a read of the imported name.
 test_multi_file_fail!(
@@ -201,7 +201,7 @@ test_multi_file_fail!(
     main => "use foo::SECRET;";
 );
 
-// r[verify mimas.use.forms]
+// r[verify lina.use.forms]
 // `::*` brings in the members *visible* here -- a private member never lands.
 test_multi_file!(
     glob_imports_only_public,
@@ -216,7 +216,7 @@ test_multi_file_fail!(
     main => "use foo::*; let a = BAR; let b = SECRET;";
 );
 
-// r[verify mimas.use.shadow]
+// r[verify lina.use.shadow]
 // a name the file declares itself always wins over one a `use` pulls in --
 // decided by scope order, not by which hoisting pass happened to run first.
 test_multi_file!(

@@ -1,7 +1,7 @@
 //! `Cell<T>`: one shared, writable value a closure may write through.
 
 test_run!(
-    // r[verify mimas.std.cell]
+    // r[verify lina.std.cell]
     // SICP's make-withdraw: the returned closure keeps its balance
     make_withdraw_keeps_its_balance,
     "fn make_withdraw(start: int) -> (int) -> str {
@@ -20,7 +20,7 @@ let second = w(70);",
 );
 
 test_run!(
-    // r[verify mimas.std.cell]
+    // r[verify lina.std.cell]
     // two closures share one cell
     two_closures_share_one_cell,
     "let c = Cell { value: 0 };
@@ -33,7 +33,7 @@ inc();",
 );
 
 test_run!(
-    // r[verify mimas.std.cell]
+    // r[verify lina.std.cell]
     // the field is a place: `inout` and `&` reach it
     a_cell_field_is_a_place,
     "fn bump(x: inout int) { x += 10; }

@@ -65,7 +65,7 @@ impl Decls {
         }
         false
     }
-    // r[impl mimas.reflect.for-fields-filter]
+    // r[impl lina.reflect.for-fields-filter]
     fn matching_fields(
         &self,
         owner: &str,
@@ -116,10 +116,10 @@ impl Decls {
 }
 
 impl<'s> Parser<'s> {
-    // r[impl mimas.reflect.for-fields]
-    // r[impl mimas.reflect.for-fields-cost]
-    // r[impl mimas.reflect.for-fields-once]
-    // r[impl mimas.reflect.for-fields-order]
+    // r[impl lina.reflect.for-fields]
+    // r[impl lina.reflect.for-fields-cost]
+    // r[impl lina.reflect.for-fields-once]
+    // r[impl lina.reflect.for-fields-order]
     pub(super) fn expand_for_fields(&mut self, at: usize, spot: Spot) -> bool {
         let open = at + 2;
         let Some(close) = self.closer_of(open) else {

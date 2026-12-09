@@ -1,7 +1,7 @@
 use crate::{Expr, ExprKind, IntoExpr, components::Annotation};
 
 /// A type test: `v is Bike`, true when the value of `v` is a value of the type
-/// (r[impl mimas.union.is]).
+/// (r[impl lina.union.is]).
 #[derive(Debug, PartialEq, Clone)]
 pub struct Is {
     pub left: Expr,

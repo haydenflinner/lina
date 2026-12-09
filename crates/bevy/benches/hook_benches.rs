@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bevy::{ecs::message::Messages, prelude::*};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use mimas_bevy::prelude::*;
+use lina_bevy::prelude::*;
 
 #[derive(Component, Reflect)]
 #[reflect(Component)]

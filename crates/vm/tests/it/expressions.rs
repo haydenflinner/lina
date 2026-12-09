@@ -102,7 +102,7 @@ test_vm!(
 );
 
 test_vm!(
-    // r[verify mimas.num.div]
+    // r[verify lina.num.div]
     arithmetic,
     r#""foo" + "bar""# => str!("foobar"),
     "0.5 + 0.5" => Float(1.0),
@@ -228,7 +228,7 @@ test_vm!(
 );
 
 test_vm!(
-    // r[verify mimas.int.range]
+    // r[verify lina.int.range]
     hex_literals,
     "0xff" => Int(255),
     "0xFF" => Int(255),
@@ -238,7 +238,7 @@ test_vm!(
 );
 
 test_vm!(
-    // r[verify mimas.int.range]
+    // r[verify lina.int.range]
     underscore_separators,
     "1_000" => Int(1000),
     "1_000_000" => Int(1000000),
@@ -325,7 +325,7 @@ test_vm!(
 test_vm!(
     fstring_brace_escapes,
     "let n = 3;",
-    // r[verify mimas.str.fstring]
+    // r[verify lina.str.fstring]
     "f\"{{{n}}}\"" => str!(r#"{3}"#),
     "f\"{{x}}\"" => str!(r#"{x}"#),
 );
@@ -501,7 +501,7 @@ test_vm!(
 
 // `if` is an operand too: `a + if c { 1 } else { 0 }` reads the `if` as the
 // right side of the `+`, like `let x = if …` already did -- the old parse
-// refused it with "expected expression" (r[verify mimas.expr.operand-kw]).
+// refused it with "expected expression" (r[verify lina.expr.operand-kw]).
 test_vm!(
     if_as_infix_operand,
     "let a = 1

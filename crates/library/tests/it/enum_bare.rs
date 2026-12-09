@@ -20,7 +20,7 @@ fn rejected(src: &str, needle: &str) {
     assert!(text.contains(needle), "`{src}`: expected `{needle}` in:\n{text}");
 }
 
-// r[verify mimas.enum.bare]
+// r[verify lina.enum.bare]
 #[test]
 fn a_bare_variant_fills_the_slot_its_enum_expects() {
     // an argument, with a payload, with named fields
@@ -47,7 +47,7 @@ fn w(x: Wrap) -> int {{ match x {{ One(Up) => 1, One(_) => 2, Two(Left(k), Down)
     assert_eq!(test_runner::render(&wrap, "w(Two(Left(6), Down))"), "6");
 }
 
-// r[verify mimas.enum.bare.clash]
+// r[verify lina.enum.bare.clash]
 #[test]
 fn a_bare_variant_that_names_something_else_is_an_error() {
     // a struct named like the variant
@@ -67,7 +67,7 @@ fn a_bare_variant_that_names_something_else_is_an_error() {
     );
 }
 
-// r[verify mimas.enum.bare.elsewhere]
+// r[verify lina.enum.bare.elsewhere]
 #[test]
 fn elsewhere_a_bare_name_resolves_as_before() {
     // no enum expected: an undeclared capital is still undefined

@@ -39,7 +39,7 @@ use bevy_immediate::{
     ui::{CapsUi, clicked::ImmUiClicked, text::ImmUiText, text_input::ImmUiTextInput},
 };
 
-use mimas::vm::{Captured, Inspect, TestResult, Vm};
+use lina::vm::{Captured, Inspect, TestResult, Vm};
 
 mod autoshot;
 mod darkly_view;
@@ -201,7 +201,7 @@ fn default_script_path() -> PathBuf {
     PathBuf::from(home).join("code/dsa/scripts/main.mim")
 }
 
-// Not `#[derive(Resource)]`: `mimas::vm::Vm` wraps a `gc_arena::Arena`, which holds raw pointers
+// Not `#[derive(Resource)]`: `lina::vm::Vm` wraps a `gc_arena::Arena`, which holds raw pointers
 // for its GC bookkeeping and is neither `Send` nor `Sync` -- a `Resource` must be both. Bevy's
 // escape hatch for exactly this shape of type is a *non-send* resource, pinned to the main thread
 // and accessed via `NonSend`/`NonSendMut` instead of `Res`/`ResMut`.
@@ -246,7 +246,7 @@ impl Session {
         show_internals: bool,
         generation: u64,
     ) -> Result<Self, String> {
-        let mut vm = mimas::compile_files(&[
+        let mut vm = lina::compile_files(&[
             ("main", &display_source),
             ("typst", TYPST_MODULE_SOURCE),
             ("img", IMG_MODULE_SOURCE),

@@ -1,5 +1,5 @@
 //! Integration tests for PEP 750-style `t"..."` (`Template` / `Hole`).
-//! r[verify mimas.str.template]
+//! r[verify lina.str.template]
 
 fn run(src: &str) -> String {
     let mut vm = vm::Vm::compile(src, library::std)

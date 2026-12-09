@@ -18,15 +18,15 @@ const HEAD: &str = "fn head(n: int) -> int! {
 }
 ";
 
-// r[verify mimas.atom.literal]
-// r[verify mimas.atom.type]
+// r[verify lina.atom.literal]
+// r[verify lina.atom.type]
 test_ty!(
     atom_is_an_atom,
     "let a = #EmptyList; let b: atom = #ParseError(line: 3); let c = [#A, #B];",
 );
 
-// r[verify mimas.atom.set]
-// r[verify mimas.atom.match.exhaustive]
+// r[verify lina.atom.set]
+// r[verify lina.atom.match.exhaustive]
 test_ty!(
     closed_raise_set_is_exhaustive,
     "fn head(n: int) -> int! {
@@ -38,14 +38,14 @@ test_ty!(
     }",
 );
 
-// r[verify mimas.atom.set]
+// r[verify lina.atom.set]
 test_ty!(
     closed_value_set_from_branches,
     "let k = if 1 > 0 { #Many } else { #Few };
     let s = match k { #Many => 1, #Few => 2 };",
 );
 
-// r[verify mimas.atom.match.unknown]
+// r[verify lina.atom.match.unknown]
 #[test]
 fn typo_in_handler_arm_says_did_you_mean() {
     let msg = rejects(&format!(
@@ -55,7 +55,7 @@ fn typo_in_handler_arm_says_did_you_mean() {
     assert!(msg.contains("did you mean `#EmptyList`?"), "{msg}");
 }
 
-// r[verify mimas.atom.match.unknown]
+// r[verify lina.atom.match.unknown]
 #[test]
 fn arm_outside_the_closed_set_is_an_error() {
     let msg = rejects(&format!(
@@ -65,7 +65,7 @@ fn arm_outside_the_closed_set_is_an_error() {
     assert!(msg.contains("`#Timeout` can't reach this match"), "{msg}");
 }
 
-// r[verify mimas.atom.match.exhaustive]
+// r[verify lina.atom.match.exhaustive]
 #[test]
 fn missing_arm_of_a_closed_set_is_an_error() {
     let msg = rejects(
@@ -79,7 +79,7 @@ fn missing_arm_of_a_closed_set_is_an_error() {
     assert!(msg.contains("missing atom `#Timeout`"), "{msg}");
 }
 
-// r[verify mimas.atom.set]
+// r[verify lina.atom.set]
 // an open set (a parameter typed only `atom`) names no unknown or missing
 // atom: it asks for the `_` arm and nothing more
 test_ty!(
@@ -88,10 +88,10 @@ test_ty!(
     let x = k(#A) + k(#B);",
 );
 
-// r[verify mimas.atom.set]
+// r[verify lina.atom.set]
 test_fail!(open_set_needs_a_wildcard, "fn k(a: atom) -> int { match a { #A => 1 } } let x = k(#A);");
 
-// r[verify mimas.atom.set]
+// r[verify lina.atom.set]
 // a raised string opens the set: no missing-arm error, `_` stays required
 test_ty!(
     raised_string_opens_the_set,
@@ -102,7 +102,7 @@ test_ty!(
     let x = g(true) absolve |e| match e { #EmptyList => 0, _ => 1 };",
 );
 
-// r[verify mimas.atom.enum]
+// r[verify lina.atom.enum]
 test_ty!(
     atom_fits_a_declared_enum,
     "enum Day { Mon, Tue, Wed }
@@ -112,7 +112,7 @@ test_ty!(
     let n = match b { #Mon => 1, #Tue => 2, #Wed => 3 };",
 );
 
-// r[verify mimas.atom.enum]
+// r[verify lina.atom.enum]
 test_ty!(
     payload_atom_fits_a_variant,
     "enum Shape { Circle { r: float }, Sq(float) }
@@ -120,7 +120,7 @@ test_ty!(
     let x = area(#Circle(r: 2.0)) + area(#Sq(3.0));",
 );
 
-// r[verify mimas.atom.enum.missing]
+// r[verify lina.atom.enum.missing]
 #[test]
 fn atom_outside_the_enum_names_its_variants() {
     let msg = rejects("enum Day { Mon, Tue, Wed } let d: Day = #Wedd;");
@@ -129,18 +129,18 @@ fn atom_outside_the_enum_names_its_variants() {
     assert!(msg.contains("did you mean `#Wed`?"), "{msg}");
 }
 
-// r[verify mimas.atom.enum]
+// r[verify lina.atom.enum]
 test_fail!(
     payload_must_fit_the_variant,
     "enum Shape { Sq(float) } fn f(s: Shape) -> int { 1 } let x = f(#Sq(\"x\"));",
 );
 
-// r[verify mimas.atom.payload]
+// r[verify lina.atom.payload]
 #[test]
 fn one_atom_has_one_shape() {
     let msg = rejects("let a = #P(1); let b = #P(x: 1);");
     assert!(msg.contains("one atom has one payload shape"), "{msg}");
 }
 
-// r[verify mimas.atom.payload]
+// r[verify lina.atom.payload]
 test_fail!(payload_field_types_agree, "let a = #P(1); let b = #P(\"x\");");

@@ -16,7 +16,7 @@
 // last value, so a tick costs O(1). `∫` over a finite stream builds every
 // prefix, and its last step equals the `+=` total. The check at the end
 // of this file states that law.
-// r[impl mimas.group]
+// r[impl lina.group]
 
 /// An abelian group: a zero, `+`, `-` and negation, where the order of
 /// `+` does not matter. This is the abelian group the Z-set docs name.
@@ -25,7 +25,7 @@
 /// and `impl Neg for T` beside `impl AbelianGroup for T`. The zero comes
 /// from a value, `x.zero()`, because a table's zero keeps the table's
 /// columns.
-/// r[impl mimas.group.pact]
+/// r[impl lina.group.pact]
 pact AbelianGroup: Add<Out = Self> + Sub<Out = Self> + Neg<Out = Self> {
     /// The zero of the group this value is in: `x + x.zero() == x`. The
     /// default is `x - x`.
@@ -86,8 +86,8 @@ impl AbelianGroup for dec {}
 // finite-difference calculus (Boole; Graham, Knuth and Patashnik's
 // Concrete Mathematics; Box and Jenkins): Δ forward, ∇ backward, E the
 // shift.
-// r[impl mimas.query.zset.stream]
-// r[impl mimas.group.stream]
+// r[impl lina.query.zset.stream]
+// r[impl lina.group.stream]
 
 /// A stream: one value per step, in time order, of any type that is an
 /// abelian group. Build one with `stream(xs)`, read step `i` with `s[i]`,
@@ -103,7 +103,7 @@ fn stream<T: AbelianGroup>(xs: [T]) -> Stream<T> { Stream { items: xs } }
 /// and take the backward difference of the results. When `q` maps the
 /// zero to the zero and reads one step at a time, it equals `Δ ∘ q ∘ Δ⁻¹`
 /// on the overlap.
-/// r[impl mimas.query.zset.incremental]
+/// r[impl lina.query.zset.incremental]
 fn incremental<T: AbelianGroup>(q: (T) -> T) -> (Stream<T>) -> Stream<T> {
     |s: Stream<T>| s.integrate().map(q).differentiate()
 }
@@ -158,7 +158,7 @@ impl Stream {
     fn rdot(self, k: float) -> Stream<T> { self.mul(k) }
 
     /// `a ⊎ b`: `a + b`, step by step. Linear, like `+`.
-    /// r[impl mimas.query.zset.bag-ops]
+    /// r[impl lina.query.zset.bag-ops]
     fn uplus(self, o: Stream<T>) -> Stream<T> { self.add(o) }
 
     /// `a ∪ b`: the bag union step by step, over the steps both have. Each
@@ -169,7 +169,7 @@ impl Stream {
     fn intersect(self, o: Stream<T>) -> Stream<T> { Stream { items: __stream_each("∩", self.items, o.items, 0.0) } }
 
     /// `a ⋈ b`: the natural join step by step, over the steps both have.
-    /// r[impl mimas.query.zset.join-op]
+    /// r[impl lina.query.zset.join-op]
     fn natural_join(self, o: Stream<T>) -> Stream<T> { Stream { items: __stream_each("⋈", self.items, o.items, 0.0) } }
 
     /// `s⁺`: the positive part of every step.
@@ -235,7 +235,7 @@ impl Stream {
 
     /// `Δ⁻¹ c from p`: the exclusive running total from the post `p`, so
     /// `n` panels give `n + 1` posts: `p`, then `p` plus each prefix.
-    /// r[impl mimas.group.affine.from]
+    /// r[impl lina.group.affine.from]
     fn sum_before_from(self, p: Post<T>) -> Posts<T> {
         let out = [p.at];
         for c in self.items { out.push(out[out.len() - 1] + c); }
@@ -336,14 +336,14 @@ impl Stream {
 // stamps it on the post it made, so it pairs with `ps.after()`. `zip` on
 // streams refuses two streams of different lengths, because that is where
 // the fencepost error hides.
-// r[impl mimas.group.affine]
+// r[impl lina.group.affine]
 
 /// A post: a point in the affine space over the group `T`, such as a
 /// position, an instant or an index. `p - q` is the panel between two
 /// posts, `p + d` and `p - d` move a post by a panel, and `p + q`, `k * p`
 /// and `-p` are check errors. `p.at` is the post's coordinate: the panel
 /// from the zero post to it.
-/// r[impl mimas.group.affine.post]
+/// r[impl lina.group.affine.post]
 struct Post<T: AbelianGroup> { at: T }
 
 /// The post at coordinate `x`.
@@ -363,7 +363,7 @@ impl Add<Post<float>> for float {
 /// A stream of posts: one post per step, in time order. `posts(xs)` makes
 /// one from the coordinates `xs`; `ps[i]` is post `i`, and `ps.at` the
 /// coordinates as a list.
-/// r[impl mimas.group.affine.posts]
+/// r[impl lina.group.affine.posts]
 struct Posts<T: AbelianGroup> { at: [T] }
 
 /// The posts at the coordinates `xs`, in order.
@@ -394,7 +394,7 @@ impl Posts {
     /// Every post that has a panel after it: all but the last. `Δ ps`
     /// stamps panel `t` on post `t`, so `ps.before().zip(Δ ps)` pairs each
     /// post with the change that leaves it.
-    /// r[impl mimas.group.affine.before]
+    /// r[impl lina.group.affine.before]
     fn before(self) -> Posts<T> {
         if self.at.len() == 0 { return self; }
         Posts { at: self.at[0..self.at.len() - 1] }
@@ -403,7 +403,7 @@ impl Posts {
     /// Every post that has a panel before it: all but the first. `∇ ps`
     /// stamps each panel on the post it made, so `ps.after().zip(∇ ps)`
     /// pairs each post with the change that made it.
-    /// r[impl mimas.group.affine.after]
+    /// r[impl lina.group.affine.after]
     fn after(self) -> Posts<T> {
         if self.at.len() == 0 { return self; }
         Posts { at: self.at[1..] }
@@ -411,7 +411,7 @@ impl Posts {
 
     /// `Δ ps`: the panels between the posts, `n` posts giving `n - 1`.
     /// Panel `t` is `ps[t + 1] - ps[t]`.
-    /// r[impl mimas.group.affine.forward-difference]
+    /// r[impl lina.group.affine.forward-difference]
     fn forward_difference(self) -> Stream<T> {
         let out: [T] = [];
         for t in 1..self.at.len() { out.push(self.at[t] - self.at[t - 1]); }
@@ -478,7 +478,7 @@ impl Posts {
 
     /// `ps.zip(c)`: each post with the panel of the same step. Two streams
     /// of different lengths are an error, not a quiet cut to the shorter.
-    /// r[impl mimas.group.affine.zip]
+    /// r[impl lina.group.affine.zip]
     fn zip<U: AbelianGroup>(self, c: Stream<U>) -> [(Post<T>, U)] {
         if self.at.len() != c.items.len() { panic(__misaligned(self.at.len(), c.items.len())); }
         self.list().zip(c.items)
@@ -502,8 +502,8 @@ impl Posts {
 /// compares weights, whatever the order. `put` keeps the sum of the
 /// weights and the sum of their sizes as it goes, so `t.count()` and
 /// `‖t‖` cost O(1) in a frame loop.
-/// r[impl mimas.group.tally]
-/// r[impl mimas.group.tally.by-value]
+/// r[impl lina.group.tally]
+/// r[impl lina.group.tally.by-value]
 struct Tally<T> { w: {T: int}, sum_w: int, sum_abs: int }
 
 /// The items of `xs`, each at weight 1; repeats add up.
@@ -689,7 +689,7 @@ impl AbelianGroup for Tally {
 }
 
 /// `s + o`: step by step, over the steps both streams have.
-/// r[impl mimas.std.ops.std-types]
+/// r[impl lina.std.ops.std-types]
 impl Add for Stream {
     type Out = Stream<T>;
     fn add(self, o: Stream<T>) -> Stream<T> {
@@ -741,7 +741,7 @@ impl Mul<float> for Stream<T> {
 }
 
 /// `k * s`: the left side is a number, so the impl is the number's, generic
-/// over the stream's steps (r[impl mimas.impl.generic]).
+/// over the stream's steps (r[impl lina.impl.generic]).
 impl<T: AbelianGroup> Mul<Stream<T>> for int {
     type Out = Stream<T>;
     fn mul(self, s: Stream<T>) -> Stream<T> { s * self }
@@ -754,7 +754,7 @@ impl<T: AbelianGroup> Mul<Stream<T>> for float {
 }
 
 /// `p - q`: the panel from post `q` to post `p`.
-/// r[impl mimas.group.affine.sub-posts]
+/// r[impl lina.group.affine.sub-posts]
 impl Sub for Post {
     type Out = T;
     fn sub(self, o: Post<T>) -> T { self.at - o.at }
@@ -768,7 +768,7 @@ impl Sub<T> for Post<T> {
 
 /// `p + d`: the post one panel `d` on. Two posts do not add: there is no
 /// `impl Add for Post`.
-/// r[impl mimas.group.affine.add-panel]
+/// r[impl lina.group.affine.add-panel]
 impl Add<T> for Post<T> {
     type Out = Post<T>;
     fn add(self, d: T) -> Post<T> { Post { at: self.at + d } }
@@ -777,7 +777,7 @@ impl Add<T> for Post<T> {
 impl Iter for Stream {
     type Item = T;
     /// A pull over the steps, first to last: `for x in s` walks it.
-    /// r[impl mimas.iter.combinators]
+    /// r[impl lina.iter.combinators]
     fn iter(self) -> () -> T? { __list_pull(self.items) }
 }
 

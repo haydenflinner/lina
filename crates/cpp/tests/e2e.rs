@@ -12,7 +12,7 @@ fn run_cpp(src: &str) -> (String, Vec<String>) {
         let lines = lines.clone();
         move |line: &str| lines.borrow_mut().push(line.to_string())
     };
-    let mut vm = mimas::compile_source(&out.source)
+    let mut vm = lina::compile_source(&out.source)
         .unwrap_or_else(|e| panic!("emitted mimas failed to compile:\n{}\n\n{e}", out.source));
     vm.fixture::<vm::fixtures::Out>().set(sink);
     vm.run()

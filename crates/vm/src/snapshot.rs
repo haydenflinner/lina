@@ -266,7 +266,7 @@ impl<'gc> Snapper<'gc> {
                     .iter()
                     .map(|&v| self.val(v))
                     .collect::<Result<_, _>>()?;
-                // r[impl mimas.generator.snapshot]
+                // r[impl lina.generator.snapshot]
                 let generator = if let Some(thread) = c.0.generator {
                     let thread = thread.borrow();
                     let regs = thread
@@ -473,7 +473,7 @@ impl Vm {
                     (SnapNode::FloatArray(items), Some(Val::FloatArray(a))) => {
                         *a.0.borrow_mut(mc) = crate::val::ArrayStore::Floats(items.clone());
                     }
-                    // r[impl mimas.dict.key.snapshot]
+                    // r[impl lina.dict.key.snapshot]
                     // a tuple or struct key may be a node this pass has not filled yet, so
                     // its hash is not known: the entries go in now, the index after the fill
                     (SnapNode::Dict(items), Some(Val::Dict(d))) => {
@@ -500,7 +500,7 @@ impl Vm {
             for d in dicts {
                 d.0.borrow_mut(mc).reindex();
             }
-            // r[impl mimas.const.frozen]
+            // r[impl lina.const.frozen]
             // the values of consts are read-only in the new heap too
             for &i in &snap.frozen {
                 if let Some(v) = thaw.resolved[i as usize] {

@@ -7,7 +7,7 @@ const DECLS: &str = "struct V { x: float, y: float }
      struct Piece { cells: [V] }
      fn f(v: V) -> float { v.x + v.y }";
 
-// r[verify mimas.struct.positional]
+// r[verify lina.struct.positional]
 test_run!(
     a_struct_name_calls_like_a_function,
     DECLS,
@@ -16,7 +16,7 @@ test_run!(
     "Piece([V(0, -1), V(1, 1)]).cells[1].x" => "1.0",
 );
 
-// r[verify mimas.struct.positional]
+// r[verify lina.struct.positional]
 test_run!(
     a_tuple_fills_a_struct_slot,
     DECLS,
@@ -27,7 +27,7 @@ test_run!(
     "{ let t = (1, 2); t.0 }" => "1",
 );
 
-// r[verify mimas.struct.positional] r[verify mimas.record.const]
+// r[verify lina.struct.positional] r[verify lina.record.const]
 test_run!(
     positional_structs_fold_in_consts,
     "struct V { x: float, y: float }
@@ -40,7 +40,7 @@ test_run!(
     "O.y" => "8.0",
 );
 
-// r[verify mimas.struct.positional]
+// r[verify lina.struct.positional]
 test_fail!(
     positional_mistakes_are_compile_errors,
     "struct V { x: float, y: float } let v = V(1, 2, 3);",
@@ -56,7 +56,7 @@ const VDECLS: &str = "enum V { Num { n: float }, Err { e: str }, Pair { a: int, 
      fn pair(v: V) -> int { match v { V::Pair { a, b } => a * 10 + b, _ => -1 } }
      fn err(v: V) -> str { match v { V::Err { e } => e, _ => \"\" } }";
 
-// r[verify mimas.enum.positional]
+// r[verify lina.enum.positional]
 test_run!(
     a_variant_name_calls_like_a_function,
     VDECLS,
@@ -69,7 +69,7 @@ test_run!(
     "[V::Num(1.0), V::Num(2.0)].map(num).sum()" => "3.0",
 );
 
-// r[verify mimas.enum.positional]
+// r[verify lina.enum.positional]
 test_fail!(
     variant_call_mistakes_are_compile_errors,
     "enum V { Num { n: float } } let v = V::Num(1.0, 2.0);",
@@ -78,7 +78,7 @@ test_fail!(
     "enum V { Num { n: float } } let v = V::Num(z = 1.0);",
 );
 
-// r[verify mimas.enum.positional]
+// r[verify lina.enum.positional]
 test_run!(
     variant_calls_fold_in_consts,
     "enum V { Num { n: float }, Pair { a: int, b: int = 9 } }

@@ -10,7 +10,7 @@ labels: enhancement
 
 ## What you'd want it to look like
 
-```mimas
+```lina
 
 ```
 

@@ -107,7 +107,7 @@ test_fail!(
     // A leading `+`/`-` on the next line used to split `a\n+b` into two
     // statements and silently drop `a` (`total` was 1). That read is now
     // refused with the same diagnostic the other leading infixes get --
-    // r[verify mimas.line.plusminus]. Inside `()` the continuation still
+    // r[verify lina.line.plusminus]. Inside `()` the continuation still
     // binds, as `infix_continues_inside_parentheses` proves.
     infix_does_not_continue_after_newline,
     "let first = 1

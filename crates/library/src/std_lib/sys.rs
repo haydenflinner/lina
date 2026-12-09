@@ -29,7 +29,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// run with the `mimas` command, index `0` is the script's path as it was typed, and the arguments
 /// after `--` start at index `1`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::sys;
 ///
 /// // run as `mimas tool.mim -- input.txt`
@@ -65,7 +65,7 @@ fn envs<'gc>() -> HashMap<String, String> {
 
 /// Ends the program immediately with the exit code `code`. Nothing after the call runs.
 ///
-/// ```mimas
+/// ```lina
 /// use std::sys;
 ///
 /// if sys::arg(1) == null {
@@ -88,7 +88,7 @@ fn exit<'gc>(code: i32) -> NeverReturn {
 /// Input piped in from another program ends when that program finishes. In a terminal, it ends
 /// when you press Ctrl+D (Ctrl+Z then Enter on Windows).
 ///
-/// ```mimas
+/// ```lina
 /// use std::sys;
 ///
 /// // run as `echo "a b c" | mimas count.mim`
@@ -145,7 +145,7 @@ fn trap_signals<'gc>(ctx: Ctx<'gc>, names: Vec<&str>) -> Raisable<()> {
 /// Use it to find files stored next to the script (relative paths in `std::fs` start from the
 /// working directory instead).
 ///
-/// ```mimas
+/// ```lina
 /// use std::sys;
 ///
 /// print(sys::file()); // /home/ada/projects/game/main.mim

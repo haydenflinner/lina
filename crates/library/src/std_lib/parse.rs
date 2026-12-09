@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use macros::native;
-use vm::{MimasEnum, api::Api, conversion::Raisable};
+use vm::{LinaEnum, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     {
@@ -26,7 +26,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// Parses `text` as JSON and returns it as a `Value`. Raises if `text` isn't valid JSON, with a
 /// message giving the line and column of the problem.
 ///
-/// ```mimas
+/// ```lina
 /// use std::parse;
 ///
 /// let data = parse::from_json("{\"name\": \"ada\", \"hp\": 30}")!;
@@ -43,7 +43,7 @@ fn from_json(v: &str) -> Raisable<Value> {
 /// in alphabetical order, and a whole number has no decimal point (`3.0` is written as `3`). A
 /// `NaN` or infinite number, which JSON can't represent, is written as `null`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::parse;
 /// use std::parse::Value;
 ///
@@ -57,7 +57,7 @@ fn to_json(v: Value) -> Raisable<String> {
     serde_json::to_string(&serde_json::Value::from(v)).into()
 }
 
-#[derive(MimasEnum)]
+#[derive(LinaEnum)]
 pub enum Value {
     Null,
     Bool(bool),
@@ -72,7 +72,7 @@ impl Value {
     /// Returns the entries of an `Object`, or `null` for any other kind of value. The keys are in no
     /// particular order.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let data = parse::from_json("{\"hp\": 30}")!;
@@ -88,7 +88,7 @@ impl Value {
     #[native]
     /// Returns the elements of an `Array`, or `null` for any other kind of value.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let list = parse::from_json("[1, 2, 3]")!;
@@ -102,7 +102,7 @@ impl Value {
     #[native]
     /// Returns the text of a `String`, or `null` for any other kind of value.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let a = parse::from_json("\"hi\"")!.as_str(); // "hi"
@@ -117,7 +117,7 @@ impl Value {
     /// Returns the number in a `Number`, or `null` for any other kind of value. Every JSON number
     /// comes back as a `float`. Call `to_int` on the result when you need an `int`.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let a = parse::from_json("12")!.as_float();           // 12.0
@@ -133,7 +133,7 @@ impl Value {
     /// rather than raising, so a chain of lookups reads a nested document without a null check
     /// at every step — pair it with `str_or`/`float_or`/`int_or`/`bool_or` at the leaf.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let v = parse::from_json("{\"hero\": {\"name\": \"ada\", \"hp\": 30}}")!;
@@ -151,7 +151,7 @@ impl Value {
     #[native]
     /// The `i`th element of an `Array`. Out of range, or any other kind of value, gives `Null`.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let v = parse::from_json("[[1, 2], [3, 4]]")!;
@@ -171,7 +171,7 @@ impl Value {
     #[native]
     /// The text of a `String`, or `default` for any other kind of value.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let a = parse::from_json("\"hi\"")!.str_or("?"); // "hi"
@@ -187,7 +187,7 @@ impl Value {
     #[native]
     /// The number in a `Number`, or `default` for any other kind of value.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let a = parse::from_json("1.5")!.float_or(0.0);  // 1.5
@@ -203,7 +203,7 @@ impl Value {
     #[native]
     /// The number in a `Number` truncated to an `int`, or `default` for any other kind of value.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let a = parse::from_json("12")!.int_or(0);      // 12
@@ -219,7 +219,7 @@ impl Value {
     #[native]
     /// The `Bool`, or `default` for any other kind of value.
     ///
-    /// ```mimas
+    /// ```lina
     /// use std::parse;
     ///
     /// let a = parse::from_json("true")!.bool_or(false); // true

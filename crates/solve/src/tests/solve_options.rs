@@ -296,7 +296,7 @@ test_fail!(
 );
 
 // a `.member` on a `T?` names the unwrap spellings, not "has no fields"
-// r[verify mimas.option.access]
+// r[verify lina.option.access]
 #[test]
 fn option_member_access_names_the_unwrap() {
     let _t = TestResetter;
@@ -330,7 +330,7 @@ fn option_used_as_settled_names_the_unwrap() {
 
 // an operator on a `T?` (a bare arm binding after `null`) names the unwrap
 // and the `x?` arm, not "cannot use `+` with types `int?` and `int`"
-// r[verify mimas.option.operand]
+// r[verify lina.option.operand]
 #[test]
 fn option_operand_names_the_unwrap_and_the_arm() {
     let _t = TestResetter;

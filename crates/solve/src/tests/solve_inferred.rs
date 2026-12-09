@@ -4,7 +4,7 @@ use crate::components::Ty::*;
 // `fn` holes (an un-annotated parameter, a missing `->`) are Vids the body's
 // check settles: one monotype per hole, shared across call sites. Declared
 // `<T>` stays the spelling for "reusable at any type".
-// r[verify mimas.fn.inferred]
+// r[verify lina.fn.inferred]
 
 test_ty!(
     inferred_param_pins_at_call,
@@ -21,7 +21,7 @@ test_ty!(
 
 // one monotype per hole: the second use at another type rejects -- write `<T>`
 // to be called at two types
-// r[verify mimas.fn.inferred.mono]
+// r[verify lina.fn.inferred.mono]
 test_fail!(
     inferred_fn_rejects_second_type,
     "fn id(x) { x }
@@ -31,7 +31,7 @@ test_fail!(
 
 // h's body yields nothing for its `->`: it settles to () while `x` stays
 // annotated -- and `f(4)`/`g("a")` show calls still pin open holes
-// r[verify mimas.fn.inferred.unit]
+// r[verify lina.fn.inferred.unit]
 test_ty!(
     inferred_return_from_body,
     "fn f(x: int) { x + 1 }
@@ -67,7 +67,7 @@ test_ty!(
 
 // `a + b` wants Self operands: the holes merge before any call, so the first
 // mixed use already rejects
-// r[verify mimas.fn.inferred.mono]
+// r[verify lina.fn.inferred.mono]
 test_fail!(
     inferred_coupled_params_reject_mixed,
     "fn add(a, b) { a + b }
@@ -94,14 +94,14 @@ test_ty!(
 
 // an inferred `->` pinned by one `return` is like a written `-> int`: the
 // paths that yield nothing reject
-// r[verify mimas.fn.inferred.unit]
+// r[verify lina.fn.inferred.unit]
 test_fail!(
     inferred_return_partial_paths_reject,
     "fn f(x) { if x { return 3 } }"
 );
 
 // a pact signature is a contract, not a body: no `->` still means `-> ()`
-// r[verify mimas.fn.inferred.pact-sig]
+// r[verify lina.fn.inferred.pact-sig]
 test_fail!(
     pact_member_no_arrow_stays_unit,
     "pact P { fn m(self); }

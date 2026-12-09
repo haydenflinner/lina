@@ -1,11 +1,11 @@
 // `multi fn` + `method`: opt-in multiple dispatch. Ordered arms over closed-world
 // key sets, the generic's own body as the mandatory fallback.
-// r[verify mimas.multi.decl] r[verify mimas.multi.method] r[verify mimas.multi.keys]
-// r[verify mimas.multi.dispatch] r[verify mimas.multi.dominated] r[verify mimas.multi.ambiguous]
+// r[verify lina.multi.decl] r[verify lina.multi.method] r[verify lina.multi.keys]
+// r[verify lina.multi.dispatch] r[verify lina.multi.dominated] r[verify lina.multi.ambiguous]
 
 // first-match order across a pact's whole implementer set; the generic's body
 // is the last arm. A pact key is a union of implementer dispatch ids, so the
-// arm fires for A *or* B. r[verify mimas.multi.dispatch]
+// arm fires for A *or* B. r[verify lina.multi.dispatch]
 test_run!(
     pact_key_dispatches_per_implementer,
     concat!("pact P { fn tag(self) -> int { 0 } } struct A { v: int } impl P for A { fn tag(self) -> int { 1 } } struct B { v: int } impl P for B { fn tag(self) -> int { 2 } } multi fn f(x) -> int { -1 } method f(x: P) -> int { x.tag() }"),
@@ -16,7 +16,7 @@ test_run!(
 
 // a more specific earlier arm wins inside a broader later one — containment,
 // not ambiguity; a tuple matching no arm runs the generic body.
-// r[verify mimas.multi.dispatch]
+// r[verify lina.multi.dispatch]
 test_run!(
     specific_first_arm_wins,
     concat!("pact P { fn tag(self) -> int { 0 } } struct A { v: int } impl P for A { fn tag(self) -> int { 1 } } struct B { v: int } impl P for B { fn tag(self) -> int { 2 } } multi fn f(a, b) -> int { 0 } method f(a: int, b: int) -> int { 1 } method f(a: P, b: P) -> int { 2 }"),
@@ -29,7 +29,7 @@ test_run!(
 
 // enum keys expand to the variant layouts: `q: Q` catches any variant while a
 // `Q::Len` arm only catches Len — variant arms don't over-match, enum arms do.
-// r[verify mimas.multi.keys]
+// r[verify lina.multi.keys]
 test_run!(
     enum_and_variant_keys,
     "enum Q { Len(int), Wid(int) } multi fn f(q) -> int { -1 } method f(q: Q::Len) -> int { 2 } method f(q: Q) -> int { 1 }",
@@ -40,7 +40,7 @@ test_run!(
 
 // overlapping but incomparable keys -- `(P, A)` and `(A, P)` both match
 // `(A, A)`, neither covers the other -- are a hard error at the later arm,
-// never silent ordering. r[verify mimas.multi.ambiguous]
+// never silent ordering. r[verify lina.multi.ambiguous]
 test_fail!(
     ambiguous_arms_rejected,
     r#"
@@ -54,7 +54,7 @@ test_fail!(
     "#,
 );
 
-// an arm an earlier arm already covers can never run. r[verify mimas.multi.dominated]
+// an arm an earlier arm already covers can never run. r[verify lina.multi.dominated]
 test_fail!(
     dominated_arm_rejected,
     r#"
@@ -70,7 +70,7 @@ test_fail!(
 
 // the host's `use "kit"` splice is text assembly: kit decls and page arms land
 // in one compilation, so a page's `method` sees the kit's `multi fn` and its
-// calls dispatch over both files' arms. r[verify mimas.multi.method]
+// calls dispatch over both files' arms. r[verify lina.multi.method]
 test_run!(
     use_spliced_multi_sees_both_sides,
     r#"

@@ -45,7 +45,7 @@ impl AssetLoader for MimasScriptLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["mim"]
+        &["lina", "mimas", "mim"]
     }
 }
 

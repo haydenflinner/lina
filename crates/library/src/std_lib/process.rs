@@ -5,8 +5,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use macros::{MimasEnum, MimasStruct, native};
-use vm::conversion::{MimasType, Raisable};
+use macros::{LinaEnum, LinaStruct, native};
+use vm::conversion::{LinaType, Raisable};
 use vm::{Ctx, RtErr, Val, api::Api};
 
 use super::path::Path;
@@ -50,7 +50,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// Construct with `SpawnOpts::new()` and chain `.cwd(...)`, `.env(...)`,
 /// `.detached(true)`, `.stdin("pipe"|"inherit"|"ignore")`,
 /// `.stdout("pipe"|"inherit"|"ignore")`, `.stderr("pipe"|"inherit"|"ignore")`.
-#[derive(Debug, Clone, MimasStruct)]
+#[derive(Debug, Clone, LinaStruct)]
 pub struct SpawnOpts {
     pub cwd: Option<String>,
     pub env: Option<HashMap<String, String>>,
@@ -74,7 +74,7 @@ impl Default for SpawnOpts {
 }
 
 /// Exit outcome of a spawned child process.
-#[derive(Debug, Clone, MimasStruct)]
+#[derive(Debug, Clone, LinaStruct)]
 pub struct ExitStatus {
     pub code: Option<i64>,
     pub signal: Option<String>,
@@ -84,13 +84,13 @@ pub struct ExitStatus {
 ///
 /// Use `.id` to correlate events returned by [`poll_events`], `.pid()` for the OS PID,
 /// `.kill(sig)`, `.try_wait()`, `.wait()`, `.write_stdin(s)`, and `.close_stdin()`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, MimasStruct)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, LinaStruct)]
 pub struct Child {
     pub id: i64,
 }
 
 /// Structured event emitted by [`poll_events`].
-#[derive(Debug, Clone, MimasEnum)]
+#[derive(Debug, Clone, LinaEnum)]
 pub enum ProcEvent {
     Stdout {
         id: i64,

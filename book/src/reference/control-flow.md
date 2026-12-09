@@ -2,7 +2,7 @@
 
 mimas's control-flow constructs -- `if`, `match`, and the loops -- are all **expressions**: each one evaluates to a value, not just steer execution. That property runs through everything in this section:
 
-```mimas
+```lina
 let label = if score >= 50 { "pass" } else { "fail" };
 
 let kind = match tag {

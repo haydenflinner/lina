@@ -126,7 +126,7 @@ fn for_body_falls_through() {
 
 // A const is its literal, and a use of the whole const builds a fresh value. A read
 // of one field needs none of that: it is the field's own initializer.
-// r[verify mimas.const.read]
+// r[verify lina.const.read]
 #[test]
 fn a_field_read_on_a_const_struct_builds_nothing() {
     let ops = compile_ops(
@@ -138,7 +138,7 @@ fn a_field_read_on_a_const_struct_builds_nothing() {
     );
 }
 
-// r[verify mimas.const.read]
+// r[verify lina.const.read]
 #[test]
 fn an_indexed_field_read_on_a_const_list_builds_nothing() {
     let ops = compile_ops(

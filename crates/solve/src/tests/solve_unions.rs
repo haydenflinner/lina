@@ -1,4 +1,4 @@
-// r[verify mimas.enum.variant-type]
+// r[verify lina.enum.variant-type]
 // A catch-all after variant arms binds the remaining variant types as a
 // union. When every member is a variant of the match enum, that union is
 // still a value of the enum itself.
@@ -116,7 +116,7 @@ test_success!(
 
 // Injection through a generic member binds that member's type argument. If
 // `Box<int>` did not pin `T` here, the result slot could bind `T` to `str`
-// and this incorrect call would pass. r[verify mimas.union.inject]
+// and this incorrect call would pass. r[verify lina.union.inject]
 test_fail!(
     union_injection_binds_generic_member_before_result,
     "struct Box<T> { v: T }

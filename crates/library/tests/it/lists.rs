@@ -1,5 +1,5 @@
 // Slicing, sorted copies, and dict keys and values.
-// r[verify mimas.slice] r[verify mimas.sorted] r[verify mimas.dict.keys]
+// r[verify lina.slice] r[verify lina.sorted] r[verify lina.dict.keys]
 
 test_run!(
     lists_slice_and_sort,
@@ -27,7 +27,7 @@ test_run!(
 
 // x07 (combo C16): `a ⋅ b` on two lists is the dot product; its unit is
 // the product of the item units; lists of two lengths are an error.
-// r[verify mimas.glyph.dot.list]
+// r[verify lina.glyph.dot.list]
 test_run!(
     dot_of_two_lists,
     "let a = [1.0, 2.0]\nlet b = [3.0, 4.0]",
@@ -36,7 +36,7 @@ test_run!(
     "a.dot(b)" => "11.0",
 );
 
-// r[verify mimas.glyph.dot.list]
+// r[verify lina.glyph.dot.list]
 #[test]
 fn dot_of_lists_keeps_units_and_lengths() {
     let src = "let a: [px] = [1.0px, 2.0px]\nlet bad = (a ⋅ a) + 1.0s\n";

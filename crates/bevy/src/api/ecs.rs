@@ -19,7 +19,7 @@ use crate::{
     writeback::HookScope,
 };
 use macros::native;
-use vm::{Ctx, RtErr, Ty, Val, api::Api, conversion::MimasType};
+use vm::{Ctx, RtErr, Ty, Val, api::Api, conversion::LinaType};
 
 /// Registers `bevy::Entity` and `bevy::ecs`. Has to run before the catalog (reflected types can
 /// have `Entity` fields).
@@ -200,7 +200,7 @@ pub(crate) fn install_message<T: Message + FromReflect + Typed>(api: &mut Api) {
                         .0
                         .read(&messages)
                         .map(|message| {
-                            Convert::to_mimas(ctx, T::type_info(), message)
+                            Convert::to_lina(ctx, T::type_info(), message)
                                 .expect("a value of a catalog type always converts")
                         })
                         .collect()

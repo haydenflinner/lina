@@ -1,7 +1,7 @@
 //! The failure rule and small gaps (L8).
 
 test_run!(
-    // r[verify mimas.str.parse-option]
+    // r[verify lina.str.parse-option]
     // `to_int`, `to_dec` and `to_float` on text agree: `null` for bad input
     text_parses_to_an_option,
     "\"12\".to_int()!" => "12",
@@ -13,14 +13,14 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.str.re-find]
+    // r[verify lina.str.re-find]
     regex_find_has_its_own_name,
     "\"x=1\".re_find(\"(\\\\w)=(\\\\d)\")!.len()" => "3",
     "\"x=1, y=2\".re_find_all(\"(\\\\w)=(\\\\d)\")!.len()" => "2",
 );
 
 test_run!(
-    // r[verify mimas.str.bytes]
+    // r[verify lina.str.bytes]
     text_to_bytes_and_back,
     "\"hé\".bytes()" => "[104, 195, 169]",
     "str::from_bytes(\"hé\".bytes())!" => "\"hé\"",
@@ -28,9 +28,9 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.list.filled]
-    // r[verify mimas.list.shuffled]
-    // r[verify mimas.dict.is-empty]
+    // r[verify lina.list.filled]
+    // r[verify lina.list.shuffled]
+    // r[verify lina.dict.is-empty]
     fill_shuffle_and_empty,
     "filled(3, 0)" => "[0, 0, 0]",
     "filled(0, 1).len()" => "0",

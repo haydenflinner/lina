@@ -2,7 +2,7 @@
 
 An enum is a named sum type: a value is exactly **one** of several variants. Each variant has its own shape and can carry data, either as a tuple of types, as named fields, or as nothing at all.
 
-```mimas
+```lina
 enum Shape {
     Circle(float),           // tuple variant
     Rectangle(float, float), // tuple variant
@@ -26,7 +26,7 @@ You can't make a bare `Shape()`. There's no such thing as an enum value that isn
 
 [`match`](../control-flow/match.md) is how you take an enum apart: each arm names a variant and binds its payload. Because the compiler knows the full variant list, it can check that you've covered them all.
 
-```mimas
+```lina
 fn area(s: Shape) -> float {
     match s {
         Shape::Circle(r) => 3.14159 * r * r,
@@ -41,7 +41,7 @@ fn area(s: Shape) -> float {
 
 Like structs, enums take `impl` blocks for associated items and methods. A method that dispatches on `self` is the idiomatic way to fold behavior into the type itself:
 
-```mimas
+```lina
 impl Shape {
     fn area(self) -> float {
         match self {

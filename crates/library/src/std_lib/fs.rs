@@ -30,7 +30,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// Returns the contents of the file at `path` as a string. Raises if the file can't be read, such
 /// as when it doesn't exist or isn't valid UTF-8.
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// let notes = fs::read("notes.txt")!;
@@ -48,14 +48,14 @@ fn read<'gc>(path: &str) -> Raisable<String> {
 /// `true`. The file is created if it doesn't exist, but the directory it goes in has to exist
 /// already (see [`make_dir`](#make_dir)). Raises if the file can't be written.
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// fs::write("scores.txt", "ada 3\nbob 5\n")!;
 /// ```
 #[native]
 #[effects(io)]
-// r[impl mimas.fs.unit-result]
+// r[impl lina.fs.unit-result]
 fn write<'gc>(path: &str, contents: &str) -> Raisable<()> {
     std::fs::write(path, contents).into()
 }
@@ -63,7 +63,7 @@ fn write<'gc>(path: &str, contents: &str) -> Raisable<()> {
 /// Deletes the file at `path` and returns `true`. Raises if it can't, including when `path` is a
 /// directory ([`remove_dir`](#remove_dir) deletes those).
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// fs::remove("scores.txt")!;
@@ -77,7 +77,7 @@ fn remove<'gc>(path: &str) -> Raisable<()> {
 /// Deletes the directory at `path` and everything inside it, then returns `true`. Raises if it
 /// can't, such as when the directory doesn't exist.
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// fs::remove_dir("saves")!;
@@ -92,7 +92,7 @@ fn remove_dir<'gc>(path: &str) -> Raisable<()> {
 /// `true`. A directory that already exists is left as it is. Raises if the directory can't be
 /// created.
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// fs::make_dir("saves/slot1")!;
@@ -108,7 +108,7 @@ fn make_dir<'gc>(path: &str) -> Raisable<()> {
 /// path starts with `path` itself, and their order depends on the operating system. Raises if the
 /// directory can't be read.
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// for entry in fs::list_dir("saves")! {
@@ -135,7 +135,7 @@ fn list_dir<'gc>(_ctx: Ctx<'gc>, path: &str) -> Raisable<Vec<String>> {
 /// itself. A directory's contents come right after it, and their order within the directory
 /// depends on the operating system. Raises if anything under `path` can't be read.
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// for path in fs::walk("assets")! {
@@ -162,7 +162,7 @@ fn walk<'gc>(_ctx: Ctx<'gc>, path: &str) -> Raisable<Vec<String>> {
 /// launched from. That isn't necessarily where the script is: `std::sys::file()` gives the
 /// script's own path.
 ///
-/// ```mimas
+/// ```lina
 /// use std::fs;
 ///
 /// print(fs::cwd()!); // /home/ada/projects/game

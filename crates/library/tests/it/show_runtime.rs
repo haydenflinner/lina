@@ -16,7 +16,7 @@ fn printed(src: &str) -> Vec<String> {
 
 const DOT: &str = "struct Dot { x: int }\nimpl Show for Dot { fn show(self) -> str { f\"dot {self.x}\" } }\n";
 
-// r[verify mimas.show.runtime]
+// r[verify lina.show.runtime]
 #[test]
 fn nested_values_print_through_show() {
     let src = format!(
@@ -31,7 +31,7 @@ fn nested_values_print_through_show() {
     );
 }
 
-// r[verify mimas.show.runtime]
+// r[verify lina.show.runtime]
 #[test]
 fn echoes_and_check_messages_use_show() {
     let src = format!("{DOT}[Dot {{ x: 1 }}]\ncheck [Dot {{ x: 1 }}] == [Dot {{ x: 2 }}]\n");
@@ -47,7 +47,7 @@ fn echoes_and_check_messages_use_show() {
 // A `show` that prints its own value gets the built-in form for it; one
 // that faults or runs past its op budget leaves the built-in form and a
 // note, and the run goes on.
-// r[verify mimas.show.runtime]
+// r[verify lina.show.runtime]
 #[test]
 fn a_show_that_recurses_faults_or_loops_falls_back() {
     let src = "struct Me { x: int }\nimpl Show for Me { fn show(self) -> str { f\"me{[self]}\" } }\n\
@@ -66,7 +66,7 @@ fn a_show_that_recurses_faults_or_loops_falls_back() {
 // Inside `impl Show for T`'s `show`, a `T` displays in its built-in form,
 // at compile time and at run time alike: `f"<{self}>"` decorates the
 // default text, `[self]` holds it, and another `T` is built-in too.
-// r[verify mimas.show.self]
+// r[verify lina.show.self]
 #[test]
 fn a_show_writes_its_own_type_built_in() {
     let src = "struct P { x: int }\nimpl Show for P { fn show(self) -> str { f\"<{self}>\" } }\n\

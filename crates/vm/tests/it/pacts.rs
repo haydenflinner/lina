@@ -270,7 +270,7 @@ test_vm!(
 );
 
 // -- bounded type params --------------------------------------------------------
-// r[verify mimas.generic.bound]
+// r[verify lina.generic.bound]
 // `<T: Pact>` dispatches at runtime over the pact's implementers, like a pact-typed
 // parameter does -- so one generic body serves every implementer.
 
@@ -318,7 +318,7 @@ test_vm!(
 );
 
 // a number on the left of `*` through an impl with its own type parameter
-// r[verify mimas.impl.generic]
+// r[verify lina.impl.generic]
 test_vm!(
     impl_own_param_on_the_left,
     "pact Scale<R> { type Out; fn mul(self, o: R) -> Out; }

@@ -20,7 +20,7 @@ fn let_value(src: &str) -> crate::Expr {
     l.right.clone()
 }
 
-// r[verify mimas.atom.literal]
+// r[verify lina.atom.literal]
 #[test]
 fn bare_atom() {
     let e = let_value("let x = #EmptyList;");
@@ -30,7 +30,7 @@ fn bare_atom() {
     assert_eq!(e.to_string(), "#EmptyList");
 }
 
-// r[verify mimas.atom.payload]
+// r[verify lina.atom.payload]
 #[test]
 fn positional_and_named_payloads() {
     let e = let_value("let x = #EmptyList(\"the list was empty\");");
@@ -50,13 +50,13 @@ fn positional_and_named_payloads() {
     assert!(matches!(&a.payload, AtomPayload::Named(f) if f.len() == 1));
 }
 
-// r[verify mimas.atom.payload]
+// r[verify lina.atom.payload]
 #[test]
 fn mixed_payload_is_an_error() {
     assert!(errs("let x = #P(1, line: 2);") > 0);
 }
 
-// r[verify mimas.atom.literal]
+// r[verify lina.atom.literal]
 #[test]
 fn atom_opens_a_statement_and_raises() {
     parse("#Done\n");
@@ -65,7 +65,7 @@ fn atom_opens_a_statement_and_raises() {
     parse("let xs = [#A, #B]; let s = f\"{#A}\";");
 }
 
-// r[verify mimas.atom.pattern]
+// r[verify lina.atom.pattern]
 #[test]
 fn atom_arms() {
     let ast = parse("let x = match e { #A => 1, #B(n) => n, #C { line } => line, #D | #E => 0, _ => 2 };");
@@ -86,7 +86,7 @@ fn atom_arms() {
     assert_eq!(kinds, ["atom", "atom()", "atom{}", "or", "_"]);
 }
 
-// r[verify mimas.atom.literal]
+// r[verify lina.atom.literal]
 // the `#` forms an atom must not take over
 #[test]
 fn section_comment_attribute_and_exact_literal_unchanged() {

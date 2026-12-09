@@ -14,7 +14,7 @@ fn printed(src: &str) -> Vec<String> {
 }
 
 // The C12 acceptance line: the three paths agree.
-// r[verify mimas.display.one]
+// r[verify lina.display.one]
 #[test]
 fn a_struct_shows_field_names_and_units_on_every_path() {
     let src = "struct M { w: px, n: str }\n\
@@ -28,7 +28,7 @@ fn a_struct_shows_field_names_and_units_on_every_path() {
 
 // d10, d13: a quantity keeps its unit in an f-string, in a list and in
 // a tuple; a stripped one (`to`) is a plain number.
-// r[verify mimas.display.one]
+// r[verify lina.display.one]
 #[test]
 fn units_survive_fstrings_lists_and_tuples() {
     let src = "let a = 2.0px\nlet t = 2s\n\
@@ -38,7 +38,7 @@ fn units_survive_fstrings_lists_and_tuples() {
 
 // g09, x14: a tuple prints in parentheses, through a generic and from a
 // dict walk; a one-item tuple keeps its comma.
-// r[verify mimas.display.one]
+// r[verify lina.display.one]
 #[test]
 fn tuples_print_in_parentheses() {
     let src = "fn swap<A, B>(t: (A, B)) -> (B, A) { (t.1, t.0) }\n\
@@ -49,7 +49,7 @@ fn tuples_print_in_parentheses() {
 }
 
 // Positional structs, enum variants and atoms read as they are written.
-// r[verify mimas.display.one]
+// r[verify lina.display.one]
 #[test]
 fn positional_forms_read_as_written() {
     let src = "enum Shape { Circle { r: float }, Square(int), Dot }\nstruct V(int, int)\n\
@@ -63,7 +63,7 @@ fn positional_forms_read_as_written() {
 
 // u05: a failing check names the struct's fields; a tuple check its
 // parentheses.
-// r[verify mimas.display.one]
+// r[verify lina.display.one]
 #[test]
 fn check_messages_use_the_same_renderer() {
     let mut vm = vm::Vm::compile(
@@ -78,7 +78,7 @@ fn check_messages_use_the_same_renderer() {
 }
 
 // A field's declared unit shows in the unit the page wrote.
-// r[verify mimas.display.one]
+// r[verify lina.display.one]
 #[test]
 fn a_field_shows_the_page_unit() {
     let src = "struct S { ws: [px], k: kW }\nprint(S { ws: [3.0px], k: 25kW })\n";
@@ -86,7 +86,7 @@ fn a_field_shows_the_page_unit() {
 }
 
 // A tuple field shows each slot's unit, named or positional.
-// r[verify mimas.display.one]
+// r[verify lina.display.one]
 #[test]
 fn a_tuple_field_shows_each_slots_unit() {
     let src = "struct T { p: (px, px), q: (px, s, str), n: int }\n\
@@ -100,7 +100,7 @@ fn a_tuple_field_shows_each_slots_unit() {
 
 // Host request 8: `q.to_int()` keeps the unit, as `round` and `floor` do,
 // and an `int` quantity shows its number, not 0.
-// r[verify mimas.unit.int-shown]
+// r[verify lina.unit.int-shown]
 #[test]
 fn an_int_quantity_shows_its_number() {
     let src = "let a = 1600.0spx\nlet t = 2.0s\n\
@@ -111,7 +111,7 @@ fn an_int_quantity_shows_its_number() {
 
 // A native generic hands its argument's unit to the display: a coverage
 // probe around a quantity must not change what the page prints.
-// r[verify mimas.unit.generic-native]
+// r[verify lina.unit.generic-native]
 #[test]
 fn a_native_generic_keeps_the_unit_shown() {
     let src = "unit elixir;\nlet e = deep_clone(3.0elixir)\nprint(e)\nprint(f\"{deep_clone(3.0elixir)}\")\nprint(deep_clone([1.0px]))\n";

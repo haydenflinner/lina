@@ -6,7 +6,7 @@
 //! has to exist first.
 //!
 //! Pipeline: `Inspect` (generic, name-labeled reflection of *any* mimas value -- see
-//! `mimas::vm::Inspect`) is parsed into [`Shape`] (this module's own typed tree, understanding
+//! `lina::vm::Inspect`) is parsed into [`Shape`] (this module's own typed tree, understanding
 //! only `img`'s specific variants) by matching on `Inspect::Instance`'s `type_name` -- enum
 //! variants report qualified names ("Image::Circle", not "Circle"), confirmed via
 //! `crates/vm/tests/it/img_inspect.rs`. From there it's a conventional two-pass layout: [`measure`]
@@ -31,7 +31,7 @@ use bevy::utils::default;
 use bevy_immediate::Imm;
 use bevy_immediate::ui::{CapsUi, text::ImmUiText};
 
-use mimas::vm::{Inspect, SceneResult};
+use lina::vm::{Inspect, SceneResult};
 
 use crate::theme;
 
@@ -67,7 +67,7 @@ impl SceneView {
     /// Re-extracts the popup's contents for the currently hovered identifier (see
     /// [`SceneView::hovered`]), if `(generation, steps, identifier)` has changed since the last
     /// call; otherwise a no-op. Call once per frame before [`render_popup`].
-    pub(crate) fn refresh(&mut self, vm: &mut mimas::vm::Vm, generation: u64, steps: u64) {
+    pub(crate) fn refresh(&mut self, vm: &mut lina::vm::Vm, generation: u64, steps: u64) {
         let Some(name) = self.hovered.clone() else {
             self.shape = None;
             self.error = None;

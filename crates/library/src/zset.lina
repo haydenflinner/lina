@@ -3,7 +3,7 @@
 // pact live in `group.mim`; this file makes a table with weights one of
 // the pact's groups, so a stream of Z-set tables runs the same stream
 // operators as a stream of numbers.
-// r[impl mimas.query.zset.stream]
+// r[impl lina.query.zset.stream]
 
 use std::polars::DataFrame;
 
@@ -11,7 +11,7 @@ use std::polars::DataFrame;
 /// with the same columns, `x - x`. A table's `+`, `-` and `-x` are built in
 /// and answer the pact's members. A plain table has no weights, so `+` on
 /// one is the error that says to lift it with `query z { t }`.
-/// r[impl mimas.group.pact]
+/// r[impl lina.group.pact]
 impl Add for DataFrame { type Out = DataFrame; }
 impl Sub for DataFrame { type Out = DataFrame; }
 impl Neg for DataFrame { type Out = DataFrame; }
@@ -39,7 +39,7 @@ impl DataFrame {
 /// A tally as a Z-set table: the items in a column named `col`, at their
 /// weights. The conversion is written out, since a tally lives in the VM
 /// and a table in polars.
-/// r[impl mimas.group.tally.table]
+/// r[impl lina.group.tally.table]
 fn tally_table<T>(t: Tally<T>, col: str) -> DataFrame {
     let plain = __table_col(__table_col(__table_new(), col, t.items()), "w", t.pairs().map(|p: (T, int)| p.1));
     query z { plain }
@@ -48,7 +48,7 @@ fn tally_table<T>(t: Tally<T>, col: str) -> DataFrame {
 /// `a ≈ b` on two weighted tables: the same rows, each weight equal to its
 /// partner's within float rounding, the rule `float`'s `≈` uses. `==` on
 /// weighted tables compares the weights exactly.
-/// r[impl mimas.query.zset.approx]
+/// r[impl lina.query.zset.approx]
 impl Approx for DataFrame {
     fn approx(self, o: DataFrame) -> bool { __z_approx(self, o) }
 }

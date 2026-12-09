@@ -74,8 +74,8 @@ impl Parser<'_> {
         }
     }
 
-    // r[impl mimas.sub.decl]
-    // r[impl mimas.sub.arms]
+    // r[impl lina.sub.decl]
+    // r[impl lina.sub.arms]
     pub(super) fn accessor_items(&mut self, member: bool, public: bool) -> Vec<Item> {
         let header = self.next;
         let start = self.next_start();
@@ -207,7 +207,7 @@ impl Parser<'_> {
         items
     }
 
-    // r[impl mimas.generator.member]
+    // r[impl lina.generator.member]
     /// A named member subscript with a plain (non-arm) body: a lazy pull
     /// iterator over the receiver. `subscript live() -> T { yield v; }` in an
     /// impl lowers to the `get` slot of the subscript's method table —
@@ -246,7 +246,7 @@ impl Parser<'_> {
         self.generator_type = saved;
         self.generator_place = saved_place;
         // `yield &e` bodies produce `() -> __Place<T>?` -- see the free
-        // form's `generator_subscript_item`. r[impl mimas.generator.place]
+        // form's `generator_subscript_item`. r[impl lina.generator.place]
         let element = if place {
             Annotation::Applied(vec![self.ident_at("__Place", start)], vec![element])
         } else {

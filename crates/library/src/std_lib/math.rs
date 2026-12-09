@@ -3,13 +3,13 @@ use shared::{Literal, Ty};
 use vm::{
     BinOp, Ctx, Rad, RtErr, RtResult, UnaryOp, Val,
     api::Api,
-    conversion::MimasType,
+    conversion::LinaType,
     glam::{DQuat, DVec2, DVec3},
 };
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::math");
-    // r[impl mimas.unit.trig]
+    // r[impl lina.unit.trig]
     m.constant_dim(
         "PI",
         Ty::Float,
@@ -39,13 +39,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("length", vec2_length);
     api.add_method_named("normalize", vec2_normalize);
     // the game kit's short names, the same functions, so one `Vec2` serves
-    // both (r[impl mimas.math.vec2-names])
+    // both (r[impl lina.math.vec2-names])
     api.add_method_named("len", vec2_length);
     api.add_method_named("norm", vec2_normalize);
     api.add_method_named("dist", vec2_distance);
     api.add_method_named("scale", vec2_scale);
     api.add_method_named("neg", vec2_neg);
-    // r[impl mimas.math.vec-ops] `+ - * /` are component-wise between two
+    // r[impl lina.math.vec-ops] `+ - * /` are component-wise between two
     // vectors and broadcast a scalar on either side, `-v` negates: the game
     // kit's, GLSL's and glam's rules. `dot` stays a method and `cmul` the
     // complex multiply.
@@ -115,10 +115,10 @@ fn apply(op: BinOp, a: f64, b: f64) -> Option<f64> {
 macro_rules! vec_ops {
     ($bin:ident, $un:ident, $V:ident, ($($f:ident),+)) => {
         /// Infix `v <op> v` (component-wise), `v <op> s` and `s <op> v`
-        /// (the scalar broadcast) for `+ - * /` (r[impl mimas.math.vec-ops]).
+        /// (the scalar broadcast) for `+ - * /` (r[impl lina.math.vec-ops]).
         fn $bin<'gc>(ctx: Ctx<'gc>, a: Val<'gc>, b: Val<'gc>, op: BinOp) -> RtResult<Val<'gc>> {
-            let va = <$V as MimasType>::from_value(ctx, a).ok();
-            let vb = <$V as MimasType>::from_value(ctx, b).ok();
+            let va = <$V as LinaType>::from_value(ctx, a).ok();
+            let vb = <$V as LinaType>::from_value(ctx, b).ok();
             let bad = || RtErr::invalid_bin(a, op, b);
             let out = match (va, vb, scalar(a), scalar(b)) {
                 (Some(x), Some(y), _, _) => $V::new($(apply(op, x.$f, y.$f).ok_or_else(bad)?),+),
@@ -131,7 +131,7 @@ macro_rules! vec_ops {
 
         /// `-v` and `+v`.
         fn $un<'gc>(ctx: Ctx<'gc>, a: Val<'gc>, op: UnaryOp) -> RtResult<Val<'gc>> {
-            let Ok(v) = <$V as MimasType>::from_value(ctx, a) else {
+            let Ok(v) = <$V as LinaType>::from_value(ctx, a) else {
                 return Err(RtErr::InvalidUnaryOperand);
             };
             let out = match op {
@@ -150,7 +150,7 @@ vec_ops!(vec3_bin, vec3_un, DVec3, (x, y, z));
 /// Creates a vector from its `x` and `y` components. A struct literal such as
 /// `Vec2 { x = 3.0, y = 4.0 }` does the same.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let v = Vec2::new(3.0, 4.0);
@@ -164,7 +164,7 @@ fn vec2_new(x: f64, y: f64) -> DVec2 {
 /// Creates a vector of length `1.0` pointing at `angle`, measured from the positive
 /// x axis toward the positive y axis. Its components are the angle's cosine and sine.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let right = Vec2::from_angle(0.0rad);
@@ -177,7 +177,7 @@ fn vec2_from_angle(angle: Rad) -> DVec2 {
 
 /// Returns the vector's straight-line length, `sqrt(x * x + y * y)`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let d = Vec2::new(3.0, 4.0).length(); // 5.0
@@ -189,7 +189,7 @@ fn vec2_length(v: DVec2) -> f64 {
 
 /// Returns the vector scaled to length `1.0`, keeping its direction. A zero vector stays zero.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let u = Vec2::new(3.0, 4.0).normalize();
@@ -202,7 +202,7 @@ fn vec2_normalize(v: DVec2) -> DVec2 {
 
 /// Returns the vector with both components multiplied by `by`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let half = Vec2::new(3.0, 4.0).scale(0.5);
@@ -215,7 +215,7 @@ fn vec2_scale(v: DVec2, by: f64) -> DVec2 {
 
 /// `-v` — the unary `-` operator's method.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let backwards = -Vec2::new(1.0, 0.0); // Vec2(-1, 0)
@@ -227,7 +227,7 @@ fn vec2_neg(v: DVec2) -> DVec2 {
 
 /// `Vec3`'s `*` — `v * s` and `s * v` (`rmul`) both land here.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// let dbl = Vec3 { x = 1.0, y = 0.0, z = 2.0 } * 2.0;
@@ -239,7 +239,7 @@ fn vec3_scale(v: DVec3, by: f64) -> DVec3 {
 
 /// `Vec3`'s unary `-`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// let down = -Vec3 { x = 0.0, y = 0.0, z = 1.0 };
@@ -252,7 +252,7 @@ fn vec3_neg(v: DVec3) -> DVec3 {
 /// Returns the dot product, `x * other.x + y * other.y`. For two vectors of length `1.0` it's the
 /// cosine of the angle between them, and a result of `0.0` means they're perpendicular.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let a = Vec2::new(3.0, 4.0).dot(Vec2::new(1.0, 0.0)); // 3.0
@@ -264,7 +264,7 @@ fn vec2_dot(v: DVec2, other: DVec2) -> f64 {
 
 /// Returns the straight-line distance between the two points.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let d = Vec2::new(0.0, 0.0).distance(Vec2::new(3.0, 4.0)); // 5.0
@@ -279,7 +279,7 @@ fn vec2_distance(v: DVec2, other: DVec2) -> f64 {
 /// `v.angle().to("deg")` reads it in degrees. `arg` is the same method under its
 /// complex name; `Vec2::from_angle` goes the other way.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let a = Vec2::new(1.0, 0.0).angle(); // 0.0rad
@@ -293,7 +293,7 @@ fn vec2_angle(v: DVec2) -> Rad {
 /// midpoint. `t` isn't limited to `0.0` through `1.0`: `1.5` goes past `other` by half the
 /// distance again.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let start = Vec2::new(0.0, 0.0);
@@ -308,7 +308,7 @@ fn vec2_lerp(v: DVec2, other: DVec2, t: f64) -> DVec2 {
 
 /// Returns the vector's straight-line length, `sqrt(x * x + y * y + z * z)`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// let d = Vec3 { x = 2.0, y = 3.0, z = 6.0 }.length(); // 7.0
@@ -320,7 +320,7 @@ fn vec3_length(v: DVec3) -> f64 {
 
 /// Returns the vector scaled to length `1.0`, keeping its direction. A zero vector stays zero.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// let u = Vec3 { x = 0.0, y = 0.0, z = 5.0 }.normalize();
@@ -333,7 +333,7 @@ fn vec3_normalize(v: DVec3) -> DVec3 {
 
 /// Creates a rotation of `angle` around the x axis.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let pitch = Quat::from_rotation_x(15deg);
@@ -345,7 +345,7 @@ fn quat_from_rotation_x(angle: Rad) -> DQuat {
 
 /// Creates a rotation of `angle` around the y axis.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let yaw = Quat::from_rotation_y(0.25turn);
@@ -358,7 +358,7 @@ fn quat_from_rotation_y(angle: Rad) -> DQuat {
 /// Creates a rotation of `angle` around the z axis. For 2D work, this is a turn within the x-y
 /// plane.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let quarter_turn = Quat::from_rotation_z(90deg);
@@ -370,7 +370,7 @@ fn quat_from_rotation_z(angle: Rad) -> DQuat {
 
 /// Creates a rotation of `angle` around `axis` (which needn't be unit — it's normalized).
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::{Quat, Vec3};
 ///
 /// let flip = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.5turn);
@@ -382,7 +382,7 @@ fn quat_from_axis_angle(axis: DVec3, angle: Rad) -> DQuat {
 
 /// Returns the rotation turned a further `angle` around its own z axis.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let facing = Quat::from_rotation_z(0.0rad);
@@ -395,7 +395,7 @@ fn quat_rotate_z(q: DQuat, angle: Rad) -> DQuat {
 
 /// `q * other` — the `*` operator: rotations compose, `q * r` being `r`'s turn then `q`'s.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let both = Quat::from_rotation_z(30deg) * Quat::from_rotation_z(60deg);
@@ -409,7 +409,7 @@ fn quat_mul(q: DQuat, other: DQuat) -> DQuat {
 /// Returns the quaternion with its imaginary part negated — for a unit quaternion, the
 /// rotation that undoes it.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let back = Quat::from_rotation_z(30deg).conj();
@@ -421,7 +421,7 @@ fn quat_conj(q: DQuat) -> DQuat {
 
 /// Returns the multiplicative inverse — for a unit quaternion, the same as `conj`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let eye = Quat::from_rotation_z(30deg) * Quat::from_rotation_z(30deg).inverse();
@@ -434,7 +434,7 @@ fn quat_inverse(q: DQuat) -> DQuat {
 /// Returns the rotation `t` of the way from `q` to `other` along the shortest arc —
 /// the smooth way to animate a turn.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// let mid = Quat::from_rotation_z(0.0rad).slerp(Quat::from_rotation_z(90deg), 0.5);
@@ -447,7 +447,7 @@ fn quat_slerp(q: DQuat, other: DQuat, t: f64) -> DQuat {
 
 /// Returns the rotation's angle — the `to("deg")`-able quantity the turn amounts to.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Quat;
 ///
 /// check (Quat::from_rotation_z(90deg).angle().to("deg") - 90.0).abs() < 0.001;
@@ -459,7 +459,7 @@ fn quat_angle(q: DQuat) -> Rad {
 
 /// Returns the axis the rotation turns around; the identity rotation's axis is arbitrary.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::{Quat, Vec3};
 ///
 /// check (Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 30deg).axis().z - 1.0).abs() < 0.001;
@@ -471,7 +471,7 @@ fn quat_axis(q: DQuat) -> DVec3 {
 
 /// Returns `v` rotated by this quaternion — the way a facing turns a point.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::{Quat, Vec3};
 ///
 /// let east = Quat::from_rotation_z(90deg).rotate(Vec3::new(1.0, 0.0, 0.0));
@@ -487,7 +487,7 @@ fn quat_rotate_vec3(q: DQuat, v: DVec3) -> DVec3 {
 /// Creates a vector from its `x`, `y` and `z` components. A struct literal such as
 /// `Vec3 { x = 3.0, y = 4.0, z = 0.0 }` does the same.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// let v = Vec3::new(1.0, 2.0, 3.0);
@@ -499,7 +499,7 @@ fn vec3_new(x: f64, y: f64, z: f64) -> DVec3 {
 
 /// Returns the dot product. For two unit vectors it's the cosine of the angle between them.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// check Vec3::new(1.0, 0.0, 0.0).dot(Vec3::new(0.0, 1.0, 0.0)) == 0.0;
@@ -512,7 +512,7 @@ fn vec3_dot(v: DVec3, other: DVec3) -> f64 {
 /// Returns the cross product — a vector perpendicular to both, with the area of the
 /// parallelogram they span as its length.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// check Vec3::new(1.0, 0.0, 0.0).cross(Vec3::new(0.0, 1.0, 0.0)).z == 1.0;
@@ -524,7 +524,7 @@ fn vec3_cross(v: DVec3, other: DVec3) -> DVec3 {
 
 /// Returns the straight-line distance between the two points.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// check Vec3::new(0.0, 0.0, 0.0).distance(Vec3::new(2.0, 3.0, 6.0)) == 7.0;
@@ -536,7 +536,7 @@ fn vec3_distance(v: DVec3, other: DVec3) -> f64 {
 
 /// Returns the angle between the two vectors, between `0.0rad` and `0.5turn`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// check (Vec3::new(1.0, 0.0, 0.0).angle(Vec3::new(0.0, 1.0, 0.0)).to("deg") - 90.0).abs() < 0.001;
@@ -548,7 +548,7 @@ fn vec3_angle(v: DVec3, other: DVec3) -> Rad {
 
 /// Returns the point `t` of the way from `v` to `other`; `t` isn't limited to `0.0`..`1.0`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec3;
 ///
 /// check Vec3::new(0.0, 0.0, 0.0).lerp(Vec3::new(4.0, 8.0, 0.0), 0.25).y == 2.0;
@@ -564,7 +564,7 @@ fn vec3_lerp(v: DVec3, other: DVec3, t: f64) -> DVec3 {
 /// the product has `a`'s angle added to `b`'s and `a`'s length times `b`'s. Read
 /// geometrically it is `b` rotated by `a`'s angle and scaled by `a`'s length.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// // i squared is -1: (0,1) * (0,1) is (-1,0).
@@ -577,7 +577,7 @@ fn vec2_cmul(v: DVec2, other: DVec2) -> DVec2 {
 
 /// The complex conjugate — `(x, -y)`, the vector mirrored across the x axis.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// check Vec2::new(3.0, 4.0).conj().y == -4.0;
@@ -589,7 +589,7 @@ fn vec2_conj(v: DVec2) -> DVec2 {
 
 /// Creates the complex number `r` at `angle` — `Vec2::from_angle(angle) * r`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::Vec2;
 ///
 /// let v = Vec2::from_polar(2.0, 90deg);
@@ -603,7 +603,7 @@ fn vec2_from_polar(r: f64, angle: Rad) -> DVec2 {
 /// The complex exponential: `(x, y).exp()` is `e^x` at angle `y` — where the
 /// `x` component scales the length and `y` is the angle in radians.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::{PI, Vec2};
 ///
 /// // e to the i pi is -1, give or take float noise:

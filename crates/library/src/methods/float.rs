@@ -99,7 +99,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 #[native]
 /// Whether the number is `NAN`. The only reliable test: `NAN == NAN` is `false`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = float::NAN.is_nan(); // true
 /// let b = 1.0.is_nan();        // false
 /// ```
@@ -110,7 +110,7 @@ fn is_nan(n: f64) -> bool {
 #[native]
 /// Whether the number is neither infinite nor `NAN`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.0e300.is_finite();    // true
 /// let b = float::INF.is_finite(); // false
 /// ```
@@ -121,7 +121,7 @@ fn is_finite(n: f64) -> bool {
 #[native]
 /// Whether the number is `INF` or `NEG_INF`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = (1.0 / 0.0).is_infinite(); // true
 /// let b = float::NAN.is_infinite();  // false
 /// ```
@@ -133,7 +133,7 @@ fn is_infinite(n: f64) -> bool {
 /// Returns the number moved into the range from `low` to `high`, inclusive. A number already in
 /// the range comes back unchanged.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.5.clamp(0.0, 1.0);    // 1.0
 /// let b = (-0.2).clamp(0.0, 1.0); // 0.0
 /// ```
@@ -149,7 +149,7 @@ fn clamp(n: f64, low: f64, high: f64) -> Result<f64, RtErr> {
 /// Returns the sign of the number as `1.0` or `-1.0`. Zero counts as positive (`0.0.signum()` is
 /// `1.0`), unless it's `-0.0`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = (-3.2).signum(); // -1.0
 /// let b = 5.0.signum();    // 1.0
 /// ```
@@ -160,7 +160,7 @@ fn signum(n: f64) -> f64 {
 #[native]
 /// Returns the sine of an angle in radians. To work in degrees, multiply by `PI / 180.0` first.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::PI;
 ///
 /// let a = (PI / 2.0).sin();          // 1.0
@@ -173,7 +173,7 @@ fn sin(radians: f64) -> f64 {
 #[native]
 /// Returns the cosine of an angle in radians.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::PI;
 ///
 /// let a = PI.cos(); // -1.0
@@ -185,7 +185,7 @@ fn cos(radians: f64) -> f64 {
 #[native]
 /// Returns the tangent of an angle in radians.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 0.0.tan(); // 0.0
 /// ```
 fn tan(radians: f64) -> f64 {
@@ -196,7 +196,7 @@ fn tan(radians: f64) -> f64 {
 /// Returns the arcsine in radians, between `-PI / 2.0` and `PI / 2.0`. A number outside `-1.0` to
 /// `1.0` gives `NaN`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.0.asin(); // 1.5707963267948966 (PI / 2.0)
 /// ```
 fn asin(n: f64) -> f64 {
@@ -207,7 +207,7 @@ fn asin(n: f64) -> f64 {
 /// Returns the arccosine in radians, between `0.0` and `PI`. A number outside `-1.0` to `1.0`
 /// gives `NaN`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.0.acos(); // 0.0
 /// ```
 fn acos(n: f64) -> f64 {
@@ -218,7 +218,7 @@ fn acos(n: f64) -> f64 {
 /// Returns the arctangent in radians, between `-PI / 2.0` and `PI / 2.0`. To get an angle from a
 /// point or direction, [`atan2`](#atan2) is usually the better choice.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.0.atan(); // 0.7853981633974483 (PI / 4.0)
 /// ```
 fn atan(n: f64) -> f64 {
@@ -233,7 +233,7 @@ fn atan(n: f64) -> f64 {
 /// an `x` of `0.0` is fine. `angle_to` is the same call — `dy.angle_to(dx)` reads "the angle of
 /// the (x, y) vector".
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.0.atan2(1.0);   // 0.7853981633974483 (PI / 4.0)
 /// let b = 1.0.atan2(-1.0);  // 2.356194490192345 (3.0 * PI / 4.0)
 /// let c = 1.0.angle_to(1.0); // 0.7853981633974483 (PI / 4.0)
@@ -245,7 +245,7 @@ fn atan2(y: f64, x: f64) -> f64 {
 #[native]
 /// Returns the number raised to the power `exponent`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 2.0.pow(10.0); // 1024.0
 /// let b = 9.0.pow(0.5);  // 3.0
 /// ```
@@ -257,7 +257,7 @@ fn pow(n: f64, exponent: f64) -> f64 {
 /// Returns the hyperbolic tangent of the number — the smooth clamp to `-1.0..1.0` a steering
 /// or throttle controller wants.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 0.0.tanh();     // 0.0
 /// let b = 20.0.tanh();    // 1.0
 /// ```
@@ -268,7 +268,7 @@ fn tanh(n: f64) -> f64 {
 #[native]
 /// Returns the hyperbolic sine of the number.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 0.0.sinh(); // 0.0
 /// ```
 fn sinh(n: f64) -> f64 {
@@ -278,7 +278,7 @@ fn sinh(n: f64) -> f64 {
 #[native]
 /// Returns the hyperbolic cosine of the number.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 0.0.cosh(); // 1.0
 /// ```
 fn cosh(n: f64) -> f64 {
@@ -288,7 +288,7 @@ fn cosh(n: f64) -> f64 {
 #[native]
 /// Returns `E` raised to the power of the number.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.0.exp(); // 2.718281828459045
 /// ```
 fn exp(n: f64) -> f64 {
@@ -299,7 +299,7 @@ fn exp(n: f64) -> f64 {
 /// Returns the natural logarithm (base `E`). `0.0` gives negative infinity, and a negative number
 /// gives `NaN`.
 ///
-/// ```mimas
+/// ```lina
 /// use std::math::E;
 ///
 /// let a = E.ln();   // 1.0
@@ -312,7 +312,7 @@ fn ln(n: f64) -> f64 {
 #[native]
 /// Returns the largest whole number less than or equal to the number, as a `float`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 2.7.floor();    // 2.0
 /// let b = (-2.7).floor(); // -3.0
 /// ```
@@ -324,7 +324,7 @@ fn floor(n: f64) -> f64 {
 /// Returns the nearest whole number, as a `float`. A number exactly halfway between two whole
 /// numbers rounds away from zero.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 2.4.round();    // 2.0
 /// let b = 2.5.round();    // 3.0
 /// let c = (-2.5).round(); // -3.0
@@ -336,7 +336,7 @@ fn round(n: f64) -> f64 {
 #[native]
 /// Returns the smallest whole number greater than or equal to the number, as a `float`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 2.2.ceil();    // 3.0
 /// let b = (-2.2).ceil(); // -2.0
 /// ```
@@ -348,7 +348,7 @@ fn ceil(n: f64) -> f64 {
 /// Returns the number as an `int`, dropping anything after the decimal point. Round first with
 /// [`round`](#round) to get the nearest `int` instead.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 2.9.to_int();         // 2
 /// let b = (-2.9).to_int();      // -2
 /// let c = 2.9.round().to_int(); // 3
@@ -399,7 +399,7 @@ vm::inventory::submit! {
 #[native]
 /// Returns the absolute value.
 ///
-/// ```mimas
+/// ```lina
 /// let a = (-1.5).abs(); // 1.5
 /// ```
 fn abs(n: f64) -> f64 {
@@ -409,7 +409,7 @@ fn abs(n: f64) -> f64 {
 #[native]
 /// Returns the larger of the number and `other`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.5.max(2.5); // 2.5
 /// ```
 fn max(a: f64, b: f64) -> f64 {
@@ -419,7 +419,7 @@ fn max(a: f64, b: f64) -> f64 {
 #[native]
 /// Returns the smaller of the number and `other`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 1.5.min(2.5); // 1.5
 /// ```
 fn min(a: f64, b: f64) -> f64 {
@@ -429,7 +429,7 @@ fn min(a: f64, b: f64) -> f64 {
 #[native]
 /// Returns the square root. A negative number gives `NaN`.
 ///
-/// ```mimas
+/// ```lina
 /// let a = 9.0.sqrt(); // 3.0
 /// ```
 fn sqrt(n: f64) -> f64 {
@@ -440,7 +440,7 @@ fn sqrt(n: f64) -> f64 {
 /// Returns the length of the hypotenuse of a right triangle with legs `a` and `b`,
 /// `sqrt(a * a + b * b)`, computed without overflowing when the legs are huge.
 ///
-/// ```mimas
+/// ```lina
 /// let diagonal = 3.0.hypot(4.0); // 5.0
 /// ```
 fn hypot(a: f64, b: f64) -> f64 {
@@ -452,7 +452,7 @@ fn hypot(a: f64, b: f64) -> f64 {
 /// digit is rounded, with a tie going to the even digit (`2.5.format(0)` is `"2"`, but
 /// `3.5.format(0)` is `"4"`).
 ///
-/// ```mimas
+/// ```lina
 /// let a = 3.14159.format(2); // "3.14"
 /// let b = 2.0.format(3);     // "2.000"
 /// ```
@@ -473,7 +473,7 @@ fn format(n: f64, places: usize) -> Result<String, RtErr> {
 /// corners. It is what `print` and `"{x}"` show. For a fixed number of decimal places, use
 /// [`format`](#format).
 ///
-/// ```mimas
+/// ```lina
 /// let a = 0.1.to_str();         // "0.1"
 /// let b = 2.0.to_str();         // "2.0"
 /// let c = (0.1 + 0.2).to_str(); // "0.30000000000000004"
@@ -488,7 +488,7 @@ fn to_str(n: f64) -> String {
 ///
 /// `len` must be greater than `0.0`.
 ///
-/// ```mimas
+/// ```lina
 /// if float::random(1.0) < 0.25 {
 ///     print("a one in four chance");
 /// }

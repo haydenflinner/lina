@@ -1,6 +1,6 @@
 use crate::{
     Instance, Val,
-    conversion::{MimasType, TypeError},
+    conversion::{LinaType, TypeError},
     heap::Ctx,
 };
 use api::{ApiAdtKind, ApiVariantFields, Registry};
@@ -21,19 +21,19 @@ pub struct ApiVariantShape {
     pub fields: ApiVariantFields,
 }
 
-pub trait MimasAdt: 'static {
+pub trait LinaAdt: 'static {
     fn descriptor(reg: &Registry) -> ApiAdtDescriptor;
 }
 
 /// Registration view of a `T` receiver that keeps the gc instance handle instead of converting
-/// eagerly -- what `#[mimas] impl` uses for `&mut self` methods. `load` copies the fields out
+/// eagerly -- what `#[lina] impl` uses for `&mut self` methods. `load` copies the fields out
 /// into a `T`, `store` writes them back into the *same* instance, so mutations are visible to
 /// mimas code and aliases of the instance.
 pub struct InstanceOf<'gc, T>(pub Instance<'gc>, PhantomData<T>);
 
-impl<'gc, T: MimasType<'gc>> MimasType<'gc> for InstanceOf<'gc, T> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
-        T::mimas_ty(reg)
+impl<'gc, T: LinaType<'gc>> LinaType<'gc> for InstanceOf<'gc, T> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        T::lina_ty(reg)
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         match v {
@@ -49,7 +49,7 @@ impl<'gc, T: MimasType<'gc>> MimasType<'gc> for InstanceOf<'gc, T> {
     }
 }
 
-impl<'gc, T: MimasType<'gc>> InstanceOf<'gc, T> {
+impl<'gc, T: LinaType<'gc>> InstanceOf<'gc, T> {
     /// Wrap an already-built instance handle -- for natives that construct the
     /// `Instance` themselves (e.g. `iso`'s opaque callable-pair layout).
     pub fn new(inst: Instance<'gc>) -> Self {

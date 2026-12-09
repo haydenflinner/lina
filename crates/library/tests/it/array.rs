@@ -826,7 +826,7 @@ test_fail!(
 );
 test_fail!(zip_rejects_non_array, "let _ = [1, 2].zip(5);");
 
-// r[verify mimas.array.comprehension]
+// r[verify lina.array.comprehension]
 test_run!(
     comprehension_maps,
     "let xs = [1, 2, 3, 4];",

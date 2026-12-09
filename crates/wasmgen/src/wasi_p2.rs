@@ -11,7 +11,7 @@
 //!    `wasi:http/incoming-handler@0.2.0#handle` adapter trampoline.
 //! 3. A `wasmparser`-validated WebAssembly Component Model binary wrapping the core
 //!    module and lifting its exports into Component Model typed functions/instances.
-// r[impl mimas.wasm.wasi-p2]
+// r[impl lina.wasm.wasi-p2]
 
 use std::collections::HashMap;
 
@@ -132,7 +132,7 @@ fn wty_to_valtype(ty: WTy) -> ValType {
 
 /// Emit a WASI Preview 2 Component Model binary, adapted core WASM module, and WIT
 /// definition from a compiled Mimas [`Program`] and [`Ir`].
-// r[impl mimas.wasm.wasi-p2]
+// r[impl lina.wasm.wasi-p2]
 pub fn emit_wasi_p2(
     program: &Program,
     ir: &Ir,

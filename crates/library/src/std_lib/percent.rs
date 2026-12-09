@@ -9,14 +9,14 @@
 //! - `100 ± 10%` and `let t = 10%; 100 ± t` both produce `90..110`
 //! - `100 + 10%` and `50% < 4` are compile-time errors (no silent `100.1` or `0.5 < 4`).
 
-use macros::{MimasStruct, native};
-use vm::conversion::MimasType;
+use macros::{LinaStruct, native};
+use vm::conversion::LinaType;
 use vm::{BinOp, Ctx, RtErr, RtResult, UnaryOp, Val, api::Api};
 
 use super::interval::Interval;
 
-/// r[impl mimas.num.percent]
-#[derive(Debug, Clone, Copy, MimasStruct)]
+/// r[impl lina.num.percent]
+#[derive(Debug, Clone, Copy, LinaStruct)]
 pub struct Percent {
     /// Percentage points: `10%` has `value == 10.0` (ratio `0.1`).
     pub value: f64,

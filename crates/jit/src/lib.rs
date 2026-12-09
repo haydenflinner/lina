@@ -9,7 +9,7 @@
 //!
 //! ```ignore
 //! let (program, sources) = Vm::compile_parts(files, std_install)?;
-//! let jit = mimas_jit::compile(&program)?;          // native code for every chunk
+//! let jit = lina_jit::compile(&program)?;          // native code for every chunk
 //! vm.load_prebuilt(program, sources, std_install);
 //! vm.install_bc(jit.bodies());
 //! vm.run()
@@ -319,7 +319,7 @@ fn module_with_helpers(
     // cranelift's default verifier on costs a fifth to a quarter of every
     // small-body compile in the tiering lane. It can be re-enabled when
     // changing the emitter.
-    let verify = std::env::var("MIMAS_JIT_ENABLE_VERIFIER").is_ok_and(|v| {
+    let verify = std::env::var("LINA_JIT_ENABLE_VERIFIER").or_else(|_| std::env::var("MIMAS_JIT_ENABLE_VERIFIER")).is_ok_and(|v| {
         !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")
     });
     flags
@@ -578,10 +578,10 @@ fn compile_batch(
     installed: &[Option<BodyFn>],
     knobs: &vm::tier::Knobs,
 ) -> Result<Vec<vm::tier::Compiled>, Error> {
-    let wanted = std::env::var("MIMAS_JIT_PASS_TIMING").is_ok_and(|v| {
+    let wanted = std::env::var("LINA_JIT_PASS_TIMING").or_else(|_| std::env::var("MIMAS_JIT_PASS_TIMING")).is_ok_and(|v| {
         !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")
     });
-    let verify = std::env::var("MIMAS_JIT_ENABLE_VERIFIER").is_ok_and(|v| {
+    let verify = std::env::var("LINA_JIT_ENABLE_VERIFIER").or_else(|_| std::env::var("MIMAS_JIT_ENABLE_VERIFIER")).is_ok_and(|v| {
         !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")
     });
     let total0 = std::time::Instant::now();

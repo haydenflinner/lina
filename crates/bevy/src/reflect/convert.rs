@@ -15,14 +15,14 @@ use bevy::{
 
 use super::kind::{Kind, Members, box_int, kind, read_int};
 use crate::types::Entity as ScriptEntity;
-use vm::{Ctx, Fields, Val, conversion::MimasType};
+use vm::{Ctx, Fields, Val, conversion::LinaType};
 
 /// Moves values between Rust and scripts.
 pub(crate) struct Convert;
 
 impl Convert {
     /// Turns a reflected value into a script value.
-    pub fn to_mimas<'gc>(
+    pub fn to_lina<'gc>(
         ctx: Ctx<'gc>,
         info: &'static TypeInfo,
         value: &dyn PartialReflect,
@@ -44,7 +44,7 @@ impl Convert {
                     return None;
                 };
                 match option.variant_name() {
-                    "Some" => Self::to_mimas(ctx, inner, option.field_at(0)?)?,
+                    "Some" => Self::to_lina(ctx, inner, option.field_at(0)?)?,
                     _ => Val::Null,
                 }
             }
@@ -54,7 +54,7 @@ impl Convert {
                 };
                 let items = list
                     .iter()
-                    .map(|item| Self::to_mimas(ctx, inner, item))
+                    .map(|item| Self::to_lina(ctx, inner, item))
                     .collect::<Option<Vec<_>>>()?;
                 ctx.array_val(items)
             }
@@ -74,7 +74,7 @@ impl Convert {
                 let fields = members
                     .reflected()
                     .enumerate()
-                    .map(|(i, (_, member))| Self::to_mimas(ctx, member, Self::field(&value, i)?))
+                    .map(|(i, (_, member))| Self::to_lina(ctx, member, Self::field(&value, i)?))
                     .collect::<Option<Vec<_>>>()?;
                 Val::Instance(ctx.new_instance(layout.index() as u32, Fields::new(fields)))
             }

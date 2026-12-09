@@ -1174,7 +1174,7 @@ test_error_label!(let_mut_label_sits_on_mut, "let mut i = 0;", "mut");
 
 // `{K: V}` is the dict keyed by `K` values: once Rust's `HashMap<str, int>`
 // habit that this parser refused, now the spelling (`{str: int}` is `{int}`)
-// r[verify mimas.dict.key.type]
+// r[verify lina.dict.key.type]
 test_recover!(
     keyed_dict_type,
     "fn f(d: {str: int}, e: {(int, int): bool}) -> int { 0 }
@@ -1184,7 +1184,7 @@ test_recover!(
 );
 
 // `fn(..) -> T`, `Fn(..)`, `impl Fn` in a type slot name the bare spelling
-// r[verify mimas.fn.type-spelling]
+// r[verify lina.fn.type-spelling]
 test_recover!(
     rust_fn_type_habit,
     "fn apply(f: fn(int) -> bool, x: int) -> bool { f(x) }
@@ -1213,7 +1213,7 @@ test_recover!(
 
 // an infix operator leading a line continues the expression above, and the
 // statement after it still starts on its own line
-// r[verify mimas.line.infix]
+// r[verify lina.line.infix]
 test_recover!(
     infix_operator_continues_line,
     "let a = true
@@ -1225,7 +1225,7 @@ test_recover!(
 
 // a leading `+`/`-` after an expression continues it -- it used to parse
 // as a unary and silently drop the line above
-// r[verify mimas.line.plusminus]
+// r[verify lina.line.plusminus]
 test_recover!(
     plus_minus_operator_continues_line,
     "let a = 1
@@ -1236,7 +1236,7 @@ test_recover!(
     stmts: ["let a = 1 + 2 - 3;", "let x = 1;"],
 );
 
-// r[verify mimas.line.infix]
+// r[verify lina.line.infix]
 test_recover!(
     leading_infix_continues_in_fn_body,
     "fn f() -> int {
@@ -1250,7 +1250,7 @@ test_recover!(
 );
 
 // with no expression above to continue, a leading infix names the repairs
-// r[verify mimas.line.infix]
+// r[verify lina.line.infix]
 test_recover!(
     leading_infix_with_nothing_to_continue,
     "fn f() {}
@@ -1262,7 +1262,7 @@ test_recover!(
 
 // a token that can open a statement still does at a line start: prefix
 // `!`, `&`, a closure, `|| {`, and a `+`/`-` after `;` or a `}`
-// r[verify mimas.line.plusminus]
+// r[verify lina.line.plusminus]
 test_recover!(
     statement_openers_keep_their_line,
     "let a = 1
@@ -1286,7 +1286,7 @@ test_recover!(
 
 // every infix spelling that cannot open a statement continues: the word
 // and glyph tokens too, while `xor`/`mod` lex as names and keep their line
-// r[verify mimas.line.infix]
+// r[verify lina.line.infix]
 test_recover!(
     leading_infix_spellings_continue,
     "let a = x
@@ -1312,7 +1312,7 @@ test_recover!(
 
 // a line-leading `+`/`-` stays a fresh operand outside a statement's own
 // expression: the next element, an unbraced branch, a match arm
-// r[verify mimas.line.plusminus]
+// r[verify lina.line.plusminus]
 test_recover!(
     plus_minus_keep_their_line_in_headers_and_arms,
     "let xs = [10

@@ -1,15 +1,15 @@
 //! The builtin `sheet` unit on host natives: a card's coordinates on its
 //! page's sheet. A native declares them with the `Sheet*` wrappers or
-//! `#[mimas_dim("sheet↓")]` at registration, and the checker keeps them
+//! `#[lina_dim("sheet↓")]` at registration, and the checker keeps them
 //! apart from every pixel space.
 
-use vm::{Captured, Ctx, MimasStruct, SheetDown, SheetRight, Vm};
+use vm::{Captured, Ctx, LinaStruct, SheetDown, SheetRight, Vm};
 
-#[derive(MimasStruct, Clone, PartialEq, Debug)]
+#[derive(LinaStruct, Clone, PartialEq, Debug)]
 struct Spot {
-    #[mimas_dim("sheet→")]
+    #[lina_dim("sheet→")]
     x: f64,
-    #[mimas_dim("sheet↓")]
+    #[lina_dim("sheet↓")]
     y: f64,
 }
 
@@ -38,8 +38,8 @@ fn refused(src: &str, needle: &str) {
     assert!(text.contains(needle), "`{src}`: expected `{needle}` in:\n{text}");
 }
 
-// r[verify mimas.unit.sheet]
-// r[verify mimas.unit.direction.endless]
+// r[verify lina.unit.sheet]
+// r[verify lina.unit.direction.endless]
 #[test]
 fn a_literal_adopts_the_natives_y_down_slot() {
     // `20.0sheet` is written in the slot's own terms: 20 down, not -20
@@ -51,7 +51,7 @@ fn a_literal_adopts_the_natives_y_down_slot() {
     );
 }
 
-// r[verify mimas.unit.sheet]
+// r[verify lina.unit.sheet]
 #[test]
 fn a_pixel_never_reaches_a_sheet_slot() {
     refused("let a = place(3.0px, 20.0sheet);", "expected");
@@ -60,7 +60,7 @@ fn a_pixel_never_reaches_a_sheet_slot() {
     refused("let s = spot();\nlet a = s.y + 2.0px;", "cannot add");
 }
 
-// r[verify mimas.unit.direction.refuse]
+// r[verify lina.unit.direction.refuse]
 #[test]
 fn an_up_y_refuses_the_down_slot() {
     refused("let a = place(3.0sheet, 20.0sheet↑);", "point opposite ways");

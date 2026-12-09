@@ -10,14 +10,14 @@ let b = Btn { label = \"ok\", on = |x: int| x + 1 };
 let add3 = Adder { k = 3 };";
 
 test_run!(
-    // r[verify mimas.call.let-fn]
+    // r[verify lina.call.let-fn]
     a_fn_binds_with_let,
     SRC,
     "{ let f = double; f(4) }" => "8",
 );
 
 test_run!(
-    // r[verify mimas.call.field]
+    // r[verify lina.call.field]
     a_function_field_is_called_like_a_method,
     SRC,
     "b.on(1)" => "2",
@@ -25,14 +25,14 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.call.call-method]
+    // r[verify lina.call.call-method]
     a_value_with_call_is_called,
     SRC,
     "add3(4)" => "7",
 );
 
 test_run!(
-    // r[verify mimas.call.optional-fn]
+    // r[verify lina.call.optional-fn]
     an_optional_function_type,
     "fn maybe(f: ((int) -> int)?, x: int) -> int { if f == null { x } else { f(x) } }",
     "maybe(null, 5)" => "5",
@@ -40,7 +40,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.num.groups]
+    // r[verify lina.num.groups]
     // grouping applies in a call too: `1,234` is one number
     a_grouped_number_in_a_call_is_one_number,
     "fn one(a: int) -> int { a }",
@@ -49,7 +49,7 @@ test_run!(
 );
 
 #[test]
-// r[verify mimas.num.group-hint]
+// r[verify lina.num.group-hint]
 fn a_failed_call_names_a_grouped_number() {
     use crate::test_runner::try_execute;
     // arity: `100,200` is one number, so `clamp` gets two arguments
@@ -76,7 +76,7 @@ fn a_failed_call_names_a_grouped_number() {
 }
 
 test_run!(
-    // r[verify mimas.num.groups]
+    // r[verify lina.num.groups]
     // only well-formed thousands notation groups: a leading group of 1-3
     // digits with no leading `0`, then groups of exactly 3
     thousands_notation_is_well_formed,
@@ -97,7 +97,7 @@ test_run!(
 );
 
 #[test]
-// r[verify mimas.num.group-hint]
+// r[verify lina.num.group-hint]
 fn unspaced_lists_split_and_grouped_numbers_hint() {
     use crate::test_runner::try_execute;
     // `255,128,0` ends in a group that isn't three digits, so the whole run
@@ -115,7 +115,7 @@ fn unspaced_lists_split_and_grouped_numbers_hint() {
 // `pact Callable<Args>`: `f(a, b)` is `f.call((a, b))`, the arguments packed
 // as one `Args` (a tuple, the one value, or `()`), on a concrete type and
 // through a bound.
-// r[verify mimas.callable]
+// r[verify lina.callable]
 #[test]
 fn a_callable_value_takes_its_arguments_as_one() {
     let src = "struct Adder { k: int }

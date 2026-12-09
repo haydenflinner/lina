@@ -35,7 +35,7 @@ const LAWS: &str = r#"use std::polars::*;
     ];
     let tallies = [tally(["a", "a", "b"]), tally_w([("b", -1), ("c", 4)]), tally(["c"])];"#;
 
-// r[verify mimas.group.pact]
+// r[verify lina.group.pact]
 test_run!(
     group_laws_hold_on_every_std_impl,
     LAWS,
@@ -56,8 +56,8 @@ test_run!(
 
 // A page's own impl gets the pact's laws as checks, like any pact's. Its
 // `+`, `-` and `-x` are the operator pacts `AbelianGroup` requires.
-// r[verify mimas.group.pact]
-// r[verify mimas.group.pact.ops]
+// r[verify lina.group.pact]
+// r[verify lina.group.pact.ops]
 #[test]
 fn a_page_impl_gets_the_group_laws() {
     let src = "
@@ -99,7 +99,7 @@ const STREAMS: &str = r#"
     let ns = stream([1, 2, 3, 4]);
     fn dbl(x: int) -> int { 2 * x }"#;
 
-// r[verify mimas.group.stream]
+// r[verify lina.group.stream]
 test_run!(
     streams_of_numbers_and_quantities,
     STREAMS,
@@ -121,7 +121,7 @@ test_run!(
     "{ let x: px = (∫ vs).last(); x + 1.0px }" => "4.0",
 );
 
-// r[verify mimas.group.running-total]
+// r[verify lina.group.running-total]
 test_run!(
     a_running_total_is_the_last_step_of_the_integral,
     STREAMS,
@@ -134,7 +134,7 @@ test_run!(
        held == (∫ stream(evs)).last() && held == tally([\"s\"]) }" => "true",
 );
 
-// r[verify mimas.group.stream]
+// r[verify lina.group.stream]
 #[test]
 fn table_only_stream_ops_fault_with_the_step() {
     let err = match test_runner::try_execute("let s = stream([1, 2]); let _u = s ∪ s;") {
@@ -152,7 +152,7 @@ const TALLIES: &str = r#"use std::polars::*;
     let b = tally_w([("y", 2), ("z", -1)]);
     struct Cell { r: int, c: int }"#;
 
-// r[verify mimas.group.tally]
+// r[verify lina.group.tally]
 test_run!(
     tallies_are_light_zsets,
     TALLIES,
@@ -189,7 +189,7 @@ test_run!(
 );
 
 // the item is the key: items that are `==` are one item, with no printing
-// r[verify mimas.group.tally.by-value]
+// r[verify lina.group.tally.by-value]
 test_run!(
     tally_keys_by_the_item,
     "struct Cell { r: int, c: int }",
@@ -202,7 +202,7 @@ test_run!(
     "{ let c = Cell { r: 1, c: 0 }; let t = tally([c]); c.r = 5; t.contains(Cell { r: 1, c: 0 }) && !t.contains(c) }" => "true",
 );
 
-// r[verify mimas.group.tally]
+// r[verify lina.group.tally]
 #[test]
 fn tally_bag_ops_refuse_removals() {
     let err = match test_runner::try_execute(
@@ -223,10 +223,10 @@ const POSTS: &str = r#"
     let v = stream([1.0, 2.0, 3.0]);
     struct Post2 { at: int }"#;
 
-// r[verify mimas.group.affine]
-// r[verify mimas.group.affine.post]
-// r[verify mimas.group.affine.sub-posts]
-// r[verify mimas.group.affine.add-panel]
+// r[verify lina.group.affine]
+// r[verify lina.group.affine.post]
+// r[verify lina.group.affine.sub-posts]
+// r[verify lina.group.affine.add-panel]
 test_run!(
     a_post_moves_by_panels,
     POSTS,
@@ -241,10 +241,10 @@ test_run!(
     "(post(tally([\"a\"])) + tally([\"b\"])).at == tally([\"a\", \"b\"])" => "true",
 );
 
-// r[verify mimas.group.affine.posts]
-// r[verify mimas.group.affine.forward-difference]
-// r[verify mimas.group.affine.before]
-// r[verify mimas.group.affine.after]
+// r[verify lina.group.affine.posts]
+// r[verify lina.group.affine.forward-difference]
+// r[verify lina.group.affine.before]
+// r[verify lina.group.affine.after]
 test_run!(
     a_stream_of_posts_has_one_panel_fewer,
     POSTS,
@@ -265,7 +265,7 @@ test_run!(
     "v.after().list()" => "[2.0, 3.0]",
 );
 
-// r[verify mimas.group.affine.from]
+// r[verify lina.group.affine.from]
 test_run!(
     from_names_the_start,
     POSTS,
@@ -288,7 +288,7 @@ test_run!(
     "(∫ v.map(|x: float| 2.0 * x) from 1.0).list()" => "[3.0, 7.0, 13.0]",
 );
 
-// r[verify mimas.group.affine.zip]
+// r[verify lina.group.affine.zip]
 test_run!(
     zip_pairs_aligned_streams,
     POSTS,
@@ -312,9 +312,9 @@ fn post_err(expr: &str) -> String {
     e.replace('│', " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-// r[verify mimas.group.affine.add-posts]
-// r[verify mimas.group.affine.scale]
-// r[verify mimas.group.affine.errors]
+// r[verify lina.group.affine.add-posts]
+// r[verify lina.group.affine.scale]
+// r[verify lina.group.affine.errors]
 #[test]
 fn post_arithmetic_that_has_no_meaning_is_a_check_error() {
     let e = post_err("p + q");
@@ -345,7 +345,7 @@ fn post_arithmetic_that_has_no_meaning_is_a_check_error() {
     assert!(!e.contains("adding two posts"), "{e}");
 }
 
-// r[verify mimas.group.affine.from]
+// r[verify lina.group.affine.from]
 #[test]
 fn a_stream_of_posts_needs_its_start() {
     let e = post_err("∫ ps");
@@ -371,7 +371,7 @@ fn a_stream_of_posts_needs_its_start() {
     assert!(e.contains("takes no `from`"), "{e}");
 }
 
-// r[verify mimas.group.affine.zip]
+// r[verify lina.group.affine.zip]
 #[test]
 fn zipping_misaligned_streams_is_refused() {
     // the checker sees both sides come from `ps`
@@ -398,7 +398,7 @@ fn zipping_misaligned_streams_is_refused() {
 // `AbelianGroup` requires `Add<Out = Self>`, `Sub<Out = Self>` and
 // `Neg<Out = Self>`: an impl without them is refused, and a `T:
 // AbelianGroup` body adds through `Add`.
-// r[verify mimas.group.pact.ops]
+// r[verify lina.group.pact.ops]
 #[test]
 fn the_group_requires_the_operator_pacts() {
     let err = test_runner::try_execute(

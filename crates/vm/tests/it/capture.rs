@@ -4,7 +4,7 @@
 use vm::{Captured, Captured::*, Vm};
 
 test_vm!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     make_withdraw_keeps_its_balance,
     "fn make_withdraw(balance: int) -> (int) -> int {
          |amount: int| { if amount > balance { return -1; } balance -= amount; balance }
@@ -19,7 +19,7 @@ test_vm!(
 );
 
 test_vm!(
-    // r[verify mimas.closure.capture-shared]
+    // r[verify lina.closure.capture-shared]
     two_closures_share_a_counter,
     "fn f() -> int {
          let n = 0;
@@ -32,7 +32,7 @@ test_vm!(
 );
 
 test_vm!(
-    // r[verify mimas.closure.capture-loop]
+    // r[verify lina.closure.capture-loop]
     // three closures made in `for i in 0..3`, each returning `i`, return 0, 1, 2
     a_for_variable_is_fresh_each_pass,
     "fn f() -> int {
@@ -48,7 +48,7 @@ test_vm!(
 );
 
 test_vm!(
-    // r[verify mimas.closure.capture-loop]
+    // r[verify lina.closure.capture-loop]
     // a counter declared before the loop is one cell: closures made in two
     // passes bump the same counter
     a_counter_outside_the_loop_is_one_cell,
@@ -66,7 +66,7 @@ test_vm!(
 );
 
 test_vm!(
-    // r[verify mimas.closure.capture-ref]
+    // r[verify lina.closure.capture-ref]
     nested_closures_write_through,
     "fn f() -> int {
          let total = 0;
@@ -80,7 +80,7 @@ test_vm!(
 
 // the debugger's frame view shows a local in a capture cell as its value,
 // not as the one-slot list that holds it
-// r[verify mimas.closure.capture-cell]
+// r[verify lina.closure.capture-cell]
 #[test]
 fn a_frame_shows_a_cell_local_as_its_value() {
     let mut vm = Vm::compile(

@@ -21,7 +21,7 @@ fn unit_suffix(ctx: Ctx<'_>, loc: Option<shared::Location>) -> String {
 /// The value shown at a display site `loc` by its static shape, as text
 /// (`quote` false) or display (`quote` true); `None` when the dims pass
 /// recorded no shape there, so the caller keeps its plain path
-/// (r[impl mimas.display.one]).
+/// (r[impl lina.display.one]).
 fn shaped_at<'gc>(ctx: Ctx<'gc>, loc: Option<shared::Location>, v: Val<'gc>, quote: bool) -> Option<Result<String, RtErr>> {
     let shape = ctx.fixture::<DisplayShapes>().at(loc?);
     (!shape.is_plain()).then(|| ctx.render_shaped(v, &shape, quote))
@@ -55,7 +55,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 
 #[native]
 /// A list of `n` copies of `v`: `filled(3, 0)` is `[0, 0, 0]`. A
-/// non-positive `n` gives an empty list. r[impl mimas.list.filled]
+/// non-positive `n` gives an empty list. r[impl lina.list.filled]
 fn filled<'gc>(n: i64, v: anon::T<'gc>) -> Vec<anon::T<'gc>> {
     vec![v; n.max(0) as usize]
 }
@@ -69,7 +69,7 @@ fn filled<'gc>(n: i64, v: anon::T<'gc>) -> Vec<anon::T<'gc>> {
 /// `print(25kW)` writes `25 kW`. A tuple prints in parentheses, a struct
 /// with its field names.
 ///
-/// ```mimas
+/// ```lina
 /// print("hello");           // hello
 /// print([1, 2, 3]);         // [1, 2, 3]
 /// print(f"{1 + 2} apples"); // 3 apples
@@ -86,7 +86,7 @@ fn print<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
         return Ok(());
     }
     // a `dec` quantity is held in the page's unit, so it prints with that
-    // unit's name, not the coherent one (r[impl mimas.dec.units])
+    // unit's name, not the coherent one (r[impl lina.dec.units])
     let suffix = match (msg, loc.and_then(|l| ctx.fixture::<PrintDims>().shown(l))) {
         (Val::Dec(_), Some(shown)) => format!(" {}", shown.name),
         _ => unit_suffix(ctx, loc),
@@ -130,7 +130,7 @@ fn warn<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
 /// `panic` never returns, and its [never type](../reference/special-types.md) lets it stand in for
 /// a value of any type:
 ///
-/// ```mimas
+/// ```lina
 /// let config = { port : 8080 };
 /// let port = config["port"] ?? panic("no port configured");
 /// ```
@@ -153,7 +153,7 @@ fn panic<'gc>(ctx: Ctx<'gc>, msg: Option<anon::T<'gc>>) -> Result<NeverReturn, R
 /// Like [`panic`](#panic), it never returns, and it can stand in for a body you haven't written
 /// yet:
 ///
-/// ```mimas
+/// ```lina
 /// fn load_save(path: str) -> {int} {
 ///     todo("read the save format")
 /// }
@@ -180,7 +180,7 @@ fn todo<'gc>(ctx: Ctx<'gc>, msg: Option<anon::T<'gc>>) -> Result<NeverReturn, Rt
 /// (the default) it does nothing, so a plain run formats nothing. Unit is
 /// skipped, so a call made for its effect stays silent, and nothing reaches
 /// the out sink.
-/// r[impl mimas.echo]
+/// r[impl lina.echo]
 fn echo<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>) -> Result<(), RtErr> {
     let echoes = ctx.fixture::<Echoes>();
     if !echoes.on.get() || matches!(val.0, Val::Null) {
@@ -189,7 +189,7 @@ fn echo<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>) -> Result<(), RtErr> {
     if let Some(loc) = ctx.fixture::<DebugInfo>().top_loc() {
         // A value heavier than the host's limit is bulk data: its echo is a
         // stub, and nothing here walks its items.
-        // r[impl mimas.echo.heavy]
+        // r[impl lina.echo.heavy]
         let max = echoes.max_items.get();
         if max != 0 && val.0.holds_more_than(max) {
             let text = match val.0 {
@@ -201,7 +201,7 @@ fn echo<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>) -> Result<(), RtErr> {
             echoes.push(loc, text, vm::Inspect::Other);
             return Ok(());
         }
-        // r[impl mimas.echo.unit]
+        // r[impl lina.echo.unit]
         let text = match ctx.fixture::<PrintDims>().shown(loc) {
             Some(shown) => shown_text(ctx, val.0, &shown)?,
             None => match shaped_at(ctx, Some(loc), val.0, true) {
@@ -225,7 +225,7 @@ fn shown_text<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, shown: &shared::units::Shown) -> 
         if let Some(x) = v.as_float() {
             return Ok(format!("{} {unit}", num(x)));
         }
-        // a `dec` quantity is already in the page's unit (r[impl mimas.dec.units])
+        // a `dec` quantity is already in the page's unit (r[impl lina.dec.units])
         if let Val::Dec(d) = v {
             return Ok(format!("{d} {unit}"));
         }
@@ -240,7 +240,7 @@ fn shown_text<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, shown: &shared::units::Shown) -> 
             }
         }
         return Ok(format!("{{{}}} {unit}", parts.join(", ")));
-    } else if let Ok(xs) = <Vec<f64> as vm::conversion::MimasType>::from_value(ctx, v) {
+    } else if let Ok(xs) = <Vec<f64> as vm::conversion::LinaType>::from_value(ctx, v) {
         let parts: Vec<String> = xs.into_iter().map(num).collect();
         return Ok(format!("[{}] {unit}", parts.join(", ")));
     }
@@ -274,11 +274,11 @@ fn numbers<'gc>(xs: &[anon::T<'gc>], what: &str) -> Result<(Vec<f64>, bool), RtE
 /// Adds up a list of numbers. A list of quantities sums in their unit, so
 /// `sum([12lb, 8lb])` is `20lb`; an empty list sums to `0`.
 ///
-/// ```mimas
+/// ```lina
 /// let qty = [12lb, 8lb, 3lb];
 /// let total = sum(qty); // 23 lb
 /// ```
-/// r[impl mimas.agg.free]
+/// r[impl lina.agg.free]
 fn sum<'gc>(xs: Vec<anon::T<'gc>>) -> Result<anon::T<'gc>, RtErr> {
     Ok(anon::Anon(sum_vals(&xs, "sum")?))
 }
@@ -297,11 +297,11 @@ fn sum_vals<'gc>(xs: &[anon::T<'gc>], what: &str) -> Result<Val<'gc>, RtErr> {
 /// The mean of a list of numbers, in the list's unit. An empty list has no
 /// mean and raises.
 ///
-/// ```mimas
+/// ```lina
 /// let price = [1.10usd, 1.40usd, 0.90usd];
 /// let typical = avg(price)!; // 1.1333 usd
 /// ```
-/// r[impl mimas.agg.free]
+/// r[impl lina.agg.free]
 fn avg<'gc>(xs: Vec<anon::T<'gc>>) -> Result<Raisable<f64>, RtErr> {
     let (ns, _) = numbers(&xs, "avg")?;
     if ns.is_empty() {
@@ -315,12 +315,12 @@ fn avg<'gc>(xs: Vec<anon::T<'gc>>) -> Result<Raisable<f64>, RtErr> {
 /// How many: the number of `true`s in a list of `bool`s, otherwise the
 /// list's length.
 ///
-/// ```mimas
+/// ```lina
 /// let low = [true, false, true];
 /// let n = count(low);        // 2
 /// let rows = count(["a", "b"]); // 2
 /// ```
-/// r[impl mimas.agg.free]
+/// r[impl lina.agg.free]
 fn count<'gc>(xs: Vec<anon::T<'gc>>) -> i64 {
     count_vals(&xs)
 }
@@ -375,8 +375,8 @@ fn group_dict<'gc>(ctx: Ctx<'gc>, rows: Vec<(String, Val<'gc>)>) -> anon::StrDic
 /// `{int}`, `avg_by` is `{float}`), kept in key order — a `HashMap` would lose it.
 struct Grouped<'gc, const FLOAT: bool>(vm::Dict<'gc>);
 
-impl<'gc, const FLOAT: bool> vm::conversion::MimasType<'gc> for Grouped<'gc, FLOAT> {
-    fn mimas_ty(_: &vm::Registry) -> Option<shared::Ty> {
+impl<'gc, const FLOAT: bool> vm::conversion::LinaType<'gc> for Grouped<'gc, FLOAT> {
+    fn lina_ty(_: &vm::Registry) -> Option<shared::Ty> {
         Some(shared::Ty::dict(if FLOAT { shared::Ty::Float } else { shared::Ty::Int }))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, vm::conversion::TypeError> {
@@ -395,12 +395,12 @@ impl<'gc, const FLOAT: bool> vm::conversion::MimasType<'gc> for Grouped<'gc, FLO
 /// `sum` per group: `vals` added up for each distinct entry of `keys` (its
 /// text), in the order the keys first appear. Quantities keep their unit.
 ///
-/// ```mimas
+/// ```lina
 /// let qty = [12lb, 8lb, 3lb];
 /// let kind = ["grain", "bean", "grain"];
 /// let by_kind = sum_by(qty, kind); // {grain : 15, bean : 8} lb
 /// ```
-/// r[impl mimas.agg.by]
+/// r[impl lina.agg.by]
 fn sum_by<'gc>(
     ctx: Ctx<'gc>,
     vals: Vec<anon::T<'gc>>,
@@ -417,7 +417,7 @@ fn sum_by<'gc>(
 #[effects()]
 /// `avg` per group, like [`sum_by`](#sum_by). Every group has at least one
 /// value, so no group raises.
-/// r[impl mimas.agg.by]
+/// r[impl lina.agg.by]
 fn avg_by<'gc>(
     ctx: Ctx<'gc>,
     vals: Vec<anon::T<'gc>>,
@@ -435,7 +435,7 @@ fn avg_by<'gc>(
 #[effects()]
 /// `count` per group, like [`sum_by`](#sum_by): the `true`s among each
 /// group's `bool`s, otherwise how many values the group has.
-/// r[impl mimas.agg.by]
+/// r[impl lina.agg.by]
 fn count_by<'gc>(
     ctx: Ctx<'gc>,
     vals: Vec<anon::T<'gc>>,
@@ -480,7 +480,7 @@ fn __ensures_witness<'gc>(ctx: Ctx<'gc>, witness: String) {
 #[native]
 #[effects()]
 /// Internal: raises [`RtErr::PostconditionFailed`] with `spec_ref` and backtrace when
-/// a non-discharged `ensures` postcondition fails at runtime (r[impl mimas.contract.ensures]).
+/// a non-discharged `ensures` postcondition fails at runtime (r[impl lina.contract.ensures]).
 fn __ensures_fail<'gc>(
     ctx: Ctx<'gc>,
     fn_name: String,
@@ -500,7 +500,7 @@ fn __ensures_fail<'gc>(
         predicate,
         got: got_text,
         witness,
-        spec_ref: "mimas.contract.ensures",
+        spec_ref: "lina.contract.ensures",
     })
 }
 
@@ -511,7 +511,7 @@ fn __ensures_fail<'gc>(
 ///
 /// Since it returns its argument, `dbg` can wrap any expression without changing the result:
 ///
-/// ```mimas
+/// ```lina
 /// let total = dbg(2 + 3) * 10; // prints `dbg value: 5`, and total is 50
 /// let name = dbg("ada");       // prints `dbg value: "ada"`
 /// ```
@@ -590,7 +590,7 @@ fn __check_verdict<'gc>(ctx: Ctx<'gc>, name: &str) -> Result<bool, RtErr> {
 #[effects()]
 /// An f-string hole inside `impl Show for T`'s `show`: rendered with `T`'s
 /// `show` held off, so a `T` (`self` or another) writes its built-in form
-/// (r[impl mimas.show.self]). `adt` is `T`'s adt index. Not for user code.
+/// (r[impl lina.show.self]). `adt` is `T`'s adt index. Not for user code.
 fn __shown_as<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>, shape: i64, adt: i64) -> Result<String, RtErr> {
     let shapes = ctx.fixture::<DisplayShapes>();
     let shape = shapes.hole(shape as usize);
@@ -611,7 +611,7 @@ fn __shown_as<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>, shape: i64, adt: i64) -> Re
 /// An f-string hole whose static shape says more than its value: a tuple's
 /// parentheses, a quantity's unit (`f"{w}"` with `w = 3.5px` gives
 /// `3.5 px`). `shape` indexes the program's hole shapes. Not for user code;
-/// the compiler calls it (r[impl mimas.display.one]).
+/// the compiler calls it (r[impl lina.display.one]).
 fn __shown<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>, shape: i64) -> Result<String, RtErr> {
     let shape = ctx.fixture::<DisplayShapes>().hole(shape as usize);
     ctx.render_shaped(val.0, &shape, false)

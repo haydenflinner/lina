@@ -1,5 +1,5 @@
 //! Proc-macros for authoring mimas natives from Rust: two attribute macros that split along
-//! the conversion-vs-registration line, plus the `MimasEnum` / `MimasStruct` derives.
+//! the conversion-vs-registration line, plus the `LinaEnum` / `LinaStruct` derives.
 //!
 //! Every native fn the VM calls has to be written in a particular shape (a `Ctx<'gc>` first
 //! parameter, gc handles instead of borrowed slices -- see [`convert`]), and *separately* has
@@ -10,11 +10,11 @@
 //!   library's builtin methods (e.g. `array.push`, `int.random`) use, because they attach to a
 //!   *receiver `Ty`* the macro can't infer from tokens alone.
 //!
-//! - [`macro@mimas`] does **registration** (plus, for fns, the same conversion). Accepts a free fn,
+//! - [`macro@lina`] does **registration** (plus, for fns, the same conversion). Accepts a free fn,
 //!   a struct / enum (emits the derive impls too -- don't also `#[derive]`), a const of a primitive
-//!   type, or an inherent impl block (see [`methods`]). Bare `#[mimas]` targets the prelude,
-//!   `#[mimas(foo::bar)]` a module path. Registration is deferred through the [`inventory`] crate
-//!   -- see [`register`] and `vm::api::MimasReg`.
+//!   type, or an inherent impl block (see [`methods`]). Bare `#[lina]` targets the prelude,
+//!   `#[lina(foo::bar)]` a module path. Registration is deferred through the [`inventory`] crate
+//!   -- see [`register`] and `vm::api::LinaReg`.
 
 use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
@@ -31,7 +31,7 @@ mod register;
 
 /// Conversion only -- rewrites a `fn(Ctx<'gc>, ..)` into the shape the VM's `IntoFn` /
 /// `IntoMethod` machinery accepts; you register it yourself. For a free fn that should just
-/// land in the prelude, use [`macro@mimas`] instead and skip the manual `api.add`.
+/// land in the prelude, use [`macro@lina`] instead and skip the manual `api.add`.
 #[proc_macro_attribute]
 pub fn native(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut input = parse_macro_input!(item as syn::ItemFn);
@@ -77,29 +77,29 @@ pub fn native(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Conversion **and** automatic registration -- no manual `api.add*` call.
 ///
 /// ```ignore
-/// #[mimas]                       // -> registered into the prelude
+/// #[lina]                       // -> registered into the prelude
 /// fn greet(ctx: Ctx<'_>, who: &str) -> String { format!("hi {who}") }
 ///
-/// #[mimas(std::fs)]              // -> registered into the `std::fs` module
+/// #[lina(std::fs)]              // -> registered into the `std::fs` module
 /// fn read(path: &str) -> Raisable<String> { /* .. */ }
 ///
-/// #[mimas]                       // -> methods/assoc fns on a #[mimas] adt
+/// #[lina]                       // -> methods/assoc fns on a #[lina] adt
 /// impl Player { fn damage(&mut self, amount: i64) { /* .. */ } }
 /// ```
 ///
 /// There's no `Api` in scope at the definition site, so the call is deferred: the macro emits a
 /// wrapper fn holding it plus an `inventory::submit!` -- see [`register`] and
-/// `vm::api::MimasReg` for how wrappers are collected at install time.
+/// `vm::api::LinaReg` for how wrappers are collected at install time.
 #[proc_macro_attribute]
-pub fn mimas(attr: TokenStream, item: TokenStream) -> TokenStream {
-    match expand_mimas(attr, item) {
+pub fn lina(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match expand_lina(attr, item) {
         Ok(tokens) => tokens.into(),
         Err(e) => e.to_compile_error().into(),
     }
 }
 
-#[proc_macro_derive(MimasEnum, attributes(mimas_dim))]
-pub fn derive_mimas_enum(input: TokenStream) -> TokenStream {
+#[proc_macro_derive(LinaEnum, attributes(lina_dim))]
+pub fn derive_lina_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match derive::expand_derive(&input, true) {
         Ok(tokens) => tokens.into(),
@@ -107,8 +107,8 @@ pub fn derive_mimas_enum(input: TokenStream) -> TokenStream {
     }
 }
 
-#[proc_macro_derive(MimasStruct, attributes(mimas_dim))]
-pub fn derive_mimas_struct(input: TokenStream) -> TokenStream {
+#[proc_macro_derive(LinaStruct, attributes(lina_dim))]
+pub fn derive_lina_struct(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match derive::expand_derive(&input, false) {
         Ok(tokens) => tokens.into(),
@@ -116,8 +116,8 @@ pub fn derive_mimas_struct(input: TokenStream) -> TokenStream {
     }
 }
 
-fn expand_mimas(attr: TokenStream, item: TokenStream) -> Result<TokenStream2, syn::Error> {
-    // `#[mimas]` registers into the prelude; `#[mimas(foo::bar)]` names a module path
+fn expand_lina(attr: TokenStream, item: TokenStream) -> Result<TokenStream2, syn::Error> {
+    // `#[lina]` registers into the prelude; `#[lina(foo::bar)]` names a module path
     let module: Option<String> = if attr.is_empty() {
         None
     } else {
@@ -186,18 +186,18 @@ fn expand_mimas(attr: TokenStream, item: TokenStream) -> Result<TokenStream2, sy
         }
         other => Err(syn::Error::new_spanned(
             other,
-            "`#[mimas]` supports free fns, structs, enums, consts, and inherent impl blocks.",
+            "`#[lina]` supports free fns, structs, enums, consts, and inherent impl blocks.",
         )),
     }
 }
 
 // proc_macro_crate v3 ignores [lib.name] in integration tests -- it returns the sanitized
-// package name (`mimas_vm`) but the only importable name is the lib name (`vm`).
+// package name (`lina_vm`) but the only importable name is the lib name (`vm`).
 fn vm_path() -> TokenStream2 {
-    if let Ok(found) = crate_name("mimas-vm") {
+    if let Ok(found) = crate_name("lina-vm") {
         let name = match found {
             FoundCrate::Itself => "vm",
-            FoundCrate::Name(n) if n == "mimas_vm" => "vm",
+            FoundCrate::Name(n) if n == "lina_vm" => "vm",
             FoundCrate::Name(n) => {
                 let ident = Ident::new(&n, proc_macro2::Span::call_site());
                 return quote!(::#ident);
@@ -206,7 +206,7 @@ fn vm_path() -> TokenStream2 {
         let ident = Ident::new(name, proc_macro2::Span::call_site());
         return quote!(::#ident);
     }
-    if let Ok(FoundCrate::Name(name)) = crate_name("mimas") {
+    if let Ok(FoundCrate::Name(name)) = crate_name("lina") {
         let ident = Ident::new(&name, proc_macro2::Span::call_site());
         return quote!(::#ident::vm);
     }
@@ -248,7 +248,7 @@ fn collect_doc(attrs: &[syn::Attribute]) -> String {
 /// unnamed `const`, which an `impl` block rejects but a fn body accepts.
 /// `(consumes, must_use)` from `#[consumes(name, ...)]` / `#[must_use]` helper attrs.
 /// `consumes` names resolve to indices into `params` (the caller's choice of name list --
-/// for an `#[mimas]` impl method it's the declared params with the receiver as `"self"`).
+/// for an `#[lina]` impl method it's the declared params with the receiver as `"self"`).
 /// `#[consumes]` is drained (rustc wouldn't know it); `#[must_use]` is *kept* so rustc
 /// lints the Rust side too -- the same spelling means the same thing on both sides.
 pub(crate) fn grades(
@@ -332,7 +332,7 @@ pub(crate) fn src_submission(key_ident: &Ident, span: proc_macro2::Span) -> Toke
     let name = key_ident.to_string();
     // `submit!` expands to an anonymous `const _` which impl bodies reject -- a named const
     // wrapper keeps it legal there (in-impl `#[native]` methods) without changing behavior.
-    let holder = quote::format_ident!("__mimas_src_{name}");
+    let holder = quote::format_ident!("__lina_src_{name}");
     let file = quote::quote_spanned!(span => ::std::file!());
     let line = quote::quote_spanned!(span => ::std::line!());
     quote! {

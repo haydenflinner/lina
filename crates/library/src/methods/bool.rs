@@ -8,7 +8,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 
 /// Returns `true` or `false`, each with equal chance.
 ///
-/// ```mimas
+/// ```lina
 /// let side = if bool::random() "heads" else "tails";
 /// ```
 #[native]

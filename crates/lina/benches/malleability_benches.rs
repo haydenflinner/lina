@@ -19,7 +19,7 @@
 use std::{fmt::Write as _, hint::black_box, time::Duration};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mimas::{library, vm::Vm};
+use lina::{library, vm::Vm};
 
 /// Hot-loop iterations per timed run. One iteration is one method call plus
 /// loop overhead; the `mono` baseline carries the same loop overhead, so

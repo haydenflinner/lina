@@ -32,7 +32,7 @@ bitflags! {
         const TIME = 1 << 5;
         /// Invokes a language model or structured inference host (`std::inference::*`).
         /// Inspired by Vera (Alasdair Allan, https://veralang.dev/).
-        // r[impl mimas.fx.inference]
+        // r[impl lina.fx.inference]
         const INFERENCE = 1 << 6;
         /// Contains a call whose effects were never declared — the rest of the set is a
         /// lower bound, not a guarantee. Always set on top of [`Fx::ANY`] for an

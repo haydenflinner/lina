@@ -15,7 +15,7 @@ pact Show {
 /// A walk over a value, one step at a time. `iter` answers a pull: each
 /// call gives the next item, then `null` when the walk is done. `for x in
 /// v` walks any `Iter`, and so do `map`, `filter` and the other
-/// combinators. r[impl mimas.std.iter]
+/// combinators. r[impl lina.std.iter]
 pact Iter {
     type Item;
     fn iter(self) -> () -> Item?;
@@ -23,7 +23,7 @@ pact Iter {
     // The combinators, lazy where they answer a walk: each pulls from
     // `iter` only when its own pull is called. A list keeps its own
     // `map`, `filter` and `fold`, which answer lists.
-    // r[impl mimas.iter.pact-combinators]
+    // r[impl lina.iter.pact-combinators]
 
     /// A pull over `f(x)` for each item.
     fn map<U>(self, f: (Item) -> U) -> () -> U? { __pull_map(self.iter(), f) }
@@ -53,7 +53,7 @@ pact Iter {
 
 // The built-in shapes walk the way `for` walks them, so a list, a `str`
 // or a dict meets a `T: Iter` bound. A `for` over one keeps its own loop.
-// r[impl mimas.std.iter.builtin]
+// r[impl lina.std.iter.builtin]
 
 impl Iter for [T] {
     type Item = T;
@@ -346,7 +346,7 @@ fn __range(start: int, end: int, inclusive: bool) -> Range {
 /// not need a `Cell` to keep a write to a captured name, since closures
 /// capture by reference. The field is a place: `+=`, `&b.value` and an
 /// `inout` argument work on it.
-/// r[impl mimas.std.cell]
+/// r[impl lina.std.cell]
 struct Cell<T> { value: T }
 
 
@@ -359,12 +359,12 @@ struct Cell<T> { value: T }
 // `Vec2 * 2.0` are `impl Mul for Vec2` and `impl Mul<float> for Vec2`, and
 // `2.0 * v` is `impl Mul<Vec2> for float`. A bound names the result:
 // `fn sum<T: Add<Out = T>>(xs: [T]) -> T`. A type with only an inherent
-// `add` still gets `+`. r[impl mimas.std.ops]
+// `add` still gets `+`. r[impl lina.std.ops]
 
 /// `a + b`. Each `impl Add for T` checks the laws on sampled values of
 /// `T`, floats equal up to rounding; an impl that means `+` otherwise (a
 /// concatenation is not commutative) says so with `#[skip_law(commutative,
-/// "why")]`. r[impl mimas.std.ops.laws]
+/// "why")]`. r[impl lina.std.ops.laws]
 pact Add<Rhs = Self> {
     type Out;
     fn add(self, o: Rhs) -> Out;
@@ -406,7 +406,7 @@ pact Neg {
 
 // The numbers' operators are built in: these impls declare no method, and
 // the built-in operator answers, as fast as before. `int / int` is a
-// `float`. r[impl mimas.op.pact-std]
+// `float`. r[impl lina.op.pact-std]
 
 impl Add for int { type Out = int; }
 impl Sub for int { type Out = int; }
@@ -429,7 +429,7 @@ impl Neg for float { type Out = float; }
 /// `a ^ b`, the power: right-associative and tighter than unary minus,
 /// so `-x^2` is `-(x^2)` and `2^3^2` is `512`. `x.pow(y)` is the same call.
 /// `int ^ int` is an `int`; a negative literal int exponent, or any
-/// `float` operand, gives a `float`. r[impl mimas.op.pow]
+/// `float` operand, gives a `float`. r[impl lina.op.pow]
 pact Pow<Rhs = Self> {
     type Out;
     fn pow(self, o: Rhs) -> Out;
@@ -443,7 +443,7 @@ impl Pow for float { type Out = float; }
 // between two vectors, a scalar broadcast on either side. These impls
 // name them for bounds, so `T: Add<Out = T>` takes a `Vec2` and
 // `T: Mul<float, Out = T>` scales one. `Quat * Quat` composes rotations;
-// `q.rotate(v)` turns a vector. r[impl mimas.std.ops.std-types]
+// `q.rotate(v)` turns a vector. r[impl lina.std.ops.std-types]
 
 use std::math::{Vec2, Vec3, Quat};
 
@@ -471,7 +471,7 @@ impl Mul for Quat { type Out = Quat; }
 /// none, so the pact reads like the function type `(A, B) -> Out`. A
 /// bound takes a callable value: `fn twice<F: Callable<int, Out = int>>(f:
 /// F, x: int) -> int { f(f(x)) }`. A type with an inherent `fn call(self,
-/// …)` and no impl keeps the plain rewrite. r[impl mimas.callable]
+/// …)` and no impl keeps the plain rewrite. r[impl lina.callable]
 pact Callable<Args> {
     type Out;
     fn call(self, args: Args) -> Out;

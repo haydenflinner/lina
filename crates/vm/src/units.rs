@@ -11,12 +11,12 @@ use shared::units::{self, Dim};
 
 use crate::{
     Ctx, Ty, Val,
-    conversion::{MimasType, TypeError, ty_error},
+    conversion::{LinaType, TypeError, ty_error},
 };
 
-/// Resolve a unit name to its dimension — backs `#[mimas_dim("s")]` on `MimasStruct`/
-/// `MimasEnum` fields, so a plain `f64` field can declare its unit for the checker.
-/// `#[mimas_dim("px")]`, `#[mimas_dim("px/s")]`, `#[mimas_dim("px↕")]` -- any unit
+/// Resolve a unit name to its dimension — backs `#[lina_dim("s")]` on `LinaStruct`/
+/// `LinaEnum` fields, so a plain `f64` field can declare its unit for the checker.
+/// `#[lina_dim("px")]`, `#[lina_dim("px/s")]`, `#[lina_dim("px↕")]` -- any unit
 /// expression, axis included, so a host field can say which way it points.
 pub fn dim_of(name: &str) -> Option<Dim> {
     units::parse(name).map(|(d, _)| d)
@@ -32,11 +32,11 @@ macro_rules! unit_ty {
             pub const DIM: Dim = $dim;
         }
 
-        impl<'gc> MimasType<'gc> for $name {
-            fn mimas_ty(_: &Registry) -> Option<Ty> {
+        impl<'gc> LinaType<'gc> for $name {
+            fn lina_ty(_: &Registry) -> Option<Ty> {
                 Some(Ty::Float)
             }
-            fn mimas_dim(_: &Registry) -> Option<Dim> {
+            fn lina_dim(_: &Registry) -> Option<Dim> {
                 Some(Self::DIM)
             }
             fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -90,7 +90,7 @@ unit_ty!(
     /// Pixels -- screen-space positions and extents.
     Px, "px", units::PIXELS
 );
-// r[impl mimas.unit.nested]
+// r[impl lina.unit.nested]
 unit_ty!(
     /// Pixels along x (`px↔`) -- a horizontal screen coordinate. Untagged `px`
     /// arguments adopt the axis at the call site; a `px↕` argument does not.
@@ -198,14 +198,14 @@ unit_ty!(
     /// grows down, so a y measured up (`↑`) refuses here.
     SheetDown, "sheet↓", units::SHEET.mul(Dim::axis_dir(1, false))
 );
-// r[impl mimas.unit.angle]
+// r[impl lina.unit.angle]
 unit_ty!(
     /// Radians -- `deg`/`turn`/`grad`/`arcmin`/`arcsec`/`mrad` are the same
     /// dimension, scaled. An angle-taking native declares this and the
     /// checker refuses plain numbers at the call site.
     Rad, "rad", units::ANGLE
 );
-// r[impl mimas.unit.length]
+// r[impl lina.unit.length]
 unit_ty!(
     /// Meters -- `mm`/`cm`/`inch`/`ft` are the same dimension, scaled.
     /// The `use cad` kernel's lengths: `cad::box(40mm, 30mm, 6mm)` type-checks,

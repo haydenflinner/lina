@@ -3,7 +3,7 @@ use shared::Ty;
 use vm::{Ctx, DictMap, RtErr, Val, anon, api::Api};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
-    // r[impl mimas.dict.type] `dict::new()` is the empty dict
+    // r[impl lina.dict.type] `dict::new()` is the empty dict
     api.add_assoc(Ty::dict_of(Ty::Anon(anon::KEY_SLOT), Ty::Anon(0)), new);
     api.add_method(len);
     api.add_method(is_empty);
@@ -12,7 +12,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(insert);
     api.add_method(remove);
     api.add_method(pairs);
-    // r[impl mimas.dict.keys]
+    // r[impl lina.dict.keys]
     api.add_method(keys);
     api.add_method(values);
 }
@@ -21,7 +21,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// Creates an empty dictionary. It needs a type annotation if nothing else
 /// tells the compiler what it will hold.
 ///
-/// ```mimas
+/// ```lina
 /// let ids: {int} = dict::new();
 /// ids["a"] = 1; // ids is now {"a": 1}
 /// let seen: {(int, int): bool} = dict::new();
@@ -34,7 +34,7 @@ fn new<'gc>(ctx: Ctx<'gc>) -> anon::DictOf<'gc, 0> {
 #[native]
 /// Returns the number of entries.
 ///
-/// ```mimas
+/// ```lina
 /// let n = { a: 1, b: 2 }.len(); // 2
 /// ```
 fn len(d: &DictMap<'gc>) -> usize {
@@ -45,7 +45,7 @@ fn len(d: &DictMap<'gc>) -> usize {
 /// Returns whether the dictionary has an entry for `key`. Unlike indexing, this tells a missing
 /// key apart from one whose value is `null`.
 ///
-/// ```mimas
+/// ```lina
 /// let slots: {int?} = dict::new();
 /// slots["a"] = null;
 /// let a = slots.contains_key("a"); // true, though slots["a"] is null
@@ -67,7 +67,7 @@ fn get<'gc>(d: &DictMap<'gc, anon::T<'gc>>, key: anon::K<'gc>) -> Option<anon::T
 ///
 /// Assigning with `dict[key] = value` does the same without returning anything.
 ///
-/// ```mimas
+/// ```lina
 /// let stock = { apples: 3 };
 /// let old = stock.insert("apples", 5); // 3
 /// let new = stock.insert("pears", 2);  // null
@@ -94,7 +94,7 @@ fn dict_key<'gc>(ctx: Ctx<'gc>, key: Val<'gc>) -> Result<Val<'gc>, RtErr> {
 /// Removes the entry for `key` and returns its value, or returns `null` if there was no such
 /// entry. The remaining entries keep their order.
 ///
-/// ```mimas
+/// ```lina
 /// let stock = { apples: 3, pears: 2 };
 /// let a = stock.remove("apples"); // 3, and stock is now { pears: 2 }
 /// let b = stock.remove("plums");  // null
@@ -106,14 +106,14 @@ fn remove(d: &mut DictMap<'gc, anon::T<'gc>>, key: anon::K<'gc>) -> Option<anon:
 #[native]
 /// Returns every entry as a `(key, value)` tuple, in the order the keys were first inserted.
 ///
-/// ```mimas
+/// ```lina
 /// let scores = { ada: 3, bob: 5 };
 /// let entries = scores.pairs(); // [("ada", 3), ("bob", 5)]
 /// ```
 ///
 /// A `for` loop over the dictionary visits the same pairs without building an array:
 ///
-/// ```mimas
+/// ```lina
 /// for (name, score) in scores {
 ///     print(f"{name} has {score}");
 /// }
@@ -125,7 +125,7 @@ fn pairs(d: &DictMap<'gc, anon::T<'gc>>) -> Vec<(anon::K<'gc>, anon::T<'gc>)> {
 #[native]
 /// The keys, in the order they were added.
 ///
-/// ```mimas
+/// ```lina
 /// let ages = { ann: 31, bo: 7 };
 /// let names = ages.keys(); // ["ann", "bo"]
 /// ```
@@ -140,7 +140,7 @@ fn values(d: &DictMap<'gc, anon::T<'gc>>) -> Vec<anon::T<'gc>> {
 }
 
 #[native]
-/// Whether the dictionary has no entries. r[impl mimas.dict.is-empty]
+/// Whether the dictionary has no entries. r[impl lina.dict.is-empty]
 fn is_empty(d: &DictMap<'gc>) -> bool {
     d.len() == 0
 }

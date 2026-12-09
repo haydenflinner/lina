@@ -1,5 +1,5 @@
 // integer overflow
-// r[verify mimas.int.checked]
+// r[verify lina.int.checked]
 test_fail!(
     overflow_faults,
     "let x = 9223372036854775807 + 1; print(x);",

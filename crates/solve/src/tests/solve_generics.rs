@@ -250,7 +250,7 @@ test_ty!(
 );
 
 // -- bounded params -------------------------------------------------------------
-// r[verify mimas.generic.bound]
+// r[verify lina.generic.bound]
 // `<T: Draw>` lets the body call the pact's methods on a `T`; each use is held to the
 // bound once its type settles. `Self` in the pact's signatures reads as `T`, not the bound.
 

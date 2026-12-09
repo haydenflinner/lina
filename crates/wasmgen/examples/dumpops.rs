@@ -1,7 +1,7 @@
 fn main() {
     let source = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
     let (program, _s) =
-        vm::Vm::compile_parts(&[("main", source.as_str())], mimas::library::std).unwrap();
+        vm::Vm::compile_parts(&[("main", source.as_str())], lina::library::std).unwrap();
     for b in 0..program.chunks.len() {
         let bid = compile::BodyId::from(b as u32);
         println!(

@@ -4,7 +4,7 @@ import { ExtensionContext, window, workspace } from "vscode";
 import { LanguageClient, TransportKind } from "vscode-languageclient/node";
 
 export function activate(context: ExtensionContext) {
-    const command = workspace.getConfiguration("mimas").get<string>("serverPath", "mimas-lsp");
+    const command = workspace.getConfiguration("mimas").get<string>("serverPath", "lina-lsp");
     if (!findExecutable(command)) {
         window.showWarningMessage(
             `mimas: language server \`${command}\` not found, so only syntax highlighting is on. ` +

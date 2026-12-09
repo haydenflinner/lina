@@ -20,7 +20,7 @@ let MACHINES = fns!(machine);
 "#;
 
 test_run!(
-    // r[verify mimas.reflect.sig]
+    // r[verify lina.reflect.sig]
     sig_is_the_signature_as_data,
     FNS,
     "sig!(double).name" => "\"double\"",
@@ -41,8 +41,8 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.reflect.fns]
-    // r[verify mimas.reflect.mark]
+    // r[verify lina.reflect.fns]
+    // r[verify lina.reflect.mark]
     fns_lists_the_marked_functions,
     FNS,
     "names(MACHINES)" => "\"hyp majority\"",
@@ -83,7 +83,7 @@ fn run(name: str, args: [float]) -> float {
 "#;
 
 test_run!(
-    // r[verify mimas.reflect.hand]
+    // r[verify lina.reflect.hand]
     a_macro_writes_an_adapter_from_a_signature,
     LIFT,
     "OPS.len()" => "2",
@@ -106,8 +106,8 @@ macro one($v:tt) { 1 }
 "#;
 
 test_run!(
-    // r[verify mimas.reflect.fields]
-    // r[verify mimas.reflect.variants]
+    // r[verify lina.reflect.fields]
+    // r[verify lina.reflect.variants]
     fields_and_variants_are_data,
     TYPES,
     "fields!(Ball).map(|f| f.name).join(\",\")" => "\"id,v,home\"",
@@ -121,8 +121,8 @@ test_run!(
 );
 
 test_fail!(
-    // r[verify mimas.reflect.mark]
-    // r[verify mimas.reflect.visible]
+    // r[verify lina.reflect.mark]
+    // r[verify lina.reflect.visible]
     reflection_errors,
     // a mark that no `fns!` reads is still an unknown attribute
     "#[tets]\nfn f() -> int { 1 }\nlet TEST_VALUE = f();",
@@ -140,7 +140,7 @@ test_fail!(
 );
 
 test_run!(
-    // r[verify mimas.reflect.visible]
+    // r[verify lina.reflect.visible]
     // a macro of the program's own with a reflection macro's name wins
     a_declared_macro_shadows_a_reflection_macro,
     "macro sig($e:expr) { $e + 1 }",
@@ -148,7 +148,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.reflect.mark]
+    // r[verify lina.reflect.mark]
     // a read mark is legal, and `#[test]` is not a mark
     a_read_mark_is_legal,
     "#[shiny]\nfn a() -> int { 1 }\n#[shiny]\nfn b() -> int { 2 }\nlet N = fns!(shiny).len();",
@@ -157,7 +157,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.reflect.mark-args]
+    // r[verify lina.reflect.mark-args]
     // a mark with arguments: identifiers, strings (escapes read), numbers and
     // bools, each as text; `fns!` still picks by the mark's name
     a_mark_carries_its_arguments,
@@ -172,14 +172,14 @@ test_run!(
 );
 
 test_fail!(
-    // r[verify mimas.reflect.mark-args]
+    // r[verify lina.reflect.mark-args]
     // the attributes the language reads itself take no arguments
     a_language_attribute_takes_no_arguments,
     "#[test(x)]\nfn t() { }\nlet TEST_VALUE = 1;"
 );
 
 test_run!(
-    // r[verify mimas.reflect.sig]
+    // r[verify lina.reflect.sig]
     // a `>>` earlier in the source once moved every later doc comment
     // off its item
     doc_survives_a_nested_generic_above_it,
@@ -189,7 +189,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.reflect.below]
+    // r[verify lina.reflect.below]
     // a call sees the declarations below it in its own file: the old
     // "declared before this `sig!`" error, on purpose, is gone
     reflection_sees_below_the_call,
@@ -201,7 +201,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.reflect.methods]
+    // r[verify lina.reflect.methods]
     // methods count as `Type::name`, from an `impl` and from a struct body,
     // and a mark on a method reads back through `fns!`
     reflection_sees_methods,
@@ -232,7 +232,7 @@ fn opaque(a: int, b: int) -> int {
 "#;
 
 test_run!(
-    // r[verify mimas.reflect.graph]
+    // r[verify lina.reflect.graph]
     graph_is_a_functions_body_as_data,
     GRAPH,
     "graph!(full_adder).name" => "\"full_adder\"",
@@ -255,29 +255,29 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.reflect.hand]
-    // r[verify mimas.reflect.graph]
+    // r[verify lina.reflect.hand]
+    // r[verify lina.reflect.graph]
     graph_hands_the_graph_to_a_macro,
     "macro pick($f:ident; $g:expr) { $g.name + \"!\" }\nfn half(a: int) -> int { a }",
     "graph!(half => pick)" => "\"half!\"",
 );
 
 test_fail!(
-    // r[verify mimas.reflect.visible]
+    // r[verify lina.reflect.visible]
     graph_errors,
     "let TEST_VALUE = graph!(nothing).name;",
 );
 
 test_run!(
-    // r[verify mimas.reflect.below]
+    // r[verify lina.reflect.below]
     // `graph!` sees a function below it too (this was an error before)
     graph_sees_below,
     "let G = graph!(later);\nfn later(a: int) -> int { a }",
     "G.name" => "\"later\"",
 );
 
-// r[verify mimas.reflect.for-fields]
-// r[verify mimas.reflect.for-fields-filter]
+// r[verify lina.reflect.for-fields]
+// r[verify lina.reflect.for-fields-filter]
 test_run!(
     for_fields_typed_fields_without_runtime_metadata,
     "pact Entity { fn value(self) -> int; }
@@ -325,7 +325,7 @@ test_run!(
     "w.s[0].to(1s)" => "2.0",
 );
 
-// r[verify mimas.reflect.for-fields-cost]
+// r[verify lina.reflect.for-fields-cost]
 #[test]
 fn for_fields_cost_the_same_as_typed_loops() {
     let mut vm = vm::Vm::execute(
@@ -345,7 +345,7 @@ fn for_fields_cost_the_same_as_typed_loops() {
     assert!(for_fields_ops <= direct_ops + 8, "for_fields {for_fields_ops}, direct {direct_ops}");
 }
 
-// r[verify mimas.reflect.for-fields]
+// r[verify lina.reflect.for-fields]
 test_run!(
     for_fields_interpolation_preserves_literal_text_and_captured_locals,
     "struct W { a: [int] } let w = W { a = [7] }; let n = 2; let out: [str] = [];
@@ -377,7 +377,7 @@ test_run!(
     "out" => "[\"aa\", \"ab\", \"ba\", \"bb\"]",
 );
 
-// r[verify mimas.reflect.for-fields-once]
+// r[verify lina.reflect.for-fields-once]
 test_run!(
     for_fields_evaluate_receiver_once_even_without_matching_fields,
     "struct W { a: [int] } fn owner(log: [int]) -> W { log.push(1); W { a = [3] } }
@@ -387,7 +387,7 @@ test_run!(
     "log" => "[1, 1]",
 );
 
-// r[verify mimas.reflect.for-fields-order]
+// r[verify lina.reflect.for-fields-order]
 test_run!(
     for_fields_priorities_preserve_unlisted_fields,
     "struct W { a: int, b: int, c: int } let w = W { a = 1, b = 2, c = 3 }; let out: [int] = [];

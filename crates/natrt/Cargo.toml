@@ -1,5 +1,5 @@
 [package]
-name = "mimas-natrt"
+name = "lina-natrt"
 version = "0.2.0"
 edition = "2024"
 publish = false
@@ -10,11 +10,11 @@ homepage.workspace = true
 rust-version.workspace = true
 
 [lib]
-name = "mimas_natrt"
+name = "lina_natrt"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
 
 [features]
 default = []

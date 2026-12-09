@@ -22,7 +22,7 @@ fn mimas_blocks(doc: &str) -> Vec<String> {
     let mut cur: Option<String> = None;
     for line in doc.lines() {
         match (cur.is_some(), line.trim()) {
-            (false, "```mimas") => cur = Some(String::new()),
+            (false, "```lina" | "```mimas") => cur = Some(String::new()),
             (true, t) if t.starts_with("```") => blocks.push(cur.take().unwrap()),
             (true, _) => {
                 let c = cur.as_mut().unwrap();

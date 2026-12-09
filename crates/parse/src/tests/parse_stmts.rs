@@ -494,20 +494,20 @@ stmt_test!(
     StmtKind::Module(Module::new(ident!("test")))
 );
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 stmt_test!(
     needs_decl,
     "needs { net, time };",
     Needs::new(vec![ident!("net"), ident!("time")])
 );
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 stmt_test!(needs_empty, "needs {};", Needs::new(vec![]));
 
 // `needs` stays an ordinary name everywhere the decl grammar doesn't fit:
 // bound like any ident, applied like any fn value, and inside a block
 // `needs {x}` is a juxtaposition call, never a declaration.
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 #[test]
 fn needs_is_contextual() {
     use crate::tests::utils::assert_parses;
@@ -1062,7 +1062,7 @@ stmt_test!(
     struc!(Foo(Annotation::Kw(TyKw::Int))).into_item()
 );
 
-// r[verify mimas.struct.alias]
+// r[verify lina.struct.alias]
 stmt_test!(
     struct_alias_class,
     "class Foo { bar: int }",
@@ -1103,7 +1103,7 @@ test_ok!(
     "class.meth(4)",
 );
 
-// r[verify mimas.struct.members]
+// r[verify lina.struct.members]
 #[test]
 fn struct_members_become_an_impl() {
     let src = "struct V {\n    x: int,\n    fn get(self) -> int { self.x }\n}";
@@ -1494,7 +1494,7 @@ fn if_body_starting_with_an_assignment_is_fine() {
 
 // `use "page@H";` / `use "page@latest";` / `use "page" granting {…};` --
 // the version tail rides inside the quoted name, the grant outside it.
-// r[verify mimas.use.page.target]
+// r[verify lina.use.page.target]
 #[test]
 fn use_a_pinned_page() {
     let h = "a".repeat(64);
@@ -1517,7 +1517,7 @@ fn use_a_pinned_page() {
     assert!(host.grants.is_none());
 }
 
-// r[verify mimas.use.page.target]
+// r[verify lina.use.page.target]
 #[test]
 fn use_a_following_page() {
     let (ast, errors) = crate::tests::utils::parse("use \"kit@latest\";");
@@ -1531,7 +1531,7 @@ fn use_a_following_page() {
     assert_eq!(host.target(), crate::UseTarget::Follow("kit"));
 }
 
-// r[verify mimas.use.page.granting]
+// r[verify lina.use.page.granting]
 #[test]
 fn use_page_granting() {
     let (ast, errors) = crate::tests::utils::parse("use \"kit\" granting { net, rng };");
@@ -1549,7 +1549,7 @@ fn use_page_granting() {
     );
 }
 
-// r[verify mimas.use.page.granting]
+// r[verify lina.use.page.granting]
 #[test]
 fn use_page_granting_empty_is_a_purity_assertion() {
     let (ast, errors) = crate::tests::utils::parse("use \"kit\" granting {};");
@@ -1563,7 +1563,7 @@ fn use_page_granting_empty_is_a_purity_assertion() {
     assert_eq!(host.grants_fx(), Some(shared::Fx::empty()));
 }
 
-// r[verify mimas.use.page.granting]
+// r[verify lina.use.page.granting]
 #[test]
 fn use_page_granting_unknown_effect_errors() {
     let (_, errors) = crate::tests::utils::parse("use \"kit\" granting { magic };");
@@ -1584,7 +1584,7 @@ fn use_page_granting_must_share_the_line() {
     assert!(host.grants.is_none());
 }
 
-// r[verify mimas.use.page.embed]
+// r[verify lina.use.page.embed]
 #[test]
 fn embed_page_is_a_host_include_in_place() {
     let (ast, errors) = crate::tests::utils::parse("embed \"slide-2\" granting { rng };");
@@ -1613,7 +1613,7 @@ fn embed_page_is_a_host_include_in_place() {
     assert!(!host.embed, "a `use` line imports");
 }
 
-// r[verify mimas.use.page.embed]
+// r[verify lina.use.page.embed]
 #[test]
 fn embed_stays_an_ordinary_name_elsewhere() {
     // contextual: no quoted name right after it, no include
@@ -1652,7 +1652,7 @@ fn check_match_and_check_if_parse() {
     }
 }
 
-// r[verify mimas.contract.ensures]
+// r[verify lina.contract.ensures]
 #[test]
 fn ensures_clauses_parse_with_and_without_where() {
     let cases = [
@@ -1693,7 +1693,7 @@ fn ensures_stays_ordinary_identifier_outside_fn_tail() {
     }
 }
 
-// r[verify mimas.fx.inference]
+// r[verify lina.fx.inference]
 #[test]
 fn needs_and_with_accept_inference_effect() {
     let (ast, errors) = crate::tests::utils::parse(

@@ -200,7 +200,7 @@ impl Dim {
     /// up-positive — where `axis()`'s unsigned tag accepts either
     /// convention. Opposite-signed scalars convert by negating the value;
     /// unsigned and absent sides still adopt.
-    // r[impl mimas.unit.direction.signed]
+    // r[impl lina.unit.direction.signed]
     pub const fn axis_dir(slot: usize, negative: bool) -> Dim {
         let mut e = [0i8; N];
         e[AXIS0 + slot] = if negative { -2 } else { 2 };
@@ -304,8 +304,8 @@ impl Dim {
     /// and the axes must match unless one side has none: an untagged
     /// quantity adopts the other's axis (`b.x + BALL`), the way a plain
     /// number meets an `index`.
-    // r[impl mimas.unit.axis]
-    // r[impl mimas.unit.pixels]
+    // r[impl lina.unit.axis]
+    // r[impl lina.unit.pixels]
     pub fn agree(a: Dim, b: Dim) -> bool {
         (a.bare() == b.bare() || pixel_agree(a.bare(), b.bare()))
             && (a.axes() == 0 || b.axes() == 0 || (a.axes() == b.axes() && Self::signs_ok(a, b)))
@@ -507,7 +507,7 @@ impl Dim {
 
     /// An index position counted from an edge: an integer unit with an
     /// arrow, `4↓` (4 down from the top) or `0←` (the last column).
-    // r[impl mimas.index.arrow]
+    // r[impl lina.index.arrow]
     pub fn is_position(&self) -> bool {
         self.bare().is_integer() && self.axes() != 0
     }
@@ -515,7 +515,7 @@ impl Dim {
     /// A position counted from the far edge: `↑` (up from the bottom) or
     /// `←` (left from the right edge). `xs[0↑]` and `xs[0←]` are the last
     /// item. A list starts at its top or its left edge, so `↓` and `→`
-    /// count from the start (r[impl mimas.index.arrow]).
+    /// count from the start (r[impl lina.index.arrow]).
     pub fn from_end(&self) -> bool {
         self.is_position() && (self.0[AXIS0 + 1] == -2 || self.0[AXIS0] == -2)
     }
@@ -524,7 +524,7 @@ impl Dim {
     /// page declared `unit node: int;`. A literal glued to one is an
     /// `int`, an annotation with one types an `int`, and a plain number
     /// mixes with it freely; two different integer units never meet.
-    // r[impl mimas.unit.integer]
+    // r[impl lina.unit.integer]
     pub fn is_integer(&self) -> bool {
         let d = self.bare();
         d == INDEX
@@ -538,7 +538,7 @@ impl Dim {
 /// checks as `[px]`, `Vec<(PxX, PxY)>` as `(px↔, px↕)` element-wise. Native
 /// signatures carry these in `param_dims`; the solver's `D` mirrors the same
 /// shape for values it infers itself.
-// r[impl mimas.unit.nested]
+// r[impl lina.unit.nested]
 #[derive(Debug, Clone, PartialEq)]
 pub enum DimTree {
     /// A measured quantity in this dimension (`Dim::NONE` = a plain number).
@@ -574,7 +574,7 @@ impl DimTree {
 /// How an echo shows a quantity: in the unit the program wrote for its
 /// dimension (`12lb` echoes `12 lb`, not `5.44 kg`), divided by `scale` (the
 /// unit's size in base units). `list` marks a list of such quantities, which
-/// echoes as `[12, 8, 3] lb`. r[impl mimas.echo.unit]
+/// echoes as `[12, 8, 3] lb`. r[impl lina.echo.unit]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shown {
     pub name: String,
@@ -587,7 +587,7 @@ pub struct Shown {
 /// unit. The dims pass computes one per display site (`print`, an echo, an
 /// f-string hole) from the value's type and dimension; the renderer
 /// (`Ctx::render_shaped`) follows it. `Plain` is what the value alone says.
-/// r[impl mimas.display.one]
+/// r[impl lina.display.one]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Shape {
     #[default]
@@ -772,13 +772,13 @@ pub const WORLD_PX: Dim = d([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 
 /// dimension, outside the pixel family, so a drawing `px` never meets a
 /// card coordinate without a written conversion. The sheet's y axis
 /// grows down, so a host native declares `sheet↓` for a card's y.
-// r[impl mimas.unit.sheet]
+// r[impl lina.unit.sheet]
 pub const SHEET: Dim = d([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
 /// A row of a grid or table: `3row` is the whole number 3, counted from
 /// the top. Its own base dimension, an integer unit like `index`, so a
 /// `col` never sits in a `row` slot (`cell(g, 1col, 0row)` is refused)
 /// while plain numbers still mix freely (`r + 1`, `r < g.cells.len()`).
-// r[impl mimas.unit.row-col]
+// r[impl lina.unit.row-col]
 pub const ROW: Dim = base(TABLE_SLOTS);
 /// A column of a grid or table: `2col`, counted from the left. See [`ROW`].
 pub const COL: Dim = base(TABLE_SLOTS + 1);
@@ -812,7 +812,7 @@ fn specific_px_mass(d: Dim) -> i8 {
 /// stands in for the space — while `wpx` and `spx` never meet, and a
 /// `px` mass too small to cover the other's specifics (or any leftovers)
 /// keeps the dims apart.
-// r[impl mimas.unit.pixels]
+// r[impl lina.unit.pixels]
 fn pixel_agree(a: Dim, b: Dim) -> bool {
     let px_i = base_slot(PIXELS);
     let (mut pa, mut pb) = (0i8, 0i8);
@@ -987,7 +987,7 @@ pub fn declare(name: &str, spec: Option<(Dim, f64)>) -> Result<(Dim, f64), Strin
 
 /// Register a `unit node: int;` declaration: a fresh base dimension whose
 /// numbers are whole, an integer unit like `row` (see [`Dim::is_integer`]).
-// r[impl mimas.unit.int-decl]
+// r[impl lina.unit.int-decl]
 pub fn declare_int(name: &str) -> Result<(Dim, f64), String> {
     declare_kind(name, None, true)
 }
@@ -1041,7 +1041,7 @@ fn declare_kind(name: &str, spec: Option<(Dim, f64)>, int: bool) -> Result<(Dim,
 /// as on a screen: every coordinate a Mimas program sees (game prims, the
 /// mouse, a touch, squish) has its origin at the top left and grows down.
 /// `z` is into the screen; `t` is time.
-// r[impl mimas.unit.direction.postfix]
+// r[impl lina.unit.direction.postfix]
 const BUILTIN_AXIS: [(&str, &str, &str, Option<&str>, &str, &str); BUILTIN_AXES] = [
     ("x", "left", "right", Some("↔"), "←", "→"),
     ("y", "up", "down", Some("↕"), "↑", "↓"),
@@ -1264,7 +1264,7 @@ fn axis_dir_suffix(slot: usize, signed: i8) -> String {
 /// A direction *glyph* as a signed axis claim: `wpx↓` is world y
 /// measured down-positive, `px→` right-positive x — the signed end the
 /// unsigned `axis_of_glyph` arrows (`↔`/`↕`) leave open.
-// r[impl mimas.unit.direction.signed]
+// r[impl lina.unit.direction.signed]
 pub fn dir_of_glyph(c: char) -> Option<Dim> {
     BUILTIN_AXIS.iter().enumerate().find_map(|(slot, a)| {
         if a.4.chars().next() == Some(c) {
@@ -1283,15 +1283,15 @@ fn custom_name(slot: usize) -> Option<String> {
 }
 
 /// A lone arrow in a type position, `r: ↓`: an index position along that
-/// axis, counted from the edge the arrow leaves (r[impl mimas.index.arrow]).
+/// axis, counted from the edge the arrow leaves (r[impl lina.index.arrow]).
 pub fn is_arrow(name: &str) -> bool {
     matches!(name, "↑" | "↓" | "←" | "→" | "↕" | "↔")
 }
 
 /// Every unit name: (dimension, scale to the coherent base unit).
 /// Declared units answer alongside the builtins.
-// r[impl mimas.unit.literal]
-// r[impl mimas.unit.editor-list]
+// r[impl lina.unit.literal]
+// r[impl lina.unit.editor-list]
 pub fn lookup(name: &str) -> Option<(Dim, f64)> {
     // an axis in unit position: the glyph (`px↕`, `wpx↓`) or `@name`
     // (`usd@flow`, `px@down`)
@@ -1436,7 +1436,7 @@ fn lookup_builtin(name: &str) -> Option<(Dim, f64)> {
         // `arcmin`/`arcsec` the astronomer's sixtieths of a degree; `mrad`
         // the milliradian (not the NATO mil — 1/6400 of a turn, which
         // nothing here calls by name).
-        // r[impl mimas.unit.angle]
+        // r[impl lina.unit.angle]
         "rad" => (ANGLE, 1.0),
         "deg" => (ANGLE, std::f64::consts::PI / 180.0),
         "turn" => (ANGLE, std::f64::consts::TAU),
@@ -1461,7 +1461,7 @@ fn lookup_builtin(name: &str) -> Option<(Dim, f64)> {
         // norm parity — `pad.lx + lt` is a clash, `pad.lx + 0.5`
         // adopts, `lx * lx` is dimensionless again. Still only intent:
         // nothing keeps `2.0snorm` out but the contract.
-        // r[impl mimas.unit.norm]
+        // r[impl lina.unit.norm]
         "snorm" => (Dim::axis(NORM0), 1.0),
         "unorm" => (Dim::axis(NORM0 + 1), 1.0),
         _ => return None,
@@ -1646,7 +1646,7 @@ mod tests {
         assert_eq!(PIXELS.mul(PIXELS).describe(), "px²");
     }
 
-    // r[verify mimas.unit.angle]
+    // r[verify lina.unit.angle]
     #[test]
     fn angle_units_carry_the_angle_dimension() {
         use std::f64::consts::{PI, TAU};
@@ -1715,7 +1715,7 @@ mod tests {
         assert_eq!(LENGTH.sqrt(), None);
     }
 
-    // r[verify mimas.unit.pixels]
+    // r[verify lina.unit.pixels]
     #[test]
     fn px_is_the_unspecified_pixel() {
         let ax = Dim::axis(0);
@@ -1780,7 +1780,7 @@ mod dir_tests {
         assert_eq!(direction("bogus"), None);
     }
 
-    // r[verify mimas.unit.direction.signed]
+    // r[verify lina.unit.direction.signed]
     #[test]
     fn signed_axes_agree_convert_and_print() {
         let (up, dn, any) = (

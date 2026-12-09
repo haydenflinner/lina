@@ -5,7 +5,7 @@ impl Ord for P { fn cmp(self, o: P) -> int { self.age - o.age } }
 let ps = [P { name = \"b\", age = 30 }, P { name = \"a\", age = 20 }, P { name = \"c\", age = 30 }];";
 
 test_run!(
-    // r[verify mimas.list.sort-ord]
+    // r[verify lina.list.sort-ord]
     a_list_of_an_ord_type_sorts,
     P,
     "ps.sorted().map(|p| p.name)" => "[\"a\", \"b\", \"c\"]",
@@ -16,7 +16,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.list.sort-ord]
+    // r[verify lina.list.sort-ord]
     by_a_key_on_any_list,
     P,
     "ps.sorted_by(|p| p.name).map(|p| p.age)" => "[20, 30, 30]",
@@ -29,7 +29,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.list.reversed]
+    // r[verify lina.list.reversed]
     reversed_and_reverse,
     "let xs = [1, 2, 3];",
     "xs.reversed()" => "[3, 2, 1]",

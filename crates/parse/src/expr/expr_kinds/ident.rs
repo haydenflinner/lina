@@ -31,7 +31,7 @@ impl Ident {
         matches!(self.lexeme.as_str(), "self" | "Self")
     }
 
-    // r[impl mimas.self.unread]
+    // r[impl lina.self.unread]
     /// Whether this ident names a method's receiver parameter: `self`,
     /// or the deliberately-unread `_self`. `_self` binds under its own
     /// name — `self.` does not resolve inside the body — and the usual

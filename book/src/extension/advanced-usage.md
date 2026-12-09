@@ -111,7 +111,7 @@ fn abs(n: i64) -> i64 {
 api.add_method(abs);
 ```
 
-```mimas
+```lina
 // mimas
 print((-5).abs()); // > 5
 ```
@@ -132,7 +132,7 @@ fn roll(sides: i64) -> i64 { /* ... */ }
 api.add_assoc(Ty::Int, roll);
 ```
 
-```mimas
+```lina
 // mimas
 print(int::roll(20));
 ```
@@ -159,7 +159,7 @@ api.add_method_named("max", max_int);
 api.add_method_named("max", max_float);
 ```
 
-```mimas
+```lina
 // mimas
 print([1, 5, 3].max()!);     // > 5
 print([1.0, 2.5].max()!);    // > 2.5

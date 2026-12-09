@@ -27,7 +27,7 @@ pub(crate) struct Adt {
     /// Source methods that share a name with the one in `impls` and differ in
     /// their one operand's declared type — `fn mul(self, o: V)` beside
     /// `fn mul(self, k: float)`. An operator or a call picks among the
-    /// primary and these by what the operand is. r[impl mimas.op.overload]
+    /// primary and these by what the operand is. r[impl lina.op.overload]
     pub overloads: FxHashMap<String, Vec<Field>>,
     /// For a variant's layout adt (`V::Num`), the enum it's a variant of.
     /// Set when the layout is pushed — `Solver::enum_parent` reads it here

@@ -3,26 +3,26 @@ test_run!(
     r#"{
         use std::Path;
 
-        let root = Path::mkdtemp("mimas-glob-it-")!;
+        let root = Path::mkdtemp("lina-glob-it-")!;
         (root / "sub" / "deep").mkdir()!;
         (root / "empty").mkdir()!;
 
-        (root / "top.mimas").write_text("print(1)\n")!;
-        (root / "sub" / "a.mimas").write_text("// TODO fix a\nlet x = 1\n")!;
-        (root / "sub" / "deep" / "b.mimas").write_text("")!;
-        (root / "sub" / "note.lit").write_text("hello\n")!;
+        (root / "top.lina").write_text("print(1)\n")!;
+        (root / "sub" / "a.lina").write_text("// TODO fix a\nlet x = 1\n")!;
+        (root / "sub" / "deep" / "b.lina").write_text("")!;
+        (root / "sub" / "note.memex").write_text("hello\n")!;
         (root / "sub" / "c1.txt").write_text("c1\n")!;
         (root / "sub" / "c2.txt").write_text("c2\n")!;
         (root / "sub" / "c9.txt").write_text("c9\n")!;
 
-        // Recursive **/*.mimas matches depth 0, 1, and 2 in sorted order
-        let mimas_names = root
-            .glob("**/*.mimas")!
+        // Recursive **/*.lina matches depth 0, 1, and 2 in sorted order
+        let lina_names = root
+            .glob("**/*.lina")!
             .where(|p| p.size()! > 0)
             .each(|p| p.name());
 
-        // Brace expansion {mimas,lit}
-        let both_count = root.glob("**/*.{mimas,lit}")!.len();
+        // Brace expansion {lina,memex}
+        let both_count = root.glob("**/*.{lina,memex}")!.len();
 
         // Single-level ? and [1-2] character class
         let digit_names = (root / "sub")
@@ -38,7 +38,7 @@ test_run!(
         let dir_names = root.glob("*/")!.each(|p| p.name());
 
         // Static Path::glob with absolute pattern
-        let abs_pat = f"{root}/sub/*.mimas";
+        let abs_pat = f"{root}/sub/*.lina";
         let static_hits = Path::glob(abs_pat)!.each(|p| p.name());
 
         // Non-existent subdir returns empty list rather than raising
@@ -53,12 +53,12 @@ test_run!(
         let rev = [root / "z", root / "a"].sorted().each(|p| p.name());
 
         root.remove()!;
-        mimas_names == ["a.mimas", "top.mimas"]
+        lina_names == ["a.lina", "top.lina"]
             && both_count == 4
             && digit_names == ["c1", "c2"]
             && neg_names == ["c9"]
             && dir_names == ["empty", "sub"]
-            && static_hits == ["a.mimas"]
+            && static_hits == ["a.lina"]
             && missing_hits.is_empty()
             && bad.is_empty()
             && rev == ["a", "z"]

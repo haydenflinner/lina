@@ -48,9 +48,9 @@ fn holds(body: &str) -> String {
     test_runner::render(GEN, &format!("{{ {body} }}"))
 }
 
-// r[verify mimas.incremental.integrate]
-// r[verify mimas.incremental.differentiate]
-// r[verify mimas.incremental.delay]
+// r[verify lina.incremental.integrate]
+// r[verify lina.incremental.differentiate]
+// r[verify lina.incremental.delay]
 test_run!(
     integrate_differentiate_delay_step_by_step,
     "{ let s = stream([1, 2, -3, 5, 0, 4]);
@@ -66,10 +66,10 @@ test_run!(
     "integrator(0.0px).run(stream([1.0px, 2.0px])).last() == 3.0px" => "true",
 );
 
-// r[verify mimas.incremental.linear]
-// r[verify mimas.incremental.map]
-// r[verify mimas.incremental.filter]
-// r[verify mimas.incremental.flat_map]
+// r[verify lina.incremental.linear]
+// r[verify lina.incremental.map]
+// r[verify lina.incremental.filter]
+// r[verify lina.incremental.flat_map]
 #[test]
 fn linear_operators_equal_their_incremental_form() {
     let body = r#"
@@ -93,7 +93,7 @@ fn linear_operators_equal_their_incremental_form() {
     assert_eq!(holds(body), "true");
 }
 
-// r[verify mimas.incremental.distinct]
+// r[verify lina.incremental.distinct]
 #[test]
 fn distinct_equals_its_incremental_form() {
     let body = r#"
@@ -107,7 +107,7 @@ fn distinct_equals_its_incremental_form() {
     assert_eq!(holds(body), "true");
 }
 
-// r[verify mimas.incremental.group_sum]
+// r[verify lina.incremental.group_sum]
 #[test]
 fn group_sum_equals_batch_on_the_states() {
     let body = r#"
@@ -125,7 +125,7 @@ fn group_sum_equals_batch_on_the_states() {
     assert_eq!(holds(body), "true");
 }
 
-// r[verify mimas.incremental.join]
+// r[verify lina.incremental.join]
 #[test]
 fn join_equals_batch_on_the_states() {
     let body = r#"
@@ -152,7 +152,7 @@ fn join_equals_batch_on_the_states() {
 // A chain of operators is one circuit: changes in, changes out, and the
 // composition of incremental operators is the incremental form of the
 // composed query.
-// r[verify mimas.incremental]
+// r[verify lina.incremental]
 #[test]
 fn a_circuit_of_operators_equals_its_batch_query() {
     let body = r#"
@@ -185,7 +185,7 @@ fn a_circuit_of_operators_equals_its_batch_query() {
 // A group whose weights add to 0 keeps its sum while the sum is not 0:
 // `+(a, 1)`, then `-(a, 2)` leaves weight 0 and sum -1 (no row), and
 // `+(a, 2)` brings the row back as `(a, 1)`, not `(a, 2)`.
-// r[verify mimas.incremental.group_sum]
+// r[verify lina.incremental.group_sum]
 test_run!(
     group_sum_keeps_a_weightless_groups_sum,
     "{ let g = zgroup_sum_op(|p: (str, int)| p.0, |p: (str, int)| p.1);
@@ -199,9 +199,9 @@ test_run!(
 // An incremental build (`examples/incremental-build.mim`): items `(name,
 // body, iface)` and edges `(from, to)` in, the change of the artifacts out.
 // `c` uses `b`, `b` uses `a`.
-const BUILD: &str = include_str!("../../../../examples/incremental-build.mim");
+const BUILD: &str = include_str!("../../../../examples/incremental-build.lina");
 
-// r[verify mimas.incremental]
+// r[verify lina.incremental]
 #[test]
 fn incremental_build_rebuilds_what_an_edit_reaches() {
     let got = test_runner::render(BUILD, "{ let none: Tally<(str, int, int)> = tally([]);
@@ -260,7 +260,7 @@ const CLOSURE: &str = r#"
     }
 "#;
 
-// r[verify mimas.incremental.fixpoint]
+// r[verify lina.incremental.fixpoint]
 #[test]
 fn transitive_closure_equals_the_batch_fixpoint() {
     let body = r#"
@@ -280,7 +280,7 @@ fn transitive_closure_equals_the_batch_fixpoint() {
 // A chain that grows one edge a step makes every step need one inner
 // iteration more than any before: each new body copy must start with the
 // history the deepest copy saw, or the far ends of the chain go missing.
-// r[verify mimas.incremental.fixpoint]
+// r[verify lina.incremental.fixpoint]
 #[test]
 fn a_growing_chain_needs_deeper_copies_primed_with_history() {
     let body = r#"
@@ -304,7 +304,7 @@ fn a_growing_chain_needs_deeper_copies_primed_with_history() {
 
 // The build without interfaces (`DeepBuild`): an artifact depends on every
 // body it reaches, through the recursive closure of the edges.
-// r[verify mimas.incremental.fixpoint]
+// r[verify lina.incremental.fixpoint]
 #[test]
 fn deep_build_rebuilds_everything_that_reaches_an_edit() {
     let got = test_runner::render(BUILD, "{ let none: Tally<(str, int)> = tally([]);
@@ -326,7 +326,7 @@ fn deep_build_rebuilds_everything_that_reaches_an_edit() {
 
 // `t.put_all(o)` adds `o`'s weights into `t` in place: `t + o`, kept in `t`,
 // an item whose weight comes to 0 dropped.
-// r[verify mimas.group.tally]
+// r[verify lina.group.tally]
 test_run!(
     tally_put_all_adds_in_place,
     "{ let t = tally([\"a\", \"b\"]);

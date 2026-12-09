@@ -13,7 +13,7 @@ fn via_a<T: A>(t: T) -> str { t.label() }
 fn via_b(t: B) -> str { t.label() }";
 
 test_run!(
-    // r[verify mimas.pact.member-key]
+    // r[verify lina.pact.member-key]
     two_pacts_give_one_type_one_name,
     P15,
     "A::label(P {})" => "\"a\"",
@@ -23,7 +23,7 @@ test_run!(
 );
 
 #[test]
-// r[verify mimas.pact.member-key]
+// r[verify lina.pact.member-key]
 fn a_plain_call_of_a_name_two_pacts_give_says_which() {
     let err = format!(
         "{:?}",
@@ -33,7 +33,7 @@ fn a_plain_call_of_a_name_two_pacts_give_says_which() {
 }
 
 test_run!(
-    // r[verify mimas.pact.member-key]
+    // r[verify lina.pact.member-key]
     // p16: the inherent method answers a plain call, the pact's a pact call
     an_inherent_and_a_pact_method_share_a_name,
     "pact A { fn label(self) -> str; }
@@ -47,7 +47,7 @@ fn via<T: A>(t: T) -> str { t.label() }",
 );
 
 test_run!(
-    // r[verify mimas.pact.member-key]
+    // r[verify lina.pact.member-key]
     // the pact block first, then the inherent one: the same answers
     a_later_inherent_method_takes_the_plain_name,
     "pact A { fn label(self) -> str; }
@@ -60,7 +60,7 @@ fn via<T: A>(t: T) -> str { t.label() }",
 );
 
 test_run!(
-    // r[verify mimas.pact.member-key]
+    // r[verify lina.pact.member-key]
     // p17: a user pact reuses `len`; the native still answers a plain call
     a_user_pact_reuses_a_native_name,
     "pact Sz { fn len(self) -> int; }
@@ -71,7 +71,7 @@ fn size<T: Sz>(t: T) -> int { t.len() }",
 );
 
 test_run!(
-    // r[verify mimas.pact.member-key]
+    // r[verify lina.pact.member-key]
     // p12: a user pact reuses `zero`, which std's `AbelianGroup` gives `int`
     a_user_pact_reuses_a_std_pact_name,
     "pact Nil { fn zero() -> Self; fn tag(self) -> str; }
@@ -81,7 +81,7 @@ fn t<T: Nil>(x: T) -> str { x.tag() }",
 );
 
 test_run!(
-    // r[verify mimas.impl.builtin-inherent]
+    // r[verify lina.impl.builtin-inherent]
     // C11: one rule for every built-in, an inherent impl is accepted, on a
     // primitive as on a native type
     an_inherent_impl_on_a_builtin_works,
@@ -91,7 +91,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.impl.builtin-inherent]
+    // r[verify lina.impl.builtin-inherent]
     // the pact route stays open
     a_pact_impl_on_a_builtin_works,
     "pact Twice { fn twice(self) -> int; }\nimpl Twice for int { fn twice(self) -> int { self * 2 } }",

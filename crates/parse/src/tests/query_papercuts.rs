@@ -26,7 +26,7 @@ fn same(short: &str, long: &str) {
     assert_eq!(a.kind(), b.kind(), "`{short}` should parse as `{long}`:\n{a}\n{b}");
 }
 
-// r[verify mimas.query.join-on]
+// r[verify lina.query.join-on]
 #[test]
 fn join_on_pairs_keys() {
     same(
@@ -47,14 +47,14 @@ fn join_on_pairs_keys() {
     same("query { t\n join make(1) a }", r#"__q_join(t, make(1), ["a"], "inner")"#);
 }
 
-// r[verify mimas.query.join-on]
+// r[verify lina.query.join-on]
 #[test]
 fn join_on_refuses_other_conditions() {
     assert!(errors("query { t\n join u (a > x) }") > 0);
     assert!(errors("query { t\n join u (a == 1) }") > 0);
 }
 
-// r[verify mimas.query.aggregate-verb]
+// r[verify lina.query.aggregate-verb]
 #[test]
 fn aggregate_alone_is_a_group_with_no_key() {
     same(
@@ -67,7 +67,7 @@ fn aggregate_alone_is_a_group_with_no_key() {
     );
 }
 
-// r[verify mimas.query.verb-ends-derive]
+// r[verify lina.query.verb-ends-derive]
 #[test]
 fn derive_ends_at_a_verb() {
     same(
@@ -85,7 +85,7 @@ fn derive_ends_at_a_verb() {
     );
 }
 
-// r[verify mimas.dict.empty-literal]
+// r[verify lina.dict.empty-literal]
 #[test]
 fn empty_dict_literal() {
     let e = parse("{:}");

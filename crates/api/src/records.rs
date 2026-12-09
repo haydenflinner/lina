@@ -11,7 +11,7 @@ use shared::{
 /// `T!`.
 pub type LitValidator = fn(&[Literal]) -> Result<(), LitFault>;
 
-// r[impl mimas.lit.validate]
+// r[impl lina.lit.validate]
 /// What a literal validator reports: the message, which argument it is about (an index into
 /// the literal list the validator saw) and, for a string argument, the char span inside that
 /// string the message points at. A bare `String`/`&str` converts (`.into()`, `?`) and points
@@ -85,7 +85,7 @@ pub struct ApiFunction<C> {
     pub module: Vec<String>,
     pub parameters: Vec<Option<Ty>>,
     /// Per-slot dimension the checker enforces at call sites, parallel to `parameters`
-    /// (`None` = unchecked). Populated from unit-carrying `MimasType`s like `Secs`/`Hz`;
+    /// (`None` = unchecked). Populated from unit-carrying `LinaType`s like `Secs`/`Hz`;
     /// a `DimTree` nests inside container params — `Vec<Px>` checks as `[px]`,
     /// `Vec<(PxX, PxY)>` as `(px↔, px↕)` element-wise.
     pub param_dims: Vec<Option<DimTree>>,
@@ -138,7 +138,7 @@ pub struct ApiMethod<C> {
     /// See [`ApiFunction::consumes`] — indices into `parameters` (the receiver
     /// lives in `consumes_recv` instead).
     pub consumes: Vec<bool>,
-    /// `#[consumes(self)]` on an `#[mimas]` impl method (or a `#[native]`
+    /// `#[consumes(self)]` on an `#[lina]` impl method (or a `#[native]`
     /// receiver-param) — `x.close()` kills `x`.
     pub consumes_recv: bool,
     /// See [`ApiFunction::must_use`].
@@ -146,7 +146,7 @@ pub struct ApiMethod<C> {
     /// The associated fn is a *field constructor*: `Some(map)` where
     /// `map[i]` is the parameter supplying the receiver adt's field `i`
     /// (declared order), so the call *is* the struct literal. The usual
-    /// case is inferred — the `#[native]`/`#[mimas]` macro sees a body
+    /// case is inferred — the `#[native]`/`#[lina]` macro sees a body
     /// that only packs its params (`Self { x, y }`) — while `#[ctor]`
     /// declares the positional contract (`map[i] = i`) for a fn whose
     /// body it can't see. A `T::f(const…)` call then reduces at solve
@@ -209,6 +209,6 @@ pub enum ApiVariantFields {
     Tuple(Vec<Ty>),
     /// `(name, ty, dim)` — `dim` carries the field's dimension for the
     /// units pass (`None` = unchecked), populated from unit-carrying
-    /// `MimasType`s like `Secs`/`Px` the same way `param_dims` is.
+    /// `LinaType`s like `Secs`/`Px` the same way `param_dims` is.
     Named(Vec<(String, Ty, Option<Dim>)>),
 }

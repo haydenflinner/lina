@@ -314,7 +314,7 @@ pub fn wr<'gc>(regs: &mut [Val<'gc>], r: Reg, v: Val<'gc>) {
 }
 
 // Everything a generated module needs to name — one `use` line against the
-// embedder's vm path (`mimas::vm::bc::*`, or `vm::bc::*` with a mimas-vm dep).
+// embedder's vm path (`lina::vm::bc::*`, or `vm::bc::*` with a mimas-vm dep).
 // The `*_cold` fns are `step_one`'s own cold-path helpers: a specialized op
 // whose operand types miss the fast path tail-calls the same helper the
 // interpreter would (after pointing `code.ip` past the op, which the
@@ -338,7 +338,7 @@ pub use smallvec::SmallVec;
 /// `extern "C"` helpers for Cranelift-JIT bodies (mimas-jit) — the FFI twin of
 /// the helper surface above. Every signature is C-shaped: raw pointers and
 /// scalars, with `RtResult<Flow>` and `RtErr` moving through `out` slots JIT
-/// code never constructs. `mimas_jit::compile` binds these by address through
+/// code never constructs. `lina_jit::compile` binds these by address through
 /// `JITBuilder::symbol`, so the names/signatures here are the ABI contract.
 ///
 /// Conventions:
@@ -760,7 +760,7 @@ pub mod jit {
     }
 
     /// Probe this build's layouts — see [`Layout`]. Called once per
-    /// `mimas_jit::compile`, not from emitted code.
+    /// `lina_jit::compile`, not from emitted code.
     pub fn layout() -> Layout {
         use crate::val::InstanceData;
         use std::mem::{offset_of, size_of};
@@ -1796,7 +1796,7 @@ pub mod jit {
             let t = &mut *thread;
             let depth = t.frames.len();
             static DBG: std::sync::LazyLock<bool> =
-                std::sync::LazyLock::new(|| std::env::var_os("MIMAS_STEPDBG").is_some());
+                std::sync::LazyLock::new(|| std::env::var_os("LINA_STEPDBG").or_else(|| std::env::var_os("MIMAS_STEPDBG")).is_some());
             let dbg = *DBG;
             let ip0 = (*code).ip;
             let window = std::slice::from_raw_parts_mut(regs, nregs);

@@ -22,7 +22,7 @@
 // operators, which need keyed state. Join and group-by keep their indexes
 // in dicts keyed by the join or group key itself (`__ikey`), as `Tally`
 // keys its items: keys that are `==` are one key.
-// r[impl mimas.incremental]
+// r[impl lina.incremental]
 
 /// The dict key of a join or group key: the key itself, as `Tally` keys
 /// its items (a dict keys by any value a key can be).
@@ -33,7 +33,7 @@ fn __ikey<K>(k: K) -> K { k }
 /// `∫` one step at a time: keeps the running total of the changes so far.
 /// `step(c)` adds `c` and returns the new total. Over a stream it gives
 /// `∫ s`, and a step costs one `+`.
-/// r[impl mimas.incremental.integrate]
+/// r[impl lina.incremental.integrate]
 struct Integrator<T: AbelianGroup> { total: T }
 
 /// An integrator that starts from `zero` (`0`, `0.0px`, `tally([])`, …).
@@ -57,7 +57,7 @@ impl Integrator {
 /// `x` minus the state before it (the zero at the first step). Over a
 /// stream it gives `∇ s`, so `differentiator(z).run(integrator(z).run(s))`
 /// is `s`.
-/// r[impl mimas.incremental.differentiate]
+/// r[impl lina.incremental.differentiate]
 struct Differentiator<T: AbelianGroup> { prev: T }
 
 /// A differentiator whose state before the first step is `zero`.
@@ -80,7 +80,7 @@ impl Differentiator {
 
 /// `z⁻¹` one step at a time: `step(x)` returns the value of the step
 /// before (the zero at the first step) and keeps `x` for the next one.
-/// r[impl mimas.incremental.delay]
+/// r[impl lina.incremental.delay]
 struct Delayer<T: AbelianGroup> { prev: T }
 
 /// A delay whose value before the first step is `zero`.
@@ -107,7 +107,7 @@ impl Delayer {
 /// q(b)`, so the operator keeps no state and runs `q` on the change. Map,
 /// filter and flat_map on tallies are linear; `q(x) = x + 1` is not, and
 /// `linear` gives wrong changes for it.
-/// r[impl mimas.incremental.linear]
+/// r[impl lina.incremental.linear]
 struct Linear<T: AbelianGroup, U: AbelianGroup> { q: (T) -> U }
 
 /// The linear function `q` as an incremental operator.
@@ -126,7 +126,7 @@ impl Linear {
 
 /// `t` with `f` applied to every item; the weights of items that map to
 /// the same value add up. Linear, so it is its own incremental form.
-/// r[impl mimas.incremental.map]
+/// r[impl lina.incremental.map]
 fn zmap<A, B>(t: Tally<A>, f: (A) -> B) -> Tally<B> {
     let out: Tally<B> = tally([]);
     for p in t.pairs() { out.put(f(p.0), p.1); }
@@ -134,7 +134,7 @@ fn zmap<A, B>(t: Tally<A>, f: (A) -> B) -> Tally<B> {
 }
 
 /// The items of `t` that `keep` accepts, at their weights. Linear.
-/// r[impl mimas.incremental.filter]
+/// r[impl lina.incremental.filter]
 fn zfilter<A>(t: Tally<A>, keep: (A) -> bool) -> Tally<A> {
     let out: Tally<A> = tally([]);
     for p in t.pairs() { if keep(p.0) { out.put(p.0, p.1); } }
@@ -143,7 +143,7 @@ fn zfilter<A>(t: Tally<A>, keep: (A) -> bool) -> Tally<A> {
 
 /// Every item of `f(x)` for every item `x` of `t`, at `x`'s weight.
 /// Linear.
-/// r[impl mimas.incremental.flat_map]
+/// r[impl lina.incremental.flat_map]
 fn zflat_map<A, B>(t: Tally<A>, f: (A) -> [B]) -> Tally<B> {
     let out: Tally<B> = tally([]);
     for p in t.pairs() { for y in f(p.0) { out.put(y, p.1); } }
@@ -206,7 +206,7 @@ impl ZFlatMap {
 /// The equi-join of `a` and `b`: every pair whose keys are equal,
 /// combined by `both`, at the product of the two weights. This is the batch
 /// form `ZJoin` is checked against.
-/// r[impl mimas.incremental.join]
+/// r[impl lina.incremental.join]
 fn zjoin<A, B, K, C>(a: Tally<A>, b: Tally<B>, ka: (A) -> K, kb: (B) -> K, both: (A, B) -> C) -> Tally<C> {
     let index: {K: Tally<B>} = {:};
     for p in b.pairs() {
@@ -294,7 +294,7 @@ impl ZJoin {
 
 /// The items of `t` with a weight above 0, each at weight 1: `t` as a set.
 /// The batch form `ZDistinct` is checked against.
-/// r[impl mimas.incremental.distinct]
+/// r[impl lina.incremental.distinct]
 fn zdistinct<A>(t: Tally<A>) -> Tally<A> { t.as_set() }
 
 /// Distinct one step at a time. It keeps the integrated input; an item's
@@ -332,7 +332,7 @@ impl ZDistinct {
 /// at weight 1, where `sum` adds `val(x)` once for each unit of `x`'s
 /// weight. A key whose items add to a weight of 0 has no row. The batch
 /// form `ZGroupSum` is checked against.
-/// r[impl mimas.incremental.group_sum]
+/// r[impl lina.incremental.group_sum]
 fn zgroup_sum<A, K>(t: Tally<A>, key: (A) -> K, val: (A) -> int) -> Tally<(K, int)> {
     let sums: {K: int} = {:};
     let counts: {K: int} = {:};
@@ -427,7 +427,7 @@ impl ZGroupSum {
 /// again until the result stops moving. `max_iter` bounds the loop; a
 /// query that does not converge (a count that grows on a cycle, with no
 /// `distinct`) panics there.
-/// r[impl mimas.incremental.fixpoint]
+/// r[impl lina.incremental.fixpoint]
 fn zfixpoint<I, R>(i: Tally<I>, f: (Tally<I>, Tally<R>) -> Tally<R>, max_iter: int = 1000) -> Tally<R> {
     let r: Tally<R> = tally([]);
     for _n in max_iter {

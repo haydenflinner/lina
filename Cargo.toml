@@ -7,7 +7,7 @@ exclude = ["examples/bevy", "crates/bevy"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/imlazyeye/mimas"
+repository = "https://github.com/haydenflinner/lina"
 homepage = "https://mim.as"
 rust-version = "1.95"
 
@@ -33,15 +33,15 @@ debug = "line-tables-only"
 
 # Optimize the interpreter in dev builds too — the unoptimized VM makes
 # debug CLI/test runs ~7x slower; the driver crates stay cheap to compile.
-[profile.dev.package.mimas-vm]
+[profile.dev.package.lina-vm]
 opt-level = 3
-[profile.dev.package.mimas-shared]
+[profile.dev.package.lina-shared]
 opt-level = 3
-[profile.dev.package.mimas-library]
+[profile.dev.package.lina-library]
 opt-level = 2
-[profile.dev.package.mimas-parse]
+[profile.dev.package.lina-parse]
 opt-level = 2
-[profile.dev.package.mimas-compile]
+[profile.dev.package.lina-compile]
 opt-level = 2
 
 # The JIT compiler is part of the measured runtime now (adaptive tiering

@@ -26,7 +26,7 @@ const READER: &str = "struct V { x: float, y: float }
      const BIG = T * 10
      impl Piece { fn samples() -> [Piece] { [L] } }";
 
-// r[verify mimas.const.computed]
+// r[verify lina.const.computed]
 test_run!(
     a_const_calls_a_pure_fn,
     READER,
@@ -39,7 +39,7 @@ test_run!(
     "Piece::samples()[0].cells[2].y" => "2.0",
 );
 
-// r[verify mimas.const.computed]
+// r[verify lina.const.computed]
 test_fail!(
     a_computed_const_must_be_pure,
     // io

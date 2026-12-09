@@ -21,24 +21,24 @@ impl From<TypeError> for RtErr {
     }
 }
 
-pub trait MimasType<'gc>: Sized {
-    fn mimas_ty(reg: &Registry) -> Option<Ty>;
+pub trait LinaType<'gc>: Sized {
+    fn lina_ty(reg: &Registry) -> Option<Ty>;
     /// The dimension the checker should track for this slot, when the type stands for a
     /// measured quantity (`Secs` -> `s`). `None` means unchecked, the same as before.
-    fn mimas_dim(_: &Registry) -> Option<Dim> {
+    fn lina_dim(_: &Registry) -> Option<Dim> {
         None
     }
     /// The dimension claim for this slot when it may nest inside a container —
     /// `Vec<Px>` claims `[px]`, `(PxX, PxY)` claims `(px↔, px↕)` element-wise.
-    /// Defaults to the scalar [`Self::mimas_dim`]; containers override it.
-    fn mimas_dim_tree(reg: &Registry) -> Option<DimTree> {
-        Self::mimas_dim(reg).map(DimTree::Q)
+    /// Defaults to the scalar [`Self::lina_dim`]; containers override it.
+    fn lina_dim_tree(reg: &Registry) -> Option<DimTree> {
+        Self::lina_dim(reg).map(DimTree::Q)
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError>;
     fn into_value(self, ctx: Ctx<'gc>) -> Val<'gc>;
 }
 
-/// Lets native fns return either a plain `T: MimasType` (Ok-wrapped automatically) or a
+/// Lets native fns return either a plain `T: LinaType` (Ok-wrapped automatically) or a
 /// `Result<T, E: Into<RtError>>` for runtime-error surfacing. The `IntoFn` macro goes through
 /// this trait so users don't need to pick a different registration path just to be able to fail.
 pub trait IntoNativeResult<'gc> {
@@ -54,13 +54,13 @@ pub trait IntoNativeResult<'gc> {
 
 impl<'gc, T> IntoNativeResult<'gc> for T
 where
-    T: MimasType<'gc>,
+    T: LinaType<'gc>,
 {
     fn return_ty(reg: &Registry) -> Option<Ty> {
-        <T as MimasType<'gc>>::mimas_ty(reg)
+        <T as LinaType<'gc>>::lina_ty(reg)
     }
     fn return_dim(reg: &Registry) -> Option<DimTree> {
-        <T as MimasType<'gc>>::mimas_dim_tree(reg)
+        <T as LinaType<'gc>>::lina_dim_tree(reg)
     }
     fn into_native_result(self, ctx: Ctx<'gc>) -> RtResult<Val<'gc>> {
         Ok(self.into_value(ctx))
@@ -69,14 +69,14 @@ where
 
 impl<'gc, T, E> IntoNativeResult<'gc> for Result<T, E>
 where
-    T: MimasType<'gc>,
+    T: LinaType<'gc>,
     E: Into<RtErr>,
 {
     fn return_ty(reg: &Registry) -> Option<Ty> {
-        <T as MimasType<'gc>>::mimas_ty(reg)
+        <T as LinaType<'gc>>::lina_ty(reg)
     }
     fn return_dim(reg: &Registry) -> Option<DimTree> {
-        <T as MimasType<'gc>>::mimas_dim_tree(reg)
+        <T as LinaType<'gc>>::lina_dim_tree(reg)
     }
     fn into_native_result(self, ctx: Ctx<'gc>) -> RtResult<Val<'gc>> {
         self.map(|v| v.into_value(ctx)).map_err(Into::into)
@@ -85,8 +85,8 @@ where
 
 pub enum NeverReturn {}
 
-impl<'gc> MimasType<'gc> for NeverReturn {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for NeverReturn {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Never)
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -97,8 +97,8 @@ impl<'gc> MimasType<'gc> for NeverReturn {
     }
 }
 
-impl<'gc> MimasType<'gc> for () {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for () {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Unit)
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -113,8 +113,8 @@ impl<'gc> MimasType<'gc> for () {
     }
 }
 
-impl<'gc> MimasType<'gc> for bool {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for bool {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Bool)
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -125,8 +125,8 @@ impl<'gc> MimasType<'gc> for bool {
     }
 }
 
-impl<'gc> MimasType<'gc> for String {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for String {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Str)
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -142,8 +142,8 @@ impl<'gc> MimasType<'gc> for String {
 
 macro_rules! impl_int {
     ($($t:ty),+) => { $(
-        impl<'gc> MimasType<'gc> for $t {
-            fn mimas_ty(_: &Registry) -> Option<Ty> { Some(Ty::Int) }
+        impl<'gc> LinaType<'gc> for $t {
+            fn lina_ty(_: &Registry) -> Option<Ty> { Some(Ty::Int) }
             fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
                 v.as_int()
                     .and_then(|n| <$t>::try_from(n).ok())
@@ -157,8 +157,8 @@ impl_int!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 macro_rules! impl_float {
     ($($t:ty),+) => { $(
-        impl<'gc> MimasType<'gc> for $t {
-            fn mimas_ty(_: &Registry) -> Option<Ty> { Some(Ty::Float) }
+        impl<'gc> LinaType<'gc> for $t {
+            fn lina_ty(_: &Registry) -> Option<Ty> { Some(Ty::Float) }
             fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
                 v.as_float().map(|f| f as $t).ok_or_else(|| ty_error(stringify!($t), v))
             }
@@ -168,8 +168,8 @@ macro_rules! impl_float {
 }
 impl_float!(f32, f64);
 
-impl<'gc> MimasType<'gc> for Val<'gc> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for Val<'gc> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         None
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -180,8 +180,8 @@ impl<'gc> MimasType<'gc> for Val<'gc> {
     }
 }
 
-impl<'gc> MimasType<'gc> for Str<'gc> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for Str<'gc> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Str)
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -192,8 +192,8 @@ impl<'gc> MimasType<'gc> for Str<'gc> {
     }
 }
 
-impl<'gc> MimasType<'gc> for &'gc str {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for &'gc str {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Str)
     }
 
@@ -213,8 +213,8 @@ impl<'gc> MimasType<'gc> for &'gc str {
     }
 }
 
-impl<'gc> MimasType<'gc> for Array<'gc> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for Array<'gc> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::array(Ty::Anon(0)))
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -228,8 +228,8 @@ impl<'gc> MimasType<'gc> for Array<'gc> {
     }
 }
 
-impl<'gc> MimasType<'gc> for Dict<'gc> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for Dict<'gc> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::dict_of(Ty::Anon(crate::anon::KEY_SLOT), Ty::Anon(0)))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -242,7 +242,7 @@ impl<'gc> MimasType<'gc> for Dict<'gc> {
 
 // ----- DataFrame / PlExpr -----------------------------------------------------------------------
 //
-// Unlike a `#[mimas] struct`, these are real `Val` variants (see `val::DataFrame`/`val::PlExpr`),
+// Unlike a `#[lina] struct`, these are real `Val` variants (see `val::DataFrame`/`val::PlExpr`),
 // not `Val::Instance`s decomposed field-by-field -- there's no way to fit an opaque, `Arc`-backed
 // `polars::frame::DataFrame` through `Val`'s closed set of field types otherwise. But the type
 // checker still wants a `Ty::Adt(AdtId)` to hang parameter/return types off of, so these two
@@ -251,7 +251,7 @@ impl<'gc> MimasType<'gc> for Dict<'gc> {
 #[cfg(feature = "dataframe")]
 pub struct DataFrameTy;
 #[cfg(feature = "dataframe")]
-impl crate::adt::MimasAdt for DataFrameTy {
+impl crate::adt::LinaAdt for DataFrameTy {
     fn descriptor(_reg: &Registry) -> crate::adt::ApiAdtDescriptor {
         crate::adt::ApiAdtDescriptor {
             name: "DataFrame",
@@ -270,7 +270,7 @@ impl crate::adt::MimasAdt for DataFrameTy {
 #[cfg(feature = "dataframe")]
 pub struct PlExprTy;
 #[cfg(feature = "dataframe")]
-impl crate::adt::MimasAdt for PlExprTy {
+impl crate::adt::LinaAdt for PlExprTy {
     fn descriptor(_reg: &Registry) -> crate::adt::ApiAdtDescriptor {
         crate::adt::ApiAdtDescriptor {
             name: "PlExpr",
@@ -287,8 +287,8 @@ impl crate::adt::MimasAdt for PlExprTy {
 }
 
 #[cfg(feature = "dataframe")]
-impl<'gc> MimasType<'gc> for crate::val::DataFrame<'gc> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for crate::val::DataFrame<'gc> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<DataFrameTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -300,8 +300,8 @@ impl<'gc> MimasType<'gc> for crate::val::DataFrame<'gc> {
 }
 
 #[cfg(feature = "dataframe")]
-impl<'gc> MimasType<'gc> for crate::val::PlExpr<'gc> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for crate::val::PlExpr<'gc> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<PlExprTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -315,7 +315,7 @@ impl<'gc> MimasType<'gc> for crate::val::PlExpr<'gc> {
 #[cfg(feature = "dataframe")]
 pub struct GroupByTy;
 #[cfg(feature = "dataframe")]
-impl crate::adt::MimasAdt for GroupByTy {
+impl crate::adt::LinaAdt for GroupByTy {
     fn descriptor(_reg: &Registry) -> crate::adt::ApiAdtDescriptor {
         crate::adt::ApiAdtDescriptor {
             name: "GroupBy",
@@ -332,8 +332,8 @@ impl crate::adt::MimasAdt for GroupByTy {
 }
 
 #[cfg(feature = "dataframe")]
-impl<'gc> MimasType<'gc> for crate::val::GroupBy<'gc> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for crate::val::GroupBy<'gc> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<GroupByTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -348,9 +348,9 @@ impl<'gc> MimasType<'gc> for crate::val::GroupBy<'gc> {
 //
 // An exact decimal (`shared::dec`, docs/decimal.md). The payload is the unboxed `Val::Dec`;
 // this marker is `add_adt`'d so `dec` works in annotations, beside `int` and `float`.
-// r[impl mimas.dec]
+// r[impl lina.dec]
 pub struct DecTy;
-impl crate::adt::MimasAdt for DecTy {
+impl crate::adt::LinaAdt for DecTy {
     fn descriptor(_reg: &Registry) -> crate::adt::ApiAdtDescriptor {
         crate::adt::ApiAdtDescriptor {
             name: "dec",
@@ -366,8 +366,8 @@ impl crate::adt::MimasAdt for DecTy {
     }
 }
 
-impl<'gc> MimasType<'gc> for shared::dec::Dec {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for shared::dec::Dec {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<DecTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -389,7 +389,7 @@ impl<'gc> MimasType<'gc> for shared::dec::Dec {
 #[cfg(feature = "tensor")]
 pub struct TensorTy;
 #[cfg(feature = "tensor")]
-impl crate::adt::MimasAdt for TensorTy {
+impl crate::adt::LinaAdt for TensorTy {
     fn descriptor(_reg: &Registry) -> crate::adt::ApiAdtDescriptor {
         crate::adt::ApiAdtDescriptor {
             name: "Tensor",
@@ -406,8 +406,8 @@ impl crate::adt::MimasAdt for TensorTy {
 }
 
 #[cfg(feature = "tensor")]
-impl<'gc> MimasType<'gc> for crate::val::Tensor<'gc> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for crate::val::Tensor<'gc> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<TensorTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -422,11 +422,11 @@ impl<'gc> MimasType<'gc> for crate::val::Tensor<'gc> {
 //
 // Same reasoning as DataFrame/PlExpr above: a decoded pixel buffer doesn't fit Val's closed set
 // of field types, so it's a real Val variant with a marker adt to hang a Ty off of, not a
-// `#[mimas] struct`.
+// `#[lina] struct`.
 #[cfg(feature = "darkly")]
 pub struct DarklyImageTy;
 #[cfg(feature = "darkly")]
-impl crate::adt::MimasAdt for DarklyImageTy {
+impl crate::adt::LinaAdt for DarklyImageTy {
     fn descriptor(_reg: &Registry) -> crate::adt::ApiAdtDescriptor {
         crate::adt::ApiAdtDescriptor {
             name: "DarklyImage",
@@ -443,8 +443,8 @@ impl crate::adt::MimasAdt for DarklyImageTy {
 }
 
 #[cfg(feature = "darkly")]
-impl<'gc> MimasType<'gc> for crate::val::DarklyImage<'gc> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for crate::val::DarklyImage<'gc> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::adt(reg.get::<DarklyImageTy>()?.adt_id))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -456,8 +456,8 @@ impl<'gc> MimasType<'gc> for crate::val::DarklyImage<'gc> {
     }
 }
 
-impl<'gc> MimasType<'gc> for Instance<'gc> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc> LinaType<'gc> for Instance<'gc> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         None
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -468,15 +468,15 @@ impl<'gc> MimasType<'gc> for Instance<'gc> {
     }
 }
 
-impl<'gc, T: MimasType<'gc>> MimasType<'gc> for Option<T> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
-        T::mimas_ty(reg).map(|i| Ty::Option(Box::new(i)))
+impl<'gc, T: LinaType<'gc>> LinaType<'gc> for Option<T> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        T::lina_ty(reg).map(|i| Ty::Option(Box::new(i)))
     }
-    fn mimas_dim(reg: &Registry) -> Option<Dim> {
-        T::mimas_dim(reg)
+    fn lina_dim(reg: &Registry) -> Option<Dim> {
+        T::lina_dim(reg)
     }
-    fn mimas_dim_tree(reg: &Registry) -> Option<DimTree> {
-        T::mimas_dim_tree(reg)
+    fn lina_dim_tree(reg: &Registry) -> Option<DimTree> {
+        T::lina_dim_tree(reg)
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         if v == Val::Null {
@@ -507,15 +507,15 @@ impl<T, E: std::fmt::Display> From<std::result::Result<T, E>> for Raisable<T> {
     }
 }
 
-impl<'gc, T: MimasType<'gc>> MimasType<'gc> for Raisable<T> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
-        T::mimas_ty(reg).map(|i| Ty::Result(Box::new(i)))
+impl<'gc, T: LinaType<'gc>> LinaType<'gc> for Raisable<T> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        T::lina_ty(reg).map(|i| Ty::Result(Box::new(i)))
     }
-    fn mimas_dim(reg: &Registry) -> Option<Dim> {
-        T::mimas_dim(reg)
+    fn lina_dim(reg: &Registry) -> Option<Dim> {
+        T::lina_dim(reg)
     }
-    fn mimas_dim_tree(reg: &Registry) -> Option<DimTree> {
-        T::mimas_dim_tree(reg)
+    fn lina_dim_tree(reg: &Registry) -> Option<DimTree> {
+        T::lina_dim_tree(reg)
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         match v {
@@ -540,12 +540,12 @@ impl<'gc, T: MimasType<'gc>> MimasType<'gc> for Raisable<T> {
 // newtype's `borrow_mut(&ctx)`. These collection impls just copy for ergonomic non-mutating
 // reads.
 
-impl<'gc, T: MimasType<'gc>> MimasType<'gc> for Vec<T> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
-        T::mimas_ty(reg).map(|i| Ty::array(i))
+impl<'gc, T: LinaType<'gc>> LinaType<'gc> for Vec<T> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        T::lina_ty(reg).map(|i| Ty::array(i))
     }
-    fn mimas_dim_tree(reg: &Registry) -> Option<DimTree> {
-        T::mimas_dim_tree(reg).map(|t| DimTree::Arr(Box::new(t)))
+    fn lina_dim_tree(reg: &Registry) -> Option<DimTree> {
+        T::lina_dim_tree(reg).map(|t| DimTree::Arr(Box::new(t)))
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         let arr = v
@@ -560,9 +560,9 @@ impl<'gc, T: MimasType<'gc>> MimasType<'gc> for Vec<T> {
     }
 }
 
-impl<'gc, T: MimasType<'gc>> MimasType<'gc> for HashMap<String, T> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
-        T::mimas_ty(reg).map(Ty::dict)
+impl<'gc, T: LinaType<'gc>> LinaType<'gc> for HashMap<String, T> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        T::lina_ty(reg).map(Ty::dict)
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         let dict = v.as_dict().ok_or_else(|| ty_error("dict", v))?;
@@ -588,8 +588,8 @@ impl<'gc, T: MimasType<'gc>> MimasType<'gc> for HashMap<String, T> {
 
 // ----- Anon<'gc, N> ----------------------------------------------------------------------------
 
-impl<'gc, const N: u32> MimasType<'gc> for crate::anon::Anon<'gc, N> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc, const N: u32> LinaType<'gc> for crate::anon::Anon<'gc, N> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Anon(N))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -600,8 +600,8 @@ impl<'gc, const N: u32> MimasType<'gc> for crate::anon::Anon<'gc, N> {
     }
 }
 
-impl<'gc, const N: u32> MimasType<'gc> for crate::anon::ArrayOf<'gc, N> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc, const N: u32> LinaType<'gc> for crate::anon::ArrayOf<'gc, N> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::array(Ty::Anon(N)))
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -614,16 +614,16 @@ impl<'gc, const N: u32> MimasType<'gc> for crate::anon::ArrayOf<'gc, N> {
     }
 }
 
-impl<'gc, const N: u32> MimasType<'gc> for crate::anon::SeqOf<'gc, N> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> { Some(Ty::array(Ty::Anon(N))) }
+impl<'gc, const N: u32> LinaType<'gc> for crate::anon::SeqOf<'gc, N> {
+    fn lina_ty(_: &Registry) -> Option<Ty> { Some(Ty::array(Ty::Anon(N))) }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         if v.is_seq() { Ok(crate::anon::SeqOf(v)) } else { Err(ty_error("array", v)) }
     }
     fn into_value(self, _ctx: Ctx<'gc>) -> Val<'gc> { self.0 }
 }
 
-impl<'gc, const N: u32> MimasType<'gc> for crate::anon::DictOf<'gc, N> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc, const N: u32> LinaType<'gc> for crate::anon::DictOf<'gc, N> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::dict_of(Ty::Anon(crate::anon::KEY_SLOT), Ty::Anon(N)))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -636,8 +636,8 @@ impl<'gc, const N: u32> MimasType<'gc> for crate::anon::DictOf<'gc, N> {
     }
 }
 
-impl<'gc, const N: u32> MimasType<'gc> for crate::anon::StrDictOf<'gc, N> {
-    fn mimas_ty(_: &Registry) -> Option<Ty> {
+impl<'gc, const N: u32> LinaType<'gc> for crate::anon::StrDictOf<'gc, N> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::dict(Ty::Anon(N)))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
@@ -650,11 +650,11 @@ impl<'gc, const N: u32> MimasType<'gc> for crate::anon::StrDictOf<'gc, N> {
     }
 }
 
-impl<'gc, A: MimasType<'gc>, R: MimasType<'gc>> MimasType<'gc> for crate::anon::Fn1<'gc, A, R> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+impl<'gc, A: LinaType<'gc>, R: LinaType<'gc>> LinaType<'gc> for crate::anon::Fn1<'gc, A, R> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::Fn(FnHeader::new(
-            vec![FnParam::new(None, A::mimas_ty(reg)?, false)],
-            R::mimas_ty(reg)?,
+            vec![FnParam::new(None, A::lina_ty(reg)?, false)],
+            R::lina_ty(reg)?,
             false,
         )))
     }
@@ -666,19 +666,19 @@ impl<'gc, A: MimasType<'gc>, R: MimasType<'gc>> MimasType<'gc> for crate::anon::
     }
 }
 
-impl<'gc, A, B, R> MimasType<'gc> for crate::anon::Fn2<'gc, A, B, R>
+impl<'gc, A, B, R> LinaType<'gc> for crate::anon::Fn2<'gc, A, B, R>
 where
-    A: MimasType<'gc>,
-    B: MimasType<'gc>,
-    R: MimasType<'gc>,
+    A: LinaType<'gc>,
+    B: LinaType<'gc>,
+    R: LinaType<'gc>,
 {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::Fn(FnHeader::new(
             vec![
-                FnParam::new(None, A::mimas_ty(reg)?, false),
-                FnParam::new(None, B::mimas_ty(reg)?, false),
+                FnParam::new(None, A::lina_ty(reg)?, false),
+                FnParam::new(None, B::lina_ty(reg)?, false),
             ],
-            R::mimas_ty(reg)?,
+            R::lina_ty(reg)?,
             false,
         )))
     }
@@ -690,21 +690,21 @@ where
     }
 }
 
-impl<'gc, A, B, C, R> MimasType<'gc> for crate::anon::Fn3<'gc, A, B, C, R>
+impl<'gc, A, B, C, R> LinaType<'gc> for crate::anon::Fn3<'gc, A, B, C, R>
 where
-    A: MimasType<'gc>,
-    B: MimasType<'gc>,
-    C: MimasType<'gc>,
-    R: MimasType<'gc>,
+    A: LinaType<'gc>,
+    B: LinaType<'gc>,
+    C: LinaType<'gc>,
+    R: LinaType<'gc>,
 {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
         Some(Ty::Fn(FnHeader::new(
             vec![
-                FnParam::new(None, A::mimas_ty(reg)?, false),
-                FnParam::new(None, B::mimas_ty(reg)?, false),
-                FnParam::new(None, C::mimas_ty(reg)?, false),
+                FnParam::new(None, A::lina_ty(reg)?, false),
+                FnParam::new(None, B::lina_ty(reg)?, false),
+                FnParam::new(None, C::lina_ty(reg)?, false),
             ],
-            R::mimas_ty(reg)?,
+            R::lina_ty(reg)?,
             false,
         )))
     }
@@ -719,24 +719,24 @@ where
 macro_rules! impl_tuple {
     () => {};
     ($head:ident $(, $tail:ident)*) => {
-        impl<'gc, $head, $($tail),*> MimasType<'gc> for ($head, $($tail),*)
+        impl<'gc, $head, $($tail),*> LinaType<'gc> for ($head, $($tail),*)
         where
-            $head: MimasType<'gc>,
-            $($tail: MimasType<'gc>,)*
+            $head: LinaType<'gc>,
+            $($tail: LinaType<'gc>,)*
         {
-            fn mimas_ty(reg: &Registry) -> Option<Ty> {
+            fn lina_ty(reg: &Registry) -> Option<Ty> {
                 Some(Ty::Tuple(vec![
-                    <$head as MimasType<'gc>>::mimas_ty(reg)?,
-                    $(<$tail as MimasType<'gc>>::mimas_ty(reg)?,)*
+                    <$head as LinaType<'gc>>::lina_ty(reg)?,
+                    $(<$tail as LinaType<'gc>>::lina_ty(reg)?,)*
                 ]))
             }
             /// `(PxX, PxY)` claims `(px↔, px↕)` — only when every element has a
             /// dim to check; a partly-measured tuple stays unchecked rather
             /// than claim "plain number" for its unchecked slots.
-            fn mimas_dim_tree(reg: &Registry) -> Option<DimTree> {
+            fn lina_dim_tree(reg: &Registry) -> Option<DimTree> {
                 Some(DimTree::Tup(vec![
-                    <$head as MimasType<'gc>>::mimas_dim_tree(reg)?,
-                    $(<$tail as MimasType<'gc>>::mimas_dim_tree(reg)?,)*
+                    <$head as LinaType<'gc>>::lina_dim_tree(reg)?,
+                    $(<$tail as LinaType<'gc>>::lina_dim_tree(reg)?,)*
                 ]))
             }
             #[allow(non_snake_case)]
@@ -746,12 +746,12 @@ macro_rules! impl_tuple {
                     .ok_or_else(|| ty_error("tuple", v))?;
                 let items: Vec<Val<'gc>> = arr.0.borrow().iter().copied().collect();
                 let mut it = items.into_iter();
-                let $head = <$head as MimasType<'gc>>::from_value(
+                let $head = <$head as LinaType<'gc>>::from_value(
                     ctx,
                     it.next().ok_or_else(|| ty_error("tuple element", Val::Null))?,
                 )?;
                 $(
-                    let $tail = <$tail as MimasType<'gc>>::from_value(
+                    let $tail = <$tail as LinaType<'gc>>::from_value(
                         ctx,
                         it.next().ok_or_else(|| ty_error("tuple element", Val::Null))?,
                     )?;
@@ -762,8 +762,8 @@ macro_rules! impl_tuple {
             fn into_value(self, ctx: Ctx<'gc>) -> Val<'gc> {
                 let ($head, $($tail),*) = self;
                 let items = vec![
-                    <$head as MimasType<'gc>>::into_value($head, ctx),
-                    $(<$tail as MimasType<'gc>>::into_value($tail, ctx),)*
+                    <$head as LinaType<'gc>>::into_value($head, ctx),
+                    $(<$tail as LinaType<'gc>>::into_value($tail, ctx),)*
                 ];
                 ctx.array_val(items)
             }
@@ -781,16 +781,16 @@ pub(crate) fn ty_error<'gc>(expected: &str, got: Val<'gc>) -> TypeError {
     }
 }
 
-/// One argument of a host call: any [`MimasType`], plus `&str`, which is only a `MimasType` for
+/// One argument of a host call: any [`LinaType`], plus `&str`, which is only a `LinaType` for
 /// the arena's own lifetime.
 pub trait Arg {
     fn arg_ty(reg: &Registry) -> Option<Ty>;
     fn into_arg<'gc>(self, ctx: Ctx<'gc>) -> Val<'gc>;
 }
 
-impl<T: for<'gc> MimasType<'gc>> Arg for T {
+impl<T: for<'gc> LinaType<'gc>> Arg for T {
     fn arg_ty(reg: &Registry) -> Option<Ty> {
-        T::mimas_ty(reg)
+        T::lina_ty(reg)
     }
 
     fn into_arg<'gc>(self, ctx: Ctx<'gc>) -> Val<'gc> {
@@ -853,9 +853,9 @@ impl_args!(A, B, C, D, E, F);
 impl_args!(A, B, C, D, E, F, G);
 impl_args!(A, B, C, D, E, F, G, H);
 
-impl<'gc, R: MimasType<'gc>> MimasType<'gc> for crate::anon::Fn0<'gc, R> {
-    fn mimas_ty(reg: &Registry) -> Option<Ty> {
-        Some(Ty::Fn(FnHeader::new(vec![], R::mimas_ty(reg)?, false)))
+impl<'gc, R: LinaType<'gc>> LinaType<'gc> for crate::anon::Fn0<'gc, R> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        Some(Ty::Fn(FnHeader::new(vec![], R::lina_ty(reg)?, false)))
     }
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         Ok(crate::anon::Fn0(v, std::marker::PhantomData))

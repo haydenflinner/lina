@@ -26,7 +26,7 @@ pub fn clear_macros() {
 thread_local! {
     /// A page's own infix glyphs, `infix ⊛ = combine;`: glyph → function
     /// name. Like the unit table, a pre-pass fills it before the parse, so
-    /// a use above the declaration reads (r[impl mimas.op.glyph-decl]).
+    /// a use above the declaration reads (r[impl lina.op.glyph-decl]).
     static GLYPHS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
 }
 
@@ -112,7 +112,7 @@ pub fn parse_file_extending(
     file_name: &str,
     inherited: [bool; 3],
 ) -> (Ast, Vec<shared::Error>) {
-    if !matches!(std::env::var("MIMAS_INCREMENTAL_PARSE"), Ok(v) if v == "0" || v.is_empty())
+    if !matches!(std::env::var("LINA_INCREMENTAL_PARSE").or_else(|_| std::env::var("MIMAS_INCREMENTAL_PARSE")), Ok(v) if v == "0" || v.is_empty())
         && let Some(split) = incremental_own_split(text)
         && split > 1024
         && split < text.len()
@@ -300,7 +300,7 @@ fn parse_incremental_concat(
                 && entry.inherited == inherited
                 && entry.text.as_ref() == prefix_text
         })?;
-        let timing = std::env::var_os("MIMAS_PARSE_TIMING").is_some();
+        let timing = std::env::var_os("LINA_PARSE_TIMING").or_else(|| std::env::var_os("MIMAS_PARSE_TIMING")).is_some();
         let start = timing.then(std::time::Instant::now);
         let cloned = (
             entry.ast.clone(),
@@ -317,7 +317,7 @@ fn parse_incremental_concat(
         Some(cloned)
     });
     let (prefix_ast, prefix_token_use, prefix_check_names) = if let Some(entry) = cached {
-        if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
+        if std::env::var_os("LINA_PARSE_TIMING").or_else(|| std::env::var_os("MIMAS_PARSE_TIMING")).is_some() {
             eprintln!("PARSE incremental prefix hit ({} bytes)", split);
         }
         let (ast, token_use, units, macro_map, glyphs, decls, check_names) = entry;
@@ -327,7 +327,7 @@ fn parse_incremental_concat(
         reflect::install(decls);
         (ast, token_use, check_names)
     } else {
-        if std::env::var_os("MIMAS_PARSE_TIMING").is_some() {
+        if std::env::var_os("LINA_PARSE_TIMING").or_else(|| std::env::var_os("MIMAS_PARSE_TIMING")).is_some() {
             eprintln!("PARSE incremental prefix miss ({} bytes)", split);
         }
         let (ast, errors, token_use, check_names) = parse_incremental_part(
@@ -452,7 +452,7 @@ pub struct Parser<'s> {
     accessor_yield: bool,
     /// On while a closure's `|…|` parameter annotation parses: a top-level `|`
     /// there closes the list, so a union type needs its own parentheses
-    /// (r[impl mimas.union.syntax]).
+    /// (r[impl lina.union.syntax]).
     no_union: bool,
     /// Set while a stream glyph's operand parses: a `from` there starts
     /// the glyph's starting post (`∫ c from p`), not an argument.
@@ -594,7 +594,7 @@ fn token_meta(source: &str, offset: usize, tokens: &[Tok<TokKind<'_>>]) -> Vec<T
 /// the end; `newline_before(j)` whether a line breaks before `j` — the
 /// parser answers from [`Parser::meta`], fmt from its line table. One
 /// scan, both consumers: fmt rewrites an alias to `struct` exactly
-/// where a decl parses (r[impl mimas.struct.alias]).
+/// where a decl parses (r[impl lina.struct.alias]).
 pub fn alias_decl_at<'s>(
     kind: impl Fn(usize) -> Option<TokKind<'s>>,
     newline_before: impl Fn(usize) -> bool,
@@ -682,7 +682,7 @@ impl<'s> Parser<'s> {
         src: NamedSource<Arc<str>>,
         relocate: Option<Location>,
     ) -> Self {
-        let timing = std::env::var_os("MIMAS_PARSE_TIMING").is_some();
+        let timing = std::env::var_os("LINA_PARSE_TIMING").or_else(|| std::env::var_os("MIMAS_PARSE_TIMING")).is_some();
         let lex_start = timing.then(std::time::Instant::now);
         let source_len = lexer.source().len();
         let file_name = lexer.file_name().to_string();
@@ -822,7 +822,7 @@ impl<'s> Parser<'s> {
         if let Some(rerun) = &mut self.rerun {
             reflect::begin_first_pass(rerun);
         }
-        let timing = std::env::var_os("MIMAS_PARSE_TIMING").is_some();
+        let timing = std::env::var_os("LINA_PARSE_TIMING").or_else(|| std::env::var_os("MIMAS_PARSE_TIMING")).is_some();
         let parse_start = timing.then(std::time::Instant::now);
         let file_name = self.file_name.clone();
         let source_len = self.src.inner().len();
@@ -844,7 +844,7 @@ impl<'s> Parser<'s> {
             );
         }
         // a reflection call that must see below itself: run the file again
-        // with this pass's declarations ahead. r[impl mimas.reflect.below]
+        // with this pass's declarations ahead. r[impl lina.reflect.below]
         if let Some(rerun) = self.rerun.take()
             && reflect::finish_first_pass()
             && let Some(start) = rerun.start
@@ -861,7 +861,7 @@ impl<'s> Parser<'s> {
         self.unread_marks();
         // the prelude rides ahead of the file, but only the items the file
         // reaches: an unused `compose` costs a solve and a body per file
-        // (r[impl mimas.prelude.shake])
+        // (r[impl lina.prelude.shake])
         let prelude_start = timing.then(std::time::Instant::now);
         let prelude_len = if prelude {
             let kept = prelude_for(&statements, &self.tokens, self.file_id);
@@ -1015,7 +1015,7 @@ impl<'s> Parser<'s> {
     /// `x = if c { 1 } else { 2 }\n-y` keeps its unary statement. A token that opens a
     /// statement (`|`, `&`, `!`, an operator word such as `xor`) never continues: the line
     /// it starts is a statement of its own, as before.
-    // r[impl mimas.line.infix]
+    // r[impl lina.line.infix]
     fn infix_continues(&self) -> bool {
         self.infix_binds()
             || match self.peek() {
@@ -1135,7 +1135,7 @@ impl<'s> Parser<'s> {
                 self.end_stmt(stmt.location());
                 BlockElement::Stmt(stmt)
             }
-            // r[impl mimas.generator.decl]
+            // r[impl lina.generator.decl]
             TokKind::Ident("subscript") if self.notation_intro() => {
                 let item = self.generator_subscript_item(start, false);
                 self.end_item(&item);
@@ -1153,7 +1153,7 @@ impl<'s> Parser<'s> {
                 // value: the `&` mints a place descriptor (`__yield_place`
                 // is `__borrow_place` minus `remove`), so a `for` over the
                 // iterator binds the slot itself.
-                // r[impl mimas.generator.place]
+                // r[impl lina.generator.place]
                 let place = matches!(value.kind(), ExprKind::Call(c) if c
                     .left
                     .as_ident()
@@ -1255,7 +1255,7 @@ impl<'s> Parser<'s> {
             // `opp Sky { Sun, Moon }` declares a dichotomy. Contextual: `opp`
             // is a name anywhere a type name and `{` don't follow it.
             TokKind::Ident("opp") if self.opp_intro() => BlockElement::Stmt(self.opp_stmt(start)),
-            // r[impl mimas.notation.user]
+            // r[impl lina.notation.user]
             // `notation chords(s: str) -> Chords { … }` -- the page's own tagged
             // literal: `chords"…"` lowers to `__lit_chords("…")`, and this is
             // that fn under its working name. Contextual like `opp`: a name
@@ -1374,7 +1374,7 @@ impl<'s> Parser<'s> {
             }
             // `infix ⊛ = combine;` -- a page's own glyph operator; the
             // pre-pass registered it, so the statement itself is spent
-            // (r[impl mimas.op.glyph-decl])
+            // (r[impl lina.op.glyph-decl])
             TokKind::Ident("infix")
                 if matches!(self.nth(1), TokKind::Invalid(_))
                     && self.nth(2) == TokKind::Equal
@@ -1387,7 +1387,7 @@ impl<'s> Parser<'s> {
                 BlockElement::Stmt(self.empty_stmt(start))
             }
             // `type Vehicle = Car | Truck;`: a type alias, contextual like
-            // `record` (r[impl mimas.union.alias])
+            // `record` (r[impl lina.union.alias])
             TokKind::Ident("type") if self.type_alias_intro(0) => {
                 let item = self.item();
                 self.end_item(&item);
@@ -1406,7 +1406,7 @@ impl<'s> Parser<'s> {
             // `embed "page";` -- contextual: only a quoted name right
             // after the word makes it a host include, so `embed(x)` and
             // `let embed = 1` stay ordinary code.
-            // r[impl mimas.use.page.embed]
+            // r[impl lina.use.page.embed]
             TokKind::Ident("embed") if self.embed_intro() => {
                 let first = self.next;
                 let item = self.item();
@@ -1563,7 +1563,7 @@ impl<'s> Parser<'s> {
     /// `#[name]`, or `#[name(arg, …)]` with arguments a mark carries to
     /// `FnSig.marks`. An argument is an identifier, a string, a number
     /// (`-` allowed) or `true`/`false`.
-    // r[impl mimas.reflect.mark-args]
+    // r[impl lina.reflect.mark-args]
     fn attribute(&mut self) -> Attribute {
         self.bump(TokKind::Hash);
         self.expect(TokKind::LeftSquare);
@@ -1724,7 +1724,7 @@ impl<'s> Parser<'s> {
                 // `#[consumes(param, …)]` is a resource contract on a user
                 // fn. The checker reads it from the hoisted signature; it is
                 // not a reflection mark.
-                // r[impl mimas.consumes.user-fn]
+                // r[impl lina.consumes.user-fn]
                 "consumes" => {
                     if seen_consumes {
                         self.error(DuplicateAttribute {
@@ -1795,7 +1795,7 @@ impl<'s> Parser<'s> {
                 }
                 // `#[must_use]` mirrors the native annotation: a bare call
                 // statement discarding the result warns.
-                // r[impl mimas.consumes.user-must-use]
+                // r[impl lina.consumes.user-must-use]
                 "must_use" => {
                     if seen_must_use {
                         self.error(DuplicateAttribute {
@@ -1881,7 +1881,7 @@ impl<'s> Parser<'s> {
                 }
                 // `#[skip_law(name, "why")]` on a pact impl: that law is not
                 // checked for this impl, and the reason says why
-                // (r[impl mimas.pact.law.skip])
+                // (r[impl lina.pact.law.skip])
                 "skip_law" => {
                     let is_pact_impl = matches!(kind, ItemKind::Impl(i) if i.pact.is_some());
                     let reason_ok = attr.args.len() == 2 && !attr.args[1].trim().is_empty();
@@ -2011,7 +2011,7 @@ impl<'s> Parser<'s> {
         !self.meta_at(1).newline
             && (matches!(self.nth(1), TokKind::Pipe | TokKind::DoublePipe)
                 // `check associative |a, b, c| …`: a named law
-                // (r[impl mimas.pact.law.named])
+                // (r[impl lina.pact.law.named])
                 || (matches!(self.nth(1), TokKind::Ident(_))
                     && matches!(self.nth(2), TokKind::Pipe | TokKind::DoublePipe))
                 || self.check_intro())
@@ -2030,7 +2030,7 @@ impl<'s> Parser<'s> {
     /// same names `granting {…}` writes (`Fx::named` validates). `needs {}`
     /// declares the page pure. The grades pass checks the page's inferred
     /// `Fx` against this set at solve and bounds `granting` clauses by it.
-    // r[impl mimas.fx.needs]
+    // r[impl lina.fx.needs]
     fn needs_stmt(&mut self, start: usize) -> Stmt {
         self.advance(); // `needs`
         self.bump(TokKind::LeftBrace);
@@ -2053,7 +2053,7 @@ impl<'s> Parser<'s> {
     /// on one line opens a scoped effect region (`with rng = 7 { … }`); a
     /// newline or any other shape (`with(x)`, `with = 4`, `with` alone) keeps
     /// `with` an ordinary expression.
-    // r[impl mimas.fx.with]
+    // r[impl lina.fx.with]
     fn with_intro(&self) -> bool {
         !self.meta_at(1).newline
             && self.nth(1).is_ident()
@@ -2066,7 +2066,7 @@ impl<'s> Parser<'s> {
     /// after. Desugars at parse to ordinary calls, so no new syntax node
     /// reaches solve or codegen:
     ///
-    /// ```mimas
+    /// ```lina
     /// { __fx_rng_push(<spec>); let __with_N = { … }; __fx_rng_pop(); __with_N }
     /// ```
     ///
@@ -2076,7 +2076,7 @@ impl<'s> Parser<'s> {
     /// pop *without* unwinding a frame — `return`, `raise`, `?`, `break`,
     /// `continue` — is refused here: a scoped region a jump can escape
     /// silently isn't scoped.
-    // r[impl mimas.fx.with]
+    // r[impl lina.fx.with]
     fn with_expr(&mut self, start: usize) -> Expr {
         self.advance(); // `with`
         let name = self.require_ident();
@@ -2196,7 +2196,7 @@ impl<'s> Parser<'s> {
             });
         }
         // `unit node: int;` -- an integer unit: `3node` is the int 3, and a
-        // `node` never meets another unit (r[impl mimas.unit.int-decl])
+        // `node` never meets another unit (r[impl lina.unit.int-decl])
         let mut int = false;
         if self.at(TokKind::Colon) && !self.at_line_start() {
             self.advance();
@@ -2490,7 +2490,7 @@ impl<'s> Parser<'s> {
         // `use "./Comp.svelte" as Comp;`, `use "./mod"::* as ns;`
         if let TokKind::String(lit) = self.peek() {
             self.advance();
-            // r[impl mimas.use.page]
+            // r[impl lina.use.page]
             let name = lit.trim_matches('"').to_string();
             let imports = if self.eat(TokKind::DoubleColon) {
                 match self.peek() {
@@ -2543,7 +2543,7 @@ impl<'s> Parser<'s> {
             } else {
                 None
             };
-            // r[impl mimas.use.page.granting]
+            // r[impl lina.use.page.granting]
             let grants = self.granting_clause();
             return Some(Use::Host(HostUse { name, grants, embed: false, imports }));
         }
@@ -2584,7 +2584,7 @@ impl<'s> Parser<'s> {
     /// `embed "page-name" [granting { … }];` -- a host include of the
     /// page's whole content at this spot (`mimas.use.page.embed`). The
     /// name and the clause read as a `use` line's do.
-    // r[impl mimas.use.page.embed]
+    // r[impl lina.use.page.embed]
     fn embed_decl(&mut self) -> Use {
         self.advance(); // `embed`
         let TokKind::String(lit) = self.peek() else {
@@ -2603,7 +2603,7 @@ impl<'s> Parser<'s> {
     /// the same line — `None` when no spaced `granting` word follows the
     /// quoted name. `granting {}` grants nothing: it asserts the
     /// include is pure.
-    // r[impl mimas.use.page.granting]
+    // r[impl lina.use.page.granting]
     fn granting_clause(&mut self) -> Option<Vec<Ident>> {
         if self.at_line_start() || self.glued() {
             return None;
@@ -2714,7 +2714,7 @@ impl<'s> Parser<'s> {
         let expr = self.block_body();
         let expr = self.chain_after_block(expr);
         // `a..b` / `a..=b` is a range value wherever an expression goes; a
-        // slice's brackets read their own `..` (r[impl mimas.range.value])
+        // slice's brackets read their own `..` (r[impl lina.range.value])
         if self.range_values
             && (self.at(TokKind::DoubleDot) || self.at(TokKind::DoubleDotEqual))
             && self.infix_binds()
@@ -2796,8 +2796,8 @@ impl<'s> Parser<'s> {
 
     /// One pact bound: `Draw`, `Mul<float>`, `Add<Out = T>`, `Add<int, Out = int>`.
     /// Inside the `<>`, `Name = T` pins an associated type and anything else is
-    /// an argument for the pact's next type parameter (r[impl mimas.pact.params]
-    /// r[impl mimas.pact.assoc-bound]).
+    /// an argument for the pact's next type parameter (r[impl lina.pact.params]
+    /// r[impl lina.pact.assoc-bound]).
     fn bound(&mut self) -> Bound {
         let name = self.require_ident();
         let mut bound = Bound::from(name);
@@ -2823,7 +2823,7 @@ impl<'s> Parser<'s> {
 
     /// The span covering a `<...>` list already parsed, for rejecting it in positions that
     /// don't take generics.
-    /// `impl Box<T>`: the error says to write `impl Box` (r[impl mimas.impl.bare-name]).
+    /// `impl Box<T>`: the error says to write `impl Box` (r[impl lina.impl.bare-name]).
     fn reject_impl_params(&mut self, name: &Ident, params: &[TypeParam]) {
         if let (Some(first), Some(last)) = (params.first(), params.last()) {
             self.error(ImplTypeParams {
@@ -2835,7 +2835,7 @@ impl<'s> Parser<'s> {
         }
     }
 
-    // r[impl mimas.struct.alias]
+    // r[impl lina.struct.alias]
     /// `struct V {…}` — and its `class`/`record` spellings, which
     /// [Parser::struct_alias_intro] dispatched on. `struct_decl` eats
     /// whichever word opened it.
@@ -2889,12 +2889,12 @@ impl<'s> Parser<'s> {
             self.expect(TokKind::LeftBrace);
             vec![]
         };
-        // r[impl mimas.struct.field-default]
+        // r[impl lina.struct.field-default]
         // each field default becomes `fn __dflt_S_x() -> T { value }`; a
         // literal that leaves `x` out, and `S::default()`, call it
         let defaults = std::mem::replace(&mut self.field_defaults, outer_defaults);
         self.emit_field_defaults(&name.lexeme, defaults);
-        // r[impl mimas.struct.members]
+        // r[impl lina.struct.members]
         // members in the braces attach the way an `impl` would: the decl
         // stays a shape, and its items land as a synthesized `impl V {…}`
         // after it — the same desugar an enum's glyph impl takes. A nested
@@ -2933,7 +2933,7 @@ impl<'s> Parser<'s> {
     /// `impl` the caller synthesizes. Fields keep their `,` separation; a
     /// member ends itself the way it does in an `impl` block, and a `,`
     /// after it is tolerated.
-    // r[impl mimas.struct.members]
+    // r[impl lina.struct.members]
     fn struct_members(&mut self) -> (Vec<StructField>, Vec<Item>) {
         let mut fields = vec![];
         let mut items = vec![];
@@ -3086,7 +3086,7 @@ impl<'s> Parser<'s> {
         self.expect(TokKind::Colon);
         let annotation = self.annotation();
         // `x: int = 0` -- a default a literal may leave the field to
-        // r[impl mimas.struct.field-default]
+        // r[impl lina.struct.field-default]
         if self.eat(TokKind::Equal) {
             let value = self.expr();
             self.field_defaults
@@ -3105,7 +3105,7 @@ impl<'s> Parser<'s> {
         let pact_name = self.require_ident();
         // `pact Add<Rhs = Self>`: the pact's own type parameters, each with an
         // optional default that may name `Self` or an earlier parameter
-        // (r[impl mimas.pact.params]).
+        // (r[impl lina.pact.params]).
         // `pact Functor<_>` / `pact Bifunctor<_, _>`: a higher-kinded pact whose
         // `Self` is a type constructor of arity N (`Self<A>`).
         let mut params = vec![];
@@ -3129,7 +3129,7 @@ impl<'s> Parser<'s> {
         // `pact A: B + C` -- A requires B and C: every implementer of A must
         // also implement them, and their members are reachable through an
         // `A` bound. Same `+` spelling as a param bound.
-        // r[impl mimas.pact.requires]
+        // r[impl lina.pact.requires]
         let mut requires = vec![];
         if self.eat(TokKind::Colon) {
             requires.push(self.bound());
@@ -3172,7 +3172,7 @@ impl<'s> Parser<'s> {
                     });
                 }
                 // `type Item;`: an associated type each impl fixes
-                // (r[impl mimas.pact.assoc-type])
+                // (r[impl lina.pact.assoc-type])
                 TokKind::Ident("type") if matches!(self.nth(1), TokKind::Ident(_)) => {
                     self.advance();
                     let name = self.require_ident();
@@ -3184,7 +3184,7 @@ impl<'s> Parser<'s> {
                 }
                 TokKind::Fn => {
                     // a member may take type parameters of its own
-                    // (r[impl mimas.pact.member-generic])
+                    // (r[impl lina.pact.member-generic])
                     let (name, generics, parameters, return_type) = self.function_sig(false, None);
                     // optional default body -- `{ ... }` after the sig. when present, the trailing
                     // `;` is dropped (block-terminated, like normal fns).
@@ -3203,7 +3203,7 @@ impl<'s> Parser<'s> {
                         location: self.location(start),
                     });
                 }
-                // r[impl mimas.pact.law]
+                // r[impl lina.pact.law]
                 TokKind::Ident("check") if self.law_intro() => {
                     self.advance();
                     let assoc: Vec<Ident> = items
@@ -3267,7 +3267,7 @@ impl<'s> Parser<'s> {
         };
         let closure = closure.clone();
         // each impl's copy compares with `__law_eq`: `==` that lets two
-        // floats differ by rounding (r[impl mimas.pact.law.float])
+        // floats differ by rounding (r[impl lina.pact.law.float])
         let body = self.law_body(&closure.body);
         let at = self.location(start);
         let mut params = vec![];
@@ -3312,7 +3312,7 @@ impl<'s> Parser<'s> {
             role: FnRole::Fn,
             // a law speaks of the closed case: each associated type is the
             // implementing type (`Add`'s `Out`), so `(a + b) + c` types
-            // (r[impl mimas.pact.law.assoc])
+            // (r[impl lina.pact.law.assoc])
             type_params: vec![TypeParam::new(Ident::new("__Law", at), vec![{
                 let mut b = Bound::from(Ident::new(pact.lexeme.clone(), at));
                 b.assoc = assoc
@@ -3374,11 +3374,11 @@ impl<'s> Parser<'s> {
             (vec![], vec![])
         };
         // a variant field's default, `V { b: float = 1.0 }`, as a struct
-        // field's (r[impl mimas.enum.field-default])
+        // field's (r[impl lina.enum.field-default])
         for (variant, defaults) in std::mem::replace(&mut self.variant_defaults, outer_variants) {
             self.emit_field_defaults(&format!("{}_{variant}", head.lexeme), defaults);
         }
-        // r[impl mimas.enum.glyph]
+        // r[impl lina.enum.glyph]
         // `enum Suit { Spades "♠", … }`: every plain variant carries a glyph,
         // or none does -- an inherent `fn glyph(self) -> str` is synthesized
         let given = glyphs.iter().filter(|g| g.is_some()).count();
@@ -3464,8 +3464,8 @@ impl<'s> Parser<'s> {
     /// Each field default of a struct, or of an enum variant (`owner` is
     /// `S`, or `E_V`), becomes `fn __dflt_<owner>_<field>() -> T { value }`;
     /// a literal that leaves the field out calls it (the solver fills it in).
-    /// r[impl mimas.struct.field-default]
-    /// r[impl mimas.enum.field-default]
+    /// r[impl lina.struct.field-default]
+    /// r[impl lina.enum.field-default]
     fn emit_field_defaults(&mut self, owner: &str, defaults: Vec<(String, Annotation, Expr, usize)>) {
         for (field, annotation, value, at) in defaults {
             if self.depth != 1 {
@@ -3569,7 +3569,7 @@ impl<'s> Parser<'s> {
         self.generator_place = saved_place;
         // a body whose `yield`s were `yield &e` produces a `() -> __Place<T>?`
         // pull iterator -- each pull hands out one element place.
-        // r[impl mimas.generator.place]
+        // r[impl lina.generator.place]
         let element = if place {
             Annotation::Applied(vec![self.ident_at("__Place", start)], vec![element])
         } else {
@@ -3641,7 +3641,7 @@ impl<'s> Parser<'s> {
     /// `<…>` the `{`/`(`/`;` of a decl follows — so `record x` calls,
     /// `record(x)` applications, and `record x < y` comparisons stay
     /// expressions.
-    // r[impl mimas.struct.alias]
+    // r[impl lina.struct.alias]
     /// `type Name =` or `type Name<` at `j` tokens ahead: a type alias, not a
     /// use of a name `type`.
     fn type_alias_intro(&self, j: usize) -> bool {
@@ -3650,7 +3650,7 @@ impl<'s> Parser<'s> {
             && matches!(self.nth(j + 2), TokKind::Equal | TokKind::Less)
     }
 
-    /// `type Name<T> = T | #Missing;` (r[impl mimas.union.alias]).
+    /// `type Name<T> = T | #Missing;` (r[impl lina.union.alias]).
     fn type_alias_decl(&mut self) -> TypeAlias {
         let kw = self.advance(); // `type`
         // `item()` itself is one grammar level deep; a real block is deeper.
@@ -3687,7 +3687,7 @@ impl<'s> Parser<'s> {
     /// Opp for Sky` (the pact every program has) whose `inv` swaps
     /// them, so `!Sky::Sun == Sky::Moon` and `involutive`-style code over
     /// `Opp` takes it. `bool` is the first opp. Top-level only.
-    // r[impl mimas.opp.decl]
+    // r[impl lina.opp.decl]
     fn opp_stmt(&mut self, start: usize) -> Stmt {
         let kw = self.advance(); // `opp`
         if self.depth > 0 {
@@ -3699,7 +3699,7 @@ impl<'s> Parser<'s> {
             });
         }
         let head = self.require_ident();
-        // r[impl mimas.opp.glyph]
+        // r[impl lina.opp.glyph]
         // each end is a plain name, optionally followed by the one-character
         // glyph its pictures draw with: `opp Sky { Sun "☀", Moon "☾" }`
         let ends: Vec<(Ident, Option<String>)> = if self.expect(TokKind::LeftBrace) {
@@ -3821,7 +3821,7 @@ impl<'s> Parser<'s> {
     /// itself and spaces nest. The struct carries `#[space]`: the solver checks
     /// every field is an axis -- a type implementing `Opp`: an opp, `bool`, a
     /// number (flip is negation), a `Dial`, another space. Top-level only.
-    // r[impl mimas.space.decl]
+    // r[impl lina.space.decl]
     fn space_stmt(&mut self, start: usize) -> Stmt {
         let kw = self.advance(); // `space`
         if self.depth > 0 {
@@ -3947,11 +3947,11 @@ impl<'s> Parser<'s> {
         self.bump(TokKind::Impl);
         // `impl<T: AbelianGroup> Mul<Stream<T>> for int`: parameters of the
         // impl itself, which its pact arguments and target may name
-        // (r[impl mimas.impl.generic])
+        // (r[impl lina.impl.generic])
         let impl_generics = if self.at(TokKind::Less) { self.type_params() } else { vec![] };
         // `impl int { … }`: one rule for every built-in, an inherent impl
         // is accepted as it is on `DataFrame` or `Vec2` (C11)
-        // r[impl mimas.impl.builtin-inherent]
+        // r[impl lina.impl.builtin-inherent]
         let first = match self.peek() {
             TokKind::TyKw(ty) => {
                 let at = self.next_location();
@@ -3964,9 +3964,9 @@ impl<'s> Parser<'s> {
         // on a generic type implements all of them at once, with the adt's params in scope.
         // `impl Foo<T: Bound>` bounds the type's own parameter; a param with
         // no bound would be a specialization, which stays refused
-        // (r[impl mimas.generic.impl-bound])
+        // (r[impl lina.generic.impl-bound])
         // `impl Mul<float> for Vec2`: arguments for the pact's own type
-        // parameters (r[impl mimas.pact.params]). A `<` that opens `T: Bound`
+        // parameters (r[impl lina.pact.params]). A `<` that opens `T: Bound`
         // is the bounded form below.
         let mut pact_args = vec![];
         let generics = if self.at(TokKind::Less)
@@ -4001,7 +4001,7 @@ impl<'s> Parser<'s> {
             // a pact may be implemented for a primitive (`impl Opp for bool`)
             let target = match self.peek() {
                 // `impl Iter for [T]` / `{K: V}`: a built-in shape whose
-                // parameters the impl names (r[impl mimas.impl.builtin-shape])
+                // parameters the impl names (r[impl lina.impl.builtin-shape])
                 // a `{` is a shape only as `{K: V}`: `impl P for {}` is a
                 // missing target before the body
                 TokKind::LeftSquare | TokKind::LeftBrace
@@ -4048,7 +4048,7 @@ impl<'s> Parser<'s> {
             } else if !generics.is_empty() && generics.iter().all(|g| g.bounds.is_empty()) {
                 // `impl Add<T> for Stream<T>`: the target's own parameters,
                 // restated so the pact's arguments can name them; the checker
-                // holds them to the declared names (r[impl mimas.pact.params])
+                // holds them to the declared names (r[impl lina.pact.params])
                 target_params = generics.into_iter().map(|g| g.name).collect();
             } else {
                 self.reject_impl_params(&target, &generics);
@@ -4061,7 +4061,7 @@ impl<'s> Parser<'s> {
         // to `T`'s `Y` impl of the same name. `via` is
         // contextual: an impl target could itself be named `via`, so it's
         // only read when it sits right after the target of a pact impl.
-        // r[impl mimas.impl.via]
+        // r[impl lina.impl.via]
         let via = if pact.is_some() && self.at(TokKind::Ident("via")) {
             self.advance();
             Some(self.require_ident())
@@ -4085,7 +4085,7 @@ impl<'s> Parser<'s> {
             };
             match kind {
                 // `type Item = Card;`: the impl fixes a pact's associated
-                // type (r[impl mimas.pact.assoc-type])
+                // type (r[impl lina.pact.assoc-type])
                 TokKind::Ident("type")
                     if matches!(self.nth(1), TokKind::Ident(_)) && self.nth(2) == TokKind::Equal =>
                 {
@@ -4188,7 +4188,7 @@ impl<'s> Parser<'s> {
                     }
                     // `fn f((a, b): (int, int))`: a pattern parameter is a
                     // synthetic `__argN` and a `let` prologue in the body, as a
-                    // closure's is. r[impl mimas.fn.pattern-param]
+                    // closure's is. r[impl lina.fn.pattern-param]
                     if p.at(TokKind::LeftParenthesis) {
                         let pat = p.match_pat_atom();
                         let n = p.param_prologue.len() + 1;
@@ -4201,7 +4201,7 @@ impl<'s> Parser<'s> {
                     // `fn f(inout self)` -- the receiver lent like a `&` arg, so
                     // `self = next` inside writes back the caller's slot. The
                     // parser sugar-expands it to `self: inout Self`.
-                    // r[impl mimas.inout.self]
+                    // r[impl lina.inout.self]
                     let inout = receiver
                         && p.at(TokKind::Ident("inout"))
                         && p.nth(1) == TokKind::SelfKeyword;
@@ -4320,7 +4320,7 @@ impl<'s> Parser<'s> {
             self.poison_expr(self.cursor())
         };
 
-        // r[impl mimas.fn.pattern-param]
+        // r[impl lina.fn.pattern-param]
         let body = if prologue.is_empty() {
             body
         } else {
@@ -4366,7 +4366,7 @@ impl<'s> Parser<'s> {
     /// declaration, accepted in either order before `{`:
     /// `fn f(x: int) -> int where x > 0 ensures result >= x { ... }`.
     /// Both words stay ordinary identifiers outside this signature-tail position.
-    // r[impl mimas.contract.where] r[impl mimas.contract.ensures]
+    // r[impl lina.contract.where] r[impl lina.contract.ensures]
     pub(super) fn contract_clauses(&mut self) -> (Vec<Expr>, Vec<Expr>) {
         let mut wheres = vec![];
         let mut ensures = vec![];
@@ -4434,7 +4434,7 @@ impl<'s> Parser<'s> {
         // so lowering only ever sees ident parameters. The param parses
         // one pattern atom: a top-level `|` is the closing delimiter, so
         // an or-pattern param needs its own parens (`|(A | B)|`).
-        // r[impl mimas.closure.pattern-param]
+        // r[impl lina.closure.pattern-param]
         let params = self.list(
             TokKind::Pipe,
             |k| matches!(k, TokKind::Ident(_) | TokKind::LeftParenthesis | TokKind::TripleDot),
@@ -4511,7 +4511,7 @@ impl<'s> Parser<'s> {
     }
 
     /// A closure's `-> T`: the body follows bare and may open with `|`, so a
-    /// union return type needs parentheses (r[impl mimas.union.syntax]).
+    /// union return type needs parentheses (r[impl lina.union.syntax]).
     fn closure_return(&mut self) -> Annotation {
         self.no_union = true;
         let ann = self.annotation();
@@ -4611,7 +4611,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    // r[impl mimas.array.comprehension]
+    // r[impl lina.array.comprehension]
     /// The `for x in xs …` tail of a `[head for x in xs]` comprehension
     /// — the head expr is already parsed. Clauses apply in order, each
     /// `for` nesting a loop and each `if` guarding what follows. The
@@ -4651,7 +4651,7 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        // r[impl mimas.macro.hygiene]
+        // r[impl lina.macro.hygiene]
         // In `[head for x in xs]`, `head` was parsed before `for x` bound `x`.
         // Inside a macro template, `hygiene_bind` records the clause bindings
         // while parsing `clauses`, so `head` saw them unrenamed while the loop
@@ -4829,7 +4829,7 @@ impl<'s> Parser<'s> {
                     let pattern = p.pattern();
                     p.range_pats = false;
                     let user_guard = p.eat(TokKind::If).then(|| p.expr());
-                    // r[impl mimas.match.range] a range pattern's bounds check
+                    // r[impl lina.match.range] a range pattern's bounds check
                     // runs before the arm's own guard
                     let mut guards = std::mem::take(&mut p.range_guards);
                     guards.extend(user_guard);
@@ -4914,7 +4914,7 @@ impl<'s> Parser<'s> {
                 break;
             }
             // a page's own glyph, `infix ⊛ = combine;`: `a ⊛ b` is
-            // `combine(a, b)`, binding like `*` (r[impl mimas.op.glyph-decl])
+            // `combine(a, b)`, binding like `*` (r[impl lina.op.glyph-decl])
             if let TokKind::Invalid(g) = self.peek()
                 && self.infix_continues()
                 && (min_power..max_power).contains(&7)
@@ -4936,7 +4936,7 @@ impl<'s> Parser<'s> {
                 );
                 continue;
             }
-            // `v is Bike`: a type test, binding like `==` (r[impl mimas.union.is])
+            // `v is Bike`: a type test, binding like `==` (r[impl lina.union.is])
             if self.at(TokKind::Ident("is"))
                 && self.infix_binds()
                 && self.nth(1).starts_annotation()
@@ -4950,7 +4950,7 @@ impl<'s> Parser<'s> {
             let Some((op, power)) = BinaryOp::of(self.peek()) else {
                 break;
             };
-            // r[impl mimas.stmt.double-pipe]
+            // r[impl lina.stmt.double-pipe]
             // After a left operand, `||` continues the expression across a newline.
             // Where a new expression is expected, prefix `||` still opens a closure,
             // and so does a line that starts `|| {` or `|| ->`: a closure body or
@@ -4980,7 +4980,7 @@ impl<'s> Parser<'s> {
             BinaryOp::In(condition) => self.new_expr(In::new(left, right, condition), start),
             BinaryOp::Eval(op) => self.new_expr(Evaluation::new(left, op, right), start),
             BinaryOp::PlusMinus => self.plus_minus(left, right, start),
-            // r[impl mimas.query.zset.join-op]
+            // r[impl lina.query.zset.join-op]
             // `a ⋈ b` is `a.natural_join(b)`: the natural join of two Z-sets
             // (or of two streams, step by step). `join(df, other, on, how)` was
             // taken by `std::polars`, so the method has a name of its own.
@@ -5003,7 +5003,7 @@ impl<'s> Parser<'s> {
     /// tolerance is relative (`Percent`) or absolute (a number/quantity) is
     /// decided purely by `y`'s type, so `100 ± 10%`, `100 ± (10%)`, and
     /// `let t = 10%; 100 ± t` are completely identical.
-    /// r[impl mimas.interval.literal]
+    /// r[impl lina.interval.literal]
     fn plus_minus(&mut self, left: Expr, right: Expr, start: usize) -> Expr {
         let interval = self.new_expr(Ident::synthetic("Interval"), start);
         let path = self.new_expr(
@@ -5099,7 +5099,7 @@ impl<'s> Parser<'s> {
             );
             return self.new_expr(Call::new(callee, args), start);
         }
-        // r[impl mimas.query.zset.stream-ops]
+        // r[impl lina.query.zset.stream-ops]
         // `∫ s`, `∇ s`, `Δ s`, `z⁻¹ s`: a prefix stream operator calls the
         // stream method its glyph names (`lex::STREAM_OPS`) and binds like a
         // unary minus, so `∫ s.map(q)` integrates the mapped stream. With no
@@ -5112,7 +5112,7 @@ impl<'s> Parser<'s> {
             if !self.peek().starts_expr() || !self.infix_binds() {
                 // the generic `__stream_<method>` of `library/src/group.mim`,
                 // so the function takes a stream of any group
-                // r[impl mimas.group.stream]
+                // r[impl lina.group.stream]
                 return self.new_expr(Ident::new(format!("__stream_{method}"), at), start);
             }
             let saved = std::mem::replace(&mut self.stream_from, true);
@@ -5120,7 +5120,7 @@ impl<'s> Parser<'s> {
                 .nested(Self::unary)
                 .unwrap_or_else(|| self.poison_expr(self.cursor()));
             self.stream_from = saved;
-            // r[impl mimas.group.affine.from]
+            // r[impl lina.group.affine.from]
             // `∫ c from p`, `Δ⁻¹ c from p`, `∇ s from p`, `z⁻¹ s from p`: the
             // value before step 0, which is the zero when no `from` names
             // it. A stream of posts has no zero, so there it is required.
@@ -5196,7 +5196,7 @@ impl<'s> Parser<'s> {
     /// `base ^ e`: the power binds tighter than a unary minus and than `*`,
     /// and groups to the right, so `-x^2` is `-(x^2)` and `2^3^2` is `2^9`.
     /// The exponent is a unary operand, so `2^-1` reads. Two number
-    /// literals fold now. r[impl mimas.op.pow]
+    /// literals fold now. r[impl lina.op.pow]
     fn power(&mut self, base: Expr, start: usize) -> Expr {
         if !self.at(TokKind::Caret) || !self.infix_continues() {
             return base;
@@ -5227,7 +5227,7 @@ impl<'s> Parser<'s> {
             let mut parser = Parser::with_src_at(lexer.with_offset(offset), outer.src(), relocate);
             // nested f-strings would otherwise restart the depth guard
             parser.depth = outer.depth;
-            // r[impl mimas.macro.hygiene]
+            // r[impl lina.macro.hygiene]
             // a macro template's f-string names the template's own locals
             if let Some((_, mark)) = template {
                 parser.adopt_template(&outer.hygiene, mark);
@@ -5251,7 +5251,7 @@ impl<'s> Parser<'s> {
 
         let start = self.next_start();
         if let TokKind::Tagged(tag, body) = self.peek() {
-            // r[impl mimas.str.tagged]
+            // r[impl lina.str.tagged]
             // `tag"…"` lowers to `__lit_tag("…")`: a prelude native the host
             // registers per tag (`pat`, `keys`, …), so the literal is checked at
             // compile time by that native's validator and typed by its return.
@@ -5279,7 +5279,7 @@ impl<'s> Parser<'s> {
             return self.chain_accesses(expr);
         }
         if matches!(self.peek(), TokKind::TString(_) | TokKind::TaggedTemplate(..)) {
-            // r[impl mimas.str.template]
+            // r[impl lina.str.template]
             // `t"a {x} b {y} c"` lowers to:
             //   `Template::of("a ").hole("x", x, " b ").hole("y", y, " c")`
             // `tag"a {x} b"` (when `notation tag(t: Template)`) lowers to:
@@ -5556,7 +5556,7 @@ impl<'s> Parser<'s> {
             && self.peek() == TokKind::Ident("zset")
             && self.nth(1) == TokKind::LeftBrace
         {
-            // r[impl mimas.query.zset.literal]
+            // r[impl lina.query.zset.literal]
             let expr = self.with_juxta(Juxta::Off, |p| p.table_cells_as(true));
             self.chain_accesses(expr)
         } else if self.struct_literals
@@ -5595,7 +5595,7 @@ impl<'s> Parser<'s> {
         } else if self.peek() == TokKind::Ident("with") && self.with_intro() {
             // `with rng = <spec> { … }` — a scoped effect state for the
             // body's extent; `with` stays a name everywhere else
-            // r[impl mimas.fx.with]
+            // r[impl lina.fx.with]
             let expr = self.with_expr(start);
             self.chain_accesses(expr)
         } else if self.at(TokKind::Dollar) {
@@ -5624,7 +5624,7 @@ impl<'s> Parser<'s> {
             if !self.struct_literals || !self.eat(TokKind::LeftBrace) {
                 return name;
             }
-            // r[impl mimas.struct.update]
+            // r[impl lina.struct.update]
             // fields, then optionally `..base` last: every field not listed
             // is read from `base`, a value of the same struct type
             let mut fields = Vec::new();
@@ -5655,13 +5655,13 @@ impl<'s> Parser<'s> {
                     break;
                 }
                 let field = self.require_ident();
-                // r[impl mimas.struct.shorthand]
+                // r[impl lina.struct.shorthand]
                 // shorthand: `Foo { x }` is `Foo { x = x }`
                 let value = if self.at(TokKind::Comma) || self.at(TokKind::RightBrace) {
                     let local = self.hygiene_use(field.clone());
                     self.new_expr(local, field.location.span().start())
                 } else {
-                    // r[impl mimas.record.separator] `x: 1` or `x = 1`
+                    // r[impl lina.record.separator] `x: 1` or `x = 1`
                     if !self.eat(TokKind::Colon) {
                         self.expect(TokKind::Equal);
                     }
@@ -5726,7 +5726,7 @@ impl<'s> Parser<'s> {
     /// The cells of `table { … }`, or of `zset { … }` when `zset`: the same
     /// body, lifted as `query z { table { … } }` lifts it. A `zset` names a
     /// `w` column, and its cells are the counts, so a float weight is an
-    /// error (r[impl mimas.query.zset.literal]).
+    /// error (r[impl lina.query.zset.literal]).
     fn table_cells_as(&mut self, zset: bool) -> Expr {
         let start = self.next_start();
         self.advance(); // `table` or `zset`
@@ -5880,7 +5880,7 @@ impl<'s> Parser<'s> {
     // aggregate to read the weights (`z_weigh_agg`) and weighs each output row 1; `distinct`
     // is `__z_distinct`; `sort` and `take` consolidate first (`__z_cons`), and so does the
     // block's result.
-    // r[impl mimas.query.zset]
+    // r[impl lina.query.zset]
     fn query_literal(&mut self) -> Expr {
         let start = self.next_start();
         self.advance(); // `query`
@@ -5904,7 +5904,7 @@ impl<'s> Parser<'s> {
 
     /// The column a query names `n`: inside `query z`, `w` is the weight
     /// column, which no page can name itself. Elsewhere a name is itself.
-    /// r[impl mimas.query.zset.kinds]
+    /// r[impl lina.query.zset.kinds]
     fn q_name(&self, n: &str) -> String {
         if self.q_zset && n == shared::weights::USER_W {
             shared::weights::WEIGHT_COL.to_string()
@@ -6038,7 +6038,7 @@ impl<'s> Parser<'s> {
                     // `join other key [key…] ["kind"]`, or PRQL's
                     // `join other (a == x && b == y) ["kind"]` for keys the two
                     // sides name differently
-                    // r[impl mimas.query.join-on]
+                    // r[impl lina.query.join-on]
                     let saved = std::mem::replace(&mut self.spaced_paren_ends, true);
                     let other = self.unary();
                     self.spaced_paren_ends = saved;
@@ -6109,7 +6109,7 @@ impl<'s> Parser<'s> {
                 }
                 // PRQL's `aggregate { … }` with no `group`: one row over the
                 // whole table, the same as `group { aggregate { … } }`
-                // r[impl mimas.query.aggregate-verb]
+                // r[impl lina.query.aggregate-verb]
                 "aggregate" => {
                     let empty = self.q_str_list(vec![], verb_start);
                     let table = if zset {
@@ -6161,9 +6161,9 @@ impl<'s> Parser<'s> {
     /// aggregates (`min`, `max`, `unweighted_median`, `first`, `last`, `n_unique`) read
     /// only the rows of positive weight, through the `__z_positive` filter
     /// (`library::zset::POSITIVE`). `e` is already lowered by `q_lower`.
-    // r[impl mimas.query.zset.aggregate]
-    // r[impl mimas.query.zset.aggregate.other]
-    // r[impl mimas.query.zset.aggregate.median]
+    // r[impl lina.query.zset.aggregate]
+    // r[impl lina.query.zset.aggregate.other]
+    // r[impl lina.query.zset.aggregate.median]
     fn z_weigh_agg(&self, e: &Expr) -> Expr {
         let start = e.span().start();
         let w = || {
@@ -6344,7 +6344,7 @@ impl<'s> Parser<'s> {
     /// keeps the last row of each `item`. A last bare word `first`, `last` or
     /// `any` after at least one key is the policy, and the default is `first`.
     /// Quote a key column named like a policy: `distinct item "last"`.
-    /// r[impl mimas.query.zset.coalesce]
+    /// r[impl lina.query.zset.coalesce]
     fn q_distinct_keys(&mut self) -> (Vec<String>, &'static str) {
         let mut out: Vec<(String, bool)> = vec![];
         while !self.at_line_start() && !self.at(TokKind::RightBrace) && !self.at(TokKind::Eof) {
@@ -6424,7 +6424,7 @@ impl<'s> Parser<'s> {
             {
                 break;
             }
-            // r[impl mimas.query.verb-ends-derive]
+            // r[impl lina.query.verb-ends-derive]
             // a verb with no `=` after it starts the next step on the same line
             if !braced
                 && matches!(self.peek(), TokKind::Ident(v) if Self::Q_VERBS.contains(&v))
@@ -6548,12 +6548,12 @@ impl<'s> Parser<'s> {
             return self.new_expr(Ident::new(ty.to_string(), self.location(start)), start);
         }
         // `#EmptyList`: an atom, a name no declaration introduces
-        // (r[impl mimas.atom.literal])
+        // (r[impl lina.atom.literal])
         if self.at_atom() {
             return self.atom_expr();
         }
         // `#1.10`: an exact decimal, a `dec` wherever it stands. The `#`
-        // hugs the number, as Scheme's `#e0.3` does (r[impl mimas.dec.exact-literal])
+        // hugs the number, as Scheme's `#e0.3` does (r[impl lina.dec.exact-literal])
         if self.at_exact_literal() {
             self.advance();
             let lit = self.literal();
@@ -6566,7 +6566,7 @@ impl<'s> Parser<'s> {
         // reads the `if` as the right side, like `let x = if …` already does.
         // What follows keeps the caller's power — `a * if…+ b` stays
         // `a * (if…) + b` because the construct's own parse ends at its `}`.
-        // r[impl mimas.expr.operand-kw]
+        // r[impl lina.expr.operand-kw]
         match self.peek() {
             TokKind::Ident("async") if matches!(self.nth(1), TokKind::Pipe | TokKind::DoublePipe) => {
                 self.advance();
@@ -6599,11 +6599,11 @@ impl<'s> Parser<'s> {
         // `@owner/page` — a page path value, `@` glued to its owner and
         // each `/` glued both sides (`x @ a / b` with the slash spaced
         // stays direction-suffix plus a divide).
-        // r[impl mimas.path-literal]
+        // r[impl lina.path-literal]
         if self.at_path_literal() {
             return self.path_literal();
         }
-        // r[impl mimas.query.zset.notation]
+        // r[impl lina.query.zset.notation]
         // `‖z‖` is `z.size()`: the bars group like parentheses
         if self.eat(TokKind::Norm) {
             let inner = self.in_group(|p| p.with_juxta(Juxta::Apply, Self::expr));
@@ -6655,7 +6655,7 @@ impl<'s> Parser<'s> {
                 }
                 TokKind::LeftParenthesis if self.spaced_paren_ends && !self.glued() => break expr,
                 TokKind::LeftParenthesis => self.call(expr),
-                // r[impl mimas.query.zset.notation]
+                // r[impl lina.query.zset.notation]
                 // `z⁺`, `z⁻`: the positive and negative parts, glued after
                 // the operand and tighter than any other operator
                 TokKind::SupPlus | TokKind::SupMinus | TokKind::SupT if self.glued() => {
@@ -6670,7 +6670,7 @@ impl<'s> Parser<'s> {
                     self.advance();
                     self.method_call(expr, name, at)
                 }
-                // r[impl mimas.query.zset.incremental]
+                // r[impl lina.query.zset.incremental]
                 // `q^Δ` is `incremental(q)`
                 TokKind::Incremental => {
                     let at = expr.span().start();
@@ -6686,7 +6686,7 @@ impl<'s> Parser<'s> {
                 // `f !x` errors at the statement boundary rather than
                 // silently meaning `(f!)(x)`. The `x !`-reads-unwrap
                 // spelling is `x!`.
-                // r[impl mimas.macro.call]
+                // r[impl lina.macro.call]
                 TokKind::Bang if self.expr_macro_call(&expr) => self.expr_macro(expr),
                 TokKind::Bang
                     if self.glued() && expr.as_ident().is_some_and(|i| i.lexeme == "assert") =>
@@ -6702,7 +6702,7 @@ impl<'s> Parser<'s> {
                 // (`Percent::of(x)`), never demoting silently to a bare float.
                 // A glued `%` with an operand hugging its right (`2%8`) stays for
                 // `binary`, which reads it as `mod`; spaced `a % b` is `mod` too.
-                // r[impl mimas.num.percent]
+                // r[impl lina.num.percent]
                 TokKind::Percent
                     if self.glued() && !self.percent_is_infix() =>
                 {
@@ -6822,7 +6822,7 @@ impl<'s> Parser<'s> {
         let start = operand.span().start();
         self.advance(); // `@`
         let name = self.direction_ident();
-        // r[impl mimas.unit.direction.postfix]
+        // r[impl lina.unit.direction.postfix]
         if let Some((axis, _)) = shared::units::direction(&name.lexeme) {
             if let Some(glyph) = shared::units::builtin_direction_glyph(&name.lexeme) {
                 self.error(Misdirection {
@@ -6856,7 +6856,7 @@ impl<'s> Parser<'s> {
     /// `@owner/page` ahead, with space before the `@` — the operand's
     /// argument, not its suffix. `x@a/b` (the `@` hugging `x`) is the
     /// direction spelling and stays direction+divide.
-    // r[impl mimas.path-literal]
+    // r[impl lina.path-literal]
     fn spaced_path_ahead(&self) -> bool {
         !self.glued() && self.at_path_literal()
     }
@@ -6864,7 +6864,7 @@ impl<'s> Parser<'s> {
     /// `@owner/page` ahead? The whole form hugs: `@` touches its
     /// owner and each `/` touches both sides. `x @ a / b` — a slash
     /// with space before it — stays direction-suffix plus a divide.
-    // r[impl mimas.path-literal]
+    // r[impl lina.path-literal]
     fn at_path_literal(&self) -> bool {
         self.peek() == TokKind::At
             && matches!(self.nth(1), TokKind::Ident(_))
@@ -6879,7 +6879,7 @@ impl<'s> Parser<'s> {
     /// name an op takes (`goto "@owner/page"`) writes without quotes.
     /// More `/name` segments keep hugging (`@a/b/c`); a bare `@owner`
     /// is not a path and stays the "expected expression" it was.
-    // r[impl mimas.path-literal]
+    // r[impl lina.path-literal]
     fn path_literal(&mut self) -> Expr {
         let start = self.next_start();
         self.advance(); // `@`
@@ -6965,7 +6965,7 @@ impl<'s> Parser<'s> {
                 let op_text = if inn.condition { "in" } else { "!in" };
                 self.rewrite_assert_in(start, inn.left, inn.right, !inn.condition, op_text)
             }
-            // `check a ≈ b` reports both sides, as `==` does (r[impl mimas.op.approx])
+            // `check a ≈ b` reports both sides, as `==` does (r[impl lina.op.approx])
             ExprKind::Evaluation(ev) if ev.op == EvaluationOp::Approx => {
                 self.rewrite_assert_approx(start, ev.left, ev.right)
             }
@@ -7420,7 +7420,7 @@ impl<'s> Parser<'s> {
         let right = self.require_member_name();
         // `kit_a::rect`: a region of this spliced source qualifies the name,
         // which the solver reads as "`rect` of region `kit-a`".
-        // r[impl mimas.region.qualified]
+        // r[impl lina.region.qualified]
         if let ExprKind::Ident(region) = left.kind()
             && self.is_region(&region.lexeme)
         {
@@ -7452,7 +7452,7 @@ impl<'s> Parser<'s> {
     fn square_access(&mut self, left: Expr) -> Expr {
         let start = left.span().start();
         let kind = AccessKind::try_from(self.advance().kind()).expect("dispatched on a square");
-        // `xs[..b]`: a slice from the start (r[impl mimas.slice])
+        // `xs[..b]`: a slice from the start (r[impl lina.slice])
         if kind == AccessKind::Direct && (self.at(TokKind::DoubleDot) || self.at(TokKind::DoubleDotEqual)) {
             let inclusive = self.at(TokKind::DoubleDotEqual);
             self.advance();
@@ -7490,7 +7490,7 @@ impl<'s> Parser<'s> {
 
     /// A slice as the method it means: `xs[a..b]` is `xs.slice(a, b)`,
     /// `xs[a..=b]` is `xs.slice(a, b + 1)`, and `xs[a..]` is
-    /// `xs.slice_from(a)`. `xs` is evaluated once. r[impl mimas.slice]
+    /// `xs.slice_from(a)`. `xs` is evaluated once. r[impl lina.slice]
     fn slice_call(&self, left: Expr, from: Expr, end: Option<Expr>, inclusive: bool, start: usize) -> Expr {
         let at = self.location(start);
         let method = |name: &str| Ident::new(name, at);
@@ -7553,7 +7553,7 @@ impl<'s> Parser<'s> {
     /// with a name and one colon), `{ a, b }` does (a comma never follows a block's
     /// first statement), and `{ name = …, …` does once a comma follows the first
     /// value on its line — a lone `{ x = 1 }` stays the block that assigns `x`.
-    /// r[impl mimas.record.literal] r[impl mimas.record.separator]
+    /// r[impl lina.record.literal] r[impl lina.record.separator]
     fn record_start(&self) -> bool {
         if self.peek() != TokKind::LeftBrace {
             return false;
@@ -7613,7 +7613,7 @@ impl<'s> Parser<'s> {
     /// bracket depth 0 on its line. No statement continues with a `:`, so a
     /// block never reads this way. A bare name key (`{x: 1}`) stays a record
     /// field, the string `"x"`.
-    /// r[impl mimas.dict.key.literal]
+    /// r[impl lina.dict.key.literal]
     fn keyed_dict_start(&self) -> bool {
         if self.peek() != TokKind::LeftBrace {
             return false;
@@ -7667,7 +7667,7 @@ impl<'s> Parser<'s> {
     /// `mimas.dict.key` allows. It lowers to the empty dict filled in order,
     /// `{ let d = {:}; d[1] = "a"; d[2] = "b"; d }`, so the key and value
     /// types come from the entries as an assignment's do.
-    /// r[impl mimas.dict.key.literal]
+    /// r[impl lina.dict.key.literal]
     fn keyed_dict_literal(&mut self) -> Expr {
         let start = self.next_start();
         self.bump(TokKind::LeftBrace);
@@ -7717,11 +7717,11 @@ impl<'s> Parser<'s> {
 
     /// `{ a: 1, b = 2, c, "d e": 3 }` — entries take `:` or `=`, a bare name is
     /// shorthand for `name: name`, a quoted key is text. Commas are optional
-    /// between entries. r[impl mimas.record.literal]
+    /// between entries. r[impl lina.record.literal]
     fn record_literal(&mut self) -> Expr {
         let start = self.next_start();
         self.bump(TokKind::LeftBrace);
-        // r[impl mimas.dict.empty-literal]
+        // r[impl lina.dict.empty-literal]
         // `{:}` is the empty dict, the shape Python and Swift give it (`{}`
         // is an empty block here); its value type comes from where it goes
         if self.at(TokKind::Colon) && self.nth(1) == TokKind::RightBrace {
@@ -7881,7 +7881,7 @@ impl<'s> Parser<'s> {
             // a file — or a page's last card — may close on a bare
             // expression, whose value a host echoes. A `let` or an
             // assignment still wants its `;`.
-            // r[impl mimas.stmt.trailing]
+            // r[impl lina.stmt.trailing]
             self.eat(TokKind::SemiColon);
         } else {
             self.end_stmt(stmt.location());
@@ -7997,7 +7997,7 @@ impl<'s> Parser<'s> {
             annotation
         }
         // `A - B - C | D`: `-` binds tighter than `|`, and both are looser
-        // than a postfix `?`/`!` (r[impl mimas.union.syntax])
+        // than a postfix `?`/`!` (r[impl lina.union.syntax])
         fn diff(parser: &mut Parser) -> Annotation {
             let mut left = inner(parser);
             while parser.at(TokKind::Minus) && parser.nth(1).starts_annotation() {
@@ -8022,7 +8022,7 @@ impl<'s> Parser<'s> {
         // `fn(int) -> bool`, `Fn(int)`, `impl Fn`: the function-type
         // habits from other languages -- Mimas writes `(params) -> ret`
         // bare, and `fn` belongs to declarations.
-        // r[impl mimas.fn.type-spelling]
+        // r[impl lina.fn.type-spelling]
         let fn_type_habit = self.at(TokKind::Fn)
             || self.at(TokKind::Impl)
             || (self.at(TokKind::Ident("Fn")) && self.nth(1) == TokKind::LeftParenthesis);
@@ -8099,7 +8099,7 @@ impl<'s> Parser<'s> {
     fn annotation_atom(&mut self) -> Annotation {
         match self.peek() {
             // `r: ↓`: an index position along an axis, counted from the edge
-            // the arrow leaves (r[impl mimas.index.arrow])
+            // the arrow leaves (r[impl lina.index.arrow])
             TokKind::UpArrow
             | TokKind::DownArrow
             | TokKind::LeftArrow
@@ -8169,7 +8169,7 @@ impl<'s> Parser<'s> {
                 self.advance();
                 Annotation::Ty(crate::Ident::new("null", at))
             }
-            // `#In`: an atom's type (r[impl mimas.union.atoms])
+            // `#In`: an atom's type (r[impl lina.union.atoms])
             TokKind::Hash => Annotation::Atom(self.atom_name()),
             TokKind::LeftParenthesis => self.paren_annotation(),
             TokKind::LeftSquare => {
@@ -8198,8 +8198,8 @@ impl<'s> Parser<'s> {
                 self.expect(TokKind::RightSquare);
                 Annotation::Array(Box::new(inner), dims)
             }
-            // r[impl mimas.dict.type] `{float}` is the dict type
-            // r[impl mimas.dict.key.type] `{(int, int): bool}` keys by a value type
+            // r[impl lina.dict.type] `{float}` is the dict type
+            // r[impl lina.dict.key.type] `{(int, int): bool}` keys by a value type
             TokKind::LeftBrace => {
                 self.advance();
                 let at = self.next_location();
@@ -8346,7 +8346,7 @@ impl<'s> Parser<'s> {
             // `(Car | Truck)?`, `|v: (Car | Truck)|`: the parentheses group a union
             Some(inner @ (Annotation::Union(_) | Annotation::Difference(..))) => inner,
             // `((int) -> int)?`: the parentheses group a function type so a
-            // postfix `?`/`!` takes the whole function (r[impl mimas.call.optional-fn])
+            // postfix `?`/`!` takes the whole function (r[impl lina.call.optional-fn])
             Some(inner @ Annotation::Function(..))
                 if matches!(self.peek(), TokKind::Hook | TokKind::Bang) =>
             {
@@ -8503,7 +8503,7 @@ impl<'s> Parser<'s> {
     /// one that reaches here had nothing to continue — the first line, or
     /// after a declaration or a `}`-ended statement — so the message names
     /// the two repairs.
-    // r[impl mimas.line.infix]
+    // r[impl lina.line.infix]
     fn stray_stmt_token(&self) -> shared::Error {
         let kind = self.peek();
         let infix = BinaryOp::of(kind).is_some()
@@ -8529,7 +8529,7 @@ impl<'s> Parser<'s> {
     /// Reading it as unary would silently drop the line above, so it is
     /// refused like any stray infix; a `+`/`-` after `;`, `{`, `}` or a
     /// keyword stays a unary statement.
-    // r[impl mimas.line.plusminus]
+    // r[impl lina.line.plusminus]
     fn line_start_plusminus(&self) -> Option<shared::Error> {
         if self.group_depth != 0
             || !self.at_line_start()
@@ -8612,7 +8612,7 @@ impl<'s> Parser<'s> {
     /// After a number in a pattern: `lo..hi` (or `lo..=hi`) makes a range
     /// pattern, else the literal stands alone. A range binds a fresh name
     /// and owes the arm the guard `lo <= x && x < hi`. Only a match arm
-    /// takes one. r[impl mimas.match.range]
+    /// takes one. r[impl lina.match.range]
     fn range_tail(&mut self, lo: Literal, start: usize) -> Pat {
         let inclusive = self.at(TokKind::DoubleDotEqual);
         if !inclusive && !self.at(TokKind::DoubleDot) {
@@ -8688,7 +8688,7 @@ impl<'s> Parser<'s> {
                 self.range_tail(literal, start)
             }
             // `str =>`: on a union scrutinee a type word tests that member
-            // (r[impl mimas.union.match]); elsewhere the checker refuses it
+            // (r[impl lina.union.match]); elsewhere the checker refuses it
             TokKind::TyKw(kw) => {
                 let at = self.next_location();
                 self.advance();
@@ -8696,7 +8696,7 @@ impl<'s> Parser<'s> {
             }
             TokKind::Ident(_) | TokKind::Hash => {
                 // `#Name`: an atom arm, the payload in the same shapes a
-                // variant's (r[impl mimas.atom.pattern])
+                // variant's (r[impl lina.atom.pattern])
                 let atom = kind == TokKind::Hash;
                 let (first, mut head_expr) = if atom {
                     let name = self.atom_name();
@@ -8741,13 +8741,13 @@ impl<'s> Parser<'s> {
                                 return None;
                             }
                             let name = p.require_ident();
-                            // r[impl mimas.struct.pattern-eq]
+                            // r[impl lina.struct.pattern-eq]
                             // `P { x = a }` and the literal's `P { x: a }`
                             // both rename the field `x` to `a`
                             let sub = if p.eat(TokKind::Equal) || p.eat(TokKind::Colon) {
                                 p.pattern()
                             } else {
-                                // r[impl mimas.struct.shorthand]
+                                // r[impl lina.struct.shorthand]
                                 // shorthand: `Foo { x }` is `Foo { x = x }`
                                 Pat::from(p.hygiene_bind(name.clone()))
                             };
@@ -8759,7 +8759,7 @@ impl<'s> Parser<'s> {
                     // bare path -- `Foo::Bar` with no payload
                     _ if is_path => self.new_pat(PatKind::Variant(Box::new(head_expr)), start),
                     // in an arm, a bare capitalized name is a variant of the
-                    // scrutinee's enum, never a binding (r[impl mimas.enum.bare])
+                    // scrutinee's enum, never a binding (r[impl lina.enum.bare])
                     _ if self.range_pats
                         && first.lexeme.starts_with(|c: char| c.is_uppercase()) =>
                     {
@@ -8967,7 +8967,7 @@ impl<'s> Parser<'s> {
     }
 
     /// `#EmptyList`: a `#` glued to a name opens an atom, not an
-    /// attribute (`#[`) or a section comment (`# `) (r[impl mimas.atom.literal]).
+    /// attribute (`#[`) or a section comment (`# `) (r[impl lina.atom.literal]).
     fn at_atom(&self) -> bool {
         self.peek() == TokKind::Hash
             && matches!(self.nth(1), TokKind::Ident(_))
@@ -8989,7 +8989,7 @@ impl<'s> Parser<'s> {
     /// `#EmptyList`, `#EmptyList("the list was empty")`, `#ParseError(line: 3)`.
     /// The payload's `(` hugs the name; its entries are all positional or
     /// all named, a name taking `:` or `=` like a record entry
-    /// (r[impl mimas.atom.payload]).
+    /// (r[impl lina.atom.payload]).
     fn atom_expr(&mut self) -> Expr {
         let start = self.next_start();
         let name = self.atom_name();
@@ -9029,7 +9029,7 @@ impl<'s> Parser<'s> {
     }
 
     /// `#1.10`: a `#` glued to a number opens an exact literal, not an
-    /// attribute (r[impl mimas.dec.exact-literal]).
+    /// attribute (r[impl lina.dec.exact-literal]).
     fn at_exact_literal(&self) -> bool {
         self.peek() == TokKind::Hash
             && matches!(self.nth(1), TokKind::Int(_) | TokKind::Float(_) | TokKind::Quantity(..))
@@ -9087,9 +9087,9 @@ const FUEL: u32 = 4096;
 /// The prelude's source, kept here so a program's `sources` map can name
 /// it back — a span on a prelude statement indexes this text, not the
 /// file the statements rode into.
-pub const PRELUDE_SRC: &str = include_str!("prelude.mim");
+pub const PRELUDE_SRC: &str = include_str!("prelude.lina");
 
-/// r[impl mimas.prelude]
+/// r[impl lina.prelude]
 pub(crate) fn prelude_stmts(file_id: FileId) -> Vec<Stmt> {
     const SRC: &str = PRELUDE_SRC;
     thread_local! {
@@ -9200,7 +9200,7 @@ impl crate::visit::Visitor for Reach<'_> {
 /// The token scan backs up the walk: a macro expansion lands in the token
 /// stream, so a name the walk might miss still keeps its item. Nothing is
 /// parsed when the file reaches no item at all.
-// r[impl mimas.prelude.shake]
+// r[impl lina.prelude.shake]
 fn prelude_token_use(tokens: &[Tok<TokKind<'_>>]) -> Vec<String> {
     let index = prelude_index();
     let names: Vec<String> = index.iter().map(|(n, _)| n.clone()).collect();
@@ -9523,7 +9523,7 @@ impl BinaryOp {
         if kind == TokKind::PlusMinus {
             return Some((Self::PlusMinus, 6));
         }
-        // r[impl mimas.query.zset.join-op]
+        // r[impl lina.query.zset.join-op]
         if kind == TokKind::Bowtie {
             return Some((Self::Join, 7));
         }
@@ -9558,7 +9558,7 @@ impl BinaryOp {
         if op == EvaluationOp::Pow {
             return None;
         }
-        // `a ≈ b` compares, so it binds like `==` (r[impl mimas.op.approx])
+        // `a ≈ b` compares, so it binds like `==` (r[impl lina.op.approx])
         if op == EvaluationOp::Approx {
             return Some((Self::Eval(op), 2));
         }
@@ -9728,7 +9728,7 @@ fn desugar_prefix_pat(pat: &Pat, prefix: &str) -> Pat {
 /// inside the body bind their own exits, so only exits aimed *past* the
 /// `with` count. (A hard fault is different: it unwinds, and the fixture's
 /// `reconcile` heals the scope at the truncation boundary.)
-// r[impl mimas.fx.with.exits]
+// r[impl lina.fx.with.exits]
 fn with_region_escape(body: &Expr) -> Option<(Location, &'static str)> {
     let ExprKind::Block(block) = body.kind() else {
         return None;

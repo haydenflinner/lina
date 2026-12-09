@@ -44,8 +44,8 @@ fn run(src: &str) -> String {
     test_runner::render(V, src)
 }
 
-// r[verify mimas.pact.params]
-// r[verify mimas.pact.params.impls]
+// r[verify lina.pact.params]
+// r[verify lina.pact.params.impls]
 #[test]
 fn one_pact_takes_several_impls_by_argument() {
     assert_eq!(run("a.plus(b).x"), "11.0");
@@ -54,8 +54,8 @@ fn one_pact_takes_several_impls_by_argument() {
     assert_eq!(run("3.plus(4)"), "7");
 }
 
-// r[verify mimas.pact.params.default]
-// r[verify mimas.pact.assoc-bound]
+// r[verify lina.pact.params.default]
+// r[verify lina.pact.assoc-bound]
 #[test]
 fn a_bound_takes_defaults_and_pins_an_associated_type() {
     // `T: Plus<Out = T>` is `Plus<T>`, and its `Out` reads as `T`
@@ -69,7 +69,7 @@ fn a_bound_takes_defaults_and_pins_an_associated_type() {
     assert_eq!(test_runner::render(&format!("{V}\n{both}"), "twice(a).y"), "5.0");
 }
 
-// r[verify mimas.pact.params.bound]
+// r[verify lina.pact.params.bound]
 #[test]
 fn a_bound_is_held_to_its_arguments_and_pins() {
     // `str` has no `Plus` impl at all
@@ -87,7 +87,7 @@ total([W { n: 1 }, W { n: 2 }])",
     );
 }
 
-// r[verify mimas.pact.params.pick]
+// r[verify lina.pact.params.pick]
 #[test]
 fn a_call_picks_the_impl_by_argument_type() {
     // an open argument type picks nothing: the error lists the impls
@@ -97,7 +97,7 @@ fn a_call_picks_the_impl_by_argument_type() {
     );
 }
 
-// r[verify mimas.pact.params]
+// r[verify lina.pact.params]
 #[test]
 fn pact_arguments_must_fit_the_parameters() {
     rejected(
@@ -119,7 +119,7 @@ fn pact_arguments_must_fit_the_parameters() {
     );
 }
 
-// r[verify mimas.pact.params.generic-target]
+// r[verify lina.pact.params.generic-target]
 #[test]
 fn a_generic_target_names_its_params_in_the_arguments() {
     let src = "pact Plus<Rhs = Self> { type Out; fn plus(self, o: Rhs) -> Out; }
@@ -141,7 +141,7 @@ impl Plus<U> for Box<U> { fn plus(self, o: U) -> int { 1 } }",
     );
 }
 
-// r[verify mimas.pact.params]
+// r[verify lina.pact.params]
 #[test]
 fn a_member_type_parameter_and_an_associated_type_work_with_pact_params() {
     let src = "pact Conv<To> {

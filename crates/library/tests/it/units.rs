@@ -2,7 +2,7 @@ use crate::test_runner;
 
 // a quantity is a float in base units; `to` reads it back in any unit of the same kind
 test_run!(
-    // r[verify mimas.unit.literal]
+    // r[verify lina.unit.literal]
     unit_literals_are_base_unit_floats,
     "",
     "25kW.to(\"W\")" => "25000.0",
@@ -33,7 +33,7 @@ test_run!(
 // `x.to(unit)`: a literal unit the checker knows can't raise — plain `float`.
 // A computed unit string keeps the honest `float!` — `?`/`absolve`/`!` apply.
 test_run!(
-    // r[verify mimas.unit.to]
+    // r[verify lina.unit.to]
     to_returns_plain_float_for_literal_units,
     "let u = \"W\";
      let bad = \"watt?\";",
@@ -46,7 +46,7 @@ test_run!(
 // the whole unit grammar (`deg/s`, `usd/kWh`) without a string. A literal quantity
 // proves the same non-raising `float`; a computed one stays `float!`.
 test_run!(
-    // r[verify mimas.unit.to]
+    // r[verify lina.unit.to]
     to_accepts_a_quantity_unit,
     "let deg_s = 1deg/s;",
     "90deg.to(1deg)" => "90.0",
@@ -56,7 +56,7 @@ test_run!(
     "(1turn / 1s).to(deg_s)!" => "360.0",
 );
 
-// r[verify mimas.unit.constant]
+// r[verify lina.unit.constant]
 // a bare unit name is the quantity `1` of it: `kWh` reads `1kWh`, so `e / kWh` is
 // the conversion, `e.to(kWh)` its friendly spelling, and `deg / s`, `usd / kWh`,
 // `2.5 * m` compose through ordinary quantity arithmetic. Everything declared —
@@ -93,8 +93,8 @@ fn unit_constants_are_checked_and_shadowable() {
     test_runner::try_execute("for m in [1, 2] { m * 2; };").unwrap();
 }
 
-// r[verify mimas.unit.angle]
-// r[verify mimas.unit.trig]
+// r[verify lina.unit.angle]
+// r[verify lina.unit.trig]
 test_run!(
     angles_are_a_dimension,
     "",
@@ -118,7 +118,7 @@ test_run!(
     "((1turn / 1s) * 2s).to(\"deg\")" => "720.0",
 );
 
-// r[verify mimas.unit.trig]
+// r[verify lina.unit.trig]
 test_run!(
     angles_mix_with_plain_numbers_as_radians,
     "let theta = 0.0;
@@ -132,7 +132,7 @@ test_run!(
     "(if true { 1.0 } else { 90deg }) > 0.9" => "true",
 );
 
-// r[verify mimas.unit.trig]
+// r[verify lina.unit.trig]
 test_run!(
     math_constants_are_angles,
     "let theta = std::math::PI;",
@@ -152,7 +152,7 @@ fn rejected(src: &str, needle: &str) {
     );
 }
 
-// r[verify mimas.unit.dimension]
+// r[verify lina.unit.dimension]
 #[test]
 fn nonsense_arithmetic_is_rejected() {
     rejected("let a = 5kW + 3s;", "cannot add");
@@ -181,7 +181,7 @@ test_run!(
     "(a[1] ?? 0s).to(\"s\")" => "0.5",
 );
 
-// r[verify mimas.unit.graphics]
+// r[verify lina.unit.graphics]
 #[test]
 fn mismatches_name_the_written_unit() {
     // `5ft` says `ft`, not the coherent `m`
@@ -199,8 +199,8 @@ fn mismatches_name_the_written_unit() {
     rejected("let a = 2px + -5ft;", "length (ft)");
 }
 
-// r[verify mimas.unit.declared]
-// r[verify mimas.unit.to]
+// r[verify lina.unit.declared]
+// r[verify lina.unit.to]
 #[test]
 fn declared_dimensions_are_enforced() {
     // a plain float is dimensionless: a power isn't one
@@ -221,14 +221,14 @@ fn declared_dimensions_are_enforced() {
     rejected("let a = 5kW.to(1s);", "cannot express");
     rejected("let a = 5kW.to(1deg);", "cannot express");
     rejected("let a = 5.0.to(1deg);", "cannot express");
-    // r[verify mimas.unit.trig]
+    // r[verify lina.unit.trig]
     rejected("let a = 5kW.sin();", "needs an angle or a plain number");
     rejected("let a = 5kW.asin();", "needs a plain number");
     rejected("let a = (1.0px).atan2(1.0);", "same dimension");
     rejected("let a = 5m.sqrt();", "square root");
 }
 
-// r[verify mimas.lit.validate]
+// r[verify lina.lit.validate]
 #[test]
 fn unknown_units_are_named() {
     // a lone unknown name is just an unknown type, as ever
@@ -418,7 +418,7 @@ fn studio_units_are_dimension_checked() {
 // interconvert freely (`i += 1`, `i < xs.len()`, `f(i)` with a plain `3`).
 
 test_run!(
-    // r[verify mimas.unit.index]
+    // r[verify lina.unit.index]
     index_vars_behave_like_ints,
     "let xs = [\"a\", \"b\", \"c\"]
      let i: index = 1index
@@ -527,7 +527,7 @@ const GRID: &str = "struct Grid { cells: [[int]] }
      let c: col = 1";
 
 test_run!(
-    // r[verify mimas.unit.row-col] r[verify mimas.unit.integer]
+    // r[verify lina.unit.row-col] r[verify lina.unit.integer]
     row_and_col_index_a_grid,
     GRID,
     "cell(g, 0row, 1col)" => "2",
@@ -542,7 +542,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.unit.integer.plain]
+    // r[verify lina.unit.integer.plain]
     plain_numbers_mix_with_rows,
     GRID,
     // a plain number makes no claim, so it passes for either
@@ -552,11 +552,11 @@ test_run!(
     "{ let k: row = 1; cell(g, k, c) }" => "4",
 );
 
-// r[verify mimas.unit.integer.apart]
+// r[verify lina.unit.integer.apart]
 #[test]
 fn row_and_col_never_meet() {
     let swapped = format!("{GRID}\nlet x = cell(g, 1col, 0row);");
-    // one error names both slots and says to swap them (r[verify mimas.unit.swapped])
+    // one error names both slots and says to swap them (r[verify lina.unit.swapped])
     rejected(&swapped, "`r` and `c` look swapped");
     rejected(&swapped, "`r` takes row");
     rejected(&swapped, "swap the two arguments");
@@ -580,7 +580,7 @@ fn row_and_col_never_meet() {
 }
 
 // a swapped call of any two units reads the same way
-// r[verify mimas.unit.swapped]
+// r[verify lina.unit.swapped]
 #[test]
 fn swapped_quantities_say_swap() {
     rejected(
@@ -590,7 +590,7 @@ fn swapped_quantities_say_swap() {
 }
 
 test_run!(
-    // r[verify mimas.unit.int-decl]
+    // r[verify lina.unit.int-decl]
     a_page_declares_an_integer_unit,
     "unit node: int;
      unit edge: int;
@@ -603,7 +603,7 @@ test_run!(
     "name(1)" => "\"b\"",
 );
 
-// r[verify mimas.unit.int-decl]
+// r[verify lina.unit.int-decl]
 #[test]
 fn declared_integer_units_stay_apart() {
     rejected("unit node: int; unit edge: int; let a = 1node + 1edge;", "cannot add");
@@ -746,7 +746,7 @@ const ARROWS: &str = "let xs = [10, 20, 30, 40]
      fn bottom(g: [[int]], r: ↑) -> [int] { g[r] }";
 
 test_run!(
-    // r[verify mimas.index.arrow] r[verify mimas.index.arrow.param]
+    // r[verify lina.index.arrow] r[verify lina.index.arrow.param]
     an_arrow_names_the_edge_an_index_counts_from,
     ARROWS,
     "xs[0↓]" => "10",
@@ -767,7 +767,7 @@ test_run!(
 test_run!(
     // `xs[k].remove()` is rewritten to `xs.remove(k)`; a from-end position
     // still removes from the far edge, as a read or write at `xs[k]` does
-    // r[verify mimas.index.arrow.remove]
+    // r[verify lina.index.arrow.remove]
     removing_at_an_arrow_counts_from_its_edge,
     ARROWS,
     "{ let ys = [1, 2, 3, 4]; ys[0←].remove(); ys }" => "[1, 2, 3]",
@@ -777,7 +777,7 @@ test_run!(
     "{ let h = [[1], [2], [3]]; h[0↑].remove(); h }" => "[[1], [2]]",
 );
 
-// r[verify mimas.index.arrow.edges] r[verify mimas.index.arrow.rows]
+// r[verify lina.index.arrow.edges] r[verify lina.index.arrow.rows]
 #[test]
 fn arrows_keep_their_axes_and_edges() {
     let pre = format!("{ARROWS}\n");
@@ -797,7 +797,7 @@ fn arrows_keep_their_axes_and_edges() {
 // attention as integer dims of their own, residency as `B*s`. Nothing
 // crosses a boundary without a named rate — the refusals below are the
 // ones the `parts/three-axes` page quotes.
-// r[verify mimas.unit.dimension]
+// r[verify lina.unit.dimension]
 
 const AXES: &str = "unit jiffy: int;
      unit tick: int;
@@ -809,7 +809,7 @@ const AXES: &str = "unit jiffy: int;
      fn residency(cap: B, time: s) -> Bs { cap * time }";
 
 test_run!(
-    // r[verify mimas.unit.declared] r[verify mimas.unit.dimension]
+    // r[verify lina.unit.declared] r[verify lina.unit.dimension]
     measurement_axes_cross_only_through_rates,
     AXES,
     "wall(18jiffy, 0.25s/jiffy)" => "4.5",

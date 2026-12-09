@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use mimas::Vm;
-use mimas_wasmgen::{MathNatives, Opts, math_op, wfull::emit_waffle_ir};
+use lina::Vm;
+use lina_wasmgen::{MathNatives, Opts, math_op, wfull::emit_waffle_ir};
 
 fn main() {
     let mut a = std::env::args().skip(1);
@@ -15,9 +15,9 @@ fn main() {
     let src = std::fs::read_to_string(&src_path).expect("read src");
     let t0 = std::time::Instant::now();
     let (program, ir, _s) =
-        Vm::compile_parts_ir(&[("main", src.as_str())], mimas::library::std).expect("compile");
+        Vm::compile_parts_ir(&[("main", src.as_str())], lina::library::std).expect("compile");
     let t1 = std::time::Instant::now();
-    let lib = Vm::new().install_library(mimas::library::std);
+    let lib = Vm::new().install_library(lina::library::std);
     let mut natives: HashMap<u32, String> = HashMap::new();
     let mut math = MathNatives::new();
     for (id, e) in lib.natives() {
@@ -53,7 +53,7 @@ fn main() {
     std::fs::write(&out, &w.bytes).expect("write wasm");
 
     let mut fnames = HashMap::new();
-    fn walk(m: &mimas::vm::Module, prefix: &str, names: &mut HashMap<usize, String>) {
+    fn walk(m: &lina::vm::Module, prefix: &str, names: &mut HashMap<usize, String>) {
         for (n, f) in &m.functions {
             names.insert(f.body.index(), format!("{prefix}{n}"));
         }

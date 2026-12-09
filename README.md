@@ -2,9 +2,9 @@
 
 <img src="book/src/brand/icon-color.svg" alt="mimas" width="140" />
 
-# mimas
+# Lina
 
-**A flexible, statically typed scripting language for Rust.**
+**Lina ("Language Nina") — a flexible, statically typed scripting language for Nina and Rust.**
 
 [![docs](https://img.shields.io/badge/docs-mim.as-3d8ef7?style=flat-square)](https://mim.as)
 [![version](https://img.shields.io/badge/version-0.2.0-66E8FF?style=flat-square)](https://crates.io/crates/mimas)
@@ -23,7 +23,9 @@
 
 ---
 
-mimas is a statically typed, embeddable scripting language for Rust. It carries over much of Rust's syntax and ergonomics, reshaping the rest to deliver what a scripting layer is good for: fast iteration, quick compile times, and runtime flexibility -- without trading away the safety that keeps you out of the debugger.
+> **Lina** ("Language Nina") is named for [Caroline Lucretia "Lina" Herschel](https://en.wikipedia.org/wiki/Caroline_Herschel) (1750–1848), the pioneering astronomer and sister of William Herschel, who discovered Saturn's moon Mimas. Lina began as a fork of [Mimas](https://github.com/imlazyeye/mimas) ([mim.as](https://mim.as)) by Gabe Weiner (MIT / Apache-2.0), whose clean Rust-shaped core, type checker, and VM gave Nina its foundation before growing into its own language.
+
+Lina is a statically typed, embeddable scripting language for Nina and Rust. It carries over much of Rust's syntax and ergonomics, reshaping the rest to deliver what a scripting layer is good for: fast iteration, quick compile times, and runtime flexibility -- without trading away the safety that keeps you out of the debugger.
 
 ```rust
 enum Shape {
@@ -46,7 +48,7 @@ print(f"area of {shapes.len()} shapes: {total}");
 
 ## This fork
 
-This tree is a permanently separate fork of upstream [mimas](https://github.com/imlazyeye/mimas) (the `origin` remote; this repo's `fork` remote is [haydenflinner/mimas](https://github.com/haydenflinner/mimas)). Upstream fixes are cherry-picked in (e.g. `00681ea`), but the changes below are deliberate, ours, and not bound for upstream. Everything listed is verified against the code; paths are under `crates/`.
+This tree is a permanently separate fork of upstream [mimas](https://github.com/imlazyeye/mimas) (the `origin` remote; this repo's `fork` remote is [haydenflinner/lina](https://github.com/haydenflinner/lina)). Upstream fixes are cherry-picked in (e.g. `00681ea`), but the changes below are deliberate, ours, and not bound for upstream. Everything listed is verified against the code; paths are under `crates/`.
 
 ### Language syntax & semantics
 
@@ -73,10 +75,10 @@ This tree is a permanently separate fork of upstream [mimas](https://github.com/
 
 | Area | Ours | Upstream |
 | --- | --- | --- |
-| Native metadata | `#[native]`/`#[mimas]` submit `NativeMeta` via `inventory`: doc + `param_names` + `param_dims` on `ApiFunction`/`ApiMethod` (`api/src/records.rs`, `macros/src/lib.rs`) | `doc` only |
+| Native metadata | `#[native]`/`#[lina]` submit `NativeMeta` via `inventory`: doc + `param_names` + `param_dims` on `ApiFunction`/`ApiMethod` (`api/src/records.rs`, `macros/src/lib.rs`) | `doc` only |
 | Axes and directions | `50.0px↑`, `x↓`, `5usd@in`: a direction after the value claims a sign convention on its axis; `px↕`/`wpx↑`/`usd@flow` in types; `axis flow (out, in);`; `+ - < ==` need agreeing axes, `* /` xor them (`shared/src/units.rs` `AXIS0`, `solve/src/dims.rs`) | not present |
 | Math spellings | `≠ ≤ ≥ ¬ ∧ ∨ ∈ ∉`; prefix reductions `∑ ∏ ⨅ ⨆`; `a ⋅ b`; a list against a scalar is a mask; `xs[idxs]` gathers (`parser.rs` `unary`, `library/src/methods/array.rs`) | not present |
-| Units at the boundary | `#[mimas_dim("s")]` field attr and `Px`/`Secs`/`Hz` wrapper types put dims on native signatures (`macros/src/derive.rs`, `vm/src/units.rs`) | not present |
+| Units at the boundary | `#[lina_dim("s")]` field attr and `Px`/`Secs`/`Hz` wrapper types put dims on native signatures (`macros/src/derive.rs`, `vm/src/units.rs`) | not present |
 | Cooperative frames | Natives can `yield_frame`-pause the VM; host pumps via `Vm::debug_step`, caps work via `set_op_budget` (`vm/src/vm.rs`) | `Vm::run` to completion |
 | Snapshots | `Vm::snapshot`/`restore` clone the whole paused heap to host memory (`vm/src/snapshot.rs`) | not present |
 | Hot reload | `Vm::rebind` carries a snapshot into an edited program, matching state by name (`vm/src/rebind.rs`) | not present |
@@ -104,7 +106,7 @@ This tree is a permanently separate fork of upstream [mimas](https://github.com/
 | --- | --- |
 | 🪶 **Flexible** | Inference writes your types, compiles stay fast, and errors point toward the fix instead of just turning you away. Garbage collected -- no borrow checker, no lifetimes. |
 | 🛡️ **Typed** | Static typing with inference, user-defined types, exhaustive [pattern matching](https://mim.as/reference/control-flow/match.html), and `T?` option safety so an unexpected `null` can't reach you. |
-| 🧩 **Extendable** | Share Rust types and functions with the `#[mimas]` macro -- they're type-checked just like native ones. |
+| 🧩 **Extendable** | Share Rust types and functions with the `#[lina]` macro -- they're type-checked just like native ones. |
 | ✅ **Robust** | Every panic is treated as a bug, top to bottom. Over **1,900 tests** (the tests are tested, via [cargo mutants](https://mutants.rs)), with clear diagnostics powered by [miette](https://github.com/zkat/miette). |
 
 Read the [full tour](https://mim.as/introduction/tour.html) for a quick pass over the whole language.
@@ -114,36 +116,36 @@ Read the [full tour](https://mim.as/introduction/tour.html) for a quick pass ove
 **At the command line** -- mirroring cargo, with `check`, `build`, and `run`:
 
 ```sh
-cargo install mimas-cli
+cargo install --path crates/cli
 
-mimas check my_script.mim   # parse + type-check
-mimas run my_script.mim     # execute (or just `mimas my_script.mim`)
-mimas run my_project        # runs the project's main.mim
-mimas my_project            # running with no subcommand defaults to `run`
+lina check my_script.lina   # parse + type-check
+lina run my_script.lina     # execute (or just `mimas my_script.mim`)
+lina run my_project        # runs the project's main.lina
+lina my_project            # running with no subcommand defaults to `run`
 ```
 
 **Embedded in a Rust project** -- add `mimas` and compile a script in two lines:
 
 ```rust
-const SOURCE: &str = include_str!("my_script.mim");
+const SOURCE: &str = include_str!("my_script.lina");
 
-let mut vm = mimas::compile_source(SOURCE).unwrap();
+let mut vm = lina::compile_source(SOURCE).unwrap();
 let _ = vm.run();
 ```
 
 Sharing your own Rust types is one attribute away:
 
 ```rust
-#[mimas]
+#[lina]
 struct User(String);
 
-#[mimas]
+#[lina]
 impl User {
     fn greet(self) { println!("Hello, {}!", self.0); }
 }
 ```
 
-```mimas
+```lina
 let user = User("mimas");
 user.greet(); // -> Hello, mimas!
 ```
@@ -160,15 +162,15 @@ The compiler is quick too: the whole pipeline (parse, type-check, lower, emit by
 
 Runnable projects live in [`examples/`](examples):
 
-- [`extension`](examples/extension) -- sharing Rust structs, enums, methods, and fallible functions with a script via `#[mimas]`.
+- [`extension`](examples/extension) -- sharing Rust structs, enums, methods, and fallible functions with a script via `#[lina]`.
 - [`game-loop`](examples/game-loop) -- driving a script from a host game loop, using fixtures and `FreezeCell` to safely hand mimas a `&mut` to host state.
 - [`bevy`](examples/bevy), a breakout game on the `bevy` feature, which runs `.mim` scripts as hot-reloaded Bevy assets with typed access to reflected components, resources, and messages. See the [Bevy guide](https://mim.as/extension/bevy.html), and run it with `cargo run --manifest-path examples/bevy/Cargo.toml`.
 
 ## Editor support
 
-A language server, `mimas-lsp`, gives any LSP-capable editor diagnostics, hover, go to definition, references, rename, outlines, and inlay hints. It only knows the standard library for now, so it doesn't yet work for scripts that use types or functions from a Rust host. See the [Language Server](https://mim.as/introduction/lsp.html) page for setup and limitations.
+A language server, `lina-lsp`, gives any LSP-capable editor diagnostics, hover, go to definition, references, rename, outlines, and inlay hints. It only knows the standard library for now, so it doesn't yet work for scripts that use types or functions from a Rust host. See the [Language Server](https://mim.as/introduction/lsp.html) page for setup and limitations.
 
-A VS Code extension lives in [`tools/vscode`](tools/vscode) -- syntax highlighting, snippets, and language configuration for `.mim` files, plus the language server when `mimas-lsp` is installed. Build it with `vsce package` and install the `.vsix`. The TextMate grammar it uses ([`tools/highlighter`](tools/highlighter)) is written in mimas, and is the same one that colors the docs.
+A VS Code extension lives in [`tools/vscode`](tools/vscode) -- syntax highlighting, snippets, and language configuration for `.mim` files, plus the language server when `lina-lsp` is installed. Build it with `vsce package` and install the `.vsix`. The TextMate grammar it uses ([`tools/highlighter`](tools/highlighter)) is written in mimas, and is the same one that colors the docs.
 
 ## Status
 
@@ -179,10 +181,10 @@ mimas is early in development. It compiles, type-checks, and runs end-to-end, bu
 A single pipeline turns source into a running program, split across a handful of crates in [`crates/`](crates):
 
 ```
-.mim -> parse -> solve (type check) -> compile (lower + bytecode) -> vm (register VM)
+.lina -> parse -> solve (type check) -> compile (lower + bytecode) -> vm (register VM)
 ```
 
-`shared` carries the common vocabulary, `api` and `macros` back the `#[mimas]` embedding surface, `library` is the standard library, and `cli` is the `mimas` binary.
+`shared` carries the common vocabulary, `api` and `macros` back the `#[lina]` embedding surface, `library` is the standard library, and `cli` is the `lina` binary.
 
 ## License
 

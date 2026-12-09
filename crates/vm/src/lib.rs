@@ -41,15 +41,15 @@ pub use units::{
     WpxDown, WpxRight, WpxUp, WpxX, WpxY,
 };
 
-// re-exports the MimasEnum / MimasStruct derives resolve against -- saves user crates from
+// re-exports the LinaEnum / LinaStruct derives resolve against -- saves user crates from
 // depending on mimas-api / mimas-shared directly.
 pub use ::api::{AdtBinding, ApiAdtKind, ApiVariantFields, Registry};
 pub use ::compile::{Constant, Function, Module, Type, Vis};
-pub use ::macros::{MimasEnum, MimasStruct, mimas, native};
+pub use ::macros::{LinaEnum, LinaStruct, lina, native};
 pub use ::shared::{BodyId, FnHeader, Literal, Ty};
 pub use conversion::{Arg, Args};
 
-// the `#[mimas]` attribute macro expands to `vm::inventory::submit!{ ... }`, so the inventory
+// the `#[lina]` attribute macro expands to `vm::inventory::submit!{ ... }`, so the inventory
 // crate has to be reachable through `vm`. re-exporting it here means downstream crates that
 // author natives only need a `vm` dependency, never a direct `inventory` one.
 pub use ::inventory;
@@ -64,7 +64,7 @@ pub use ::compile::{
 /// `is_instance`: an instance of the adt, or — for the primitive sentinels
 /// (`AdtId::PRIM_INT` and friends) — a value of that primitive kind, which
 /// is how `impl Num for float` takes its arm in a pact dispatch chain.
-/// r[impl mimas.pact.primitive]
+/// r[impl lina.pact.primitive]
 pub fn val_is_instance(v: &Val<'_>, adt: u32) -> bool {
     use shared::{AdtId, Id};
     let id = AdtId::new(adt);

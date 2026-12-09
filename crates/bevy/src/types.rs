@@ -1,9 +1,9 @@
-use macros::MimasStruct;
+use macros::LinaStruct;
 use vm::RtErr;
 
 /// Bevy's `Entity` for scripts, stored as its bits. The orphan rule stops us from implementing
-/// `MimasType` for Bevy's own `Entity`.
-#[derive(MimasStruct, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// `LinaType` for Bevy's own `Entity`.
+#[derive(LinaStruct, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entity(pub i64);
 
 impl From<bevy::prelude::Entity> for Entity {

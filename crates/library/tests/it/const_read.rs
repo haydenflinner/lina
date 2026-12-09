@@ -37,8 +37,8 @@ fn copied() -> str {
 "#;
 
 test_run!(
-    // r[verify mimas.const.read]
-    // r[verify mimas.const.shared]
+    // r[verify lina.const.read]
+    // r[verify lina.const.shared]
     a_const_reads_as_its_value,
     TABLE,
     "O.x" => "1.0",
@@ -60,7 +60,7 @@ test_run!(
 );
 
 test_run!(
-    // r[verify mimas.const.frozen]
+    // r[verify lina.const.frozen]
     a_copy_of_a_const_can_change,
     TABLE,
     "copied()" => "\"7 9.0 2 / 1 1.0 1\""
@@ -69,7 +69,7 @@ test_run!(
 // A write through a value that came from a const is an error, however deep
 // and however it got there.
 test_fail!(
-    // r[verify mimas.const.frozen]
+    // r[verify lina.const.frozen]
     a_const_cannot_be_changed,
     &format!("{TABLE}\nlet x = ONE; x.a = 5;"),
     &format!("{TABLE}\nlet p = ONE.at; p.x = 5.0;"),

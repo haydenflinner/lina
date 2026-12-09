@@ -1,4 +1,4 @@
-// `dec`: an exact decimal in 64 bits (docs/decimal.md). r[verify mimas.dec]
+// `dec`: an exact decimal in 64 bits (docs/decimal.md). r[verify lina.dec]
 
 test_run!(
     dec_arithmetic_is_exact,
@@ -15,7 +15,7 @@ test_run!(
 );
 
 // a numeric literal in a `dec` slot, or beside a `dec`, is exact
-// r[verify mimas.dec.literal]
+// r[verify lina.dec.literal]
 test_run!(
     dec_literals_take_their_slot,
     "let p: dec = 0.30;\nfn total(a: dec, b: dec) -> dec { a + b }\nstruct Item { cost: dec }",
@@ -50,7 +50,7 @@ test_run!(
 );
 
 // commas group thousands in a number written out; underscores too
-// r[verify mimas.num.groups]
+// r[verify lina.num.groups]
 test_run!(
     numbers_group_with_commas_and_underscores,
     "1,000,000" => "1000000",

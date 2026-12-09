@@ -2,9 +2,9 @@ use crate::{Expr, ExprKind, Ident, IntoExpr};
 use itertools::Itertools;
 
 /// `#EmptyList`: an atom, a name that needs no declaration
-/// (r[impl mimas.atom.literal]). The checker types it as the built-in
+/// (r[impl lina.atom.literal]). The checker types it as the built-in
 /// `atom`, or as the variant of the same name where a declared enum is
-/// expected (r[impl mimas.atom.enum]).
+/// expected (r[impl lina.atom.enum]).
 #[derive(Debug, PartialEq, Clone)]
 pub struct Atom {
     /// The name without its `#`, located over the whole `#Name`.
@@ -13,7 +13,7 @@ pub struct Atom {
 }
 
 /// What an atom carries. One form per atom: positional values or named
-/// fields, never both (r[impl mimas.atom.payload]).
+/// fields, never both (r[impl lina.atom.payload]).
 #[derive(Debug, PartialEq, Clone, Default)]
 pub enum AtomPayload {
     /// `#EmptyList`

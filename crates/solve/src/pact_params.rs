@@ -11,7 +11,7 @@
 //! An argument that names the implementing type is written `Self` in the
 //! instance's key, so `impl Add for Vec2`, `impl Add<Vec2> for Vec2` and a
 //! bound `T: Add` all meet at the one instance `Add<Self>`.
-//! r[impl mimas.pact.params]
+//! r[impl lina.pact.params]
 
 use crate::{
     FxHashMap, Result, Solver,
@@ -505,7 +505,7 @@ impl Solver {
         }
         // a sibling impl answers this instance: record it, so runtime
         // dispatch through the bound finds the impl's members
-        // (r[impl mimas.pact.params.generic-target])
+        // (r[impl lina.pact.params.generic-target])
         if let Some(&i) = candidates.first()
             && i != pact
             && !self.pact_impls.contains(&(pact, aid))

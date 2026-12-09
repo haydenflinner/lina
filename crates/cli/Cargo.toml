@@ -1,5 +1,5 @@
 [package]
-name = "mimas-cli"
+name = "lina-cli"
 version = "0.2.0"
 edition = "2024"
 description = "Command-line interface for mimas, a flexible, statically typed scripting language for Rust."
@@ -13,19 +13,19 @@ keywords = ["scripting", "language", "cli", "gamedev", "interpreter"]
 categories = ["command-line-utilities", "compilers", "game-development"]
 
 [[bin]]
-name = "mimas"
+name = "lina"
 path = "src/main.rs"
 
 [dependencies]
-parse = { package = "mimas-parse", path = "../parse", version = "0.2.0" }
-hash = { package = "mimas-hash", path = "../hash", version = "0.2.0" }
-solve = { package = "mimas-solve", path = "../solve", version = "0.2.0" }
-compile = { package = "mimas-compile", path = "../compile", version = "0.2.0" }
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
-library = { package = "mimas-library", path = "../library", version = "0.2.0", default-features = false }
-api = { package = "mimas-api", path = "../api", version = "0.2.0" }
-cpp = { package = "mimas-cpp", path = "../cpp", version = "0.1.0" }
-shared = { package = "mimas-shared", path = "../shared", version = "0.2.0" }
+parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
+hash = { package = "lina-hash", path = "../hash", version = "0.2.0" }
+solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }
+compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
+library = { package = "lina-library", path = "../library", version = "0.2.0", default-features = false }
+api = { package = "lina-api", path = "../api", version = "0.2.0" }
+cpp = { package = "lina-cpp", path = "../cpp", version = "0.1.0" }
+shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
 colored.workspace = true
 miette.workspace = true
 clap = { version = "3.2.23", features = ["derive", "cargo", "unicode"] }

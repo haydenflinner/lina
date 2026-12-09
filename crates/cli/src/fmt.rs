@@ -150,7 +150,7 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>, failures: &mut usize) {
                             stack.push(p);
                         } else if matches!(
                             p.extension().and_then(|e| e.to_str()),
-                            Some("mim" | "mimas")
+                            Some("lina" | "mim" | "mimas")
                         ) {
                             files.push(p);
                         }
@@ -193,7 +193,7 @@ fn run_stdio(check: bool) -> i32 {
 
 /// Format one source to canonical text. `Err(n)` when the source has `n`
 /// diagnostics — a file that doesn't parse is left alone.
-// r[impl mimas.fmt]
+// r[impl lina.fmt]
 pub fn format_source(src: &str, file_name: &str) -> Result<String, usize> {
     // Parse first: it runs the unit-decl prescan, so the relex below
     // reads page-declared quantities (`18tile`) the same way. Any
@@ -595,7 +595,7 @@ struct Fmt<'s> {
     /// with a leading `}` counted at its outer level.
     depth: Vec<usize>,
     /// `class`/`record` tokens sitting in `struct` decl position —
-    /// canonical spelling is `struct` (r[impl mimas.struct.alias]).
+    /// canonical spelling is `struct` (r[impl lina.struct.alias]).
     alias_kw: Vec<bool>,
     /// Source lines a `// fmt: off`/`// fmt: on` region or a
     /// `// fmt: skip` node keeps verbatim.
@@ -710,7 +710,7 @@ impl<'s> Fmt<'s> {
     }
 
     /// `class`/`record` where the parser's decl gate fires canonicalize
-    /// to `struct` (r[impl mimas.struct.alias]): the word opens a
+    /// to `struct` (r[impl lina.struct.alias]): the word opens a
     /// statement — after `;`/`{`/`}`/`pub`, or at a line head outside
     /// parens/brackets — and a name then `{`, a same-line `(`/`;`, or a
     /// balanced generic `<…>` the `{`/`(`/`;` of a decl follows.
@@ -742,7 +742,7 @@ impl<'s> Fmt<'s> {
     /// would read a `struct` decl. The statement-start half is the
     /// formatter's own question (the parser answers it by position);
     /// the decl-shape half is `parse::alias_decl_at` itself, so the two
-    /// can never drift (r[impl mimas.struct.alias]).
+    /// can never drift (r[impl lina.struct.alias]).
     fn alias_decl_at(&self, i: usize, paren: &[bool]) -> bool {
         let stmt_start = match self.sig(i) {
             None => true,
@@ -784,7 +784,7 @@ impl<'s> Fmt<'s> {
     }
 
     /// `// fmt: off` … `// fmt: on` and `// fmt: skip` regions
-    /// (r[impl mimas.fmt.off]). The directive lives in a `//` comment
+    /// (r[impl lina.fmt.off]). The directive lives in a `//` comment
     /// (a run of `//` lines is one token; the marker sits on any of
     /// them). `off` covers the lines after the marker's token up to and
     /// including the `on` comment's lines; an unclosed `off` runs to
@@ -1102,7 +1102,7 @@ impl<'s> Fmt<'s> {
 
     // --- emission ------------------------------------------------------------
 
-    /// Emit twice (r[impl mimas.fmt.align]): a first pass with the
+    /// Emit twice (r[impl lina.fmt.align]): a first pass with the
     /// canonical single-space gaps measures every alignment pivot's
     /// column; the second writes the pads [`alignment_pads`] computed
     /// from it. Each pad replaces one gap wholesale, so a second
@@ -1223,7 +1223,7 @@ impl<'s> Fmt<'s> {
     /// numbers form a group; a group of one emits nothing. For a
     /// single-pivot class the pad before the pivot is `target - col +
     /// 1`; for cell rows each column's target chains off the previous
-    /// column's (r[impl mimas.fmt.align]).
+    /// column's (r[impl lina.fmt.align]).
     fn alignment_pads(&self, pos: &[(usize, usize)]) -> std::collections::HashMap<usize, usize> {
         let mut pads = std::collections::HashMap::new();
         // the sig token indices of each emitted line, in order
@@ -1814,7 +1814,7 @@ mod tests {
         assert_eq!(fmt(src), src, "expected {src:?} to be canonical");
     }
 
-    // r[verify mimas.dict.empty-literal]
+    // r[verify lina.dict.empty-literal]
     #[test]
     fn empty_dict_stays_glued() {
         unchanged("let d: {int} = {:}\n");
@@ -1962,7 +1962,7 @@ mod tests {
         unchanged("use \"page\";\n");
     }
 
-    // r[verify mimas.struct.alias]
+    // r[verify lina.struct.alias]
     #[test]
     fn struct_aliases_canonicalize() {
         assert_eq!(fmt("class P { x: int }"), "struct P { x: int }\n");
@@ -2011,7 +2011,7 @@ mod tests {
         assert!(format_source("fn f( {", "x.mim").is_err());
     }
 
-    // r[verify mimas.fmt.off]
+    // r[verify lina.fmt.off]
     #[test]
     fn fmt_off_region() {
         // canonical outside, verbatim inside — blank runs included
@@ -2033,7 +2033,7 @@ mod tests {
         assert_eq!(fmt(src), want);
     }
 
-    // r[verify mimas.fmt.off]
+    // r[verify lina.fmt.off]
     #[test]
     fn fmt_skip_node() {
         // one statement verbatim, the next formatted
@@ -2049,7 +2049,7 @@ mod tests {
         assert_eq!(fmt(src), src);
     }
 
-    // r[verify mimas.fmt.align]
+    // r[verify lina.fmt.align]
     #[test]
     fn align_binding_runs() {
         assert_eq!(
@@ -2079,7 +2079,7 @@ mod tests {
         assert_eq!(fmt(long), long);
     }
 
-    // r[verify mimas.fmt.align]
+    // r[verify lina.fmt.align]
     #[test]
     fn align_fields_and_arms() {
         // `:` fields: the values share a column
@@ -2103,7 +2103,7 @@ mod tests {
         );
     }
 
-    // r[verify mimas.fmt.align]
+    // r[verify lina.fmt.align]
     #[test]
     fn align_cell_rows() {
         assert_eq!(
@@ -2122,7 +2122,7 @@ mod tests {
         );
     }
 
-    // r[verify mimas.fmt]
+    // r[verify lina.fmt]
     #[test]
     fn fmt_idempotent() {
         for messy in [
@@ -2137,7 +2137,7 @@ mod tests {
 
     /// The law pass's helpers are machine-written Mimas — the shapes
     /// from `laws.rs` must round-trip.
-    // r[verify mimas.fmt]
+    // r[verify lina.fmt]
     #[test]
     fn generated_law_helpers() {
         let src = concat!(
@@ -2156,7 +2156,7 @@ mod tests {
     /// mimas tree. `fmt(fmt(x)) == fmt(x)`, and `fmt(x)` must still
     /// parse — `format_source` itself refuses a token-stream diff, so
     /// an `Ok` here is already a semantics round-trip.
-    // r[verify mimas.fmt]
+    // r[verify lina.fmt]
     #[test]
     fn corpus_idempotent() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

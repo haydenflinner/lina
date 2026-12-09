@@ -3,7 +3,7 @@
 // floats, `[1, 2]` for a `[float]`. Only literals: an `int` variable stays an
 // `int`, and passing one where a `float` goes is still a type error.
 
-// r[verify mimas.num.literal]
+// r[verify lina.num.literal]
 test_run!(
     whole_numbers_fill_float_slots,
     "struct V { x: float, y: float }
@@ -28,7 +28,7 @@ test_run!(
     "{ let n: int = 3; n }" => "3",
 );
 
-// r[verify mimas.num.literal]
+// r[verify lina.num.literal]
 test_fail!(
     an_int_variable_is_not_widened,
     "let n = 3; let f: float = n;",

@@ -2,7 +2,7 @@
 //! `old new` arguments, compiles base, the one-edit variant, then base again
 //! in one process — the shape incremental parsing must keep byte-identical.
 
-use mimas::{library, Vm};
+use lina::{library, Vm};
 
 fn hash(bytes: &[u8]) -> u64 {
     let mut h = 0xcbf29ce484222325u64;

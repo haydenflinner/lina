@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use macros::native;
-use vm::conversion::{MimasType, Raisable};
+use vm::conversion::{LinaType, Raisable};
 use vm::{Ctx, Val, api::Api};
 
 use super::crypto::{decode_base64_bytes, encode_base64_bytes};

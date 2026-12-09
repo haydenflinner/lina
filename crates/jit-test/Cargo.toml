@@ -1,9 +1,9 @@
 [package]
-name = "mimas-jit-test"
+name = "lina-jit-test"
 version = "0.2.0"
 edition = "2024"
 publish = false
-description = "Parity harness for mimas-jit: fixtures are compiled to Programs and JIT'd at test time, then run under the plain VM and under `install_bc` JIT bodies and diffed."
+description = "Parity harness for lina-jit: fixtures are compiled to Programs and JIT'd at test time, then run under the plain VM and under `install_bc` JIT bodies and diffed."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -13,10 +13,10 @@ rust-version.workspace = true
 name = "jit_test"
 
 [dependencies]
-vm = { package = "mimas-vm", path = "../vm", version = "0.2.0", default-features = false }
-jit = { package = "mimas-jit", path = "../jit", features = ["async-compile"] }
-compile = { package = "mimas-compile", path = "../compile" }
-library = { package = "mimas-library", path = "../library", default-features = false }
+vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
+jit = { package = "lina-jit", path = "../jit", features = ["async-compile"] }
+compile = { package = "lina-compile", path = "../compile" }
+library = { package = "lina-library", path = "../library", default-features = false }
 
 [dev-dependencies]
-mimas = { path = "../mimas" }
+lina = { path = "../lina" }

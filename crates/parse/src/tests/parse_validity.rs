@@ -88,21 +88,21 @@ test_fail!(
     "impl Foo for Bar { x = 1; }"
 );
 // `impl X for T via Y` -- braceless, with a block, or partial
-// r[verify mimas.impl.via]
+// r[verify lina.impl.via]
 test_ok!(
     impl_via_forms,
     "impl Drawable for Foo via Defaults",
     "impl Drawable for Foo via Defaults {}",
     "impl Drawable for Foo via Defaults { fn draw() {} }"
 );
-// r[verify mimas.impl.via]
+// r[verify lina.impl.via]
 test_fail!(
     impl_via_rejected_on_inherent,
     "impl Foo via Defaults",
     "impl Foo via Defaults {}"
 );
 // `pact A: B` -- one bound or a `+`-list
-// r[verify mimas.pact.requires]
+// r[verify lina.pact.requires]
 test_ok!(
     pact_requires_forms,
     "pact A: B {}",
@@ -111,7 +111,7 @@ test_ok!(
 
 // `pact P<R>` -- a pact head takes type parameters with defaults, an impl
 // and a bound name the arguments, and a bound may pin an associated type
-// r[verify mimas.pact.params]
+// r[verify lina.pact.params]
 test_ok!(
     pact_type_params_forms,
     "pact Add<R> { fn add(self, o: R) -> Self; }",
@@ -123,7 +123,7 @@ test_ok!(
     "fn f<T: Mul<float, Out = T> + Show>(x: T) -> T { x }",
     "pact G: Add<Out = Self> + Neg<Out = Self> {}"
 );
-// r[verify mimas.impl.bare-name]
+// r[verify lina.impl.bare-name]
 test_fail!(pact_args_need_for, "impl Box<int> {}");
 
 // pact items
@@ -407,7 +407,7 @@ fn same_source_checks_mint_distinct_names() {
     assert_eq!(names, ["f()", "f() #2", "f() #3"]);
 }
 
-// r[verify mimas.array.comprehension]
+// r[verify lina.array.comprehension]
 #[test]
 fn check_of_a_comprehension_is_named_by_the_whole_bracket() {
     // the comprehension's loop node spans from `[` to `]`, so the
@@ -474,7 +474,7 @@ test_ok!(
 );
 test_fail!(glob_all_modules_rejected, "use a::*::*;");
 
-// r[verify mimas.fx.needs]
+// r[verify lina.fx.needs]
 // `needs` writes the `granting` vocabulary; an unknown name errors at parse
 test_ok!(
     needs_decl_forms,
@@ -718,7 +718,7 @@ test_fail!(doubled_option_annotation, "let a: int?? = 5;");
 // misdirection: common habits from other languages get a teaching error
 test_fail!(misdirect_elif, "if x == 1 {} elif x == 2 {}");
 // A leading `||` continues an existing expression.
-// r[verify mimas.stmt.double-pipe]
+// r[verify lina.stmt.double-pipe]
 test_ok!(
     line_can_start_with_double_pipe,
     "fn f(a: bool, b: bool) -> bool {\n    let both = a\n        || b;\n    both\n}",
@@ -739,7 +739,7 @@ test_fail!(misdirect_as, "let y = x as float;");
 test_fail!(misdirect_if_assign, "if x = 5 {}");
 
 // a pattern renames a field with `=` or with the literal's `:`
-// r[verify mimas.struct.pattern-eq]
+// r[verify lina.struct.pattern-eq]
 test_ok!(
     struct_pattern_colon_renames,
     "let P { x: a } = q;",
@@ -760,7 +760,7 @@ test_ok!(
     "impl List { fn f(self) {} }"
 );
 // a pact impl may restate the target's params (`impl Add<T> for Stream<T>`,
-// r[verify mimas.pact.params.generic-target]); a concrete one specializes
+// r[verify lina.pact.params.generic-target]); a concrete one specializes
 test_fail!(
     impl_specialization_rejected,
     "impl List<T> {}",
@@ -862,7 +862,7 @@ fn opp_is_an_enum_and_its_flip() {
     assert_eq!(kinds.len(), 3, "{kinds:?}");
     assert!(kinds[0].starts_with("enum Sky"), "{kinds:?}");
     assert!(kinds[1].starts_with("impl Opp for Sky"), "{kinds:?}");
-    // r[verify mimas.opp.glyph]
+    // r[verify lina.opp.glyph]
     // glyphs on the ends add `fn glyph` to the impl; one glyph alone is an error
     let lexer = crate::lex::Lexer::new("opp Sky { Sun \"☀\", Moon \"☾\" }", 0, "test".into());
     let ast = crate::Parser::new(lexer).try_into_ast().unwrap();
@@ -870,7 +870,7 @@ fn opp_is_an_enum_and_its_flip() {
     assert!(kinds[1].contains("fn glyph(self) -> str"), "{kinds:?}");
     let lexer = crate::lex::Lexer::new("opp Sky { Sun \"☀\", Moon }", 0, "test".into());
     assert!(crate::Parser::new(lexer).try_into_ast().is_err());
-    // r[verify mimas.enum.glyph]
+    // r[verify lina.enum.glyph]
     // an enum's plain variants may carry glyphs too -- all or none
     let lexer =
         crate::lex::Lexer::new("enum Suit { Spades \"♠\", Hearts \"♥\" }", 0, "test".into());
@@ -888,7 +888,7 @@ fn opp_is_an_enum_and_its_flip() {
         let lexer = crate::lex::Lexer::new(src, 0, "test".into());
         assert!(crate::Parser::new(lexer).try_into_ast().is_err(), "{src}");
     }
-    // r[verify mimas.notation.user]
+    // r[verify lina.notation.user]
     // `notation x(…)` is `fn __lit_x(…)`; the word stays a name elsewhere
     let lexer = crate::lex::Lexer::new(
         "notation rpn(s: str) -> int { 1 }\nlet notation = 2;",
@@ -931,7 +931,7 @@ fn a_granting_use_still_feeds_shadow_sets() {
     assert_eq!(crate::lex::shadow_sets(&pages)[1], [false, false, true]);
 }
 
-// r[verify mimas.comment.trivia]
+// r[verify lina.comment.trivia]
 // every comment form is trivia — it never reaches the statement list and
 // never affects eval; a file of only comments has no statements at all
 test_ok!(
@@ -967,7 +967,7 @@ fn page_mark_inside_island_is_island_text() {
     assert_eq!(ast.page_marks(), vec![(0, "")]);
 }
 
-// r[verify mimas.stmt.double-pipe]
+// r[verify lina.stmt.double-pipe]
 #[test]
 fn leading_double_pipe_in_conditions_continues_the_expression() {
     for source in [
@@ -982,8 +982,8 @@ fn leading_double_pipe_in_conditions_continues_the_expression() {
     }
 }
 
-// r[verify mimas.sub.decl]
-// r[verify mimas.sub.arms]
+// r[verify lina.sub.decl]
+// r[verify lina.sub.arms]
 #[test]
 fn accessor_prefixes_recover_without_panicking() {
     let source = "struct G { a: [int] } impl G { subscript(i: int) -> int { inout { yield self.a[i]; } remove { self.a[i] = 0; } } } let g = G { a = [1] }; let p = &g[0]; p.remove();";
@@ -1013,7 +1013,7 @@ test_fail!(
 );
 
 // `impl<T: B> P<…> for X`: an impl's own type parameters
-// r[verify mimas.impl.generic]
+// r[verify lina.impl.generic]
 test_ok!(
     impl_own_type_params,
     "impl<T: AbelianGroup> Mul<Stream<T>> for int { type Out = Stream<T>; }",

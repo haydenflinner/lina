@@ -29,7 +29,7 @@ let SRC = debug::srcfile(0)!;
     assert!(text.contains("let SRC"), "{text}");
 }
 
-// r[verify mimas.inspect.by-name]
+// r[verify lina.inspect.by-name]
 // A block local that reuses a top-level `let`'s name must not hide the `let` from a host
 // reading by name: `rows` names the list, not the scratch buffer inside `view`'s block.
 #[test]
@@ -55,7 +55,7 @@ let view = {
     }
 }
 
-// r[verify mimas.inspect.scoped]
+// r[verify lina.inspect.scoped]
 // The hillbillies ledger page's own loops, with std: the page's env once
 // listed `i` and `k` as page values. A `for` over a generator binds per pass
 // as well.

@@ -55,7 +55,7 @@ pub struct Ir {
     /// of the program, and frozen. Every use reads the slot (`mimas.const.shared`).
     pub(crate) const_slots: HashMap<DecId, Local>,
     /// `multi fn` dec → the synthesized dispatch trampoline `ref_body` hands
-    /// out when the generic is used as a value. r[impl mimas.multi]
+    /// out when the generic is used as a value. r[impl lina.multi]
     pub(crate) multi_tramps: HashMap<DecId, BodyId>,
     /// Active function's non-discharged `ensures` postconditions, lowered before every
     /// explicit or tail `return`. Cleared across `in_body` so nested closures do not
@@ -65,7 +65,7 @@ pub struct Ir {
     /// at solve time (used to skip redundant synthetic `ensures` property tests).
     pub(crate) discharged_ensures_fns: std::collections::HashSet<String>,
     /// The shapes f-string holes render by (`__shown(value, i)` names the
-    /// `i`th), shipped on `Program::hole_shapes` (r[impl mimas.display.one]).
+    /// `i`th), shipped on `Program::hole_shapes` (r[impl lina.display.one]).
     pub hole_shapes: Vec<shared::units::Shape>,
     /// The builtin `__Cell<T>` struct a capture cell is an instance of.
     pub(crate) cell_adt: Option<solve::components::AdtId>,
@@ -254,7 +254,7 @@ impl Ir {
     pub fn lower<S: Borrow<parse::Stmt>>(&mut self, stmts: &[S]) {
         use super::Lower;
         use shared::Located;
-        // r[impl mimas.const.computed]
+        // r[impl lina.const.computed]
         // a const the checker couldn't fold is computed first, in source order,
         // into the global its name reads: it is ready before any code uses it
         for stmt in stmts {
@@ -283,7 +283,7 @@ impl Ir {
         }
     }
 
-    // r[impl mimas.const.shared]
+    // r[impl lina.const.shared]
     /// A top-level `const` whose value is a list, a tuple, a struct or a record is
     /// built here, once, frozen, and kept in a slot of the entry frame. Every use of
     /// it reads that slot: one value for the whole program, which nothing can change.
@@ -450,7 +450,7 @@ impl Ir {
             },
             // axis names spell tuple slots: `pt.x`/`pt.y`/`pt.z`/`pt.t` are the
             // positions `.0`..`.3` index — the solver admits no other ident here.
-            // r[impl mimas.tuple.axis]
+            // r[impl lina.tuple.axis]
             Some(Ty::Tuple(_)) => {
                 return match field {
                     "x" => 0,
@@ -514,14 +514,14 @@ impl Ir {
     /// Does `dec` live in a capture cell (`Resolutions::capture_cells`). Its register holds
     /// the cell, an instance of the builtin `__Cell<T>`, and every body that names `dec`
     /// (its home and each closure that captures it) holds the same instance.
-    /// r[impl mimas.closure.capture-cell]
+    /// r[impl lina.closure.capture-cell]
     pub(crate) fn is_cell(&self, dec: DecId) -> bool {
         self.resolutions.capture_cells.contains(&dec)
     }
 
     /// Binds `dec` to `value` where it is declared: a `let`, a pattern, a match arm. A
     /// local in a capture cell gets a fresh cell here, so a `let` inside a loop body makes
-    /// one cell per pass. r[impl mimas.closure.capture-loop]
+    /// one cell per pass. r[impl lina.closure.capture-loop]
     pub(crate) fn bind_binding(&mut self, dec: DecId, value: InstId) {
         let local = self.local_for(dec);
         let value = if self.is_cell(dec) { self.new_cell(value) } else { value };
@@ -578,7 +578,7 @@ impl Ir {
     /// A `multi fn` used as a value (`let f = combine`): the dec's own body is
     /// only the fallback, so `ref_body` needs a trampoline that forwards its
     /// params through the same first-match dispatch a call site emits.
-    /// r[impl mimas.multi]
+    /// r[impl lina.multi]
     pub(crate) fn multi_trampoline(&mut self, dec: DecId) -> BodyId {
         if let Some(&bid) = self.multi_tramps.get(&dec) {
             return bid;

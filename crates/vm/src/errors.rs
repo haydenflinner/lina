@@ -78,7 +78,7 @@ impl LocatedRtErr {
 
     /// Translate this runtime fault (with backtrace and `spec_ref`) into a structured
     /// [`shared::AgentDiagnostic`] for `--json` / `--format json` output.
-    // r[impl mimas.diag.json] r[impl mimas.contract.ensures]
+    // r[impl lina.diag.json] r[impl lina.contract.ensures]
     pub fn to_agent_diagnostic(&self) -> shared::AgentDiagnostic {
         let span = shared::span_from_miette(self);
         let code = self.kind.code().to_string();
@@ -147,7 +147,7 @@ pub enum RtErr {
 
     /// Internal: a display met values whose type implements `Show` and has
     /// not run their `show` yet. The dispatch loop runs them and replays the
-    /// op; it never reaches a user (r[impl mimas.show.runtime]).
+    /// op; it never reaches a user (r[impl lina.show.runtime]).
     #[error("a display needs `show` results first")]
     ShowPending,
 
@@ -195,7 +195,7 @@ pub enum RtErr {
     #[error("{0}")]
     Contract(String),
 
-    /// An `ensures` postcondition failed at function return (r[impl mimas.contract.ensures]).
+    /// An `ensures` postcondition failed at function return (r[impl lina.contract.ensures]).
     /// Carries the function name, predicate text, actual returned value, optional
     /// property-test counterexample witness, and formal `spec_ref`.
     #[error(
@@ -217,7 +217,7 @@ pub enum RtErr {
 impl RtErr {
     /// A write to a value that came from a `const`, or to a key a dict holds (a dict
     /// stores a frozen copy of a tuple or struct key, `Ctx::dict_key`).
-    // r[impl mimas.const.frozen]
+    // r[impl lina.const.frozen]
     pub fn const_write() -> Self {
         RtErr::Custom(
             "cannot change a constant: this value comes from a `const` or is a key a dict \
@@ -286,11 +286,11 @@ impl RtErr {
     pub fn spec_ref(&self) -> Option<&'static str> {
         match self {
             Self::PostconditionFailed { spec_ref, .. } => Some(spec_ref),
-            Self::Contract(_) => Some("mimas.contract.where"),
-            Self::IntegerOverflow => Some("mimas.int.checked"),
-            Self::DivByZero | Self::ModByZero => Some("mimas.num.div"),
-            Self::DisplayTooDeep => Some("mimas.display.cycle"),
-            Self::InvalidArgument(msg) if msg.contains("inference") => Some("mimas.fx.inference"),
+            Self::Contract(_) => Some("lina.contract.where"),
+            Self::IntegerOverflow => Some("lina.int.checked"),
+            Self::DivByZero | Self::ModByZero => Some("lina.num.div"),
+            Self::DisplayTooDeep => Some("lina.display.cycle"),
+            Self::InvalidArgument(msg) if msg.contains("inference") => Some("lina.fx.inference"),
             _ => None,
         }
     }

@@ -25,7 +25,7 @@ mkdir -p "$RESULTS"
 # main workspace). the koto/dyon/steel/boa/rustpython ones are other pure-Rust scripting languages
 # shown only on the home page; they only run the physics test below.
 RUN="benchmarks/runners/target/release"
-MIMAS_RUN="$RUN/mimas-run"
+MIMAS_RUN="$RUN/lina-run"
 RHAI_RUN="$RUN/rhai-run"
 RUNE_RUN="$RUN/rune-run"
 LUAU_RUN="$RUN/luau-run"
@@ -44,7 +44,7 @@ MERGE=0
 # build only the requested runner bins, so a luau-only run doesn't compile boa/rustpython
 if [ -f benchmarks/runners/Cargo.toml ]; then
     runner_bins=()
-    if want mimas;      then runner_bins+=( --bin mimas-run ); fi
+    if want mimas;      then runner_bins+=( --bin lina-run ); fi
     if want rhai;       then runner_bins+=( --bin rhai-run ); fi
     if want rune;       then runner_bins+=( --bin rune-run ); fi
     if want luau;       then runner_bins+=( --bin luau-run ); fi
@@ -65,8 +65,8 @@ fi
 ALL_BENCHES="strings physics mandelbrot prime_numbers fibonacci eval collections"
 for bench in ${BENCHES:-$ALL_BENCHES}; do
     cmds=()
-    if want mimas && [ -x "$MIMAS_RUN" ] && [ -f "benchmarks/$bench/$bench.mim" ]; then
-        cmds+=( -n "mimas" "$MIMAS_RUN benchmarks/$bench/$bench.mim" )
+    if want mimas && [ -x "$MIMAS_RUN" ] && [ -f "benchmarks/$bench/$bench.lina" ]; then
+        cmds+=( -n "mimas" "$MIMAS_RUN benchmarks/$bench/$bench.lina" )
     fi
     if want rune && [ -x "$RUNE_RUN" ] && [ -f "benchmarks/$bench/$bench.rn" ]; then
         cmds+=( -n "rune" "$RUNE_RUN benchmarks/$bench/$bench.rn" )

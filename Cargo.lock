@@ -3817,7 +3817,7 @@ dependencies = [
 name = "extension"
 version = "0.2.0"
 dependencies = [
- "mimas",
+ "lina",
 ]
 
 [[package]]
@@ -4081,7 +4081,7 @@ dependencies = [
 name = "game-loop"
 version = "0.2.0"
 dependencies = [
- "mimas",
+ "lina",
 ]
 
 [[package]]
@@ -5284,6 +5284,351 @@ dependencies = [
 ]
 
 [[package]]
+name = "lina"
+version = "0.2.0"
+dependencies = [
+ "criterion",
+ "lina-api",
+ "lina-bevy",
+ "lina-compile",
+ "lina-library",
+ "lina-macros",
+ "lina-parse",
+ "lina-shared",
+ "lina-solve",
+ "lina-vm",
+]
+
+[[package]]
+name = "lina-api"
+version = "0.2.0"
+dependencies = [
+ "lina-shared",
+]
+
+[[package]]
+name = "lina-bcgen"
+version = "0.2.0"
+dependencies = [
+ "lina-compile",
+]
+
+[[package]]
+name = "lina-bcgen-test"
+version = "0.2.0"
+dependencies = [
+ "lina-bcgen",
+ "lina-vm",
+]
+
+[[package]]
+name = "lina-bevy"
+version = "0.2.0"
+dependencies = [
+ "bevy",
+ "lina-api",
+ "lina-compile",
+ "lina-library",
+ "lina-macros",
+ "lina-parse",
+ "lina-shared",
+ "lina-vm",
+ "miette",
+]
+
+[[package]]
+name = "lina-cli"
+version = "0.2.0"
+dependencies = [
+ "backtrace",
+ "clap 3.2.25",
+ "color-backtrace",
+ "colored",
+ "lina-api",
+ "lina-compile",
+ "lina-cpp",
+ "lina-hash",
+ "lina-library",
+ "lina-parse",
+ "lina-shared",
+ "lina-solve",
+ "lina-vm",
+ "miette",
+ "num-format",
+ "owo-colors 4.3.0",
+ "walkdir",
+]
+
+[[package]]
+name = "lina-compile"
+version = "0.2.0"
+dependencies = [
+ "chompy",
+ "colored",
+ "foldhash 0.2.0",
+ "indexmap 2.14.0",
+ "itertools 0.10.5",
+ "lina-api",
+ "lina-parse",
+ "lina-shared",
+ "lina-solve",
+ "mutants 0.0.4",
+ "pretty_assertions",
+]
+
+[[package]]
+name = "lina-cpp"
+version = "0.1.0"
+dependencies = [
+ "arborium-cpp",
+ "arborium-tree-sitter",
+ "lina",
+ "lina-library",
+ "lina-vm",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "lina-fixture-natives"
+version = "0.2.0"
+dependencies = [
+ "lina-library",
+ "lina-vm",
+]
+
+[[package]]
+name = "lina-hash"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "lina-parse",
+ "lina-shared",
+]
+
+[[package]]
+name = "lina-jit"
+version = "0.2.0"
+dependencies = [
+ "cranelift-codegen 0.135.8",
+ "cranelift-frontend 0.135.8",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native 0.135.8",
+ "lina-compile",
+ "lina-vm",
+]
+
+[[package]]
+name = "lina-jit-test"
+version = "0.2.0"
+dependencies = [
+ "lina",
+ "lina-compile",
+ "lina-jit",
+ "lina-library",
+ "lina-vm",
+]
+
+[[package]]
+name = "lina-library"
+version = "0.2.0"
+dependencies = [
+ "calamine",
+ "camino",
+ "chompy",
+ "heck 0.5.0",
+ "inventory",
+ "itertools 0.10.5",
+ "libc",
+ "lina-api",
+ "lina-compile",
+ "lina-macros",
+ "lina-parse",
+ "lina-shared",
+ "lina-solve",
+ "lina-vm",
+ "polars",
+ "polars-io",
+ "pretty_assertions",
+ "rand 0.10.4",
+ "regex",
+ "rusqlite",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+ "walkdir",
+ "zip 2.4.2",
+ "zstd",
+]
+
+[[package]]
+name = "lina-lsp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gen-lsp-types",
+ "indexmap 2.14.0",
+ "lina-api",
+ "lina-library",
+ "lina-parse",
+ "lina-shared",
+ "lina-solve",
+ "lina-vm",
+ "line-index",
+ "lsp-server",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lina-macros"
+version = "0.2.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "lina-natrt"
+version = "0.2.0"
+dependencies = [
+ "lina-vm",
+]
+
+[[package]]
+name = "lina-parse"
+version = "0.2.0"
+dependencies = [
+ "chompy",
+ "hashbrown 0.16.1",
+ "indexmap 2.14.0",
+ "itertools 0.10.5",
+ "lina-shared",
+ "miette",
+ "mutants 0.0.4",
+ "pretty_assertions",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "lina-plgen"
+version = "0.2.0"
+dependencies = [
+ "lina-compile",
+ "lina-library",
+ "lina-vm",
+ "rustc-hash 2.1.2",
+]
+
+[[package]]
+name = "lina-plwasm"
+version = "0.2.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "lina-compile",
+ "lina-fixture-natives",
+ "lina-library",
+ "lina-vm",
+]
+
+[[package]]
+name = "lina-rsgen"
+version = "0.2.0"
+dependencies = [
+ "lina-parse",
+ "lina-shared",
+]
+
+[[package]]
+name = "lina-shared"
+version = "0.2.0"
+dependencies = [
+ "bitflags 1.3.2",
+ "chompy",
+ "indexmap 2.14.0",
+ "itertools 0.10.5",
+ "miette",
+ "mutants 0.0.4",
+ "rust_decimal",
+]
+
+[[package]]
+name = "lina-solve"
+version = "0.2.0"
+dependencies = [
+ "bitflags 1.3.2",
+ "chompy",
+ "colored",
+ "indexmap 2.14.0",
+ "itertools 0.10.5",
+ "lazy_static",
+ "lina-api",
+ "lina-parse",
+ "lina-shared",
+ "miette",
+ "mutants 0.0.4",
+ "pretty_assertions",
+ "rustc-hash 2.1.2",
+ "thiserror 1.0.69",
+ "walkdir",
+]
+
+[[package]]
+name = "lina-tier-runner"
+version = "0.0.0"
+dependencies = [
+ "lina",
+ "lina-jit",
+]
+
+[[package]]
+name = "lina-vm"
+version = "0.2.0"
+dependencies = [
+ "burn-backend",
+ "burn-flex",
+ "gc-arena",
+ "glam",
+ "indexmap 2.14.0",
+ "inventory",
+ "itertools 0.10.5",
+ "itoa",
+ "lina-api",
+ "lina-compile",
+ "lina-macros",
+ "lina-parse",
+ "lina-shared",
+ "lina-solve",
+ "miette",
+ "mutants 0.0.4",
+ "polars",
+ "pretty_assertions",
+ "rustc-hash 2.1.2",
+ "smallvec",
+ "thiserror 1.0.69",
+ "web-time",
+]
+
+[[package]]
+name = "lina-wasmgen"
+version = "0.2.0"
+dependencies = [
+ "lina",
+ "lina-api",
+ "lina-compile",
+ "lina-shared",
+ "lina-vm",
+ "waffle",
+ "wasm-encoder 0.242.0",
+ "wasmparser 0.242.0",
+ "wasmtime",
+]
+
+[[package]]
 name = "line-index"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5529,351 +5874,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "mimas"
-version = "0.2.0"
-dependencies = [
- "criterion",
- "mimas-api",
- "mimas-bevy",
- "mimas-compile",
- "mimas-library",
- "mimas-macros",
- "mimas-parse",
- "mimas-shared",
- "mimas-solve",
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-api"
-version = "0.2.0"
-dependencies = [
- "mimas-shared",
-]
-
-[[package]]
-name = "mimas-bcgen"
-version = "0.2.0"
-dependencies = [
- "mimas-compile",
-]
-
-[[package]]
-name = "mimas-bcgen-test"
-version = "0.2.0"
-dependencies = [
- "mimas-bcgen",
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-bevy"
-version = "0.2.0"
-dependencies = [
- "bevy",
- "miette",
- "mimas-api",
- "mimas-compile",
- "mimas-library",
- "mimas-macros",
- "mimas-parse",
- "mimas-shared",
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-cli"
-version = "0.2.0"
-dependencies = [
- "backtrace",
- "clap 3.2.25",
- "color-backtrace",
- "colored",
- "miette",
- "mimas-api",
- "mimas-compile",
- "mimas-cpp",
- "mimas-hash",
- "mimas-library",
- "mimas-parse",
- "mimas-shared",
- "mimas-solve",
- "mimas-vm",
- "num-format",
- "owo-colors 4.3.0",
- "walkdir",
-]
-
-[[package]]
-name = "mimas-compile"
-version = "0.2.0"
-dependencies = [
- "chompy",
- "colored",
- "foldhash 0.2.0",
- "indexmap 2.14.0",
- "itertools 0.10.5",
- "mimas-api",
- "mimas-parse",
- "mimas-shared",
- "mimas-solve",
- "mutants 0.0.4",
- "pretty_assertions",
-]
-
-[[package]]
-name = "mimas-cpp"
-version = "0.1.0"
-dependencies = [
- "arborium-cpp",
- "arborium-tree-sitter",
- "mimas",
- "mimas-library",
- "mimas-vm",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "mimas-fixture-natives"
-version = "0.2.0"
-dependencies = [
- "mimas-library",
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-hash"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "mimas-parse",
- "mimas-shared",
-]
-
-[[package]]
-name = "mimas-jit"
-version = "0.2.0"
-dependencies = [
- "cranelift-codegen 0.135.8",
- "cranelift-frontend 0.135.8",
- "cranelift-jit",
- "cranelift-module",
- "cranelift-native 0.135.8",
- "mimas-compile",
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-jit-test"
-version = "0.2.0"
-dependencies = [
- "mimas",
- "mimas-compile",
- "mimas-jit",
- "mimas-library",
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-library"
-version = "0.2.0"
-dependencies = [
- "calamine",
- "camino",
- "chompy",
- "heck 0.5.0",
- "inventory",
- "itertools 0.10.5",
- "libc",
- "mimas-api",
- "mimas-compile",
- "mimas-macros",
- "mimas-parse",
- "mimas-shared",
- "mimas-solve",
- "mimas-vm",
- "polars",
- "polars-io",
- "pretty_assertions",
- "rand 0.10.4",
- "regex",
- "rusqlite",
- "rust_xlsxwriter",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "ureq",
- "walkdir",
- "zip 2.4.2",
- "zstd",
-]
-
-[[package]]
-name = "mimas-lsp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gen-lsp-types",
- "indexmap 2.14.0",
- "line-index",
- "lsp-server",
- "mimas-api",
- "mimas-library",
- "mimas-parse",
- "mimas-shared",
- "mimas-solve",
- "mimas-vm",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mimas-macros"
-version = "0.2.0"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "mimas-natrt"
-version = "0.2.0"
-dependencies = [
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-parse"
-version = "0.2.0"
-dependencies = [
- "chompy",
- "hashbrown 0.16.1",
- "indexmap 2.14.0",
- "itertools 0.10.5",
- "miette",
- "mimas-shared",
- "mutants 0.0.4",
- "pretty_assertions",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "mimas-plgen"
-version = "0.2.0"
-dependencies = [
- "mimas-compile",
- "mimas-library",
- "mimas-vm",
- "rustc-hash 2.1.2",
-]
-
-[[package]]
-name = "mimas-plwasm"
-version = "0.2.0"
-dependencies = [
- "getrandom 0.4.3",
- "mimas-compile",
- "mimas-fixture-natives",
- "mimas-library",
- "mimas-vm",
-]
-
-[[package]]
-name = "mimas-rsgen"
-version = "0.2.0"
-dependencies = [
- "mimas-parse",
- "mimas-shared",
-]
-
-[[package]]
-name = "mimas-shared"
-version = "0.2.0"
-dependencies = [
- "bitflags 1.3.2",
- "chompy",
- "indexmap 2.14.0",
- "itertools 0.10.5",
- "miette",
- "mutants 0.0.4",
- "rust_decimal",
-]
-
-[[package]]
-name = "mimas-solve"
-version = "0.2.0"
-dependencies = [
- "bitflags 1.3.2",
- "chompy",
- "colored",
- "indexmap 2.14.0",
- "itertools 0.10.5",
- "lazy_static",
- "miette",
- "mimas-api",
- "mimas-parse",
- "mimas-shared",
- "mutants 0.0.4",
- "pretty_assertions",
- "rustc-hash 2.1.2",
- "thiserror 1.0.69",
- "walkdir",
-]
-
-[[package]]
-name = "mimas-tier-runner"
-version = "0.0.0"
-dependencies = [
- "mimas",
- "mimas-jit",
-]
-
-[[package]]
-name = "mimas-vm"
-version = "0.2.0"
-dependencies = [
- "burn-backend",
- "burn-flex",
- "gc-arena",
- "glam",
- "indexmap 2.14.0",
- "inventory",
- "itertools 0.10.5",
- "itoa",
- "miette",
- "mimas-api",
- "mimas-compile",
- "mimas-macros",
- "mimas-parse",
- "mimas-shared",
- "mimas-solve",
- "mutants 0.0.4",
- "polars",
- "pretty_assertions",
- "rustc-hash 2.1.2",
- "smallvec",
- "thiserror 1.0.69",
- "web-time",
-]
-
-[[package]]
-name = "mimas-wasmgen"
-version = "0.2.0"
-dependencies = [
- "mimas",
- "mimas-api",
- "mimas-compile",
- "mimas-shared",
- "mimas-vm",
- "waffle",
- "wasm-encoder 0.242.0",
- "wasmparser 0.242.0",
- "wasmtime",
 ]
 
 [[package]]

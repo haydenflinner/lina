@@ -541,7 +541,7 @@ impl Solver {
     /// - Provably true predicates are inserted into `self.discharged_ensures` (zero runtime cost).
     /// - Provably false predicates raise `EnsuresViolation` at compile time.
     /// - Indeterminate predicates stay for `Arbitrary` property checking and runtime trapping.
-    // r[impl mimas.contract.ensures]
+    // r[impl lina.contract.ensures]
     pub(crate) fn check_fn_ensures(
         &mut self,
         fn_name: &str,

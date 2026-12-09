@@ -18,7 +18,7 @@ struct MyType(usize);
 
 By default the macro will place its imported items into the prelude, meaning your mimas code can reach it from anywhere.
 
-```mimas
+```lina
 // mimas
 let hello: str = HELLO;
 ```
@@ -36,7 +36,7 @@ struct Monster {
 }
 ```
 
-```mimas
+```lina
 // mimas
 print(entities::ENTITY_COUNT);
 
@@ -69,7 +69,7 @@ impl Player {
 }
 ```
 
-```mimas
+```lina
 // mimas
 let player = Player::new("Ferris");
 player.damage(30);

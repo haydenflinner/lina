@@ -525,11 +525,11 @@ fn run(source: &str) -> Result<String, String> {
 
 #[test]
 fn subscript_semantic_fuzz() {
-    let cases: u64 = std::env::var("MIMAS_FUZZ_CASES")
+    let cases: u64 = std::env::var("LINA_FUZZ_CASES").or_else(|_| std::env::var("MIMAS_FUZZ_CASES"))
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(200);
-    let base: u64 = std::env::var("MIMAS_FUZZ_SEED")
+    let base: u64 = std::env::var("LINA_FUZZ_SEED").or_else(|_| std::env::var("MIMAS_FUZZ_SEED"))
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0x5EED_5EED);

@@ -12,7 +12,7 @@ reads ✗ and ✓. & Constants
 
 Local variables are introduced with `let`. A `let` binding can be reassigned.
 
-```mimas
+```lina
 let a: int = 0;
 let b = 1;  // type inferred as int
 
@@ -29,7 +29,7 @@ We still annotate freely throughout this book -- `let a: int = 0` -- purely to m
 
 A `let` binding is reassignable, but its **type is fixed** at declaration. Assigning a value of a different type is an error -- use shadowing (below) if you genuinely want a new type.
 
-```mimas
+```lina
 let count = 0;
 count = 5;        // valid
 count += 1;       // valid, count is now 6
@@ -40,7 +40,7 @@ count = "six";    // compile error: expected int, found str
 
 A new `let` may reuse a name already in scope. The new binding *shadows* the old one and can even change the type. This is a fresh variable, not a mutation of the original.
 
-```mimas
+```lina
 let a: int = 0;
 let a: str = "hello!"; // valid -- `a` is now a str
 ```
@@ -49,7 +49,7 @@ let a: str = "hello!"; // valid -- `a` is now a str
 
 `let`/`else` binds a [pattern](./control-flow/match.md) and runs an `else` block when the value doesn't match. The `else` has to diverge -- `return`, `break`, `panic`, and so on -- so execution only continues past it when the binding succeeded.
 
-```mimas
+```lina
 let Shape::Circle(r) = shape else {
     return;
 };
@@ -58,7 +58,7 @@ let Shape::Circle(r) = shape else {
 
 It accepts any pattern `match` does, including the `?` null-bind for [options](./options.md):
 
-```mimas
+```lina
 let port? = lookup_port() else {
     panic("no port configured");
 };
@@ -68,7 +68,7 @@ let port? = lookup_port() else {
 
 Prefixing a name with `_` marks it as intentionally unused.
 
-```mimas
+```lina
 let _scratch = compute();
 ```
 
@@ -80,14 +80,14 @@ let _scratch = compute();
 
 Constants are declared with `const` and cannot be reassigned.
 
-```mimas
+```lina
 const FOO: int = 0;
 FOO = 1; // compile error: constants cannot be mutated after declaration
 ```
 
 A constant's value must be computable at **compile time**. Literals, operators, and references to other constants are all fair game; anything that requires running code at runtime -- like a function call -- is not.
 
-```mimas
+```lina
 const BAR = 0;
 const FIZZ = BAR + 1;          // valid -- built from another const
 const GREETING = "hello";      // valid -- a literal
@@ -99,7 +99,7 @@ const NOPE = some_call();      // compile error: constants must be known at comp
 
 A constant cannot be changed, and neither can anything inside it. That holds for the constant's name and for every value you get from it: a field, an element, a field of an element, a name you bind it to, a function you pass it to.
 
-```mimas
+```lina
 struct Lattice { rows: int, cols: int, origin: Point }
 const WELL = Lattice { rows = 20, cols = 10, origin = Point { x = 0, y = 0 } };
 
@@ -114,7 +114,7 @@ In many languages a constant only protects its name, and the values inside it ca
 
 To get a value you can change, copy it:
 
-```mimas
+```lina
 let mine = deep_clone(WELL);
 mine.rows = 5;          // changes `mine`
 WELL.rows               // still 20
@@ -124,7 +124,7 @@ Because nothing can change it, a constant is **one value**. It is built once, wh
 
 The left side takes the same irrefutable patterns `let` does -- idents and tuples of them, nested as deep as you like -- so one `const` can declare a whole group:
 
-```mimas
+```lina
 const (WIDTH, HEIGHT) = (960.0, 720.0);
 const ((MIN, MAX), STEP) = ((0.0, 1.0), 0.01);
 // WIDTH, HEIGHT, MIN, MAX, STEP are each their own constant
@@ -134,7 +134,7 @@ Each bound name is a real constant with the matching element of the value, so th
 
 When the names share a prefix, `name_(..)` spells the same destructure once -- `FIELD_(X, Y)` is sugar for `(FIELD_X, FIELD_Y)`, and nested prefixes compose (`A_(X, B_(Y))` binds `A_X` and `A_B_Y`):
 
-```mimas
+```lina
 const FIELD_(X, Y, W, H) = (40.0, 40.0, 960.0, 720.0);
 // FIELD_X = 40.0, FIELD_Y = 40.0, FIELD_W = 960.0, FIELD_H = 720.0
 ```

@@ -2,7 +2,7 @@
 
 Privacy in mimas is drawn at the **[module](./modules.md) boundary**. Everything is private to its own module by default; the `pub` keyword is what makes an item -- or a struct field -- reachable from *other* modules.
 
-```mimas
+```lina
 pub fn api() {}      // callable from other modules
 fn helper() {}       // module-private
 
@@ -20,7 +20,7 @@ pub struct Config {
 
 From outside its module, a struct's private fields are neither readable nor writable. That also means you can't build the struct with a literal -- you'd have to name fields you aren't allowed to touch.
 
-```mimas
+```lina
 // in another module:
 let c = Config { name = "x", secret = "y" }; // error: `Config::secret` is not accessible
 let s = c.secret;                            // error: `Config::secret` is not accessible
@@ -28,7 +28,7 @@ let s = c.secret;                            // error: `Config::secret` is not a
 
 The fix is to expose a public surface -- a constructor and accessors -- and keep the internals sealed:
 
-```mimas
+```lina
 impl Config {
     pub fn new(name: str) -> Self {
         Self { name = name, secret = generate() }

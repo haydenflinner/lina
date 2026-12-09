@@ -6,7 +6,7 @@
 // run; the wasm imports call the host-side cov sink.
 //
 // usage: emit_cov <file.mim> [out.wasm]
-use mimas::native;
+use lina::native;
 use vm::Ctx;
 use vm::anon::T;
 
@@ -77,7 +77,7 @@ fn main() {
     let source = std::fs::read_to_string(&path).expect("read");
     let mut ids = Vec::new();
     let (program, ir, _s) = vm::Vm::compile_parts_ir(&[("main", source.as_str())], |api| {
-        mimas::library::std(api);
+        lina::library::std(api);
         let mut cov = api.module("cov");
         ids.push((cov.add(hit).index() as u32, "cov::hit"));
         ids.push((cov.add(pass).index() as u32, "cov::pass"));
@@ -94,7 +94,7 @@ fn main() {
         ids.push((df.add(sum).index() as u32, "df::sum"));
     })
     .expect("compile");
-    let w = mimas_wasmgen::wfull::emit_waffle_ir(
+    let w = lina_wasmgen::wfull::emit_waffle_ir(
         &ir,
         &program.strs,
         &Default::default(),

@@ -11,14 +11,14 @@ pub use api::{LitFault, LitValidator};
 
 use crate::{
     RtErr, RtResult, Val,
-    adt::{ApiAdtDescriptor, MimasAdt},
-    conversion::{IntoNativeResult, MimasType},
+    adt::{ApiAdtDescriptor, LinaAdt},
+    conversion::{IntoNativeResult, LinaType},
     heap::Ctx,
     native::{NativeRef, make_native},
     val::InstanceOps,
 };
 
-/// A single native-registration request, emitted by the `#[mimas]` attribute macro and
+/// A single native-registration request, emitted by the `#[lina]` attribute macro and
 /// gathered at install time through the [`inventory`](crate::inventory) crate.
 ///
 /// This is what allows the macro to both convert _and_ import your item. The key issue is that
@@ -31,19 +31,19 @@ use crate::{
 /// any fn whose mimas signature mentions it. `phase` lets `library::std` run a deterministic
 /// two-pass sweep -- ADTs ([`Self::PHASE_ADT`]) first, everything else ([`Self::PHASE_FN`])
 /// second -- so that rule holds regardless of inventory's iteration order.
-pub struct MimasReg {
+pub struct LinaReg {
     pub phase: u8,
     pub register: NativeFnReg,
 }
 
-impl MimasReg {
+impl LinaReg {
     pub const PHASE_ADT: u8 = 0;
     pub const PHASE_FN: u8 = 1;
 }
 
-inventory::collect!(MimasReg);
+inventory::collect!(LinaReg);
 
-/// Metadata harvested from a `#[native]` / `#[mimas]` item -- its doc comment and the identifiers
+/// Metadata harvested from a `#[native]` / `#[lina]` item -- its doc comment and the identifiers
 /// of its declared parameters -- submitted via [`inventory`] and keyed by the item's full Rust
 /// path (`concat!(module_path!(), "::", <ident>)`). The install path joins these onto the
 /// [`ApiFunction`]/[`ApiMethod`] it builds by matching the path against
@@ -70,7 +70,7 @@ pub struct NativeMeta {
 
 inventory::collect!(NativeMeta);
 
-/// Marks a parameter of a `#[native]` / `#[mimas]` fn as `&mut`, submitted via [`inventory`]
+/// Marks a parameter of a `#[native]` / `#[lina]` fn as `&mut`, submitted via [`inventory`]
 /// and keyed by the item's full Rust path exactly like [`NativeMeta`]. `index` counts from the
 /// receiver: 0 is `self` (or the first param of a free fn), 1.. are the declared params.
 ///
@@ -88,7 +88,7 @@ pub struct NativeMutates {
 
 inventory::collect!(NativeMutates);
 
-/// A literal-call validator for a `#[native]` / `#[mimas]` fn, submitted via [`inventory`] and
+/// A literal-call validator for a `#[native]` / `#[lina]` fn, submitted via [`inventory`] and
 /// keyed by the item's full Rust path exactly like [`NativeMeta`]. When every call argument is a
 /// literal the solver runs `validate` on them: `Ok` proves the call can't raise so a `T!`
 /// return narrows to `T`; `Err(msg)` becomes a compile error. See [`api::LitValidator`].
@@ -123,7 +123,7 @@ inventory::collect!(NativeSrc);
 
 /// A native's declared side-effect footprint, submitted via [`inventory`] and keyed by the
 /// item's full Rust path exactly like [`NativeMutates`]. `#[effects(net, io)]` on a
-/// `#[native]`/`#[mimas]` fn emits this; the install path joins it onto
+/// `#[native]`/`#[lina]` fn emits this; the install path joins it onto
 /// [`ApiFunction::effects`]/[`ApiMethod::effects`]. `effects` packs [`shared::Fx`] bits.
 ///
 /// Subject to the same link-pruning footgun as [`NativeMeta`]: a pruned submission degrades
@@ -138,7 +138,7 @@ inventory::collect!(NativeEffects);
 
 /// A native's field-constructor declaration, submitted via [`inventory`] and keyed by the
 /// item's full Rust path exactly like [`NativeMutates`]. Usually inferred, not written: the
-/// `#[native]`/`#[mimas]` macro sees a body that is one struct literal over its params
+/// `#[native]`/`#[lina]` macro sees a body that is one struct literal over its params
 /// (`Self { x, y }`) and submits each field's supplying parameter in `map`; `#[ctor]` is the
 /// explicit form for a fn whose body the macro can't see and submits an empty `map`, the
 /// positional contract (field `i` is arg `i`). The install path joins it onto
@@ -165,7 +165,7 @@ pub struct Api<'a, 'gc> {
 
 /// The inventory registries are static once the binary links, but each
 /// install asked them four linear questions per registered fn -- an
-/// O(n²) scan over every `#[mimas]` submission, repeated on every Vm
+/// O(n²) scan over every `#[lina]` submission, repeated on every Vm
 /// spawn (a fuzz sweep spawns thousands). Index each registry once per
 /// process instead.
 static META_BY_PATH: std::sync::LazyLock<
@@ -216,7 +216,7 @@ static CTOR_BY_PATH: std::sync::LazyLock<
         .collect()
 });
 
-/// Look up what `#[native]`/`#[mimas]` submitted for the fn at `path` (`type_name_of_val(&f)`)
+/// Look up what `#[native]`/`#[lina]` submitted for the fn at `path` (`type_name_of_val(&f)`)
 /// and pair `arity` slots with their declared names, dropping the `skip` leading ones the arity
 /// doesn't cover (a method's receiver). Missing or mismatched submissions degrade to `arg{i}`
 /// names and an empty doc (see [`NativeMeta`]).
@@ -266,7 +266,7 @@ fn effects_for(path: &str) -> Option<Fx> {
 }
 
 /// The [`NativeCtor`] submitted for `path`, if any. Retries the impl-name-stripped path like
-/// [`meta_entry`] (`#[mimas] impl` methods submit `module::name` but register
+/// [`meta_entry`] (`#[lina] impl` methods submit `module::name` but register
 /// `module::T::name`).
 fn ctor_entry(path: &str) -> Option<&'static NativeCtor> {
     CTOR_BY_PATH.get(path).copied().or_else(|| {
@@ -362,19 +362,19 @@ impl<'a, 'gc> Api<'a, 'gc> {
 
     /// The mimas `Ty` of a registered Rust type -- the receiver arg for [`Self::add_assoc`].
     /// Panics if `add_adt::<T>()` hasn't run yet.
-    pub fn ty_of<T: MimasType<'gc>>(&self) -> Ty {
-        T::mimas_ty(self.library.registry()).expect("ty_of requires the type be registered first")
+    pub fn ty_of<T: LinaType<'gc>>(&self) -> Ty {
+        T::lina_ty(self.library.registry()).expect("ty_of requires the type be registered first")
     }
 
-    /// [`Self::add_assoc`] with the receiver resolved from a registered adt -- what `#[mimas]
+    /// [`Self::add_assoc`] with the receiver resolved from a registered adt -- what `#[lina]
     /// impl` uses for `self`-less fns, whose generated shim name isn't the mimas-facing one.
     pub fn add_assoc_of<T, F, Marker>(&mut self, name: impl Into<String>, f: F) -> NativeId
     where
-        T: MimasType<'gc>,
+        T: LinaType<'gc>,
         F: IntoFn<'gc, Marker>,
     {
         let recv_ty =
-            T::mimas_ty(self.library.registry()).expect("assoc receiver must be a registered adt");
+            T::lina_ty(self.library.registry()).expect("assoc receiver must be a registered adt");
         f.install_assoc(self, recv_ty, name.into())
     }
 
@@ -388,7 +388,7 @@ impl<'a, 'gc> Api<'a, 'gc> {
     /// Panics if `add_adt::<T>()` hasn't run yet.
     pub fn add_bin_op<T, F>(&mut self, f: F)
     where
-        T: MimasType<'gc> + 'static,
+        T: LinaType<'gc> + 'static,
         F: for<'g> Fn(Ctx<'g>, Val<'g>, Val<'g>, BinOp) -> RtResult<Val<'g>> + 'static,
     {
         let f = Rc::new(f);
@@ -428,7 +428,7 @@ impl<'a, 'gc> Api<'a, 'gc> {
     /// Panics if `add_adt::<T>()` hasn't run yet.
     pub fn add_unary_op<T, F>(&mut self, f: F)
     where
-        T: MimasType<'gc> + 'static,
+        T: LinaType<'gc> + 'static,
         F: for<'g> Fn(Ctx<'g>, Val<'g>, UnaryOp) -> RtResult<Val<'g>> + 'static,
     {
         let f = Rc::new(f);
@@ -441,7 +441,7 @@ impl<'a, 'gc> Api<'a, 'gc> {
 
     /// Flag the adt so the solver accepts infix/unary ops on it — the
     /// operand shapes themselves stay a runtime concern of the impl.
-    fn mark_op_overloads<T: MimasType<'gc> + 'static>(&mut self) {
+    fn mark_op_overloads<T: LinaType<'gc> + 'static>(&mut self) {
         let adt = self.library.registry().get::<T>().expect("adt").adt_id;
         if let Some(a) = self.library.adt_mut(adt) {
             a.op_overloads = true;
@@ -450,7 +450,7 @@ impl<'a, 'gc> Api<'a, 'gc> {
 
     /// The `struct_id`s an instance of `T` can carry — one for structs, one
     /// per variant for enums.
-    fn layout_ids<T: MimasType<'gc> + 'static>(&self, api: &str) -> Vec<u32> {
+    fn layout_ids<T: LinaType<'gc> + 'static>(&self, api: &str) -> Vec<u32> {
         self.library
             .registry()
             .get::<T>()
@@ -469,7 +469,7 @@ impl<'a, 'gc> Api<'a, 'gc> {
     // whose fields reference `T` -- field types resolve eagerly through the registry.
     //
     // todo, make this order independent
-    pub fn add_adt<T: MimasAdt>(&mut self) {
+    pub fn add_adt<T: LinaAdt>(&mut self) {
         self.add_adt_in(TypeId::of::<T>(), None, T::descriptor);
     }
 
@@ -606,7 +606,7 @@ impl<'a, 'gc> Api<'a, 'gc> {
         });
     }
 
-    /// An associated constant (`Player::MAX_HEALTH`) -- what `#[mimas] impl` uses for consts
+    /// An associated constant (`Player::MAX_HEALTH`) -- what `#[lina] impl` uses for consts
     /// in the block.
     pub fn assoc_constant(
         &mut self,
@@ -662,7 +662,7 @@ impl<'b, 'a, 'gc> ModuleApi<'b, 'a, 'gc> {
         f.install(self.parent, name.into(), self.path.clone());
     }
 
-    pub fn add_adt<T: MimasAdt>(&mut self) {
+    pub fn add_adt<T: LinaAdt>(&mut self) {
         self.parent
             .add_adt_in(TypeId::of::<T>(), Some(self.path.clone()), T::descriptor);
     }
@@ -751,14 +751,14 @@ macro_rules! impl_into_fn {
         impl<'gc, F, R $(, $arg)*> IntoFn<'gc, ($($arg,)*)> for F
         where
             F: Fn(Ctx<'gc> $(, $arg)*) -> R + Copy + 'static,
-            $($arg: MimasType<'gc>,)*
+            $($arg: LinaType<'gc>,)*
             R: IntoNativeResult<'gc>,
         {
             #[allow(non_snake_case, unused_variables, unused_mut)]
             fn install(self, api: &mut Api<'_, 'gc>, name: String, module: Vec<String>) -> NativeId {
                 let reg = api.library.registry();
-                let parameters = vec![$(<$arg as MimasType<'gc>>::mimas_ty(reg),)*];
-                let param_dims = vec![$(<$arg as MimasType<'gc>>::mimas_dim_tree(reg),)*];
+                let parameters = vec![$(<$arg as LinaType<'gc>>::lina_ty(reg),)*];
+                let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
                 let return_ty = <R as IntoNativeResult<'gc>>::return_ty(reg);
                 let return_dim = <R as IntoNativeResult<'gc>>::return_dim(reg);
                 let (doc, param_names) = meta_for(
@@ -774,7 +774,7 @@ macro_rules! impl_into_fn {
                 );
                 let native = make_native(&api.ctx, move |ctx, args| {
                     let mut it = args.iter().copied();
-                    $(let $arg = <$arg as MimasType<'gc>>::from_value(
+                    $(let $arg = <$arg as LinaType<'gc>>::from_value(
                         ctx,
                         it.next().expect("native called with too few args"),
                     ).map_err(RtErr::from)?;)*
@@ -803,8 +803,8 @@ macro_rules! impl_into_fn {
             #[allow(non_snake_case, unused_variables, unused_mut)]
             fn install_assoc(self, api: &mut Api<'_, 'gc>, recv_ty: Ty, name: String) -> NativeId {
                 let reg = api.library.registry();
-                let parameters = vec![$(<$arg as MimasType<'gc>>::mimas_ty(reg),)*];
-                let param_dims = vec![$(<$arg as MimasType<'gc>>::mimas_dim_tree(reg),)*];
+                let parameters = vec![$(<$arg as LinaType<'gc>>::lina_ty(reg),)*];
+                let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
                 let return_ty = <R as IntoNativeResult<'gc>>::return_ty(reg);
                 let return_dim = <R as IntoNativeResult<'gc>>::return_dim(reg);
                 let (doc, param_names) = meta_for(
@@ -820,13 +820,13 @@ macro_rules! impl_into_fn {
                 );
                 let native = make_native(&api.ctx, move |ctx, args| {
                     let mut it = args.iter().copied();
-                    $(let $arg = <$arg as MimasType<'gc>>::from_value(
+                    $(let $arg = <$arg as LinaType<'gc>>::from_value(
                         ctx,
                         it.next().expect("native called with too few args"),
                     ).map_err(RtErr::from)?;)*
                     self(ctx $(, $arg)*).into_native_result(ctx)
                 });
-                // r[impl mimas.const.ctor]
+                // r[impl lina.const.ctor]
                 // A ctor submission promises each field of the receiver
                 // comes verbatim from a parameter — verify that against
                 // the adt's declared fields now, at registration: a wrong
@@ -910,17 +910,17 @@ macro_rules! impl_into_method {
         impl<'gc, F, Recv, R $(, $arg)*> IntoMethod<'gc, (Recv, $($arg,)*)> for F
         where
             F: Fn(Ctx<'gc>, Recv $(, $arg)*) -> R + Copy + 'static,
-            Recv: MimasType<'gc>,
-            $($arg: MimasType<'gc>,)*
+            Recv: LinaType<'gc>,
+            $($arg: LinaType<'gc>,)*
             R: IntoNativeResult<'gc>,
         {
             #[allow(non_snake_case, unused_variables, unused_mut)]
             fn install_method(self, api: &mut Api<'_, 'gc>, name: String) -> NativeId {
                 let reg = api.library.registry();
-                let recv_ty = <Recv as MimasType<'gc>>::mimas_ty(reg)
+                let recv_ty = <Recv as LinaType<'gc>>::lina_ty(reg)
                     .expect("native method receiver must have a concrete Ty");
-                let parameters = vec![$(<$arg as MimasType<'gc>>::mimas_ty(reg),)*];
-                let param_dims = vec![$(<$arg as MimasType<'gc>>::mimas_dim_tree(reg),)*];
+                let parameters = vec![$(<$arg as LinaType<'gc>>::lina_ty(reg),)*];
+                let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
                 let return_ty = <R as IntoNativeResult<'gc>>::return_ty(reg);
                 let return_dim = <R as IntoNativeResult<'gc>>::return_dim(reg);
                 let (doc, param_names) = meta_for(
@@ -935,11 +935,11 @@ macro_rules! impl_into_method {
                 );
                 let native = make_native(&api.ctx, move |ctx, args| {
                     let mut it = args.iter().copied();
-                    let recv = <Recv as MimasType<'gc>>::from_value(
+                    let recv = <Recv as LinaType<'gc>>::from_value(
                         ctx,
                         it.next().expect("native called without receiver"),
                     ).map_err(RtErr::from)?;
-                    $(let $arg = <$arg as MimasType<'gc>>::from_value(
+                    $(let $arg = <$arg as LinaType<'gc>>::from_value(
                         ctx,
                         it.next().expect("native called with too few args"),
                     ).map_err(RtErr::from)?;)*
@@ -995,16 +995,16 @@ where
         ctx,
         library: &mut library,
     };
-    // register every `#[mimas]` item linked into the binary (from any crate), interleaved with the
+    // register every `#[lina]` item linked into the binary (from any crate), interleaved with the
     // caller's explicit install so dependencies resolve regardless of source:
-    // 1. `#[mimas]` adts first -- a fn may name them.
+    // 1. `#[lina]` adts first -- a fn may name them.
     // 2. the caller's `install_fn` (e.g. library::std), which registers its own adts + fns in a
     //    self-consistent order.
-    // 3. `#[mimas]` fns last -- so they can name both `#[mimas]` adts and anything `install_fn`
+    // 3. `#[lina]` fns last -- so they can name both `#[lina]` adts and anything `install_fn`
     //    registered (e.g. a std type).
-    // (inventory iteration order is otherwise unspecified; the two phases come from MimasReg.)
-    for reg in inventory::iter::<MimasReg> {
-        if reg.phase == MimasReg::PHASE_ADT {
+    // (inventory iteration order is otherwise unspecified; the two phases come from LinaReg.)
+    for reg in inventory::iter::<LinaReg> {
+        if reg.phase == LinaReg::PHASE_ADT {
             (reg.register)(&mut api);
         }
     }
@@ -1012,8 +1012,8 @@ where
         (api.library.natives().count(), api.library.adts().len());
     install_fn(&mut api);
     api.library.mark_install_span(natives_before, adts_before);
-    for reg in inventory::iter::<MimasReg> {
-        if reg.phase != MimasReg::PHASE_ADT {
+    for reg in inventory::iter::<LinaReg> {
+        if reg.phase != LinaReg::PHASE_ADT {
             (reg.register)(&mut api);
         }
     }

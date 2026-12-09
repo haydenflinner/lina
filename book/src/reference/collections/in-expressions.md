@@ -8,7 +8,7 @@
 | `{V}` (dict) | the dict has the **key** `x` (a `str`) |
 | `str` | `x` is a substring of `y` |
 
-```mimas
+```lina
 let nums = [0, 1, 2];
 print(0 in nums);        // true
 

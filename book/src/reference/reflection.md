@@ -8,7 +8,7 @@ declare, before anything is checked.
 
 ## A function as data
 
-```mimas
+```lina
 /// Twice a number.
 fn double(x: float) -> float { x * 2.0 }
 
@@ -22,7 +22,7 @@ s.doc               // "Twice a number."
 
 `sig!(name)` is a `FnSig`:
 
-```mimas
+```lina
 struct FnParam { name: str, ty: str }
 struct FnSig { name: str, params: [FnParam], ret: str, doc: str, marks: [str] }
 ```
@@ -37,7 +37,7 @@ An attribute that the language does not know is a mark on a function.
 `fns!(name)` is the list of the functions that carry it, in the order
 they were declared:
 
-```mimas
+```lina
 #[machine]
 fn hyp(a: float, b: float) -> float { (a * a + b * b).sqrt() }
 
@@ -59,7 +59,7 @@ arguments they do not know at compile time. For that, the `=>` form
 hands the declaration to a macro of yours as tokens, and the macro
 writes the code:
 
-```mimas
+```lina
 sig!(hyp => m)        // m!(hyp; (a: float, b: float) -> float; "doc comment")
 fns!(machine => m)    // [m!(hyp; …), m!(majority; …)]
 ```
@@ -67,7 +67,7 @@ fns!(machine => m)    // [m!(hyp; …), m!(majority; …)]
 A macro that takes those tokens can write one adapter for functions of
 any arity:
 
-```mimas
+```lina
 struct Op { name: str, arity: int, run: ([float]) -> float }
 
 macro op_of($f:ident; ($($p:ident : $t:ty),*) -> $r:ty; $doc:literal) {
@@ -89,7 +89,7 @@ so an adapter can treat each parameter by its type.
 
 ## Structs and enums
 
-```mimas
+```lina
 struct Ball { id: float, v: [int], home: str? }
 enum Shape { Dot, Circle(float), Rect { w: float, h: float } }
 
@@ -100,7 +100,7 @@ variants!(Shape)       // [EnumVariant { name = "Dot", fields = [] }, …]
 variants!(Shape => m)  // m!(Shape; Dot, Circle(float), Rect { w: float, h: float })
 ```
 
-```mimas
+```lina
 struct StructField { name: str, ty: str }
 struct EnumVariant { name: str, fields: [StructField] }
 ```
@@ -111,7 +111,7 @@ A variant written `Circle(float)` has fields named `0`, `1`, and so on.
 
 `for_fields!` expands a template once per selected field.
 
-```mimas
+```lina
 pact Entity { fn tick(self); }
 struct Ball { ticks: int }
 impl Entity for Ball { fn tick(self) { self.ticks += 1; } }
@@ -153,7 +153,7 @@ escaped braces keep their original meaning.
 Omit the receiver to declare items. This derives mutable accessors and a
 collection-owned removal policy from the same list declarations:
 
-```mimas
+```lina
 for_fields!(World, [Entity] => |field| {
     impl World {
         subscript field.key_ident(i: int) -> field.item_type {
@@ -170,7 +170,7 @@ in its removal arm. The caller's spelling stays the same.
 
 An optional list of field names sets priorities:
 
-```mimas
+```lina
 for_fields!(World, w, [Entity], ["balls"] => |field| {
     for entity in field.value { entity.tick(); }
 });
@@ -189,7 +189,7 @@ enclosing function. A loop inside the template has ordinary loop rules.
 `graph!(name)` lowers a function's body to a dataflow, so a kit can
 read how a result is made instead of only how the function is called:
 
-```mimas
+```lina
 fn half_adder(a: int, b: int) -> (int, int) { (a, b) }
 
 fn full_adder(a: int, b: int, c: int) -> (int, int) {
@@ -205,7 +205,7 @@ g.nodes[3]            // FnNode { op = "call", name = "half_adder", args = [0, 1
 g.rets                // [7, 5]
 ```
 
-```mimas
+```lina
 struct FnNode { op: str, name: str, args: [int] }
 struct FnGraph { name: str, ins: [str], outs: [str], nodes: [FnNode],
                  rets: [int], opaque: bool, why: str }
