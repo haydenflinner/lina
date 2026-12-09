@@ -739,6 +739,7 @@ impl<'gc> Ctx<'gc> {
     pub fn dict_key(self, key: Val<'gc>) -> RtResult<Val<'gc>> {
         match key {
             Val::Str(_) | Val::Int(_) | Val::Bool(_) | Val::Dec(_) | Val::Null => Ok(key),
+            Val::InlineStruct(_) => Self::key_parts(key).map(|_| key),
             Val::Array(_) | Val::IntArray(_) | Val::FloatArray(_) | Val::Instance(_) => {
                 Self::key_parts(key)?;
                 if self.is_frozen(key) {
@@ -774,6 +775,7 @@ impl<'gc> Ctx<'gc> {
                 (0..a.len()).try_for_each(|i| Self::key_parts(a.at(i)))
             }
             Val::Instance(i) => i.0.borrow().fields.iter().try_for_each(|&v| Self::key_parts(v)),
+            Val::InlineStruct(s) => (0..s.len()).try_for_each(|i| Self::key_parts(s.get_field(i))),
             Val::Dict(_) => refuse("a dict"),
             Val::Fn(_) | Val::Closure(_) => refuse("a function"),
             Val::Raised(_) => refuse("a raised error"),
@@ -934,8 +936,14 @@ impl<'gc> Ctx<'gc> {
         let Some(body) = shapes.show_bodies.borrow().get(sid).copied().flatten() else {
             return false;
         };
-        let Val::Instance(i) = value else { return false };
-        let key = Gc::as_ptr(i.0) as *const ();
+        let key = match value {
+            Val::Instance(i) => crate::fixtures::ShowKey::Ptr(Gc::as_ptr(i.0) as *const ()),
+            Val::InlineStruct(s) => {
+                let (meta, fields) = s.raw_parts();
+                crate::fixtures::ShowKey::Inline(meta, fields)
+            }
+            _ => return false,
+        };
         let calls = self.fixture::<crate::fixtures::ShowCalls>();
         // r[impl mimas.show.self] inside `T`'s own `show`, a `T` is built-in
         if calls.running.borrow().contains(&body) {
@@ -967,8 +975,14 @@ impl<'gc> Ctx<'gc> {
 
     /// The note a failed `show` leaves after the built-in form.
     fn show_note(self, value: Val<'gc>) -> Option<String> {
-        let Val::Instance(i) = value else { return None };
-        let key = Gc::as_ptr(i.0) as *const ();
+        let key = match value {
+            Val::Instance(i) => crate::fixtures::ShowKey::Ptr(Gc::as_ptr(i.0) as *const ()),
+            Val::InlineStruct(s) => {
+                let (meta, fields) = s.raw_parts();
+                crate::fixtures::ShowKey::Inline(meta, fields)
+            }
+            _ => return None,
+        };
         let calls = self.fixture::<crate::fixtures::ShowCalls>();
         if calls.op.get() != self.state.fixtures.get::<crate::fixtures::Trace>().ops_total.get() {
             return None;
@@ -1308,27 +1322,53 @@ impl<'gc> Ctx<'gc> {
             }
             Val::InlineStruct(s) => {
                 let sid = s.struct_id() as usize;
+                if self.state.any_show.get() && self.show_into(out, value, sid) {
+                    return Ok(());
+                }
                 let names = self.state.struct_names.borrow();
-                match names.get(sid) {
-                    Some(name) => out.push_str(name),
+                let atom = match names.get(sid) {
+                    Some(name) => {
+                        out.push_str(name);
+                        name.starts_with('#')
+                    }
                     None => {
                         let _ = write!(out, "@{sid}");
+                        false
                     }
-                }
+                };
                 drop(names);
-                out.push_str(" { ");
-                let fnames = self.state.field_names.borrow().get(sid).cloned();
-                for i in 0..s.len() {
-                    if i > 0 {
-                        out.push_str(", ");
+                if !s.is_empty() {
+                    let field_names = self.state.field_names.borrow();
+                    let labels: &[String] = field_names.get(sid).map_or(&[], Vec::as_slice);
+                    let fields_table = self
+                        .fixture::<crate::fixtures::DisplayShapes>()
+                        .fields
+                        .borrow();
+                    let shapes: &[Shape] = fields_table.get(sid).map_or(&[], Vec::as_slice);
+                    let positional = labels.is_empty()
+                        || labels.iter().all(|l| l.bytes().all(|c| c.is_ascii_digit()));
+                    let (open, close) = if positional || atom { ("(", ")") } else { (" { ", " }") };
+                    out.push_str(open);
+                    for i in 0..s.len() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if !positional && let Some(label) = labels.get(i) {
+                            out.push_str(label);
+                            out.push_str(": ");
+                        }
+                        let sh = shapes.get(i).unwrap_or(&Shape::Plain);
+                        self.render_into(out, s.get_field(i), true, depth + 1, path, sh)?;
                     }
-                    if let Some(fname) = fnames.as_ref().and_then(|ns| ns.get(i)) {
-                        out.push_str(fname);
-                        out.push_str(": ");
-                    }
-                    self.render_into(out, s.get_field(i), true, depth + 1, path, &Shape::Plain)?;
+                    out.push_str(close);
                 }
-                out.push_str(" }");
+                if self.state.any_show.get()
+                    && let Some(note) = self.show_note(value)
+                {
+                    out.push_str(" (show failed: ");
+                    out.push_str(&note);
+                    out.push(')');
+                }
             }
             Val::RegionInstance(r) => {
                 let data = self

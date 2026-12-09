@@ -218,6 +218,44 @@ impl Builder<'_> {
                     value: names.value_adts.get(sid).copied().unwrap_or(false),
                 }
             }),
+            Val::InlineStruct(s) => {
+                if self.objs.len() >= GRAPH_MAX_OBJS {
+                    self.truncated = true;
+                    return Slot::Elided;
+                }
+                let id = self.objs.len() as u32;
+                self.objs.push(None);
+                let sid = s.struct_id() as usize;
+                let names = self.names;
+                let type_name = names
+                    .struct_names
+                    .get(sid)
+                    .cloned()
+                    .unwrap_or_else(|| format!("@{sid}"));
+                let fields = (0..s.len())
+                    .map(|i| GField {
+                        name: names
+                            .field_names
+                            .get(sid)
+                            .and_then(|n| n.get(i))
+                            .cloned()
+                            .unwrap_or_else(|| i.to_string()),
+                        dim: names
+                            .field_dims
+                            .get(sid)
+                            .and_then(|d| d.get(i))
+                            .copied()
+                            .flatten(),
+                        slot: self.slot(s.get_field(i)),
+                    })
+                    .collect();
+                self.objs[id as usize] = Some(Obj::Instance {
+                    type_name,
+                    fields,
+                    value: true,
+                });
+                Slot::Ref(id)
+            }
             leaf => {
                 let mut seen = std::collections::HashSet::new();
                 Slot::Leaf(leaf.inspect(

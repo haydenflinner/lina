@@ -3114,6 +3114,14 @@ fn top_level_receiver<'gc>(
     Some(*thread.regs.get(frame.base + reg.index())?)
 }
 
+fn instance_struct_id(v: Val<'_>) -> Option<usize> {
+    match v {
+        Val::Instance(i) => Some(i.0.borrow().struct_id as usize),
+        Val::InlineStruct(s) => Some(s.struct_id() as usize),
+        _ => None,
+    }
+}
+
 /// Build the one argument [`Vm::resolve_for_call`] passes. The callee's declared parameter
 /// type drives the shape: an adt becomes an `Instance` whose declared fields fill by name
 /// (names the bag didn't supply land as `Null`), anything else a `{…}` dict of the entries.
@@ -3463,6 +3471,7 @@ pub fn get_index<'gc>(
             let inst = inst.0.borrow();
             inst.fields[pos(i, inst.fields.len())?]
         }
+        (Val::InlineStruct(s), Val::Int(i)) => s.get_field(pos(i, s.len())?),
         (Val::Str(s), Val::Int(i)) => {
             let st = s.as_str();
             let ch = if st.is_ascii() {
@@ -3747,6 +3756,26 @@ pub fn cold_dispatch<'gc>(
                     let idx = i.0.borrow().struct_id.wrapping_sub(base) as usize;
                     if idx < len {
                         code.peek_u32(table + idx * 4) as usize
+                    } else {
+                        default
+                    }
+                }
+                Val::InlineStruct(s) => {
+                    let idx = s.struct_id().wrapping_sub(base) as usize;
+                    if idx < len {
+                        code.peek_u32(table + idx * 4) as usize
+                    } else {
+                        default
+                    }
+                }
+                Val::RegionInstance(r) => {
+                    if let Some(sid) = ctx.region_struct_id(r) {
+                        let idx = sid.wrapping_sub(base) as usize;
+                        if idx < len {
+                            code.peek_u32(table + idx * 4) as usize
+                        } else {
+                            default
+                        }
                     } else {
                         default
                     }
@@ -4527,8 +4556,7 @@ impl Vm {
             'search: for frame in thread.frames.iter() {
                 let window_len = chunks[frame.chunk].regs as usize;
                 for reg in &thread.regs[frame.base..frame.base + window_len] {
-                    if let Val::Instance(inst) = reg {
-                        let struct_id = inst.0.borrow().struct_id as usize;
+                    if let Some(struct_id) = instance_struct_id(*reg) {
                         if let Some(&body) = methods.get(struct_id).and_then(|m| m.get(method_name))
                         {
                             target = Some((body, *reg));
@@ -4597,8 +4625,7 @@ impl Vm {
             'search: for frame in thread.frames.iter() {
                 let window_len = chunks[frame.chunk].regs as usize;
                 for reg in &thread.regs[frame.base..frame.base + window_len] {
-                    if let Val::Instance(inst) = reg {
-                        let struct_id = inst.0.borrow().struct_id as usize;
+                    if let Some(struct_id) = instance_struct_id(*reg) {
                         if let Some(&body) = methods.get(struct_id).and_then(|m| m.get(method_name))
                         {
                             target = Some((body, *reg));
@@ -4693,12 +4720,8 @@ impl Vm {
             let (receiver, body) = {
                 let thread = state.thread.borrow_mut(mc);
                 let receiver = top_level_receiver(&thread, chunks, name)?;
-                let body = if let Val::Instance(inst) = receiver {
-                    let sid = inst.0.borrow().struct_id as usize;
-                    methods.get(sid).and_then(|m| m.get(draw_method)).copied()
-                } else {
-                    None
-                };
+                let body = instance_struct_id(receiver)
+                    .and_then(|sid| methods.get(sid).and_then(|m| m.get(draw_method)).copied());
                 (receiver, body)
             };
             if let Some(body) = body {
@@ -4773,12 +4796,8 @@ impl Vm {
                 return None;
             }
             let receiver = ctx.fetch(stashed);
-            let body = if let Val::Instance(inst) = receiver {
-                let sid = inst.0.borrow().struct_id as usize;
-                methods.get(sid).and_then(|m| m.get(draw_method)).copied()
-            } else {
-                None
-            };
+            let body = instance_struct_id(receiver)
+                .and_then(|sid| methods.get(sid).and_then(|m| m.get(draw_method)).copied());
             if let Some(body) = body {
                 // `draw(self)` takes the receiver only — a fatter signature
                 // can't be injected (same `enter_call` arity refusal as
@@ -4849,8 +4868,7 @@ impl Vm {
                 (0..n)
                     .filter_map(|i| {
                         let v = recv.seq_get(i)?;
-                        let Val::Instance(inst) = v else { return None };
-                        let sid = inst.0.borrow().struct_id as usize;
+                        let sid = instance_struct_id(v)?;
                         let body = *methods.get(sid)?.get(draw_method)?;
                         (chunks[body].args as usize == 1).then_some((i, v, body))
                     })
@@ -4910,10 +4928,7 @@ impl Vm {
                 top_level_receiver(&thread, chunks, name)?
             };
             for method in methods {
-                let Val::Instance(inst) = value else {
-                    return None;
-                };
-                let sid = inst.0.borrow().struct_id as usize;
+                let sid = instance_struct_id(value)?;
                 let body = *tables.get(sid)?.get(*method)?;
                 if chunks[body].args as usize != 1 {
                     return None;
@@ -4974,10 +4989,7 @@ impl Vm {
             let (receiver, body, arg) = {
                 let thread = state.thread.borrow_mut(mc);
                 let receiver = top_level_receiver(&thread, chunks, name)?;
-                let Val::Instance(inst) = receiver else {
-                    return None;
-                };
-                let sid = inst.0.borrow().struct_id as usize;
+                let sid = instance_struct_id(receiver)?;
                 let body = *methods.get(sid)?.get(method)?;
                 // `self` *is* `parameters[0]` on a method header (the
                 // receiver fills its slot), so `respond(self, ev)` reads

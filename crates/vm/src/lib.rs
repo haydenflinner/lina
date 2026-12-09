@@ -18,7 +18,7 @@ mod heap;
 pub use heap::*;
 pub mod mem;
 pub mod region;
-pub use region::{InlineStruct, RegionRef, RegionStack};
+pub use region::{INLINE_VALUE_FIELDS, InlineStruct, RegionRef, RegionStack};
 mod native;
 pub use native::*;
 pub mod fixtures;

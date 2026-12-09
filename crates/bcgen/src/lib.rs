@@ -1511,25 +1511,36 @@ fn emit_op(
             )
         }
         Op::NewInstance { dst, adt, fields } => {
-            wln!("let fields = if {} <= INLINE_FIELDS {{", fields.len());
-            wln!("    let mut data = [Val::Null; INLINE_FIELDS];");
-            for (i, f) in fields.iter().enumerate() {
-                wln!("    data[{i}] = rd(regs, {});", reg(*f));
-            }
-            wln!("    Fields::Inline {{ len: {}u8, data }}", fields.len());
-            wln!("}} else {{");
-            let fields = fields
+            let nfields = fields.len();
+            let field_exprs = fields
                 .iter()
                 .map(|f| format!("rd(regs, {})", reg(*f)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            wln!("    Fields::Spilled(vec![{fields}])");
+            wln!("let v = if ctx.is_unboxed_adt({}u32) && {nfields} <= INLINE_VALUE_FIELDS {{", adt.index());
+            wln!("    let vals = [{field_exprs}];");
+            wln!("    if let Some(inline) = InlineStruct::try_new({}u32, &vals) {{", adt.index());
+            wln!("        Val::InlineStruct(inline)");
+            wln!("    }} else {{");
+            wln!("        Val::Instance(ctx.new_instance({}u32, Fields::new(vals.to_vec())))", adt.index());
+            wln!("    }}");
+            wln!("}} else {{");
+            wln!("    let fields = if {nfields} <= INLINE_FIELDS {{");
+            wln!("        let mut data = [Val::Null; INLINE_FIELDS];");
+            for (i, f) in fields.iter().enumerate() {
+                wln!("        data[{i}] = rd(regs, {});", reg(*f));
+            }
+            wln!("        Fields::Inline {{ len: {nfields}u8, data }}");
+            wln!("    }} else {{");
+            wln!("        Fields::Spilled(vec![{field_exprs}])");
+            wln!("    }};");
+            wln!("    if ctx.in_region() {{");
+            wln!("        Val::RegionInstance(ctx.new_region_instance({}u32, fields))", adt.index());
+            wln!("    }} else {{");
+            wln!("        Val::Instance(ctx.new_instance({}u32, fields))", adt.index());
+            wln!("    }}");
             wln!("}};");
-            wln!(
-                "wr(regs, {}, Val::Instance(ctx.new_instance({}u32, fields))); code.ip = {next};",
-                reg(*dst),
-                adt.index()
-            );
+            wln!("wr(regs, {}, v); code.ip = {next};", reg(*dst));
         }
         Op::NewClosure {
             dst,
@@ -1628,6 +1639,8 @@ fn emit_op(
             wln!("}} else {{");
             wln!("    let v = match receiver {{");
             wln!("        Val::Instance(i) => i.0.borrow().fields[{slot}],");
+            wln!("        Val::InlineStruct(s) => s.get_field({slot}),");
+            wln!("        Val::RegionInstance(r) => match ctx.region_get_field(r, {slot}) {{ Ok(v) => v, Err(e) => {{ *io.op_ip = {offset}; return Err(e); }} }},");
             wln!("        Val::Array(a) => a.0.borrow()[{slot}],");
             wln!(
                 "        Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}"
@@ -1648,6 +1661,11 @@ fn emit_op(
             wln!("let value = rd(regs, {});", reg(*value));
             wln!("match receiver {{");
             wln!("    Val::Instance(i) => i.0.borrow_mut(&ctx).fields[{slot}] = value,");
+            wln!("    Val::InlineStruct(mut s) => {{");
+            wln!("        if !s.try_set_field({slot}, value) {{ *io.op_ip = {offset}; return Err(RtErr::Custom(\"non-scalar write to unboxed value struct\".into())); }}");
+            wln!("        wr(regs, {}, Val::InlineStruct(s));", reg(*receiver));
+            wln!("    }}");
+            wln!("    Val::RegionInstance(r) => if let Err(e) = ctx.region_set_field(r, {slot}, value) {{ *io.op_ip = {offset}; return Err(e); }},");
             wln!("    Val::Array(a) => a.0.borrow_mut(&ctx)[{slot}] = value,");
             wln!("    Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}");
             wln!(
@@ -1784,6 +1802,14 @@ fn emit_op(
             wln!("code.ip = match rd(regs, {}) {{", reg(*scrut));
             wln!("    Val::Instance(i) => {{");
             wln!("        let idx = i.0.borrow().struct_id.wrapping_sub({base}u32) as usize;");
+            wln!(
+                "        if idx < {} {{ [{table_src}][idx] }} else {{ {} }}",
+                table.len(),
+                tgt(default)
+            );
+            wln!("    }}");
+            wln!("    Val::InlineStruct(s) => {{");
+            wln!("        let idx = s.struct_id().wrapping_sub({base}u32) as usize;");
             wln!(
                 "        if idx < {} {{ [{table_src}][idx] }} else {{ {} }}",
                 table.len(),

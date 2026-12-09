@@ -946,10 +946,17 @@ pub enum ShowText {
 /// inside `T`'s `show` every `T` gets the built-in form, the rule the
 /// compile-time rewrite follows too. `State::show_replay` is on only while the loop can
 /// replay the op.
+/// Identity key for a value whose `Show` output is cached for the current op.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ShowKey {
+    Ptr(*const ()),
+    Inline(u64, [u64; crate::region::INLINE_VALUE_FIELDS]),
+}
+
 #[derive(Default)]
 pub struct ShowCalls {
-    pub texts: RefCell<HashMap<*const (), ShowText>>,
-    pub pending: RefCell<Vec<(*const (), crate::Stashed, BodyId)>>,
+    pub texts: RefCell<HashMap<ShowKey, ShowText>>,
+    pub pending: RefCell<Vec<(ShowKey, crate::Stashed, BodyId)>>,
     /// The `show` bodies on the stack: while `T`'s `show` runs, every `T`
     /// displays built-in (r[impl mimas.show.self]).
     pub running: RefCell<Vec<BodyId>>,

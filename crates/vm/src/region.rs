@@ -88,6 +88,11 @@ impl InlineStruct {
     }
 
     #[inline]
+    pub fn raw_parts(self) -> (u64, [u64; INLINE_VALUE_FIELDS]) {
+        (self.meta, self.fields)
+    }
+
+    #[inline]
     pub fn len(self) -> usize {
         ((self.meta >> 32) & 0xF) as usize
     }

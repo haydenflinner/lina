@@ -141,6 +141,18 @@ impl<'gc> PartialEq for Val<'gc> {
                 }
             }
             (Val::InlineStruct(a), Val::InlineStruct(b)) => a.eq_values(*b),
+            (Val::InlineStruct(a), Val::Instance(b)) => {
+                let b = b.0.borrow();
+                a.struct_id() == b.struct_id
+                    && a.len() == b.fields.len()
+                    && (0..a.len()).all(|i| a.get_field(i) == b.fields[i])
+            }
+            (Val::Instance(a), Val::InlineStruct(b)) => {
+                let a = a.0.borrow();
+                a.struct_id == b.struct_id()
+                    && a.fields.len() == b.len()
+                    && (0..b.len()).all(|i| a.fields[i] == b.get_field(i))
+            }
             (Val::RegionInstance(a), Val::RegionInstance(b)) => a == b,
             (Val::Closure(a), Val::Closure(b)) => Gc::ptr_eq(a.0, b.0),
             (Val::Raised(a), Val::Raised(b)) => *a == *b,
@@ -2267,6 +2279,7 @@ fn instance_bin<'gc>(
 ) -> Option<RtResult<Val<'gc>>> {
     let sid = |v: Val<'gc>| match v {
         Val::Instance(i) => Some(i.0.borrow().struct_id),
+        Val::InlineStruct(s) => Some(s.struct_id()),
         _ => None,
     };
     let ops = ctx.fixture::<InstanceOps>();
@@ -2597,6 +2610,19 @@ pub fn unary<'gc>(this: Val<'gc>, ctx: Ctx<'gc>, op: UnaryOp) -> RtResult<Val<'g
                     None => Err(RtErr::InvalidUnaryOperand)?,
                 }
             }
+            Val::InlineStruct(s) => {
+                let id = s.struct_id();
+                let f = ctx
+                    .fixture::<InstanceOps>()
+                    .unary
+                    .borrow()
+                    .get(&id)
+                    .cloned();
+                match f {
+                    Some(f) => f(ctx, this, op)?,
+                    None => Err(RtErr::InvalidUnaryOperand)?,
+                }
+            }
             #[cfg(feature = "dataframe")]
             Val::DataFrame(_) => {
                 let f = ctx.fixture::<InstanceOps>().frame_unary.borrow().clone();
@@ -2680,6 +2706,18 @@ pub fn law_eq<'gc>(a: Val<'gc>, b: Val<'gc>) -> bool {
             x.struct_id() == y.struct_id()
                 && x.len() == y.len()
                 && (0..x.len()).all(|i| law_eq(x.get_field(i), y.get_field(i)))
+        }
+        (Val::InlineStruct(x), Val::Instance(y)) => {
+            let y = y.0.borrow();
+            x.struct_id() == y.struct_id
+                && x.len() == y.fields.len()
+                && (0..x.len()).all(|i| law_eq(x.get_field(i), y.fields[i]))
+        }
+        (Val::Instance(x), Val::InlineStruct(y)) => {
+            let x = x.0.borrow();
+            x.struct_id == y.struct_id()
+                && x.fields.len() == y.len()
+                && (0..y.len()).all(|i| law_eq(x.fields[i], y.get_field(i)))
         }
         _ => a == b,
     }
