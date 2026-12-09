@@ -765,7 +765,8 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
     /// editor typesets raised; `x ^ 2` spaced still lexes `Caret` (the parser's misdirection
     /// points at `⊕`/`xor`/`.pow`).
     fn construct_ident(&mut self) -> Option<&'s str> {
-        let is_continue = |c: char| c.is_alphanumeric() || c == '_' || is_symbol_ident(c);
+        let is_continue =
+            |c: char| (c.is_alphanumeric() && c != 'ᵀ') || c == '_' || is_symbol_ident(c);
         let src = self.source;
         let stream = self.char_stream();
         let start = stream.position();
@@ -1155,6 +1156,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 // the Z-set notation: `z⁺`, `z⁻`, `‖z‖`, `a ⋈ b`
                 '⁺' => TokKind::SupPlus,
                 '⁻' => TokKind::SupMinus,
+                'ᵀ' => TokKind::SupT,
                 '‖' => TokKind::Norm,
                 '⋈' => TokKind::Bowtie,
                 // r[impl mimas.op.approx]

@@ -163,6 +163,8 @@ pub enum TokKind<'s> {
     SupPlus,
     /// `⁻`, glued after an operand: `z⁻` is `z.removed()`.
     SupMinus,
+    /// `ᵀ`, glued after an operand: `Aᵀ` is `A.t()` (matrix / vector transpose).
+    SupT,
     /// `‖`, on both sides of an operand: `‖z‖` is `z.size()`.
     Norm,
     /// `⋈`, the natural join: `a ⋈ b` is `a.natural_join(b)`. Binds like `*`.
@@ -331,6 +333,7 @@ impl Display for TokKind<'_> {
             TokKind::Incremental => "^Δ",
             TokKind::SupPlus => "⁺",
             TokKind::SupMinus => "⁻",
+            TokKind::SupT => "ᵀ",
             TokKind::Norm => "‖",
             TokKind::Bowtie => "⋈",
             TokKind::Tilde => "~",

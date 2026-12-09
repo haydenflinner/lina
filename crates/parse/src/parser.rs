@@ -6593,9 +6593,15 @@ impl<'s> Parser<'s> {
                 // r[impl mimas.query.zset.notation]
                 // `z⁺`, `z⁻`: the positive and negative parts, glued after
                 // the operand and tighter than any other operator
-                TokKind::SupPlus | TokKind::SupMinus if self.glued() => {
+                TokKind::SupPlus | TokKind::SupMinus | TokKind::SupT if self.glued() => {
                     let at = expr.span().start();
-                    let name = if self.at(TokKind::SupPlus) { "added" } else { "removed" };
+                    let name = if self.at(TokKind::SupPlus) {
+                        "added"
+                    } else if self.at(TokKind::SupMinus) {
+                        "removed"
+                    } else {
+                        "t"
+                    };
                     self.advance();
                     self.method_call(expr, name, at)
                 }

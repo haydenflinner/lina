@@ -1,0 +1,34 @@
+/// APL / Vector Pascal array helpers shipped with std:
+/// - `ι(n)` / `iota(n)`: index sequence `[0, 1, ..., n - 1]`
+/// - `scan(xs, init, f)`: inclusive prefix scan over any list
+/// - `reduce(xs, f)`: pairwise reduction over a non-empty list
+
+/// Index sequence `[0, 1, ..., n - 1]` (APL/Vector Pascal `ι`).
+fn ι(n: int) -> [int] {
+    let out: [int] = [];
+    for i in 0 .. n { out.push(i); }
+    out
+}
+
+/// ASCII alias for `ι(n)`.
+fn iota(n: int) -> [int] { ι(n) }
+
+/// Prefix scan: applies `f(acc, x)` sequentially, collecting every intermediate state.
+fn scan<T, S>(xs: [T], init: S, f: (S, T) -> S) -> [S] {
+    let acc = init;
+    let out: [S] = [];
+    for x in xs {
+        acc = f(acc, x);
+        out.push(acc);
+    }
+    out
+}
+
+/// Reduce a non-empty list using `xs[0]` as the initial accumulator.
+fn reduce<T>(xs: [T], f: (T, T) -> T) -> T {
+    let acc = xs[0];
+    for i in 1 .. xs.len() {
+        acc = f(acc, xs[i]);
+    }
+    acc
+}

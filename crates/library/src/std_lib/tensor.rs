@@ -30,6 +30,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         m.add(randn);
         m.add(eye);
         m.add(arange);
+        m.add(iota);
         m.add(cat);
         m.add(stack);
     }
@@ -38,6 +39,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(numel);
     api.add_method(reshape);
     api.add_method(t);
+    api.add_method_named("trans", t);
     api.add_method(swap_dims);
     api.add_method(permute);
     api.add_method(unsqueeze);
@@ -104,6 +106,14 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(fft);
     api.add_method(ifft);
     api.add_method(spectrum);
+    // APL / Vector Pascal array algebra: Kronecker (`A ⊠ B`), outer, product (`∏ t`), scan
+    api.add_method(kron);
+    api.add_method_named("tensor", kron);
+    api.add_method(outer);
+    api.add_method(product);
+    api.add_method(prod_dim);
+    api.add_method_named("scan_add", cumsum);
+    api.add_method_named("scan_mul", cumprod);
     // The order-sensitive ops ride `AscDesc`, not a bare bool — shipped as
     // library source so `Tensor` (registered above) resolves.
     // r[impl mimas.std.order-tensor]
@@ -238,6 +248,31 @@ fn arange<'gc>(ctx: Ctx<'gc>, n: i64) -> Raisable<vm::Tensor<'gc>> {
         bt::from_flat((0..n).map(|i| i as f32).collect(), &[n as usize])
     };
     wrap(ctx, r)
+}
+
+/// `iota(shape, dim)` -- Vector Pascal's multi-dimensional index tensor: every
+/// element at coordinate `[i0, ..., id, ...]` equals `id.to_float()`.
+#[native]
+fn iota<'gc>(ctx: Ctx<'gc>, shape: Vec<i64>, dim: i64) -> Raisable<vm::Tensor<'gc>> {
+    let inner = || -> Result<bt::Prim, String> {
+        let dims = dims_of(&shape)?;
+        let d = dim as usize;
+        if dim < 0 || d >= dims.len() {
+            return Err(format!("iota: dim {dim} out of range for rank {}", dims.len()));
+        }
+        let total: usize = dims.iter().product();
+        let strides = strides_of(&dims);
+        let stride = strides[d];
+        let len = dims[d];
+        let outer = stride * len;
+        let mut flat = Vec::with_capacity(total);
+        for idx in 0..total {
+            let coord = (idx % outer) / stride;
+            flat.push(coord as f32);
+        }
+        bt::from_flat(flat, &dims)
+    };
+    wrap(ctx, inner())
 }
 
 /// `cat([a, b], 0)` -- concatenate along an existing dim.
@@ -1044,4 +1079,116 @@ fn spectrum<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Result<vm::Tensor<'gc>, v
     }
     let p = bt::from_flat(out, &dims).map_err(vm::RtErr::Custom)?;
     Ok(ctx.new_tensor(p))
+}
+
+/// `a.kron(b)` / `a ⊠ b` -- generalized N-dimensional Kronecker product.
+/// Aligns ranks by prepending size-1 axes, then produces shape `[a_k * b_k]`
+/// where each entry `(i_k * b_k + j_k)` equals `a[i] * b[j]`.
+#[native]
+fn kron<'gc>(
+    ctx: Ctx<'gc>,
+    a: vm::Tensor<'gc>,
+    b: vm::Tensor<'gc>,
+) -> Raisable<vm::Tensor<'gc>> {
+    let inner = || -> Result<bt::Prim, String> {
+        let (fa, da) = bt::to_flat(&a.inner())?;
+        let (fb, db) = bt::to_flat(&b.inner())?;
+        let rank = da.len().max(db.len());
+        if rank == 0 {
+            return bt::from_flat(vec![fa[0] * fb[0]], &[]);
+        }
+        let mut pa = vec![1usize; rank - da.len()];
+        pa.extend_from_slice(&da);
+        let mut pb = vec![1usize; rank - db.len()];
+        pb.extend_from_slice(&db);
+        let out_dims: Vec<usize> = (0..rank).map(|k| pa[k] * pb[k]).collect();
+        let sa = strides_of(&pa);
+        let sb = strides_of(&pb);
+        let so = strides_of(&out_dims);
+        let total: usize = out_dims.iter().product();
+        let mut out = Vec::with_capacity(total);
+        for idx in 0..total {
+            let mut rem = idx;
+            let mut ia = 0usize;
+            let mut ib = 0usize;
+            for k in 0..rank {
+                let coord = rem / so[k];
+                rem %= so[k];
+                let ca = coord / pb[k];
+                let cb = coord % pb[k];
+                ia += ca * sa[k];
+                ib += cb * sb[k];
+            }
+            out.push(fa[ia] * fb[ib]);
+        }
+        bt::from_flat(out, &out_dims)
+    };
+    wrap(ctx, inner())
+}
+
+/// `a.outer(b)` -- 1D outer product `[m] x [n] -> [m, n]`.
+#[native]
+fn outer<'gc>(
+    ctx: Ctx<'gc>,
+    a: vm::Tensor<'gc>,
+    b: vm::Tensor<'gc>,
+) -> Raisable<vm::Tensor<'gc>> {
+    let inner = || -> Result<bt::Prim, String> {
+        let (fa, da) = bt::to_flat(&a.inner())?;
+        let (fb, db) = bt::to_flat(&b.inner())?;
+        if da.len() != 1 || db.len() != 1 {
+            return Err(format!("outer: expected two 1D tensors, got {da:?} and {db:?}"));
+        }
+        let m = da[0];
+        let n = db[0];
+        let mut out = Vec::with_capacity(m * n);
+        for i in 0..m {
+            for j in 0..n {
+                out.push(fa[i] * fb[j]);
+            }
+        }
+        bt::from_flat(out, &[m, n])
+    };
+    wrap(ctx, inner())
+}
+
+/// `t.product()` / `∏ t` -- product of every element in `t` as a scalar tensor.
+#[native]
+fn product<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>) -> Result<vm::Tensor<'gc>, vm::RtErr> {
+    let (flat, _) = bt::to_flat(&t.inner()).map_err(vm::RtErr::Custom)?;
+    let prod: f32 = flat.iter().copied().product();
+    let p = bt::from_flat(vec![prod], &[]).map_err(vm::RtErr::Custom)?;
+    Ok(ctx.new_tensor(p))
+}
+
+/// `t.prod_dim(dim)` -- product reduction along `dim` (keeping size 1 at `dim`, matching `sum_dim`).
+#[native]
+fn prod_dim<'gc>(ctx: Ctx<'gc>, t: vm::Tensor<'gc>, dim: i64) -> Raisable<vm::Tensor<'gc>> {
+    let inner = || -> Result<bt::Prim, String> {
+        let (flat, dims) = bt::to_flat(&t.inner())?;
+        let d = dim as usize;
+        if dim < 0 || d >= dims.len() {
+            return Err(format!("prod_dim: dim {dim} out of range for rank {}", dims.len()));
+        }
+        let mut out_dims = dims.clone();
+        out_dims[d] = 1;
+        let out_total: usize = out_dims.iter().product();
+        let strides = strides_of(&dims);
+        let out_strides = strides_of(&out_dims);
+        let mut out = vec![1.0f32; out_total];
+        for idx in 0..flat.len() {
+            let mut rem = idx;
+            let mut oidx = 0usize;
+            for k in 0..dims.len() {
+                let c = rem / strides[k];
+                rem %= strides[k];
+                if k != d {
+                    oidx += c * out_strides[k];
+                }
+            }
+            out[oidx] *= flat[idx];
+        }
+        bt::from_flat(out, &out_dims)
+    };
+    wrap(ctx, inner())
 }

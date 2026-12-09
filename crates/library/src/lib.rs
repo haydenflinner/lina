@@ -118,6 +118,8 @@ pub const TEMPLATE_SRC: &str = include_str!("template.mim");
 
 /// Exact forward-mode automatic differentiation (`Dual`, `autodiff`, `autodiff_grad`).
 pub const AUTODIFF_SRC: &str = include_str!("autodiff.mim");
+/// APL / Vector Pascal array helpers (`ι`, `iota`, `scan`, `reduce`).
+pub const ARRAY_OPS_SRC: &str = include_str!("array_ops.mim");
 
 /// `Arbitrary`, the pact a law's expansion uses to draw and shrink sample
 /// values (`arb.mim`), shipped with std.
@@ -162,6 +164,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::group>", GROUP_SRC);
     api.library.add_source("<std::incremental>", INCREMENTAL_SRC);
     api.library.add_source("<std::autodiff>", AUTODIFF_SRC);
+    api.library.add_source("<std::array_ops>", ARRAY_OPS_SRC);
     std_lib::group::install(api);
     methods::dec::install(api);
     prelude::install(api);
