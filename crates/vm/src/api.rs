@@ -343,11 +343,11 @@ impl<'a, 'gc> Api<'a, 'gc> {
         f.install_method(self, name)
     }
 
-    pub fn add_method_named<F, Marker>(&mut self, name: impl Into<String>, f: F)
+    pub fn add_method_named<F, Marker>(&mut self, name: impl Into<String>, f: F) -> NativeId
     where
         F: IntoMethod<'gc, Marker>,
     {
-        f.install_method(self, name.into());
+        f.install_method(self, name.into())
     }
 
     /// Associated functions don't carry a `self` arg the macro can introspect, so the receiver

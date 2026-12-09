@@ -27,8 +27,12 @@ pact Iter {
 
     /// A pull over `f(x)` for each item.
     fn map<U>(self, f: (Item) -> U) -> () -> U? { __pull_map(self.iter(), f) }
+    /// A pull over `f(x)` for each item (terse pipeline alias of `map`).
+    fn each<U>(self, f: (Item) -> U) -> () -> U? { __pull_map(self.iter(), f) }
     /// A pull over the items `p` keeps.
     fn filter(self, p: (Item) -> bool) -> () -> Item? { __pull_filter(self.iter(), p) }
+    /// A pull over the items `p` keeps (terse pipeline alias of `filter`).
+    fn where(self, p: (Item) -> bool) -> () -> Item? { __pull_filter(self.iter(), p) }
     /// `f(f(init, x0), x1) …` over every item.
     fn fold<A>(self, init: A, f: (A, Item) -> A) -> A { __pull_fold(self.iter(), init, f) }
     /// The first item `p` keeps, or `null`.

@@ -33,6 +33,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(bytes);
     api.add_assoc(shared::Ty::Str, from_bytes);
     api.add_method(lines);
+    api.add_method(grep);
+    api.add_method(sed);
+    api.add_method(sed_first);
     api.add_method(capitalize);
     api.add_method(to_int);
     api.add_method(ord);
@@ -235,12 +238,82 @@ fn find_all(s: &str, pattern: &str) -> Raisable<Option<Vec<Vec<String>>>> {
 /// Literal validator shared by the regex methods: a literal pattern is checked at solve
 /// time -- one that compiles proves the raise branch unreachable (`T?!` narrows to `T?`),
 /// and one that doesn't is a compile error instead of a raised value.
-fn valid_regex(args: &[shared::Literal]) -> Result<(), vm::api::LitFault> {
+pub(crate) fn valid_regex(args: &[shared::Literal]) -> Result<(), vm::api::LitFault> {
     match args.first() {
         Some(shared::Literal::Str(p)) => regex::Regex::new(p)
             .map(|_| ())
             .map_err(|e| vm::api::LitFault::from(e.to_string()).arg(0)),
         _ => Ok(()),
+    }
+}
+
+#[native]
+/// Returns the lines of the string that match the regular expression `pattern`.
+///
+/// ```mimas
+/// let hits = "ok 1\nFAIL 2\nok 3\nFAIL 4".grep("^FAIL");
+/// // hits is ["FAIL 2", "FAIL 4"]
+/// ```
+fn grep(s: &str, pattern: &str) -> Raisable<Vec<String>> {
+    match regex::Regex::new(pattern) {
+        Err(e) => Raisable::Raised(e.to_string()),
+        Ok(re) => Raisable::Ok(
+            s.lines()
+                .filter(|line| re.is_match(line))
+                .map(str::to_string)
+                .collect(),
+        ),
+    }
+}
+
+#[native]
+/// Replaces every match of the regular expression `pattern` with `replacement`.
+/// Capture groups can be referenced in `replacement` as `$1`, `$2`, `${name}` (use `$$` for a
+/// literal `$`).
+///
+/// ```mimas
+/// let s = "a=1 b=2".sed("(\\w+)=(\\d+)", "$2:$1"); // "1:a 2:b"
+/// ```
+fn sed(s: &str, pattern: &str, replacement: &str) -> Raisable<String> {
+    match regex::Regex::new(pattern) {
+        Err(e) => Raisable::Raised(e.to_string()),
+        Ok(re) => Raisable::Ok(re.replace_all(s, replacement).into_owned()),
+    }
+}
+
+#[native]
+/// Replaces the first match of the regular expression `pattern` with `replacement`.
+/// Capture groups can be referenced in `replacement` as `$1`, `$2`, `${name}` (use `$$` for a
+/// literal `$`).
+///
+/// ```mimas
+/// let s = "foo foo".sed_first("foo", "bar"); // "bar foo"
+/// ```
+fn sed_first(s: &str, pattern: &str, replacement: &str) -> Raisable<String> {
+    match regex::Regex::new(pattern) {
+        Err(e) => Raisable::Raised(e.to_string()),
+        Ok(re) => Raisable::Ok(re.replace(s, replacement).into_owned()),
+    }
+}
+
+vm::inventory::submit! {
+    vm::api::NativeValidator {
+        path: concat!(module_path!(), "::grep"),
+        validate: valid_regex,
+    }
+}
+
+vm::inventory::submit! {
+    vm::api::NativeValidator {
+        path: concat!(module_path!(), "::sed"),
+        validate: valid_regex,
+    }
+}
+
+vm::inventory::submit! {
+    vm::api::NativeValidator {
+        path: concat!(module_path!(), "::sed_first"),
+        validate: valid_regex,
     }
 }
 

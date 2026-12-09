@@ -1,8 +1,14 @@
-// `Show` protocol on `std::Path` so `print(p)` and `f"{p}"` render the raw path text.
+// `Show` and `Ord` protocols on `std::Path` so `print(p)`, `f"{p}"`, and `paths.sorted()` work natively.
 use std::Path;
 
 impl Show for Path {
     fn show(self) -> str {
         self.to_string()
+    }
+}
+
+impl Ord for Path {
+    fn cmp(self, o: Path) -> int {
+        self.to_string().cmp(o.to_string())
     }
 }

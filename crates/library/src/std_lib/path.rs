@@ -70,6 +70,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_assoc_of::<Path, _, _>("home", path_home);
     api.add_assoc_of::<Path, _, _>("temp", path_temp);
     api.add_assoc_of::<Path, _, _>("mkdtemp", path_mkdtemp);
+    api.add_assoc_of::<Path, _, _>("glob", path_glob_static);
 
     // Operator `/` for joining paths (`Path / str`, `Path / Path`, `str / Path`)
     api.add_bin_op::<Path, _>(path_bin);
@@ -101,6 +102,11 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("mkdir", path_mkdir);
     api.add_method_named("remove", path_remove);
     api.add_method_named("list_dir", path_list_dir);
+    api.add_method_named("glob", path_glob);
+    api.add_method_named("lines", path_lines);
+    api.add_method_named("grep", path_grep);
+    api.add_method_named("sed", path_sed);
+    api.add_method_named("sed_first", path_sed_first);
     api.add_method_named("lock_exclusive", path_lock_exclusive);
     api.add_method_named("try_lock_exclusive", path_try_lock_exclusive);
 
@@ -546,6 +552,412 @@ fn path_list_dir(p: Path) -> Raisable<Vec<Path>> {
         Ok(out)
     };
     inner().into()
+}
+
+/// Finds all paths matching a glob `pattern` (supporting `*`, `?`, `[abc]`, `**`, and `{a,b}`)
+/// relative to the current working directory (or from `/` when `pattern` is absolute),
+/// returned in sorted order.
+#[native]
+#[effects(io)]
+fn path_glob_static(pattern: &str) -> Raisable<Vec<Path>> {
+    run_glob(None, pattern).into()
+}
+
+/// Finds all paths under this directory matching a glob `pattern` (supporting `*`, `?`, `[abc]`,
+/// `**`, and `{a,b}`), returned in sorted order.
+#[native]
+#[effects(io)]
+fn path_glob(p: Path, pattern: &str) -> Raisable<Vec<Path>> {
+    run_glob(Some(StdPath::new(&p.0)), pattern).into()
+}
+
+/// Reads this file as UTF-8 text and splits it into lines (without trailing `\n` / `\r\n`).
+#[native]
+#[effects(io)]
+fn path_lines(p: Path) -> Raisable<Vec<String>> {
+    std::fs::read_to_string(&p.0)
+        .map(|s| s.lines().map(str::to_string).collect())
+        .map_err(|e| format!("lines {:?}: {e}", p.0))
+        .into()
+}
+
+/// Reads this file as UTF-8 text and returns all lines matching regular expression `pattern`.
+#[native]
+#[effects(io)]
+fn path_grep(p: Path, pattern: &str) -> Raisable<Vec<String>> {
+    let inner = || -> Result<Vec<String>, String> {
+        let re = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+        let text = std::fs::read_to_string(&p.0).map_err(|e| format!("grep {:?}: {e}", p.0))?;
+        Ok(text
+            .lines()
+            .filter(|line| re.is_match(line))
+            .map(str::to_string)
+            .collect())
+    };
+    inner().into()
+}
+
+/// Reads this file as UTF-8 text and replaces every match of regular expression `pattern`
+/// with `replacement` (supports `$1`, `$2`, `${name}` capture groups). Does not modify the file.
+#[native]
+#[effects(io)]
+fn path_sed(p: Path, pattern: &str, replacement: &str) -> Raisable<String> {
+    let inner = || -> Result<String, String> {
+        let re = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+        let text = std::fs::read_to_string(&p.0).map_err(|e| format!("sed {:?}: {e}", p.0))?;
+        Ok(re.replace_all(&text, replacement).into_owned())
+    };
+    inner().into()
+}
+
+/// Reads this file as UTF-8 text and replaces the first match of regular expression `pattern`
+/// with `replacement` (supports `$1`, `$2`, `${name}` capture groups). Does not modify the file.
+#[native]
+#[effects(io)]
+fn path_sed_first(p: Path, pattern: &str, replacement: &str) -> Raisable<String> {
+    let inner = || -> Result<String, String> {
+        let re = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+        let text =
+            std::fs::read_to_string(&p.0).map_err(|e| format!("sed_first {:?}: {e}", p.0))?;
+        Ok(re.replace(&text, replacement).into_owned())
+    };
+    inner().into()
+}
+
+const MAX_BRACE_EXPANSIONS: usize = 1024;
+
+fn expand_braces(pattern: &str) -> Result<Vec<String>, String> {
+    let bytes = pattern.as_bytes();
+    let mut in_class = false;
+    let mut open = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' if !in_class => in_class = true,
+            b']' if in_class => in_class = false,
+            b'{' if !in_class => {
+                open = Some(i);
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(start) = open else {
+        return Ok(vec![pattern.to_string()]);
+    };
+
+    let mut depth = 0usize;
+    let mut alts = Vec::new();
+    let mut seg_start = start + 1;
+    let mut close = None;
+    in_class = false;
+    let mut j = start;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'[' if !in_class => in_class = true,
+            b']' if in_class => in_class = false,
+            b'{' if !in_class => depth += 1,
+            b'}' if !in_class => {
+                depth -= 1;
+                if depth == 0 {
+                    alts.push(&pattern[seg_start..j]);
+                    close = Some(j);
+                    break;
+                }
+            }
+            b',' if !in_class && depth == 1 => {
+                alts.push(&pattern[seg_start..j]);
+                seg_start = j + 1;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    let Some(end) = close else {
+        return Err(format!("unclosed '{{' in glob pattern {pattern:?}"));
+    };
+
+    let prefix = &pattern[..start];
+    let suffix = &pattern[end + 1..];
+    let mut out = Vec::new();
+    for alt in alts {
+        let candidate = format!("{prefix}{alt}{suffix}");
+        let expanded = expand_braces(&candidate)?;
+        if out.len().saturating_add(expanded.len()) > MAX_BRACE_EXPANSIONS {
+            return Err(format!(
+                "glob brace expansion exceeded {MAX_BRACE_EXPANSIONS} patterns"
+            ));
+        }
+        out.extend(expanded);
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+enum GlobToken {
+    Star,
+    AnyChar,
+    Lit(char),
+    Class { negated: bool, ranges: Vec<(char, char)> },
+}
+
+fn parse_glob_segment(seg: &str) -> Result<Vec<GlobToken>, String> {
+    let chars: Vec<char> = seg.chars().collect();
+    let mut tokens = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                if !matches!(tokens.last(), Some(GlobToken::Star)) {
+                    tokens.push(GlobToken::Star);
+                }
+                i += 1;
+            }
+            '?' => {
+                tokens.push(GlobToken::AnyChar);
+                i += 1;
+            }
+            '[' => {
+                i += 1;
+                let negated = if i < chars.len() && (chars[i] == '!' || chars[i] == '^') {
+                    i += 1;
+                    true
+                } else {
+                    false
+                };
+                let mut ranges = Vec::new();
+                let mut closed = false;
+                let first_pos = i;
+                while i < chars.len() {
+                    if chars[i] == ']' && i > first_pos {
+                        closed = true;
+                        i += 1;
+                        break;
+                    }
+                    let lo = chars[i];
+                    if i + 2 < chars.len() && chars[i + 1] == '-' && chars[i + 2] != ']' {
+                        let hi = chars[i + 2];
+                        ranges.push((lo, hi));
+                        i += 3;
+                    } else {
+                        ranges.push((lo, lo));
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return Err(format!("unclosed '[' in glob pattern {seg:?}"));
+                }
+                tokens.push(GlobToken::Class { negated, ranges });
+            }
+            c => {
+                tokens.push(GlobToken::Lit(c));
+                i += 1;
+            }
+        }
+    }
+    Ok(tokens)
+}
+
+fn match_segment_tokens(tokens: &[GlobToken], text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut ti, mut ci) = (0usize, 0usize);
+    let mut star_ti: Option<usize> = None;
+    let mut star_ci = 0usize;
+
+    while ci < chars.len() {
+        if ti < tokens.len() {
+            match &tokens[ti] {
+                GlobToken::Star => {
+                    star_ti = Some(ti);
+                    star_ci = ci;
+                    ti += 1;
+                    continue;
+                }
+                GlobToken::AnyChar => {
+                    ti += 1;
+                    ci += 1;
+                    continue;
+                }
+                GlobToken::Lit(expected) if *expected == chars[ci] => {
+                    ti += 1;
+                    ci += 1;
+                    continue;
+                }
+                GlobToken::Class { negated, ranges } => {
+                    let ch = chars[ci];
+                    let in_set = ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
+                    if in_set != *negated {
+                        ti += 1;
+                        ci += 1;
+                        continue;
+                    }
+                }
+                GlobToken::Lit(_) => {}
+            }
+        }
+        if let Some(st) = star_ti {
+            star_ci += 1;
+            ci = star_ci;
+            ti = st + 1;
+        } else {
+            return false;
+        }
+    }
+    while ti < tokens.len() && matches!(tokens[ti], GlobToken::Star) {
+        ti += 1;
+    }
+    ti == tokens.len()
+}
+
+enum CompiledSeg {
+    DoubleStar,
+    Pattern(Vec<GlobToken>),
+}
+
+fn match_compiled_segments(pat: &[CompiledSeg], segs: &[&str]) -> bool {
+    let m = pat.len();
+    let n = segs.len();
+    // DP table: dp[j] = whether pat[i..] matches segs[j..]
+    let mut next = vec![false; n + 1];
+    next[n] = true;
+    for i in (0..m).rev() {
+        let mut cur = vec![false; n + 1];
+        match &pat[i] {
+            CompiledSeg::DoubleStar => {
+                // `**` matches 0 segments (next[j]) or >=1 segments (cur[j + 1])
+                cur[n] = next[n];
+                for j in (0..n).rev() {
+                    cur[j] = next[j] || cur[j + 1];
+                }
+            }
+            CompiledSeg::Pattern(tokens) => {
+                for j in (0..n).rev() {
+                    if next[j + 1] && match_segment_tokens(tokens, segs[j]) {
+                        cur[j] = true;
+                    }
+                }
+            }
+        }
+        next = cur;
+    }
+    next[0]
+}
+
+fn has_glob_meta(seg: &str) -> bool {
+    seg == "**" || seg.contains('*') || seg.contains('?') || seg.contains('[')
+}
+
+fn run_glob(base: Option<&StdPath>, pattern: &str) -> Result<Vec<Path>, String> {
+    if pattern.is_empty() {
+        return Ok(Vec::new());
+    }
+    let expanded = expand_braces(pattern)?;
+    let mut results = Vec::new();
+    for pat in expanded {
+        run_single_glob(base, &pat, &mut results)?;
+    }
+    results.sort();
+    results.dedup();
+    Ok(results.into_iter().map(Path).collect())
+}
+
+fn run_single_glob(
+    base: Option<&StdPath>,
+    pattern: &str,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    if pattern.is_empty() {
+        return Ok(());
+    }
+    let dirs_only = pattern.ends_with('/') && pattern != "/";
+    let is_abs = pattern.starts_with('/');
+    let root_base = if is_abs {
+        PathBuf::from("/")
+    } else if let Some(b) = base {
+        b.to_path_buf()
+    } else {
+        PathBuf::new()
+    };
+
+    let raw_segs: Vec<&str> = pattern
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+
+    let mut literal_count = 0usize;
+    while literal_count < raw_segs.len() && !has_glob_meta(raw_segs[literal_count]) {
+        literal_count += 1;
+    }
+
+    let mut compiled = Vec::with_capacity(raw_segs.len() - literal_count);
+    let mut has_double_star = false;
+    for &seg in &raw_segs[literal_count..] {
+        if seg == "**" {
+            has_double_star = true;
+            if !matches!(compiled.last(), Some(CompiledSeg::DoubleStar)) {
+                compiled.push(CompiledSeg::DoubleStar);
+            }
+        } else {
+            compiled.push(CompiledSeg::Pattern(parse_glob_segment(seg)?));
+        }
+    }
+
+    let mut walk_root = root_base;
+    for &seg in &raw_segs[..literal_count] {
+        walk_root.push(seg);
+    }
+    let walk_fs_root = if walk_root.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        walk_root.clone()
+    };
+
+    if compiled.is_empty() {
+        if walk_fs_root.exists() && (!dirs_only || walk_fs_root.is_dir()) {
+            let rendered = if walk_root.as_os_str().is_empty() {
+                ".".to_string()
+            } else {
+                trim_trailing_sep(walk_root.to_string_lossy().into_owned())
+            };
+            out.push(rendered);
+        }
+        return Ok(());
+    }
+
+    if !walk_fs_root.is_dir() {
+        return Ok(());
+    }
+
+    let mut walker = walkdir::WalkDir::new(&walk_fs_root).min_depth(1);
+    if !has_double_star {
+        walker = walker.max_depth(compiled.len());
+    }
+
+    for entry in walker.into_iter().filter_map(Result::ok) {
+        if dirs_only && !entry.file_type().is_dir() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(&walk_fs_root) else {
+            continue;
+        };
+        let mut segs: Vec<String> = Vec::new();
+        for comp in rel.components() {
+            segs.push(comp.as_os_str().to_string_lossy().into_owned());
+        }
+        let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        if match_compiled_segments(&compiled, &seg_refs) {
+            let rendered = if walk_root.as_os_str().is_empty() {
+                trim_trailing_sep(rel.to_string_lossy().into_owned())
+            } else {
+                trim_trailing_sep(walk_root.join(rel).to_string_lossy().into_owned())
+            };
+            out.push(rendered);
+        }
+    }
+
+    Ok(())
 }
 
 /// Acquires a non-blocking exclusive advisory lock (`flock(2)`) on this file path.

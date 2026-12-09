@@ -131,6 +131,25 @@ fn pick_method_overload(
     if candidates.len() <= 1 {
         return Ok(candidates.pop());
     }
+    // `pick_method_overload` is always called on a value receiver (`x.m(...)`), so when a type
+    // exposes both a static associated fn (`T::m`) and an instance method (`x.m`), prefer
+    // `takes_self` candidates before recv-pattern matching.
+    if candidates.iter().any(|c| {
+        solver
+            .dec_to_native
+            .get(&c.dec)
+            .is_some_and(|b| b.takes_self)
+    }) {
+        candidates.retain(|c| {
+            solver
+                .dec_to_native
+                .get(&c.dec)
+                .map_or(true, |b| b.takes_self)
+        });
+        if candidates.len() == 1 {
+            return Ok(candidates.pop());
+        }
+    }
 
     let actual_norm = actual.clone().normalized(solver);
     let mut matches: Vec<Field> = Vec::new();
@@ -1075,10 +1094,25 @@ impl Solve for Access {
             }
 
             // modules expose their items as fields, so fall back to fields when the ADT was
-            // declared as a module
-            let field = adt
-                .impls
-                .get(&right.lexeme)
+            // declared as a module. When a type defines both a static associated fn (`T::m`)
+            // and an instance method (`x.m`) under the same name, `T::m` prefers the static one.
+            let assoc_field = adt.impls.get(&right.lexeme).map(|primary| {
+                let is_static = |f: &Field| {
+                    solver
+                        .dec_to_native
+                        .get(&f.dec)
+                        .map_or(true, |b| !b.takes_self)
+                };
+                if is_static(primary) {
+                    primary
+                } else {
+                    adt.native_overloads
+                        .get(&right.lexeme)
+                        .and_then(|ov| ov.iter().find(|f| is_static(f)))
+                        .unwrap_or(primary)
+                }
+            });
+            let field = assoc_field
                 .or_else(|| {
                     if adt.flags.contains(AdtFlags::IS_MODULE) {
                         adt.as_struct().fields.get(&right.lexeme)
@@ -1946,8 +1980,8 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
     }) = this.left.kind()
         && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
         && let Some(helper) = match name.as_str() {
-            "map" => Some("__pull_map"),
-            "filter" => Some("__pull_filter"),
+            "map" | "each" => Some("__pull_map"),
+            "filter" | "where" => Some("__pull_filter"),
             "fold" => Some("__pull_fold"),
             "find" => Some("__pull_find"),
             "any" => Some("__pull_any"),

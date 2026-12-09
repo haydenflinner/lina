@@ -1,7 +1,7 @@
 use api::Intrinsic;
 use macros::native;
 use shared::Ty;
-use vm::{Array, Ctx, RtErr, Val, anon, api::Api};
+use vm::{Array, Ctx, RtErr, Val, anon, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_assoc(Ty::array(Ty::Anon(0)), new);
@@ -30,6 +30,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(flatten);
     api.add_method(choose);
     api.add_method(join);
+    api.add_method(grep);
+    api.add_method(sed);
+    api.add_method(sed_first);
     api.add_method(is_empty);
     api.add_method_named("max", max_int);
     api.add_method_named("min", min_int);
@@ -80,7 +83,11 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     // closure itself (a `#[native]` can't call back into the VM). see emit_intrinsic.
     let id = api.add_method(map);
     api.mark_intrinsic(id, Intrinsic::Map);
+    let id = api.add_method(each);
+    api.mark_intrinsic(id, Intrinsic::Map);
     let id = api.add_method(filter);
+    api.mark_intrinsic(id, Intrinsic::Filter);
+    let id = api.add_method_named("where", array_where);
     api.mark_intrinsic(id, Intrinsic::Filter);
     let id = api.add_method(fold);
     api.mark_intrinsic(id, Intrinsic::Fold);
@@ -357,6 +364,84 @@ fn join(arr: &[&str], sep: &str) -> String {
 }
 
 #[native]
+/// Keeps every string in the list that matches the regular expression `pattern`.
+///
+/// ```mimas
+/// let hits = ["ok 1", "FAIL 2", "FAIL 3"].grep("^FAIL");
+/// // hits is ["FAIL 2", "FAIL 3"]
+/// ```
+fn grep(arr: &[&str], pattern: &str) -> Raisable<Vec<String>> {
+    match regex::Regex::new(pattern) {
+        Err(e) => Raisable::Raised(e.to_string()),
+        Ok(re) => Raisable::Ok(
+            arr.iter()
+                .filter(|s| re.is_match(s))
+                .map(|s| (*s).to_string())
+                .collect(),
+        ),
+    }
+}
+
+#[native]
+/// Replaces every match of regular expression `pattern` in each string with `replacement`
+/// (supports `$1`, `$2`, `${name}` capture groups).
+///
+/// ```mimas
+/// let xs = ["a=1", "b=2"].sed("(\\w+)=(\\d+)", "$2:$1");
+/// // xs is ["1:a", "2:b"]
+/// ```
+fn sed(arr: &[&str], pattern: &str, replacement: &str) -> Raisable<Vec<String>> {
+    match regex::Regex::new(pattern) {
+        Err(e) => Raisable::Raised(e.to_string()),
+        Ok(re) => Raisable::Ok(
+            arr.iter()
+                .map(|s| re.replace_all(s, replacement).into_owned())
+                .collect(),
+        ),
+    }
+}
+
+#[native]
+/// Replaces the first match of regular expression `pattern` in each string with `replacement`
+/// (supports `$1`, `$2`, `${name}` capture groups).
+///
+/// ```mimas
+/// let xs = ["aa", "aba"].sed_first("a", "x");
+/// // xs is ["xa", "xba"]
+/// ```
+fn sed_first(arr: &[&str], pattern: &str, replacement: &str) -> Raisable<Vec<String>> {
+    match regex::Regex::new(pattern) {
+        Err(e) => Raisable::Raised(e.to_string()),
+        Ok(re) => Raisable::Ok(
+            arr.iter()
+                .map(|s| re.replace(s, replacement).into_owned())
+                .collect(),
+        ),
+    }
+}
+
+vm::inventory::submit! {
+    vm::api::NativeValidator {
+        path: concat!(module_path!(), "::grep"),
+        validate: super::str::valid_regex,
+    }
+}
+
+vm::inventory::submit! {
+    vm::api::NativeValidator {
+        path: concat!(module_path!(), "::sed"),
+        validate: super::str::valid_regex,
+    }
+}
+
+vm::inventory::submit! {
+    vm::api::NativeValidator {
+        path: concat!(module_path!(), "::sed_first"),
+        validate: super::str::valid_regex,
+    }
+}
+
+#[native]
 /// Returns whether the array has no elements.
 ///
 /// ```mimas
@@ -499,9 +584,27 @@ fn map<'gc>(
     unreachable!("intrinsics cannot be reached")
 }
 
+/// `xs.each(f)` -> `[U]` -- terse pipeline alias of `map`; applies `f: (T) -> U` to each item.
+#[native]
+fn each<'gc>(
+    _arr: &[anon::T<'gc>],
+    _f: anon::Fn1<'gc, anon::T<'gc>, anon::U<'gc>>,
+) -> Vec<anon::U<'gc>> {
+    unreachable!("intrinsics cannot be reached")
+}
+
 /// `xs.filter(f)` -> `[T]` -- keeps the elements `f` returns `true` for.
 #[native]
 fn filter<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> Vec<anon::T<'gc>> {
+    unreachable!("intrinsics cannot be reached")
+}
+
+/// `xs.where(p)` -> `[T]` -- terse pipeline alias of `filter`; keeps elements `p` returns `true` for.
+#[native]
+fn array_where<'gc>(
+    _arr: &[anon::T<'gc>],
+    _f: anon::Fn1<'gc, anon::T<'gc>, bool>,
+) -> Vec<anon::T<'gc>> {
     unreachable!("intrinsics cannot be reached")
 }
 
