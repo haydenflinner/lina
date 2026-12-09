@@ -1178,18 +1178,20 @@ impl Solver {
         // every atom a literal writes gets its variant before any body solves
         self.prescan_atoms(&asts)?;
 
-        // each ast's module rib accumulates across phases -- saved between visits
-        let mut saved_ribs: Vec<Option<Rib>> = vec![None; asts.len()];
+        // each named module/package shares ONE flat rib across all files in that
+        // package (Odin-style 1 directory = 1 flat package namespace) -- saved
+        // between phases and synced to `module_adts[name]`.
+        let mut saved_ribs: FxHashMap<String, Rib> = FxHashMap::default();
 
         let run_phase = |solver: &mut Self,
                          phase: fn(&mut Self, &Ast) -> Result<()>,
-                         saved_ribs: &mut Vec<Option<Rib>>|
+                         saved_ribs: &mut FxHashMap<String, Rib>|
          -> Result<()> {
             for (i, ast) in asts.iter().enumerate() {
                 let module = module_names[i].as_ref();
                 if let Some(name) = module {
-                    let rib = saved_ribs[i]
-                        .take()
+                    let rib = saved_ribs
+                        .remove(name)
                         .unwrap_or_else(|| Rib::new(RibKind::Module(module_adts[name])));
                     // [Import, Module, Script] like the root frame: the file's
                     // own items outrank what its `use`s pull in.
@@ -1203,7 +1205,7 @@ impl Solver {
                     let rib = solver.ribs.pop_module();
                     solver.ribs.pop_import();
                     solver.sync_module_adt(module_adts[name], &rib);
-                    saved_ribs[i] = Some(rib);
+                    saved_ribs.insert(name.clone(), rib);
                 }
             }
             Ok(())

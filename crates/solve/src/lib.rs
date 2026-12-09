@@ -50,6 +50,7 @@ pub use exhaustion::missing_patterns;
 mod frames;
 mod lens;
 mod load;
+pub mod packages;
 mod pact_params;
 mod resolutions;
 mod solver;
@@ -88,6 +89,7 @@ mod tests {
     mod solve_match;
     mod solve_modules;
     mod solve_options;
+    mod solve_packages;
     mod solve_pacts;
     mod solve_regions;
     mod solve_results;

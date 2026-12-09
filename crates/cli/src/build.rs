@@ -7,65 +7,73 @@ pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
     let mut vm = vm::Vm::new();
     let library = vm.install_library(library::std);
 
-    // a file is taken as given, whatever its extension. a directory is walked for `.mim`s
-    let (paths, mut io_errors) = if path.is_file() {
-        (vec![path.to_path_buf()], vec![])
-    } else {
-        solve::mim_files(path)
-    };
     let mut files: Vec<(String, String)> = vec![];
+    let mut io_errors: Vec<std::io::Error> = vec![];
     let mut lines_parsed = 0;
     let mut has_main = false;
-    for file_path in paths {
-        let mimas = match std::fs::read_to_string(&file_path) {
-            Ok(mimas) => mimas,
+
+    if path.is_dir() {
+        // Odin-style directory package loading: 1 directory = 1 flat namespace
+        // across all `*.mimas` and `*.mim` files, with explicit cross-package
+        // imports and strict cycle rejection.
+        match solve::packages::load_package_dir(path) {
+            Ok(graph) => {
+                for pf in graph.files {
+                    if pf.package.is_none()
+                        && pf.path.file_stem().and_then(|n| n.to_str()) == Some("main")
+                    {
+                        has_main = true;
+                    }
+                    lines_parsed += pf.source.lines().count();
+                    files.push((pf.display_name, pf.source));
+                }
+            }
+            Err(e) => {
+                io_errors.push(std::io::Error::other(e.to_string()));
+            }
+        }
+    } else {
+        // Single-file mode: preserve `.mim`, `.mimas`, and `.cpp` transpilation.
+        let mimas = match std::fs::read_to_string(path) {
+            Ok(mimas) => Some(mimas),
             Err(e) => {
                 io_errors.push(std::io::Error::new(
                     e.kind(),
-                    format!("{}: {e}", file_path.display()),
+                    format!("{}: {e}", path.display()),
                 ));
-                continue;
+                None
             }
         };
-        if file_path.file_stem().and_then(|n| n.to_str()) == Some("main") {
-            has_main = true;
-        }
-        let is_cpp = file_path.extension().is_some_and(|e| {
-            ["cpp", "cc", "cxx", "c++", "hpp", "hxx"].contains(&e.to_string_lossy().as_ref())
-        });
-        let mimas = if is_cpp {
-            match cpp::transpile(&mimas) {
-                Ok(out) => {
-                    for diag in &out.diagnostics {
-                        eprintln!("{diag}");
+        if let Some(mimas) = mimas {
+            let is_cpp = path.extension().is_some_and(|e| {
+                ["cpp", "cc", "cxx", "c++", "hpp", "hxx"].contains(&e.to_string_lossy().as_ref())
+            });
+            let mimas = if is_cpp {
+                match cpp::transpile(&mimas) {
+                    Ok(out) => {
+                        for diag in &out.diagnostics {
+                            eprintln!("{diag}");
+                        }
+                        Some(out.source)
                     }
-                    out.source
+                    Err(e) => {
+                        io_errors.push(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("{}: {e}", path.display()),
+                        ));
+                        None
+                    }
                 }
-                Err(e) => {
-                    io_errors.push(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("{}: {e}", file_path.display()),
-                    ));
-                    continue;
-                }
+            } else {
+                Some(mimas)
+            };
+            if let Some(mimas) = mimas {
+                lines_parsed += mimas.lines().count();
+                files.push((path.to_str().unwrap().to_string(), mimas));
             }
-        } else {
-            mimas
-        };
-        lines_parsed += mimas.lines().count();
-        // full path, not the stem: this is the name parse diagnostics render, and solve/runtime
-        // already use the full path -- `module @` stem-ifies it on its own
-        files.push((file_path.to_str().unwrap().to_string(), mimas));
+        }
     }
-
-    // directory mode requires main.mim as the entry. single-file mode is whatever the user pointed
-    // at. todo, enforce that non-main files in directory mode are pure module declarations.
-    if path.is_dir() && !has_main {
-        io_errors.push(std::io::Error::other(format!(
-            "directory {} has no main.mim",
-            path.display()
-        )));
-    }
+    let _ = has_main;
 
     let loaded = solve::load_files(
         files
