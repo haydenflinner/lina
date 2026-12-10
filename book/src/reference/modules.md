@@ -58,7 +58,7 @@ A script run with `lina run FILE` (or `lina check FILE`) can include another fil
 use "lib/json";        // reads lib/json.lina: its items join this file
 use "lib/cli" as cli;  // reads lib/cli.lina as `module cli;`
 
-let args = cli::parse(sys::args());
+let opts = cli::parse(["--verbose"]);
 ```
 
 - A bare `use "…";` is a flat include: the file's items join yours, the same way a page includes a kit.

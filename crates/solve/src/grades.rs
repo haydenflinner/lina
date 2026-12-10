@@ -2276,14 +2276,10 @@ impl<'a> Pass<'a> {
         ) = saved;
     }
 
-    /// `fs::write(p, s) absolve |_| {}`: a failed write that leaves no trace. A
-    /// full disk then shows up later as a stale cache, not as an error. Naming
-    /// the binding (`|_why| {}`) says the drop is on purpose and quiets this.
-    // r[impl lina.lint.dropped-write]
     /// `let b = a` on a struct, list or dict shares the value: a later change through `b`
     /// changes `a` too. Warn when `b` is changed (a field or index write, or a mutating
     /// method) and `a` is read after that change in the same block.
-    /// r[impl lina.lint.alias]
+    // r[impl lina.lint.alias]
     fn lint_aliases(&mut self, body: &[Stmt], tail: Option<&Expr>) {
         const MUTATORS: &[&str] = &[
             "push", "pop", "insert", "remove", "clear", "sort", "sort_by", "reverse", "extend",
@@ -2380,7 +2376,7 @@ impl<'a> Pass<'a> {
     /// `(a - b) mod n` on numbers: the remainder keeps the left side's sign, so a
     /// subtraction, a negation or a negative literal on the left is the double-mod
     /// trap. `rem` spells the same operator on purpose and stays quiet.
-    /// r[impl lina.op.mod-sign]
+    // r[impl lina.op.mod-sign]
     fn lint_signed_modulo(&mut self, ev: &parse::Evaluation) {
         let mut left = &ev.left;
         while let ExprKind::Grouping(g) = left.kind() {
@@ -2418,6 +2414,10 @@ impl<'a> Pass<'a> {
         self.warnings.push(SignedModulo { src, at: ev.left.location().into(), op }.into());
     }
 
+    /// `fs::write(p, s) absolve |_| {}`: a failed write that leaves no trace. A
+    /// full disk then shows up later as a stale cache, not as an error. Naming
+    /// the binding (`|_why| {}`) says the drop is on purpose and quiets this.
+    // r[impl lina.lint.dropped-write]
     fn lint_dropped_write(&mut self, a: &parse::Absolve) {
         const WRITES: &[&str] = &[
             "write", "write_bytes", "append", "make_dir", "remove", "remove_dir", "rename",
