@@ -931,6 +931,21 @@ impl Emit for Call {
                         ir.current().call_native(nid, vec![])
                     }
                 }
+                api::Intrinsic::JsonDecode => {
+                    // r[impl lina.std.json]
+                    let want = match ir.resolutions.node_ty(&call_id).cloned() {
+                        Some(Ty::Result(inner)) => *inner,
+                        Some(t) => t,
+                        None => Ty::Any,
+                    };
+                    let shape = crate::ir::json_shape::shape_of(&ir.resolutions, &want);
+                    let shape = ir.intern_str(&shape);
+                    let shape = ir.current().constant(Constant::Str(shape));
+                    let mut args = args.to_vec();
+                    args.truncate(1);
+                    args.push(shape);
+                    ir.current().call_native(nid, args)
+                }
                 // the higher-order array methods can't be `#[native]` bodies (a native runs
                 // synchronously and can't call back into the VM), so the intrinsic lowers the
                 // call to a generated loop that `Call`s the closure per element. args is

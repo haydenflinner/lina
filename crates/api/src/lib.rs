@@ -20,6 +20,9 @@ pub enum Intrinsic {
     /// falling back at runtime to `Path::cwd()` when evaluated interactively
     /// or from an in-memory source with no backing file.
     Here,
+    /// `json::decode(raw)` -- the compiler appends the call site's expected type as a shape
+    /// descriptor (`std_lib/json.rs`), so the native can build that struct, enum or list.
+    JsonDecode,
     /// `xs.map(f)` -- lowers to a generated loop that calls `f` per element and
     /// collects the results. The `#[native]` body is unreachable; the signature
     /// (`[T] -> ((T) -> U) -> [U]`) is what the checker checks calls against.

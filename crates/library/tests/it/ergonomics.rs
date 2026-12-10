@@ -94,3 +94,85 @@ fn dropped_write_opt_outs_stay_quiet() {
         print(s);"#;
     assert_eq!(warnings_matching(src, "dropped without a trace"), 0);
 }
+
+// ── `std::json`: typed encode/decode and RFC 8259 quoting ─────────────────
+
+const JSON_DECLS: &str = "use std::json;
+use std::parse;
+struct Hero { name: str, hp: int, title: str? }
+enum Shape { Dot, Circle(float), Rect { w: float, h: float } }
+struct Node { v: int, next: Node? }
+struct Box<T> { item: T }";
+
+// r[verify lina.std.json]
+test_run!(
+    json_quote_escapes_controls,
+    "use std::json;\nuse std::parse;",
+    r#"json::quote("a\"b\\c")"# => r#""\"a\\\"b\\\\c\"""#,
+    r#"json::quote("\u{1b}[0m\u{0}")"# => r#""\"\\u001b[0m\\u0000\"""#,
+    r#"json::quote("t\tn\nr\rb\u{8}f\u{c}")"# => r#""\"t\\tn\\nr\\rb\\bf\\f\"""#,
+    r#"parse::from_json(json::quote("\u{1}\u{1f}é"))!.as_str()!"# => r#""\u{1}\u{1f}é""#,
+);
+
+// r[verify lina.std.json]
+test_run!(
+    json_encode_any_value,
+    JSON_DECLS,
+    r#"json::encode(Hero { name: "ada", hp: 3, title: null })!"# => r#""{\"name\":\"ada\",\"hp\":3,\"title\":null}""#,
+    r#"json::encode([Shape::Dot, Shape::Circle(1.5), Shape::Rect { w: 2.0, h: 3.0 }])!"# => r#""[\"Dot\",{\"Circle\":1.5},{\"Rect\":{\"w\":2.0,\"h\":3.0}}]""#,
+    r#"json::encode({a: 1, b: 2})!"# => r#""{\"a\":1,\"b\":2}""#,
+    r#"json::encode((1, "x"))!"# => r#""[1,\"x\"]""#,
+    r#"json::encode([1.5, 0.0 / 0.0])!"# => r#""[1.5,null]""#,
+    r#"json::encode("q\"")!"# => r#""\"q\\\"\"""#,
+);
+
+// r[verify lina.std.json]
+test_run!(
+    json_decode_into_the_expected_type,
+    JSON_DECLS,
+    r#"{ let h: Hero = json::decode("{\"name\":\"ada\",\"hp\":30,\"extra\":1}")!; (h.name, h.hp, h.title) }"# => r#"["ada", 30, null]"#,
+    r#"{ let hs: [Hero] = json::decode("[{\"name\":\"b\",\"hp\":1,\"title\":\"Dr\"}]")!; hs[0].title }"# => r#""Dr""#,
+    r#"{ let ss: [Shape] = json::decode("[\"Dot\",{\"Circle\":2.5},{\"Rect\":{\"w\":1,\"h\":2}}]")!; ss == [Shape::Dot, Shape::Circle(2.5), Shape::Rect { w: 1.0, h: 2.0 }] }"# => "true",
+    r#"{ let n: Node = json::decode("{\"v\":1,\"next\":{\"v\":2,\"next\":null}}")!; n.next!.v }"# => "2",
+    r#"{ let d: {int} = json::decode("{\"a\":1,\"b\":2}")!; d["b"] }"# => "2",
+    r#"{ let t: (int, str) = json::decode("[1, \"a\"]")!; t.1 }"# => r#""a""#,
+    r#"{ let f: float = json::decode("3")!; f }"# => "3.0",
+    r#"{ let b: Box<[int]> = json::decode("{\"item\":[1,2]}")!; b.item }"# => "[1, 2]",
+    r#"{ let v: parse::Value = json::decode("{\"x\":[1,2]}")!; v.get("x").at(1).float_or(0.0) }"# => "2.0",
+);
+
+// a round trip through text gives the same value back
+// r[verify lina.std.json]
+test_run!(
+    json_round_trip,
+    JSON_DECLS,
+    r#"{ let s = [Shape::Rect { w: 1.0, h: 2.0 }, Shape::Dot]; let back: [Shape] = json::decode(json::encode(s)!)!; back == s }"# => "true",
+    r#"{ let h = Hero { name: "x\ny", hp: -4, title: "t" }; let back: Hero = json::decode(json::encode(h)!)!; back == h }"# => "true",
+);
+
+// the wrong kind, a missing required field and a bad variant raise with a path
+// r[verify lina.std.json]
+test_run!(
+    json_decode_errors_name_the_path,
+    &(JSON_DECLS.to_string() + "
+     fn hero(raw: str) -> str { let h: Hero = json::decode(raw) absolve |e| Hero { name: f\"{e}\", hp: 0, title: null }; h.name }
+     fn heroes(raw: str) -> str { let hs: [Hero] = json::decode(raw) absolve |e| [Hero { name: f\"{e}\", hp: 0, title: null }]; hs[0].name }
+     fn shape(raw: str) -> str { let s: Shape = json::decode(raw) absolve |e| Shape::Dot; f\"{s}\" }
+     fn int_of(raw: str) -> int { let n: int = json::decode(raw) absolve |_| -1; n }"),
+    r#"hero("{\"name\":\"ada\"}")"# => r#""json::decode: missing field .hp""#,
+    r#"heroes("[{\"name\":1,\"hp\":2}]")"# => r#""json::decode: expected a string at [0].name, found a number""#,
+    r#"shape("\"Tri\"")"# => r#""Shape::Dot""#,
+    r#"int_of("1.5")"# => "-1",
+    r#"int_of("7")"# => "7",
+);
+
+// `?` passes a decode failure on from a fallible function
+// r[verify lina.std.json]
+test_run!(
+    json_decode_propagates,
+    "use std::json;
+     struct P { x: int }
+     fn load(raw: str) -> P! { let p: P = json::decode(raw)?; p }",
+    r#"load("{\"x\":2}")!.x"# => "2",
+    r#"(load("nope") absolve |_| P { x: -1 }).x"# => "-1",
+);

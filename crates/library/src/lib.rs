@@ -37,6 +37,7 @@ mod std_lib {
     pub(crate) mod inference;
     pub(crate) mod interval;
     pub(crate) mod iso;
+    pub(crate) mod json;
     pub(crate) mod math;
     pub(crate) mod net;
     #[cfg(feature = "parquet")]
@@ -217,6 +218,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::percent::install(api);
     std_lib::template::install(api);
     std_lib::iso::install(api);
+    std_lib::json::install(api);
     std_lib::math::install(api);
     std_lib::net::install(api);
     std_lib::parse::install(api);
