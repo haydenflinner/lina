@@ -7107,6 +7107,51 @@ impl<'s> Parser<'s> {
     /// `check a ≈ b`: each side evaluated once, and a failure says both
     /// values, `assertion failed: 21.77 ≈ 30.0`.
     fn rewrite_assert_approx(&mut self, start: usize, left: Expr, right: Expr) -> Expr {
+        // `check a ≈ b ± tol`: the interval `b ± tol` holds `a` (its `rapprox`), and a
+        // failure says how far off `a` was:
+        // `assertion failed: 1.0 ≈ 1.1 ± 1e-6 (off by 0.1)` (r[impl lina.check.approx-tol])
+        if let ExprKind::Call(call) = right.kind()
+            && let ExprKind::Access(Access::DoubleColon { left: head, right: name }) = call.left.kind()
+            && matches!(head.kind(), ExprKind::Ident(i) if i.lexeme == "Interval")
+            && name.lexeme == "tol"
+            && call.arguments.len() == 2
+        {
+            let mid = call.arguments[0].value.clone();
+            let tol = call.arguments[1].value.clone();
+            let tol_text = self.source_of(&tol);
+            let (left_ident, mid_ident) = self.next_assert_temps(start);
+            let (left_expr, left_let) = self.assert_operand(left, left_ident, start);
+            let (mid_expr, mid_let) = self.assert_operand(mid, mid_ident, start);
+            let interval = self.plus_minus(mid_expr.clone(), tol, start);
+            let close = self.new_expr(Evaluation::new(left_expr.clone(), EvaluationOp::Approx, interval), start);
+            let condition = self.new_expr(Unary::new(UnaryOp::Not, close), start);
+            let diff = self.new_expr(Evaluation::new(left_expr.clone(), EvaluationOp::Minus, mid_expr.clone()), start);
+            let diff = self.new_expr(Grouping::new(diff), start);
+            let abs = self.new_expr(
+                Access::Dot { left: diff, right: self.new_expr(Ident::synthetic("abs"), start), kind: AccessKind::Direct },
+                start,
+            );
+            let off = self.new_expr(Call::new(abs, vec![]), start);
+            let message = self.new_expr(
+                FString::new(vec![
+                    FStringPart::Literal("assertion failed: ".into()),
+                    FStringPart::Expr(left_expr.clone()),
+                    FStringPart::Literal(" ≈ ".into()),
+                    FStringPart::Expr(mid_expr.clone()),
+                    FStringPart::Literal(format!(" ± {tol_text} (off by ")),
+                    FStringPart::Expr(off),
+                    FStringPart::Literal(")".into()),
+                ]),
+                start,
+            );
+            return self.assert_lets_if(
+                start,
+                [left_let, mid_let].into_iter().flatten().collect(),
+                condition,
+                message,
+                vec![left_expr, mid_expr],
+            );
+        }
         let (left_ident, right_ident) = self.next_assert_temps(start);
         let (left_expr, left_let) = self.assert_operand(left, left_ident, start);
         let (right_expr, right_let) = self.assert_operand(right, right_ident, start);
@@ -7412,6 +7457,29 @@ impl<'s> Parser<'s> {
                 return self.new_expr(Call::new(callee, args), start);
             }
             return self.poison_expr(start);
+        }
+        // `v.in(px)`, `v.in(px↕)`: a plain number lifted into a unit, the inverse of
+        // `q.to(1px)`. It is `v * 1px`, spelled so the lift reads as one
+        // (r[impl lina.unit.in])
+        if kind == AccessKind::Direct && self.at(TokKind::In) && matches!(self.nth(1), TokKind::LeftParenthesis) {
+            self.advance();
+            self.advance();
+            let unit_start = self.next_start();
+            while !self.at(TokKind::RightParenthesis) && !self.at(TokKind::Eof) {
+                self.advance();
+            }
+            let unit_end = self.next_start();
+            self.expect(TokKind::RightParenthesis);
+            let text = self.src.inner().get(unit_start..unit_end).map(str::trim).unwrap_or("").to_string();
+            let Some((dim, scale)) = shared::units::parse(&text) else {
+                self.error_here(UnknownUnit { src: self.src(), at: self.location(unit_start).into(), unit: text });
+                return self.poison_expr(start);
+            };
+            let one = if dim.is_integer() && scale.fract() == 0.0 { Literal::Int(scale as i64) } else { Literal::Float(scale) };
+            let one = self.new_expr(one, unit_start);
+            self.quantities.insert(one.id(), dim);
+            self.quantity_units.insert(one.id(), text);
+            return self.new_expr(Evaluation::new(left, EvaluationOp::Multiply, one), start);
         }
         // the member spans just its own token, not back to the start of the receiver
         let member_start = self.next_start();

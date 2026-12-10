@@ -5,6 +5,7 @@ use vm::{Ctx, RtErr, Val, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(floor);
+    api.add_method(approx_within);
     api.add_method(to_str);
     api.add_method(ceil);
     api.add_method(round);
@@ -355,6 +356,17 @@ fn ceil(n: f64) -> f64 {
 /// ```
 fn to_int(n: f64) -> i64 {
     n as i64
+}
+
+/// `a.approx_within(b, tol)`: `|a - b| <= tol`, the absolute test that
+/// `check a ≈ b ± tol` makes. An int widens into either side.
+/// ```lina
+/// let a = 1.0.approx_within(1.0000001, 1e-6); // true
+/// ```
+/// r[impl lina.check.approx-tol]
+#[native]
+fn approx_within(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
 }
 
 /// `q.to("kWh")` -- a quantity as a plain number in `unit`. A quantity is stored in base units

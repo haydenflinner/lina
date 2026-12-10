@@ -160,6 +160,17 @@ pub struct InvalidDotAccess {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("`{unit}` is not a unit")]
+#[diagnostic(help("`v.in(u)` lifts a number into a unit: `v.in(px)`, `v.in(px↕)`, `v.in(s)`"))]
+pub struct UnknownUnit {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("no unit is spelled this way")]
+    pub at: SourceSpan,
+    pub unit: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("named argument before positional")]
 pub struct NamedBeforePositional {
     #[source_code]

@@ -306,6 +306,15 @@ mod iv {
         x.lo <= v && v <= x.hi
     }
 
+    /// `x.rapprox(v)`: what `v ≈ x` means when `x` is an interval, so
+    /// `check a ≈ b ± 1e-6` (absolute) and `check a ≈ b ± 0.1%` (relative) pass when the
+    /// range `b ± tol` holds `a`. The check's failure message shows both sides.
+    /// r[impl lina.check.approx-tol]
+    #[native]
+    pub fn rapprox<'gc>(_ctx: Ctx<'gc>, x: Interval, v: f64) -> bool {
+        x.lo <= v && v <= x.hi
+    }
+
     /// `x.sample(u)` — a draw from the triangular distribution (`u` in 0..1).
     #[native]
     /// r[impl lina.interval.sample]
@@ -457,6 +466,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_assoc_of::<Interval, _, _>("exact", iv::exact);
     api.add_method(iv::width);
     api.add_method(iv::contains);
+    api.add_method(iv::rapprox);
     api.add_method(iv::sample);
     api.add_method(iv::pow);
     api.add_method(iv::exp);

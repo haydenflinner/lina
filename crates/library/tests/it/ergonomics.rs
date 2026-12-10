@@ -409,3 +409,39 @@ test_fail!(
     "enum S { Circle(float), Dot }\nlet s = S::parse(\"Dot\");",
     "enum S { Circle(float), Dot }\nlet n = S::Dot.name();",
 );
+
+// ── Units: `v.in(px)` lifts a plain number ────────────────────────────────
+
+// r[verify lina.unit.in]
+test_run!(
+    in_lifts_into_a_unit,
+    "fn up(v: float) -> px↕ { v.in(px↕) }",
+    "(3.0).in(px).to(1px)" => "3.0",
+    "up(2.5).to(1px)" => "2.5",
+    "(2.0 * 3.0).in(px↔).to(1px)" => "6.0",
+    "1.5.in(s).to(1s)" => "1.5",
+);
+test_fail!(
+    in_needs_a_unit,
+    "let z = 2.0.in(furlongz);",
+    "let p: px↕ = 2.0.in(px↔);",
+);
+
+// ── `check a ≈ b ± tol` ───────────────────────────────────────────────────
+
+// r[verify lina.check.approx-tol]
+test_run!(
+    approx_with_tolerance,
+    "1.0000001 ≈ 1.0 ± 1e-6" => "true",
+    "1.1 ≈ 1.0 ± 1e-6" => "false",
+    "100.05 ≈ 100.0 ± 0.1%" => "true",
+    "3 ≈ 3.05 ± 0.1" => "true",
+    "1.0.approx_within(1.0000001, 1e-6)" => "true",
+);
+
+// r[verify lina.check.approx-tol]
+#[test]
+fn approx_check_failure_says_how_far_off() {
+    let text = crate::test_runner::try_execute("assert!(1.0 ≈ 1.5 ± 0.1);").unwrap_err().to_string();
+    assert!(text.contains("1.0 ≈ 1.5 ± 0.1 (off by 0.5)"), "{text}");
+}
