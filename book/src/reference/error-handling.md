@@ -57,8 +57,22 @@ let port: int = parse_port("8080")!; // 8080 -- or a hard stop if it had raised
 ```
 
 ```admonish warning title="`!` does not propagate -- it unwraps or dies"
-Coming from Rust, the `!` here is *not* the `?` operator. It doesn't bubble an error up to your caller; it asserts success and faults the VM if it's wrong. To actually *handle* a failure and keep running, use `absolve`.
+Coming from Rust, the `!` here is *not* the `?` operator. It doesn't bubble an error up to your caller; it asserts success and faults the VM if it's wrong. To pass the failure up, use `?`. To handle it and keep running, use `absolve`.
 ```
+
+### Pass it up with `?`
+
+Inside a function that itself returns a result, the postfix `?` unwraps a success and returns any error to the caller unchanged. It is the same operator that passes a `null` up out of an [option](./options.md) function.
+
+```lina
+fn sum_ports(a: str, b: str) -> int! {
+    parse_port(a)? + parse_port(b)?  // the first error returns at once
+}
+
+sum_ports("80", "x") absolve |err| { print(err); -1 } // prints "port must be a number"
+```
+
+`?` is legal only where the enclosing function returns `T!`, so an error can never leak into code that does not expect one.
 
 ### Recover with `absolve`
 
@@ -72,3 +86,32 @@ let port: int = parse_port(input) absolve |err| {
 ```
 
 The closure's return type must match the result's inner type -- `absolve` on an `int!` has to produce an `int` -- so the overall expression is a guaranteed, non-failing value.
+
+## When failure is data: `process::output`
+
+Some calls fail in a way you want to read, not catch. `process::run` raises when a program exits non-zero. `process::output` does not: it returns an `Output { code, stdout, stderr }` and raises only when the program cannot start.
+
+```lina
+use std::process;
+
+let out = process::output("git", ["status", "--porcelain"])!; // `!`: git must exist
+if out.code != 0 {
+    print(f"git failed ({out.code}): {out.stderr}");
+}
+```
+
+`code` is `-1` when a signal stopped the program. Invalid UTF-8 in either stream is replaced, never raised.
+
+## Regex literals: no result to handle
+
+`Regex::new(text)` returns a result, because the pattern arrives at run time. A pattern you write in the source does not need one: `re"…"` checks the pattern when the file compiles, so a bad pattern is a compile error and every method is infallible.
+
+```lina
+let ver = re"^v(\d+)\.(\d+)$";
+ver.is_match("v1.2");          // true
+ver.captures("v12.3");         // ["v12.3", "12", "3"] -- [] when there is no match
+re"\d+".find("ab");            // null
+re"\s*,\s*".split("a , b,c"); // ["a", "b", "c"]
+```
+
+Use `re"…"` whenever the pattern is fixed; keep `Regex::new(…)` with `!` or `absolve` for patterns built at run time.

@@ -49,3 +49,22 @@ use colors::*;            // every public item
 let r = RED;
 let m = mix(RED, "#00ff00");
 ```
+
+## Including a file next to a script
+
+A script run with `lina run FILE` (or `lina check FILE`) can include another file that sits next to it. The quoted name is a path relative to the including file, without the `.lina` extension:
+
+```lina
+use "lib/json";        // reads lib/json.lina: its items join this file
+use "lib/cli" as cli;  // reads lib/cli.lina as `module cli;`
+
+let args = cli::parse(sys::args());
+```
+
+- A bare `use "…";` is a flat include: the file's items join yours, the same way a page includes a kit.
+- `use "…" as name;` loads the file as a module named `name`. You reach its items as `name::item`, and items without `pub` stay [private](./privacy.md) to it.
+- Each file loads once, however many files include it.
+- An include cycle is an error that names every file on it.
+- `use "./x";` (with an explicit `./` or `../`) must name a file. Any other name that matches no file is left to the host, so a page's `use "img";` keeps working.
+
+On a page, `use "kit";` is still the flat include from the page store. The `as name` form works only in the command-line runner for now.

@@ -22,8 +22,17 @@ There is no borrow checker -- garbage collection removes the need for one. Tradi
 
 There's no `mut`. Without a borrow checker there's little to gain from distinguishing mutable and immutable bindings, so the model is as simple as it gets: `let` is reassignable, `const` is not, and that's all. See [Variables & Constants](./variables.md).
 
-## First-class `fn`s
+## Nested and capturing `fn`s
 
-A `fn` declaration is not a value -- it can't be bound (`let g = sub` is a compile error), can't nest, and can't capture. Languages that merge `fn` and lambda into one concept (Python, Swift) pay for it by giving every named function an environment it may not need. Mimas keeps the split because the split means something: a `fn` is context-free -- it sees only its parameters and top-level items -- which makes it the portable unit in a system where code is replayed, serialized, and shared between pages. A capture is a hidden dependency that never appears in a signature.
+A `fn` declaration cannot nest and cannot capture. A `fn` is context-free: it sees only its parameters and top-level items. That makes it the portable unit in a system where code is replayed, serialized and shared between pages. A capture is a hidden dependency that never appears in a signature. Use a [closure](./functions.md#closures) when you need one: closures are first-class and do capture.
 
-The value use cases are already covered by [closures](./functions.md#closures), which are first-class and do capture. What remains parked, contingent on a real use case (a dispatch table of named handlers is the candidate so far), is a narrower coercion: letting a `fn` name evaluate to a non-capturing function value, with defaults padded callee-side so `f("localhost")` through a `let` still sees `port = 8080`. The wider merge -- nested `fn`, capturing `fn`, callee-side default padding everywhere -- was considered and rejected rather than deferred: a named closure is just a `let` closure already.
+A `fn` name *is* a value, though. `let g = sub;` binds a non-capturing function value, and `xs.map(twice)` passes one, so a dispatch table of named handlers needs no wrapper closures. The wider merge (nested `fn`, capturing `fn`) was considered and rejected rather than deferred: a named closure is just a `let` closure already.
+
+## Present, though often assumed missing
+
+These exist. Programmers new to Lina often write around them:
+
+- **Function values**: `let g = sub; g(5, 2)` and `xs.map(twice)`.
+- **Tuple fields**: `t.0`, `t.1`, and `let (a, b) = t` destructures. Tuples also compare in order, so `pairs.sorted()` sorts by the first field, then the second.
+- **Struct update**: `P { x: 5, ..p }` copies `p` with `x` replaced.
+- **`?` on results**: see [Results](./error-handling.md#pass-it-up-with-).
