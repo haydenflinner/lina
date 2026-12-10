@@ -9,6 +9,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(max);
     api.add_method(clamp);
     api.add_method(pow);
+    api.add_method(wrap);
     api.add_method(to_str);
     api.add_method(to);
     let id = api.add_method(to_float);
@@ -28,6 +29,23 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         Literal::Int(i64::MIN),
         "The smallest int, `-9223372036854775808`.",
     );
+}
+
+#[native]
+/// The number wrapped into `0..n` (floored modulo): `(-1).wrap(4)` is 3, where
+/// `-1 mod 4` keeps the sign and is -1. A negative `n` wraps into `n+1..=0`.
+///
+/// ```lina
+/// let a = (-1).wrap(4);  // 3
+/// let b = 9.wrap(4);     // 1
+/// ```
+/// r[impl lina.op.wrap]
+fn wrap<'gc>(n: i64, m: i64) -> Result<i64, RtErr> {
+    if m == 0 {
+        return Err(RtErr::InvalidArgument(format!("{n}.wrap(0): there is no range to wrap into")));
+    }
+    let r = n % m;
+    Ok(if r != 0 && (r < 0) != (m < 0) { r + m } else { r })
 }
 
 #[native]

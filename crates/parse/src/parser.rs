@@ -4907,6 +4907,18 @@ impl<'s> Parser<'s> {
                 left = self.op_expr(BinaryOp::Eval(EvaluationOp::Modulo), left, right, start);
                 continue;
             }
+            // `a rem b` spells today's `mod` (the remainder keeps the left side's
+            // sign) on purpose; `mod` with a left side that may be negative warns,
+            // `rem` does not. Same power as `mod` (r[impl lina.op.rem])
+            if matches!(self.peek(), TokKind::Ident("rem"))
+                && self.infix_continues()
+                && (min_power..max_power).contains(&7)
+            {
+                self.advance();
+                let right = self.binary(8);
+                left = self.op_expr(BinaryOp::Eval(EvaluationOp::Modulo), left, right, start);
+                continue;
+            }
             // in a comma-optional sequence a `-` glued to a number opens
             // the next element: `[0 -1]` is `[0, -1]`, while `a - 1`
             // and `a -x` keep the infix read

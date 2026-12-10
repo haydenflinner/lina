@@ -445,3 +445,48 @@ fn approx_check_failure_says_how_far_off() {
     let text = crate::test_runner::try_execute("assert!(1.0 ≈ 1.5 ± 0.1);").unwrap_err().to_string();
     assert!(text.contains("1.0 ≈ 1.5 ± 0.1 (off by 0.5)"), "{text}");
 }
+
+// ── `rem`, `x.wrap(n)`, and the signed `mod` warning ──────────────────────
+
+// r[verify lina.op.rem] r[verify lina.op.wrap]
+test_run!(
+    rem_and_wrap,
+    "-7 rem 3" => "-1",
+    "-7 mod 3" => "-1",
+    "(-1).wrap(4)" => "3",
+    "9.wrap(4)" => "1",
+    "(-9).wrap(-4)" => "-1",
+    "(-0.5).wrap(2.0)" => "1.5",
+    "2 + 7 rem 4 * 1" => "5",
+);
+test_fail!(wrap_by_zero_raises, "let z = 3.wrap(0);");
+
+// r[verify lina.op.mod-sign]
+#[test]
+fn signed_mod_warns_and_rem_stays_quiet() {
+    let loud = "fn f(a: int, b: int) -> int { (a - b) mod 4 }\nfn g(a: int) -> int { -a % 3 }";
+    assert_eq!(warnings_matching(loud, "keeps the sign"), 2);
+    let quiet = "fn f(a: int, b: int, n: int) -> int { (a - b) rem 4 + (a + n - 1) mod n + (n - 1) mod 26 + ((a - b) mod n + n) mod n + (a - b).wrap(4) }";
+    assert_eq!(warnings_matching(quiet, "keeps the sign"), 1, "only the inner `(a - b) mod n` of the double-mod");
+    // `rem` stays a plain name everywhere a name stands
+    assert_eq!(warnings_matching("struct T { rem: int }\nlet rem = T { rem: 3 }.rem + 1;", "keeps the sign"), 0);
+}
+
+// ── A mutated alias of a shared value warns ───────────────────────────────
+
+// r[verify lina.lint.alias]
+#[test]
+fn mutated_alias_warns_when_the_source_is_read_later() {
+    let loud = "struct P { x: int }
+fn f() -> int { let a = P { x: 1 }; let b = a; b.x = 9; a.x }
+fn g() -> [int] { let xs = [1]; let ys = xs; ys.push(2); xs }
+fn h() -> int { let d = {\"k\": 1}; let e = d; e[\"k\"] = 2; d[\"k\"] ?? 0 }";
+    assert_eq!(warnings_matching(loud, "under a second name"), 3);
+    let quiet = "struct P { x: int }
+fn copy_first() -> int { let a = P { x: 1 }; let b = P { ..a }; b.x = 9; a.x }
+fn only_alias() -> int { let a = P { x: 1 }; let b = a; b.x = 9; b.x }
+fn read_before() -> int { let a = P { x: 1 }; let n = a.x; let b = a; b.x = 9; n }
+fn rebound() -> int { let a = P { x: 1 }; let b = a; b.x = 9; let a = P { x: 2 }; a.x }
+fn scalar() -> int { let a = 1; let b = a; b += 1; a }";
+    assert_eq!(warnings_matching(quiet, "under a second name"), 0);
+}

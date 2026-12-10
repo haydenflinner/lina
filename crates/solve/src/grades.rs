@@ -60,7 +60,7 @@ use crate::{
     components::{DecId, DecKind, TyExt},
     errors::{
         ConsumeForbidden, DeadStore, LoopCall, MustUseResult, ParamWriteDies,
-        ShadowedBuiltin, UnusedBinding, UnusedParam, UseAfterConsume,
+        ShadowedBuiltin, SignedModulo, UnusedBinding, UnusedParam, UseAfterConsume,
     },
 };
 
@@ -2280,6 +2280,144 @@ impl<'a> Pass<'a> {
     /// full disk then shows up later as a stale cache, not as an error. Naming
     /// the binding (`|_why| {}`) says the drop is on purpose and quiets this.
     // r[impl lina.lint.dropped-write]
+    /// `let b = a` on a struct, list or dict shares the value: a later change through `b`
+    /// changes `a` too. Warn when `b` is changed (a field or index write, or a mutating
+    /// method) and `a` is read after that change in the same block.
+    /// r[impl lina.lint.alias]
+    fn lint_aliases(&mut self, body: &[Stmt], tail: Option<&Expr>) {
+        const MUTATORS: &[&str] = &[
+            "push", "pop", "insert", "remove", "clear", "sort", "sort_by", "reverse", "extend",
+            "append", "put", "set", "retain", "truncate", "swap", "shuffle", "dedup", "push_front",
+            "pop_front",
+        ];
+        fn root(mut e: &Expr) -> Option<&str> {
+            loop {
+                match e.kind() {
+                    ExprKind::Ident(i) => return Some(i.lexeme.as_str()),
+                    ExprKind::Grouping(g) => e = &g.inner,
+                    ExprKind::Access(parse::Access::Dot { left, .. } | parse::Access::Square { left, .. }) => e = left,
+                    _ => return None,
+                }
+            }
+        }
+        fn reads(e: &Expr, name: &str) -> bool {
+            match e.kind() {
+                ExprKind::Ident(i) => i.lexeme == name,
+                _ => crate::atoms::children(e).into_iter().any(|c| reads(c, name)),
+            }
+        }
+        fn stmt_reads(s: &Stmt, name: &str) -> bool {
+            match s.kind() {
+                StmtKind::Expr(e) => reads(e, name),
+                StmtKind::Let(l) => reads(&l.right, name),
+                StmtKind::Assignment(a) => reads(&a.left, name) || reads(&a.right, name),
+                _ => false,
+            }
+        }
+        fn rebinds(s: &Stmt, name: &str) -> bool {
+            match s.kind() {
+                StmtKind::Let(l) => l.left.as_ident().is_some_and(|i| i.lexeme == name),
+                StmtKind::Assignment(a) => a.left.as_ident().is_some_and(|i| i.lexeme == name),
+                _ => false,
+            }
+        }
+        /// Where statement `s` changes the value `name` holds, without rebinding `name`.
+        fn mutates(s: &Stmt, name: &str) -> Option<Location> {
+            match s.kind() {
+                StmtKind::Assignment(a) if a.left.as_ident().is_none() && root(&a.left) == Some(name) => {
+                    Some(a.left.location())
+                }
+                StmtKind::Expr(e) => match e.kind() {
+                    ExprKind::Call(c) => match c.left.kind() {
+                        ExprKind::Access(parse::Access::Dot { left, right, .. })
+                            if root(left) == Some(name)
+                                && right.as_ident().is_some_and(|m| MUTATORS.contains(&m.lexeme.as_str())) =>
+                        {
+                            Some(e.location())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        for (i, stmt) in body.iter().enumerate() {
+            let StmtKind::Let(l) = stmt.kind() else { continue };
+            let (Some(alias), ExprKind::Ident(src)) = (l.left.as_ident(), l.right.kind()) else { continue };
+            if alias.lexeme == "_" || alias.lexeme == src.lexeme {
+                continue;
+            }
+            let shared = matches!(
+                self.solver.node_ty(l.right.id()).map(|t| t.normalized(self.solver)),
+                Some(shared::Ty::Adt(..) | shared::Ty::Array(..) | shared::Ty::Dict(..))
+            );
+            if !shared {
+                continue;
+            }
+            let rest = &body[i + 1..];
+            let Some((m, at)) = rest.iter().enumerate().take_while(|(_, s)| !rebinds(s, &alias.lexeme) && !rebinds(s, &src.lexeme)).find_map(|(j, s)| mutates(s, &alias.lexeme).map(|at| (j, at))) else {
+                continue;
+            };
+            let after = &rest[m + 1..];
+            let read_later = after.iter().take_while(|s| !rebinds(s, &src.lexeme)).any(|s| stmt_reads(s, &src.lexeme))
+                || (!after.iter().any(|s| rebinds(s, &src.lexeme)) && tail.is_some_and(|t| reads(t, &src.lexeme)));
+            if read_later {
+                self.warnings.push(
+                    crate::errors::SharedAlias {
+                        src: self.solver.src(l.left.location()),
+                        at: l.left.location().into(),
+                        change: at.into(),
+                        alias: alias.lexeme.clone(),
+                        original: src.lexeme.clone(),
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
+    /// `(a - b) mod n` on numbers: the remainder keeps the left side's sign, so a
+    /// subtraction, a negation or a negative literal on the left is the double-mod
+    /// trap. `rem` spells the same operator on purpose and stays quiet.
+    /// r[impl lina.op.mod-sign]
+    fn lint_signed_modulo(&mut self, ev: &parse::Evaluation) {
+        let mut left = &ev.left;
+        while let ExprKind::Grouping(g) = left.kind() {
+            left = &g.inner;
+        }
+        // `a - b` with a non-literal `b`, unless `a` is a sum (`i + n - 1` is the offset
+        // idiom), or a negation. `n - 1` with a literal is nearly always a 1-based index.
+        let maybe_negative = match left.kind() {
+            ExprKind::Evaluation(inner) if inner.op == parse::EvaluationOp::Minus => {
+                !matches!(inner.right.kind(), ExprKind::Literal(_))
+                    && !matches!(inner.left.kind(), ExprKind::Evaluation(e) if e.op == parse::EvaluationOp::Plus)
+            }
+            ExprKind::Unary(u) => u.op == parse::UnaryOp::Negative,
+            _ => false,
+        };
+        if !maybe_negative {
+            return;
+        }
+        let numeric = |mut e: &Expr| {
+            while let ExprKind::Grouping(g) = e.kind() {
+                e = &g.inner;
+            }
+            matches!(e.kind(), ExprKind::Literal(parse::Literal::Int(_) | parse::Literal::Float(_)))
+                || matches!(self.solver.node_ty(e.id()).map(|t| t.normalized(self.solver)), Some(shared::Ty::Int | shared::Ty::Float))
+        };
+        if !numeric(left) || !numeric(&ev.right) {
+            return;
+        }
+        let src = self.solver.src(ev.left.location());
+        let (end, start) = (ev.left.location().span().end(), ev.right.location().span().start());
+        let op = src.inner().get(end..start).map(|t| t.trim().trim_start_matches(')').trim_end_matches('(').trim().to_string()).unwrap_or_default();
+        if op != "mod" && op != "%" {
+            return;
+        }
+        self.warnings.push(SignedModulo { src, at: ev.left.location().into(), op }.into());
+    }
+
     fn lint_dropped_write(&mut self, a: &parse::Absolve) {
         const WRITES: &[&str] = &[
             "write", "write_bytes", "append", "make_dir", "remove", "remove_dir", "rename",
@@ -2377,6 +2515,9 @@ impl<'a> Pass<'a> {
             ExprKind::Grouping(g) => self.expr(&g.inner),
             ExprKind::Unary(u) => self.expr(&u.right),
             ExprKind::Evaluation(ev) => {
+                if ev.op == parse::EvaluationOp::Modulo {
+                    self.lint_signed_modulo(ev);
+                }
                 self.expr(&ev.left);
                 self.expr(&ev.right);
             }
@@ -2404,6 +2545,7 @@ impl<'a> Pass<'a> {
                 self.flow = Flow::merge([h_end, pre]);
             }
             ExprKind::Block(b) => {
+                self.lint_aliases(&b.body, b.yielded_expr.as_ref());
                 self.push_scope();
                 self.run(&b.body);
                 if let Some(y) = &b.yielded_expr {

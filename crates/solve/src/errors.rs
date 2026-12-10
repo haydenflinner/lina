@@ -1799,6 +1799,37 @@ pub struct LossyFloatLiteral {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("`{alias}` is `{original}` under a second name: changing `{alias}` changes `{original}`")]
+#[diagnostic(
+    severity(Warning),
+    help("`let {alias} = {original}` shares the value, it does not copy it. Copy with `{original}.copy()` (a list or dict) or `T {{ ..{original} }}` (a struct), or change `{original}` itself")
+)]
+pub struct SharedAlias {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("this name shares `{original}`'s value")]
+    pub at: SourceSpan,
+    #[label("this change shows through `{original}`, which is read later")]
+    pub change: SourceSpan,
+    pub alias: String,
+    pub original: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{op}` keeps the sign of its left side, which may be negative here")]
+#[diagnostic(
+    severity(Warning),
+    help("`-1 {op} 4` is -1, not 3. Write `x.wrap(n)` for a value in `0..n`, or `x rem n` to keep the sign on purpose")
+)]
+pub struct SignedModulo {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("this side can be below zero")]
+    pub at: SourceSpan,
+    pub op: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("a failed `{call}` is dropped without a trace")]
 #[diagnostic(
     severity(Warning),

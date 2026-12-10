@@ -6,6 +6,7 @@ use vm::{Ctx, RtErr, Val, api::Api, conversion::Raisable};
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(floor);
     api.add_method(approx_within);
+    api.add_method(wrap);
     api.add_method(to_str);
     api.add_method(ceil);
     api.add_method(round);
@@ -356,6 +357,17 @@ fn ceil(n: f64) -> f64 {
 /// ```
 fn to_int(n: f64) -> i64 {
     n as i64
+}
+
+/// The number wrapped into `0..n` (floored modulo): `(-0.5).wrap(2.0)` is 1.5.
+/// ```lina
+/// let a = (-0.5).wrap(2.0); // 1.5
+/// ```
+/// r[impl lina.op.wrap]
+#[native]
+fn wrap(x: f64, m: f64) -> f64 {
+    let r = x % m;
+    if r != 0.0 && (r < 0.0) != (m < 0.0) { r + m } else { r }
 }
 
 /// `a.approx_within(b, tol)`: `|a - b| <= tol`, the absolute test that
