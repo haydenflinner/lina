@@ -246,12 +246,12 @@ test_fail!(
     "let x = (10).pow(19);",
 );
 
-// int has no float-only methods
-test_fail!(
-    int_no_float_methods,
-    "let x = (9).sqrt();",
-    "let x = (3).floor();",
-    "let x = (3).format(2);"
+// a float-only method on an int widens the receiver (`lina.num.widen`)
+// r[verify lina.num.widen]
+test_run!(
+    int_widens_for_float_methods,
+    "(9).sqrt()" => "3.0",
+    "(3).format(2)" => r#""3.00""#,
 );
 
 // arity / type mismatches
@@ -259,8 +259,6 @@ test_fail!(
     method_arity_and_type_mismatches,
     "let x = (3).min();",
     "let x = (3).clamp(1);",
-    // an int value, not a literal (a literal would fill the float slot)
-    "let n = 2; let x = (3.5).max(n);",
     "let x = (3).min(2.0);",
     "let x = (3.5).format(2.0);"
 );

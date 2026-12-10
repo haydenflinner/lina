@@ -1788,6 +1788,17 @@ pub struct UnusedBinding {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("`{n}` is past 2^53, so as a `float` it loses its last digits")]
+#[diagnostic(severity(Warning), help("write it as a float (`{n}.0`) if the rounding is fine, or keep it in an `int` slot"))]
+pub struct LossyFloatLiteral {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("this whole number widens to a float")]
+    pub at: SourceSpan,
+    pub n: i64,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("a failed `{call}` is dropped without a trace")]
 #[diagnostic(
     severity(Warning),

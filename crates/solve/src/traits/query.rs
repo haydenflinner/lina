@@ -24,7 +24,24 @@ pub trait Query: Located {
             solver.hint_constructor(expr, &ty);
         }
         let mut found = self.query(solver)?.normalized(solver);
+        if self.contract_expr().is_some_and(|e| solver.widened.contains(&e.id())) {
+            found = Ty::Float;
+        }
         let mut ty = ty.normalized(solver);
+        // an `int` filling a `float` slot widens to it: one rule for every typed sink
+        // (annotation, field, element, argument, return). A float never narrows.
+        // r[impl lina.num.widen]
+        if let Some(expr) = self.contract_expr()
+            && matches!(found, Ty::Int)
+            && match &ty {
+                Ty::Float => true,
+                Ty::Option(inner) => matches!(**inner, Ty::Float),
+                _ => false,
+            }
+        {
+            solver.widen_int(expr)?;
+            found = Ty::Float;
+        }
         Unification::unify(&mut found, &mut ty, solver)
             .and_then(|v| v.commit(solver))
             .map_err(|e| e.into_type_mismatch(solver, self.location()))?;

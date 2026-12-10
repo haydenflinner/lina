@@ -206,6 +206,7 @@ pub(crate) struct ProbeSnapshot {
     bound_obligations_len: usize,
     assoc_pending_len: usize,
     int_as_float: FxHashSet<NodeId>,
+    widened: FxHashSet<NodeId>,
     dec_literals: FxHashSet<NodeId>,
     record_hints: FxHashMap<NodeId, Ty>,
     constructor_hints: FxHashMap<NodeId, Ty>,
@@ -533,6 +534,9 @@ pub struct Solver {
     /// Int literals (and their `-`/`+`/`(…)` wrappers) that fill a `float`
     /// slot: each types, folds and runs as a float (r[impl lina.num.literal]).
     pub(crate) int_as_float: FxHashSet<NodeId>,
+    /// `int` expressions that fill a `float` slot: each has a `.to_float()` rewrite and reads
+    /// as `float` from then on (r[impl lina.num.widen]).
+    pub(crate) widened: FxHashSet<NodeId>,
     /// Numeric literals that are `dec`, exact: in a `dec` slot, or beside a
     /// `dec` in arithmetic or a comparison (r[impl lina.dec.literal]).
     pub(crate) dec_literals: FxHashSet<NodeId>,
@@ -846,6 +850,7 @@ impl Solver {
             atoms: Default::default(),
             field_annotations: FxHashMap::default(),
             int_as_float: FxHashSet::default(),
+            widened: FxHashSet::default(),
             dec_literals: FxHashSet::default(),
             dec_texts: FxHashMap::default(),
             ctor_slots: FxHashMap::default(),
@@ -4039,6 +4044,7 @@ impl Solver {
             bound_obligations_len: self.bound_obligations.len(),
             assoc_pending_len: self.assoc_pending.len(),
             int_as_float: self.int_as_float.clone(),
+            widened: self.widened.clone(),
             dec_literals: self.dec_literals.clone(),
             record_hints: self.record_hints.clone(),
             constructor_hints: self.constructor_hints.clone(),
@@ -4051,6 +4057,11 @@ impl Solver {
         self.bound_obligations.truncate(snap.bound_obligations_len);
         self.assoc_pending.truncate(snap.assoc_pending_len);
         self.int_as_float = snap.int_as_float;
+        // a widening the failed probe made takes its rewrite with it
+        for id in self.widened.difference(&snap.widened).copied().collect::<Vec<_>>() {
+            self.rewrites.shift_remove(&id);
+        }
+        self.widened = snap.widened;
         self.dec_literals = snap.dec_literals;
         self.record_hints = snap.record_hints;
         self.constructor_hints = snap.constructor_hints;
@@ -5094,7 +5105,15 @@ impl Solver {
                 right,
                 else_branch,
             }) => {
-                let vid = self.node_vid(right.id());
+                // a `float` annotation gets its own var, not the rhs node's: an `int` rhs
+                // then reaches `fulfill_ty` whole and widens (r[impl lina.num.widen])
+                let float_slot = annotation.as_ref().is_some_and(|a| {
+                    matches!(
+                        a,
+                        Annotation::Kw(parse::lex::TyKw::Float)
+                    ) || matches!(a, Annotation::Option(inner) if matches!(inner.as_ref(), Annotation::Kw(parse::lex::TyKw::Float)))
+                }) && !is_int_literal(right);
+                let vid = if float_slot { self.vid() } else { self.node_vid(right.id()) };
                 let mut ty = Ty::Vid(vid);
 
                 if let Some(annotation) = &annotation {
@@ -5599,12 +5618,56 @@ impl Solver {
         Ok(())
     }
 
+    /// An `int` expression that fills a `float` slot: it means `expr.to_float()`. The rewrite
+    /// wraps a fresh copy of the expr (or the expr it already rewrites to), so lowering the
+    /// rewrite never meets the original node again.
+    // r[impl lina.num.widen]
+    pub(crate) fn widen_int(&mut self, expr: &Expr) -> Result<()> {
+        if self.int_as_float.contains(&expr.id()) || self.widened.contains(&expr.id()) {
+            return Ok(());
+        }
+        let at = expr.location();
+        let inner = match self.rewrites.get(&expr.id()) {
+            Some(r) => r.clone(),
+            None => Expr::new(expr.kind().clone(), at),
+        };
+        let call = Expr::new(
+            ExprKind::Call(parse::Call {
+                left: Expr::new(
+                    ExprKind::Access(parse::Access::Dot {
+                        left: inner,
+                        right: Expr::new(ExprKind::Ident(Ident::new("to_float", at)), at),
+                        kind: parse::AccessKind::Direct,
+                    }),
+                    at,
+                ),
+                arguments: vec![],
+            }),
+            at,
+        );
+        call.query(self)?;
+        self.rewrites.insert(expr.id(), call);
+        self.widened.insert(expr.id());
+        Ok(())
+    }
+
     /// `3`, `-1` or `(2)` filling a `float` slot is that float: mark the
     /// literal and its wrappers. An `int` variable is never widened.
     // r[impl lina.num.literal]
     pub(crate) fn float_literal(&mut self, expr: &Expr) {
         match expr.kind() {
-            ExprKind::Literal(Literal::Int(_)) => {
+            ExprKind::Literal(Literal::Int(n)) => {
+                // past 2^53 a float cannot hold every whole number: say so
+                if n.unsigned_abs() > 1u64 << 53 && self.int_as_float.insert(expr.id()) {
+                    self.warnings.push(std::rc::Rc::new(
+                        crate::errors::LossyFloatLiteral {
+                            src: self.src(expr.location()),
+                            at: expr.location().into(),
+                            n: *n,
+                        }
+                        .into(),
+                    ));
+                }
                 self.int_as_float.insert(expr.id());
             }
             ExprKind::Unary(u)

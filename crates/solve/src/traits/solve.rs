@@ -1910,6 +1910,49 @@ fn bare_variant_slot(solver: &Solver, id: NodeId, name: &str) -> Option<AdtId> {
 }
 
 fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+    // `n.sqrt()` on an `int`: `int` has no `sqrt`, `float` does, so the receiver widens --
+    // `n.to_float().sqrt()` (r[impl lina.num.widen])
+    if let ExprKind::Access(Access::Dot { left, right, kind: AccessKind::Direct }) = this.left.kind()
+        && let Some(name) = right.as_ident()
+        && let (Some(int), Some(float)) =
+            (solver.builtin_adt(&Ty::Int), solver.builtin_adt(&Ty::Float))
+        && !solver.adts[int].impls.contains_key(&name.lexeme)
+        && solver.adts[float].impls.contains_key(&name.lexeme)
+        && matches!(left.query(solver)?.normalized(solver), Ty::Int)
+    {
+        let at = location;
+        let receiver = Expr::new(
+            ExprKind::Call(Call {
+                left: Expr::new(
+                    ExprKind::Access(Access::Dot {
+                        left: left.clone(),
+                        right: Expr::new(ExprKind::Ident(Ident::new("to_float", at)), at),
+                        kind: AccessKind::Direct,
+                    }),
+                    at,
+                ),
+                arguments: vec![],
+            }),
+            at,
+        );
+        let rewritten = Expr::new(
+            ExprKind::Call(Call {
+                left: Expr::new(
+                    ExprKind::Access(Access::Dot {
+                        left: receiver,
+                        right: right.clone(),
+                        kind: AccessKind::Direct,
+                    }),
+                    at,
+                ),
+                arguments: this.arguments.clone(),
+            }),
+            at,
+        );
+        let ty = rewritten.query(solver)?;
+        solver.rewrites.insert(id, rewritten);
+        return Ok(ty);
+    }
     // `Note(s)` where enum `Op` is expected: `Op::Note(s)`, the arguments
     // as the variant's payload (r[impl lina.enum.bare])
     if let Some(ident) = this.left.as_ident()
@@ -5329,9 +5372,31 @@ impl Solve for In {
 
 impl Solve for Literal {
     fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        fn is_int_lit(e: &Expr) -> bool {
+            matches!(e.kind(), ExprKind::Literal(Literal::Int(_)))
+        }
         fn assemble(exprs: Vec<&Expr>, solver: &mut Solver) -> Result<Ty> {
             let ty = if let Some(expr) = exprs.first() {
                 let mut first_ty = expr.query(solver)?;
+                // `[i, 2.0]`: a list of ints and floats is a `[float]`, its ints widened
+                // (r[impl lina.num.widen])
+                let mut kinds = Vec::with_capacity(exprs.len());
+                for e in &exprs {
+                    kinds.push(e.query(solver)?.normalized(solver));
+                }
+                if kinds.iter().any(|t| matches!(t, Ty::Float))
+                    && kinds.iter().all(|t| matches!(t, Ty::Float | Ty::Int))
+                    && kinds.iter().any(|t| matches!(t, Ty::Int))
+                {
+                    for (e, t) in exprs.iter().zip(&kinds) {
+                        if matches!(t, Ty::Int) && !is_int_lit(e) {
+                            solver.widen_int(e)?;
+                        } else if matches!(t, Ty::Int) {
+                            solver.float_literal(e);
+                        }
+                    }
+                    return Ok(Ty::Float);
+                }
                 for expr in exprs.iter().skip(1) {
                     // an error *inside* the element is real -- only a failure to unify the
                     // element's type with the accumulated one may fall back to coercion
@@ -5382,6 +5447,13 @@ impl Solve for Literal {
             solver.hint_constructor(v, want);
             let mut found = v.query(solver)?.normalized(solver);
             let mut want = want.clone().normalized(solver);
+            // an `int` entry in a `[float]` slot widens (r[impl lina.num.widen])
+            if (matches!(found, Ty::Int) && matches!(want, Ty::Float))
+                || solver.widened.contains(&v.id())
+            {
+                solver.widen_int(v)?;
+                found = Ty::Float;
+            }
             Unification::unify(&mut found, &mut want, solver)
                 .and_then(|s| s.commit(solver))
                 .map_err(|e| e.into_type_mismatch(solver, v.location()))

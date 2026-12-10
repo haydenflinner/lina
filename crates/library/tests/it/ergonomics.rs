@@ -176,3 +176,50 @@ test_run!(
     r#"load("{\"x\":2}")!.x"# => "2",
     r#"(load("nope") absolve |_| P { x: -1 }).x"# => "-1",
 );
+
+// ── int → float widening at every typed sink ──────────────────────────────
+
+// r[verify lina.num.widen]
+test_run!(
+    int_widens_at_every_sink,
+    "struct P { x: float }
+     fn ret(i: int) -> float { i }
+     fn take(x: float) -> float { x * 2.0 }
+     let n = 3;",
+    "{ let x: float = n; x }" => "3.0",
+    "P { x: n }.x" => "3.0",
+    "{ let xs: [float] = [n, 2.0]; xs }" => "[3.0, 2.0]",
+    "[n, 2.5]" => "[3.0, 2.5]",
+    "ret(4)" => "4.0",
+    "take(n)" => "6.0",
+    "{ let o: float? = n; o }" => "3.0",
+    "{ let ys: [float] = []; ys.push(n); ys }" => "[3.0]",
+    "{ let x: float = n * 2; x }" => "6.0",
+);
+
+// a method `int` lacks and `float` has widens the receiver; one `int` has stays
+// r[verify lina.num.widen]
+test_run!(
+    int_receiver_widens_for_float_methods,
+    "let n = 16;",
+    "n.sqrt()" => "4.0",
+    "(0).sin()" => "0.0",
+    "n.abs()" => "16",
+    "(-2).abs()" => "2",
+);
+
+// a float never narrows to an int
+// r[verify lina.num.widen]
+test_fail!(
+    float_never_narrows,
+    "let x: int = 1.5;",
+    "fn f(x: float) -> int { x }",
+    "struct Q { n: int }\nlet q = Q { n: 2.0 };",
+);
+
+// r[verify lina.num.widen]
+#[test]
+fn big_literal_in_float_slot_warns() {
+    assert_eq!(warnings_matching("let x: float = 9007199254740993;", "past 2^53"), 1);
+    assert_eq!(warnings_matching("let x: float = 9007199254740992;", "past 2^53"), 0);
+}

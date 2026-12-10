@@ -28,9 +28,12 @@ test_run!(
     "{ let n: int = 3; n }" => "3",
 );
 
-// r[verify lina.num.literal]
-test_fail!(
-    an_int_variable_is_not_widened,
-    "let n = 3; let f: float = n;",
-    "fn g(x: float) -> float { x } let n = 2; g(n);",
+// an int variable in a float slot widens too, since the ergonomics wave
+// (`lina.num.widen`); the literal rule above stays the compile-time fold
+// r[verify lina.num.widen]
+test_run!(
+    an_int_variable_widens,
+    "fn g(x: float) -> float { x }",
+    "{ let n = 3; let f: float = n; f }" => "3.0",
+    "{ let n = 2; g(n) }" => "2.0",
 );
