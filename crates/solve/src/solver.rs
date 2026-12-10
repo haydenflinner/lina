@@ -463,6 +463,10 @@ pub struct Solver {
     /// (see `load::set_data_resolver` and `frames::data_source_call`).
     /// `None` leaves `data` frames opaque rather than erroring.
     pub(crate) data_resolver: Option<crate::DataResolver>,
+    /// This solve cut a file at `use "kit" as k;` module regions
+    /// (`Ast::split_module_pages`): the foreign-prefix checkpoint assumes one
+    /// ast per file, so it stands down.
+    pub(crate) module_pages: bool,
     /// Unit dims of `25kW`-style literals, merged from every solved ast (`NodeId`s are
     /// globally unique, so one map is collision-free).
     pub(crate) ast_quantities: FxHashMap<NodeId, shared::units::Dim>,
@@ -832,6 +836,7 @@ impl Solver {
             group_schemas: FxHashMap::default(),
             group_decs: FxHashMap::default(),
             data_resolver: None,
+            module_pages: false,
             ast_quantities: FxHashMap::default(),
             exact_literals: Default::default(),
             region_blocks: FxHashMap::default(),
@@ -1160,7 +1165,19 @@ impl Solver {
     }
 
     pub fn solve_all<'a>(&mut self, asts: impl IntoIterator<Item = &'a Ast>) -> Result<()> {
-        let asts: Vec<_> = asts.into_iter().collect();
+        let asts: Vec<&Ast> = asts.into_iter().collect();
+        // a spliced page's `use "kit" as k;` regions solve as modules: each
+        // file cut at them (`Ast::split_module_pages`, r[impl lina.use.page.as])
+        let pieces: Vec<Option<Vec<Ast>>> = asts.iter().map(|a| a.split_module_pages()).collect();
+        self.module_pages = pieces.iter().any(Option::is_some);
+        let asts: Vec<&Ast> = asts
+            .iter()
+            .zip(&pieces)
+            .flat_map(|(a, p)| match p {
+                Some(v) => v.iter().collect::<Vec<_>>(),
+                None => vec![*a],
+            })
+            .collect();
         // `MIMAS_SOLVE_TIMING=1` prints each phase's time to stderr — a
         // probe for "where does a solve go", costing nothing when unset.
         let timing = std::env::var_os("LINA_SOLVE_TIMING").or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING")).is_some();

@@ -263,6 +263,78 @@ impl Ast {
         marks
     }
 
+    /// The module page regions of a spliced source, cut out: a named
+    /// `//# page:` region whose first own statement is `module k;` (the
+    /// splice writes one at the start of a kit's first line for
+    /// `use "kit" as k;`). `None` when the file has none. Otherwise the
+    /// file's statements as asts in source order: each module region alone
+    /// (so `module_name` answers `k` for it), and the runs between them as
+    /// plain asts, the first keeping the prelude. Every piece shares this
+    /// file's source, id and node ids, so spans, diagnostics and the
+    /// solver's node-keyed answers stay as they were.
+    // r[impl lina.use.page.as]
+    pub fn split_module_pages(&self) -> Option<Vec<Ast>> {
+        let src: &str = self.src.inner();
+        if !src.contains(crate::lex::PAGE_MARK) || !src.contains("module") {
+            return None;
+        }
+        let marks = self.page_marks();
+        let own = self.own_stmts();
+        let region = |s: &Stmt| {
+            marks
+                .partition_point(|(m, _)| *m <= s.span().start())
+                .saturating_sub(1)
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut modules = std::collections::HashSet::new();
+        for s in own {
+            let r = region(s);
+            if seen.insert(r) && matches!(s.kind(), StmtKind::Module(_)) && !marks[r].1.is_empty() {
+                modules.insert(r);
+            }
+        }
+        if modules.is_empty() {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut cur: Vec<Stmt> = self.stmts[..self.prelude.min(self.stmts.len())].to_vec();
+        let mut cur_prelude = cur.len();
+        let mut cur_module: Option<usize> = None;
+        for s in own {
+            let r = region(s);
+            let want = modules.contains(&r).then_some(r);
+            if want != cur_module {
+                if !cur.is_empty() {
+                    out.push(self.piece(std::mem::take(&mut cur), cur_prelude));
+                }
+                cur_prelude = 0;
+                cur_module = want;
+            }
+            cur.push(s.clone());
+        }
+        if !cur.is_empty() {
+            out.push(self.piece(cur, cur_prelude));
+        }
+        Some(out)
+    }
+
+    /// This file with only `stmts` (the first `prelude` of them the
+    /// prelude's), for [`Self::split_module_pages`].
+    fn piece(&self, stmts: Vec<Stmt>, prelude: usize) -> Ast {
+        Ast {
+            name: self.name.clone(),
+            src: self.src.clone(),
+            stmts,
+            prelude,
+            docs: self.docs.clone(),
+            quantities: self.quantities.clone(),
+            quantity_units: self.quantity_units.clone(),
+            exact_literals: self.exact_literals.clone(),
+            directions: self.directions.clone(),
+            region_blocks: self.region_blocks.clone(),
+        }
+    }
+
     pub fn module_name(&self) -> Result<Option<String>> {
         // the prelude rides ahead of the file — a `module` decl is legal
         // first among the file's own statements, not first overall.

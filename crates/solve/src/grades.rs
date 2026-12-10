@@ -1013,7 +1013,8 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
                 .or_insert(Fx::empty()) |= fx;
             solver.script_segments.push((name.clone(), site, fx));
         }
-        solver.script_effects.insert(name.clone(), file_fx);
+        // a file cut at module pages reports once, the union of its pieces
+        *solver.script_effects.entry(name.clone()).or_insert(Fx::empty()) |= file_fx;
 
         // r[impl lina.use.page.grant-check] a region's own code is every
         // item it declares, not only its top level: each fn's inferred set

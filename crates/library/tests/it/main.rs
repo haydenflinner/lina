@@ -29,6 +29,7 @@ mod dict;
 mod display;
 mod doc_examples;
 mod effects;
+mod ergo_finish;
 mod ergonomics;
 mod group;
 mod hkt;

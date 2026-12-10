@@ -6686,9 +6686,22 @@ fn derived_enum_call(call: &Call, at: Location, solver: &mut Solver) -> Result<O
         ExprKind::Access(Access::DoubleColon { left, right })
             if right.lexeme == "parse" && call.arguments.len() == 1 && call.arguments[0].name.is_none() =>
         {
-            let Some(head) = left.as_ident() else { return Ok(None) };
-            let Some(dec) = solver.ribs.resolve(head) else { return Ok(None) };
-            let DecKind::Adt(aid) = solver.decs[dec].kind else { return Ok(None) };
+            let aid = match left.as_ident() {
+                Some(head) => {
+                    let Some(dec) = solver.ribs.resolve(head) else { return Ok(None) };
+                    let DecKind::Adt(aid) = solver.decs[dec].kind else { return Ok(None) };
+                    aid
+                }
+                // `k::Kind::parse(s)`: an enum reached through a module path
+                // (a page's `use "kit" as k;`, r[impl lina.use.page.as])
+                None if matches!(left.kind(), ExprKind::Access(Access::DoubleColon { .. })) => {
+                    match solver.resolve_path_head(left) {
+                        Ok(Ty::Adt(aid, _) | Ty::Identity(aid, _)) => aid,
+                        _ => return Ok(None),
+                    }
+                }
+                None => return Ok(None),
+            };
             Ok(solver.derive_enum_parse(aid, left, &call.arguments[0].value, at))
         }
         ExprKind::Access(Access::Dot { left, right, kind: AccessKind::Direct })

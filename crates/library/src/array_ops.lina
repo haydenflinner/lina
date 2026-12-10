@@ -185,3 +185,50 @@ fn __min_cmp<T>(xs: [T], cmp: (T, T) -> int) -> T? {
     for x in xs { if cmp(x, best) < 0 { best = x; } }
     best
 }
+
+// Enum-typed data-card columns (`state: Status`, `state: Status?` in a data
+// card's header). The page's data-card code calls these with the column's
+// cells and the enum's derived `parse`; `at` names the card and the column
+// for the error. Rows count from 1, the first row under the header.
+// r[impl data.table.enum]
+
+/// Each cell of a `Status` column as a `Status`. A blank cell or a cell
+/// `parse` does not know raises with the column and row.
+fn enum_column<E>(cells: [str?], parse: (str) -> E?, at: str) -> [E]! {
+    let out: [E] = [];
+    let row = 0;
+    for cell in cells {
+        row += 1;
+        let text = (cell ?? "").trim();
+        if text == "" {
+            raise f"{at}, row {row}: the cell is blank; declare the column with `?` to allow blank cells";
+        }
+        let v = parse(text);
+        if v == null {
+            raise f"{at}, row {row}: \"{text}\" is not one of its names";
+        }
+        out.push(v!);
+    }
+    out
+}
+
+/// Each cell of a `Status?` column: a blank cell is `null`, any other cell
+/// must parse, so a misspelling raises instead of reading as blank.
+fn enum_column_opt<E>(cells: [str?], parse: (str) -> E?, at: str) -> [E?]! {
+    let out: [E?] = [];
+    let row = 0;
+    for cell in cells {
+        row += 1;
+        let text = (cell ?? "").trim();
+        if text == "" {
+            out.push(null);
+        } else {
+            let v = parse(text);
+            if v == null {
+                raise f"{at}, row {row}: \"{text}\" is not one of its names";
+            }
+            out.push(v);
+        }
+    }
+    out
+}

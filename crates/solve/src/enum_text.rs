@@ -130,10 +130,29 @@ impl Solver {
             return None;
         }
         let texts = self.unit_enum_texts(aid)?;
-        let head = Expr::new(ExprKind::Ident(Ident::new(self.adts[aid].name.clone(), at)), at);
-        let resolves = matches!(self.resolve_path_head(&head), Ok(Ty::Adt(a, _) | Ty::Identity(a, _)) if a == aid);
-        if !resolves {
-            return None;
+        let name = self.adts[aid].name.clone();
+        let mut head = Expr::new(ExprKind::Ident(Ident::new(name.clone(), at)), at);
+        let resolves = |s: &mut Self, head: &Expr| {
+            matches!(s.resolve_path_head(head), Ok(Ty::Adt(a, _) | Ty::Identity(a, _)) if a == aid)
+        };
+        if !resolves(self, &head) {
+            // an enum of a module (`use "kit" as k;` on a page, or `module k;`
+            // in a file): name it through its module, `k::Kind`
+            // (r[impl lina.use.page.as])
+            let module = self.decs.iter().find_map(|(_, d)| match d.kind {
+                DecKind::Adt(a) if a == aid => Some(d.module),
+                _ => None,
+            })?;
+            let module_name = self.adts.get(module).map(|m| m.name.clone())?;
+            let module_name = module_name
+                .strip_prefix("<module:")
+                .and_then(|n| n.strip_suffix('>'))
+                .map_or(module_name.clone(), str::to_string);
+            let left = Expr::new(ExprKind::Ident(Ident::new(module_name, at)), at);
+            head = Expr::new(Access::DoubleColon { left, right: Ident::new(name, at) }.into(), at);
+            if !resolves(self, &head) {
+                return None;
+            }
         }
         let cases = texts
             .into_iter()

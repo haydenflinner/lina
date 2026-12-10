@@ -30,6 +30,23 @@ thread_local! {
     static GLYPHS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
 }
 
+thread_local! {
+    /// On inside [`keep_spreads`]: a list literal's `...xs` stays the
+    /// `__spread(xs)` call tsgen ejects as `...xs`.
+    static KEEP_SPREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with list spreads kept as written: `[a, ...xs]` parses to a
+/// list literal holding a `__spread(xs)` call, the shape tsgen ejects as
+/// `[a, ...xs]`. Outside it (the VM's parse) the parser lowers the literal
+/// to list concatenation (r[impl lina.list.spread]).
+pub fn keep_spreads<T>(f: impl FnOnce() -> T) -> T {
+    let before = KEEP_SPREADS.with(|k| k.replace(true));
+    let out = f();
+    KEEP_SPREADS.with(|k| k.set(before));
+    out
+}
+
 /// The function a page-declared infix glyph names, if `glyph` is one.
 fn user_glyph(glyph: &str) -> Option<String> {
     GLYPHS.with(|g| g.borrow().get(glyph).cloned())
@@ -4268,6 +4285,51 @@ impl<'s> Parser<'s> {
         binding
     }
 
+    /// `...xs` inside a list literal: the `__spread(xs)` call it parses to.
+    fn is_spread(e: &Expr) -> bool {
+        matches!(e.kind(), ExprKind::Call(c)
+            if c.arguments.len() == 1
+                && matches!(c.left.kind(), ExprKind::Ident(i) if i.lexeme == "__spread"))
+    }
+
+    /// `[a, ...xs, ...ys, b]` as list concatenation, `[a] + xs + ys + [b]`:
+    /// runs of plain items stay list literals and each spread joins as its
+    /// list. A literal that opens with a spread copies it first
+    /// (`[...xs, b]` is `xs.copy() + [b]`), so the result never aliases
+    /// `xs` and `[] + xs` (which pushes `xs` as one item) never appears.
+    // r[impl lina.list.spread]
+    fn lower_spreads(&mut self, elements: Vec<Expr>, start: usize) -> Expr {
+        let mut parts: Vec<Expr> = Vec::new();
+        let mut run: Vec<Expr> = Vec::new();
+        for e in elements {
+            if Self::is_spread(&e) {
+                if !run.is_empty() {
+                    let lit = self.new_expr(Literal::Array(std::mem::take(&mut run)), start);
+                    parts.push(lit);
+                }
+                let ExprKind::Call(c) = e.kind() else { unreachable!() };
+                let inner = c.arguments[0].value.clone();
+                if parts.is_empty() {
+                    parts.push(self.method_call(inner, "copy", start));
+                } else {
+                    parts.push(inner);
+                }
+            } else {
+                run.push(e);
+            }
+        }
+        if !run.is_empty() {
+            let lit = self.new_expr(Literal::Array(run), start);
+            parts.push(lit);
+        }
+        let mut parts = parts.into_iter();
+        let mut acc = parts.next().expect("a spread literal has a part");
+        for p in parts {
+            acc = self.new_expr(Evaluation::new(acc, EvaluationOp::Plus, p), start);
+        }
+        self.new_expr(Grouping::new(acc), start)
+    }
+
     fn generator_call(&self, name: &str, values: Vec<Expr>, start: usize) -> Expr {
         self.new_expr(
             Call::new(
@@ -5582,6 +5644,10 @@ impl<'s> Parser<'s> {
                 // Re-spanned now that the `]` is behind the cursor.
                 let comp = elements.into_iter().next().unwrap();
                 self.new_expr(comp.into_kind(), start)
+            } else if !KEEP_SPREADS.with(std::cell::Cell::get)
+                && elements.iter().any(Self::is_spread)
+            {
+                self.lower_spreads(elements, start)
             } else {
                 self.new_expr(Literal::Array(elements), start)
             };

@@ -252,6 +252,9 @@ pub(crate) fn plan(ast: &Ast, solver: &Solver) -> Option<ForeignCheckpoint> {
     if solver.data_resolver.is_some() {
         return refuse("data-resolver");
     }
+    if solver.module_pages {
+        return refuse("module-page");
+    }
     let Some(library_fingerprint) = solver.library_fingerprint else {
         return refuse("unprepared-solver");
     };
