@@ -19,7 +19,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         m.add_adt::<ExitStatus>();
         m.add_adt::<Child>();
         m.add_adt::<ProcEvent>();
+        m.add_adt::<Output>();
         m.add(run);
+        m.add(output);
         m.add(run_attached);
         m.add(spawn);
         m.add(poll_events);
@@ -78,6 +80,17 @@ impl Default for SpawnOpts {
 pub struct ExitStatus {
     pub code: Option<i64>,
     pub signal: Option<String>,
+}
+
+/// What a finished program left behind: its exit code and everything it wrote.
+///
+/// Returned by [`output`], which never raises on a non-zero exit. `code` is `-1` when a signal
+/// killed the program.
+#[derive(Debug, Clone, LinaStruct)]
+pub struct Output {
+    pub code: i64,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 /// Handle to a running (or recently exited) child process created by [`spawn`].
@@ -427,6 +440,50 @@ fn run<'gc>(
         String::from_utf8(output.stdout).map_err(|e| format!("non-utf8 stdout: {e}"))
     };
 
+    inner().into()
+}
+
+/// Runs the program `cmd` with `args`, waits for it to finish, and returns its exit code and
+/// both output streams as an [`Output`]. Unlike [`run`], a non-zero exit is not an error: the
+/// call raises only when the program cannot be started (or `stdin` cannot be written). Invalid
+/// UTF-8 in either stream is replaced, never raised. Optional `opts` sets `cwd` and `env`.
+// r[impl lina.std.process.output]
+#[native]
+#[effects(io)]
+fn output<'gc>(
+    cmd: &str,
+    args: Vec<&str>,
+    stdin: Option<&str>,
+    opts: Option<SpawnOpts>,
+) -> Raisable<Output> {
+    let inner = || -> Result<Output, String> {
+        let mut command = std::process::Command::new(cmd);
+        command.args(args);
+        if let Some(ref o) = opts {
+            apply_common_opts(&mut command, o);
+        }
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+        let mut child = command.spawn().map_err(|e| format!("spawn {cmd:?}: {e}"))?;
+        if let Some(input) = stdin {
+            let mut sin = child
+                .stdin
+                .take()
+                .expect("stdin pipe requested but missing");
+            // A program that exits without reading its input closes the pipe; that is its
+            // business, not a spawn failure.
+            let _ = sin.write_all(input.as_bytes());
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("wait_with_output: {e}"))?;
+        Ok(Output {
+            code: out.status.code().map(i64::from).unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    };
     inner().into()
 }
 
