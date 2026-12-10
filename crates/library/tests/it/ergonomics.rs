@@ -63,3 +63,34 @@ test_run!(
     r#"process::output("cat", [], "piped")!.stdout"# => r#""piped""#,
     r#"(process::output("definitely-not-a-binary-xyz", []) absolve |_| process::Output { code: -9, stdout: "", stderr: "" }).code"# => "-9",
 );
+
+// ── a failed write dropped by `absolve |_| {}` warns ──────────────────────
+
+fn warnings_matching(src: &str, needle: &str) -> usize {
+    let audit = vm::Vm::audit_files(&[("main", src)], library::std).unwrap();
+    audit.warnings.iter().filter(|w| w.to_string().contains(needle)).count()
+}
+
+// r[verify lina.lint.dropped-write]
+#[test]
+fn dropped_write_warns() {
+    let src = r#"use std::fs;
+        fs::write("/nonexistent/a", "x") absolve |_| {};
+        fs::write("/nonexistent/a", "x") absolve |_| ();
+        fs::make_dir("/nonexistent/b") absolve |_| {};
+        fs::remove("/nonexistent/c") absolve |_| {};"#;
+    assert_eq!(warnings_matching(src, "dropped without a trace"), 4);
+}
+
+// a named binding says the drop is on purpose; reads and handlers that do
+// something stay quiet
+// r[verify lina.lint.dropped-write]
+#[test]
+fn dropped_write_opt_outs_stay_quiet() {
+    let src = r#"use std::fs;
+        fs::write("/nonexistent/a", "x") absolve |_why| {};
+        fs::write("/nonexistent/a", "x") absolve |e| warn(e);
+        let s = fs::read("/nonexistent/c") absolve |_| "";
+        print(s);"#;
+    assert_eq!(warnings_matching(src, "dropped without a trace"), 0);
+}

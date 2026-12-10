@@ -2276,6 +2276,50 @@ impl<'a> Pass<'a> {
         ) = saved;
     }
 
+    /// `fs::write(p, s) absolve |_| {}`: a failed write that leaves no trace. A
+    /// full disk then shows up later as a stale cache, not as an error. Naming
+    /// the binding (`|_why| {}`) says the drop is on purpose and quiets this.
+    // r[impl lina.lint.dropped-write]
+    fn lint_dropped_write(&mut self, a: &parse::Absolve) {
+        const WRITES: &[&str] = &[
+            "write", "write_bytes", "append", "make_dir", "remove", "remove_dir", "rename",
+            "copy",
+        ];
+        let ExprKind::Closure(c) = a.handler.kind() else {
+            return;
+        };
+        let bare = match c.parameters.as_slice() {
+            [] => true,
+            [b] => b.left.as_ident().is_some_and(|i| i.lexeme == "_"),
+            _ => false,
+        };
+        let unit = match c.body.kind() {
+            ExprKind::Literal(parse::Literal::Unit) => true,
+            ExprKind::Block(b) => b.body.is_empty() && b.yielded_expr.is_none(),
+            _ => false,
+        };
+        if !bare || !unit {
+            return;
+        }
+        let ExprKind::Call(call) = a.left.kind() else {
+            return;
+        };
+        let ExprKind::Access(parse::Access::DoubleColon { left, right }) = call.left.kind() else {
+            return;
+        };
+        if left.as_ident().is_some_and(|m| m.lexeme == "fs") && WRITES.contains(&right.lexeme.as_str())
+        {
+            self.warnings.push(
+                crate::errors::DroppedWrite {
+                    src: self.solver.src(a.handler.location()),
+                    at: a.handler.location().into(),
+                    call: format!("fs::{}", right.lexeme),
+                }
+                .into(),
+            );
+        }
+    }
+
     fn function(&mut self, f: &'a Function) {
         // `and`/`or`/`not` are operator words unless the source declares a
         // fn by that name (the lexer's pre-scan) -- allowed, but said
@@ -2351,6 +2395,7 @@ impl<'a> Pass<'a> {
             ExprKind::Unwrap(u) => self.expr(&u.expr),
             ExprKind::Propagate(d) => self.expr(&d.expr),
             ExprKind::Absolve(a) => {
+                self.lint_dropped_write(a);
                 self.expr(&a.left);
                 let pre = self.flow.clone();
                 self.flow = pre.fork();

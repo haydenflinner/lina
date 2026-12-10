@@ -1788,6 +1788,20 @@ pub struct UnusedBinding {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("a failed `{call}` is dropped without a trace")]
+#[diagnostic(
+    severity(Warning),
+    help("pass the failure on with `?`, report it (`absolve |e| warn(e)`), or name the binding (`absolve |_why| {{}}`) to say the drop is on purpose")
+)]
+pub struct DroppedWrite {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("this handler discards the error")]
+    pub at: SourceSpan,
+    pub call: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("unused parameter `{name}`")]
 #[diagnostic(
     severity(Warning),
