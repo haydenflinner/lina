@@ -5474,7 +5474,35 @@ impl<'s> Parser<'s> {
                         });
                         break;
                     };
-                    let expr = interpolation(self, &rest[..end], content_start + at, template);
+                    let body = &rest[..end];
+                    // `{x:.2}`, `{n:>6}`, `{n:,}`: a trailing format spec lowers the hole to
+                    // `__fmt_spec(x, ".2")` (r[impl lina.fstring.spec])
+                    let expr = match crate::fstring_spec_colon(body) {
+                        Some(colon) => {
+                            let value =
+                                interpolation(self, &body[..colon], content_start + at, template);
+                            let loc = value.location();
+                            let spec = Expr::new(
+                                ExprKind::Literal(Literal::String(body[colon + 1..].to_string())),
+                                loc,
+                            );
+                            let callee = Expr::new(
+                                ExprKind::Ident(Ident::new("__fmt_spec", loc)),
+                                loc,
+                            );
+                            Expr::new(
+                                ExprKind::Call(Call {
+                                    left: callee,
+                                    arguments: vec![
+                                        Argument { name: None, value },
+                                        Argument { name: None, value: spec },
+                                    ],
+                                }),
+                                loc,
+                            )
+                        }
+                        None => interpolation(self, body, content_start + at, template),
+                    };
                     parts.push(FStringPart::Expr(expr));
                     at += end + 1;
                 }

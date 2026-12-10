@@ -12,6 +12,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let nid = api.add_method(contains);
     api.mark_intrinsic(nid, api::Intrinsic::In);
     api.add_method(starts_with);
+    api.add_method(pad_start);
+    api.add_method(pad_end);
     api.add_method(ends_with);
     api.add_method(strip_prefix);
     api.add_method(strip_suffix);
@@ -65,6 +67,40 @@ fn len(s: &str) -> usize {
 /// ```
 fn contains(s: &str, needle: &str) -> bool {
     s.contains(needle)
+}
+
+/// `ch` repeated to fill `width - len(s)` characters (`ch` empty counts as a space).
+fn padding(s: &str, width: i64, ch: &str) -> String {
+    let have = s.chars().count() as i64;
+    if width <= have {
+        return String::new();
+    }
+    let unit: Vec<char> = if ch.is_empty() { vec![' '] } else { ch.chars().collect() };
+    (0..(width - have) as usize).map(|i| unit[i % unit.len()]).collect()
+}
+
+#[native]
+/// Returns the string padded on the left with `ch` until it is `width` characters long. A
+/// string already that long comes back unchanged.
+///
+/// ```lina
+/// let a = "5".pad_start(3, "0");  // "005"
+/// let b = "abc".pad_start(2, "0"); // "abc"
+/// ```
+// r[impl lina.str.pad]
+fn pad_start(s: &str, width: i64, ch: &str) -> String {
+    format!("{}{s}", padding(s, width, ch))
+}
+
+#[native]
+/// Returns the string padded on the right with `ch` until it is `width` characters long.
+///
+/// ```lina
+/// let a = "ab".pad_end(4, ".");  // "ab.."
+/// ```
+// r[impl lina.str.pad]
+fn pad_end(s: &str, width: i64, ch: &str) -> String {
+    format!("{s}{}", padding(s, width, ch))
 }
 
 #[native]

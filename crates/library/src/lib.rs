@@ -30,6 +30,7 @@ mod std_lib {
     #[cfg(feature = "dataframe")]
     pub(crate) mod dataframe;
     pub(crate) mod debug;
+    pub(crate) mod fmt;
     pub(crate) mod fs;
     pub(crate) mod group;
     #[cfg(feature = "http")]
@@ -211,6 +212,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     // `path` must install before `fs` and `process` because they reference `FileLock` and `Path`.
     std_lib::path::install(api);
     std_lib::fs::install(api);
+    std_lib::fmt::install(api);
     #[cfg(feature = "http")]
     std_lib::http::install(api);
     std_lib::inference::install(api);

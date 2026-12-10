@@ -279,3 +279,45 @@ test_run!(
     r#"{ let words = ["a", "b", "a"]; let n: {int} = {:}; for w in words { n[w] += 1; } n["a"] }"# => "2",
     r#"{ let m: {int: int} = {:}; m[7] += 10; m[7] }"# => "10",
 );
+
+// ── f-string format specs and string padding ──────────────────────────────
+
+// r[verify lina.fstring.spec]
+test_run!(
+    fstring_format_specs,
+    "use std::fmt;\nlet x = 3.14159;\nlet n = 42;\nlet big = 1234567;",
+    r#"f"{x:.2}""# => r#""3.14""#,
+    r#"f"[{n:>6}]""# => r#""[    42]""#,
+    r#"f"[{n:<6}]""# => r#""[42    ]""#,
+    r#"f"[{n:^6}]""# => r#""[  42  ]""#,
+    r#"f"{n:06}""# => r#""000042""#,
+    r#"f"{-n:05}""# => r#""-0042""#,
+    r#"f"{big:,}""# => r#""1,234,567""#,
+    r#"f"{1234.5:,.2}""# => r#""1,234.50""#,
+    r#"f"{255:x}/{255:X}/{5:b}""# => r#""ff/FF/101""#,
+    r#"f"{0.256:.1%}""# => r#""25.6%""#,
+    r#"f"{n:+}""# => r#""+42""#,
+    r#"f"{n:.1}""# => r#""42.0""#,
+    r#"f"[{"ab":>4}][{"ab":*<4}]""# => r#""[  ab][ab**]""#,
+    r#"fmt::spec(255, "x")"# => r#""ff""#,
+);
+
+// a colon that is not a spec leaves the hole alone
+// r[verify lina.fstring.spec]
+test_run!(
+    fstring_colons_that_are_not_specs,
+    "struct P { a: int }\nenum E { A }\nfn f(a: int) -> int { a }",
+    r#"f"{P { a: 1 }.a}""# => r#""1""#,
+    r#"f"{E::A}""# => r#""E::A""#,
+    r#"f"{[1].map(|x: int| f(x + 1))}""# => r#""[2]""#,
+);
+
+// r[verify lina.str.pad]
+test_run!(
+    str_padding,
+    r#""5".pad_start(3, "0")"# => r#""005""#,
+    r#""abc".pad_start(2, "0")"# => r#""abc""#,
+    r#""ab".pad_end(4, ".")"# => r#""ab..""#,
+    r#""é".pad_start(3, "-")"# => r#""--é""#,
+    r#""x".pad_end(4, "ab")"# => r#""xaba""#,
+);
