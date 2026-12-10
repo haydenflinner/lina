@@ -183,6 +183,13 @@ impl Query for Expr {
                                     self.location(),
                                 );
                             }
+                            // a path a test proved non-null reads as narrowed
+                            // (r[impl lina.union.narrow.path])
+                            if matches!(self.kind(), ExprKind::Access(_))
+                                && let Some(narrowed) = solver.path_narrowed(self)
+                            {
+                                return Ok(narrowed);
+                            }
                             Ok(ty)
                         })
                         .and_then(|ty| {

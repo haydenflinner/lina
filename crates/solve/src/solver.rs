@@ -714,6 +714,7 @@ pub struct Solver {
     pub(crate) is_tests: FxHashMap<NodeId, Vec<AdtId>>,
     pub(crate) is_narrows: FxHashMap<NodeId, crate::unions::IsNarrow>,
     pub(crate) active_narrows: Vec<(DecId, Ty)>,
+    pub(crate) path_narrows: crate::narrow_paths::PathNarrows,
     /// The head type a refutable pattern proves on its scrutinee (`Car` for
     /// `Car { .. }`, `E::V` for that variant path), keyed by the pattern node.
     /// Match solving uses it to narrow a stable scrutinee inside the arm.
@@ -896,6 +897,7 @@ impl Solver {
             is_tests: FxHashMap::default(),
             is_narrows: FxHashMap::default(),
             active_narrows: vec![],
+            path_narrows: Default::default(),
             pat_type_tests: FxHashMap::default(),
             alias_decs: FxHashMap::default(),
             alias_resolving: vec![],
@@ -3754,6 +3756,16 @@ impl Solver {
     /// not a scan of every adt per unify. r[impl lina.multi]
     pub(crate) fn enum_parent(&self, layout: AdtId) -> Option<AdtId> {
         self.adts[layout].enum_of
+    }
+
+    /// Two different variants of one enum (`T::New`, `T::Old`) join to the enum. Narrowing
+    /// makes these meet: `if t is T::New { break u } break t` breaks with a `T::Old`.
+    pub(crate) fn variant_join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let (Ty::Adt(la, args_a), Ty::Adt(lb, _)) = (a.clone().normalized(self), b.clone().normalized(self)) else {
+            return None;
+        };
+        let parent = self.enum_parent(la)?;
+        (self.enum_parent(lb) == Some(parent)).then(|| Ty::Adt(parent, args_a))
     }
 
     /// A dispatch annotation (`x: Ship`, `x: V::Num`, `x: Draw`, `x: int`) →
@@ -7236,6 +7248,8 @@ impl Solver {
             // the `null`/`?` rescue
             ty = if break_ty.clone().fulfill_ty(&mut ty.clone(), self).is_ok() {
                 ty
+            } else if let Some(parent) = self.variant_join(&ty, break_ty) {
+                parent
             } else {
                 Ty::coerce_option(ty, break_ty.clone(), self).ok_or(e)?
             };

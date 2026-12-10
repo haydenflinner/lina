@@ -49,6 +49,7 @@ mod exhaustion;
 pub use exhaustion::missing_patterns;
 mod frames;
 mod lens;
+mod narrow_paths;
 mod load;
 pub mod packages;
 mod pact_params;

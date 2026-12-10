@@ -1765,7 +1765,9 @@ impl Solve for Block {
         solver.hoist_block_consts(&self.body);
         let mut diverged = false;
         for stmt in &self.body {
+            solver.paths_before_stmt(stmt);
             solver.visit_stmt(stmt)?;
+            solver.paths_after_stmt(stmt);
             if let StmtKind::Expr(e) = stmt.kind()
                 && matches!(e.query(solver)?, Ty::Never)
             {
@@ -3321,8 +3323,12 @@ impl Solve for Closure {
 }
 
 impl Solve for Coalescence {
-    fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    fn solve(&self, id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
         let lhs = self.left.query(solver)?.normalized(solver);
+        if let Some(ty) = solver.narrowed_passthrough(id, &self.left, &lhs) {
+            self.right.query(solver)?;
+            return Ok(ty);
+        }
         match lhs {
             Ty::Option(inner) => {
                 let inner = *inner;
@@ -4266,6 +4272,34 @@ fn solve_pow(ev: &Evaluation, id: NodeId, location: Location, solver: &mut Solve
 
 impl Solve for For {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // `for x? in xs { body }` walks the non-null elements: it is
+        // `for e in xs { if let x? = e { body } }` (r[impl lina.for.nullbind])
+        if let PatKind::NullBind(_) = self.binding.kind() {
+            let at = self.binding.location();
+            let elem = Ident::new("__for_elem", at);
+            let body = Expr::new(
+                If {
+                    condition: Expr::new(elem.clone().into(), at),
+                    main_body: self.body.clone(),
+                    else_expr: None,
+                    binding: Some(self.binding.clone()),
+                }
+                .into(),
+                self.body.location(),
+            );
+            let rewritten = Expr::new(
+                For {
+                    binding: Pat::new(PatKind::Ident(elem), at),
+                    iterator: self.iterator.clone(),
+                    body,
+                }
+                .into(),
+                location,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
         // `for r in &xs` iterates element places, not element copies -- the
         // `&` is the same marker an `inout` argument wears, scoped to a
         // loop's own freeze instead of a call's loan.
@@ -4854,7 +4888,7 @@ fn cov_probe_transparent(mut condition: &Expr) -> &Expr {
 /// r[impl lina.union.narrow.null]
 /// Null is not a union member, so this stays separate from `is`: the useful
 /// fact is whether an option's outer null half remains possible.
-fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)> {
+fn null_test_narrow(solver: &mut Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)> {
     let ExprKind::Equality(eq) = condition.kind() else {
         return None;
     };
@@ -4870,13 +4904,20 @@ fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)
         (false, true) => left,
         _ => return None,
     };
-    let ident = value.as_ident()?;
-    let dec = solver.ribs.resolve(ident)?;
-    let stable = matches!(solver.decs[dec].kind, DecKind::Local | DecKind::LoopVar)
-        || ident.lexeme == "self";
-    if !stable {
-        return None;
-    }
+    // a stable path (`p.a`, `d["k"]`) narrows through its synthetic dec
+    // (r[impl lina.union.narrow.path])
+    let dec = match value.as_ident() {
+        Some(ident) => {
+            let dec = solver.ribs.resolve(ident)?;
+            let stable = matches!(solver.decs[dec].kind, DecKind::Local | DecKind::LoopVar)
+                || ident.lexeme == "self";
+            if !stable {
+                return None;
+            }
+            dec
+        }
+        None => solver.path_dec(value)?,
+    };
     let scrut = solver.node_ty(value.id())?.normalized(solver);
     let nonnull = match scrut.clone() {
         Ty::Option(inner) => *inner,
@@ -4891,12 +4932,33 @@ fn null_test_narrow(solver: &Solver, condition: &Expr) -> Option<(DecId, Ty, Ty)
     Some((dec, positive, negative))
 }
 
+/// `k in d` proves `d[k]` holds a value: it narrows the path `d[k]` to the dict's
+/// value type. `k not in d` proves nothing about `d[k]` worth keeping.
+/// r[impl lina.union.narrow.in]
+fn in_test_narrow(solver: &mut Solver, test: &parse::In) -> Option<(DecId, Ty, Ty)> {
+    let Ty::Dict(_, value) = solver.node_ty(test.right.id())?.normalized(solver) else {
+        return None;
+    };
+    let read = Expr::new(
+        ExprKind::Access(Access::Square {
+            left: test.right.clone(),
+            key: test.left.clone(),
+            kind: parse::AccessKind::Direct,
+        }),
+        test.right.location(),
+    );
+    let dec = solver.path_dec(&read)?;
+    let maybe = Ty::Option(value.clone());
+    let value = value.normalized(solver);
+    if test.condition { Some((dec, value, maybe)) } else { Some((dec, maybe, value)) }
+}
+
 /// The narrowing facts a boolean condition proves when it has outcome
 /// `truth`. Composite short-circuit operators are asymmetric: `&&` proves
 /// both sides when true but nothing single-sided when false, while `||`
 /// proves both sides false when false but nothing single-sided when true.
 /// Negation swaps the outcome. r[impl lina.union.narrow]
-fn condition_narrows(solver: &Solver, condition: &Expr, truth: bool) -> Vec<(DecId, Ty)> {
+fn condition_narrows(solver: &mut Solver, condition: &Expr, truth: bool) -> Vec<(DecId, Ty)> {
     let condition = cov_probe_transparent(condition);
     match condition.kind() {
         ExprKind::Grouping(group) => condition_narrows(solver, &group.inner, truth),
@@ -4923,6 +4985,7 @@ fn condition_narrows(solver: &Solver, condition: &Expr, truth: bool) -> Vec<(Dec
                     .get(&condition.id())
                     .map(|n| (n.dec, n.positive.clone(), n.negative.clone())),
                 ExprKind::Equality(_) => null_test_narrow(solver, condition),
+                ExprKind::In(test) => in_test_narrow(solver, test),
                 _ => None,
             };
             narrow
@@ -4952,12 +5015,17 @@ impl Solve for If {
         for (dec, ty) in &positive_narrows {
             solver.active_narrows.push((*dec, ty.clone()));
         }
+        let paths_before = solver.path_keys_snapshot();
         solver.control_flow.enter();
         let positive_ty = self.main_body.query(solver)?;
         let positive = solver.control_flow.exit();
         solver.active_narrows.truncate(positive_narrow_len);
+        // the else arm starts from the paths as they were before the main arm wrote any
+        let paths_after_main = solver.path_keys_swap(paths_before.clone());
 
         // Ensure the branches match, or coercse an option.
+        let positive_never = matches!(positive_ty.clone().normalized(solver), Ty::Never);
+        let mut negative_never = false;
         let (ty, negative) = if let Some(else_expr) = self.else_expr.as_ref() {
             let negative_narrow_len = solver.active_narrows.len();
             for (dec, ty) in &negative_narrows {
@@ -4969,6 +5037,7 @@ impl Solve for If {
             // (otherwise the retry below re-reads a half-solved cache and swallows
             // the error, leaving unresolved nodes for the emitter to panic on)
             let else_ty = else_expr.query(solver)?;
+            negative_never = matches!(else_ty.clone().normalized(solver), Ty::Never);
             let ty = if matches!(positive_ty.clone().normalized(solver), Ty::Never) {
                 else_ty
             } else if let Err(e) = else_expr.fulfill_ty(positive_ty.clone(), solver) {
@@ -4982,6 +5051,8 @@ impl Solve for If {
                     .is_ok()
                 {
                     else_ty
+                } else if let Some(ty) = solver.variant_join(&else_ty, &positive_ty) {
+                    ty
                 } else if let Some(ty) = Ty::coerce_option(else_ty, positive_ty, solver) {
                     ty
                 } else {
@@ -5004,6 +5075,7 @@ impl Solve for If {
             (Ty::Unit, solver.control_flow.push(Flow::Block(vec![])))
         };
 
+        solver.path_keys_join(&paths_before, paths_after_main);
         solver
             .control_flow
             .push(Flow::Potential { positive, negative });
@@ -5012,8 +5084,13 @@ impl Solve for If {
         // rest of this block means execution came through the other branch.
         // This holds with or without an `else`; the join's flow facts say
         // which side can still fall through.
-        let positive_exits = solver.control_flow.quantify(&positive) == Quantification::Universal;
-        let negative_exits = solver.control_flow.quantify(&negative) == Quantification::Universal;
+        // A branch typed `Never` cannot finish either: `break` and `continue` leave the rest of
+        // the loop body to the other branch, as `return` leaves the rest of the function
+        // (r[impl lina.union.narrow.loop-exit]).
+        let positive_exits = solver.control_flow.quantify(&positive) == Quantification::Universal
+            || positive_never;
+        let negative_exits = solver.control_flow.quantify(&negative) == Quantification::Universal
+            || negative_never;
         let carry: &[(DecId, Ty)] = if positive_exits && !negative_exits {
             negative_narrows.as_slice()
         } else if negative_exits && !positive_exits {
@@ -6369,8 +6446,11 @@ impl Solve for Unary {
 }
 
 impl Solve for Unwrap {
-    fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+    fn solve(&self, id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
         let ty = self.expr.query(solver)?;
+        if let Some(ty) = solver.narrowed_passthrough(id, &self.expr, &ty.clone().normalized(solver)) {
+            return Ok(ty);
+        }
         let new_ty = match ty.normalized(solver) {
             Ty::Option(inner) | Ty::Result(inner) => *inner,
             ty => Err(Error::from(InvalidUnwrap {
@@ -6390,6 +6470,9 @@ impl Solve for parse::Propagate {
         // function: `return null` from a `U?` function, the same raise (or a
         // raise saying what was null) from a `U!` one.
         let ty = self.expr.query(solver)?;
+        if let Some(ty) = solver.narrowed_passthrough(id, &self.expr, &ty.clone().normalized(solver)) {
+            return Ok(ty);
+        }
         let (inner, raised) = match ty.normalized(solver) {
             Ty::Option(inner) => (*inner, false),
             Ty::Result(inner) => (*inner, true),
@@ -6547,12 +6630,18 @@ impl Solve for While {
             solver.ribs.push_block();
             pushed_rib = true;
             let header_ty = self.header.query(solver)?;
-            let binding_ty = if let Ty::Option(ty) = header_ty {
-                *ty
+            if let PatKind::NullBind(_) = binding.kind() {
+                // `while let v? = opt`: the `?` pattern does its own unwrapping, as in
+                // `if let v? = opt` (r[impl lina.while.nullbind])
+                solver.solve_match_pat(binding, header_ty, false)?;
             } else {
-                header_ty
-            };
-            solver.solve_pat(binding, binding_ty)?;
+                let binding_ty = if let Ty::Option(ty) = header_ty {
+                    *ty
+                } else {
+                    header_ty
+                };
+                solver.solve_pat(binding, binding_ty)?;
+            }
         } else {
             self.header.fulfill_ty(Ty::Bool, solver)?;
         };

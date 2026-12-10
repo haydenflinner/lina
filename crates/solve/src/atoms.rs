@@ -523,7 +523,7 @@ fn find_all<'a>(root: &'a Expr, keep: &FxHashSet<NodeId>, out: &mut Vec<&'a Expr
 
 /// The direct sub-expressions of `e` that a value or a raise can come
 /// through, statements included.
-fn children(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     fn stmt_exprs<'s>(s: &'s Stmt, out: &mut Vec<&'s Expr>) {
         match s.kind() {
             StmtKind::Let(l) => {

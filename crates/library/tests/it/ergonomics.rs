@@ -321,3 +321,58 @@ test_run!(
     r#""é".pad_start(3, "-")"# => r#""--é""#,
     r#""x".pad_end(4, "ab")"# => r#""xaba""#,
 );
+
+// ── Flow typing: loop exits, stable paths, `in`, `x?` loops ───────────────
+
+// r[verify lina.union.narrow.loop-exit]
+test_run!(
+    narrows_after_continue_and_break,
+    "fn sum(xs: [int?]) -> int { let t = 0; for x in xs { if x == null { continue; } t += x; } t }
+fn upto(xs: [int?]) -> [int] { let out: [int] = []; for x in xs { if x == null { break } out.push(x!) } out }",
+    "sum([1, null, 3])" => "4",
+    "upto([1, 2, null, 4])" => "[1, 2]",
+);
+
+// r[verify lina.union.narrow.path]
+test_run!(
+    narrows_stable_paths,
+    "struct P { a: int?, kids: [P] }
+fn bump(p: P) -> int { if p.a != null { p.a + 1 } else { 0 } }
+fn guard(p: P) -> int { if p.a == null { return -1; } p.a * 10 }
+fn deep(p: P) -> int { if p.kids[0].a != null { p.kids[0].a } else { 0 } }
+fn look(d: {int}, k: str) -> int { if d[k] != null && d[k] > 2 { d[k] } else { 0 } }
+fn old_style(d: {int}, k: str) -> int { if d[k] != null { d[k]! + (d[k] ?? 0) } else { 0 } }",
+    "bump(P { a: 4, kids: [] })" => "5",
+    "guard(P { a: 4, kids: [] })" => "40",
+    "deep(P { a: null, kids: [P { a: 7, kids: [] }] })" => "7",
+    r#"look({"k": 3}, "k")"# => "3",
+    r#"old_style({"k": 3}, "k")"# => "6",
+);
+
+// r[verify lina.union.narrow.in]
+test_run!(
+    in_narrows_the_index,
+    "fn get(d: {int}, k: str) -> int { if k in d { d[k] + 1 } else { 0 } }",
+    r#"get({"a": 1}, "a")"# => "2",
+    r#"get({"a": 1}, "b")"# => "0",
+);
+
+// a write, or a call that can write, ends a path's narrowing
+// r[verify lina.union.narrow.path]
+test_fail!(
+    path_narrowing_ends_at_a_write,
+    "struct P { a: int? }\nfn f(p: P) -> int { if p.a != null { p.a = null; p.a + 1 } else { 0 } }",
+    "struct P { a: int? }\nfn clear(p: P) { p.a = null; }\nfn f(p: P) -> int { if p.a != null { clear(p); p.a + 1 } else { 0 } }",
+    "fn f(d: {int}, k: str) -> int { if k in d { d.remove(k); d[k] + 1 } else { 0 } }",
+    "struct P { a: int? }\nfn f(p: P, c: bool) -> int { if p.a != null { if c { p.a = null; } p.a + 1 } else { 0 } }",
+);
+
+// r[verify lina.for.nullbind] r[verify lina.while.nullbind]
+test_run!(
+    null_binding_loops,
+    "fn sum(xs: [int?]) -> int { let t = 0; for x? in xs { t += x; } t }
+fn next(i: int) -> int? { if i < 3 { i } else { null } }
+fn drain() -> [int] { let out: [int] = []; let i = 0; while let v? = next(i) { out.push(v * 10); i += 1; } out }",
+    "sum([1, null, 3, null])" => "4",
+    "drain()" => "[0, 10, 20]",
+);
