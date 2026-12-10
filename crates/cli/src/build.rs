@@ -68,8 +68,16 @@ pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
                 Some(mimas)
             };
             if let Some(mimas) = mimas {
-                lines_parsed += mimas.lines().count();
-                files.push((path.to_str().unwrap().to_string(), mimas));
+                // `use "rel/path";` reads that file next to the script
+                match solve::file_uses::include_files(path, mimas) {
+                    Ok(included) => {
+                        for f in included {
+                            lines_parsed += f.source.lines().count();
+                            files.push((f.display_name, f.source));
+                        }
+                    }
+                    Err(e) => io_errors.push(std::io::Error::other(e.to_string())),
+                }
             }
         }
     }

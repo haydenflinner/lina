@@ -49,6 +49,7 @@ mod exhaustion;
 pub use exhaustion::missing_patterns;
 mod frames;
 mod enum_text;
+pub mod file_uses;
 mod lens;
 mod narrow_paths;
 mod load;
@@ -94,6 +95,7 @@ mod tests {
     mod solve_modules;
     mod solve_options;
     mod solve_packages;
+    mod solve_file_uses;
     mod solve_pacts;
     mod solve_regions;
     mod solve_results;
