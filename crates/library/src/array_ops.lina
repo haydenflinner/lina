@@ -32,3 +32,156 @@ fn reduce<T>(xs: [T], f: (T, T) -> T) -> T {
     }
     acc
 }
+
+// Everyday list and dict helpers (Item 59). `xs.last()`, `xs.take(n)`,
+// `d.copy()` and the rest on a list or dict call these: the checker
+// rewrites the method call to the helper (`solve.rs`, `lina.list.prelude`).
+// r[impl lina.list.prelude]
+
+/// The first item, or `null` for an empty list.
+fn __list_first<T>(xs: [T]) -> T? { if xs.len() == 0 { null } else { xs[0] } }
+
+/// The last item, or `null` for an empty list.
+fn __list_last<T>(xs: [T]) -> T? { if xs.len() == 0 { null } else { xs[xs.len() - 1] } }
+
+/// How many items `p` keeps.
+fn __list_count<T>(xs: [T], p: (T) -> bool) -> int {
+    let n = 0;
+    for x in xs { if p(x) { n += 1; } }
+    n
+}
+
+/// The first `n` items (all of them when the list is shorter).
+fn __list_take<T>(xs: [T], n: int) -> [T] {
+    let out: [T] = [];
+    let i = 0;
+    while i < n && i < xs.len() { out.push(xs[i]); i += 1; }
+    out
+}
+
+/// The items after the first `n` (none when the list is shorter).
+fn __list_drop<T>(xs: [T], n: int) -> [T] {
+    let out: [T] = [];
+    let i = if n < 0 { 0 } else { n };
+    while i < xs.len() { out.push(xs[i]); i += 1; }
+    out
+}
+
+/// The items with repeats removed, first occurrences in their order.
+fn __list_unique<T>(xs: [T]) -> [T] {
+    let out: [T] = [];
+    for x in xs { if !out.contains(x) { out.push(x); } }
+    out
+}
+
+/// The items grouped under `key(x)`, each group in list order.
+fn __list_group_by<T, K>(xs: [T], key: (T) -> K) -> {K: [T]} {
+    let out: {K: [T]} = {:};
+    for x in xs {
+        let k = key(x);
+        if k in out { out[k]!.push(x); } else { out[k] = [x]; }
+    }
+    out
+}
+
+/// How many items fall under each `key(x)`.
+fn __list_count_by<T, K>(xs: [T], key: (T) -> K) -> {K: int} {
+    let out: {K: int} = {:};
+    for x in xs {
+        let k = key(x);
+        out[k] = (out[k] ?? 0) + 1;
+    }
+    out
+}
+
+/// The index of the first item `p` keeps, or `null`.
+fn __list_position<T>(xs: [T], p: (T) -> bool) -> int? {
+    let i = 0;
+    while i < xs.len() {
+        if p(xs[i]) { return i; }
+        i += 1;
+    }
+    null
+}
+
+/// Every run of `n` neighbours, `[a, b, c]` by 2 giving `[[a, b], [b, c]]`.
+fn __list_windows<T>(xs: [T], n: int) -> [[T]] {
+    let out: [[T]] = [];
+    if n <= 0 { return out; }
+    let i = 0;
+    while i + n <= xs.len() { out.push(xs.slice(i, i + n)); i += 1; }
+    out
+}
+
+/// The list cut into pieces of `n`, the last one shorter when it must be.
+fn __list_chunks<T>(xs: [T], n: int) -> [[T]] {
+    let out: [[T]] = [];
+    if n <= 0 { return out; }
+    let i = 0;
+    while i < xs.len() {
+        let end = if i + n < xs.len() { i + n } else { xs.len() };
+        out.push(xs.slice(i, end));
+        i += n;
+    }
+    out
+}
+
+fn __merge_cmp<T>(xs: [T], a: [int], b: [int], cmp: (T, T) -> int) -> [int] {
+    let out: [int] = [];
+    let i = 0;
+    let j = 0;
+    while i < a.len() && j < b.len() {
+        if cmp(xs[b[j]], xs[a[i]]) < 0 { out.push(b[j]); j += 1; } else { out.push(a[i]); i += 1; }
+    }
+    while i < a.len() { out.push(a[i]); i += 1; }
+    while j < b.len() { out.push(b[j]); j += 1; }
+    out
+}
+
+fn __order_cmp<T>(xs: [T], idx: [int], cmp: (T, T) -> int) -> [int] {
+    if idx.len() <= 1 { return idx; }
+    let mid = idx.len() ~/ 2;
+    __merge_cmp(xs, __order_cmp(xs, idx.slice(0, mid), cmp), __order_cmp(xs, idx.slice(mid, idx.len()), cmp), cmp)
+}
+
+/// A copy sorted by `cmp(a, b)` (negative: `a` first); a stable merge sort.
+fn __list_sort_by_cmp<T>(xs: [T], cmp: (T, T) -> int) -> [T] {
+    let idx: [int] = [];
+    for i in 0 .. xs.len() { idx.push(i); }
+    let out: [T] = [];
+    for i in __order_cmp(xs, idx, cmp) { out.push(xs[i]); }
+    out
+}
+
+/// A new list with the same items: pushing to the copy leaves `xs` alone.
+fn __list_copy<T>(xs: [T]) -> [T] {
+    let out: [T] = [];
+    for x in xs { out.push(x); }
+    out
+}
+
+/// A new dict with the same entries: writing the copy leaves `d` alone.
+fn __dict_copy<K, V>(d: {K: V}) -> {K: V} {
+    let out: {K: V} = {:};
+    for (k, v) in d.pairs() { out[k] = v; }
+    out
+}
+
+/// `__val_cmp` as a Lina function value, for the comparator helpers.
+fn __val_order<T>(a: T, b: T) -> int { __val_cmp(a, b) }
+
+/// The largest item by `cmp`, the first of equals; `null` for an empty list.
+fn __max_cmp<T>(xs: [T], cmp: (T, T) -> int) -> T? {
+    if xs.len() == 0 { return null; }
+    let best = xs[0];
+    for x in xs { if cmp(x, best) > 0 { best = x; } }
+    best
+}
+
+/// The smallest item by `cmp`, the first of equals; `null` for an empty list.
+fn __min_cmp<T>(xs: [T], cmp: (T, T) -> int) -> T? {
+    if xs.len() == 0 { return null; }
+    let best = xs[0];
+    for x in xs { if cmp(x, best) < 0 { best = x; } }
+    best
+}

@@ -567,7 +567,11 @@ pub(crate) fn seq_op_dispatch(
     let (Ty::Array(inner, _), Ty::Array(other, _)) = (lhs, rhs) else {
         return Ok(None);
     };
-    if other != inner {
+    // `xs + []`: an empty literal's element is still open -- it takes the left's
+    // (r[impl lina.list.prelude])
+    if matches!(other.as_ref().clone().normalized(solver), Ty::Vid(_)) {
+        right.fulfill_ty(lhs.clone(), solver)?;
+    } else if other != inner {
         return Ok(None);
     }
     let Some(aid) = solver.builtin_adt(lhs) else {
@@ -1909,6 +1913,19 @@ fn bare_variant_slot(solver: &Solver, id: NodeId, name: &str) -> Option<AdtId> {
     solver.enum_with_variant(hint, name)
 }
 
+/// A tuple whose members are all numbers, strings, bools or such tuples: `__val_cmp` orders
+/// it item by item.
+fn orderable_tuple(ty: &Ty) -> bool {
+    fn member(t: &Ty) -> bool {
+        match t {
+            Ty::Int | Ty::Float | Ty::Str | Ty::Bool => true,
+            Ty::Tuple(items) => items.iter().all(member),
+            _ => false,
+        }
+    }
+    matches!(ty, Ty::Tuple(items) if items.iter().all(member))
+}
+
 fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
     // `n.sqrt()` on an `int`: `int` has no `sqrt`, `float` does, so the receiver widens --
     // `n.to_float().sqrt()` (r[impl lina.num.widen])
@@ -2182,12 +2199,89 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             (Ty::Array(..), "min_by") => Some("__min_by"),
             _ => None,
         };
+        // a list of tuples orders item by item (r[impl lina.list.tuple-ord])
+        let tuple_helper = match (&recv_ty, name.as_str()) {
+            (Ty::Array(elem, _), "sorted" | "max" | "min") if this.arguments.is_empty() => {
+                let elem = elem.as_ref().clone().normalized(solver);
+                orderable_tuple(&elem).then(|| match name.as_str() {
+                    "sorted" => "__list_sort_by_cmp",
+                    "max" => "__max_cmp",
+                    _ => "__min_cmp",
+                })
+            }
+            _ => None,
+        };
+        if let Some(helper) = tuple_helper {
+            let at = location;
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                    arguments: vec![
+                        Argument { name: None, value: recv.clone() },
+                        Argument {
+                            name: None,
+                            value: Expr::new(ExprKind::Ident(Ident::new("__val_order", at)), at),
+                        },
+                    ],
+                }),
+                at,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
         if let Some(helper) = helper {
             let at = location;
             let mut arguments = vec![Argument {
                 name: None,
                 value: recv.clone(),
             }];
+            arguments.extend(this.arguments.iter().cloned());
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                    arguments,
+                }),
+                at,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
+    }
+    // `xs.last()`, `xs.take(n)`, `d.copy()`, …: the everyday list and dict helpers live
+    // in shipped Lina (`array_ops.lina`), so the method call becomes a helper call.
+    // A native of the same name on the receiver's type wins.
+    // r[impl lina.list.prelude]
+    if let ExprKind::Access(Access::Dot {
+        left: recv, right, kind: AccessKind::Direct,
+    }) = this.left.kind()
+        && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
+        && this.arguments.iter().all(|a| a.name.is_none())
+        && let Some(arity) = match name.as_str() {
+            "first" | "last" | "unique" | "copy" => Some(0),
+            "count" | "take" | "drop" | "group_by" | "count_by" | "position" | "windows"
+            | "chunks" | "sort_by_cmp" => Some(1),
+            _ => None,
+        }
+        && this.arguments.len() == arity
+    {
+        let recv_ty = recv.query(solver)?.normalized(solver);
+        let native_has = |solver: &Solver, ty: &Ty| {
+            solver
+                .builtin_adt(ty)
+                .is_some_and(|a| solver.adts[a].impls.contains_key(&name))
+        };
+        let helper = match &recv_ty {
+            Ty::Array(..) if !native_has(solver, &recv_ty) => Some(format!("__list_{name}")),
+            Ty::Dict(..) if name == "copy" && !native_has(solver, &recv_ty) => {
+                Some("__dict_copy".to_string())
+            }
+            _ => None,
+        };
+        if let Some(helper) = helper {
+            let at = location;
+            let mut arguments = vec![Argument { name: None, value: recv.clone() }];
             arguments.extend(this.arguments.iter().cloned());
             let rewritten = Expr::new(
                 ExprKind::Call(Call {

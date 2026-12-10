@@ -37,6 +37,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(__in_unit);
     api.add(__shown);
     api.add(__shown_as);
+    api.add(__val_cmp);
     api.add(__contract_fail);
     api.add(__ensures_fail);
     api.add(__ensures_witness);
@@ -633,4 +634,69 @@ fn __in_unit<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>, scale: f64, name: &str) -> R
     }
     let shown = shared::units::Shown { name: name.to_string(), scale, list: false };
     shown_text(ctx, val.0, &shown)
+}
+
+/// Lexicographic order over plain values: numbers by value (an `int` against a `float` too),
+/// strings by code point, `false` before `true`, `null` first, and lists, tuples and struct
+/// fields item by item, a shorter prefix first. Backs `sorted`, `max` and `min` on a list of
+/// tuples (`lina.list.tuple-ord`).
+// r[impl lina.list.tuple-ord]
+#[native]
+fn __val_cmp<'gc>(a: vm::anon::T<'gc>, b: vm::anon::T<'gc>) -> i64 {
+    match val_order(a.0, b.0) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
+fn val_order<'gc>(a: Val<'gc>, b: Val<'gc>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let num = |v: &Val| match v {
+        Val::Int(i) => Some(*i as f64),
+        Val::Float(f) => Some(*f),
+        _ => None,
+    };
+    let rank = |v: &Val| match v {
+        Val::Null => 0,
+        Val::Bool(_) => 1,
+        Val::Int(_) | Val::Float(_) => 2,
+        Val::Str(_) => 3,
+        Val::Array(_) | Val::IntArray(_) | Val::FloatArray(_) => 4,
+        Val::Instance(_) | Val::InlineStruct(_) => 5,
+        _ => 6,
+    };
+    match (&a, &b) {
+        (Val::Int(x), Val::Int(y)) => x.cmp(y),
+        (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
+        (Val::Str(x), Val::Str(y)) => x.as_str().cmp(y.as_str()),
+        _ if num(&a).is_some() && num(&b).is_some() => {
+            num(&a).unwrap().partial_cmp(&num(&b).unwrap()).unwrap_or(Ordering::Equal)
+        }
+        _ if a.is_seq() && b.is_seq() => {
+            let (n, m) = (a.seq_len().unwrap_or(0), b.seq_len().unwrap_or(0));
+            for i in 0..n.min(m) {
+                let o = val_order(
+                    a.seq_get(i).unwrap_or(Val::Null),
+                    b.seq_get(i).unwrap_or(Val::Null),
+                );
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            n.cmp(&m)
+        }
+        (Val::Instance(x), Val::Instance(y)) => {
+            let xs: Vec<Val> = x.0.borrow().fields.iter().copied().collect();
+            let ys: Vec<Val> = y.0.borrow().fields.iter().copied().collect();
+            for (p, q) in xs.iter().zip(&ys) {
+                let o = val_order(*p, *q);
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            xs.len().cmp(&ys.len())
+        }
+        _ => rank(&a).cmp(&rank(&b)),
+    }
 }

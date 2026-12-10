@@ -223,3 +223,59 @@ fn big_literal_in_float_slot_warns() {
     assert_eq!(warnings_matching("let x: float = 9007199254740993;", "past 2^53"), 1);
     assert_eq!(warnings_matching("let x: float = 9007199254740992;", "past 2^53"), 0);
 }
+
+// ── the everyday collection prelude (shipped Lina, `array_ops.lina`) ──────
+
+// r[verify lina.list.prelude]
+test_run!(
+    list_prelude_methods,
+    "let xs = [3, 1, 4, 1, 5, 9, 2, 6];\nlet none: [int] = [];",
+    "xs.first()" => "3",
+    "xs.last()" => "6",
+    "none.last()" => "null",
+    "none.first()" => "null",
+    "xs.count(|x| x > 3)" => "4",
+    "xs.take(3)" => "[3, 1, 4]",
+    "xs.take(99).len()" => "8",
+    "xs.drop(5)" => "[9, 2, 6]",
+    "xs.drop(99)" => "[]",
+    "xs.unique()" => "[3, 1, 4, 5, 9, 2, 6]",
+    "xs.group_by(|x| x mod 2)[0]" => "[4, 2, 6]",
+    "xs.count_by(|x| x mod 3)[0]" => "3",
+    "xs.position(|x| x == 5)" => "4",
+    "xs.position(|x| x == 7)" => "null",
+    "[1, 2, 3].windows(2)" => "[[1, 2], [2, 3]]",
+    "[1, 2, 3, 4, 5].chunks(2)" => "[[1, 2], [3, 4], [5]]",
+    "xs.sort_by_cmp(|a, b| b - a)" => "[9, 6, 5, 4, 3, 2, 1, 1]",
+    r#"["bb", "a", "ccc"].sort_by_cmp(|a, b| a.len() - b.len())"# => r#"["a", "bb", "ccc"]"#,
+);
+
+// a copy is a new list or dict: writing it leaves the original alone
+// r[verify lina.list.prelude]
+test_run!(
+    list_and_dict_copy,
+    "{ let a = [1, 2]; let c = a.copy(); c.push(3); (a.len(), c.len()) }" => "[2, 3]",
+    "{ let a = [1]; let b = a + []; b.push(2); a.len() }" => "1",
+    "{ let d = {a: 1}; let e = d.copy(); e[\"b\"] = 2; (d.len(), e.len()) }" => "[1, 2]",
+);
+
+// tuples order item by item, so a list of pairs sorts out of the box
+// r[verify lina.list.tuple-ord]
+test_run!(
+    tuples_sort_lexicographically,
+    r#"[(2, "b"), (1, "z"), (1, "a")].sorted()"# => r#"[[1, "a"], [1, "z"], [2, "b"]]"#,
+    "[(2, 1), (1, 3)].max()" => "[2, 1]",
+    "[(2, 1), (1, 3)].min()" => "[1, 3]",
+    "[(1.5, 2), (1.0, 9)].sorted()" => "[[1.0, 9], [1.5, 2]]",
+    "[((1, 2), 0), ((1, 1), 5)].sorted()[0].1" => "5",
+);
+
+// `d[k] += v` on a dict of numbers starts a missing key at zero
+// r[verify lina.dict.compound-zero]
+test_run!(
+    numeric_dict_compound_from_zero,
+    r#"{ let d: {int} = {:}; d["x"] += 1; d["x"] += 2; d["y"] -= 1; (d["x"], d["y"]) }"# => "[3, -1]",
+    r#"{ let f: {float} = {:}; f["a"] *= 2.0; f["b"] += 0.5; (f["a"], f["b"]) }"# => "[0.0, 0.5]",
+    r#"{ let words = ["a", "b", "a"]; let n: {int} = {:}; for w in words { n[w] += 1; } n["a"] }"# => "2",
+    r#"{ let m: {int: int} = {:}; m[7] += 10; m[7] }"# => "10",
+);

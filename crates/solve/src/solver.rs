@@ -4810,6 +4810,72 @@ impl Solver {
         println!("{}", crate::utils::Printer::stmt(stmt));
         match stmt.kind() {
             StmtKind::Assignment(Assignment { left, right, op }) => {
+                // `d[k] += v` on a dict of numbers starts a missing key from zero: it is
+                // `d[k] = (d[k] ?? 0) + v`. Only `+=`, `-=` and `*=`, only on `{int}` and
+                // `{float}`, and only with a key that reads twice without side effects.
+                // r[impl lina.dict.compound-zero]
+                if let Some(eval_op) = match op {
+                    parse::AssignmentOp::PlusEqual => Some(parse::EvaluationOp::Plus),
+                    parse::AssignmentOp::MinusEqual => Some(parse::EvaluationOp::Minus),
+                    parse::AssignmentOp::StarEqual => Some(parse::EvaluationOp::Multiply),
+                    _ => None,
+                } && let ExprKind::Access(Access::Square {
+                    left: container,
+                    key,
+                    kind: parse::AccessKind::Direct,
+                }) = left.kind()
+                    && pure_key(key)
+                    && let Ty::Dict(_, value) = container.query(self)?.normalized(self)
+                    && let Some(zero) = match value.normalized(self) {
+                        Ty::Int => Some(Literal::Int(0)),
+                        Ty::Float => Some(Literal::Float(0.0)),
+                        _ => None,
+                    }
+                {
+                    let at = stmt.location();
+                    let read = Expr::new(
+                        ExprKind::Access(Access::Square {
+                            left: container.clone(),
+                            key: key.clone(),
+                            kind: parse::AccessKind::Direct,
+                        }),
+                        left.location(),
+                    );
+                    let start = Expr::new(
+                        ExprKind::Coalescence(parse::Coalescence {
+                            left: read,
+                            right: Expr::new(ExprKind::Literal(zero), at),
+                        }),
+                        at,
+                    );
+                    let value = Expr::new(
+                        ExprKind::Evaluation(parse::Evaluation {
+                            left: Expr::new(
+                                ExprKind::Grouping(parse::Grouping { inner: start }),
+                                at,
+                            ),
+                            op: eval_op,
+                            right: right.clone(),
+                        }),
+                        at,
+                    );
+                    let assign = Stmt::new(
+                        StmtKind::Assignment(Assignment {
+                            left: left.clone(),
+                            op: parse::AssignmentOp::Identity,
+                            right: value,
+                        }),
+                        NodeId::new(),
+                        at,
+                    );
+                    let block = Expr::new(
+                        ExprKind::Block(parse::Block { body: vec![assign], yielded_expr: None }),
+                        at,
+                    );
+                    block.query(self)?;
+                    self.rewrites.insert(stmt.id(), block);
+                    return Ok(());
+                }
                 if self.subscript_assignment(
                     stmt.id(),
                     &Assignment {
@@ -7496,6 +7562,17 @@ fn is_num_literal(expr: &Expr) -> bool {
                 && is_num_literal(&u.right)
         }
         ExprKind::Grouping(g) => is_num_literal(&g.inner),
+        _ => false,
+    }
+}
+
+/// A dict key that can be read twice with the same answer and no side effect: a name, a
+/// literal, or a field path off a name.
+fn pure_key(e: &Expr) -> bool {
+    match e.kind() {
+        ExprKind::Ident(_) | ExprKind::Literal(_) => true,
+        ExprKind::Access(Access::Dot { left, .. }) => pure_key(left),
+        ExprKind::Grouping(g) => pure_key(&g.inner),
         _ => false,
     }
 }
