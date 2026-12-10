@@ -715,6 +715,7 @@ pub struct Solver {
     pub(crate) is_narrows: FxHashMap<NodeId, crate::unions::IsNarrow>,
     pub(crate) active_narrows: Vec<(DecId, Ty)>,
     pub(crate) path_narrows: crate::narrow_paths::PathNarrows,
+    pub(crate) enum_styles: crate::enum_text::EnumStyles,
     /// The head type a refutable pattern proves on its scrutinee (`Car` for
     /// `Car { .. }`, `E::V` for that variant path), keyed by the pattern node.
     /// Match solving uses it to narrow a stable scrutinee inside the arm.
@@ -898,6 +899,7 @@ impl Solver {
             is_narrows: FxHashMap::default(),
             active_narrows: vec![],
             path_narrows: Default::default(),
+            enum_styles: Default::default(),
             pat_type_tests: FxHashMap::default(),
             alias_decs: FxHashMap::default(),
             alias_resolving: vec![],
@@ -1587,6 +1589,11 @@ impl Solver {
                 _ => None,
             };
             let Some(adt) = adt else { return Ok(()) };
+            if let ItemKind::Enum(_) = item.kind()
+                && let Some(style) = crate::enum_text::CaseStyle::of(item.attrs())
+            {
+                self.enum_styles.insert(adt, style);
+            }
 
             // the member's stored ty against its parsed annotation —
             // collected first so `from_annotation`'s &mut borrows don't

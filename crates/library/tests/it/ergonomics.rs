@@ -376,3 +376,36 @@ fn drain() -> [int] { let out: [int] = []; let i = 0; while let v? = next(i) { o
     "sum([1, null, 3, null])" => "4",
     "drain()" => "[0, 10, 20]",
 );
+
+// ── Data-free enums round-trip through text ──────────────────────────────
+
+// r[verify lina.enum.text]
+test_run!(
+    enum_parse_and_name,
+    "enum Color { Red, DarkGreen }
+#[ts(string_union, snake_case)]
+enum Kind { PathItem, Line }
+#[ts(string_union, kebab_case)]
+enum Mode { DryRun }
+fn pick(s: str) -> str { (Color::parse(s) ?? Color::Red).name() }",
+    r#"Color::parse("DarkGreen") == Color::DarkGreen"# => "true",
+    r#"Color::parse("darkgreen")"# => "null",
+    "Color::DarkGreen.name()" => r#""DarkGreen""#,
+    r#"Kind::parse("path_item") == Kind::PathItem"# => "true",
+    "Kind::Line.name()" => r#""line""#,
+    "Mode::DryRun.name()" => r#""dry-run""#,
+    r#"pick("nope")"# => r#""Red""#,
+);
+
+// an enum's own `parse`/`name` wins; a payload enum derives neither
+test_run!(
+    enum_own_methods_win,
+    "enum C { A, B }
+impl C { fn name(self) -> str { \"mine\" } }",
+    "C::A.name()" => r#""mine""#,
+);
+test_fail!(
+    payload_enums_derive_no_text,
+    "enum S { Circle(float), Dot }\nlet s = S::parse(\"Dot\");",
+    "enum S { Circle(float), Dot }\nlet n = S::Dot.name();",
+);

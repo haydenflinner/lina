@@ -1817,6 +1817,12 @@ impl Solve for Break {
 
 impl Solve for Call {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // `E::parse(s)` and `e.name()` on a data-free enum (r[impl lina.enum.text])
+        if let Some(rewritten) = derived_enum_call(self, location, solver)? {
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
         // a failed call whose argument is a comma-grouped number written with
         // no space (`clamp(x,100,200)`) says so: grouping applies in a call
         // too, so `100,200` was one number (r[impl lina.num.group-hint])
@@ -6674,6 +6680,27 @@ impl Solve for While {
 /// Pulls an `AdtId` out of an expression that names a type (the left of a `::`). A bare tuple
 /// struct ident resolves to its constructor `Ty::Fn` via `Ident::solve`, so look through that to
 /// reach the underlying adt.
+/// The derived `match` for `E::parse(s)` or `e.name()`, when the call is one of them.
+fn derived_enum_call(call: &Call, at: Location, solver: &mut Solver) -> Result<Option<Expr>> {
+    match call.left.kind() {
+        ExprKind::Access(Access::DoubleColon { left, right })
+            if right.lexeme == "parse" && call.arguments.len() == 1 && call.arguments[0].name.is_none() =>
+        {
+            let Some(head) = left.as_ident() else { return Ok(None) };
+            let Some(dec) = solver.ribs.resolve(head) else { return Ok(None) };
+            let DecKind::Adt(aid) = solver.decs[dec].kind else { return Ok(None) };
+            Ok(solver.derive_enum_parse(aid, left, &call.arguments[0].value, at))
+        }
+        ExprKind::Access(Access::Dot { left, right, kind: AccessKind::Direct })
+            if call.arguments.is_empty() && right.as_ident().is_some_and(|i| i.lexeme == "name") =>
+        {
+            let Ty::Adt(aid, _) = left.query(solver)?.normalized(solver) else { return Ok(None) };
+            Ok(solver.derive_enum_name(aid, left, at))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn adt_from_type_path(left: &Expr, solver: &mut Solver) -> Result<AdtId> {
     let ty = solver.resolve_path_head(left)?;
     match ty {

@@ -48,6 +48,7 @@ mod atoms;
 mod exhaustion;
 pub use exhaustion::missing_patterns;
 mod frames;
+mod enum_text;
 mod lens;
 mod narrow_paths;
 mod load;

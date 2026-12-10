@@ -10,7 +10,7 @@ pub struct Match {
 }
 
 impl Match {
-    pub(crate) fn new(identity: Expr, cases: Vec<MatchCase>, panic_terminator: bool) -> Self {
+    pub fn new(identity: Expr, cases: Vec<MatchCase>, panic_terminator: bool) -> Self {
         Self {
             identity,
             cases,
@@ -35,7 +35,7 @@ pub struct MatchCase {
 }
 
 impl MatchCase {
-    pub(crate) fn new(pat: Pat, guard: Option<Expr>, body: Expr) -> Self {
+    pub fn new(pat: Pat, guard: Option<Expr>, body: Expr) -> Self {
         Self { pat, guard, body }
     }
 
