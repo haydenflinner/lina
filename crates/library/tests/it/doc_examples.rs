@@ -14,6 +14,8 @@ const SKIP_IF: &[&str] = &[
     // (rustup refused it with "error: infinite recursion detected")
     "process::run_attached",
     "::sleep",
+    // needs a live WebSocket peer (a Chrome debugging port in the example)
+    "ws::connect",
 ];
 
 /// Pulls the ` ```mimas ` fenced blocks out of a doc string.

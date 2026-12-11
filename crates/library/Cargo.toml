@@ -109,3 +109,4 @@ solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }
 compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
 inventory = "0.3"
 pretty_assertions.workspace = true
+tungstenite = "0.29"

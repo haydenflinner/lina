@@ -318,8 +318,8 @@ fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream) {
 /// ```lina
 /// use std::http;
 ///
-/// let srv = http::serve_dir("site/dist")!;
-/// let page = http::get_text(f"{srv.url}/index.html", [])!;
+/// let srv = http::serve_dir(".")!;
+/// let (status, _) = http::get(f"{srv.url}/no-such-file.txt", [])!; // 404
 /// http::stop(srv)!;
 /// ```
 #[native]
