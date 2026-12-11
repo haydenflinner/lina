@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // ── std::Path (flat in `std`) ────────────────────────────────────────────────
 
@@ -262,21 +262,28 @@ fn http_timeout_ms_aborts_slow_server_promptly() {
         }
     });
 
-    let t0 = Instant::now();
+    // Time the call inside the script: a stopwatch around `render` also
+    // counts compiling the snippet, which took over 3 s on a loaded box
+    // while the request itself had timed out on time.
     let src = format!(
         r#"{{
             use std::http;
+            use std::time;
+            let t0 = time::now_ms();
             let res = http::get("http://{addr}/slow", [], 150) absolve |_| (-1, "timed-out");
-            res.0 == -1 && res.1 == "timed-out"
+            let took = time::now_ms() - t0;
+            if res.0 == -1 && res.1 == "timed-out" {{ f"timed out after {{took}} ms" }} else {{ f"answered after {{took}} ms" }}
         }}"#
     );
     let out = crate::test_runner::render("", &src);
-    let elapsed = t0.elapsed();
-    assert_eq!(out, "true");
-    assert!(
-        elapsed < Duration::from_secs(3),
-        "expected prompt timeout, took {elapsed:?}"
-    );
+    let took: u64 = out
+        .trim_matches('"')
+        .strip_prefix("timed out after ")
+        .and_then(|r| r.strip_suffix(" ms"))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("expected a timeout, got {out:?}"));
+    // the server answers at 1200 ms; a timeout well before that is prompt
+    assert!(took < 1000, "expected prompt timeout, took {took} ms");
     let _ = server.join();
 }
 
