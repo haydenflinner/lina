@@ -196,20 +196,23 @@ mod net {
             r#"{{
                 use std::http;
                 let l = http::listen({port})!;
-                let none = http::accept(l, 1);
+                let idle = http::listen()!;
+                let none = http::accept(idle, 1);
+                http::unlisten(idle)!;
+                let raised = false;
                 let got = http::accept(l, 10000);
                 let ok = match got {{
                     null => false,
                     r => {{
                         let q = r!;
                         http::reply(q, 200, "got " + q.body, "text/plain")!;
-                        let twice = http::reply(q, 200, "again") absolve |_| {{}};
+                        http::reply(q, 200, "again") absolve |_| {{ raised = true; }};
                         q.method == "POST" && q.path == "/echo me" && q.query == "x=1" && q.headers["x-tag"]! == "t1"
                     }},
                 }};
                 http::unlisten(l)!;
                 http::unlisten(l)!;
-                ok && none == null && l.port == {port}
+                ok && raised && none == null && l.port == {port} && idle.port != l.port
             }}"#
         );
         let out = crate::test_runner::render("", &src);
