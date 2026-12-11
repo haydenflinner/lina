@@ -273,15 +273,27 @@ fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream) {
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
         return;
     }
-    // Drain the headers; the server answers GET and HEAD only, so no body follows.
+    // Read the headers, then drain any body (a POST we answer 405): closing
+    // with unread request bytes would reset the client's connection.
+    let mut body_len = 0usize;
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) if line == "\r\n" || line == "\n" => break,
-            Ok(_) => {}
+            Ok(_) => {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    body_len = v.trim().parse().unwrap_or(0);
+                }
+            }
             Err(_) => return,
         }
+    }
+    if body_len > 0 {
+        use std::io::Read;
+        let _ = std::io::copy(&mut reader.by_ref().take(body_len.min(16 << 20) as u64), &mut std::io::sink());
     }
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");

@@ -3167,6 +3167,7 @@ impl Solve for Closure {
         if body_ty != Ty::Unit || matches!(expected_ty, Ty::Vid(_)) {
             self.body.fulfill_ty(expected_ty.clone(), solver)?;
         } else if expected_ty != Ty::Unit
+            && !is_unit_result(&expected_ty, solver)
             && solver.control_flow.quantify(&flow) != Quantification::Universal
         {
             Err(NotAllPathsReturn {
@@ -4480,9 +4481,12 @@ impl Solve for Function {
         } else {
             let expected = expected_ty.clone().normalized(solver);
             // a still-open `->` isn't "known non-unit" -- skip NotAllPathsReturn
-            // for it and let the settle below give it `()`
+            // for it and let the settle below give it `()`. A `-> ()!` body
+            // may fall off its end like a `-> ()` one: the fall-off is the
+            // `Ok(())` a bare `return;` would give.
             if !matches!(expected, Ty::Vid(_))
                 && expected != Ty::Unit
+                && !is_unit_result(&expected, solver)
                 && solver.control_flow.quantify(&flow) != Quantification::Universal
             {
                 solver.pop_type_params();
@@ -6832,5 +6836,13 @@ fn same_operand(a: &Ty, b: &Ty) -> bool {
             x == y && xa == ya
         }
         _ => a == b,
+    }
+}
+
+/// `()!`: a result whose ok value is unit. Its body may end on a statement.
+fn is_unit_result(ty: &Ty, solver: &mut Solver) -> bool {
+    match ty {
+        Ty::Result(inner) => inner.as_ref().clone().normalized(solver) == Ty::Unit,
+        _ => false,
     }
 }

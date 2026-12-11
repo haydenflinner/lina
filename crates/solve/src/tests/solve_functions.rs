@@ -494,6 +494,16 @@ test_fail!(
     "fn f() -> int { let x = 0; }"
 );
 
+// a `-> ()!` body may end on a statement, as a `-> ()` body does
+test_success!(
+    unit_result_body_may_fall_off_the_end,
+    "fn g() -> ()! { return; } fn f() -> ()! { g()?; } f();"
+);
+test_fail!(
+    int_result_body_still_must_return,
+    "fn f() -> int! { let x = 0; }"
+);
+
 // NonConstDefault: a default expr that isn't const-foldable
 test_fail!(
     non_const_default_call,
