@@ -264,7 +264,7 @@ test_ty!(
 
 // Violations
 // a missing `->` no longer rejects: the return infers from the body
-// (r[mimas.fn.inferred]) -- `non_explicate_return_ty` used to assert this failed
+// (r[verify lina.fn.inferred]) -- `non_explicate_return_ty` used to assert this failed
 test_ty!(
     inferred_return_ty,
     "fn foo() { 0 }",

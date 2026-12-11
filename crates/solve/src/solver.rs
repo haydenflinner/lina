@@ -697,7 +697,7 @@ pub struct Solver {
     /// `for`-element bindings whose first-level member writes can never reach a stored
     /// element: the iterator was computed (`f()`, `xs.enumerate()`) or yields fresh
     /// values every pass (dict `(key, value)` pairs). The assignment path warns
-    /// (r[mimas.for.elem-write]).
+    /// (r[lina.for.elem-write]).
     pub(crate) ephemeral_elems: FxHashMap<DecId, FreshElem>,
 
     /// Bindings holding a place-producing pull iterator (`let it = s.live`),
@@ -1348,7 +1348,7 @@ impl Solver {
         }
 
         // a `const` that deferred on a Mimas-fn call now has the callee bodies
-        // it needs — retry (r[mimas.const.eval]); anything still unresolvable
+        // it needs — retry (r[lina.const.eval]); anything still unresolvable
         // errors for real this time
         run_phase(self, Self::solve_consts, &mut saved_ribs)?;
         lap("solve_consts (deferred)");
@@ -1774,7 +1774,7 @@ impl Solver {
         if !self.is_const_expr(right) {
             // a call to a Mimas fn can't fold until `solve_bodies` records the
             // callee — defer to the retry pass instead of erroring early
-            // (r[mimas.const.eval])
+            // (r[lina.const.eval])
             if self.defer_call_consts
                 && (self.calls_unsolved_fn(right) || has_atom(right) || has_keyed_dict(right))
             {
@@ -6803,7 +6803,7 @@ impl Solver {
             }
             ExprKind::Call(call) => {
                 // `Vec2::new(1.0, 2.0)`: a field-constructor call whose args are
-                // all const reduces to the struct literal (r[mimas.const.ctor])
+                // all const reduces to the struct literal (r[lina.const.ctor])
                 let ctor = self
                     .const_ctor_fields(expr)
                     .is_some_and(|(_, _, arity)| call.arguments.len() == arity)
@@ -6811,7 +6811,7 @@ impl Solver {
                         .arguments
                         .iter()
                         .all(|a| a.name.is_none() && self.is_const_expr_in(&a.value, scope));
-                // `Vec2(0, -1)` on a named-field struct (r[mimas.struct.positional])
+                // `Vec2(0, -1)` on a named-field struct (r[lina.struct.positional])
                 let struct_call = self.ctor_names.contains_key(&expr.id())
                     && call
                         .arguments
@@ -7346,7 +7346,7 @@ pub(crate) struct NativeFnSig {
     pub must_use: bool,
     /// A field constructor — `Some(map)` where `map[i]` is the parameter supplying the
     /// receiver's field `i` (declared order), so a `T::f(const…)` call reduces to
-    /// `T { f = const, … }` and a `const` may hold it (r[mimas.const.ctor]).
+    /// `T { f = const, … }` and a `const` may hold it (r[lina.const.ctor]).
     pub ctor: Option<Vec<u8>>,
 }
 

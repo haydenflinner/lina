@@ -2865,7 +2865,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 // argument would, so `this = next` inside writes back the
                 // caller's variable or field. arg-0 at emit is the minted
                 // descriptor instead of the receiver's value.
-                // r[impl lina.inout.this]
+                // r[impl lina.inout.self]
                 if *kind == AccessKind::Option {
                     Err(crate::errors::SubscriptUse {
                         src: solver.src(left.location()),
@@ -2994,7 +2994,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         let mut plain_roots: Vec<(DecId, Vec<GuardSeg>, usize, String, Location)> = Vec::new();
         // a lent receiver (`obj.reset()` on `inout this`) counts as a `&`
         // loan on its root: `obj.reset(&obj.f)` overlaps like any pair.
-        // r[impl lina.inout.this]
+        // r[impl lina.inout.self]
         if let Some(marker) = solver.self_place_mints.get(&id)
             && let Some((root, path)) = solver
                 .place_sources
@@ -4428,7 +4428,7 @@ impl Solve for For {
 
         // `for x in <not a place>` binds a fresh value every pass, so `x.f =` /
         // `x[i] =` writes on the element var die with it -- the assignment path
-        // warns (r[mimas.for.elem-write]). Dict iteration yields a fresh
+        // warns (r[lina.for.elem-write]). Dict iteration yields a fresh
         // `(key, value)` pair even when the dict itself is a place, so `p.1 =`
         // is dead there too.
         let fresh = if matches!(iter_ty, Ty::Dict(..)) {
@@ -4717,7 +4717,7 @@ impl Solve for Function {
 
         // a `const` may call this fn if its body folds: record the body (its
         // node_decs are now in place) keyed by the fn's own dec so a call
-        // site can bind params to literal args and fold (r[mimas.const.eval])
+        // site can bind params to literal args and fold (r[lina.const.eval])
         if let Some(&dec) = solver.node_decs.get(&id) {
             let params = self
                 .parameters
