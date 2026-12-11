@@ -2,7 +2,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
 use macros::native;
 use sha2::{Digest, Sha256};
-use vm::{Ctx, api::Api, conversion::Raisable};
+use vm::{Bytes, Ctx, api::Api, conversion::Raisable};
 
 use super::path::{FileLock, acquire_lock_exclusive, create_mkdtemp};
 
@@ -10,6 +10,12 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::fs");
     m.add(read);
     m.add(write);
+    m.add(write_base64);
+    m.add(read_bytes);
+    m.add(write_bytes);
+    m.add(append_bytes);
+    m.add(read_range);
+    m.add(size);
     m.add(list_dir);
     m.add(walk);
     m.add(remove);
@@ -58,6 +64,120 @@ fn read<'gc>(path: &str) -> Raisable<String> {
 // r[impl lina.fs.unit-result]
 fn write<'gc>(path: &str, contents: &str) -> Raisable<()> {
     std::fs::write(path, contents).into()
+}
+
+/// Returns the contents of the file at `path` as [`Bytes`](std::bytes), every byte as it is on
+/// disk. Use this for binary files (images, video, Parquet, archives), where [`read`](#read)
+/// would refuse bytes that are not UTF-8. Raises if the file can't be read.
+///
+/// ```lina
+/// use std::fs;
+///
+/// let png = fs::read_bytes("shot.png")!;
+/// let is_png = png.slice(1, 4).to_utf8()! == "PNG";
+/// ```
+#[native]
+#[effects(io)]
+fn read_bytes<'gc>(ctx: Ctx<'gc>, path: &str) -> Raisable<Bytes<'gc>> {
+    std::fs::read(path)
+        .map(|v| ctx.new_bytes(v))
+        .map_err(|e| format!("fs::read_bytes {path:?}: {e}"))
+        .into()
+}
+
+/// Writes the bytes of `data` to the file at `path`, replacing anything the file held before.
+/// The directory has to exist already. Raises if the file can't be written.
+///
+/// ```lina
+/// use std::fs;
+/// use std::bytes;
+///
+/// fs::write_bytes("frame.bin", bytes::from_list([0xFF, 0xD8, 0xFF, 0xD9])!)!;
+/// ```
+#[native]
+#[effects(io)]
+fn write_bytes<'gc>(path: &str, data: Bytes<'gc>) -> Raisable<()> {
+    std::fs::write(path, data.as_slice())
+        .map_err(|e| format!("fs::write_bytes {path:?}: {e}"))
+        .into()
+}
+
+/// Appends the bytes of `data` to the end of the file at `path`, creating the file if it doesn't
+/// exist. Raises if the file can't be written.
+#[native]
+#[effects(io)]
+fn append_bytes<'gc>(path: &str, data: Bytes<'gc>) -> Raisable<()> {
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(data.as_slice()))
+        .map_err(|e| format!("fs::append_bytes {path:?}: {e}"))
+        .into()
+}
+
+/// Returns up to `len` bytes of the file at `path`, starting at byte `offset`, without reading
+/// the rest of the file: a Parquet footer or one column chunk out of a large file. A range that
+/// runs past the end gives the bytes up to the end (an offset at or past the end gives none).
+/// Raises on a negative `offset` or `len`, or if the file can't be read.
+///
+/// ```lina
+/// use std::fs;
+///
+/// let n = fs::size("data.parquet")!;
+/// let tail = fs::read_range("data.parquet", n - 8, 8)!;
+/// let footer_len = tail.read_u32_le(0)!;
+/// ```
+#[native]
+#[effects(io)]
+fn read_range<'gc>(ctx: Ctx<'gc>, path: &str, offset: i64, len: i64) -> Raisable<Bytes<'gc>> {
+    let inner = || -> Result<Bytes<'gc>, String> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        if offset < 0 || len < 0 {
+            return Err(format!(
+                "fs::read_range {path:?}: offset {offset} and len {len} must not be negative"
+            ));
+        }
+        let mut f = std::fs::File::open(path).map_err(|e| format!("fs::read_range {path:?}: {e}"))?;
+        f.seek(SeekFrom::Start(offset as u64))
+            .map_err(|e| format!("fs::read_range {path:?}: seek {offset}: {e}"))?;
+        let mut buf = Vec::with_capacity((len as usize).min(64 << 20));
+        f.take(len as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("fs::read_range {path:?}: {e}"))?;
+        Ok(ctx.new_bytes(buf))
+    };
+    inner().into()
+}
+
+/// Returns the size in bytes of the file at `path`. Raises if there is no such file.
+#[native]
+#[effects(io)]
+fn size<'gc>(path: &str) -> Raisable<i64> {
+    std::fs::metadata(path)
+        .map(|m| m.len() as i64)
+        .map_err(|e| format!("fs::size {path:?}: {e}"))
+        .into()
+}
+
+/// Decodes the base64 text `b64` and writes the bytes to the file at `path`, replacing anything the
+/// file held before. For binary payloads that arrive as base64, such as a CDP screenshot. Raises
+/// on malformed base64 or if the file can't be written.
+///
+/// ```lina
+/// use std::fs;
+///
+/// fs::write_base64("shot.png", png_b64)!;
+/// ```
+#[native]
+#[effects(io)]
+fn write_base64<'gc>(path: &str, b64: &str) -> Raisable<()> {
+    let inner = || -> Result<(), String> {
+        let bytes = super::crypto::decode_base64_bytes(b64)?;
+        std::fs::write(path, bytes).map_err(|e| format!("fs::write_base64 {path:?}: {e}"))
+    };
+    inner().into()
 }
 
 /// Deletes the file at `path` and returns `true`. Raises if it can't, including when `path` is a

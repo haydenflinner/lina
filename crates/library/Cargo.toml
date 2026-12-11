@@ -25,6 +25,8 @@ rand.workspace = true
 camino = "1.2.2"
 serde_json = "1.0.145"
 sha2 = "0.10.9"
+# `std::crypto::blake3_*` (already in the lock through `lina-hash`)
+blake3 = "1"
 walkdir.workspace = true
 # both optional, gated behind the `dataframe` feature below -- see the note on `vm`'s `polars` dep
 # for why `lazy`/`fmt`/`dtype-full` and not `streaming`. `pivot` (unlike `csv`) doesn't bundle
@@ -79,17 +81,22 @@ serde = { version = "1", optional = true, features = ["derive"] }
 calamine = { version = "0.36.1", optional = true, features = ["chrono"] }
 rust_xlsxwriter = { version = "0.99.1", optional = true }
 ureq = { version = "3.4.2", optional = true }
+# `std::ws`: a blocking `ws://` client (CDP and other local peers). Default
+# features only: the `handshake` client, no TLS. Rides the `http` feature.
+tungstenite = { version = "0.29", optional = true }
 rusqlite = { version = "0.37", optional = true, features = ["bundled", "serialize"] }
 zstd = { version = "0.13", optional = true }
+# `std::archive::gzip_*`: the pure-Rust miniz backend `zip` already pulls in.
+flate2 = { version = "1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [features]
 default = ["dataframe", "darkly", "xlsx", "parquet", "tensor", "http", "sqlite", "archive"]
-http = ["dep:ureq"]
+http = ["dep:ureq", "dep:tungstenite"]
 sqlite = ["dep:rusqlite"]
-archive = ["dep:zip", "dep:zstd"]
+archive = ["dep:zip", "dep:zstd", "dep:flate2"]
 dataframe = ["dep:polars", "dep:polars-io", "vm/dataframe"]
 darkly = ["dep:zip", "dep:serde", "vm/darkly"]
 xlsx = ["dataframe", "dep:calamine", "dep:rust_xlsxwriter"]
@@ -106,3 +113,4 @@ solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }
 compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
 inventory = "0.3"
 pretty_assertions.workspace = true
+tungstenite = "0.29"

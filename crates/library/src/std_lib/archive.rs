@@ -1,7 +1,8 @@
-//! `std::archive` — lightweight ZIP and Zstandard primitives.
+//! `std::archive` — ZIP, gzip and Zstandard over [`Bytes`](std::bytes).
 //!
-//! Designed to pair with `std::Sqlite::from_bytes`: Anki `.apkg` packages,
-//! compressed SQLite snapshots, and zip bundles open cleanly in pure Mimas.
+//! Anki `.apkg` packages, compressed SQLite snapshots, `.gz` logs and zip
+//! bundles open in pure Lina. Every payload is `Bytes`, so binary entries
+//! round-trip without loss.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -10,7 +11,8 @@ use macros::native;
 use vm::conversion::{LinaType, Raisable};
 use vm::{Ctx, Val, api::Api};
 
-use super::crypto::{decode_base64_bytes, encode_base64_bytes};
+use vm::Bytes;
+
 use super::path::Path;
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
@@ -20,8 +22,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(zip_read_text);
     m.add(zip_write);
     m.add(zstd_decompress);
-    m.add(zstd_decompress_text);
     m.add(zstd_compress);
+    m.add(gzip_compress);
+    m.add(gzip_decompress);
 }
 
 fn extract_path<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, fn_name: &str) -> Result<String, String> {
@@ -56,11 +59,22 @@ fn zip_list<'gc>(ctx: Ctx<'gc>, path: Val<'gc>) -> Raisable<Vec<String>> {
     inner().into()
 }
 
-/// Reads `entry` from the ZIP archive at `path` and returns its raw bytes encoded as base64.
+/// Reads `entry` from the ZIP archive at `path` and returns its bytes.
+///
+/// ```lina
+/// use std::Path;
+/// use std::archive;
+/// use std::bytes;
+///
+/// let dir = Path::mkdtemp("zip-doc-")!;
+/// archive::zip_write(dir / "deck.zip", {"blob.bin": bytes::from_list([0, 255])!})!;
+/// let blob = archive::zip_read(dir / "deck.zip", "blob.bin")!; // 00 ff
+/// dir.remove()!;
+/// ```
 #[native]
 #[effects(io)]
-fn zip_read<'gc>(ctx: Ctx<'gc>, path: Val<'gc>, entry: &str) -> Raisable<String> {
-    let inner = || -> Result<String, String> {
+fn zip_read<'gc>(ctx: Ctx<'gc>, path: Val<'gc>, entry: &str) -> Raisable<Bytes<'gc>> {
+    let inner = || -> Result<Bytes<'gc>, String> {
         let p = extract_path(ctx, path, "archive::zip_read")?;
         let file =
             std::fs::File::open(&p).map_err(|e| format!("archive::zip_read({p:?}): {e}"))?;
@@ -72,7 +86,7 @@ fn zip_read<'gc>(ctx: Ctx<'gc>, path: Val<'gc>, entry: &str) -> Raisable<String>
         let mut buf = Vec::new();
         f.read_to_end(&mut buf)
             .map_err(|e| format!("archive::zip_read({p:?}, {entry:?}) read: {e}"))?;
-        Ok(encode_base64_bytes(&buf))
+        Ok(ctx.new_bytes(buf))
     };
     inner().into()
 }
@@ -98,13 +112,14 @@ fn zip_read_text<'gc>(ctx: Ctx<'gc>, path: Val<'gc>, entry: &str) -> Raisable<St
     inner().into()
 }
 
-/// Writes a deflate-compressed ZIP archive at `path` from `{entry_name: base64_bytes}`.
+/// Writes a deflate-compressed ZIP archive at `path` from `{entry_name: bytes}`, entries in
+/// name order.
 #[native]
 #[effects(io)]
 fn zip_write<'gc>(
     ctx: Ctx<'gc>,
     path: Val<'gc>,
-    entries: HashMap<String, String>,
+    entries: HashMap<String, Bytes<'gc>>,
 ) -> Raisable<()> {
     let inner = || -> Result<(), String> {
         let p = extract_path(ctx, path, "archive::zip_write")?;
@@ -113,14 +128,12 @@ fn zip_write<'gc>(
         let mut zip = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        let mut sorted: Vec<(String, String)> = entries.into_iter().collect();
+        let mut sorted: Vec<(String, Bytes<'gc>)> = entries.into_iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, b64) in sorted {
-            let bytes = decode_base64_bytes(&b64)
-                .map_err(|e| format!("archive::zip_write({name:?}) base64: {e}"))?;
+        for (name, bytes) in sorted {
             zip.start_file(&name, opts)
                 .map_err(|e| format!("archive::zip_write({name:?}) start: {e}"))?;
-            zip.write_all(&bytes)
+            zip.write_all(bytes.as_slice())
                 .map_err(|e| format!("archive::zip_write({name:?}) write: {e}"))?;
         }
         zip.finish()
@@ -130,43 +143,63 @@ fn zip_write<'gc>(
     inner().into()
 }
 
-/// Decompresses a base64-encoded Zstandard frame and returns the raw bytes encoded as base64.
+/// Decompresses one or more Zstandard frames. Raises on a corrupt or truncated frame.
 #[native]
-fn zstd_decompress(b64: &str) -> Raisable<String> {
-    let inner = || -> Result<String, String> {
-        let compressed = decode_base64_bytes(b64)
-            .map_err(|e| format!("archive::zstd_decompress: invalid base64: {e}"))?;
-        let raw = zstd::stream::decode_all(&compressed[..])
-            .map_err(|e| format!("archive::zstd_decompress: {e}"))?;
-        Ok(encode_base64_bytes(&raw))
-    };
-    inner().into()
+fn zstd_decompress<'gc>(ctx: Ctx<'gc>, data: Bytes<'gc>) -> Raisable<Bytes<'gc>> {
+    zstd::stream::decode_all(data.as_slice())
+        .map(|v| ctx.new_bytes(v))
+        .map_err(|e| format!("archive::zstd_decompress: {e}"))
+        .into()
 }
 
-/// Decompresses a base64-encoded Zstandard frame and returns its UTF-8 text.
+/// Compresses `data` as one Zstandard frame at `level` (`1..=22`, default `3`).
+///
+/// ```lina
+/// use std::archive;
+/// use std::bytes;
+///
+/// let raw = bytes::zeros(4096);
+/// let z = archive::zstd_compress(raw, 19)!;
+/// let back = archive::zstd_decompress(z)!; // == raw
+/// ```
 #[native]
-fn zstd_decompress_text(b64: &str) -> Raisable<String> {
-    let inner = || -> Result<String, String> {
-        let compressed = decode_base64_bytes(b64)
-            .map_err(|e| format!("archive::zstd_decompress_text: invalid base64: {e}"))?;
-        let raw = zstd::stream::decode_all(&compressed[..])
-            .map_err(|e| format!("archive::zstd_decompress_text: {e}"))?;
-        String::from_utf8(raw)
-            .map_err(|e| format!("archive::zstd_decompress_text: invalid utf-8: {e}"))
-    };
-    inner().into()
+fn zstd_compress<'gc>(ctx: Ctx<'gc>, data: Bytes<'gc>, level: Option<i64>) -> Raisable<Bytes<'gc>> {
+    let lvl = level.unwrap_or(3).clamp(1, 22) as i32;
+    zstd::stream::encode_all(data.as_slice(), lvl)
+        .map(|v| ctx.new_bytes(v))
+        .map_err(|e| format!("archive::zstd_compress: {e}"))
+        .into()
 }
 
-/// Compresses base64-encoded bytes using Zstandard (optional `level`, default `3`) and returns base64.
+/// Compresses `data` as a gzip (RFC 1952) member at `level` (`0..=9`, default `6`), the format
+/// of a `.gz` file and of `Content-Encoding: gzip`.
+///
+/// ```lina
+/// use std::archive;
+/// use std::bytes;
+///
+/// let gz = archive::gzip_compress(bytes::from_utf8("hello hello hello"))!;
+/// let text = archive::gzip_decompress(gz)!.to_utf8()!;
+/// ```
 #[native]
-fn zstd_compress(b64: &str, level: Option<i64>) -> Raisable<String> {
-    let inner = || -> Result<String, String> {
-        let raw = decode_base64_bytes(b64)
-            .map_err(|e| format!("archive::zstd_compress: invalid base64: {e}"))?;
-        let lvl = level.unwrap_or(3).clamp(1, 22) as i32;
-        let compressed = zstd::stream::encode_all(&raw[..], lvl)
-            .map_err(|e| format!("archive::zstd_compress: {e}"))?;
-        Ok(encode_base64_bytes(&compressed))
-    };
-    inner().into()
+fn gzip_compress<'gc>(ctx: Ctx<'gc>, data: Bytes<'gc>, level: Option<i64>) -> Raisable<Bytes<'gc>> {
+    let lvl = level.unwrap_or(6).clamp(0, 9) as u32;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(lvl));
+    enc.write_all(data.as_slice())
+        .and_then(|_| enc.finish())
+        .map(|v| ctx.new_bytes(v))
+        .map_err(|e| format!("archive::gzip_compress: {e}"))
+        .into()
+}
+
+/// Decompresses gzip data, every member when there are several (as `gunzip` does). Raises on a
+/// corrupt or truncated stream.
+#[native]
+fn gzip_decompress<'gc>(ctx: Ctx<'gc>, data: Bytes<'gc>) -> Raisable<Bytes<'gc>> {
+    let mut out = Vec::new();
+    flate2::read::MultiGzDecoder::new(data.as_slice())
+        .read_to_end(&mut out)
+        .map(|_| ctx.new_bytes(out))
+        .map_err(|e| format!("archive::gzip_decompress: {e}"))
+        .into()
 }

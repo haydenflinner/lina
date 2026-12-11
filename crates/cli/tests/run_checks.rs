@@ -105,3 +105,45 @@ fn unit_result_propagates_through_two_fns() {
     assert!(out.status.success(), "{err}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("after"), "{err}");
 }
+
+// A single-file script pulls a library in with `use "path";`, relative to the
+// file that wrote the line; includes chain, load once, and a `./` path with
+// no file fails before the run. r[verify lina.use.file]
+#[test]
+fn single_file_use_includes_a_relative_file() {
+    let root = std::env::temp_dir().join(format!("lina-cli-use-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::create_dir_all(root.join("suite")).unwrap();
+    std::fs::write(root.join("lib/base.lina"), "fn base() -> int { 40 }\n").unwrap();
+    // `kit` includes `base` as a sibling; the script reaches `kit` by a `../` path
+    // and also names `base` again, which must not load it twice.
+    std::fs::write(root.join("lib/kit.lina"), "use \"base\";\nfn kit() -> int { base() + 1 }\n").unwrap();
+    std::fs::write(
+        root.join("suite/main.lina"),
+        "use \"../lib/kit\";\nuse \"../lib/base.lina\";\nuse \"some-page\";\ncheck kit() + 1 == 42\ncheck base() == 40\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+        .arg("run")
+        .arg(root.join("suite/main.lina"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    std::fs::write(root.join("suite/broken.lina"), "use \"./missing\";\ncheck true\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+        .arg("run")
+        .arg(root.join("suite/broken.lina"))
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("use \"./missing\"") && text.contains("names no file"), "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -1,6 +1,6 @@
 use macros::native;
 use sha2::{Digest, Sha256};
-use vm::{api::Api, conversion::Raisable};
+use vm::{Bytes, Ctx, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::crypto");
@@ -11,6 +11,10 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(base64_encode);
     m.add(base64_decode);
     m.add(constant_time_eq);
+    m.add(sha256_bytes);
+    m.add(blake3_bytes);
+    m.add(blake3_file);
+    m.add(blake3_group_cvs);
 }
 
 pub(crate) fn to_hex(bytes: &[u8]) -> String {
@@ -196,4 +200,96 @@ fn constant_time_eq<'gc>(a: &str, b: &str) -> bool {
         diff |= ab[i] ^ bb[i];
     }
     diff == 0
+}
+
+/// SHA-256 digest of the bytes of `data`, as 64 lowercase hex characters.
+///
+/// ```lina
+/// use std::crypto;
+/// use std::bytes;
+///
+/// crypto::sha256_bytes(bytes::from_utf8("abc"));
+/// // "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+/// ```
+#[native]
+fn sha256_bytes<'gc>(data: Bytes<'gc>) -> String {
+    sha256_bytes_hex(data.as_slice())
+}
+
+/// BLAKE3 hash of the bytes of `data`, as 64 lowercase hex characters.
+///
+/// ```lina
+/// use std::crypto;
+/// use std::bytes;
+///
+/// crypto::blake3_bytes(bytes::from_utf8(""));
+/// // "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+/// ```
+#[native]
+fn blake3_bytes<'gc>(data: Bytes<'gc>) -> String {
+    blake3::hash(data.as_slice()).to_hex().to_string()
+}
+
+/// BLAKE3 hash of the file at `path`, as 64 lowercase hex characters. The file streams through
+/// the hasher, so a large file is never held in memory whole. Raises if it can't be read.
+///
+/// ```lina
+/// use std::crypto;
+///
+/// let pin = crypto::blake3_file("Cargo.toml")!;
+/// ```
+#[native]
+#[effects(io)]
+fn blake3_file<'gc>(path: &str) -> Raisable<String> {
+    let mut h = blake3::Hasher::new();
+    std::fs::File::open(path)
+        .and_then(|f| h.update_reader(f).map(|_| ()))
+        .map(|_| h.finalize().to_hex().to_string())
+        .map_err(|e| format!("crypto::blake3_file {path:?}: {e}"))
+        .into()
+}
+
+/// The BLAKE3 chaining values of `data`'s groups of `2^group_log` 1 KiB chunks (`group_log` 6
+/// is 64 KiB groups), 32 bytes each, end to end. These are the subtree hashes under the root, so
+/// a reader holding them all can check them once against the file's BLAKE3 hash and then check
+/// each group's bytes as they arrive (verified streaming). Input of one group or less gives one
+/// chaining value, which no root check covers: hash such a file whole. Empty input gives the
+/// empty chunk's chaining value. Raises on a `group_log` outside `0..=20`.
+///
+/// ```lina
+/// use std::crypto;
+/// use std::bytes;
+///
+/// let cvs = crypto::blake3_group_cvs(bytes::zeros(200000), 6)!;
+/// cvs.len(); // 128: four 64 KiB groups
+/// ```
+#[native]
+fn blake3_group_cvs<'gc>(ctx: Ctx<'gc>, data: Bytes<'gc>, group_log: i64) -> Raisable<Bytes<'gc>> {
+    blake3_group_cvs_raw(data.as_slice(), group_log)
+        .map(|v| ctx.new_bytes(v))
+        .into()
+}
+
+pub(crate) fn blake3_group_cvs_raw(data: &[u8], group_log: i64) -> Result<Vec<u8>, String> {
+    use blake3::hazmat::HasherExt as _;
+    if !(0..=20).contains(&group_log) {
+        return Err(format!("crypto::blake3_group_cvs: group_log {group_log} is outside 0..=20"));
+    }
+    if data.is_empty() {
+        // One empty chunk, not the root. `hazmat` refuses an empty subtree and has no other
+        // way to say this, so the older `guts` API stays here.
+        #[allow(deprecated)]
+        let cv = blake3::guts::ChunkState::new(0).finalize(false);
+        return Ok(cv.as_bytes().to_vec());
+    }
+    let group = (blake3::CHUNK_LEN) << group_log;
+    let mut out = Vec::with_capacity(data.len().div_ceil(group) * 32);
+    for (i, g) in data.chunks(group).enumerate() {
+        let cv = blake3::Hasher::new()
+            .set_input_offset((i * group) as u64)
+            .update(g)
+            .finalize_non_root();
+        out.extend_from_slice(&cv);
+    }
+    Ok(out)
 }

@@ -720,6 +720,14 @@ impl<'gc> Ctx<'gc> {
         crate::val::GroupBy(Gc::new(self.mutation, gc_arena::Static(gb)))
     }
 
+    /// A byte buffer outside the arena charges its length as allocation debt (one object per
+    /// 64 bytes), the same pacing reason as [`Self::new_tensor`].
+    pub fn new_bytes(self, bytes: impl Into<Box<[u8]>>) -> crate::val::Bytes<'gc> {
+        let bytes: Box<[u8]> = bytes.into();
+        self.mutation.metrics().adjust_debt(bytes.len() as f64 / 64.0);
+        crate::val::Bytes(Gc::new(self.mutation, gc_arena::Static(bytes)))
+    }
+
     #[cfg(feature = "darkly")]
     pub fn new_darkly_image(self, image: crate::val::RawImage) -> crate::val::DarklyImage<'gc> {
         crate::val::DarklyImage(Gc::new(self.mutation, gc_arena::Static(image)))
@@ -1519,6 +1527,21 @@ impl<'gc> Ctx<'gc> {
             // rows/columns for) -- same placeholder style as Closure's `<closure @..>`.
             #[cfg(feature = "dataframe")]
             Val::GroupBy(_) => out.push_str("<group_by>"),
+            // a byte buffer prints its length and a hex preview of its first bytes
+            Val::Bytes(b) => {
+                let s = b.as_slice();
+                let _ = write!(out, "<bytes {}", s.len());
+                if !s.is_empty() {
+                    out.push(':');
+                    for x in s.iter().take(16) {
+                        let _ = write!(out, " {x:02x}");
+                    }
+                    if s.len() > 16 {
+                        out.push_str(" …");
+                    }
+                }
+                out.push('>');
+            }
             // raw pixel bytes have no meaningful text rendering -- dims are the useful summary.
             #[cfg(feature = "darkly")]
             Val::DarklyImage(img) => {

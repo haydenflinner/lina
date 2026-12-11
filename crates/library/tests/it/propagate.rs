@@ -100,3 +100,21 @@ test_fail!(
     // a plain value is never null
     "fn g(x: int) -> int? { let v = x?; v }",
 );
+
+// A `-> ()!` body may end on a statement: falling off the end is `Ok(())`,
+// and a raise inside still passes up through `?`.
+const UNIT_RESULT: &str = "
+fn step(x: int) -> ()! {
+    if x > 2 { raise t\"too big: {x}\"; }
+}
+fn steps(xs: [int]) -> ()! {
+    for x in xs { step(x)?; }
+}
+";
+
+test_run!(
+    unit_result_falls_off_the_end_as_ok,
+    UNIT_RESULT,
+    "{ let msg = \"none\"; steps([1, 2]) absolve |e| { msg = f\"{e}\"; }; msg }" => r#""none""#,
+    "{ let msg = \"none\"; steps([1, 5, 2]) absolve |e| { msg = f\"{e}\"; }; msg }" => r#""too big: 5""#,
+);
