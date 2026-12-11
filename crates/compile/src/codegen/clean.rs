@@ -121,6 +121,7 @@ pub(crate) fn uses(inst: &Inst) -> Vec<InstId> {
         | Inst::ToFloat(v)
         | Inst::Sqrt(v)
         | Inst::Unwrap(v)
+        | Inst::UnwrapUnit(v)
         | Inst::Return(v)
         | Inst::Raise(v)
         | Inst::IsRaised(v)
