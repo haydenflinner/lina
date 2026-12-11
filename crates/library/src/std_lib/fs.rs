@@ -10,6 +10,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::fs");
     m.add(read);
     m.add(write);
+    m.add(write_base64);
     m.add(list_dir);
     m.add(walk);
     m.add(remove);
@@ -58,6 +59,25 @@ fn read<'gc>(path: &str) -> Raisable<String> {
 // r[impl lina.fs.unit-result]
 fn write<'gc>(path: &str, contents: &str) -> Raisable<()> {
     std::fs::write(path, contents).into()
+}
+
+/// Decodes the base64 text `b64` and writes the bytes to the file at `path`, replacing anything the
+/// file held before. For binary payloads that arrive as base64, such as a CDP screenshot. Raises
+/// on malformed base64 or if the file can't be written.
+///
+/// ```lina
+/// use std::fs;
+///
+/// fs::write_base64("shot.png", png_b64)!;
+/// ```
+#[native]
+#[effects(io)]
+fn write_base64<'gc>(path: &str, b64: &str) -> Raisable<()> {
+    let inner = || -> Result<(), String> {
+        let bytes = super::crypto::decode_base64_bytes(b64)?;
+        std::fs::write(path, bytes).map_err(|e| format!("fs::write_base64 {path:?}: {e}"))
+    };
+    inner().into()
 }
 
 /// Deletes the file at `path` and returns `true`. Raises if it can't, including when `path` is a

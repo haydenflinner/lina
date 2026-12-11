@@ -54,6 +54,8 @@ mod std_lib {
     #[cfg(feature = "tensor")]
     pub(crate) mod tensor;
     pub(crate) mod time;
+    #[cfg(feature = "http")]
+    pub(crate) mod ws;
     #[cfg(feature = "xlsx")]
     pub(crate) mod xlsx;
 }
@@ -229,6 +231,8 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::sqlite::install(api);
     std_lib::sys::install(api);
     std_lib::time::install(api);
+    #[cfg(feature = "http")]
+    std_lib::ws::install(api);
 }
 
 #[cfg(test)]
