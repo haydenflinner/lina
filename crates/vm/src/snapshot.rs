@@ -199,6 +199,7 @@ impl<'gc> Snapper<'gc> {
             Val::InlineStruct(s) => SnapVal::InlineStruct(s),
             Val::RegionInstance(_) => return Err(SnapError::Unshareable("region_instance")),
             Val::Closure(c) => self.node(Gc::as_ptr(c.0) as *const (), v),
+            Val::Bytes(_) => return Err(SnapError::Unshareable("bytes")),
             // r[impl game.state.dataframe]
             #[cfg(feature = "dataframe")]
             Val::DataFrame(d) => self.node(Gc::as_ptr(d.0) as *const (), v),

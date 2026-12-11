@@ -87,6 +87,7 @@ mod runtime_errors;
 mod scripts;
 mod show_runtime;
 mod short_circuit;
+mod std_bytes;
 mod std_dogfood;
 mod std_fs;
 mod std_nabla;

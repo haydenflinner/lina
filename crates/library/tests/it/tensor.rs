@@ -304,9 +304,17 @@ test_fail!(
 /// elements as allocation debt (`Mutation::new_tensor`), so the 4,000 dead 256 x 256 temporaries
 /// of this loop are collected along the way. Measured 2026-12-05: 875 live objects at the end
 /// with the charge, 1,328 without it (the arena alone counts each tensor as one small box).
+/// The bound is on the objects the loop leaves above an empty program's count, because the
+/// std library's own objects grow with every native: 2026-12-10, std::bytes moved the empty
+/// program from 809 to 888 live objects, and the loop left 268 above it both times.
 #[test]
 fn large_temporaries_are_collected() {
+    let floor = vm::Vm::execute("let TEST_VALUE = 0;", library::std)
+        .expect("compiled")
+        .gc_count();
     let src = "use std::tensor::*;\nlet k = 0;\nwhile k < 2000 {\n    let t = zeros([256, 256])! + 1.0;\n    k += 1;\n}\nlet TEST_VALUE = k;";
     let vm = vm::Vm::execute(src, library::std).expect("compiled");
-    assert!(vm.gc_count() < 1100, "live objects after the loop: {}", vm.gc_count());
+    let left = vm.gc_count().saturating_sub(floor);
+    assert!(left < 450, "the loop left {left} live objects above the empty program's {floor}");
 }
+

@@ -260,7 +260,7 @@ test_run!(
         use std::Path;
         use std::Sqlite;
         use std::archive;
-        use std::crypto;
+        use std::bytes;
 
         // Build an in-memory Anki-style SQLite DB, serialize it, zstd-compress it,
         // pack it inside a `.apkg` ZIP archive, then open & query it in pure Mimas!
@@ -270,22 +270,22 @@ test_run!(
             INSERT INTO notes VALUES (1, 'B-tree', 'O(log N) point lookup');
             INSERT INTO notes VALUES (2, 'FTS5', 'Full-text inverted index');
         ")!;
-        let db_b64 = src.to_bytes()!;
-        let zst_b64 = archive::zstd_compress(db_b64, 3)!;
-        let meta_b64 = crypto::base64_encode("{\"deck\":\"sqlite\"}");
+        let db = bytes::from_base64(src.to_bytes()!)!;
+        let zst = archive::zstd_compress(db, 3)!;
+        let meta = bytes::from_utf8("{\"deck\":\"sqlite\"}");
 
         let dir = Path::mkdtemp("mimas-apkg-")!;
         let apkg = dir / "sample.apkg";
         archive::zip_write(apkg, {
-            "collection.anki21b": zst_b64,
-            "media": meta_b64,
+            "collection.anki21b": zst,
+            "media": meta,
         })!;
 
         let entries = archive::zip_list(apkg)!;
         let media_txt = archive::zip_read_text(apkg, "media")!;
         let compressed = archive::zip_read(apkg, "collection.anki21b")!;
-        let raw_db_b64 = archive::zstd_decompress(compressed)!;
-        let reopened = Sqlite::from_bytes(raw_db_b64)!;
+        let raw_db = archive::zstd_decompress(compressed)!;
+        let reopened = Sqlite::from_bytes(raw_db.to_base64())!;
         let fronts = reopened
             .query("SELECT front FROM notes ORDER BY id")!
             .each(|r| r["front"]!.str_or(""));

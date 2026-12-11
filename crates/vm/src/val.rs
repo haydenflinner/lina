@@ -56,6 +56,11 @@ pub enum Val<'gc> {
     /// snapshotting); hosts reading `Flow::Return` or `Inspect::Raised` see
     /// the structured payload.
     Raised(Gc<'gc, Val<'gc>>),
+    /// An immutable byte buffer (`std::bytes`): file contents, HTTP bodies,
+    /// process pipes. Unlike `Str` it holds any byte, not only UTF-8, so
+    /// binary data round-trips without loss. No `RefLock`: every op makes a
+    /// new buffer, same reasoning as `PlExpr`.
+    Bytes(Bytes<'gc>),
     #[cfg(feature = "dataframe")]
     DataFrame(DataFrame<'gc>),
     /// A `polars::prelude::Expr` under construction -- `col("x")`, `col("x") > 5`, and so on all
@@ -156,6 +161,7 @@ impl<'gc> PartialEq for Val<'gc> {
             (Val::RegionInstance(a), Val::RegionInstance(b)) => a == b,
             (Val::Closure(a), Val::Closure(b)) => Gc::ptr_eq(a.0, b.0),
             (Val::Raised(a), Val::Raised(b)) => *a == *b,
+            (Val::Bytes(a), Val::Bytes(b)) => Gc::ptr_eq(a.0, b.0) || a.as_slice() == b.as_slice(),
             // an in-progress Expr tree has no structural equality -- same handle only, like
             // Closure. (A DataFrame compares by content, below.)
             #[cfg(feature = "dataframe")]
@@ -461,6 +467,15 @@ impl<'gc> Val<'gc> {
     pub fn as_raised(self) -> Option<Val<'gc>> {
         if let Val::Raised(s) = self {
             Some(*s)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn as_bytes(self) -> Option<Bytes<'gc>> {
+        if let Val::Bytes(b) = self {
+            Some(b)
         } else {
             None
         }
@@ -1422,6 +1437,20 @@ impl<'gc> Tensor<'gc> {
     }
 }
 
+/// An immutable byte buffer, `Val::Bytes`. `Static` because a `Box<[u8]>` holds no `Gc`
+/// pointers. Cheap to copy: the handle is one pointer, and slices and concatenations make new
+/// buffers.
+#[derive(Copy, Clone, Collect, Debug)]
+#[collect(no_drop)]
+pub struct Bytes<'gc>(pub Gc<'gc, gc_arena::Static<Box<[u8]>>>);
+
+impl<'gc> Bytes<'gc> {
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0.0
+    }
+}
+
 /// Decoded pixel bytes from a `.darkly` raster/mask layer -- `width * height * channels` bytes,
 /// tightly packed, no compression (that's exactly how `.darkly`'s own `.pixels` files store them
 /// on disk, so `std_lib::darkly::open` reads them straight in with no decode step). `Static`
@@ -1718,6 +1747,7 @@ impl<'gc> Val<'gc> {
             Val::Fn(body_id) => Captured::Fn(body_id),
             Val::Raised(s) => Captured::Raised(Box::new((*s).capture_at(path))),
             Val::Closure(_) => Captured::Other,
+            Val::Bytes(_) => Captured::Other,
             #[cfg(feature = "dataframe")]
             Val::DataFrame(_) | Val::PlExpr(_) | Val::GroupBy(_) => Captured::Other,
             #[cfg(feature = "darkly")]
@@ -1997,6 +2027,7 @@ impl<'gc> Val<'gc> {
                 |seen| (*s).inspect(struct_names, field_names, variant_ordinals, seen),
             ))),
             Val::Closure(_) => Inspect::Other,
+            Val::Bytes(_) => Inspect::Other,
             #[cfg(feature = "dataframe")]
             Val::DataFrame(d) => guarded(Gc::as_ptr(d.0) as *const (), seen, |_| {
                 inspect_frame(&d.0.borrow().0)
@@ -2223,6 +2254,7 @@ impl<'gc> Val<'gc> {
                     },
                 ))),
                 Val::Closure(_) => Inspect::Other,
+                Val::Bytes(_) => Inspect::Other,
                 #[cfg(feature = "dataframe")]
                 Val::DataFrame(d) => guarded(Gc::as_ptr(d.0) as *const (), seen, budget, |_, _| {
                     inspect_frame(&d.0.borrow().0)

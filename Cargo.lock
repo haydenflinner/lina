@@ -5433,9 +5433,11 @@ dependencies = [
 name = "lina-library"
 version = "0.2.0"
 dependencies = [
+ "blake3",
  "calamine",
  "camino",
  "chompy",
+ "flate2",
  "heck 0.5.0",
  "inventory",
  "itertools 0.10.5",

@@ -382,6 +382,59 @@ impl<'gc> LinaType<'gc> for shared::dec::Dec {
     }
 }
 
+// ----- Bytes -------------------------------------------------------------------------------
+//
+// An immutable byte buffer. The payload is a real `Val` variant (`val::Bytes`); this marker adt
+// gives it a `Ty`, so `Bytes` works in annotations (`fn f(b: Bytes)`). `std::bytes` installs it.
+pub struct BytesTy;
+impl crate::adt::LinaAdt for BytesTy {
+    fn descriptor(_reg: &Registry) -> crate::adt::ApiAdtDescriptor {
+        crate::adt::ApiAdtDescriptor {
+            name: "Bytes",
+            module: &["std", "bytes"],
+            kind: api::ApiAdtKind::Struct,
+            doc: "An immutable buffer of raw bytes (std::bytes). Holds any byte, not only UTF-8.",
+            variants: vec![crate::adt::ApiVariantShape {
+                name: "Bytes".into(),
+                doc: "",
+                fields: api::ApiVariantFields::Unit,
+            }],
+        }
+    }
+}
+
+impl<'gc> LinaType<'gc> for crate::val::Bytes<'gc> {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        Some(Ty::adt(reg.get::<BytesTy>()?.adt_id))
+    }
+    fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
+        v.as_bytes().ok_or_else(|| ty_error("Bytes", v))
+    }
+    fn into_value(self, _ctx: Ctx<'gc>) -> Val<'gc> {
+        Val::Bytes(self)
+    }
+}
+
+/// An owned byte buffer that crosses into Lina as a `Bytes` value. Natives return it (and
+/// structs carry it) where a `Gc` handle cannot live, such as a value built on another thread.
+/// Reading one from a `Bytes` argument copies; take [`crate::val::Bytes`] to borrow instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ByteBuf(pub Vec<u8>);
+
+impl<'gc> LinaType<'gc> for ByteBuf {
+    fn lina_ty(reg: &Registry) -> Option<Ty> {
+        Some(Ty::adt(reg.get::<BytesTy>()?.adt_id))
+    }
+    fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
+        v.as_bytes()
+            .map(|b| ByteBuf(b.as_slice().to_vec()))
+            .ok_or_else(|| ty_error("Bytes", v))
+    }
+    fn into_value(self, ctx: Ctx<'gc>) -> Val<'gc> {
+        Val::Bytes(ctx.new_bytes(self.0))
+    }
+}
+
 // ----- Tensor ------------------------------------------------------------------------------
 //
 // Same shape as `DataFrameTy`: the payload lives in a real `Val` variant (`val::Tensor`), and

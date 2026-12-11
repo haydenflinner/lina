@@ -6,8 +6,8 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use macros::{LinaEnum, LinaStruct, native};
-use vm::conversion::{LinaType, Raisable};
-use vm::{Ctx, RtErr, Val, api::Api};
+use vm::conversion::{ByteBuf, LinaType, Raisable};
+use vm::{Bytes, Ctx, RtErr, Val, api::Api};
 
 use super::path::Path;
 use super::sys::{subscribe_signals, unsubscribe_signals};
@@ -19,7 +19,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         m.add_adt::<ExitStatus>();
         m.add_adt::<Child>();
         m.add_adt::<ProcEvent>();
+        m.add_adt::<ProcOutput>();
         m.add(run);
+        m.add(output_bytes);
         m.add(run_attached);
         m.add(spawn);
         m.add(poll_events);
@@ -42,6 +44,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("try_wait", child_try_wait);
     api.add_method_named("wait", child_wait);
     api.add_method_named("write_stdin", child_write_stdin);
+    api.add_method_named("write_stdin_bytes", child_write_stdin_bytes);
+    api.add_method_named("read_stdout_bytes", child_read_stdout_bytes);
+    api.add_method_named("read_stderr_bytes", child_read_stderr_bytes);
     api.add_method_named("close_stdin", child_close_stdin);
 }
 
@@ -49,7 +54,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 ///
 /// Construct with `SpawnOpts::new()` and chain `.cwd(...)`, `.env(...)`,
 /// `.detached(true)`, `.stdin("pipe"|"inherit"|"ignore")`,
-/// `.stdout("pipe"|"inherit"|"ignore")`, `.stderr("pipe"|"inherit"|"ignore")`.
+/// `.stdout("pipe"|"bytes"|"inherit"|"ignore")`, `.stderr("pipe"|"bytes"|"inherit"|"ignore")`.
+/// `"pipe"` delivers output as text lines through [`poll_events`]; `"bytes"` keeps it raw for
+/// `child.read_stdout_bytes()` / `child.read_stderr_bytes()` (video frames, images).
 #[derive(Debug, Clone, LinaStruct)]
 pub struct SpawnOpts {
     pub cwd: Option<String>,
@@ -116,6 +123,8 @@ struct ChildEntry {
     pid: u32,
     detached: bool,
     stdin: Option<std::process::ChildStdin>,
+    stdout_bytes: Option<Arc<ByteStream>>,
+    stderr_bytes: Option<Arc<ByteStream>>,
     exit_state: Arc<(Mutex<Option<ExitStatus>>, Condvar)>,
 }
 
@@ -177,13 +186,62 @@ impl Default for ProcessHub {
     }
 }
 
+/// Raw output a `"bytes"`-mode pipe has produced and nobody has read yet, and whether the pipe
+/// has closed.
+#[derive(Default)]
+struct ByteStream {
+    state: Mutex<(Vec<u8>, bool)>,
+    ready: Condvar,
+}
+
+impl ByteStream {
+    /// Everything buffered now. When nothing is, waits up to `timeout` for the first bytes.
+    /// `None` once the pipe has closed and the buffer is empty.
+    fn take(&self, timeout: Duration) -> Option<Vec<u8>> {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.state.lock().ok()?;
+        while st.0.is_empty() && !st.1 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            st = self.ready.wait_timeout(st, left).ok()?.0;
+        }
+        if st.0.is_empty() && st.1 {
+            return None;
+        }
+        Some(std::mem::take(&mut st.0))
+    }
+}
+
+fn spawn_byte_reader<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+    stream: Arc<ByteStream>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf).unwrap_or(0);
+            let Ok(mut st) = stream.state.lock() else { return };
+            if n == 0 {
+                st.1 = true;
+                stream.ready.notify_all();
+                return;
+            }
+            st.0.extend_from_slice(&buf[..n]);
+            stream.ready.notify_all();
+        }
+    })
+}
+
 fn parse_stdio(mode: &str, which: &str) -> Result<Stdio, String> {
     match mode {
         "pipe" | "piped" => Ok(Stdio::piped()),
+        "bytes" if which != "stdin" => Ok(Stdio::piped()),
         "inherit" => Ok(Stdio::inherit()),
         "ignore" | "null" => Ok(Stdio::null()),
         other => Err(format!(
-            "invalid {which} mode {other:?}: expected \"pipe\", \"inherit\", or \"ignore\""
+            "invalid {which} mode {other:?}: expected \"pipe\", \"bytes\", \"inherit\", or \"ignore\""
         )),
     }
 }
@@ -430,6 +488,78 @@ fn run<'gc>(
     inner().into()
 }
 
+/// What [`output_bytes`] collected from a finished program: its exit `code` (`-1` when a signal
+/// ended it; `signal` names the signal then) and everything it wrote to standard output and
+/// standard error, as raw bytes.
+#[derive(Debug, Clone, LinaStruct)]
+pub struct ProcOutput {
+    pub code: i64,
+    pub signal: Option<String>,
+    pub stdout: ByteBuf,
+    pub stderr: ByteBuf,
+}
+
+/// Runs the program `cmd` with `args`, feeds it the raw bytes of `stdin` (if given), waits for
+/// it to finish and returns a [`ProcOutput`] with its exit code and its standard output and
+/// standard error as [`Bytes`](std::bytes). Nothing is decoded as text, so a binary pipe
+/// (`ffmpeg ... pipe:1`, `convert png:- jpg:-`) arrives byte for byte. A non-zero exit is
+/// returned in `code`, not raised; a program that cannot start raises. Optional `opts`
+/// (`SpawnOpts`) sets `cwd` and `env`.
+///
+/// ```lina
+/// use std::process;
+/// use std::bytes;
+///
+/// let out = process::output_bytes("cat", [], bytes::from_list([0, 255, 0xD8])!)!;
+/// // out.code == 0, out.stdout.to_hex() == "00ffd8"
+/// ```
+#[native]
+#[effects(io)]
+fn output_bytes<'gc>(
+    cmd: &str,
+    args: Vec<&str>,
+    stdin: Option<Bytes<'gc>>,
+    opts: Option<SpawnOpts>,
+) -> Raisable<ProcOutput> {
+    let inner = || -> Result<ProcOutput, String> {
+        let mut command = std::process::Command::new(cmd);
+        command.args(args);
+        if let Some(ref o) = opts {
+            apply_common_opts(&mut command, o);
+        }
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+        let mut child = command.spawn().map_err(|e| format!("spawn {cmd:?}: {e}"))?;
+        // Feed stdin on its own thread: a child that writes a full pipe of output before it
+        // reads all its input would otherwise deadlock against this write.
+        let feeder = match (stdin, child.stdin.take()) {
+            (Some(data), Some(mut pipe)) => {
+                let data = data.as_slice().to_vec();
+                Some(std::thread::spawn(move || {
+                    // a child that exits without reading its input closes the pipe: not an error
+                    let _ = pipe.write_all(&data);
+                }))
+            }
+            _ => None,
+        };
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("wait_with_output: {e}"))?;
+        if let Some(f) = feeder {
+            let _ = f.join();
+        }
+        let status = exit_status_from_std(output.status);
+        Ok(ProcOutput {
+            code: status.code.unwrap_or(-1),
+            signal: status.signal,
+            stdout: ByteBuf(output.stdout),
+            stderr: ByteBuf(output.stderr),
+        })
+    };
+    inner().into()
+}
+
 /// Runs the program `cmd` with `args`, waits for it to finish, and returns its exit code.
 /// Optional `opts` (`SpawnOpts`) configures `cwd` and `env`.
 #[native]
@@ -493,8 +623,16 @@ fn spawn<'gc>(
             hub_inner.next_id += 1;
 
             let tx = hub_inner.tx.clone();
-            let stdout_handle = stdout.map(|r| spawn_line_reader(id, r, false, tx.clone()));
-            let stderr_handle = stderr.map(|r| spawn_line_reader(id, r, true, tx.clone()));
+            let stdout_bytes = (opts.stdout == "bytes").then(|| Arc::new(ByteStream::default()));
+            let stderr_bytes = (opts.stderr == "bytes").then(|| Arc::new(ByteStream::default()));
+            let stdout_handle = stdout.map(|r| match &stdout_bytes {
+                Some(bs) => spawn_byte_reader(r, Arc::clone(bs)),
+                None => spawn_line_reader(id, r, false, tx.clone()),
+            });
+            let stderr_handle = stderr.map(|r| match &stderr_bytes {
+                Some(bs) => spawn_byte_reader(r, Arc::clone(bs)),
+                None => spawn_line_reader(id, r, true, tx.clone()),
+            });
 
             let exit_state = Arc::new((Mutex::new(None), Condvar::new()));
             let exit_state_bg = Arc::clone(&exit_state);
@@ -535,6 +673,8 @@ fn spawn<'gc>(
                     pid,
                     detached: opts.detached,
                     stdin,
+                    stdout_bytes,
+                    stderr_bytes,
                     exit_state,
                 },
             );
@@ -733,6 +873,94 @@ fn child_close_stdin<'gc>(ctx: Ctx<'gc>, child: Child) {
     if let Some(entry) = hub.0.borrow_mut().children.get_mut(&child.id) {
         entry.stdin.take();
     }
+}
+
+/// Writes the raw bytes of `data` to the child's piped standard input and flushes it: an HEVC
+/// access unit into `ffmpeg -i pipe:0`, a PNG into a converter. Blocks while the pipe is full.
+#[native]
+#[effects(io)]
+fn child_write_stdin_bytes<'gc>(ctx: Ctx<'gc>, child: Child, data: Bytes<'gc>) -> Raisable<()> {
+    let inner = || -> Result<(), String> {
+        let hub = ctx.fixture::<ProcessHub>();
+        let mut borrow = hub.0.borrow_mut();
+        let entry = borrow
+            .children
+            .get_mut(&child.id)
+            .ok_or_else(|| format!("unknown child handle {}", child.id))?;
+        let stdin = entry
+            .stdin
+            .as_mut()
+            .ok_or_else(|| format!("child {} does not have an open piped stdin", child.id))?;
+        stdin
+            .write_all(data.as_slice())
+            .map_err(|e| format!("write_stdin_bytes: {e}"))?;
+        stdin.flush().map_err(|e| format!("flush stdin: {e}"))?;
+        Ok(())
+    };
+    inner().into()
+}
+
+fn read_bytes_of<'gc>(
+    ctx: Ctx<'gc>,
+    child: Child,
+    timeout_ms: Option<i64>,
+    which: &str,
+) -> Result<Option<Bytes<'gc>>, String> {
+    let stream = {
+        let hub = ctx.fixture::<ProcessHub>();
+        let borrow = hub.0.borrow();
+        let entry = borrow
+            .children
+            .get(&child.id)
+            .ok_or_else(|| format!("unknown child handle {}", child.id))?;
+        let s = if which == "stdout" { &entry.stdout_bytes } else { &entry.stderr_bytes };
+        s.clone().ok_or_else(|| {
+            format!("child {} was not spawned with .{which}(\"bytes\")", child.id)
+        })?
+    };
+    let wait = Duration::from_millis(timeout_ms.unwrap_or(100).max(0) as u64);
+    Ok(stream.take(wait).map(|v| ctx.new_bytes(v)))
+}
+
+/// Takes every byte the child has written to standard output since the last read, as
+/// [`Bytes`](std::bytes). When none are waiting it blocks up to `timeout_ms` (default `100`)
+/// for the first ones and returns an empty buffer if none come. Returns `null` once the child
+/// has closed its standard output and every byte has been read. Needs
+/// `SpawnOpts::new().stdout("bytes")`; a child spawned without it is a runtime error.
+///
+/// ```lina
+/// use std::bytes;
+/// use std::process;
+/// use std::process::SpawnOpts;
+///
+/// let child = process::spawn("printf", ["\\377\\330"], SpawnOpts::new().stdout("bytes"))!;
+/// let out = bytes::zeros(0);
+/// while true {
+///     let chunk = child.read_stdout_bytes(1000);
+///     if chunk == null { break; }
+///     out = out.concat(chunk!);
+/// }
+/// // out.to_hex() == "ffd8"
+/// ```
+#[native]
+#[effects(io)]
+fn child_read_stdout_bytes<'gc>(
+    ctx: Ctx<'gc>,
+    child: Child,
+    timeout_ms: Option<i64>,
+) -> Result<Option<Bytes<'gc>>, RtErr> {
+    read_bytes_of(ctx, child, timeout_ms, "stdout").map_err(RtErr::Custom)
+}
+
+/// The standard-error twin of [`child_read_stdout_bytes`]; needs `.stderr("bytes")`.
+#[native]
+#[effects(io)]
+fn child_read_stderr_bytes<'gc>(
+    ctx: Ctx<'gc>,
+    child: Child,
+    timeout_ms: Option<i64>,
+) -> Result<Option<Bytes<'gc>>, RtErr> {
+    read_bytes_of(ctx, child, timeout_ms, "stderr").map_err(RtErr::Custom)
 }
 
 /// Sends a POSIX signal (default `"SIGTERM"`) to an arbitrary OS `pid` (negative `pid`

@@ -23,6 +23,7 @@ mod methods {
 mod std_lib {
     #[cfg(feature = "archive")]
     pub(crate) mod archive;
+    pub(crate) mod bytes;
     pub(crate) mod colrow;
     pub(crate) mod crypto;
     #[cfg(feature = "darkly")]
@@ -207,6 +208,8 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     #[cfg(feature = "darkly")]
     std_lib::darkly::install(api);
     std_lib::colrow::install(api);
+    // `bytes` installs the `Bytes` type that crypto, fs, http, process and archive take.
+    std_lib::bytes::install(api);
     std_lib::crypto::install(api);
     std_lib::debug::install(api);
     // `path` must install before `fs` and `process` because they reference `FileLock` and `Path`.
