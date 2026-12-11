@@ -1,4 +1,10 @@
-//! `std::ws` — a blocking WebSocket client (plain `ws://` only), built on `tungstenite`.
+//! `std::ws` — a blocking WebSocket client and server (plain `ws://` only), built on
+//! `tungstenite`.
+//!
+//! [`listen`] and [`accept`] are the server half: a background thread takes connections and
+//! runs each opening handshake, and the script takes the finished connections one at a time. An
+//! accepted connection is a [`WsConn`] like a client one, so `send_text`, `recv` and `close`
+//! work the same on both ends.
 //!
 //! A connection is a [`WsConn`] handle; the socket itself lives in a VM-scoped
 //! fixture, so a script holds only the id. Every call blocks the caller until it
@@ -14,6 +20,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use macros::{LinaStruct, native};
@@ -30,6 +38,11 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(recv);
     m.add(close);
     m.add(is_open);
+    m.add_adt::<WsListener>();
+    m.add_adt::<WsPeer>();
+    m.add(listen);
+    m.add(accept);
+    m.add(unlisten);
 }
 
 /// A handle to one open WebSocket connection, made by [`connect`].
@@ -42,6 +55,15 @@ pub struct WsConn {
 struct WsHubInner {
     next_id: i64,
     conns: HashMap<i64, WebSocket<TcpStream>>,
+    listeners: HashMap<i64, ListenerEntry>,
+}
+
+impl Drop for WsHubInner {
+    fn drop(&mut self) {
+        for l in self.listeners.values_mut() {
+            l.shutdown();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -249,4 +271,178 @@ fn close<'gc>(ctx: Ctx<'gc>, conn: WsConn) -> Raisable<()> {
 #[effects(net)]
 fn is_open<'gc>(ctx: Ctx<'gc>, conn: WsConn) -> bool {
     ctx.fixture::<WsHub>().0.borrow().conns.contains_key(&conn.id)
+}
+
+// ── listen / accept: the server half ─────────────────────────────────────────
+
+/// A running [`listen`] server: `port` and `url` (`ws://host:port`) say where it listens. Stop it
+/// with [`unlisten`]; it also stops when the VM ends.
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
+pub struct WsListener {
+    pub id: i64,
+    pub port: i64,
+    pub url: String,
+}
+
+/// One connection that [`accept`] took off a [`listen`] server, after its opening handshake.
+/// `conn` is the open connection. `path` is the request path without the query, `query` the text
+/// after `?` (`""` when none) and `headers` the handshake's headers keyed by lower-case name: a
+/// server checks `headers["origin"]` here and closes a connection from a page it does not trust
+/// before it sends anything.
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
+pub struct WsPeer {
+    pub conn: WsConn,
+    pub path: String,
+    pub query: String,
+    pub headers: HashMap<String, String>,
+}
+
+struct Handshaken {
+    socket: WebSocket<TcpStream>,
+    target: String,
+    headers: HashMap<String, String>,
+}
+
+struct ListenerEntry {
+    rx: mpsc::Receiver<Handshaken>,
+    stop: Arc<AtomicBool>,
+    addr: std::net::SocketAddr,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ListenerEntry {
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let wake = super::http::wake_addr(self.addr);
+        let _ = TcpStream::connect_timeout(&wake, Duration::from_millis(500));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Runs the server side of the opening handshake on `stream`, keeping the request target and
+/// headers. A client that does not finish within 10 s is dropped.
+fn handshake(stream: TcpStream) -> Option<Handshaken> {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut target = String::new();
+    let mut headers = HashMap::new();
+    let callback = |req: &tungstenite::handshake::server::Request,
+                    resp: tungstenite::handshake::server::Response| {
+        target = req.uri().to_string();
+        for (k, v) in req.headers() {
+            headers.insert(k.as_str().to_ascii_lowercase(), String::from_utf8_lossy(v.as_bytes()).into_owned());
+        }
+        Ok(resp)
+    };
+    let socket = tungstenite::accept_hdr_with_config(stream, callback, Some(config())).ok()?;
+    // Writes block until done; reads get a per-call deadline in `recv`.
+    let _ = socket.get_ref().set_write_timeout(None);
+    Some(Handshaken { socket, target, headers })
+}
+
+fn ws_url(host: &str, port: u16) -> String {
+    match host {
+        "0.0.0.0" => format!("ws://127.0.0.1:{port}"),
+        "::" => format!("ws://[::1]:{port}"),
+        h if h.contains(':') => format!("ws://[{h}]:{port}"),
+        h => format!("ws://{h}:{port}"),
+    }
+}
+
+/// Listens for WebSocket connections on `host:port` and returns the [`WsListener`] at once.
+/// `port` defaults to a free port and `host` to `"127.0.0.1"`; `"0.0.0.0"` takes connections from
+/// the LAN too, and `url` then names loopback. A background thread runs each opening handshake;
+/// the script takes the open connections with [`accept`]. Any request path is accepted: the
+/// script reads [`WsPeer`]'s `path` and closes what it does not serve. Not for production. Raises
+/// if the port is taken.
+///
+/// ```lina
+/// use std::ws;
+///
+/// let l = ws::listen()!;
+/// let client = ws::connect(l.url + "/feed")!;
+/// match ws::accept(l, 2000) {
+///     null => {},
+///     p => { ws::send_text(p!.conn, "hello")!; },
+/// }
+/// let hello = ws::recv(client, 2000)!; // "hello"
+/// ws::close(client)!;
+/// ws::unlisten(l)!;
+/// ```
+#[native]
+#[effects(net)]
+fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>, host: Option<String>) -> Raisable<WsListener> {
+    let inner = || -> Result<WsListener, String> {
+        let want = u16::try_from(port.unwrap_or(0))
+            .map_err(|_| format!("ws::listen: bad port {}", port.unwrap_or(0)))?;
+        let bind = match host.as_deref().map(str::trim) {
+            None | Some("") => "127.0.0.1".to_string(),
+            Some(h) => h.trim_start_matches('[').trim_end_matches(']').to_string(),
+        };
+        let listener = std::net::TcpListener::bind((bind.as_str(), want))
+            .map_err(|e| format!("ws::listen: bind {bind}:{want}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| format!("ws::listen: {e}"))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let (tx, rx) = mpsc::channel::<Handshaken>();
+        let thread = std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if stop_bg.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(stream) = conn {
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        if let Some(h) = handshake(stream) {
+                            let _ = tx.send(h);
+                        }
+                    });
+                }
+            }
+        });
+        let hub = ctx.fixture::<WsHub>();
+        let mut h = hub.0.borrow_mut();
+        h.next_id += 1;
+        let id = h.next_id;
+        h.listeners.insert(id, ListenerEntry { rx, stop, addr, thread: Some(thread) });
+        Ok(WsListener { id, port: i64::from(addr.port()), url: ws_url(&bind, addr.port()) })
+    };
+    inner().into()
+}
+
+/// Waits up to `timeout_ms` (default `1000` ms) for the next connection on a [`listen`] server
+/// whose handshake has finished, and returns it as a [`WsPeer`]. Returns `null` when none came in
+/// time or the server is stopped. Its `conn` works with [`send_text`], [`send_binary`], [`recv`]
+/// and [`close`]; poll several connections with a short `recv` timeout each.
+#[native]
+#[effects(net)]
+fn accept<'gc>(ctx: Ctx<'gc>, server: WsListener, timeout_ms: Option<i64>) -> Option<WsPeer> {
+    let hub = ctx.fixture::<WsHub>();
+    let mut h = hub.0.borrow_mut();
+    let entry = h.listeners.get_mut(&server.id)?;
+    let wait = Duration::from_millis(timeout_ms.unwrap_or(1000).max(0) as u64);
+    let got = entry.rx.recv_timeout(wait).ok()?;
+    h.next_id += 1;
+    let id = h.next_id;
+    h.conns.insert(id, got.socket);
+    let (path, query) = match got.target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (got.target, String::new()),
+    };
+    Some(WsPeer { conn: WsConn { id }, path, query, headers: got.headers })
+}
+
+/// Stops a [`listen`] server: it stops taking connections and drops the handshaken ones not yet
+/// accepted. Connections already accepted stay open until closed. Stopping it twice does nothing.
+#[native]
+#[effects(net)]
+fn unlisten<'gc>(ctx: Ctx<'gc>, server: WsListener) -> Raisable<()> {
+    let entry = ctx.fixture::<WsHub>().0.borrow_mut().listeners.remove(&server.id);
+    if let Some(mut e) = entry {
+        e.shutdown();
+    }
+    Raisable::Ok(())
 }

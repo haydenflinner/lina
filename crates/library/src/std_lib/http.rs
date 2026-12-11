@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use ureq::Agent;
 use vm::conversion::ByteBuf;
-use vm::{Bytes, Ctx, api::Api, conversion::Raisable};
+use vm::{Bytes, Ctx, Val, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::http");
@@ -24,7 +24,44 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(listen);
     m.add(accept);
     m.add(reply);
+    m.add(stream);
+    m.add(send);
+    m.add(finish);
     m.add(unlisten);
+}
+
+/// The address to bind: `host` or loopback. `"0.0.0.0"` (or `"::"`) takes connections from the
+/// LAN as well.
+fn bind_host(host: &Option<String>) -> String {
+    match host.as_deref().map(str::trim) {
+        None | Some("") => "127.0.0.1".to_string(),
+        Some(h) => h.trim_start_matches('[').trim_end_matches(']').to_string(),
+    }
+}
+
+/// The URL a local client uses to reach a server bound to `host`: a wildcard bind is reached on
+/// loopback, and an IPv6 literal goes in brackets.
+fn local_url(host: &str, port: u16) -> String {
+    match host {
+        "0.0.0.0" => format!("http://127.0.0.1:{port}"),
+        "::" => format!("http://[::1]:{port}"),
+        h if h.contains(':') => format!("http://[{h}]:{port}"),
+        h => format!("http://{h}:{port}"),
+    }
+}
+
+/// `"Name: Value"` lines as checked pairs: raises on a line with no `:`, an empty name, or a
+/// CR/LF in either part (that would split the response).
+fn header_pairs(lines: Option<Vec<String>>, who: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for h in lines.unwrap_or_default() {
+        let (k, v) = parse_header(&h)?;
+        if k.is_empty() || k.contains(['\r', '\n', ' ']) || v.contains(['\r', '\n']) {
+            return Err(format!("{who}: bad header {h:?}"));
+        }
+        out.push((k.to_string(), v.to_string()));
+    }
+    Ok(out)
 }
 
 fn build_agent(timeout_ms: Option<i64>) -> Agent {
@@ -280,6 +317,19 @@ pub struct ServedRequest {
 
 type ServedLog = std::sync::Arc<std::sync::Mutex<Vec<ServedRequest>>>;
 
+/// The address that reaches a listener on `addr`: a wildcard bind is reached on loopback.
+pub(crate) fn wake_addr(addr: std::net::SocketAddr) -> std::net::SocketAddr {
+    let mut a = addr;
+    if a.ip().is_unspecified() {
+        a.set_ip(if a.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    a
+}
+
 struct ServerEntry {
     log: ServedLog,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -291,7 +341,7 @@ impl ServerEntry {
     fn shutdown(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         // Wake the blocking accept so the loop sees the flag.
-        let _ = std::net::TcpStream::connect_timeout(&self.addr, Duration::from_millis(500));
+        let _ = std::net::TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(500));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -387,7 +437,13 @@ fn resolve_target(root: &std::path::Path, target: &str) -> Option<std::path::Pat
     Some(out)
 }
 
-fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream, log: ServedLog, headers: &str) {
+fn serve_one(
+    root: &std::path::Path,
+    fallback: Option<&std::path::Path>,
+    mut stream: std::net::TcpStream,
+    log: ServedLog,
+    headers: &str,
+) {
     use std::io::{BufRead, BufReader, Write};
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok(clone) = stream.try_clone() else { return };
@@ -429,10 +485,15 @@ fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream, log: Serve
     let path = target.split(['?', '#']).next().unwrap_or("/").to_string();
     let mut extra = String::new();
     let mut sent_range = None;
+    // An SPA's router owns every path that is not a file: those answer with the fallback.
+    let chosen = resolve_target(root, target).map(|f| match fallback {
+        Some(fb) if !f.is_file() => fb.to_path_buf(),
+        _ => f,
+    });
     let (status, ctype, body): (&str, &str, Vec<u8>) = if method != "GET" && !head {
         ("405 Method Not Allowed", plain, b"method not allowed\n".to_vec())
     } else {
-        match resolve_target(root, target) {
+        match chosen.clone() {
             None => ("403 Forbidden", plain, b"forbidden\n".to_vec()),
             Some(file) => match std::fs::metadata(&file) {
                 Ok(meta) if meta.is_file() => {
@@ -464,7 +525,7 @@ fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream, log: Serve
     };
     // `HEAD` reads nothing: its Content-Length is the length a GET would send.
     let length = if head && status.starts_with("200") {
-        resolve_target(root, target)
+        chosen
             .and_then(|f| std::fs::metadata(f).ok())
             .map_or(0, |m| m.len() as usize)
     } else {
@@ -541,9 +602,12 @@ fn read_span(file: &std::path::Path, off: u64, len: u64, head: bool) -> std::io:
 /// `Accept-Ranges: bytes`. A path with no extension and no file of its own answers with the
 /// `.html` file of that name (`/ledger` serves `ledger.html`), as a static host serves a site
 /// build. `headers` (`"Name: Value"` lines, optional) go on every response, such as the site's
-/// `Content-Security-Policy`. [`served`] lists the requests answered. For tests and local
-/// probes, not for production. Raises if `dir` is not a directory, the port is taken or a header
-/// line has no `:`.
+/// `Content-Security-Policy`. `fallback` (optional) names a file under `dir`, such as
+/// `"index.html"`: a `GET` or `HEAD` for a path with no file answers `200` with that file, the way
+/// a single-page app's router expects. `host` (optional, default `"127.0.0.1"`) is the address to
+/// bind; `"0.0.0.0"` serves the LAN too, and `url` then names loopback. [`served`] lists the
+/// requests answered. For tests and local probes, not for production. Raises if `dir` is not a
+/// directory, `fallback` is not a file under it, the port is taken or a header line has no `:`.
 ///
 /// ```lina
 /// use std::http;
@@ -559,14 +623,12 @@ fn serve_dir<'gc>(
     dir: &str,
     port: Option<i64>,
     headers: Option<Vec<String>>,
+    fallback: Option<String>,
+    host: Option<String>,
 ) -> Raisable<HttpServer> {
     let inner = || -> Result<HttpServer, String> {
         let mut extra = String::new();
-        for h in headers.unwrap_or_default() {
-            let (k, v) = parse_header(&h)?;
-            if k.is_empty() || k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
-                return Err(format!("http::serve_dir: bad header {h:?}"));
-            }
+        for (k, v) in header_pairs(headers, "http::serve_dir")? {
             extra.push_str(&format!("{k}: {v}\r\n"));
         }
         let extra = std::sync::Arc::new(extra);
@@ -574,10 +636,20 @@ fn serve_dir<'gc>(
         if !root.is_dir() {
             return Err(format!("http::serve_dir {dir:?}: not a directory"));
         }
+        let fallback = match fallback.as_deref() {
+            None | Some("") => None,
+            Some(f) => {
+                let fb = resolve_target(&root, f)
+                    .filter(|p| p.is_file())
+                    .ok_or_else(|| format!("http::serve_dir: fallback {f:?} is not a file under {dir:?}"))?;
+                Some(fb)
+            }
+        };
         let want = u16::try_from(port.unwrap_or(0))
             .map_err(|_| format!("http::serve_dir: bad port {}", port.unwrap_or(0)))?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", want))
-            .map_err(|e| format!("http::serve_dir: bind 127.0.0.1:{want}: {e}"))?;
+        let bind = bind_host(&host);
+        let listener = std::net::TcpListener::bind((bind.as_str(), want))
+            .map_err(|e| format!("http::serve_dir: bind {bind}:{want}: {e}"))?;
         let addr = listener.local_addr().map_err(|e| format!("http::serve_dir: {e}"))?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_bg = stop.clone();
@@ -592,7 +664,8 @@ fn serve_dir<'gc>(
                     let root = root.clone();
                     let log = log_bg.clone();
                     let extra = extra.clone();
-                    std::thread::spawn(move || serve_one(&root, stream, log, &extra));
+                    let fallback = fallback.clone();
+                    std::thread::spawn(move || serve_one(&root, fallback.as_deref(), stream, log, &extra));
                 }
             }
         });
@@ -601,8 +674,7 @@ fn serve_dir<'gc>(
         h.next_id += 1;
         let id = h.next_id;
         h.servers.insert(id, ServerEntry { log, stop, addr, thread: Some(thread) });
-        let port = i64::from(addr.port());
-        Ok(HttpServer { id, port, url: format!("http://127.0.0.1:{port}") })
+        Ok(HttpServer { id, port: i64::from(addr.port()), url: local_url(&bind, addr.port()) })
     };
     inner().into()
 }
@@ -663,7 +735,9 @@ pub struct HttpListener {
 
 /// One request that [`accept`] took off a [`listen`] server. `path` has no query; `query` is
 /// the text after `?` ("" when none). `headers` are keyed by lower-case name. `body` is the
-/// request body as text (invalid UTF-8 is replaced). Answer it once with [`reply`].
+/// request body as text (invalid UTF-8 is replaced). `read_ms` is how long the body took to
+/// arrive after the headers (`0` with no body): a slow uplink shows here. Answer it once with
+/// [`reply`] or [`stream`].
 #[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct HttpRequest {
     pub id: i64,
@@ -673,6 +747,7 @@ pub struct HttpRequest {
     pub query: String,
     pub headers: HashMap<String, String>,
     pub body: String,
+    pub read_ms: i64,
 }
 
 struct Incoming {
@@ -680,12 +755,24 @@ struct Incoming {
     target: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
+    read_ms: i64,
     stream: std::net::TcpStream,
 }
 
+/// A request answered by [`stream`]: a writer thread drains `tx` onto its connection, so a slow
+/// client never blocks the script.
+struct StreamOut {
+    tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+}
+
+/// How many chunks [`send`] queues for one streamed reply before it reports the client as too
+/// slow.
+const STREAM_QUEUE: usize = 256;
+
 struct ListenerEntry {
     rx: std::sync::mpsc::Receiver<Incoming>,
-    pending: HashMap<i64, std::net::TcpStream>,
+    pending: HashMap<i64, (String, std::net::TcpStream)>,
+    streams: HashMap<i64, StreamOut>,
     next_req: i64,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     addr: std::net::SocketAddr,
@@ -695,11 +782,12 @@ struct ListenerEntry {
 impl ListenerEntry {
     fn shutdown(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = std::net::TcpStream::connect_timeout(&self.addr, Duration::from_millis(500));
+        let _ = std::net::TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(500));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
         self.pending.clear();
+        self.streams.clear();
     }
 }
 
@@ -748,17 +836,21 @@ fn read_request(stream: std::net::TcpStream) -> Option<Incoming> {
     }
     let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut body = vec![0u8; len.min(16 << 20)];
+    let started = std::time::Instant::now();
     if !body.is_empty() && reader.read_exact(&mut body).is_err() {
         return None;
     }
-    Some(Incoming { method, target, headers, body, stream })
+    let read_ms = started.elapsed().as_millis() as i64;
+    Some(Incoming { method, target, headers, body, read_ms, stream })
 }
 
-/// Listens for HTTP requests on `127.0.0.1:port` (default: a free port) and returns the
-/// [`HttpListener`] at once. Connections are read on background threads; the script takes each
-/// request with [`accept`] and answers it with [`reply`], one at a time, on its own thread. This
-/// is how a Lina script offers a small local API (a test harness's control port). Not for
-/// production. Raises if the port is taken.
+/// Listens for HTTP requests on `host:port` and returns the [`HttpListener`] at once. `port`
+/// defaults to a free port and `host` to `"127.0.0.1"`; `"0.0.0.0"` takes requests from the LAN
+/// too (a phone posting to a relay on the laptop), and `url` then names loopback. Connections are
+/// read on background threads; the script takes each request with [`accept`] and answers it with
+/// [`reply`] (or [`stream`]), one at a time, on its own thread. This is how a Lina script offers a
+/// small local API (a test harness's control port, a dev bridge). Not for production. Raises if
+/// the port is taken.
 ///
 /// ```lina
 /// use std::http;
@@ -773,12 +865,13 @@ fn read_request(stream: std::net::TcpStream) -> Option<Incoming> {
 /// ```
 #[native]
 #[effects(net)]
-fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>) -> Raisable<HttpListener> {
+fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>, host: Option<String>) -> Raisable<HttpListener> {
     let inner = || -> Result<HttpListener, String> {
         let want = u16::try_from(port.unwrap_or(0))
             .map_err(|_| format!("http::listen: bad port {}", port.unwrap_or(0)))?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", want))
-            .map_err(|e| format!("http::listen: bind 127.0.0.1:{want}: {e}"))?;
+        let bind = bind_host(&host);
+        let listener = std::net::TcpListener::bind((bind.as_str(), want))
+            .map_err(|e| format!("http::listen: bind {bind}:{want}: {e}"))?;
         let addr = listener.local_addr().map_err(|e| format!("http::listen: {e}"))?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_bg = stop.clone();
@@ -804,10 +897,17 @@ fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>) -> Raisable<HttpListener> {
         let id = h.next_id;
         h.listeners.insert(
             id,
-            ListenerEntry { rx, pending: HashMap::new(), next_req: 0, stop, addr, thread: Some(thread) },
+            ListenerEntry {
+                rx,
+                pending: HashMap::new(),
+                streams: HashMap::new(),
+                next_req: 0,
+                stop,
+                addr,
+                thread: Some(thread),
+            },
         );
-        let port = i64::from(addr.port());
-        Ok(HttpListener { id, port, url: format!("http://127.0.0.1:{port}") })
+        Ok(HttpListener { id, port: i64::from(addr.port()), url: local_url(&bind, addr.port()) })
     };
     inner().into()
 }
@@ -828,7 +928,7 @@ fn accept<'gc>(ctx: Ctx<'gc>, server: HttpListener, timeout_ms: Option<i64>) -> 
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (inc.target.clone(), String::new()),
     };
-    entry.pending.insert(id, inc.stream);
+    entry.pending.insert(id, (inc.method.clone(), inc.stream));
     Some(HttpRequest {
         id,
         server: server.id,
@@ -837,55 +937,226 @@ fn accept<'gc>(ctx: Ctx<'gc>, server: HttpListener, timeout_ms: Option<i64>) -> 
         query,
         headers: inc.headers,
         body: String::from_utf8_lossy(&inc.body).into_owned(),
+        read_ms: inc.read_ms,
     })
 }
 
-/// Answers a request from [`accept`] with `status`, the text `body` and `content_type`
-/// (default `application/json`), then closes the connection. Raises when the request was
-/// answered already or its server is stopped.
+fn reason_phrase(status: i64) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Content Too Large",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "",
+    }
+}
+
+/// The status line and headers of a reply. `length` is `None` for a streamed body, which ends
+/// when the connection closes. A header in `extra` replaces the default of the same name
+/// (`Cache-Control: no-store`, `Content-Type`); `Content-Length`, `Connection` and
+/// `Transfer-Encoding` stay this server's own.
+fn reply_head(status: i64, ctype: &str, length: Option<usize>, extra: &[(String, String)]) -> String {
+    let has = |name: &str| extra.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    let mut head = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
+    if !has("content-type") {
+        head.push_str(&format!("Content-Type: {ctype}\r\n"));
+    }
+    // 204 and 304 carry no body, so no length either (RFC 9110 §8.6).
+    if let Some(n) = length.filter(|_| status != 204 && status != 304) {
+        head.push_str(&format!("Content-Length: {n}\r\n"));
+    }
+    if !has("cache-control") {
+        head.push_str("Cache-Control: no-store\r\n");
+    }
+    for (k, v) in extra {
+        let own = ["content-length", "connection", "transfer-encoding"];
+        if !own.iter().any(|o| k.eq_ignore_ascii_case(o)) {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    head
+}
+
+/// The bytes of a reply body given as `str` or [`Bytes`](std::bytes).
+fn body_bytes<'gc>(body: Val<'gc>, who: &str) -> Result<Vec<u8>, String> {
+    if let Some(s) = body.as_str() {
+        return Ok(s.as_str().as_bytes().to_vec());
+    }
+    if let Some(b) = body.as_bytes() {
+        return Ok(b.as_slice().to_vec());
+    }
+    Err(format!("{who}: the body must be a str or Bytes"))
+}
+
+/// Takes the open connection of an accepted request off its server, with the request's method.
+fn take_pending<'gc>(ctx: Ctx<'gc>, req: &HttpRequest, who: &str) -> Result<(String, std::net::TcpStream), String> {
+    let hub = ctx.fixture::<ListenerHub>();
+    let mut h = hub.0.borrow_mut();
+    let entry = h.listeners.get_mut(&req.server).ok_or(format!("{who}: the server is stopped"))?;
+    entry.pending.remove(&req.id).ok_or(format!("{who}: the request was answered already"))
+}
+
+/// Answers a request from [`accept`] with `status` and `body`, then closes the connection.
+/// `body` is a `str` or [`Bytes`](std::bytes) (an image, a decoded frame). `content_type`
+/// defaults to `application/json`. `headers` (`"Name: Value"` lines, optional) go on the reply,
+/// such as `Access-Control-Allow-Origin: *` for a page on another origin; a `Content-Type` or
+/// `Cache-Control` line there replaces the default (`Cache-Control: no-store`). A reply to a
+/// `HEAD` request sends the headers and the `Content-Length` but no body; a `204` or `304` reply
+/// sends no body and no `Content-Length`. Raises when the request
+/// was answered already, its server is stopped, or a header line is malformed.
+///
+/// ```lina
+/// use std::http;
+///
+/// let l = http::listen()!;
+/// match http::accept(l, 50) {
+///     null => {},
+///     r => {
+///         http::reply(r!, 200, "{\"ok\":true}", null, ["Access-Control-Allow-Origin: *"])!;
+///     },
+/// }
+/// http::unlisten(l)!;
+/// ```
 #[native]
 #[effects(net)]
 fn reply<'gc>(
     ctx: Ctx<'gc>,
     req: HttpRequest,
     status: i64,
-    body: &str,
+    body: Val<'gc>,
     content_type: Option<String>,
+    headers: Option<Vec<String>>,
 ) -> Raisable<()> {
     use std::io::Write;
     let inner = || -> Result<(), String> {
-        let stream = {
-            let hub = ctx.fixture::<ListenerHub>();
-            let mut h = hub.0.borrow_mut();
-            let entry = h.listeners.get_mut(&req.server).ok_or("http::reply: the server is stopped")?;
-            entry.pending.remove(&req.id).ok_or("http::reply: the request was answered already")?
-        };
-        let mut stream = stream;
-        let reason = match status {
-            200 => "OK",
-            201 => "Created",
-            204 => "No Content",
-            400 => "Bad Request",
-            404 => "Not Found",
-            405 => "Method Not Allowed",
-            500 => "Internal Server Error",
-            _ => "",
-        };
+        let extra = header_pairs(headers, "http::reply")?;
+        let bytes = body_bytes(body, "http::reply")?;
+        let (method, mut stream) = take_pending(ctx, &req, "http::reply")?;
         let ctype = content_type.unwrap_or_else(|| "application/json".into());
-        let head = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
+        let head = reply_head(status, &ctype, Some(bytes.len()), &extra);
         stream.write_all(head.as_bytes()).map_err(|e| format!("http::reply: {e}"))?;
-        stream.write_all(body.as_bytes()).map_err(|e| format!("http::reply: {e}"))?;
+        if method != "HEAD" && status != 204 && status != 304 {
+            stream.write_all(&bytes).map_err(|e| format!("http::reply: {e}"))?;
+        }
         let _ = stream.flush();
         Ok(())
     };
     inner().into()
 }
 
-/// Stops a [`listen`] server: it stops taking connections and drops every request not yet
-/// answered. Stopping it twice does nothing.
+/// Starts a streamed answer to a request from [`accept`]: it sends `status` and the headers now,
+/// with no `Content-Length`, and keeps the connection open for [`send`] until [`finish`]. This is
+/// a Server-Sent Events feed (`content_type` `"text/event-stream"`, then `send(req, "data:
+/// ...\n\n")` per event) or any body that grows over time. `content_type` defaults to
+/// `text/event-stream`; `headers` work as in [`reply`]. Chunks are written on a thread of the
+/// request's own, so a slow client never blocks the script. Raises when the request was answered
+/// already or its server is stopped.
+///
+/// ```lina
+/// use std::http;
+///
+/// let l = http::listen()!;
+/// // elsewhere: curl -N {l.url}/events
+/// match http::accept(l, 50) {
+///     null => {},
+///     r => {
+///         http::stream(r!, 200)!;
+///         http::send(r!, "data: {\"n\":1}\n\n");
+///         http::finish(r!);
+///     },
+/// }
+/// http::unlisten(l)!;
+/// ```
+#[native]
+#[effects(net)]
+fn stream<'gc>(
+    ctx: Ctx<'gc>,
+    req: HttpRequest,
+    status: i64,
+    content_type: Option<String>,
+    headers: Option<Vec<String>>,
+) -> Raisable<()> {
+    use std::io::Write;
+    let inner = || -> Result<(), String> {
+        let extra = header_pairs(headers, "http::stream")?;
+        let (_, mut conn) = take_pending(ctx, &req, "http::stream")?;
+        let ctype = content_type.unwrap_or_else(|| "text/event-stream".into());
+        let head = reply_head(status, &ctype, None, &extra);
+        conn.write_all(head.as_bytes()).map_err(|e| format!("http::stream: {e}"))?;
+        let _ = conn.flush();
+        // A client that stops reading fails the writer after this long, which ends its thread.
+        let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(STREAM_QUEUE);
+        std::thread::spawn(move || {
+            for chunk in rx {
+                if conn.write_all(&chunk).and_then(|_| conn.flush()).is_err() {
+                    break;
+                }
+            }
+            let _ = conn.shutdown(std::net::Shutdown::Both);
+        });
+        let hub = ctx.fixture::<ListenerHub>();
+        let mut h = hub.0.borrow_mut();
+        let entry = h.listeners.get_mut(&req.server).ok_or("http::stream: the server is stopped")?;
+        entry.streams.insert(req.id, StreamOut { tx });
+        Ok(())
+    };
+    inner().into()
+}
+
+/// Queues `chunk` (`str` or [`Bytes`](std::bytes)) on a reply that [`stream`] started and
+/// returns `true`. Returns `false`, and sends nothing, when the client has gone, the reply is
+/// finished, or the client has fallen 256 chunks behind; the script then calls [`finish`] and
+/// drops the client. Never blocks and never raises on a dead client: a broadcast loop over many
+/// feeds keeps going. A chunk that is neither `str` nor `Bytes` is not sent (`false`).
+#[native]
+#[effects(net)]
+fn send<'gc>(ctx: Ctx<'gc>, req: HttpRequest, chunk: Val<'gc>) -> bool {
+    let Ok(bytes) = body_bytes(chunk, "http::send") else { return false };
+    let hub = ctx.fixture::<ListenerHub>();
+    let mut h = hub.0.borrow_mut();
+    let Some(entry) = h.listeners.get_mut(&req.server) else { return false };
+    let Some(out) = entry.streams.get(&req.id) else { return false };
+    match out.tx.try_send(bytes) {
+        Ok(()) => true,
+        Err(std::sync::mpsc::TrySendError::Full(_)) => false,
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+            entry.streams.remove(&req.id);
+            false
+        }
+    }
+}
+
+/// Ends a reply that [`stream`] started: the chunks already queued are written and then the
+/// connection closes. Finishing a reply twice, or one whose client has gone, does nothing.
+#[native]
+#[effects(net)]
+fn finish<'gc>(ctx: Ctx<'gc>, req: HttpRequest) {
+    let hub = ctx.fixture::<ListenerHub>();
+    let mut h = hub.0.borrow_mut();
+    if let Some(entry) = h.listeners.get_mut(&req.server) {
+        entry.streams.remove(&req.id);
+    }
+}
+
+/// Stops a [`listen`] server: it stops taking connections, drops every request not yet
+/// answered and ends every [`stream`]ed reply. Stopping it twice does nothing.
 #[native]
 #[effects(net)]
 fn unlisten<'gc>(ctx: Ctx<'gc>, server: HttpListener) -> Raisable<()> {
