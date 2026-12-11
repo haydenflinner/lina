@@ -45,7 +45,7 @@ fn emits_valid_wasi_p2_component_and_runs_pure_exports() {
         Vm::compile_parts_ir(&[("<pure>", PURE_SRC)], |api| lina::library::std(api))
             .expect("compile");
     let cfg = WasiP2Config {
-        package: "nina:math-demo@0.1.0".into(),
+        package: "lina:math-demo@0.1.0".into(),
         world: "math-world".into(),
         export_fns: vec!["fib".into(), "add_scaled".into(), "is_positive".into()],
         http_handler: None,
@@ -60,7 +60,7 @@ fn emits_valid_wasi_p2_component_and_runs_pure_exports() {
         .expect("component binary must be valid Component Model wasm");
 
     // 2. Verify WIT output.
-    assert!(art.wit.contains("package nina:math-demo@0.1.0;"), "{}", art.wit);
+    assert!(art.wit.contains("package lina:math-demo@0.1.0;"), "{}", art.wit);
     assert!(art.wit.contains("world math-world {"), "{}", art.wit);
     assert!(art.wit.contains("export fib: func(p0: s64) -> s64;"), "{}", art.wit);
     assert!(art.wit.contains("export add-scaled: func(p0: s64, p1: f64) -> f64;"), "{}", art.wit);
@@ -109,7 +109,7 @@ fn emits_valid_wasi_http_incoming_handler_component_and_executes_adapter() {
         Vm::compile_parts_ir(&[("<http>", HTTP_SRC)], |api| lina::library::std(api))
             .expect("compile");
     let cfg = WasiP2Config {
-        package: "nina:http-demo@0.1.0".into(),
+        package: "lina:http-demo@0.1.0".into(),
         world: "http-service".into(),
         export_fns: vec!["double_it".into()],
         http_handler: Some("route_status".into()),

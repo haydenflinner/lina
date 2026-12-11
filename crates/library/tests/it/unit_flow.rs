@@ -67,7 +67,7 @@ fn a_type_parameter_carries_one_unit() {
 }
 
 // A native generic (`fn deep_clone(v: anon::T) -> anon::T`) is worth
-// the unit of the argument its slot types, as a Nina generic is: the
+// the unit of the argument its slot types, as a Lina generic is: the
 // coverage probe `cov::pass(p, v)` dropped `elixir` from the shown value.
 // r[verify lina.unit.generic-native]
 #[test]

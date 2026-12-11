@@ -2,13 +2,13 @@
 name = "lina-cli"
 version = "0.2.0"
 edition = "2024"
-description = "Command-line interface for mimas, a flexible, statically typed scripting language for Rust."
+description = "Command-line interface for Lina, a flexible, statically typed scripting language for Rust."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
 readme = "../../README.md"
-documentation = "https://mim.as"
+documentation = "https://github.com/haydenflinner/lina"
 keywords = ["scripting", "language", "cli", "gamedev", "interpreter"]
 categories = ["command-line-utilities", "compilers", "game-development"]
 

@@ -14,7 +14,7 @@
 //!    a single hmap write plus cache repair; Mimas compiles whole programs,
 //!    so one edit re-pays compile + instantiate + top-level re-run. The
 //!    scaling curve is the quantitative contrast — the malleability price
-//!    Nina pays per edit as a page grows.
+//!    a host pays per edit as a page grows.
 
 use std::{fmt::Write as _, hint::black_box, time::Duration};
 

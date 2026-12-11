@@ -124,7 +124,7 @@ test_run!(
     "opt_err([null, \"dnoe\"])" => "\"data card `todo`, column `state: Status?`, row 2: \\\"dnoe\\\" is not one of its names\"",
 );
 
-// The accessor the data-card generator (host/web/nina/datakit.lina
+// The accessor the data-card generator (host/web/memex/datakit.lina
 // `columnAccessor`) writes for a header `state: Status` or `state: Status?`,
 // over a CSV whose second row leaves the cell blank.
 const CARD: &str = "use std::polars::*;

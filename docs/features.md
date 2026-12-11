@@ -616,7 +616,7 @@ n2t-lib's `fn not(a: int)` reaches n2t-gates but not game-kit's
 splice writes a `//# page: name` line (`lex::PAGE_MARK`) at each page's
 start and `lex::shadow_table` bounds pages there. The
 grades pass warns at the declaration: `shadowed_builtin`, a stable
-miette code a host can filter on (Nina hides it per page with the
+miette code a host can filter on (a host hides it per page with the
 `allow` page property). nand2tetris's gate lib is the motivating page.
 Tests: `parse_validity::a_declared_fn_takes_back_an_operator_word`,
 `library/tests/it/juxta.rs` (`a_declared_fn_shadows_its_operator_word`,
@@ -701,7 +701,7 @@ the opps themselves so they add no global names: `Order::Desc.rank(keys)`
 (indices, Desc the exact reverse of a stable Asc: `xs.reorder(...)`
 sorts by key), `Side::End.pad(xs, n, fill)` (extend any list, the
 zero-extend case) and `Side::Start.justify(s, width)` (align text). A host asking a variant's value for a
-method (the debugger's `draw`, Nina's switch calling `inv`) finds the
+method (the debugger's `draw`, a switch calling `inv`) finds the
 enum's impl: the host-facing method table registers an enum's methods
 under each variant's runtime id too. Each
 mirrors: `(!o).rank(k) == rev(o.rank(k))`, `(!Side::End).pad(xs, n, f) ==

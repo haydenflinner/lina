@@ -472,7 +472,7 @@ fn repeat<'gc>(ctx: Ctx<'gc>, s: &str, count: i64) -> Result<String, RtErr> {
 /// is this, with bounds clamped as for a list.
 ///
 /// ```lina
-/// let word = "nina family"[0..4]; // "nina"
+/// let word = "lina script"[0..4]; // "lina"
 /// ```
 fn str_slice(s: &str, a: i64, b: i64) -> String {
     let n = s.chars().count() as i64;

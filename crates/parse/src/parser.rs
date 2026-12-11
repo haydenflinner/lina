@@ -1924,8 +1924,8 @@ impl<'s> Parser<'s> {
                     }
                 }
                 // `#[ts(...)]` and `#[svelte(...)]` — target hints read by
-                // `tsgen` when ejecting Nina to TypeScript or Svelte 5; no-ops
-                // in the Nina VM so the same `.mimas` source passes `check`
+                // `tsgen` when ejecting Lina to TypeScript or Svelte 5; no-ops
+                // in the Lina VM so the same `.lina` source passes `check`
                 // directly without a second dialect.
                 "ts" | "svelte" => {}
                 // A mark on a function or a method, for `fns!(name)` to

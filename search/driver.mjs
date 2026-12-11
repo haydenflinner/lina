@@ -591,7 +591,7 @@ class Search {
 
     this.banMap = new Map(); this.ge = false;
     this.total = emptyHits(); this.witnesses = []; this.expanded = 0;
-    // IJON maxmap — same semantics as Nina's `max` spec lines: an elite
+    // IJON maxmap — same semantics as Lina's `max` spec lines: an elite
     // archive keyed (rule, slot) → best node index. Nothing else in this
     // solver rewards displacement; these two rules are what keep
     // pressure rightward instead of circling spawn for cheap novelty:

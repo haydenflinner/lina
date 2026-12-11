@@ -1,21 +1,17 @@
 <div align="center">
 
-<img src="book/src/brand/icon-color.svg" alt="mimas" width="140" />
+<img src="book/src/brand/icon-color.svg" alt="Lina" width="140" />
 
 # Lina
 
-**Lina ("Language Nina") — a flexible, statically typed scripting language for Nina and Rust.**
+**Lina — a flexible, statically typed scripting language for Rust and Vannevar Memex.**
 
-[![docs](https://img.shields.io/badge/docs-mim.as-3d8ef7?style=flat-square)](https://mim.as)
-[![version](https://img.shields.io/badge/version-0.2.0-66E8FF?style=flat-square)](https://crates.io/crates/mimas)
 [![built with Rust](https://img.shields.io/badge/built_with-Rust-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![license](https://img.shields.io/badge/license-MIT_OR_Apache--2.0-8E9BFF?style=flat-square)](#license)
-[![ci](https://img.shields.io/github/actions/workflow/status/imlazyeye/mimas/test.yml?branch=main&style=flat-square&label=ci)](https://github.com/imlazyeye/mimas/actions/workflows/test.yml)
-[![tests](https://img.shields.io/badge/tests-1%2C900%2B_passing-5BD6B0?style=flat-square)](https://mim.as)
+[![tests](https://img.shields.io/badge/tests-1%2C900%2B_passing-5BD6B0?style=flat-square)](https://github.com/haydenflinner/lina)
 
-[**Get started**](https://mim.as/introduction/getting-started.html) ·
-[Tour the language](https://mim.as/introduction/tour.html) ·
-[Why mimas?](https://mim.as/introduction/why-mimas.html) ·
+[**Vannevar Memex**](https://vannevar.tech) ·
+[Upstream Mimas docs](https://mim.as/introduction/tour.html) ·
 [Benchmarks](https://mim.as/introduction/benchmarks.html) ·
 [Reference](https://mim.as/reference.html)
 
@@ -23,9 +19,9 @@
 
 ---
 
-> **Lina** ("Language Nina") is named for [Caroline Lucretia "Lina" Herschel](https://en.wikipedia.org/wiki/Caroline_Herschel) (1750–1848), the pioneering astronomer and sister of William Herschel, who discovered Saturn's moon Mimas. Lina began as a fork of [Mimas](https://github.com/imlazyeye/mimas) ([mim.as](https://mim.as)) by Gabe Weiner (MIT / Apache-2.0), whose clean Rust-shaped core, type checker, and VM gave Nina its foundation before growing into its own language.
+> **Lina** is named for [Caroline Lucretia "Lina" Herschel](https://en.wikipedia.org/wiki/Caroline_Herschel) (1750–1848), the pioneering astronomer and sister of William Herschel, who discovered Saturn's moon Mimas. Lina began as a fork of [Mimas](https://github.com/imlazyeye/mimas) ([mim.as](https://mim.as)) by Gabe Weiner (MIT / Apache-2.0), whose clean Rust-shaped core, type checker, and VM gave Lina its foundation before growing into its own language.
 
-Lina is a statically typed, embeddable scripting language for Nina and Rust. It carries over much of Rust's syntax and ergonomics, reshaping the rest to deliver what a scripting layer is good for: fast iteration, quick compile times, and runtime flexibility -- without trading away the safety that keeps you out of the debugger.
+Lina is a statically typed, embeddable scripting language for Rust and Vannevar Memex. It carries over much of Rust's syntax and ergonomics, reshaping the rest to deliver what a scripting layer is good for: fast iteration, quick compile times, and runtime flexibility -- without trading away the safety that keeps you out of the debugger.
 
 ```rust
 enum Shape {
@@ -48,7 +44,7 @@ print(f"area of {shapes.len()} shapes: {total}");
 
 ## This fork
 
-This tree is a permanently separate fork of upstream [mimas](https://github.com/imlazyeye/mimas) (the `origin` remote; this repo's `fork` remote is [haydenflinner/lina](https://github.com/haydenflinner/lina)). Upstream fixes are cherry-picked in (e.g. `00681ea`), but the changes below are deliberate, ours, and not bound for upstream. Everything listed is verified against the code; paths are under `crates/`.
+This tree is a permanently separate fork of [Mimas](https://github.com/imlazyeye/mimas), developed at [haydenflinner/lina](https://github.com/haydenflinner/lina). Upstream fixes are cherry-picked in (e.g. `00681ea`), but the changes below are deliberate, ours, and not bound for upstream. Everything listed is verified against the code; paths are under `crates/`.
 
 ### Language syntax & semantics
 
@@ -119,12 +115,12 @@ Read the [full tour](https://mim.as/introduction/tour.html) for a quick pass ove
 cargo install --path crates/cli
 
 lina check my_script.lina   # parse + type-check
-lina run my_script.lina     # execute (or just `mimas my_script.mim`)
+lina run my_script.lina     # execute
 lina run my_project        # runs the project's main.lina
 lina my_project            # running with no subcommand defaults to `run`
 ```
 
-**Embedded in a Rust project** -- add `mimas` and compile a script in two lines:
+**Embedded in a Rust project** -- add `lina` and compile a script in two lines:
 
 ```rust
 const SOURCE: &str = include_str!("my_script.lina");
@@ -146,15 +142,15 @@ impl User {
 ```
 
 ```lina
-let user = User("mimas");
-user.greet(); // -> Hello, mimas!
+let user = User("lina");
+user.greet(); // -> Hello, lina!
 ```
 
-The full embedding guide lives at [Extension with Rust](https://mim.as/extension-with-rust.html).
+The original embedding guide lives at [Extension with Rust](https://mim.as/extension-with-rust.html).
 
 ## Performance
 
-mimas compiles `.mim` source to bytecode for a register-based VM with a lifetime-safe ([gc-arena](https://github.com/kyren/gc-arena)) heap. It outpaces the other pure Rust languages in most tests and is within shooting range of Luau, a mature C++ runtime. See the [full benchmarks](https://mim.as/introduction/benchmarks.html) for the methodology and numbers.
+Lina compiles `.lina` source to bytecode for a register-based VM with a lifetime-safe ([gc-arena](https://github.com/kyren/gc-arena)) heap. It outpaces the other pure Rust languages in most tests and is within shooting range of Luau, a mature C++ runtime. See the [full benchmarks](https://mim.as/introduction/benchmarks.html) for the methodology and numbers.
 
 The compiler is quick too: the whole pipeline (parse, type-check, lower, emit bytecode) runs at roughly **500,000 lines per second**, so for scripts there's effectively no compile step you'd notice.
 
@@ -163,18 +159,18 @@ The compiler is quick too: the whole pipeline (parse, type-check, lower, emit by
 Runnable projects live in [`examples/`](examples):
 
 - [`extension`](examples/extension) -- sharing Rust structs, enums, methods, and fallible functions with a script via `#[lina]`.
-- [`game-loop`](examples/game-loop) -- driving a script from a host game loop, using fixtures and `FreezeCell` to safely hand mimas a `&mut` to host state.
-- [`bevy`](examples/bevy), a breakout game on the `bevy` feature, which runs `.mim` scripts as hot-reloaded Bevy assets with typed access to reflected components, resources, and messages. See the [Bevy guide](https://mim.as/extension/bevy.html), and run it with `cargo run --manifest-path examples/bevy/Cargo.toml`.
+- [`game-loop`](examples/game-loop) -- driving a script from a host game loop, using fixtures and `FreezeCell` to safely hand Lina a `&mut` to host state.
+- [`bevy`](examples/bevy), a breakout game on the `bevy` feature, which runs `.lina` scripts as hot-reloaded Bevy assets with typed access to reflected components, resources, and messages. See the [Bevy guide](https://mim.as/extension/bevy.html), and run it with `cargo run --manifest-path examples/bevy/Cargo.toml`.
 
 ## Editor support
 
 A language server, `lina-lsp`, gives any LSP-capable editor diagnostics, hover, go to definition, references, rename, outlines, and inlay hints. It only knows the standard library for now, so it doesn't yet work for scripts that use types or functions from a Rust host. See the [Language Server](https://mim.as/introduction/lsp.html) page for setup and limitations.
 
-A VS Code extension lives in [`tools/vscode`](tools/vscode) -- syntax highlighting, snippets, and language configuration for `.mim` files, plus the language server when `lina-lsp` is installed. Build it with `vsce package` and install the `.vsix`. The TextMate grammar it uses ([`tools/highlighter`](tools/highlighter)) is written in mimas, and is the same one that colors the docs.
+A VS Code extension lives in [`tools/vscode`](tools/vscode) -- syntax highlighting, snippets, and language configuration for `.lina` files, plus the language server when `lina-lsp` is installed. Build it with `vsce package` and install the `.vsix`. The TextMate grammar it uses ([`tools/highlighter`](tools/highlighter)) is written in Lina, and is the same one that colors the docs.
 
 ## Status
 
-mimas is early in development. It compiles, type-checks, and runs end-to-end, but nothing is promised to be stable yet. Expect sharp edges, expect things to move, and feel most welcome to [contribute](./CONTRIBUTING.md).
+Lina is early in development. It compiles, type-checks, and runs end-to-end, but nothing is promised to be stable yet. Expect sharp edges, expect things to move, and feel most welcome to [contribute](./CONTRIBUTING.md).
 
 ## How it's built
 

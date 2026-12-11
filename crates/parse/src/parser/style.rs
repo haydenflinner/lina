@@ -1,4 +1,4 @@
-//! `style { … }` — native structured CSS syntax in Mimas/Nina.
+//! `style { … }` — native structured CSS syntax in Lina.
 //!
 //! ```text
 //! style {
@@ -219,7 +219,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Parses a CSS declaration value up to `;` or `}` at paren/bracket depth 0,
-    /// supporting `$ident` and `$(expr)` Nina interpolation inside CSS values.
+    /// supporting `$ident` and `$(expr)` Lina interpolation inside CSS values.
     fn style_value(&mut self, start: usize) -> Expr {
         let mut parts: Vec<Expr> = Vec::new();
         let mut seg_start = start;

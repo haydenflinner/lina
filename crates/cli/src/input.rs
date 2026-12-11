@@ -5,14 +5,14 @@ use std::path::PathBuf;
 #[clap(
     author,
     version,
-    about = "The mimas compiler and runtime: check, build, and run .mim scripts."
+    about = "The lina compiler and runtime: check, build, and run .lina scripts."
 )]
 #[clap(setting(clap::AppSettings::ArgRequiredElseHelp))]
 pub struct Cli {
     /// Force color output instead of deferring.
     #[clap(long, global = true)]
     pub color: bool,
-    /// If provided the total duration mimas ran for will be printed at the end.
+    /// If provided the total duration lina ran for will be printed at the end.
     #[clap(long, global = true)]
     pub time: bool,
     /// Dump the compiled bytecode per body (op count, register count, move count, disassembly).
@@ -40,14 +40,14 @@ impl Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Checks the validity of the provided directory of mimas code.
+    /// Checks the validity of the provided directory of lina code.
     Check {
         /// The path to the project directory to run on. Uses the current directory if not
         /// provided.
         #[clap(parse(from_os_str))]
         path: Option<PathBuf>,
     },
-    /// Runs a mimas script, or a project directory containing a main.mim.
+    /// Runs a lina script, or a project directory containing a main.lina.
     Run {
         /// The path to the project directory to run on. Uses the current directory if not
         /// provided.
@@ -56,13 +56,13 @@ pub enum Commands {
 
         /// Arguments forwarded to the script, accessible as `std::sys::arg(1..)`.
         /// `std::sys::arg(0)` is always the script path.
-        /// Pass these after a `--` separator: `mimas run script.mim -- foo bar`.
+        /// Pass these after a `--` separator: `lina run script.lina -- foo bar`.
         #[clap(last = true)]
         script_args: Vec<String>,
     },
-    /// Prints the content hash of every top-level fn in a mimas file.
+    /// Prints the content hash of every top-level fn in a lina file.
     Hash {
-        /// The .mim file to hash. Hashes every `.mim` under a directory if one
+        /// The .lina file to hash. Hashes every `.lina` under a directory if one
         /// is provided; uses the current directory if not provided.
         #[clap(parse(from_os_str))]
         path: Option<PathBuf>,
@@ -85,15 +85,15 @@ pub enum Commands {
         #[clap(parse(from_os_str))]
         path: Option<PathBuf>,
     },
-    /// Transpiles a C++ file to mimas source and prints it, along with any
-    /// diagnostics. The result is what `mimas run file.cpp` would execute.
+    /// Transpiles a C++ file to lina source and prints it, along with any
+    /// diagnostics. The result is what `lina run file.cpp` would execute.
     Cpp {
         /// The .cpp file to transpile.
         #[clap(parse(from_os_str))]
         path: PathBuf,
     },
-    /// Canonicalizes mimas source formatting: indentation, spacing,
-    /// comments preserved. Rewrites each `.mim`/`.mimas` file in place;
+    /// Canonicalizes lina source formatting: indentation, spacing,
+    /// comments preserved. Rewrites each `.lina` file in place;
     /// reads stdin and writes stdout when given no paths (or `-`).
     Fmt {
         /// List files that would change without writing them; exit 1
@@ -102,7 +102,7 @@ pub enum Commands {
         check: bool,
 
         /// Files or directories to format. Directories walk recursively
-        /// for `.mim`/`.mimas`. No paths (or `-`) reads stdin.
+        /// for `.lina`. No paths (or `-`) reads stdin.
         #[clap(parse(from_os_str))]
         paths: Vec<PathBuf>,
     },

@@ -14,7 +14,7 @@
   "rows": [
     {
       "bench": "fib_rec_work",
-      "impl": "nina-tier-async",
+      "impl": "lina-tier-async",
       "cmd": [
         "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
         "--mode",
@@ -61,7 +61,7 @@
     },
     {
       "bench": "fib_rec_work",
-      "impl": "nina-aot",
+      "impl": "lina-aot",
       "cmd": [
         "/Users/wow/orca/workspaces/dsa/jitbench/tools/pliron-mimas/target/release/pliron-mimas",
         "--aot-run",

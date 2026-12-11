@@ -8,7 +8,7 @@ exclude = ["examples/bevy", "crates/bevy"]
 [workspace.package]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/haydenflinner/lina"
-homepage = "https://mim.as"
+homepage = "https://github.com/haydenflinner/lina"
 rust-version = "1.95"
 
 # thin + parallel CGUs: fat LTO serializes the whole dep graph into one

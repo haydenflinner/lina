@@ -95,7 +95,7 @@ impl Ord for str {
 // Sorting and picking over `Ord` (L5). `xs.sorted()`, `xs.max()` and
 // `xs.min()` on a list of a type that implements `Ord` call these, and so
 // do `sorted_by`, `max_by` and `min_by` on any list. A native cannot call
-// back into a `cmp` written in Nina, so the list forms live here.
+// back into a `cmp` written in Lina, so the list forms live here.
 
 fn __merge_by_keys<K: Ord>(keys: [K], a: [int], b: [int]) -> [int] {
     let out: [int] = [];

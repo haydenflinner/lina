@@ -343,7 +343,7 @@ impl ForeignCheckpoint {
             cache.borrow_mut().entry(self.key.clone()).or_insert_with(|| solver.clone());
         if cache.borrow().len() > 4 {
             // Snapshots are large and their keys carry the foreign source
-            // itself. A Nina session edits for hours; correctness never
+            // itself. A live session edits for hours; correctness never
             // depends on retention, so bound the store hard rather than
             // growing one solver per page/version. Clearing is crude but
             // keeps the hot LRU-like case: the current entry is reinserted

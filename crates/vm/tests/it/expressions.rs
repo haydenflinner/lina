@@ -437,7 +437,7 @@ test_vm!(
 );
 
 // an arm (or else branch) that is already `T?` after a plain `T` one widens the join to `T?`,
-// as a literal `null` arm does (docs/nina-papercuts.md)
+// as a literal `null` arm does
 test_vm!(
     option_branch_after_plain_branch_widens,
     "fn f(b: bool, o: int?) -> int? { match b { true => 1, false => o } }\nfn g(b: bool, o: int?) -> int? { if b { 1 } else { o } }\nfn h(b: bool, o: int?) -> int? { match b { false => o, true => 1 } }",

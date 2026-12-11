@@ -26,14 +26,14 @@ test_run!(
         use std::crypto;
         let h = crypto::sha256("abc");
         let mac = crypto::hmac_sha256("key", "The quick brown fox jumps over the lazy dog");
-        let b64 = crypto::base64_encode("nina:secret");
+        let b64 = crypto::base64_encode("lina:secret");
         let dec = crypto::base64_decode(b64)!;
         let hx = crypto::hex_encode("hi");
         let hdec = crypto::hex_decode(hx)!;
         h == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
             && mac == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
-            && b64 == "bmluYTpzZWNyZXQ="
-            && dec == "nina:secret"
+            && b64 == "bGluYTpzZWNyZXQ="
+            && dec == "lina:secret"
             && hx == "6869"
             && hdec == "hi"
             && crypto::constant_time_eq(h, h)
@@ -86,7 +86,7 @@ fn http_get_and_post_roundtrip_localhost() {
             let req = String::from_utf8_lossy(&raw);
             let resp = if req.starts_with("POST ") {
                 "HTTP/1.1 201 Created\r\nContent-Length: 7\r\nConnection: close\r\n\r\ncreated"
-            } else if req.to_ascii_lowercase().contains("x-nina: dogfood") {
+            } else if req.to_ascii_lowercase().contains("x-lina: dogfood") {
                 "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nhello-ok"
             } else {
                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope"
@@ -98,7 +98,7 @@ fn http_get_and_post_roundtrip_localhost() {
     let src = format!(
         r#"{{
             use std::http;
-            let (s1, b1) = http::get("http://{addr}/ping", ["X-Nina: dogfood"])!;
+            let (s1, b1) = http::get("http://{addr}/ping", ["X-Lina: dogfood"])!;
             let (s2, b2) = http::post("http://{addr}/items", "payload", ["Content-Type: text/plain"])!;
             s1 == 200 && b1 == "hello-ok" && s2 == 201 && b2 == "created"
         }}"#

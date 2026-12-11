@@ -248,7 +248,7 @@ mod net {
     #[test]
     fn reply_sends_custom_headers_and_a_binary_body() {
         let port = free_port();
-        let preflight = raw_exchange(port, b"OPTIONS /wake HTTP/1.1\r\nHost: x\r\nOrigin: https://nina.family\r\n\r\n");
+        let preflight = raw_exchange(port, b"OPTIONS /wake HTTP/1.1\r\nHost: x\r\nOrigin: https://vannevar.tech\r\n\r\n");
         let src = format!(
             r#"{{
                 use std::http;
@@ -259,7 +259,7 @@ mod net {
                 http::unlisten(l)!;
                 let m = http::listen()!;
                 http::unlisten(m)!;
-                q.method == "OPTIONS" && q.headers["origin"]! == "https://nina.family"
+                q.method == "OPTIONS" && q.headers["origin"]! == "https://vannevar.tech"
                     && l.url == "http://127.0.0.1:{port}" && m.url.starts_with("http://127.0.0.1:")
             }}"#
         );

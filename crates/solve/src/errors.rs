@@ -1959,7 +1959,7 @@ pub struct MustUseResult {
     severity(Warning),
     help(
         "on this source `{name}` is now your fn -- `{name}(x)` calls it and `{name}` passes it; \
-         spell the operator `{symbol}`. Hosts can allow this per page (Nina: page property \
+         spell the operator `{symbol}`. Hosts can allow this per page (Memex: page property \
          `allow` = `shadowed_builtin`)"
     )
 )]
@@ -1994,7 +1994,7 @@ pub struct BareImportMember {
     help(
         "every program has `{name}` from the prelude (an opp like `Side`/`Order`, say); on this \
          source `{name}` is now your type and the built-in one is out of reach. Rename yours, or \
-         allow it (Nina: page property `allow` = `shadowed_builtin`)"
+         allow it (Memex: page property `allow` = `shadowed_builtin`)"
     )
 )]
 pub struct ShadowedBuiltinType {

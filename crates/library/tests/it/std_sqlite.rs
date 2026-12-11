@@ -220,16 +220,16 @@ test_run!(
 
         // Hand-crafted protobuf wire bytes (hex):
         //   field 1 (varint, tag 0x08): 150 (0x96 0x01)
-        //   field 2 (len-delim, tag 0x12): len=5, "nina!" (6e 69 6e 61 21)
+        //   field 2 (len-delim, tag 0x12): len=5, "lina!" (6c 69 6e 61 21)
         //   field 3 (fixed64, tag 0x19): f64 1.0 LE (00 00 00 00 00 00 f0 3f)
         //   field 4 (fixed32, tag 0x25): u32 42 LE (2a 00 00 00)
         //   field 5 (packed varints, tag 0x2a): len=3, [3, 270] -> 03 8e 02
         //   field 6 (nested msg, tag 0x32): len=4, { field 1 varint = 7, field 2 str = "x" } -> 08 07 12 01 78 (len=5)
-        let hex = "08960112056e696e612119000000000000f03f252a0000002a03038e0232050807120178";
+        let hex = "08960112056c696e612119000000000000f03f252a0000002a03038e0232050807120178";
         let fields = proto::decode_wire_hex(hex)!;
 
         let f1_ok = fields[0].field == 1 && fields[0].kind == "varint" && (fields[0].int_val ?? 0) == 150;
-        let f2_ok = fields[1].field == 2 && fields[1].kind == "bytes" && (fields[1].text ?? "") == "nina!";
+        let f2_ok = fields[1].field == 2 && fields[1].kind == "bytes" && (fields[1].text ?? "") == "lina!";
         let f3_ok = fields[2].field == 3 && fields[2].kind == "fixed64" && (fields[2].float_val ?? 0.0) == 1.0;
         let f4_ok = fields[3].field == 4 && fields[3].kind == "fixed32" && (fields[3].int_val ?? 0) == 42;
 

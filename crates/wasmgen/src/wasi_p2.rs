@@ -4,7 +4,7 @@
 //! Inspired by Vera (Alasdair Allan, https://veralang.dev/), which targets WebAssembly +
 //! WASI for sandboxed execution. Given a compiled Mimas [`compile::Program`] and
 //! [`compile::Ir`], [`emit_wasi_p2`] produces:
-//! 1. A WIT interface (`package nina:<pkg>@0.1.0;`) describing every exported pure
+//! 1. A WIT interface (`package lina:<pkg>@0.1.0;`) describing every exported pure
 //!    Mimas function plus `export wasi:http/incoming-handler@0.2.0;` when configured.
 //! 2. An adapted core WebAssembly module adding named exports, Canonical ABI
 //!    `cabi_realloc`, and (when an HTTP handler is named) the
@@ -33,7 +33,7 @@ use crate::{K, Opts, wfull::emit_waffle_ir};
 /// Configuration for WASI Preview 2 Component Model & WIT emission.
 #[derive(Debug, Clone)]
 pub struct WasiP2Config {
-    /// WIT package name, e.g. `"nina:app@0.1.0"`.
+    /// WIT package name, e.g. `"lina:app@0.1.0"`.
     pub package: String,
     /// WIT world name, e.g. `"mimas-component"`.
     pub world: String,
@@ -48,7 +48,7 @@ pub struct WasiP2Config {
 impl Default for WasiP2Config {
     fn default() -> Self {
         Self {
-            package: "nina:app@0.1.0".into(),
+            package: "lina:app@0.1.0".into(),
             world: "mimas-component".into(),
             export_fns: Vec::new(),
             http_handler: None,

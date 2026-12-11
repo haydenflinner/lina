@@ -14,7 +14,7 @@
   "rows": [
     {
       "bench": "fib_iter_long",
-      "impl": "nina-interp",
+      "impl": "lina-interp",
       "cmd": [
         "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
         "--mode",
@@ -51,7 +51,7 @@
     },
     {
       "bench": "fib_iter_long",
-      "impl": "nina-tier-async",
+      "impl": "lina-tier-async",
       "cmd": [
         "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
         "--mode",
@@ -99,7 +99,7 @@
     },
     {
       "bench": "fib_iter_long",
-      "impl": "nina-tier-async-speed",
+      "impl": "lina-tier-async-speed",
       "cmd": [
         "env",
         "MIMAS_TIER_OPT_LEVEL=speed",
@@ -149,7 +149,7 @@
     },
     {
       "bench": "fib_iter_long",
-      "impl": "nina-tier-sync",
+      "impl": "lina-tier-sync",
       "cmd": [
         "/Users/wow/orca/workspaces/dsa/jitbench/mimas/benchmarks/../target/release/mimas-tier-runner",
         "--mode",

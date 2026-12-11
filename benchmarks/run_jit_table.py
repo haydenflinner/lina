@@ -17,36 +17,36 @@ MIM = os.path.join(HERE, '..', 'target', 'release', 'mimas-tier-runner')
 TIER = os.path.join(HERE, '..', 'target', 'release', 'mimas-tier-runner')
 PLIRON = os.path.abspath(os.path.join(HERE, '..', '..', 'tools', 'pliron-mimas', 'target', 'release', 'pliron-mimas'))
 
-def nina_impls(script):
+def lina_impls(script):
     return [
-        ('nina-interp', [MIM, '--mode', 'off', script]),
-        ('nina-tier-async', [TIER, '--mode', 'async', '--report', script]),
-        ('nina-tier-async-speed', ['env', 'MIMAS_TIER_OPT_LEVEL=speed', TIER, '--mode', 'async', '--report', script]),
-        ('nina-tier-sync', [TIER, '--mode', 'sync', '--report', script]),
-        ('nina-aot', [PLIRON, '--aot-run', script]),
+        ('lina-interp', [MIM, '--mode', 'off', script]),
+        ('lina-tier-async', [TIER, '--mode', 'async', '--report', script]),
+        ('lina-tier-async-speed', ['env', 'MIMAS_TIER_OPT_LEVEL=speed', TIER, '--mode', 'async', '--report', script]),
+        ('lina-tier-sync', [TIER, '--mode', 'sync', '--report', script]),
+        ('lina-aot', [PLIRON, '--aot-run', script]),
     ]
 
 BENCHES = {
     'original': [
-        ('fib_rec', nina_impls('fib_rec/fib_rec.mim') + [
+        ('fib_rec', lina_impls('fib_rec/fib_rec.mim') + [
             ('c', ['bin/fib_rec-c']),
             ('c++', ['bin/fib_rec-cpp']),
             ('rust', ['bin/fib_rec-rs']),
             ('python', ['python3', 'fib_rec/fib_rec.py']),
         ]),
-        ('fib_rec_work', nina_impls('fib_rec/fib_rec_work.mim') + [
+        ('fib_rec_work', lina_impls('fib_rec/fib_rec_work.mim') + [
             ('c', ['bin/fib_rec_work-c']),
             ('c++', ['bin/fib_rec_work-cpp']),
             ('rust', ['bin/fib_rec_work-rs']),
             ('python', ['python3', 'fib_rec/fib_rec_work.py']),
         ]),
-        ('fib_iter', nina_impls('fib_iter/fib_iter.mim') + [
+        ('fib_iter', lina_impls('fib_iter/fib_iter.mim') + [
             ('c', ['bin/fib_iter-c']),
             ('c++', ['bin/fib_iter-cpp']),
             ('rust', ['bin/fib_iter-rs']),
             ('python', ['python3', 'fib_iter/fib_iter.py']),
         ]),
-        ('trips_query', nina_impls('trips_query/trips_query.mim') + [
+        ('trips_query', lina_impls('trips_query/trips_query.mim') + [
             ('c', ['bin/trips_query-c']),
             ('c++', ['bin/trips_query-cpp']),
             ('rust', ['bin/trips_query-rs']),
@@ -54,9 +54,9 @@ BENCHES = {
         ]),
     ],
     'long': [
-        ('fib_rec_long', nina_impls('fib_rec/fib_rec_long.mim')),
-        ('fib_iter_long', nina_impls('fib_iter/fib_iter_long.mim')),
-        ('trips_query_long', nina_impls('trips_query/trips_query_long.mim')),
+        ('fib_rec_long', lina_impls('fib_rec/fib_rec_long.mim')),
+        ('fib_iter_long', lina_impls('fib_iter/fib_iter_long.mim')),
+        ('trips_query_long', lina_impls('trips_query/trips_query_long.mim')),
     ],
 }
 
@@ -154,7 +154,7 @@ def one_matrix(args):
             if rep:
                 detail = '  ' + ' '.join(f'{k}={v:g}' for k,v in rep.items() if k in ('compiled','requests','compile_ms_total','interpreted_ops','native_ops','upfront_compile_ms'))
             print(f'  {name:16s} wall best {wall_best:8.1f} ms mean {wall_mean:8.1f} ms | cpu best {cpu_best:8.1f} ms mean {cpu_mean:8.1f} ms{detail}', flush=True)
-        base = next((r for r in bench_rows if r['impl'] == 'nina-interp'), None)
+        base = next((r for r in bench_rows if r['impl'] == 'lina-interp'), None)
         if base:
             for r in bench_rows:
                 r['speedup_vs_interp'] = base['wall_best_ms'] / r['wall_best_ms']
