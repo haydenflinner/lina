@@ -137,3 +137,14 @@ fn audit_surfaces_lint_warnings() {
         audit.warnings
     );
 }
+
+// r[verify lina.fx.infer] str methods are pure: a `needs {}` guard such as
+// `req.path.starts_with("a/")` must grade empty, not unaudited (found
+// writing keycard guards for tools/memex key).
+#[test]
+fn str_methods_are_pure() {
+    let r = solve(
+        "let p = \"a/b\"; let _x = p.starts_with(\"a/\") && p.ends_with(\"b\") && p.contains(\"/\"); let _y = p.split(\"/\"); let _z = p.trim().to_lower().replace(\"a\", \"c\");",
+    );
+    assert_eq!(r.script_effects["test"], Fx::empty());
+}

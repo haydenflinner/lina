@@ -45,6 +45,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 }
 
 #[native]
+#[effects()]
 /// Returns the number of characters. This counts Unicode characters, not bytes: `"héllo".len()` is
 /// `5`.
 ///
@@ -56,6 +57,7 @@ fn len(s: &str) -> usize {
 }
 
 #[native]
+#[effects()]
 /// Returns whether `needle` appears anywhere in the string. This is the same check as the
 /// [`in` operator](../reference/collections/in-expressions.md).
 ///
@@ -68,6 +70,7 @@ fn contains(s: &str, needle: &str) -> bool {
 }
 
 #[native]
+#[effects()]
 /// Returns whether the string begins with `prefix`.
 ///
 /// ```lina
@@ -78,6 +81,7 @@ fn starts_with(s: &str, prefix: &str) -> bool {
 }
 
 #[native]
+#[effects()]
 /// Returns whether the string ends with `suffix`.
 ///
 /// ```lina
@@ -88,6 +92,7 @@ fn ends_with(s: &str, suffix: &str) -> bool {
 }
 
 #[native]
+#[effects()]
 /// Returns the string with every letter in uppercase. This follows Unicode's rules, which can turn
 /// one character into several.
 ///
@@ -100,6 +105,7 @@ fn to_upper(s: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// Returns the string with every letter in lowercase, following Unicode's rules.
 ///
 /// ```lina
@@ -110,6 +116,7 @@ fn to_lower(s: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// Returns the string without the whitespace at its start and end. Whitespace inside the string
 /// stays.
 ///
@@ -121,6 +128,7 @@ fn trim(s: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// Returns the string in snake case: lowercase words joined by underscores. Spaces, punctuation,
 /// and changes from lowercase to uppercase all mark where one word ends and the next begins.
 ///
@@ -134,6 +142,7 @@ fn to_snake(s: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// Returns the pieces of the string between each occurrence of `separator`. Two separators in a
 /// row leave an empty string between them. An empty separator splits into the characters, the
 /// same list `chars()` gives — no empty piece at either end.
@@ -156,6 +165,7 @@ fn chars_of(s: &str) -> Vec<String> {
 }
 
 #[native]
+#[effects()]
 /// Returns the string's characters, each as a one-character string, in order — what a `for`
 /// loop over a string wants. Characters are Unicode characters, not bytes, like `len()`.
 ///
@@ -169,6 +179,7 @@ fn chars(s: &str) -> Vec<String> {
 }
 
 #[native]
+#[effects()]
 /// Returns the string's lines, without their line endings. A line can end in `\n` or `\r\n`, and
 /// a line ending at the very end of the string doesn't add an empty line.
 ///
@@ -182,6 +193,7 @@ fn lines(s: &str) -> Vec<String> {
 // An invalid pattern is an expected failure (raise with the regex error);
 // no match is an honest absence (null). So `[str]?!`: unwrap to `T?`.
 #[native]
+#[effects()]
 /// Searches the string for the first match of the regular expression `pattern`. Returns the whole
 /// match followed by the text of each capture group, or `null` if nothing matched or `pattern`
 /// isn't a valid regular expression.
@@ -211,6 +223,7 @@ fn find(s: &str, pattern: &str) -> Raisable<Option<Vec<String>>> {
 }
 
 #[native]
+#[effects()]
 /// Returns every match of the regular expression `pattern`, each in the form [`find`](#find)
 /// returns. Matches don't overlap. The array is empty when nothing matched, and the result is
 /// `null` only when `pattern` isn't a valid regular expression.
@@ -248,6 +261,7 @@ pub(crate) fn valid_regex(args: &[shared::Literal]) -> Result<(), vm::api::LitFa
 }
 
 #[native]
+#[effects()]
 /// Returns the lines of the string that match the regular expression `pattern`.
 ///
 /// ```lina
@@ -267,6 +281,7 @@ fn grep(s: &str, pattern: &str) -> Raisable<Vec<String>> {
 }
 
 #[native]
+#[effects()]
 /// Replaces every match of the regular expression `pattern` with `replacement`.
 /// Capture groups can be referenced in `replacement` as `$1`, `$2`, `${name}` (use `$$` for a
 /// literal `$`).
@@ -282,6 +297,7 @@ fn sed(s: &str, pattern: &str, replacement: &str) -> Raisable<String> {
 }
 
 #[native]
+#[effects()]
 /// Replaces the first match of the regular expression `pattern` with `replacement`.
 /// Capture groups can be referenced in `replacement` as `$1`, `$2`, `${name}` (use `$$` for a
 /// literal `$`).
@@ -332,6 +348,7 @@ vm::inventory::submit! {
 }
 
 #[native]
+#[effects()]
 /// Returns the string with its first character in uppercase. The rest of the string is
 /// unchanged.
 ///
@@ -347,6 +364,7 @@ fn capitalize(s: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// Parses the string as a base-10 `int`, or returns `null` if it isn't one. Whitespace at either
 /// end is ignored, and a leading `+` or `-` is allowed.
 ///
@@ -360,6 +378,7 @@ fn to_int(s: &str) -> Option<i64> {
 }
 
 #[native]
+#[effects()]
 /// Returns the Unicode code point of the first character, or `null` if the string is empty.
 ///
 /// ```lina
@@ -371,6 +390,7 @@ fn ord(s: &str) -> Option<i64> {
 }
 
 #[native]
+#[effects()]
 /// Returns whether the string has no characters. A string of spaces isn't empty.
 ///
 /// ```lina
@@ -382,6 +402,7 @@ fn is_empty(s: &str) -> bool {
 }
 
 #[native]
+#[effects()]
 /// Returns the string with every occurrence of `needle` replaced by `replacement`.
 ///
 /// ```lina
@@ -392,6 +413,7 @@ fn replace(s: &str, needle: &str, new: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// Returns the string repeated `count` times. A `count` of `0` gives an empty string.
 ///
 /// A negative `count` is a runtime error.
@@ -409,6 +431,7 @@ fn repeat<'gc>(ctx: Ctx<'gc>, s: &str, count: i64) -> Result<String, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// The characters from position `a` up to, not including, `b`. `s[a..b]`
 /// is this, with bounds clamped as for a list.
 ///
@@ -422,6 +445,7 @@ fn str_slice(s: &str, a: i64, b: i64) -> String {
 }
 
 #[native]
+#[effects()]
 /// The characters from position `a` to the end. `s[a..]` is this.
 fn str_slice_from(s: &str, a: i64) -> String {
     let n = s.chars().count() as i64;
@@ -429,6 +453,7 @@ fn str_slice_from(s: &str, a: i64) -> String {
 }
 
 #[native]
+#[effects()]
 /// A copy of the text, last character first.
 ///
 /// ```lina
@@ -440,6 +465,7 @@ fn str_reversed(s: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// The number this text writes, or `null` when it isn't one.
 ///
 /// ```lina
@@ -452,6 +478,7 @@ fn str_to_float(s: &str) -> Option<f64> {
 }
 
 #[native]
+#[effects()]
 /// The text's UTF-8 bytes, each `0` to `255`.
 ///
 /// ```lina
@@ -463,6 +490,7 @@ fn bytes(s: &str) -> Vec<i64> {
 }
 
 #[native]
+#[effects()]
 /// The text these UTF-8 bytes spell, or `null` when they are not UTF-8 or
 /// a value is not a byte. `str::from_bytes(s.bytes())` is `s`.
 // r[impl lina.str.bytes]

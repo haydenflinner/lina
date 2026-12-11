@@ -90,3 +90,18 @@ fn odin_directory_package_runs_and_rejects_cycles() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&cyc);
 }
+
+// A `()!` fn whose last statement is a raising native with `!`, called
+// with `!` from another `()!` fn. The cleaner's `uses()` left out
+// `UnwrapUnit`, so the call's result register was never kept and codegen
+// panicked in `i2r` (found writing tools/memex-key).
+#[test]
+fn unit_result_propagates_through_two_fns() {
+    let out = run(
+        "fn save() -> ()! { std::fs::write(\"/dev/null\", \"x\")!; return; }\nfn rem() -> ()! { save()!; print(\"after\"); return; }\nrem() absolve |e| print(f\"{e}\")\ncheck true\n",
+        "unit_unwrap.lina",
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("after"), "{err}");
+}
