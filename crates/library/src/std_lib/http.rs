@@ -19,6 +19,12 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(serve_dir);
     m.add(served);
     m.add(stop);
+    m.add_adt::<HttpListener>();
+    m.add_adt::<HttpRequest>();
+    m.add(listen);
+    m.add(accept);
+    m.add(reply);
+    m.add(unlisten);
 }
 
 fn build_agent(timeout_ms: Option<i64>) -> Agent {
@@ -366,13 +372,22 @@ fn resolve_target(root: &std::path::Path, target: &str) -> Option<std::path::Pat
             s => out.push(s),
         }
     }
+    // A clean URL, the way Cloudflare and most static hosts serve a build:
+    // `/ledger` answers with `ledger.html` when there is no `ledger` file, and
+    // before a `ledger/` folder (a trailing slash asks for the folder).
+    if !decoded.ends_with('/') && !out.is_file() && out.extension().is_none() {
+        let html = out.with_extension("html");
+        if html.is_file() {
+            return Some(html);
+        }
+    }
     if out.is_dir() {
         out.push("index.html");
     }
     Some(out)
 }
 
-fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream, log: ServedLog) {
+fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream, log: ServedLog, headers: &str) {
     use std::io::{BufRead, BufReader, Write};
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok(clone) = stream.try_clone() else { return };
@@ -466,7 +481,7 @@ fn serve_one(root: &std::path::Path, mut stream: std::net::TcpStream, log: Serve
         });
     }
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {length}\r\n{extra}Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {length}\r\n{extra}{headers}Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.write_all(header.as_bytes());
     if !head {
@@ -523,8 +538,12 @@ fn read_span(file: &std::path::Path, off: u64, len: u64, head: bool) -> std::io:
 /// and `HEAD` only, `Connection: close`, a directory answers with its `index.html`, and a path
 /// with `..` is refused. A file answers a single `Range: bytes=...` request with `206 Partial
 /// Content` (an object store's byte-range reads), and every file response carries
-/// `Accept-Ranges: bytes`. [`served`] lists the requests answered. For tests and local probes,
-/// not for production. Raises if `dir` is not a directory or the port is taken.
+/// `Accept-Ranges: bytes`. A path with no extension and no file of its own answers with the
+/// `.html` file of that name (`/ledger` serves `ledger.html`), as a static host serves a site
+/// build. `headers` (`"Name: Value"` lines, optional) go on every response, such as the site's
+/// `Content-Security-Policy`. [`served`] lists the requests answered. For tests and local
+/// probes, not for production. Raises if `dir` is not a directory, the port is taken or a header
+/// line has no `:`.
 ///
 /// ```lina
 /// use std::http;
@@ -535,8 +554,22 @@ fn read_span(file: &std::path::Path, off: u64, len: u64, head: bool) -> std::io:
 /// ```
 #[native]
 #[effects(net, io)]
-fn serve_dir<'gc>(ctx: Ctx<'gc>, dir: &str, port: Option<i64>) -> Raisable<HttpServer> {
+fn serve_dir<'gc>(
+    ctx: Ctx<'gc>,
+    dir: &str,
+    port: Option<i64>,
+    headers: Option<Vec<String>>,
+) -> Raisable<HttpServer> {
     let inner = || -> Result<HttpServer, String> {
+        let mut extra = String::new();
+        for h in headers.unwrap_or_default() {
+            let (k, v) = parse_header(&h)?;
+            if k.is_empty() || k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+                return Err(format!("http::serve_dir: bad header {h:?}"));
+            }
+            extra.push_str(&format!("{k}: {v}\r\n"));
+        }
+        let extra = std::sync::Arc::new(extra);
         let root = std::fs::canonicalize(dir).map_err(|e| format!("http::serve_dir {dir:?}: {e}"))?;
         if !root.is_dir() {
             return Err(format!("http::serve_dir {dir:?}: not a directory"));
@@ -558,7 +591,8 @@ fn serve_dir<'gc>(ctx: Ctx<'gc>, dir: &str, port: Option<i64>) -> Raisable<HttpS
                 if let Ok(stream) = conn {
                     let root = root.clone();
                     let log = log_bg.clone();
-                    std::thread::spawn(move || serve_one(&root, stream, log));
+                    let extra = extra.clone();
+                    std::thread::spawn(move || serve_one(&root, stream, log, &extra));
                 }
             }
         });
@@ -610,6 +644,252 @@ fn served<'gc>(ctx: Ctx<'gc>, server: HttpServer, clear: Option<bool>) -> Vec<Se
 #[effects(net)]
 fn stop<'gc>(ctx: Ctx<'gc>, server: HttpServer) -> Raisable<()> {
     let entry = ctx.fixture::<ServerHub>().0.borrow_mut().servers.remove(&server.id);
+    if let Some(mut e) = entry {
+        e.shutdown();
+    }
+    Raisable::Ok(())
+}
+
+// ── listen / accept / reply: a request server a script answers itself ────────
+
+/// A running [`listen`] server: `port` and `url` say where it listens. Stop it with
+/// [`unlisten`]; it also stops when the VM ends.
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
+pub struct HttpListener {
+    pub id: i64,
+    pub port: i64,
+    pub url: String,
+}
+
+/// One request that [`accept`] took off a [`listen`] server. `path` has no query; `query` is
+/// the text after `?` ("" when none). `headers` are keyed by lower-case name. `body` is the
+/// request body as text (invalid UTF-8 is replaced). Answer it once with [`reply`].
+#[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
+pub struct HttpRequest {
+    pub id: i64,
+    pub server: i64,
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub headers: HashMap<String, String>,
+    pub body: String,
+}
+
+struct Incoming {
+    method: String,
+    target: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+    stream: std::net::TcpStream,
+}
+
+struct ListenerEntry {
+    rx: std::sync::mpsc::Receiver<Incoming>,
+    pending: HashMap<i64, std::net::TcpStream>,
+    next_req: i64,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    addr: std::net::SocketAddr,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ListenerEntry {
+    fn shutdown(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect_timeout(&self.addr, Duration::from_millis(500));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.pending.clear();
+    }
+}
+
+#[derive(Default)]
+struct ListenerHubInner {
+    next_id: i64,
+    listeners: HashMap<i64, ListenerEntry>,
+}
+
+impl Drop for ListenerHubInner {
+    fn drop(&mut self) {
+        for l in self.listeners.values_mut() {
+            l.shutdown();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ListenerHub(std::cell::RefCell<ListenerHubInner>);
+
+/// Reads one request (line, headers, a body of `Content-Length` bytes up to 16 MiB).
+fn read_request(stream: std::net::TcpStream) -> Option<Incoming> {
+    use std::io::{BufRead, BufReader, Read};
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut line = String::new();
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next().unwrap_or("/").to_string();
+    let mut headers = HashMap::new();
+    loop {
+        let mut h = String::new();
+        match reader.read_line(&mut h) {
+            Ok(0) => break,
+            Ok(_) if h == "\r\n" || h == "\n" => break,
+            Ok(_) => {
+                if let Some((k, v)) = h.split_once(':') {
+                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut body = vec![0u8; len.min(16 << 20)];
+    if !body.is_empty() && reader.read_exact(&mut body).is_err() {
+        return None;
+    }
+    Some(Incoming { method, target, headers, body, stream })
+}
+
+/// Listens for HTTP requests on `127.0.0.1:port` (default: a free port) and returns the
+/// [`HttpListener`] at once. Connections are read on background threads; the script takes each
+/// request with [`accept`] and answers it with [`reply`], one at a time, on its own thread. This
+/// is how a Lina script offers a small local API (a test harness's control port). Not for
+/// production. Raises if the port is taken.
+///
+/// ```lina
+/// use std::http;
+///
+/// let l = http::listen()!;
+/// // elsewhere: curl -d 'hi' {l.url}/echo
+/// match http::accept(l, 5000) {
+///     null => {},
+///     r => { http::reply(r!, 200, r!.body)!; },
+/// }
+/// http::unlisten(l)!;
+/// ```
+#[native]
+#[effects(net)]
+fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>) -> Raisable<HttpListener> {
+    let inner = || -> Result<HttpListener, String> {
+        let want = u16::try_from(port.unwrap_or(0))
+            .map_err(|_| format!("http::listen: bad port {}", port.unwrap_or(0)))?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", want))
+            .map_err(|e| format!("http::listen: bind 127.0.0.1:{want}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| format!("http::listen: {e}"))?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<Incoming>();
+        let thread = std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if stop_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(stream) = conn {
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        if let Some(req) = read_request(stream) {
+                            let _ = tx.send(req);
+                        }
+                    });
+                }
+            }
+        });
+        let hub = ctx.fixture::<ListenerHub>();
+        let mut h = hub.0.borrow_mut();
+        h.next_id += 1;
+        let id = h.next_id;
+        h.listeners.insert(
+            id,
+            ListenerEntry { rx, pending: HashMap::new(), next_req: 0, stop, addr, thread: Some(thread) },
+        );
+        let port = i64::from(addr.port());
+        Ok(HttpListener { id, port, url: format!("http://127.0.0.1:{port}") })
+    };
+    inner().into()
+}
+
+/// Waits up to `timeout_ms` (default 1000 ms) for the next request on a [`listen`] server and
+/// returns it, or `null` when none came in time or the server is stopped.
+#[native]
+#[effects(net)]
+fn accept<'gc>(ctx: Ctx<'gc>, server: HttpListener, timeout_ms: Option<i64>) -> Option<HttpRequest> {
+    let hub = ctx.fixture::<ListenerHub>();
+    let mut h = hub.0.borrow_mut();
+    let entry = h.listeners.get_mut(&server.id)?;
+    let wait = Duration::from_millis(timeout_ms.unwrap_or(1000).max(0) as u64);
+    let inc = entry.rx.recv_timeout(wait).ok()?;
+    entry.next_req += 1;
+    let id = entry.next_req;
+    let (path, query) = match inc.target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (inc.target.clone(), String::new()),
+    };
+    entry.pending.insert(id, inc.stream);
+    Some(HttpRequest {
+        id,
+        server: server.id,
+        method: inc.method,
+        path: percent_decode(&path),
+        query,
+        headers: inc.headers,
+        body: String::from_utf8_lossy(&inc.body).into_owned(),
+    })
+}
+
+/// Answers a request from [`accept`] with `status`, the text `body` and `content_type`
+/// (default `application/json`), then closes the connection. Raises when the request was
+/// answered already or its server is stopped.
+#[native]
+#[effects(net)]
+fn reply<'gc>(
+    ctx: Ctx<'gc>,
+    req: HttpRequest,
+    status: i64,
+    body: &str,
+    content_type: Option<String>,
+) -> Raisable<()> {
+    use std::io::Write;
+    let inner = || -> Result<(), String> {
+        let stream = {
+            let hub = ctx.fixture::<ListenerHub>();
+            let mut h = hub.0.borrow_mut();
+            let entry = h.listeners.get_mut(&req.server).ok_or("http::reply: the server is stopped")?;
+            entry.pending.remove(&req.id).ok_or("http::reply: the request was answered already")?
+        };
+        let mut stream = stream;
+        let reason = match status {
+            200 => "OK",
+            201 => "Created",
+            204 => "No Content",
+            400 => "Bad Request",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            500 => "Internal Server Error",
+            _ => "",
+        };
+        let ctype = content_type.unwrap_or_else(|| "application/json".into());
+        let head = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).map_err(|e| format!("http::reply: {e}"))?;
+        stream.write_all(body.as_bytes()).map_err(|e| format!("http::reply: {e}"))?;
+        let _ = stream.flush();
+        Ok(())
+    };
+    inner().into()
+}
+
+/// Stops a [`listen`] server: it stops taking connections and drops every request not yet
+/// answered. Stopping it twice does nothing.
+#[native]
+#[effects(net)]
+fn unlisten<'gc>(ctx: Ctx<'gc>, server: HttpListener) -> Raisable<()> {
+    let entry = ctx.fixture::<ListenerHub>().0.borrow_mut().listeners.remove(&server.id);
     if let Some(mut e) = entry {
         e.shutdown();
     }

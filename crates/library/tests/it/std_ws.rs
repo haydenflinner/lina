@@ -144,4 +144,78 @@ mod net {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out, "true");
     }
+
+    // r[verify lina.std.serve-dir]
+    #[test]
+    fn serve_dir_serves_clean_urls_and_extra_headers() {
+        let dir = std::env::temp_dir().join(format!("lina-serve-clean-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ledger.html"), "<h1>ledger</h1>").unwrap();
+        std::fs::create_dir_all(dir.join("ledger")).unwrap();
+        std::fs::write(dir.join("ledger").join("index.html"), "<h1>folder</h1>").unwrap();
+        let d = dir.display();
+        let src = format!(
+            r#"{{
+                use std::http;
+                let srv = http::serve_dir("{d}", 0, ["Content-Security-Policy: default-src 'self'"])!;
+                let clean = http::get_text(f"{{srv.url}}/ledger", [])!;
+                let full = http::get_text(f"{{srv.url}}/ledger.html", [])!;
+                let r = http::get_bytes(f"{{srv.url}}/ledger")!;
+                let (miss, _) = http::get(f"{{srv.url}}/nope", [])!;
+                let folder = http::get_text(f"{{srv.url}}/ledger/", [])!;
+                let bad = http::serve_dir("{d}", 0, ["no colon"]) absolve |_| srv;
+                http::stop(srv)!;
+                clean == "<h1>ledger</h1>" && full == clean && miss == 404 && folder == "<h1>folder</h1>"
+                    && r.headers["content-security-policy"]! == "default-src 'self'"
+                    && bad.id == srv.id
+            }}"#
+        );
+        let out = crate::test_runner::render("", &src);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out, "true");
+    }
+
+    // r[verify lina.std.http-listen]
+    #[test]
+    fn listen_accept_reply_answers_a_request() {
+        use std::io::{Read, Write};
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let client = thread::spawn(move || {
+            for _ in 0..100 {
+                if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    s.write_all(b"POST /echo%20me?x=1 HTTP/1.1\r\nHost: x\r\nX-Tag: t1\r\nContent-Length: 2\r\n\r\nhi").unwrap();
+                    let mut out = String::new();
+                    s.read_to_string(&mut out).unwrap();
+                    return out;
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+            String::new()
+        });
+        let src = format!(
+            r#"{{
+                use std::http;
+                let l = http::listen({port})!;
+                let none = http::accept(l, 1);
+                let got = http::accept(l, 10000);
+                let ok = match got {{
+                    null => false,
+                    r => {{
+                        let q = r!;
+                        http::reply(q, 200, "got " + q.body, "text/plain")!;
+                        let twice = http::reply(q, 200, "again") absolve |_| {{}};
+                        q.method == "POST" && q.path == "/echo me" && q.query == "x=1" && q.headers["x-tag"]! == "t1"
+                    }},
+                }};
+                http::unlisten(l)!;
+                http::unlisten(l)!;
+                ok && none == null && l.port == {port}
+            }}"#
+        );
+        let out = crate::test_runner::render("", &src);
+        let reply = client.join().unwrap();
+        assert_eq!(out, "true");
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        assert!(reply.ends_with("got hi"), "{reply}");
+    }
 }
