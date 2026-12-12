@@ -43,8 +43,9 @@ pub struct IncludedFile {
 #[derive(Debug)]
 pub enum IncludeError {
     Io(PathBuf, std::io::Error),
-    /// `use "./x";` (an explicit relative path) that names no file.
-    Missing { from: PathBuf, spec: String, searched: PathBuf },
+    /// `use "./x";` (an explicit relative path), a `page:` name or a
+    /// `.memex` path that names no file — every candidate tried.
+    Missing { from: PathBuf, spec: String, searched: Vec<PathBuf> },
     /// The files on the cycle, the first one repeated at the end.
     Cycle(Vec<PathBuf>),
 }
@@ -55,9 +56,13 @@ impl fmt::Display for IncludeError {
             IncludeError::Io(p, e) => write!(f, "{}: {e}", p.display()),
             IncludeError::Missing { from, spec, searched } => write!(
                 f,
-                "{}: `use \"{spec}\"` names no file (looked for `{}`)",
+                "{}: `use \"{spec}\"` names no file (looked for {})",
                 from.display(),
-                searched.display()
+                searched
+                    .iter()
+                    .map(|p| format!("`{}`", p.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             IncludeError::Cycle(chain) => {
                 let names: Vec<String> = chain.iter().map(|p| p.display().to_string()).collect();
@@ -95,19 +100,64 @@ fn requests(name: &str, src: &str) -> Vec<Request> {
     out
 }
 
-/// The file `spec` names from `dir`: `dir/spec` when it carries a Lina
-/// extension, else `dir/spec.lina`.
-fn candidate(dir: &Path, spec: &str) -> PathBuf {
+/// The files `spec` can name from `dir`, first hit wins: `dir/spec` when it
+/// carries a Lina or `.memex` extension, else `dir/spec.lina` then
+/// `dir/spec.memex` (a literate page imports as a module — see
+/// [`memex_module`]).
+fn candidates(dir: &Path, spec: &str) -> Vec<PathBuf> {
     let direct = dir.join(spec);
     let has_ext = matches!(
         direct.extension().and_then(|e| e.to_str()),
-        Some("lina" | "mimas" | "mim")
+        Some("lina" | "mimas" | "mim" | "memex")
     );
-    if has_ext { direct } else { dir.join(format!("{spec}.lina")) }
+    if has_ext {
+        vec![direct]
+    } else {
+        vec![
+            dir.join(format!("{spec}.lina")),
+            dir.join(format!("{spec}.memex")),
+        ]
+    }
+}
+
+/// The dirs a `use "page:<name>"` searches for `<name>.memex`, and a bare
+/// name searches after its own dir: `MEMEX_PAGES_DIR` entries (a
+/// `:`-separated dir list) first, then the `host/web/lessons` and `lessons`
+/// dirs of every ancestor of the importing file and of the working dir —
+/// the corpus the browser's page store mirrors.
+fn page_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = vec![];
+    if let Some(v) = std::env::var_os("MEMEX_PAGES_DIR") {
+        dirs.extend(std::env::split_paths(&v));
+    }
+    let mut roots = dir.ancestors().collect::<Vec<_>>();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.extend(cwd.ancestors().collect::<Vec<_>>());
+    }
+    for a in roots {
+        for d in [a.join("host/web/lessons"), a.join("lessons")] {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    dirs
 }
 
 fn is_explicit_relative(spec: &str) -> bool {
     spec.starts_with("./") || spec.starts_with("../")
+}
+
+fn has_memex_ext(spec: &str) -> bool {
+    Path::new(spec)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e == "memex")
+}
+
+/// Every file `page_dirs` offers for a page name: `<dir>/<name>.memex`.
+fn page_candidates(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
+    dirs.iter().map(|d| d.join(format!("{name}.memex"))).collect()
 }
 
 struct Walk {
@@ -139,20 +189,61 @@ impl Walk {
         let dir = canon.parent().map(Path::to_path_buf).unwrap_or_default();
         let display_name = path.to_string_lossy().into_owned();
         for req in requests(&display_name, &source) {
-            let file = candidate(&dir, &req.spec);
-            if !file.is_file() {
-                if is_explicit_relative(&req.spec) {
+            let spec = req.spec.as_str();
+            // `page:<name>` names a corpus page by stem; a bare name falls
+            // back to the page dirs after its own dir (the browser's
+            // `use "x"` names a page — same search). `./`, `../`, `/` and
+            // suffixed specs stay file-relative.
+            let mut searched = if let Some(name) = spec.strip_prefix("page:") {
+                page_candidates(&page_dirs(&dir), name)
+            } else {
+                candidates(&dir, spec)
+            };
+            let mut file = searched.iter().find(|c| c.is_file()).cloned();
+            if file.is_none()
+                && !spec.starts_with("page:")
+                && !is_explicit_relative(spec)
+                && !spec.starts_with('/')
+            {
+                let extra: Vec<PathBuf> = page_dirs(&dir)
+                    .iter()
+                    .flat_map(|d| {
+                        [
+                            d.join(format!("{spec}.memex")),
+                            d.join(format!("{spec}.lina")),
+                        ]
+                    })
+                    .collect();
+                file = extra.iter().find(|c| c.is_file()).cloned();
+                searched.extend(extra);
+            }
+            let Some(file) = file else {
+                if spec.starts_with("page:")
+                    || is_explicit_relative(spec)
+                    || spec.starts_with('/')
+                    || has_memex_ext(spec)
+                {
                     return Err(IncludeError::Missing {
                         from: path.to_path_buf(),
                         spec: req.spec,
-                        searched: file,
+                        searched,
                     });
                 }
                 // no file by that name: a host page name, left to the host
                 continue;
-            }
+            };
             let dep_canon = std::fs::canonicalize(&file).map_err(|e| IncludeError::Io(file.clone(), e))?;
             let dep_src = std::fs::read_to_string(&file).map_err(|e| IncludeError::Io(file.clone(), e))?;
+            // a .memex page enters as a module: code cards only, checks cut
+            let dep_src = if file
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e == "memex")
+            {
+                memex_module(&dep_src)
+            } else {
+                dep_src
+            };
             self.visit(&file, dep_canon, dep_src, req.alias)?;
         }
         self.stack.pop();
@@ -175,4 +266,80 @@ pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedF
     let mut walk = Walk { stack: Vec::new(), done: HashSet::new(), out: Vec::new() };
     walk.visit(entry, canon, entry_source, None)?;
     Ok(walk.out)
+}
+
+/// A `.memex` file as an importable module: its code cards' text
+/// (```lina|mimas|mim|exercise fences) concatenated, prose and the other
+/// card kinds left out, with top-level `check` statements cut — a page's
+/// own tests are not exports.
+// r[impl lina.use.memex.module]
+fn memex_module(source: &str) -> String {
+    const CODE_FENCES: [&str; 4] = ["lina", "mimas", "mim", "exercise"];
+    let lines: Vec<&str> = source.lines().collect();
+    let mut cards: Vec<String> = vec![];
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if let Some(kind) = t.strip_prefix("```") {
+            if CODE_FENCES.contains(&kind) {
+                i += 1;
+                let mut card: Vec<&str> = vec![];
+                while i < lines.len() && lines[i].trim() != "```" {
+                    card.push(lines[i]);
+                    i += 1;
+                }
+                cards.push(card.join("\n"));
+            }
+        }
+        i += 1;
+    }
+    strip_top_checks(&cards.join("\n\n"))
+}
+
+/// `src` minus the lines its top-level `check` statements occupy — parsed
+/// spans, widened to whole lines, so a `check` that wrapped over
+/// continuations goes entirely. Unparseable source passes through.
+fn strip_top_checks(src: &str) -> String {
+    use shared::Located;
+    let (ast, _errors) = parse::parse_file_extending(src, 0, "memex", [false; 3]);
+    let mut spans: Vec<(usize, usize)> = ast
+        .own_stmts()
+        .iter()
+        .filter_map(|s| {
+            let StmtKind::Item(item) = s.kind() else {
+                return None;
+            };
+            matches!(item.kind(), ItemKind::Tests(_)).then(|| {
+                let span = item.location().span;
+                (span.start, span.end)
+            })
+        })
+        .collect();
+    if spans.is_empty() {
+        return src.to_string();
+    }
+    spans.sort_unstable();
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut at = 0;
+    for (start, end) in spans {
+        let mut s = start.min(src.len());
+        while s > 0 && bytes[s - 1] != b'\n' {
+            s -= 1;
+        }
+        if s < at {
+            s = at;
+        }
+        let mut e = end.min(src.len());
+        while e < src.len() && bytes[e] != b'\n' {
+            e += 1;
+        }
+        if e < src.len() {
+            e += 1;
+        }
+        out.push_str(&src[at..s]);
+        at = e;
+    }
+    out.push_str(&src[at..]);
+    out
 }

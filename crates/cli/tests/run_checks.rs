@@ -147,3 +147,86 @@ fn single_file_use_includes_a_relative_file() {
     assert!(text.contains("use \"./missing\"") && text.contains("names no file"), "{text}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// A `.memex` page imports as a module: its code cards concat, prose and
+// other card kinds stay on the page, and the page's own `check` lines are
+// the page's tests, not the importer's. `use "page:<name>"` finds the page
+// in MEMEX_PAGES_DIR or a `lessons`/`host/web/lessons` dir on the
+// importing file's or the working directory's ancestor walk.
+// r[verify lina.use.memex.module]
+#[test]
+fn memex_page_imports_as_a_module() {
+    let root = std::env::temp_dir().join(format!("lina-cli-use-memex-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("pages")).unwrap();
+    std::fs::create_dir_all(root.join("suite")).unwrap();
+    std::fs::write(
+        root.join("pages/kit-page.memex"),
+        "A heading for the page, in Typst prose, not code.\n\n\
+         ```data\nscratch\na,b\n1,2\n```\n\n\
+         ```lina\nfn answer() -> int { 42 }\n\n// the page's own tests stay on the page\ncheck answer() == 42\ncheck 1 == 2\n```\n\n\
+         More prose, still not code.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("suite/main.lina"),
+        "use \"page:kit-page\";\ncheck answer() == 42\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+        .env("MEMEX_PAGES_DIR", root.join("pages"))
+        .arg("run")
+        .arg(root.join("suite/main.lina"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "the page's `check 1 == 2` must not leak into the import\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // `use "./x.memex"` names the file next to the script; a bare
+    // `use "x"` falls through to `x.memex` after the script suffixes.
+    std::fs::write(
+        root.join("suite/sibling.memex"),
+        "```lina\nfn near() -> int { 7 }\ncheck near() == 0\n```\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("suite/near.lina"),
+        "use \"./sibling.memex\";\ncheck near() == 7\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("suite/near2.lina"),
+        "use \"sibling\";\ncheck near() == 7\n",
+    )
+    .unwrap();
+    for name in ["near.lina", "near2.lina"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+            .arg("run")
+            .arg(root.join("suite").join(name))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // `page:` is a strong name: missing pages fail like missing files.
+    std::fs::write(root.join("suite/nopage.lina"), "use \"page:ghost\";\ncheck true\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+        .env("MEMEX_PAGES_DIR", root.join("pages"))
+        .arg("run")
+        .arg(root.join("suite/nopage.lina"))
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("`use \"page:ghost\"` names no file"), "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}
