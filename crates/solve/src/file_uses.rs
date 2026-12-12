@@ -130,9 +130,9 @@ fn page_dirs(dir: &Path) -> Vec<PathBuf> {
     if let Some(v) = std::env::var_os("MEMEX_PAGES_DIR") {
         dirs.extend(std::env::split_paths(&v));
     }
-    let mut roots = dir.ancestors().collect::<Vec<_>>();
+    let mut roots: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
     if let Ok(cwd) = std::env::current_dir() {
-        roots.extend(cwd.ancestors().collect::<Vec<_>>());
+        roots.extend(cwd.ancestors().map(Path::to_path_buf));
     }
     for a in roots {
         for d in [a.join("host/web/lessons"), a.join("lessons")] {
