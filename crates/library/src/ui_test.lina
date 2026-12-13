@@ -1,3 +1,6 @@
+//# page: counter-kit
+fn initial_count() -> int { 4 }
+//# page:
 use ui;
 
 #[card(boxmodel)]
@@ -28,3 +31,4 @@ check ui::apply(tree, model, "/2", "").n == 9
 check ui::apply(tree, model, "/3", "80").n == 30
 check ui::apply(tree, model, "/4", "").n == 0
 check ui::apply(tree, model, "/-1", "").n == 0
+check model.set(counter_kit::initial_count()).plus().n == 5

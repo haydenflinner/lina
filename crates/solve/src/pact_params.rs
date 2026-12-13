@@ -429,7 +429,7 @@ impl Solver {
         let Some(name) = imp.pact.as_ref() else {
             return Ok(None);
         };
-        let ty = self.resolve_name(name, name.location)?;
+        let ty = self.resolve_impl_pact(name)?;
         let Some(base) = ty.as_single_pact() else {
             return Err(NotAPact {
                 src: self.src(name.location),

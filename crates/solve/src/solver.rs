@@ -5563,10 +5563,13 @@ impl Solver {
         ty
     }
 
-    pub fn resolve_name(&mut self, ident: &Ident, read_location: Location) -> Result<Ty> {
+    // Only an impl header packs a module path into one pact identifier.
+    // Page kits can bind qualified names directly in the surrounding scope.
+    pub(crate) fn resolve_impl_pact(&mut self, ident: &Ident) -> Result<Ty> {
+        let read_location = ident.location;
         if let Some((prefix, member)) = ident.lexeme.rsplit_once("::") {
             let parent = Ident::new(prefix.to_string(), read_location);
-            let ty = self.resolve_name(&parent, read_location)?;
+            let ty = self.resolve_impl_pact(&parent)?;
             let Some(adt) = ty.as_adt().copied() else {
                 return Err(InvalidUseTarget { src: self.src(read_location), at: read_location.into() }.into());
             };
@@ -5577,6 +5580,10 @@ impl Solver {
             self.note(ident, ty.clone(), Some(dec));
             return Ok(ty);
         }
+        self.resolve_name(ident, read_location)
+    }
+
+    pub fn resolve_name(&mut self, ident: &Ident, read_location: Location) -> Result<Ty> {
         let (ty, dec) = if ident.is_identity() {
             // inside a pact, both `self` and `Self` are the implementing type -- one fixed but
             // unknown type, so two `Self`s are known to match (unlike two values of the bound)
