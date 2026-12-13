@@ -80,7 +80,7 @@ struct Request {
 }
 
 fn requests(name: &str, src: &str) -> Vec<Request> {
-    let ast = parse::inspect_module(name, src);
+    let (ast, _) = parse::inspect_module(name, src);
     let mut out = Vec::new();
     for stmt in ast.own_stmts() {
         let StmtKind::Item(item) = stmt.kind() else { continue };
@@ -230,7 +230,7 @@ impl Walk {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e == "memex")
             {
-                parse::module_source(&memex_code(&dep_src))
+                memex_code(&dep_src)
             } else {
                 dep_src
             };
@@ -259,6 +259,27 @@ pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedF
         entry_source
     };
     walk.visit(entry, canon, source, None)?;
+    // Analyze the entire program after dependency discovery. This lets
+    // a check use a suffix declared by another page. The slice preserves
+    // byte offsets, so each file still has its own diagnostic source.
+    if walk.out.len() > 1 {
+        let mut program = String::new();
+        let mut ranges = Vec::new();
+        for (i, file) in walk.out.iter().enumerate() {
+            let name = if i + 1 == walk.out.len() { "" } else {
+                file.path.file_stem().and_then(|p| p.to_str()).unwrap_or("module")
+            };
+            program.push_str(&format!("//# page: {name}\n"));
+            let start = program.len();
+            program.push_str(&file.source);
+            ranges.push(start..program.len());
+            program.push_str("\n\n");
+        }
+        let sliced = crate::imports::slice(&program);
+        for (file, range) in walk.out.iter_mut().zip(ranges) {
+            file.source = sliced[range].to_owned();
+        }
+    }
     Ok(walk.out)
 }
 
@@ -277,8 +298,13 @@ fn memex_code(source: &str) -> String {
             if CODE_FENCES.contains(&kind) {
                 i += 1;
                 let mut card: Vec<&str> = vec![];
+                let mut answer = false;
                 while i < lines.len() && lines[i].trim() != "```" {
-                    card.push(lines[i]);
+                    let line = lines[i];
+                    answer |= kind == "exercise" && line.trim_end() == "---- answer";
+                    if !answer && !line.starts_with("---- lines") && !line.starts_with("---- width") {
+                        card.push(line);
+                    }
                     i += 1;
                 }
                 cards.push(card.join("\n"));

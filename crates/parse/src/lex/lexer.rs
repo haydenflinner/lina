@@ -220,7 +220,7 @@ pub fn shadow_sets(pages: &[(&str, &str)]) -> Vec<[bool; 3]> {
         busy[i] = true;
         let mut out = shadowed_words(pages[i].1);
         for name in uses(pages[i].1) {
-            if let Some(j) = pages.iter().position(|(n, _)| n.to_lowercase() == name) {
+            if let Some(j) = import_index(pages, pages[i].0, &name) {
                 let dep = set_of(j, pages, memo, busy);
                 for k in 0..3 {
                     out[k] |= dep[k];
@@ -236,6 +236,20 @@ pub fn shadow_sets(pages: &[(&str, &str)]) -> Vec<[bool; 3]> {
     (0..pages.len())
         .map(|i| set_of(i, pages, &mut memo, &mut busy))
         .collect()
+}
+
+fn import_index(files: &[(&str, &str)], parent: &str, spec: &str) -> Option<usize> {
+    let path = crate::child_name(parent, spec);
+    let stem = crate::page_stem(&path);
+    files.iter().position(|(name, _)| {
+        crate::page_stem(name).trim_start_matches('/').eq_ignore_ascii_case(stem)
+    }).or_else(|| {
+        let leaf = crate::page_stem(spec);
+        files.iter().position(|(name, _)| {
+            let name = crate::page_stem(name);
+            name.eq_ignore_ascii_case(leaf) || name.strip_suffix(leaf).is_some_and(|s| s.ends_with('/'))
+        })
+    })
 }
 
 /// The `use "…"` names `text` includes, lowercased.
@@ -262,10 +276,10 @@ pub fn inherited_shadow(files: &[(&str, &str)]) -> Vec<[bool; 3]> {
     let sets = shadow_sets(files);
     files
         .iter()
-        .map(|(_, text)| {
+        .map(|(parent, text)| {
             let mut out = [false; 3];
             for name in uses(text) {
-                if let Some(j) = files.iter().position(|(n, _)| n.to_lowercase() == name) {
+                if let Some(j) = import_index(files, parent, &name) {
                     for k in 0..3 {
                         out[k] |= sets[j][k];
                     }

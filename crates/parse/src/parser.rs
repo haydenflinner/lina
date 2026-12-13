@@ -25,17 +25,17 @@ pub fn clear_macros() {
 
 /// Look at a module before dependency order is known. Its declarations
 /// enter the program only when the host parses the ordered sources.
-pub fn inspect_module(name: &str, src: &str) -> Ast {
+pub fn inspect_module(name: &str, src: &str) -> (Ast, Vec<shared::Error>) {
     let units = shared::units::snapshot();
     let macros = macros::snapshot();
     let glyphs = glyph_snapshot();
     let decls = reflect::snapshot();
-    let (ast, _) = Parser::new(Lexer::new(src, 0, name.to_owned())).into_ast();
+    let parsed = Parser::new(Lexer::new(src, 0, name.to_owned())).into_ast();
     shared::units::install(&units);
     macros::install(macros);
     install_glyphs(glyphs);
     reflect::install(decls);
-    ast
+    parsed
 }
 
 thread_local! {

@@ -242,6 +242,8 @@ fn import_graph_preserves_units() {
 ```lina
 use "./base.lina";
 unit rack = 3pairtile;
+check 1tile == 2tile
+let example = 1kg + 1s;
 check {
     let bad = 2kg;
     bad == 1s

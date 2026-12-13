@@ -185,7 +185,7 @@ pub fn module_source(src: &str) -> String {
     if !src.contains("check") {
         return src.to_owned();
     }
-    let ast = inspect_module("module", src);
+    let (ast, _) = inspect_module("module", src);
     let mut bytes = src.as_bytes().to_vec();
     for stmt in ast.own_stmts() {
         if let StmtKind::Item(item) = stmt.kind()
@@ -236,4 +236,27 @@ impl<K: Clone + Eq + std::hash::Hash> ImportWalk<K> {
     pub fn count(&self) -> usize {
         self.seen.len()
     }
+}
+
+pub fn page_stem(name: &str) -> &str {
+    let path = name.strip_prefix("page:").unwrap_or(name).trim_start_matches("./");
+    path.strip_suffix(".memex").or_else(|| path.strip_suffix(".lina")).unwrap_or(path)
+}
+
+/// The fetch queue and the splice must request the same child. Resolve
+/// relative names in the importing page's directory in the page store.
+pub fn child_name(parent: &str, spec: &str) -> String {
+    if !spec.starts_with("./") && !spec.starts_with("../") {
+        return spec.to_owned();
+    }
+    let mut parts: Vec<_> = page_stem(parent).split('/').collect();
+    parts.pop();
+    for part in spec.split('/') {
+        match part {
+            "." | "" => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => { parts.pop(); }
+            _ => parts.push(part),
+        }
+    }
+    format!("./{}", parts.join("/"))
 }

@@ -50,6 +50,7 @@ pub use exhaustion::missing_patterns;
 mod frames;
 mod enum_text;
 pub mod file_uses;
+pub mod imports;
 mod lens;
 mod narrow_paths;
 mod load;
