@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use parse::{HostImports, ItemKind, StmtKind, item::Use};
+use parse::imports::{requests, ImportTarget, ImportWalk};
 
 /// One file the include walk loaded, ready for [`crate::load_files`].
 #[derive(Debug, Clone)]
@@ -73,52 +73,6 @@ impl fmt::Display for IncludeError {
 
 impl std::error::Error for IncludeError {}
 
-/// One `use "…"` line in a file: the quoted name and its `as` alias.
-struct Request {
-    spec: String,
-    alias: Option<String>,
-}
-
-fn requests(name: &str, src: &str) -> Vec<Request> {
-    let (ast, _) = parse::inspect_module(name, src);
-    let mut out = Vec::new();
-    for stmt in ast.own_stmts() {
-        let StmtKind::Item(item) = stmt.kind() else { continue };
-        let ItemKind::Use(Use::Host(host)) = item.kind() else { continue };
-        if host.embed {
-            continue;
-        }
-        let alias = match &host.imports {
-            None => None,
-            Some(HostImports::Default(alias)) => Some(alias.lexeme.clone()),
-            // `::{…}` and `::* as ns` are TypeScript-module imports (tsgen).
-            Some(_) => continue,
-        };
-        out.push(Request { spec: host.name.clone(), alias });
-    }
-    out
-}
-
-/// The files `spec` can name from `dir`, first hit wins: `dir/spec` when it
-/// carries a Lina or `.memex` extension, else `dir/spec.lina` then
-/// `dir/spec.memex` (a literate page imports as a module — see
-/// [`memex_code`]).
-fn candidates(dir: &Path, spec: &str) -> Vec<PathBuf> {
-    let direct = dir.join(spec);
-    let has_ext = matches!(
-        direct.extension().and_then(|e| e.to_str()),
-        Some("lina" | "mimas" | "mim" | "memex")
-    );
-    if has_ext {
-        vec![direct]
-    } else {
-        vec![
-            dir.join(format!("{spec}.lina")),
-            dir.join(format!("{spec}.memex")),
-        ]
-    }
-}
-
 /// The dirs a `use "page:<name>"` searches for `<name>.memex`, and a bare
 /// name searches after its own dir: `MEMEX_PAGES_DIR` entries (a
 /// `:`-separated dir list) first, then the `host/web/lessons` and `lessons`
@@ -143,24 +97,28 @@ fn page_dirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn is_explicit_relative(spec: &str) -> bool {
-    spec.starts_with("./") || spec.starts_with("../")
-}
-
-fn has_memex_ext(spec: &str) -> bool {
-    Path::new(spec)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e == "memex")
-}
-
-/// Every file `page_dirs` offers for a page name: `<dir>/<name>.memex`.
-fn page_candidates(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
-    dirs.iter().map(|d| d.join(format!("{name}.memex"))).collect()
+fn resolve(from: &Path, spec: &str) -> Result<Option<PathBuf>, IncludeError> {
+    let target = ImportTarget::new(spec);
+    let dir = from.parent().unwrap_or(Path::new("."));
+    let mut searched = Vec::new();
+    let mut roots = Vec::new();
+    if !target.named { roots.push(dir.to_owned()); }
+    if !target.local { roots.extend(page_dirs(dir)); }
+    for root in roots {
+        for file in &target.files {
+            let path = root.join(file);
+            if path.is_file() { return Ok(Some(path)); }
+            searched.push(path);
+        }
+    }
+    if target.named || target.local {
+        return Err(IncludeError::Missing { from: from.to_owned(), spec: spec.to_owned(), searched });
+    }
+    Ok(None)
 }
 
 struct Walk {
-    graph: parse::ImportWalk<PathBuf>,
+    graph: ImportWalk<PathBuf>,
     out: Vec<IncludedFile>,
 }
 
@@ -175,65 +133,13 @@ impl Walk {
         if !self.graph.enter(canon.clone(), alias.as_deref()).map_err(IncludeError::Cycle)? {
             return Ok(());
         }
-        let dir = canon.parent().map(Path::to_path_buf).unwrap_or_default();
+        let source = if path.extension().is_some_and(|e| e == "memex") { memex_code(&source) } else { source };
         let display_name = path.to_string_lossy().into_owned();
-        for req in requests(&display_name, &source) {
-            let spec = req.spec.as_str();
-            // `page:<name>` names a corpus page by stem; a bare name falls
-            // back to the page dirs after its own dir (the browser's
-            // `use "x"` names a page — same search). `./`, `../`, `/` and
-            // suffixed specs stay file-relative.
-            let mut searched = if let Some(name) = spec.strip_prefix("page:") {
-                page_candidates(&page_dirs(&dir), name.trim_end_matches(".memex"))
-            } else {
-                candidates(&dir, spec)
-            };
-            let mut file = searched.iter().find(|c| c.is_file()).cloned();
-            if file.is_none()
-                && !spec.starts_with("page:")
-                && !is_explicit_relative(spec)
-                && !spec.starts_with('/')
-            {
-                let extra: Vec<PathBuf> = page_dirs(&dir)
-                    .iter()
-                    .flat_map(|d| {
-                        [
-                            d.join(format!("{spec}.memex")),
-                            d.join(format!("{spec}.lina")),
-                        ]
-                    })
-                    .collect();
-                file = extra.iter().find(|c| c.is_file()).cloned();
-                searched.extend(extra);
-            }
-            let Some(file) = file else {
-                if spec.starts_with("page:")
-                    || is_explicit_relative(spec)
-                    || spec.starts_with('/')
-                    || has_memex_ext(spec)
-                    || spec.ends_with(".lina")
-                {
-                    return Err(IncludeError::Missing {
-                        from: path.to_path_buf(),
-                        spec: req.spec,
-                        searched,
-                    });
-                }
-                // no file by that name: a host page name, left to the host
-                continue;
-            };
+        for req in requests(&source) {
+            if req.embed { continue; }
+            let Some(file) = resolve(&canon, &req.name)? else { continue };
             let dep_canon = std::fs::canonicalize(&file).map_err(|e| IncludeError::Io(file.clone(), e))?;
             let dep_src = std::fs::read_to_string(&file).map_err(|e| IncludeError::Io(file.clone(), e))?;
-            // a .memex page enters as a module: code cards only, checks cut
-            let dep_src = if file
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e == "memex")
-            {
-                memex_code(&dep_src)
-            } else {
-                dep_src
-            };
             self.visit(&file, dep_canon, dep_src, req.alias)?;
         }
         self.graph.leave();
@@ -252,13 +158,8 @@ impl Walk {
 // r[impl lina.use.file]
 pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedFile>, IncludeError> {
     let canon = std::fs::canonicalize(entry).map_err(|e| IncludeError::Io(entry.to_path_buf(), e))?;
-    let mut walk = Walk { graph: parse::ImportWalk::new(), out: Vec::new() };
-    let source = if entry.extension().is_some_and(|ext| ext == "memex") {
-        memex_code(&entry_source)
-    } else {
-        entry_source
-    };
-    walk.visit(entry, canon, source, None)?;
+    let mut walk = Walk { graph: ImportWalk::new(), out: Vec::new() };
+    walk.visit(entry, canon, entry_source, None)?;
     // Analyze the entire program after dependency discovery. This lets
     // a check use a suffix declared by another page. The slice preserves
     // byte offsets, so each file still has its own diagnostic source.
@@ -269,13 +170,13 @@ pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedF
             let name = if i + 1 == walk.out.len() { "" } else {
                 file.path.file_stem().and_then(|p| p.to_str()).unwrap_or("module")
             };
-            program.push_str(&format!("//# page: {name}\n"));
+            program.push_str(&parse::imports::page_mark(name));
             let start = program.len();
             program.push_str(&file.source);
             ranges.push(start..program.len());
             program.push_str("\n\n");
         }
-        let sliced = crate::imports::slice(&program);
+        let sliced = parse::imports::slice(&program);
         for (file, range) in walk.out.iter_mut().zip(ranges) {
             file.source = sliced[range].to_owned();
         }

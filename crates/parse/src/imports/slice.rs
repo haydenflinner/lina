@@ -43,6 +43,7 @@
 //! spans still point at the text the user wrote.
 // r[impl use.defs]
 
+use crate as parse;
 use std::collections::{HashMap, HashSet};
 
 use parse::components::{Annotation, Pat, PatKind};
@@ -283,7 +284,7 @@ fn analyze(src: &str) -> Option<Plan> {
         .iter()
         .filter_map(|s| match s.kind() {
             StmtKind::Item(item) => match item.kind() {
-                ItemKind::Use(parse::Use::Host(h)) if h.embed => Some(parse::page_stem(&h.name).to_lowercase()),
+                ItemKind::Use(parse::Use::Host(h)) if h.embed => Some(super::page_stem(&h.name).to_lowercase()),
                 _ => None,
             },
             _ => None,
@@ -430,8 +431,8 @@ fn analyze(src: &str) -> Option<Plan> {
             && let StmtKind::Item(item) = stmt.kind()
             && let ItemKind::Use(parse::Use::Host(h)) = item.kind()
         {
-            let name = parse::child_name(&parent, &h.name);
-            uses.entry(parent).or_default().push(parse::page_stem(&name).to_lowercase());
+            let name = super::child_name(&parent, &h.name);
+            uses.entry(parent).or_default().push(super::page_stem(&name).to_lowercase());
         }
     }
     let mut sees: HashMap<String, HashSet<String>> = HashMap::new();
