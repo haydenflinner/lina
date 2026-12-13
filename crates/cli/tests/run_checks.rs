@@ -230,3 +230,43 @@ fn memex_page_imports_as_a_module() {
     assert!(text.contains("`use \"page:ghost\"` names no file"), "{text}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// r[verify lina.use.memex.module] r[verify lina.use.file]
+#[test]
+fn import_graph_preserves_units() {
+    let root = std::env::temp_dir().join(format!("lina-units-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("parts")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    write("parts/base.lina", "pub const LOAD = 1kg; unit tile; unit pairtile = 2tile; pub fn beam(w: N/m) -> N/m { w }");
+    write("parts/model.memex", r#"A page
+```lina
+use "./base.lina";
+unit rack = 3pairtile;
+check {
+    let bad = 2kg;
+    bad == 1s
+}
+```
+```lina
+fn tiles(x: rack) -> tile { x }
+```
+"#);
+    write("left.lina", "use \"page:parts/model\";\nfn width() -> tile { tiles(2rack) }");
+    let run = |src: &str, ok: bool, needle: &str| {
+        write("main.lina", src);
+        let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+            .env("MEMEX_PAGES_DIR", &root).arg("run").arg(root.join("main.lina")).output().unwrap();
+        let msg = String::from_utf8_lossy(&out.stderr);
+        let msg = format!("{}{msg}", String::from_utf8_lossy(&out.stdout));
+        assert!(out.status.success() == ok && msg.contains(needle), "{src}\n{msg}");
+    };
+    run("use \"./left.lina\";\nuse \"./parts/model.memex\";\ncheck width().to(1tile) == 12.0\ncheck beam(320kg/m * 9.81m/s^2) > 0N/m", true, "");
+    run("use \"./left.lina\";\nlet a = beam(320kg/m);", false, "argument `w`");
+    run("use \"./parts/base.lina\" as k;\nlet a = k::beam(320kg/m);", false, "argument `w`");
+    run("use \"./parts/base.lina\" as k;\nlet a = k::LOAD + 1s;", false, "cannot add");
+    run("use \"page:parts/model\";\nlet a = tiles(1s);", false, "argument `x`");
+    run("use \"absent.lina\";", false, "names no file");
+    write("parts/base.lina", "use \"../left.lina\";");
+    run("use \"./left.lina\";", false, "cyclic `use`");
+    std::fs::remove_dir_all(root).unwrap();
+}

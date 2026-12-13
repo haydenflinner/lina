@@ -304,7 +304,9 @@ struct Pass<'a> {
 }
 
 pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
-    for ast in asts {
+    // Declaration IDs belong to the whole solve. Only literal spellings
+    // and directions belong to an individual syntax tree.
+    if let Some(&ast) = asts.first() {
         let mut pass = Pass {
             solver: &*solver,
             ast,
@@ -353,17 +355,19 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
             report: false,
             errors: Vec::new(),
         };
-        pass.index(ast.stmts());
+        for ast in asts {
+            pass.index(ast.stmts());
+        }
         let member_units = pass.member_units();
         let member_shapes = pass.member_shapes();
         // two quiet rounds settle constants that build on each other in any order, then the
         // real one reports
         for _ in 0..2 {
-            pass.run(ast.stmts());
+            pass.run(asts);
         }
         pass.report = true;
         pass.env.clear();
-        pass.run(ast.stmts());
+        pass.run(asts);
         match pass.errors.len() {
             0 => {}
             1 => return Err(pass.errors.pop().unwrap()),
@@ -1194,9 +1198,12 @@ impl<'a> Pass<'a> {
 
     // ---- items and statements
 
-    fn run(&mut self, stmts: &'a [Stmt]) {
-        for stmt in stmts {
-            self.stmt(stmt);
+    fn run(&mut self, asts: &[&'a Ast]) {
+        for ast in asts {
+            self.ast = ast;
+            for stmt in ast.stmts() {
+                self.stmt(stmt);
+            }
         }
     }
 
@@ -1333,6 +1340,11 @@ impl<'a> Pass<'a> {
 
     fn dec_of(&self, ident: &Ident) -> Option<DecId> {
         self.solver.node_decs.get(&ident.id).copied()
+    }
+
+    fn declared_fn(&self, dec: DecId) -> Option<&'a Function> {
+        let loc = self.solver.decs[dec].location;
+        self.fns_by_site.get(&(loc.file_id, loc.span.start)).copied()
     }
 
     fn bind(&mut self, pat: &Pat, d: D) {
@@ -1591,7 +1603,7 @@ impl<'a> Pass<'a> {
                 l
             }
             ExprKind::Block(b) => {
-                self.run(&b.body);
+                for stmt in &b.body { self.stmt(stmt); }
                 b.yielded_expr.as_ref().map_or(D::Any, |y| self.expr(y))
             }
             ExprKind::If(i) => {
@@ -2229,7 +2241,9 @@ impl<'a> Pass<'a> {
                     _ => D::Any,
                 }
             }
-            Access::Identity { .. } | Access::DoubleColon { .. } => D::Any,
+            Access::DoubleColon { .. } => self.solver.node_decs.get(&e.id())
+                .and_then(|dec| self.consts.get(dec)).cloned().unwrap_or(D::Any),
+            Access::Identity { .. } => D::Any,
         }
     }
 
@@ -2309,6 +2323,11 @@ impl<'a> Pass<'a> {
         }
         // `Type::assoc(...)` or a module fn like `music::play_for(...)`
         if let ExprKind::Access(Access::DoubleColon { left, right }) = c.left.kind() {
+            let user = self.solver.node_decs.get(&c.left.id())
+                .and_then(|&dec| self.declared_fn(dec));
+            if let Some(f) = user {
+                self.hint_closures(f, c, false, None);
+            }
             let args: Vec<D> = c.arguments.iter().map(|a| self.expr(&a.value)).collect();
             if let ExprKind::Ident(ty) = left.kind() {
                 if let Some(f) = self
@@ -2335,15 +2354,13 @@ impl<'a> Pass<'a> {
                     return D::Q(Dim::NONE);
                 }
             }
+            if let Some(f) = user {
+                return self.apply(f, c, &args, false, None);
+            }
             return self.native_apply(e, c, &args).unwrap_or(D::Any);
         }
         let user = match c.left.kind() {
-            ExprKind::Ident(callee) => self.dec_of(callee).and_then(|dec| {
-                let loc = self.solver.decs[dec].location;
-                self.fns_by_site
-                    .get(&(loc.file_id, loc.span.start))
-                    .copied()
-            }),
+            ExprKind::Ident(callee) => self.dec_of(callee).and_then(|dec| self.declared_fn(dec)),
             _ => None,
         };
         if let Some(f) = user {

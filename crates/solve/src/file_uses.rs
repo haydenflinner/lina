@@ -19,7 +19,6 @@
 //!   is last.
 
 use std::{
-    collections::HashSet,
     fmt,
     path::{Path, PathBuf},
 };
@@ -81,7 +80,7 @@ struct Request {
 }
 
 fn requests(name: &str, src: &str) -> Vec<Request> {
-    let (ast, _errors) = parse::parse_file_extending(src, 0, name, [false; 3]);
+    let ast = parse::inspect_module(name, src);
     let mut out = Vec::new();
     for stmt in ast.own_stmts() {
         let StmtKind::Item(item) = stmt.kind() else { continue };
@@ -103,7 +102,7 @@ fn requests(name: &str, src: &str) -> Vec<Request> {
 /// The files `spec` can name from `dir`, first hit wins: `dir/spec` when it
 /// carries a Lina or `.memex` extension, else `dir/spec.lina` then
 /// `dir/spec.memex` (a literate page imports as a module — see
-/// [`memex_module`]).
+/// [`memex_code`]).
 fn candidates(dir: &Path, spec: &str) -> Vec<PathBuf> {
     let direct = dir.join(spec);
     let has_ext = matches!(
@@ -161,10 +160,7 @@ fn page_candidates(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
 }
 
 struct Walk {
-    /// The files being visited, outermost first, for the cycle report.
-    stack: Vec<PathBuf>,
-    /// (canonical path, alias) pairs already loaded.
-    done: HashSet<(PathBuf, Option<String>)>,
+    graph: parse::ImportWalk<PathBuf>,
     out: Vec<IncludedFile>,
 }
 
@@ -176,16 +172,9 @@ impl Walk {
         source: String,
         alias: Option<String>,
     ) -> Result<(), IncludeError> {
-        if let Some(pos) = self.stack.iter().position(|p| p == &canon) {
-            let mut chain = self.stack[pos..].to_vec();
-            chain.push(canon);
-            return Err(IncludeError::Cycle(chain));
-        }
-        let key = (canon.clone(), alias.clone());
-        if self.done.contains(&key) {
+        if !self.graph.enter(canon.clone(), alias.as_deref()).map_err(IncludeError::Cycle)? {
             return Ok(());
         }
-        self.stack.push(canon.clone());
         let dir = canon.parent().map(Path::to_path_buf).unwrap_or_default();
         let display_name = path.to_string_lossy().into_owned();
         for req in requests(&display_name, &source) {
@@ -195,7 +184,7 @@ impl Walk {
             // `use "x"` names a page — same search). `./`, `../`, `/` and
             // suffixed specs stay file-relative.
             let mut searched = if let Some(name) = spec.strip_prefix("page:") {
-                page_candidates(&page_dirs(&dir), name)
+                page_candidates(&page_dirs(&dir), name.trim_end_matches(".memex"))
             } else {
                 candidates(&dir, spec)
             };
@@ -222,6 +211,7 @@ impl Walk {
                     || is_explicit_relative(spec)
                     || spec.starts_with('/')
                     || has_memex_ext(spec)
+                    || spec.ends_with(".lina")
                 {
                     return Err(IncludeError::Missing {
                         from: path.to_path_buf(),
@@ -240,14 +230,13 @@ impl Walk {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e == "memex")
             {
-                memex_module(&dep_src)
+                parse::module_source(&memex_code(&dep_src))
             } else {
                 dep_src
             };
             self.visit(&file, dep_canon, dep_src, req.alias)?;
         }
-        self.stack.pop();
-        self.done.insert(key);
+        self.graph.leave();
         let source = match &alias {
             // on the kit's first line, so its line numbers stay as written
             Some(k) => format!("module {k}; {source}"),
@@ -263,17 +252,21 @@ impl Walk {
 // r[impl lina.use.file]
 pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedFile>, IncludeError> {
     let canon = std::fs::canonicalize(entry).map_err(|e| IncludeError::Io(entry.to_path_buf(), e))?;
-    let mut walk = Walk { stack: Vec::new(), done: HashSet::new(), out: Vec::new() };
-    walk.visit(entry, canon, entry_source, None)?;
+    let mut walk = Walk { graph: parse::ImportWalk::new(), out: Vec::new() };
+    let source = if entry.extension().is_some_and(|ext| ext == "memex") {
+        memex_code(&entry_source)
+    } else {
+        entry_source
+    };
+    walk.visit(entry, canon, source, None)?;
     Ok(walk.out)
 }
 
 /// A `.memex` file as an importable module: its code cards' text
 /// (```lina|mimas|mim|exercise fences) concatenated, prose and the other
-/// card kinds left out, with top-level `check` statements cut — a page's
-/// own tests are not exports.
+/// card kinds left out). Only the entry page keeps its tests.
 // r[impl lina.use.memex.module]
-fn memex_module(source: &str) -> String {
+fn memex_code(source: &str) -> String {
     const CODE_FENCES: [&str; 4] = ["lina", "mimas", "mim", "exercise"];
     let lines: Vec<&str> = source.lines().collect();
     let mut cards: Vec<String> = vec![];
@@ -293,53 +286,18 @@ fn memex_module(source: &str) -> String {
         }
         i += 1;
     }
-    strip_top_checks(&cards.join("\n\n"))
+    cards.join("\n\n")
 }
 
-/// `src` minus the lines its top-level `check` statements occupy — parsed
-/// spans, widened to whole lines, so a `check` that wrapped over
-/// continuations goes entirely. Unparseable source passes through.
-fn strip_top_checks(src: &str) -> String {
-    use shared::Located;
-    let (ast, _errors) = parse::parse_file_extending(src, 0, "memex", [false; 3]);
-    let mut spans: Vec<(usize, usize)> = ast
-        .own_stmts()
-        .iter()
-        .filter_map(|s| {
-            let StmtKind::Item(item) = s.kind() else {
-                return None;
-            };
-            matches!(item.kind(), ItemKind::Tests(_)).then(|| {
-                let span = item.location().span;
-                (span.start, span.end)
-            })
-        })
-        .collect();
-    if spans.is_empty() {
-        return src.to_string();
+#[test]
+fn dimensions_cross_file_boundaries() {
+    let lib = api::Library::default();
+    let beam = "fn beam(w: N/m) -> N/m { w }";
+    let bad = "let load = beam(320kg/m);";
+    let inline = format!("{beam}\n{bad}");
+    for files in [vec![("inline", inline.as_str())], vec![("kit", beam), ("main", bad)]] {
+        let errors = crate::load_files(files, &lib).errors;
+        let msg = format!("{errors:?}");
+        assert!(msg.contains("argument `w` of `beam`"), "{msg}");
     }
-    spans.sort_unstable();
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut at = 0;
-    for (start, end) in spans {
-        let mut s = start.min(src.len());
-        while s > 0 && bytes[s - 1] != b'\n' {
-            s -= 1;
-        }
-        if s < at {
-            s = at;
-        }
-        let mut e = end.min(src.len());
-        while e < src.len() && bytes[e] != b'\n' {
-            e += 1;
-        }
-        if e < src.len() {
-            e += 1;
-        }
-        out.push_str(&src[at..s]);
-        at = e;
-    }
-    out.push_str(&src[at..]);
-    out
 }

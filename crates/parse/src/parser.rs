@@ -23,6 +23,21 @@ pub fn clear_macros() {
     GLYPHS.with(|g| g.borrow_mut().clear());
 }
 
+/// Look at a module before dependency order is known. Its declarations
+/// enter the program only when the host parses the ordered sources.
+pub fn inspect_module(name: &str, src: &str) -> Ast {
+    let units = shared::units::snapshot();
+    let macros = macros::snapshot();
+    let glyphs = glyph_snapshot();
+    let decls = reflect::snapshot();
+    let (ast, _) = Parser::new(Lexer::new(src, 0, name.to_owned())).into_ast();
+    shared::units::install(&units);
+    macros::install(macros);
+    install_glyphs(glyphs);
+    reflect::install(decls);
+    ast
+}
+
 thread_local! {
     /// A page's own infix glyphs, `infix ⊛ = combine;`: glyph → function
     /// name. Like the unit table, a pre-pass fills it before the parse, so
@@ -2363,7 +2378,7 @@ impl<'s> Parser<'s> {
             }
             cases.push(self.check_case());
         }
-        Tests::new(cases)
+        Tests { cases, top_check: true }
     }
 
     // r[impl check.block]

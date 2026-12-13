@@ -840,3 +840,17 @@ fn measurement_axes_refuse_silent_conversion() {
     // a rate written the wrong way round can't accidentally invert
     rejected(&format!("{pre}let a = wall(18jiffy, 0.25jiffy/s);"), "argument `period` of `wall`");
 }
+
+#[test]
+fn imported_constants_fields_and_returns_keep_their_dimensions() {
+    let mut vm = vm::Vm::new();
+    let library = vm.install_library(library::std);
+    let kit = "unit stride = 2m; const STEP = 3stride; struct Track { length: m }
+               fn distance() -> m { STEP }";
+    for value in ["STEP", "distance()", "Track { length = STEP }.length"] {
+        let main = format!("let bad = {value} + 1s;");
+        let errors = solve::load_files([("kit", kit), ("main", &main)], &library).errors;
+        let msg = format!("{errors:?}");
+        assert!(msg.contains("cannot add"), "{value}: {msg}");
+    }
+}

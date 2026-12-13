@@ -25,11 +25,13 @@ impl PartialEq for TestCase {
 #[derive(Debug, PartialEq, Clone)]
 pub struct Tests {
     pub cases: Vec<TestCase>,
+    /// Only a source-level top-level check can be masked on import.
+    pub(crate) top_check: bool,
 }
 
 impl Tests {
     pub(crate) fn new(cases: Vec<TestCase>) -> Self {
-        Self { cases }
+        Self { cases, top_check: false }
     }
 }
 

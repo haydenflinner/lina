@@ -176,3 +176,64 @@ mod tests {
     mod zset_notation;
     mod query_papercuts;
 }
+
+/// Mask imported checks without moving the byte spans of declarations.
+/// The parser also emits test items for assertions inside functions.
+/// Those have no independent statement to cut.
+pub fn module_source(src: &str) -> String {
+    use shared::Located;
+    if !src.contains("check") {
+        return src.to_owned();
+    }
+    let ast = inspect_module("module", src);
+    let mut bytes = src.as_bytes().to_vec();
+    for stmt in ast.own_stmts() {
+        if let StmtKind::Item(item) = stmt.kind()
+            && let ItemKind::Tests(tests) = item.kind()
+            && tests.top_check
+        {
+            let span = item.location().span;
+            let Some(slice) = bytes.get_mut(span.start..span.end) else { continue };
+            for b in slice {
+                if !matches!(*b, b'\n' | b'\r') {
+                    *b = b' ';
+                }
+            }
+        }
+    }
+    String::from_utf8(bytes).expect("whole parser spans are UTF-8")
+}
+
+/// Hosts supply a canonical file or page identity. An alias changes the
+/// namespace emitted, but cannot turn a back edge into a new dependency.
+pub struct ImportWalk<K> {
+    active: Vec<K>,
+    seen: std::collections::HashSet<(K, Option<String>)>,
+}
+
+impl<K: Clone + Eq + std::hash::Hash> ImportWalk<K> {
+    pub fn new() -> Self {
+        Self { active: vec![], seen: Default::default() }
+    }
+
+    pub fn enter(&mut self, key: K, alias: Option<&str>) -> Result<bool, Vec<K>> {
+        if let Some(i) = self.active.iter().position(|p| *p == key) {
+            let mut cycle = self.active[i..].to_vec();
+            cycle.push(key);
+            return Err(cycle);
+        }
+        if !self.seen.insert((key.clone(), alias.map(str::to_owned))) {
+            return Ok(false);
+        }
+        self.active.push(key);
+        Ok(true)
+    }
+
+    pub fn leave(&mut self) {
+        self.active.pop().expect("unbalanced import walk");
+    }
+
+    pub fn count(&self) -> usize {
+        self.seen.len()
+    }
+}
