@@ -5564,6 +5564,19 @@ impl Solver {
     }
 
     pub fn resolve_name(&mut self, ident: &Ident, read_location: Location) -> Result<Ty> {
+        if let Some((prefix, member)) = ident.lexeme.rsplit_once("::") {
+            let parent = Ident::new(prefix.to_string(), read_location);
+            let ty = self.resolve_name(&parent, read_location)?;
+            let Some(adt) = ty.as_adt().copied() else {
+                return Err(InvalidUseTarget { src: self.src(read_location), at: read_location.into() }.into());
+            };
+            let leaf = Ident::new(member.to_string(), read_location);
+            let (_, dec) = self.module_field(adt, &leaf)?;
+            let ty = Ty::Vid(self.decs[dec].vid).normalized(self);
+            self.check_vis(dec, read_location)?;
+            self.note(ident, ty.clone(), Some(dec));
+            return Ok(ty);
+        }
         let (ty, dec) = if ident.is_identity() {
             // inside a pact, both `self` and `Self` are the implementing type -- one fixed but
             // unknown type, so two `Self`s are known to match (unlike two values of the bound)

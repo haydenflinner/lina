@@ -1,0 +1,30 @@
+use ui;
+
+#[card(boxmodel)]
+struct BoxModel { n: int = 0 }
+
+impl BoxModel {
+    fn plus(self) -> BoxModel { BoxModel { n = self.n + 1 } }
+    fn set(self, n: int) -> BoxModel { BoxModel { n, ..self } }
+    fn scale(self, v: float) -> BoxModel { self.set(v.to_int()) }
+}
+
+impl ui::Face for BoxModel {
+    fn view(self) -> ui::View<BoxModel> {
+        ui::card([
+            ui::row([ui::text(f"{self.n}"), ui::button("Add", on_click = BoxModel::plus)]),
+            ui::button("Off", BoxModel::plus, disabled = true),
+            ui::item("Pick", 9, BoxModel::set),
+            ui::slider(0.0, 0.0, 30.0, BoxModel::scale),
+        ])
+    }
+}
+
+let model = BoxModel { }
+let tree = model.view()
+check ui::apply(tree, model, "/0/1", "").n == 1
+check ui::apply(tree, model, "/1", "").n == 0
+check ui::apply(tree, model, "/2", "").n == 9
+check ui::apply(tree, model, "/3", "80").n == 30
+check ui::apply(tree, model, "/4", "").n == 0
+check ui::apply(tree, model, "/-1", "").n == 0

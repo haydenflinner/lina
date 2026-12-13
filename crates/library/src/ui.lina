@@ -1,0 +1,90 @@
+module ui;
+
+/// A model describes its controls. Each control returns the next model.
+pub pact Face { fn view(self) -> View<Self>; }
+
+pub struct Props {
+    el: str, text: str = "", value: str = "", disabled: bool = false,
+    cls: str = "", options: [str]? = null, min: float? = null, max: float? = null,
+    head: [str] = [], rows: [[str]]? = null, area: bool = false,
+    href: str = "", summary: str = "", aria: str? = null,
+}
+
+pub struct View<T> {
+    props: Props,
+    kids: [View<T>],
+    act: ((T, str) -> T)?,
+}
+
+/// Follow the child indices of a control in the current view.
+pub fn apply<T>(root: View<T>, state: T, path: str, value: str) -> T {
+    let node = root;
+    for part in path.split("/") {
+        if part != "" {
+            let i? = part.to_int() else { return state }
+            if i < 0 || i >= node.kids.len() { return state }
+            node = node.kids[i];
+        }
+    }
+    if node.props.disabled { return state }
+    if let act? = node.act { return act(state, value) }
+    state
+}
+
+fn group<T>(el: str, kids: [View<T>]) -> View<T> {
+    View { props = Props { el }, kids, act = null }
+}
+pub fn hstack<T>(kids: [View<T>]) -> View<T> { group("hstack", kids) }
+pub fn vstack<T>(kids: [View<T>]) -> View<T> { group("vstack", kids) }
+pub fn grid<T>(kids: [View<T>]) -> View<T> { group("grid", kids) }
+pub fn row<T>(kids: [View<T>]) -> View<T> { hstack(kids) }
+pub fn card<T>(kids: [View<T>]) -> View<T> { group("card", kids) }
+pub fn section<T>(kids: [View<T>]) -> View<T> { vstack(kids) }
+pub fn list<T>(kids: [View<T>]) -> View<T> { group("list", kids) }
+pub fn spacer<T>() -> View<T> { group("spacer", []) }
+pub fn divider<T>() -> View<T> { group("divider", []) }
+pub fn details<T>(summary: str, kids: [View<T>]) -> View<T> {
+    View { props = Props { el = "details", summary }, kids, act = null }
+}
+fn leaf<T>(props: Props) -> View<T> { View { props, kids = [], act = null } }
+pub fn text<T>(s: str) -> View<T> { leaf(Props { el = "text", text = s }) }
+pub fn heading<T>(s: str) -> View<T> { leaf(Props { el = "heading", text = s }) }
+pub fn badge<T>(s: str) -> View<T> { leaf(Props { el = "badge", text = s }) }
+pub fn alert<T>(s: str) -> View<T> { leaf(Props { el = "alert", text = s }) }
+pub fn link<T>(label: str, href: str) -> View<T> { leaf(Props { el = "link", text = label, href }) }
+pub fn table<T>(head: [str], rows: [[str]]) -> View<T> { leaf(Props { el = "table", head, rows }) }
+pub fn progress<T>(value: float) -> View<T> { leaf(Props { el = "progress", value = f"{value}" }) }
+
+pub fn button<T>(label: str, on_click: (T) -> T, disabled: bool = false, variant: str = "") -> View<T> {
+    View { props = Props { el = "button", text = label, disabled, cls = variant },
+        kids = [], act = |s, _v| on_click(s) }
+}
+pub fn item<T>(label: str, payload: int, on_click: (T, int) -> T, selected: bool = false) -> View<T> {
+    button(label, |s| on_click(s, payload), false, if selected { "selected" } else { "" })
+}
+pub fn input<T>(value: str, on_input: (T, str) -> T, disabled: bool = false, label: str = "") -> View<T> {
+    View { props = Props { el = "input", value, disabled, aria = label }, kids = [], act = on_input }
+}
+pub fn textarea<T>(value: str, on_input: (T, str) -> T) -> View<T> {
+    View { props = Props { el = "input", value, area = true }, kids = [], act = on_input }
+}
+pub fn select<T>(value: str, options: [str], on_change: (T, str) -> T) -> View<T> {
+    View { props = Props { el = "input", value, options }, kids = [], act = on_change }
+}
+pub fn checkbox<T>(checked: bool, label: str, on_toggle: (T, bool) -> T) -> View<T> {
+    View { props = Props { el = "toggle", text = label, value = f"{checked}" },
+        kids = [], act = |s, v| on_toggle(s, v == "true") }
+}
+pub fn slider<T>(value: float, min: float, max: float, on_change: (T, float) -> T) -> View<T> {
+    View { props = Props { el = "slider", value = f"{value}", min, max },
+        kids = [], act = |s, v: str| on_change(s, (v.to_float() ?? value).clamp(min, max)) }
+}
+pub fn number_input<T>(value: float, on_input: (T, float) -> T) -> View<T> {
+    View { props = Props { el = "number", value = f"{value}" },
+        kids = [], act = |s, v: str| on_input(s, v.to_float() ?? value) }
+}
+
+/// Run a progress gauge for the given number of seconds. Change epoch to restart it.
+pub fn timer<T>(seconds: float, epoch: int) -> View<T> {
+    leaf(Props { el = "timer", max = seconds, value = f"{epoch}" })
+}

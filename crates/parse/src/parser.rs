@@ -1943,6 +1943,7 @@ impl<'s> Parser<'s> {
                 // in the Lina VM so the same `.lina` source passes `check`
                 // directly without a second dialect.
                 "ts" | "svelte" => {}
+                "card" if matches!(kind, ItemKind::Struct(_) | ItemKind::Impl(_)) && attr.args.len() <= 1 => {}
                 // A mark on a function or a method, for `fns!(name)` to
                 // read. It is judged at the end of the source: a mark
                 // nothing reads is an unknown attribute.
@@ -3992,6 +3993,13 @@ impl<'s> Parser<'s> {
             }
             _ => self.require_ident(),
         };
+        let mut first = first;
+        while self.eat(TokKind::DoubleColon) {
+            let part = self.require_ident();
+            first.lexeme.push_str("::");
+            first.lexeme.push_str(&part.lexeme);
+            first.location.span.end = part.location.span.end;
+        }
         // `impl Foo<T>` would mean specializing one instantiation -- not supported. `impl Foo`
         // on a generic type implements all of them at once, with the adt's params in scope.
         // `impl Foo<T: Bound>` bounds the type's own parameter; a param with
