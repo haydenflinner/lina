@@ -88,3 +88,6 @@ pub fn number_input<T>(value: float, on_input: (T, float) -> T) -> View<T> {
 pub fn timer<T>(seconds: float, epoch: int) -> View<T> {
     leaf(Props { el = "timer", max = seconds, value = f"{epoch}" })
 }
+
+/// Insert the registered host controls for this fence. The host keeps its own capabilities.
+pub fn host<T>() -> View<T> { group("host", []) }
