@@ -239,14 +239,14 @@ pub fn shadow_sets(pages: &[(&str, &str)]) -> Vec<[bool; 3]> {
 }
 
 fn import_index(files: &[(&str, &str)], parent: &str, spec: &str) -> Option<usize> {
-    let path = crate::child_name(parent, spec);
-    let stem = crate::page_stem(&path);
+    let path = crate::imports::child_name(parent, spec);
+    let stem = crate::imports::page_stem(&path);
     files.iter().position(|(name, _)| {
-        crate::page_stem(name).trim_start_matches('/').eq_ignore_ascii_case(stem)
+        crate::imports::page_stem(name).trim_start_matches('/').eq_ignore_ascii_case(stem)
     }).or_else(|| {
-        let leaf = crate::page_stem(spec);
+        let leaf = crate::imports::page_stem(spec);
         files.iter().position(|(name, _)| {
-            let name = crate::page_stem(name);
+            let name = crate::imports::page_stem(name);
             name.eq_ignore_ascii_case(leaf) || name.strip_suffix(leaf).is_some_and(|s| s.ends_with('/'))
         })
     })
