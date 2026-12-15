@@ -1,6 +1,8 @@
 mod utils;
 mod vm;
 mod indices;
+mod columns;
+pub use columns::ColumnVm;
 pub use indices::{gather, scatter};
 
 pub use utils::*;

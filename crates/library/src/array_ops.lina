@@ -336,3 +336,16 @@ fn __axis_join(a: int, b: int) -> int {
     if a == 1 { b } else { a }
 }
 fn __axis_collect<T>(n: int, f: (int) -> T) -> [T] { for i in 0..n collect f(i) }
+
+fn __axis_checked_size<T>(xs: [T], ids: [int]) -> int {
+    for i in ids {
+        if i < 0 || i >= xs.len() { let _ = xs[i] }
+    }
+    ids.len()
+}
+fn __axis_into<T>(xs: [T], reuse: bool, n: int, f: (int) -> T) -> [T] {
+    if !reuse || xs.len() != n { return __axis_collect(n,f) }
+    for i in 0..n { xs[i] = f(i) }
+    xs
+}
+fn __axis_at<T>(xs: [T], i: int) -> T { xs[i mod xs.len()] }

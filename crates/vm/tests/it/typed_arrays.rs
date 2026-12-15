@@ -429,3 +429,25 @@ fn demoted_array_inspects_as_tree() {
         ]))
     );
 }
+
+// r[verify lina.array.resident]
+#[test]
+fn column_snapshots_track_alias_writes_and_format() {
+    let mut vm = vm::Vm::compile(
+        "let xs = [1, 2, 3]; let ys = xs; fn change() { ys[0] = 258; }",
+        |_| {},
+    ).unwrap();
+    vm.run().unwrap();
+    let mut host = vm::ColumnVm::new(vm);
+    let (id, len) = host.snapshot("xs", "u16").unwrap();
+    assert_eq!(len, 3);
+    assert_eq!(host.snapshot("xs", "u16").unwrap().0, id);
+    assert_ne!(host.snapshot("xs", "u8").unwrap().0, id);
+    host.invoke("change").unwrap();
+    assert!(host.snapshot("xs", "u8").is_err());
+    let next = host.snapshot("xs", "u16").unwrap().0;
+    assert_ne!(next, id);
+    assert_eq!(host.bytes(next), Some(&[2, 1, 2, 0, 3, 0][..]));
+    host.invoke("change").unwrap();
+    assert_eq!(host.snapshot("xs", "u16").unwrap().0, next);
+}

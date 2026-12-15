@@ -147,3 +147,74 @@ fn retained() -> int {
     original[0] + ys[0]
 }
 check retained() == 3
+
+fn owned_chain(flag: bool, b: [float], c: [float]) -> int {
+    let a = if flag { [2.0,3.0] } else { [4.0,5.0] }
+    let start = __sequence_stores()
+    let mapped = a.map(|x| x+1.0)
+    let out = half(plus(times(mapped,b),c))
+    let final = out.map(|x| x - 1.0)
+    let count = __sequence_stores() - start
+    if final[0] != (if flag { 6.0 } else { 10.0 }) { panic("bad destination") }
+    count
+}
+check owned_chain(true,[4.0],[2.0,4.0]) == 0
+check owned_chain(false,[4.0],[2.0,4.0]) == 0
+fn gather_chain(a: [float], ids: [int], b: [float]) -> [float] {
+    half(plus(times(a[ids],b),1.0))
+}
+check gather_chain([2.0,5.0],[1,0,1],[2.0]) == [5.5,2.5,5.5]
+check gather_chain([],[],[2.0]) == []
+fn matrix_chain(a: [[float]], b: [float]) -> [[float]] {
+    half(plus(times(a,b),2.0))
+}
+check matrix_chain([[2.0],[4.0]],[2.0,3.0]) == [[3.0,4.0],[5.0,7.0]]
+fn alias_chain() -> float {
+    let a = [1.0,2.0]
+    let b = a
+    let c = half(plus(a,3.0))
+    b[0] + c[0]
+}
+check alias_chain() == 3.0
+
+fn scaled_input() -> [float] { for i in 1..4 collect i * 1.0 }
+fn fused_cost(b: [float], c: [float]) -> int {
+    let a = scaled_input()
+    let start = __sequence_stores()
+    let out = half(plus(times(a,b),c))
+    let count = __sequence_stores() - start
+    if out != [3.0,4.0,5.0] { panic("bad fused result") }
+    count
+}
+check fused_cost([2.0],[4.0]) == 0
+
+fn gathered_cost(a: [float], ids: [int], b: [float]) -> int {
+    let start = __sequence_stores()
+    let out = gather_chain(a,ids,b)
+    let count = __sequence_stores() - start
+    if out[1] != 2.5 { panic("bad gather") }
+    count
+}
+check gathered_cost([2.0,5.0],[1,0,1],[2.0]) == 1
+
+fn shared_chain() -> float {
+    let a = [2.0,3.0]
+    let b = half(plus(a,2.0))
+    let c = half(times(b,4.0))
+    b[0] + c[0]
+}
+check shared_chain() == 6.0
+
+fn broadcast_cost(other: [float]) -> [float] {
+    let a = [2.0]
+    half(plus(a,other))
+}
+check broadcast_cost([2.0,4.0]) == [2.0,3.0]
+
+fn repeat_chain() -> float {
+    let a = [2.0,3.0]
+    let n = 0.0
+    for _ in 0..3 { n += half(plus(a,4.0))[0] }
+    n
+}
+check repeat_chain() == 9.0

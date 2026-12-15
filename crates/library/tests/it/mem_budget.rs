@@ -72,3 +72,19 @@ fn reflected_column_laws() {
         assert!(check.passed(), "{:?}", check.error);
     }
 }
+
+// r[verify lina.array.lane-tree]
+#[test]
+fn leading_gather_traps_before_empty_output() {
+    for i in [-1, 1] {
+        let mut vm = compile(&format!(
+            "fn twice(x: float) -> float {{ x*2.0 }}
+             fn add(x: float,y: float) -> float {{ x+y }}
+             let xs = [3.0]
+             let ids = [{i}]
+             let empty: [float] = []
+             let out = add(twice(xs[ids]),empty);"
+        ));
+        assert!(vm.run().is_err());
+    }
+}

@@ -5465,6 +5465,24 @@ impl Vm {
         })
     }
 
+    // r[impl lina.array.resident]
+    /// Read a live column without expanding it into an Inspect tree.
+    /// The caller must copy anything that outlives this arena borrow.
+    pub fn read_column<T>(&self, name: &str, read: impl FnOnce(Val<'_>) -> T) -> Option<T> {
+        self.arena.mutate(|mc, state| {
+            let ctx = state.ctx(mc);
+            let t = state.thread.borrow();
+            for f in t.frames.iter().rev() {
+                let chunk = &self.chunks[f.chunk];
+                let window = &t.regs[f.base..f.base + chunk.regs as usize];
+                if let Some(v) = frame_local(ctx, chunk, window, name) {
+                    return v.is_seq().then(|| read(v));
+                }
+            }
+            None
+        })
+    }
+
     /// One live local by name — the innermost frame's own locals, then the
     /// entry frame's globals, matching [`frames()`]'s `locals_inspect`
     /// resolution — inspected with a fresh `seen` so an aliased local

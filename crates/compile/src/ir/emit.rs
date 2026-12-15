@@ -735,8 +735,14 @@ impl Emit for Access {
 }
 
 fn allocates_array(expr: &Expr) -> bool {
-    matches!(expr.kind(), ExprKind::Literal(Literal::Array(_)))
-        || matches!(expr.kind(), ExprKind::For(f) if loop_collects(&f.body))
+    match expr.kind() {
+        ExprKind::Literal(Literal::Array(_)) => true,
+        ExprKind::For(f) => loop_collects(&f.body),
+        ExprKind::Block(b) => b.yielded_expr.as_ref().is_some_and(allocates_array),
+        ExprKind::If(i) => allocates_array(&i.main_body)
+            && i.else_expr.as_ref().is_some_and(allocates_array),
+        _ => false,
+    }
 }
 
 // A producer can certify ownership only if every successful exit returns
@@ -757,14 +763,19 @@ fn fresh_result(body: &Expr) -> bool {
 
 // r[impl lina.array.final-read]
 // GC handles are Copy. Prove exclusive ownership at the allocation site:
-// a fresh local flows straight into a map and has no other reads or
+// a fresh local flows straight into a lane operation and has no other reads or
 // writes, including in the callback. Never move an outer allocation
 // across a control-flow edge or into a delayed computation.
 fn final_arrays(block: &Block, ir: &mut Ir) {
     if ir.test_bodies.contains(&ir.current_body) || ir.active_ensures.is_some() { return }
     for (i, stmt) in block.body.iter().enumerate() {
         let StmtKind::Let(binding) = stmt.kind() else { continue };
+        let (_, pipeline) = peel_stream_chain(ir, &binding.right);
         let fresh = allocates_array(&binding.right)
+            || (!pipeline.is_empty() && pipeline.iter().all(|s| matches!(s, StreamStageAst::Map(_))))
+            || matches!(ir.resolutions.rewrites.get(&binding.right.id()).map(Expr::kind),
+                Some(ExprKind::Call(c)) if c.left.as_ident().is_some_and(|n|
+                    matches!(n.lexeme.as_str(), "__axis_into" | "__axis_collect")))
             || matches!(binding.right.kind(), ExprKind::Call(c)
                 if c.left.as_ident().is_some() && !ir.resolutions.rewrites.contains_key(&binding.right.id())
                 && ir.try_node_dec(c.left.id()).is_some_and(|d| ir.fresh_results.contains(&d)));
@@ -781,11 +792,30 @@ fn final_arrays(block: &Block, ir: &mut Ir) {
             None => match &block.yielded_expr { Some(v) => v, None => continue },
             _ => continue,
         };
+        if j < block.body.len() && dec_used_in_tail(ir, dec, &block.body[j+1..], block.yielded_expr.as_ref()) { continue }
+        if let Some(rewrite) = ir.resolutions.rewrites.get(&next.id())
+            && let ExprKind::Call(c) = rewrite.kind()
+            && c.left.as_ident().is_some_and(|n| n.lexeme == "__axis_into")
+            && let [dst, flag, _, _] = c.arguments.as_slice()
+            && ir.try_node_dec(dst.value.id()) == Some(dec)
+        {
+            // Count the original operands before expansion into length
+            // checks and a closure. Never reuse a repeated operand.
+            struct Count<'a>(&'a Ir, DecId, usize);
+            impl parse::Visitor for Count<'_> {
+                fn expr(&mut self, e: &Expr) {
+                    if self.0.try_node_dec(e.id()) == Some(self.1) { self.2 += 1 }
+                }
+            }
+            let mut count = Count(ir,dec,0);
+            parse::walk_expr(next,&mut count);
+            if count.2 == 1 { ir.final_arrays.insert(flag.value.id()); }
+            continue;
+        }
         let (StreamSource::Array(source), stages) = peel_stream_chain(ir, next) else { continue };
         if stages.is_empty() || !stages.iter().all(|s| matches!(s, StreamStageAst::Map(_)))
             || source.as_ident().is_none() || ir.try_node_dec(source.id()) != Some(dec) { continue }
         if stages.iter().any(|s| matches!(s, StreamStageAst::Map(f) if dec_used_in_tail(ir, dec, &[], Some(f)))) { continue }
-        if j < block.body.len() && dec_used_in_tail(ir, dec, &block.body[j+1..], block.yielded_expr.as_ref()) { continue }
         ir.final_arrays.insert(source.id());
     }
 }
@@ -1704,6 +1734,9 @@ impl Lower for Expr {
         let id = self.id();
         if let Some(rewritten) = ir.resolutions.rewrites.get(&id).cloned() {
             return rewritten.lower(ir);
+        }
+        if matches!(self.kind(), ExprKind::Literal(Literal::False)) && ir.final_arrays.contains(&id) {
+            return Some(ir.current().constant(Constant::Bool(true)));
         }
         let out = ir.with_loc(self.location(), |ir| match self.kind() {
             ExprKind::Poison(poison) => poison.escaped(),

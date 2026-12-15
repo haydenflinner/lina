@@ -1938,8 +1938,8 @@ fn orderable_tuple(ty: &Ty) -> bool {
 
 // r[impl lina.array.lane-tree]
 // Rebuild scalar calls under a single loop. Accept only stable leaves:
-// arbitrary arguments, gathers and reductions keep their evaluation point.
-fn lane_tree(root: &Call, id: NodeId, at: Location, solver: &mut Solver) -> Result<Option<Expr>> {
+// arbitrary arguments and reductions keep their evaluation point.
+fn lane_tree(root: &Call, result: &Ty, id: NodeId, at: Location, solver: &mut Solver) -> Result<Option<Expr>> {
     fn ident(name: &str, at: Location) -> Expr {
         Expr::new(ExprKind::Ident(Ident::new(name, at)), at)
     }
@@ -1949,7 +1949,18 @@ fn lane_tree(root: &Call, id: NodeId, at: Location, solver: &mut Solver) -> Resu
             arguments: args.into_iter().map(|value| Argument { name: None, value }).collect(),
         }), at)
     }
-    fn visit(c: &Call, lane: &str, size: &mut Option<Expr>, solver: &mut Solver) -> Result<Option<Expr>> {
+    // Keep an axis per trailing dimension. A singleton supplies its
+    // first element, shorter ranks skip outer axes altogether.
+    struct Plan<'a> {
+        lane: &'a str,
+        sizes: Vec<Option<Expr>>,
+        reuse: Option<Expr>,
+        result: &'a Ty,
+    }
+    fn sub(left: Expr, key: Expr, at: Location) -> Expr {
+        Expr::new(ExprKind::Access(Access::Square { left, key, kind: AccessKind::Direct }), at)
+    }
+    fn visit(c: &Call, p: &mut Plan, solver: &mut Solver) -> Result<Option<Expr>> {
         let Some(name) = c.left.as_ident() else { return Ok(None) };
         if !solver.ribs.resolve(name).is_some_and(|d| solver.lane_arithmetic.contains(&d)) {
             return Ok(None)
@@ -1958,64 +1969,92 @@ fn lane_tree(root: &Call, id: NodeId, at: Location, solver: &mut Solver) -> Resu
         for a in &c.arguments {
             if a.name.is_some() { return Ok(None) }
             let at = a.value.location();
-            let value = match a.value.kind() {
+            let (base, gather) = match a.value.kind() {
                 ExprKind::Call(inner) => {
-                    let Some(x) = visit(inner,lane,size,solver)? else { return Ok(None) };
-                    x
+                    let Some(x) = visit(inner,p,solver)? else { return Ok(None) };
+                    args.push(x);
+                    continue;
                 }
-                ExprKind::Ident(i) => match a.value.query(solver)?.normalized(solver) {
-                    Ty::Array(t,_) if matches!(*t,Ty::Int | Ty::Float) => {
-                        let len = apply("__axis_size",vec![ident(&i.lexeme,at)],at);
-                        *size = Some(match size.take() {
-                            None => len,
-                            Some(n) => apply("__axis_join", vec![n,len],at),
-                        });
-                        // Shape validation leaves only n or 1. The empty
-                        // case never enters the closure. Emit the intrinsic
-                        // length and index operations without a reader call.
-                        let len = Expr::new(ExprKind::Call(Call {
-                            left: Expr::new(ExprKind::Access(Access::Dot {
-                                left: ident(&i.lexeme, at),
-                                right: ident("len", at),
-                                kind: AccessKind::Direct,
-                            }), at),
-                            arguments: vec![],
-                        }), at);
-                        let key = Expr::new(ExprKind::Evaluation(Evaluation {
-                            left: ident(lane, at),
-                            op: EvaluationOp::Modulo,
-                            right: len,
-                        }), at);
-                        Expr::new(ExprKind::Access(Access::Square {
-                            left: ident(&i.lexeme, at),
-                            key,
-                            kind: AccessKind::Direct,
-                        }), at)
-                    }
-                    Ty::Int | Ty::Float => ident(&i.lexeme,at),
-                    _ => return Ok(None),
-                },
-                ExprKind::Literal(Literal::Int(_) | Literal::Float(_)) => a.value.clone(),
+                ExprKind::Literal(Literal::Int(_) | Literal::Float(_)) => {
+                    args.push(a.value.clone());
+                    continue;
+                }
+                ExprKind::Ident(_) => (&a.value, None),
+                // Only move a leading gather. A later one could trap
+                // before a shape error in the left operand.
+                ExprKind::Access(Access::Square { left, key, kind: AccessKind::Direct })
+                    if p.sizes.is_empty() && left.as_ident().is_some() && key.as_ident().is_some()
+                    && matches!(left.query(solver)?.normalized(solver), Ty::Array(t,_) if matches!(*t,Ty::Int|Ty::Float))
+                    && matches!(key.query(solver)?.normalized(solver), Ty::Array(t,_) if matches!(*t,Ty::Int))
+                    => (key, left.as_ident()),
                 _ => return Ok(None),
             };
+            let i = base.as_ident().unwrap();
+            let mut ty = base.query(solver)?.normalized(solver);
+            let mut rank = 0;
+            while let Ty::Array(t,_) = ty { rank += 1; ty = *t; }
+            if !matches!(ty,Ty::Int|Ty::Float) { return Ok(None) }
+            // Each use needs fresh node identities. A shape expression
+            // and a lane read run in different closure scopes.
+            let path = |start: usize| {
+                let mut value = ident(&i.lexeme,at);
+                for axis in (start..rank).rev() {
+                    let k = ident(&format!("{}_{axis}",p.lane),at);
+                    value = apply("__axis_at",vec![value,k],at);
+                }
+                value
+            };
+            if rank == 1 && gather.is_none() && &ty == p.result && p.reuse.is_none() {
+                p.reuse = Some(ident(&i.lexeme, at));
+            }
+            if rank > p.sizes.len() { p.sizes.resize(rank,None); }
+            for axis in (0..rank).rev() {
+                let extent = if let Some(src) = gather {
+                    apply("__axis_checked_size",vec![ident(&src.lexeme,at), path(axis+1)],at)
+                } else { apply("__axis_size",vec![path(axis+1)],at) };
+                p.sizes[axis] = Some(match p.sizes[axis].take() {
+                    None => extent,
+                    Some(n) => apply("__axis_join", vec![n,extent],at),
+                });
+            }
+            let mut value = if rank == 0 { path(0) } else {
+                let len = Expr::new(ExprKind::Call(Call {
+                    left: Expr::new(ExprKind::Access(Access::Dot {
+                        left: path(1), right: ident("len", at), kind: AccessKind::Direct,
+                    }), at),
+                    arguments: vec![],
+                }), at);
+                let key = Expr::new(ExprKind::Evaluation(Evaluation {
+                    left: ident(&format!("{}_0",p.lane), at), op: EvaluationOp::Modulo, right: len,
+                }),at);
+                sub(path(1),key,at)
+            };
+            if let Some(src) = gather { value = sub(ident(&src.lexeme,at),value,at); }
             args.push(value);
         }
         Ok(Some(apply(&name.lexeme,args,c.left.location())))
     }
-    if !root.arguments.iter().any(|a| matches!(a.value.kind(), ExprKind::Call(_))) { return Ok(None) }
+    if !root.arguments.iter().any(|a| matches!(a.value.kind(), ExprKind::Call(_) | ExprKind::Access(Access::Square { .. }))) { return Ok(None) }
     let lane = format!("$axis{}",id.index());
-    let mut size = None;
-    let Some(body) = visit(root,&lane,&mut size,solver)? else { return Ok(None) };
-    let Some(n) = size else { return Ok(None) };
-    let closure = Expr::new(ExprKind::Closure(Closure {
-        parameters: vec![Binding {
-            left: Pat::new(PatKind::Ident(Ident::new(lane,at)),at),
-            right: None, annotation: None, optional: false, rest: false,
-        }],
-        body,
-        return_type: None,
-    }),at);
-    Ok(Some(apply("__axis_collect",vec![n,closure],at)))
+    let mut p = Plan { lane: &lane, sizes: vec![], reuse: None, result };
+    let Some(mut body) = visit(root,&mut p,solver)? else { return Ok(None) };
+    let rank = p.sizes.len();
+    if rank == 0 { return Ok(None) }
+    for (axis,n) in p.sizes.into_iter().enumerate() {
+        let closure = Expr::new(ExprKind::Closure(Closure {
+            parameters: vec![Binding {
+                left: Pat::new(PatKind::Ident(Ident::new(format!("{lane}_{axis}"),at)),at),
+                right: None, annotation: None, optional: false, rest: false,
+            }],
+            body,
+            return_type: None,
+        }),at);
+        body = if rank == 1 && let Some(dst) = p.reuse.take() {
+            let reuse = Expr::new(ExprKind::Literal(Literal::False),at);
+            apply("__axis_into",vec![dst,reuse,n.unwrap(),closure],at)
+        } else { apply("__axis_collect",vec![n.unwrap(),closure],at) };
+    }
+    Ok(Some(body))
 }
 
 fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
@@ -2938,7 +2977,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             })?,
         };
         // r[impl lina.array.lift]
-        if let Some(rewritten) = lane_tree(this,id,location,solver)? {
+        if let Some(rewritten) = lane_tree(this,&fn_data.return_ty,id,location,solver)? {
             let result = rewritten.query(solver)?;
             solver.rewrites.insert(id, rewritten);
             return Ok(result);
