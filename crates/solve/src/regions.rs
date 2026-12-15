@@ -4,8 +4,8 @@
 //! 1. **Unboxed Value Structs**:
 //!    - Explicit `value struct` / `#[value] struct` acts as a compile-time
 //!      guarantee/assertion: marks `AdtFlags::IS_VALUE` and fails compilation
-//!      with a clear diagnostic if the struct is generic, exceeds 4 inline
-//!      fields, or contains any non-scalar field.
+//!      if a field stores a generic parameter or another non-scalar, or
+//!      if the struct exceeds four fields. Phantom parameters take no space.
 //!    - Automatic inference inspects every plain user-defined `struct` and
 //!      automatically marks `AdtFlags::IS_VALUE` (zero-GC `Val::InlineStruct`)
 //!      whenever it is structurally eligible (`<= 4` inline scalar fields such
@@ -783,7 +783,7 @@ impl<'a, 'b> BodyScope<'a, 'b> {
 }
 
 /// Pass 1: validate every explicit `value struct` / `#[value] struct` as a
-/// compile-time guarantee (`<= 4` inline scalar fields, non-generic) and
+/// compile-time guarantee (at most four inline scalar fields) and
 /// automatically infer `AdtFlags::IS_VALUE` for every plain user-defined
 /// `struct` that is structurally eligible and free of reference-identity
 /// mutation hazards.
@@ -843,7 +843,10 @@ fn check_value_structs(solver: &mut crate::Solver, asts: &[&parse::Ast]) -> crat
                     at: floc.into(),
                     name,
                     field: fname,
-                    ty: fty.to_string(),
+                    ty: match &fty {
+                        Ty::Param(_) => format!("generic parameter {fty}"),
+                        _ => fty.to_string(),
+                    },
                 }
                 .into());
             }

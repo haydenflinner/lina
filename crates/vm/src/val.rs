@@ -1999,6 +1999,9 @@ impl<'gc> Val<'gc> {
                         ArrayStore::Floats(v) if v.len() >= INSPECT_PACK_MIN => {
                             Inspect::Floats(Arc::new(v.clone()))
                         }
+                        store if store.len() >= INSPECT_PACK_MIN && store.integer(0).is_some() => {
+                            Inspect::Ints(Arc::new((0..store.len()).map(|i| store.integer(i).unwrap()).collect()))
+                        }
                         ArrayStore::Ints(v) => Inspect::Array(v.iter().map(|&x| Inspect::Int(x)).collect()),
                         ArrayStore::Floats(v) => Inspect::Array(v.iter().map(|&x| Inspect::Float(x)).collect()),
                         store => Inspect::Array(
@@ -2179,6 +2182,9 @@ impl<'gc> Val<'gc> {
                         }
                         ArrayStore::Floats(v) if v.len() >= INSPECT_PACK_MIN => {
                             Inspect::Floats(Arc::new(v.clone()))
+                        }
+                        store if store.len() >= INSPECT_PACK_MIN && store.integer(0).is_some() => {
+                            Inspect::Ints(Arc::new((0..store.len()).map(|i| store.integer(i).unwrap()).collect()))
                         }
                         store => Inspect::Array(
                             store
