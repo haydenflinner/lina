@@ -339,6 +339,9 @@ impl<'gc> Ctx<'gc> {
         str
     }
 
+    /// Number of typed sequence stores created by this VM.
+    pub fn sequence_stores(self) -> u64 { self.state.mem.stores.get() }
+
     /// Count `bytes` of new heap against the memory budget (see [`crate::mem`]). The Vm's own
     /// constructors charge for themselves; a native that grows a container in place charges for
     /// the growth. Never fails here: the dispatch loop stops the program at its next op.
@@ -539,6 +542,7 @@ impl<'gc> Ctx<'gc> {
     /// but the hot `arr = []; for .. arr.push(i)` loop never allocates per
     /// element's 16-byte tag.
     pub fn new_seq(self) -> Val<'gc> {
+        self.state.mem.stores.set(self.state.mem.stores.get().saturating_add(1));
         self.charge(crate::mem::BOX_BYTES);
         Val::IntArray(Seq(Gc::new(self.mutation, RefLock::new(ArrayStore::Empty))))
     }
@@ -579,9 +583,12 @@ impl<'gc> Ctx<'gc> {
     }
 
     pub(crate) fn new_store(self, store: ArrayStore<'gc>) -> Seq<'gc> {
+        self.state.mem.stores.set(self.state.mem.stores.get().saturating_add(1));
         let bytes = match &store {
             ArrayStore::U8(v) => v.capacity(),
             ArrayStore::U16(v) => v.capacity() * 2,
+            ArrayStore::F32(v) => v.capacity() * 4,
+            ArrayStore::I32(v) => v.capacity() * 4,
             ArrayStore::U32(v) => v.capacity() * 4,
             _ => 0,
         };
@@ -590,6 +597,7 @@ impl<'gc> Ctx<'gc> {
     }
 
     pub fn new_int_array(self, items: Vec<i64>) -> IntArray<'gc> {
+        self.state.mem.stores.set(self.state.mem.stores.get().saturating_add(1));
         self.charge(crate::mem::BOX_BYTES + items.capacity() * 8);
         Seq(Gc::new(
             self.mutation,
@@ -598,6 +606,7 @@ impl<'gc> Ctx<'gc> {
     }
 
     pub fn new_float_array(self, items: Vec<f64>) -> FloatArray<'gc> {
+        self.state.mem.stores.set(self.state.mem.stores.get().saturating_add(1));
         self.charge(crate::mem::BOX_BYTES + items.capacity() * 8);
         Seq(Gc::new(
             self.mutation,
@@ -836,7 +845,7 @@ impl<'gc> Ctx<'gc> {
             // homogeneous again — invisible either way).
             Val::IntArray(a) | Val::FloatArray(a) => match &*a.0.borrow() {
                 ArrayStore::Empty => self.new_seq(),
-                s @ (ArrayStore::Bits(..) | ArrayStore::View(..) | ArrayStore::Range(_)) => self.array_val(s.to_vals()),
+                s @ (ArrayStore::I32(_) | ArrayStore::F32(_) | ArrayStore::Bits(..) | ArrayStore::View(..) | ArrayStore::Range(_)) => self.array_val(s.to_vals()),
                 s @ (ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_)) => self.array_val(s.to_vals()),
                 ArrayStore::Ints(v) => Val::IntArray(self.new_int_array(v.clone())),
                 ArrayStore::Floats(v) => Val::FloatArray(self.new_float_array(v.clone())),

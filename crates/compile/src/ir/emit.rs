@@ -180,6 +180,12 @@ impl Ir {
                     // (`__law_impl_…`), so nothing calls it and it needs no body
                     parse::ItemKind::Function(f) if is_generic_law(&f.name.lexeme) => {}
                     parse::ItemKind::Function(f) => {
+                        if item.attrs().is_empty() && f.ensures.is_empty()
+                            && f.role == parse::FnRole::Fn && fresh_result(&f.body)
+                        {
+                            let dec = ir.node_dec(item.id());
+                            ir.fresh_results.insert(dec);
+                        }
                         if item.is_test() {
                             ir.tests.push(f.name.lexeme.clone());
                             let bid = ir.item_body_for(ir.node_dec(item.id()));
@@ -728,6 +734,62 @@ impl Emit for Access {
     }
 }
 
+fn allocates_array(expr: &Expr) -> bool {
+    matches!(expr.kind(), ExprKind::Literal(Literal::Array(_)))
+        || matches!(expr.kind(), ExprKind::For(f) if loop_collects(&f.body))
+}
+
+// A producer can certify ownership only if every successful exit returns
+// the allocation itself. An early return can hand a caller its own input.
+fn fresh_result(body: &Expr) -> bool {
+    let ExprKind::Block(block) = body.kind() else { return false };
+    if !block.yielded_expr.as_ref().is_some_and(allocates_array) { return false }
+    struct EarlyExit(bool);
+    impl parse::Visitor for EarlyExit {
+        fn expr(&mut self, e: &Expr) {
+            self.0 |= matches!(e.kind(), ExprKind::Return(_) | ExprKind::Break(_));
+        }
+    }
+    let mut exit = EarlyExit(false);
+    parse::walk_expr(body, &mut exit);
+    !exit.0
+}
+
+// r[impl lina.array.final-read]
+// GC handles are Copy. Prove exclusive ownership at the allocation site:
+// a fresh local flows straight into a map and has no other reads or
+// writes, including in the callback. Never move an outer allocation
+// across a control-flow edge or into a delayed computation.
+fn final_arrays(block: &Block, ir: &mut Ir) {
+    if ir.test_bodies.contains(&ir.current_body) || ir.active_ensures.is_some() { return }
+    for (i, stmt) in block.body.iter().enumerate() {
+        let StmtKind::Let(binding) = stmt.kind() else { continue };
+        let fresh = allocates_array(&binding.right)
+            || matches!(binding.right.kind(), ExprKind::Call(c)
+                if c.left.as_ident().is_some() && !ir.resolutions.rewrites.contains_key(&binding.right.id())
+                && ir.try_node_dec(c.left.id()).is_some_and(|d| ir.fresh_results.contains(&d)));
+        if !fresh
+            || binding.else_branch.is_some() || !matches!(binding.left.kind(), PatKind::Ident(_)) { continue }
+        let Some(dec) = ir.try_node_dec(binding.left.id()) else { continue };
+        // Search for the first reference by declaration, including references
+        // in closures. A reference inside a branch or loop ends the proof.
+        let j = block.body[i+1..].iter()
+            .position(|s| dec_used_in_tail(ir, dec, std::slice::from_ref(s), None))
+            .map_or(block.body.len(), |offset| i + 1 + offset);
+        let next = match block.body.get(j).map(|s| s.kind()) {
+            Some(StmtKind::Let(next)) if next.else_branch.is_none() => &next.right,
+            None => match &block.yielded_expr { Some(v) => v, None => continue },
+            _ => continue,
+        };
+        let (StreamSource::Array(source), stages) = peel_stream_chain(ir, next) else { continue };
+        if stages.is_empty() || !stages.iter().all(|s| matches!(s, StreamStageAst::Map(_)))
+            || source.as_ident().is_none() || ir.try_node_dec(source.id()) != Some(dec) { continue }
+        if stages.iter().any(|s| matches!(s, StreamStageAst::Map(f) if dec_used_in_tail(ir, dec, &[], Some(f)))) { continue }
+        if j < block.body.len() && dec_used_in_tail(ir, dec, &block.body[j+1..], block.yielded_expr.as_ref()) { continue }
+        ir.final_arrays.insert(source.id());
+    }
+}
+
 impl Emit for Block {
     fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         // plumbing (entry/continuation jumps, implicit-null yield) inherits the
@@ -765,6 +827,7 @@ impl Emit for Block {
             parse::walk_expr(value, &mut needs);
         }
         let scoped = needs.0 && ir.begin_cleanup_scope();
+        final_arrays(self, ir);
         let result = (|| {
             for stmt in &self.body {
                 ir.stmt(stmt)?;
@@ -3885,7 +3948,7 @@ fn try_emit_fused_pipeline(
     let reuse = matches!(consumer, api::Intrinsic::Map)
         && ast_stages.iter().all(|s| matches!(s, StreamStageAst::Map(_)))
         && matches!(&source, StreamSource::Array(e)
-            if matches!(e.kind(), ExprKind::Literal(Literal::Array(_)))
+            if (matches!(e.kind(), ExprKind::Literal(Literal::Array(_))) || ir.final_arrays.contains(&e.id()))
             && matches!(ir.resolutions.node_ty(&e.id()), Some(Ty::Array(t, _))
                 if matches!(**t, Ty::Int | Ty::Float | Ty::Bool)
                 && matches!(arg_exprs[cb_abs_slot].map(|e| e.kind()), Some(ExprKind::Closure(cl))

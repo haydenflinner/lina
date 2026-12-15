@@ -41,6 +41,8 @@ pub struct Ir {
     /// How many statements deep the lowering is: 1 for a statement written directly in a
     /// file's top level, more inside a block, loop or fn body. A `let` echoes only at 1.
     pub(crate) stmt_depth: u32,
+    pub(crate) final_arrays: std::collections::HashSet<NodeId>,
+    pub(crate) fresh_results: std::collections::HashSet<DecId>,
     /// Nesting depth of closures inlined into the current body (stream fusion,
     /// `tail_recurse`). Non-zero suppresses top-level/test `echo` calls so
     /// inlining preserves closure echo semantics identically.
@@ -110,6 +112,8 @@ impl Ir {
             closure_bodies: HashMap::new(),
             current_loc: Location::SYNTHETIC,
             stmt_depth: 0,
+            final_arrays: std::collections::HashSet::new(),
+            fresh_results: std::collections::HashSet::new(),
             inlined_depth: 0,
             test_bodies: std::collections::HashSet::new(),
             const_slots: HashMap::new(),

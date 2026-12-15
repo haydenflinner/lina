@@ -919,6 +919,7 @@ impl Hoist for Function {
             }
         }
 
+        let arithmetic = self.lane_arithmetic() && fn_header.parameters.iter().all(|p| matches!(p.ty, Ty::Int | Ty::Float)) && matches!(*fn_header.return_ty, Ty::Int | Ty::Float);
         let ty = Ty::Fn(fn_header);
         let node_id = ctx.node_id;
         ctx.write(&self.name, ty, false)?;
@@ -933,6 +934,9 @@ impl Hoist for Function {
             && let Some(&dec) = ctx.solver.node_decs.get(&node_id)
         {
             record_user_fn_grades(ctx.solver, dec, &ctx.attrs, &self.parameters, self.is_method());
+            if arithmetic {
+                ctx.solver.lane_arithmetic.insert(dec);
+            }
             let mut defaults: Vec<Option<parse::Literal>> =
                 Vec::with_capacity(self.parameters.len());
             for (index, b) in self.parameters.iter().enumerate() {

@@ -48,6 +48,25 @@ pub struct Function {
     pub return_type: Option<Annotation>,
 }
 impl Function {
+    /// A closed arithmetic body has no calls, captures, stores, indexed
+    /// reads or contracts. Keep partial integer operations out of a lane.
+    pub fn lane_arithmetic(&self) -> bool {
+        use crate::{EvaluationOp as Op, ExprKind as E, Literal as L};
+        fn pure(f: &Function, e: &Expr) -> bool {
+            match e.kind() {
+                E::Block(b) => b.body.is_empty() && b.yielded_expr.as_ref().is_some_and(|e| pure(f,e)),
+                E::Grouping(g) => pure(f, &g.inner),
+                E::Ident(i) => f.parameters.iter().any(|p| p.left.as_ident().is_some_and(|a| a.lexeme == i.lexeme)),
+                E::Literal(L::Int(_) | L::Float(_)) => true,
+                E::Evaluation(v) => matches!(v.op, Op::Plus | Op::Minus | Op::Multiply | Op::Divide)
+                    && pure(f,&v.left) && pure(f,&v.right),
+                _ => false,
+            }
+        }
+        self.role == FnRole::Fn && self.wheres.is_empty() && self.ensures.is_empty()
+            && matches!(self.parameters.len(), 1 | 2) && pure(self, &self.body)
+    }
+
     /// Creates a new function declaration.
     #[cfg(test)]
     pub(crate) fn new(

@@ -2,6 +2,32 @@
 use crate::{ArrayStore as Store, Ctx, RtErr, RtResult, Val};
 
 impl<'gc> Ctx<'gc> {
+    // r[impl lina.array.reflected]
+    // A width hint may reserve more space. It never truncates a value.
+    pub fn column(self, xs: Val<'gc>, bits: i64) -> Val<'gc> {
+        let (Val::IntArray(a) | Val::FloatArray(a)) = xs else { return xs };
+        let s = a.0.borrow();
+        match &*s {
+            Store::Floats(v) if bits <= 32 && v.iter().all(|&x| (x as f32 as f64).to_bits() == x.to_bits()) =>
+                Val::FloatArray(self.new_store(Store::F32(v.iter().map(|&x| x as f32).collect()))),
+            Store::Ints(v) if bits <= 32 && v.iter().all(|&x| i32::try_from(x).is_ok()) =>
+                Val::IntArray(self.new_store(Store::I32(v.iter().map(|&x| x as i32).collect()))),
+            Store::U8(_) | Store::U16(_) | Store::U32(_) if bits > xs.column_bits() => {
+                let values = (0..s.len()).map(|i| s.integer(i).unwrap());
+                let dest = match bits {
+                    ..=16 => Store::U16(values.map(|x| x as u16).collect()),
+                    ..=32 => Store::U32(values.map(|x| x as u32).collect()),
+                    _ => {
+                        self.charge(s.len()*8);
+                        Store::Ints(values.collect())
+                    }
+                };
+                Val::IntArray(self.new_store(dest))
+            }
+            _ => xs,
+        }
+    }
+
     pub fn index_range(self, n: usize) -> Val<'gc> {
         Val::IntArray(self.new_store(Store::Range(n)))
     }
@@ -43,9 +69,23 @@ impl<'gc> Ctx<'gc> {
     }
 }
 
+impl Val<'_> {
+    pub fn column_bits(self) -> i64 {
+        let (Self::IntArray(a) | Self::FloatArray(a)) = self else { return 0 };
+        match &*a.0.borrow() {
+            Store::Bits(..) => 1,
+            Store::U8(_) => 8,
+            Store::U16(_) => 16,
+            Store::I32(_) | Store::U32(_) | Store::F32(_) => 32,
+            Store::Ints(_) | Store::Floats(_) => 64,
+            _ => 0,
+        }
+    }
+}
+
 impl<'gc> Store<'gc> {
     pub(crate) fn detach(&mut self, ctx: Ctx<'gc>) {
-        if matches!(self, Self::Range(_) | Self::View(..)) {
+        if matches!(self, Self::I32(_) | Self::F32(_) | Self::Range(_) | Self::View(..)) {
             let copy = ctx.array_val(self.to_vals());
             let (Val::IntArray(a) | Val::FloatArray(a)) = copy else {
                 unreachable!()
@@ -75,6 +115,7 @@ impl<'gc> Store<'gc> {
             Self::Ints(v) => v.get(i).copied(),
             Self::U8(v) => v.get(i).copied().map(i64::from),
             Self::U16(v) => v.get(i).copied().map(i64::from),
+            Self::I32(v) => v.get(i).copied().map(i64::from),
             Self::U32(v) => v.get(i).copied().map(i64::from),
             _ => None,
         }
@@ -82,6 +123,7 @@ impl<'gc> Store<'gc> {
 
     fn real(&self, i: usize) -> Option<f64> {
         match self {
+            Self::F32(v) => v.get(i).copied().map(f64::from),
             Self::Floats(v) => v.get(i).copied(),
             Self::View(b, o, d, n) if i < *n => b.0.borrow().real(o + i * d),
             _ => None,

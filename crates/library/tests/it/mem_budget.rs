@@ -58,3 +58,17 @@ fn a_program_over_budget_stays_over() {
     let err = vm.call_fn_result("f").unwrap_err().to_string();
     assert!(err.contains("MB of memory"), "{err}");
 }
+
+// r[verify lina.array.reflected]
+// r[verify lina.array.final-read]
+// r[verify lina.array.lane-tree]
+#[test]
+fn reflected_column_laws() {
+    let mut vm = compile(include_str!("../../../../examples/reflected_columns.lina"));
+    vm.run().unwrap();
+    let checks = vm.run_tests();
+    assert!(!checks.is_empty());
+    for check in checks {
+        assert!(check.passed(), "{:?}", check.error);
+    }
+}

@@ -76,6 +76,8 @@ pub(crate) const SIG_OPS: u8 = 4;
 /// Budget state, on [`State`](crate::State) so a native's [`Ctx`](crate::Ctx) can charge it.
 #[derive(Clone)]
 pub struct MemBudget {
+    /// Primitive sequence stores created since VM initialization.
+    pub(crate) stores: Cell<u64>,
     /// Bytes the heap may hold. [`UNLIMITED`] turns the budget off.
     pub(crate) limit: Cell<usize>,
     /// Bytes measured live at the last settle.
@@ -95,6 +97,7 @@ impl Default for MemBudget {
     fn default() -> Self {
         Self {
             limit: Cell::new(UNLIMITED),
+            stores: Cell::new(0),
             live: Cell::new(0),
             since: Cell::new(0),
             signal: Cell::new(0),

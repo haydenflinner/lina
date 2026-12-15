@@ -339,7 +339,7 @@ impl<'gc> Val<'gc> {
                 let mut store = a.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
                 store.detach(ctx);
                 match &mut *store {
-                    ArrayStore::View(..) | ArrayStore::Range(..) => unreachable!(),
+                    ArrayStore::I32(_) | ArrayStore::F32(_) | ArrayStore::View(..) | ArrayStore::Range(..) => unreachable!(),
                     ArrayStore::Bits(..) => store.demote(ctx).0.borrow_mut(&ctx).remove(index),
                     ArrayStore::U8(v) => Val::Int(v.remove(index).into()),
                     ArrayStore::U16(v) => Val::Int(v.remove(index).into()),
@@ -755,6 +755,8 @@ pub enum ArrayStore<'gc> {
     U8(Vec<u8>),
     U16(Vec<u16>),
     U32(Vec<u32>),
+    I32(Vec<i32>),
+    F32(Vec<f32>),
     Bits(Vec<u64>, usize),
     Range(usize),
     // The backing sequence is immutable and never exposed to Lina.
@@ -772,6 +774,8 @@ unsafe impl<'gc> Collect<'gc> for ArrayStore<'gc> {
             ArrayStore::View(base,..) => cc.trace(base),
             ArrayStore::U8(v) => crate::mem::note_traced(v.capacity()),
             ArrayStore::U16(v) => crate::mem::note_traced(v.capacity()*2),
+            Self::I32(v) => crate::mem::note_traced(v.capacity()*4),
+            Self::F32(v) => crate::mem::note_traced(v.capacity()*4),
             ArrayStore::U32(v) => crate::mem::note_traced(v.capacity()*4),
             ArrayStore::Ints(v) => crate::mem::note_traced(v.capacity() * 8),
             ArrayStore::Floats(v) => crate::mem::note_traced(v.capacity() * 8),
@@ -787,6 +791,8 @@ impl<'gc> ArrayStore<'gc> {
             ArrayStore::Range(n) | ArrayStore::View(_,_,_,n) | ArrayStore::Bits(_,n) => *n,
             ArrayStore::U8(v) => v.len(),
             ArrayStore::U16(v) => v.len(),
+            Self::I32(v) => v.len(),
+            Self::F32(v) => v.len(),
             ArrayStore::U32(v) => v.len(),
             ArrayStore::Ints(v) => v.len(),
             ArrayStore::Floats(v) => v.len(),
@@ -806,6 +812,8 @@ impl<'gc> ArrayStore<'gc> {
             ArrayStore::Bits(v,n) => (i < *n).then(|| Val::Bool(v[i/64] & (1 << (i%64)) != 0)),
             ArrayStore::View(base,start,step,n) => (i < *n).then(|| base.0.borrow().at(start + i*step)),
             ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_) => self.integer(i).map(Val::Int),
+            Self::I32(v) => v.get(i).map(|x| Val::Int((*x).into())),
+            Self::F32(v) => v.get(i).map(|x| Val::Float((*x).into())),
             ArrayStore::Ints(v) => v.get(i).map(|&x| Val::Int(x)),
             ArrayStore::Floats(v) => v.get(i).map(|&x| Val::Float(x)),
             ArrayStore::Vals(a) => a.0.borrow().get(i).copied(),
@@ -824,7 +832,7 @@ impl<'gc> ArrayStore<'gc> {
     pub fn set(&mut self, ctx: Ctx<'gc>, i: usize, v: Val<'gc>) {
         self.detach(ctx);
         match self {
-            Self::Range(_) | Self::View(..) => unreachable!(),
+            Self::I32(_) | Self::F32(_) | Self::Range(_) | Self::View(..) => unreachable!(),
             Self::Bits(words,_) => if let Val::Bool(b) = v {
                 let mask = 1 << (i%64);
                 if b { words[i/64] |= mask; } else { words[i/64] &= !mask; }
@@ -857,7 +865,7 @@ impl<'gc> ArrayStore<'gc> {
         ctx.charge(std::mem::size_of::<Val>());
         self.detach(ctx);
         match self {
-            Self::Range(_) | Self::View(..) => unreachable!(),
+            Self::I32(_) | Self::F32(_) | Self::Range(_) | Self::View(..) => unreachable!(),
             Self::Bits(words,n) => if let Val::Bool(b) = v {
                 if *n % 64 == 0 { words.push(0); }
                 if b { words[*n/64] |= 1 << (*n%64); }
@@ -899,7 +907,7 @@ impl<'gc> ArrayStore<'gc> {
     pub fn demote(&mut self, ctx: Ctx<'gc>) -> Array<'gc> {
         let items: Vec<Val<'gc>> = match self {
             ArrayStore::Empty => Vec::new(),
-            Self::Bits(..) | Self::Range(_) | Self::View(..) |
+            Self::Bits(..) | Self::I32(_) | Self::F32(_) | Self::Range(_) | Self::View(..) |
             ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_) => (0..self.len()).map(|i| self.at(i)).collect(),
             ArrayStore::Ints(v) => v.iter().map(|&x| Val::Int(x)).collect(),
             ArrayStore::Floats(v) => v.iter().map(|&x| Val::Float(x)).collect(),
@@ -914,7 +922,7 @@ impl<'gc> ArrayStore<'gc> {
     pub fn contains(&self, needle: Val<'gc>) -> bool {
         match self {
             ArrayStore::Empty => false,
-            Self::Bits(..) | Self::Range(_) | Self::View(..) |
+            Self::Bits(..) | Self::I32(_) | Self::F32(_) | Self::Range(_) | Self::View(..) |
             ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_) => (0..self.len()).any(|i| self.at(i)==needle),
             ArrayStore::Ints(v) => matches!(needle, Val::Int(i) if v.contains(&i)),
             ArrayStore::Floats(v) => matches!(needle, Val::Float(f) if v.contains(&f)),
@@ -927,7 +935,7 @@ impl<'gc> ArrayStore<'gc> {
     pub fn to_vals(&self) -> Vec<Val<'gc>> {
         match self {
             ArrayStore::Empty => Vec::new(),
-            Self::Bits(..) | Self::Range(_) | Self::View(..) |
+            Self::Bits(..) | Self::I32(_) | Self::F32(_) | Self::Range(_) | Self::View(..) |
             ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_) => (0..self.len()).map(|i| self.at(i)).collect(),
             ArrayStore::Ints(v) => v.iter().map(|&x| Val::Int(x)).collect(),
             ArrayStore::Floats(v) => v.iter().map(|&x| Val::Float(x)).collect(),

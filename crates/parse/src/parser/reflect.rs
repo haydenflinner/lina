@@ -279,7 +279,7 @@ pub(super) fn install(decls: Decls) {
 
 /// Whether `name!(…)` is one of the reflection macros.
 pub(super) fn is_builtin(name: &str) -> bool {
-    matches!(name, "sig" | "fns" | "fields" | "variants" | "graph" | "for_fields")
+    matches!(name, "sig" | "fns" | "fields" | "variants" | "graph" | "columns" | "for_fields")
 }
 
 /// Whether some `fns!` call has read functions marked `#[name]`.
@@ -760,7 +760,7 @@ fn answer(d: &Decls, name: &str, target: Option<&str>, mac: Option<&str>) -> Ans
             Ok(t) => Some(t),
             Err(e) => return e,
         },
-        "fields" => match need("a struct") {
+        "fields" | "columns" => match need("a struct") {
             Ok(t) => Some(t),
             Err(e) => return e,
         },
@@ -794,6 +794,39 @@ fn answer(d: &Decls, name: &str, target: Option<&str>, mac: Option<&str>) -> Ans
                 ),
                 None => list_value("FnSig", picked.iter().map(|f| f.value()).collect()),
             })
+        }
+        // r[impl lina.array.reflected]
+        "columns" => {
+            let target = target.unwrap();
+            let Some(fields) = d.find_struct(target) else {
+                return miss("struct", target, "structs");
+            };
+            if mac.is_some() {
+                return Answer::Bad("columns! takes one struct".into(), "omit the macro argument".into());
+            }
+            let mut body = format!("fn __columns_{target}(items: [{target}]) -> Columns<{target}> {{ ");
+            let mut values = Vec::new();
+            let mut widths = Vec::new();
+            for (i, f) in fields.iter().enumerate() {
+                // Reserve enough space for the declared upper bound even
+                // when this batch happens to contain only small values.
+                let range = match &f.attrs.check {
+                    Some((op, FieldLiteral::Int(bound))) if matches!(op.as_str(), "<" | "<=") && *bound >= 0 => {
+                        let max = bound.saturating_sub(i64::from(op == "<")).max(0);
+                        i64::from(i64::BITS - max.leading_zeros())
+                    }
+                    _ => 0,
+                };
+                let bits = range.max(f.attrs.bits).max(f.attrs.bytes.saturating_mul(8));
+                body.push_str(&format!("let col{i}: [{}] = __compact_column(for row in items collect row.{}, {bits}); ", f.ty, f.name));
+                values.push(format!("{} = col{i}[pos]", f.name));
+                widths.push(format!("__column_bits(col{i})"));
+            }
+            body.push_str(&format!(
+                "Columns {{ schema = fields!({target}), widths = [{}], order = iota(items.len()), read = |pos: int| {target} {{ {} }} }} }}",
+                widths.join(", "), values.join(", ")
+            ));
+            Answer::Text(body)
         }
         "fields" => {
             let target = target.unwrap();

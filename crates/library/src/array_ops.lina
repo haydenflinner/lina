@@ -303,3 +303,36 @@ fn enum_column_opt<E>(cells: [str?], parse: (str) -> E?, at: str) -> [E?]! {
     }
     out
 }
+
+// r[impl lina.array.reflected]
+// The generated reader closes over one typed array per field. A view
+// shares those arrays and translates each logical index exactly once.
+struct Columns<T> {
+    schema: [StructField], widths: [int],
+    order: [int],
+    read: (int) -> T
+}
+impl Columns {
+    fn len(self) -> int { self.order.len() }
+    fn get_row(self, i: int) -> T { (self.read)(self.order[i]) }
+    fn rows(self) -> [T] { for i in self.order collect (self.read)(i) }
+    fn project<U>(self, select: (T) -> U) -> [U] {
+        for i in self.order collect select((self.read)(i))
+    }
+    fn take(self, indices: [int]) -> Columns<T> {
+        Columns { schema = self.schema, widths = self.widths, order = self.order[indices], read = self.read }
+    }
+    fn mask(self, keep: [bool]) -> Columns<T> {
+        Columns { schema = self.schema, widths = self.widths, order = self.order[keep], read = self.read }
+    }
+    fn slice(self, start: int, end: int) -> Columns<T> {
+        Columns { schema = self.schema, widths = self.widths, order = self.order.slice(start,end), read = self.read }
+    }
+}
+
+fn __axis_size<T>(xs: [T]) -> int { xs.len() }
+fn __axis_join(a: int, b: int) -> int {
+    if a != b && a != 1 && b != 1 { panic("incompatible array lengths") }
+    if a == 1 { b } else { a }
+}
+fn __axis_collect<T>(n: int, f: (int) -> T) -> [T] { for i in 0..n collect f(i) }

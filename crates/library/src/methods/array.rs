@@ -78,6 +78,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(slice_from);
     api.add(__list_slice);
     api.add(__index_range);
+    api.add(__compact_column);
+    api.add(__column_bits);
+    api.add(__sequence_stores);
     // r[impl lina.sorted]
     api.add_method_named("sorted", sorted_int);
     api.add_method(reversed);
@@ -774,6 +777,19 @@ fn __list_slice<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc,0>, a: i64, b: i64, ste
     let n = arr.0.seq_len().unwrap();
     let step = usize::try_from(step).ok().filter(|s| *s > 0).ok_or_else(||RtErr::Custom("expected a positive stride".into()))?;
     Ok(anon::SeqOf(ctx.strided(arr.0,clamp_index(a,n),clamp_index(b,n),step)))
+}
+
+#[native]
+fn __compact_column<'gc>(ctx: Ctx<'gc>, xs: anon::SeqOf<'gc,0>, bits: i64) -> anon::SeqOf<'gc,0> {
+    anon::SeqOf(ctx.column(xs.0, bits))
+}
+
+#[native]
+fn __sequence_stores<'gc>(ctx: Ctx<'gc>) -> i64 { ctx.sequence_stores() as i64 }
+
+#[native]
+fn __column_bits<'gc>(xs: anon::SeqOf<'gc,0>) -> i64 {
+    xs.0.column_bits()
 }
 
 #[native]

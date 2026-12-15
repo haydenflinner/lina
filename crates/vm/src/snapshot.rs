@@ -237,6 +237,8 @@ impl<'gc> Snapper<'gc> {
                     SnapNode::Array(s.to_vals().into_iter().map(|v| self.val(v)).collect::<Result<_,_>>()?),
                 s @ (crate::val::ArrayStore::U8(_) | crate::val::ArrayStore::U16(_) | crate::val::ArrayStore::U32(_)) =>
                     SnapNode::IntArray((0..s.len()).map(|i| s.integer(i).unwrap()).collect()),
+                crate::val::ArrayStore::I32(v) => SnapNode::IntArray(v.iter().copied().map(i64::from).collect()),
+                crate::val::ArrayStore::F32(v) => SnapNode::FloatArray(v.iter().copied().map(f64::from).collect()),
                 crate::val::ArrayStore::Ints(v) => SnapNode::IntArray(v.clone()),
                 crate::val::ArrayStore::Floats(v) => SnapNode::FloatArray(v.clone()),
                 crate::val::ArrayStore::Vals(_) => {

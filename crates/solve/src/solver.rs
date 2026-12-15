@@ -617,6 +617,7 @@ pub struct Solver {
     /// Inferred effect sets for each `fn` dec (`#[effects]`-declared natives seed the
     /// fixpoint; user fns are the union of their callees). `Resolutions::fn_effects`.
     pub(crate) fn_effects: FxIndexMap<DecId, shared::Fx>,
+    pub(crate) lane_arithmetic: FxHashSet<DecId>,
     /// Effect set of each file's top-level statements, keyed by the ast's name. Script code
     /// isn't a dec, so page-eval effects surface here for a host to check against its caps.
     pub(crate) script_effects: FxIndexMap<String, shared::Fx>,
@@ -879,6 +880,7 @@ impl Solver {
             multi_calls: FxIndexMap::default(),
             dec_uses: FxIndexMap::default(),
             fn_effects: FxIndexMap::default(),
+            lane_arithmetic: FxHashSet::default(),
             script_effects: FxIndexMap::default(),
             script_segments: Vec::new(),
             page_needs: Vec::new(),
