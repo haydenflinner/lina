@@ -39,9 +39,10 @@ fn retained_arrays_hit_the_memory_budget() {
 fn settle_measures_what_is_live() {
     let mut vm = compile("let keep = [];\nlet i = 0;\nwhile i < 250000 { keep.push(i); i += 1; }");
     vm.run().unwrap();
-    // 250k ints in a typed store: ~2 MB of buffer (capacity rounds up)
+    // The largest index needs u32. Count the buffer at four bytes per
+    // lane and allow for capacity growth, while rejecting a wide buffer.
     let live = vm.mem_settle();
-    assert!(live >= 2 * MB - MB / 8 && live < 8 * MB, "{live}");
+    assert!(live >= 250_000 * std::mem::size_of::<u32>() && live < 250_000 * std::mem::size_of::<i64>(), "{live}");
 }
 
 #[test]
