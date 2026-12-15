@@ -23,8 +23,9 @@ check Moment::from_unix_ms(-1001)!.unix_seconds() == -2
 check Moment::now().unix_seconds() > 0
 
 fn rejects(text: str) -> bool {
-    let _parsed = Moment::parse(text) absolve |_invalid| { return true }
-    false
+    let rejected = false
+    let _parsed = Moment::parse(text) absolve |_invalid| { rejected = true; Moment::from_unix_ms(0)! }
+    rejected
 }
 check rejects("2024-01-01T09:00:00")
 check rejects("2023-02-29T09:00:00Z")
@@ -42,8 +43,9 @@ check {
 
 let eastern = "America/New_York"
 fn refused(local: WallTime, name: str) -> bool {
-    let _t = local.in_zone(name) absolve |_err| { return true }
-    false
+    let rejected = false
+    let _t = local.in_zone(name) absolve |_err| { rejected = true; Moment::from_unix_ms(0)! }
+    rejected
 }
 let gap = WallTime::parse("2024-03-10T02:30")!
 let fold = WallTime::parse("2024-11-03T01:30")!
