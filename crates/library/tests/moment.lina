@@ -1,0 +1,60 @@
+use std::Moment;
+use std::WallTime;
+use std::Resolve;
+
+// r[verify lina.time.moment]
+let origin = Moment::from_unix_seconds(0)!
+let tick = Moment::parse("1969-12-31T23:59:59.999999999Z")!
+check tick.unix_seconds() == -1
+check tick.unix_ms() == -1
+check tick.nanosecond() == 999999999
+check tick.shift_ns(1)! == origin
+check tick < origin
+check [origin, tick].sorted() == [tick, origin]
+check f"{tick}" == "1969-12-31T23:59:59.999999999Z"
+check Moment::from_unix_ms(-1)!.iso() == "1969-12-31T23:59:59.999Z"
+check Moment::parse("1970-01-01T05:30:00+05:30")! == origin
+check Moment::parse(tick.iso())! == tick
+check origin.after(-500ms)! == Moment::from_unix_ms(-500)!
+check origin.since(tick).to(1s) ≈ 0.000000001
+
+fn rejects(text: str) -> bool {
+    let _parsed = Moment::parse(text) absolve |_invalid| { return true }
+    false
+}
+check rejects("2024-01-01T09:00:00")
+check rejects("2023-02-29T09:00:00Z")
+check rejects("2024-02-29T09:00:60Z")
+check rejects("2024-02-29T09:00:00.1234567890Z")
+check rejects("2024-02-29T09:00:00+25:00")
+check {
+    let bad = false
+    let _v = WallTime::parse("2024-01-01T00:00Z") absolve |_e| {
+        bad = true
+        WallTime::parse("2024-01-01T00:00")!
+    }
+    bad
+}
+
+let eastern = "America/New_York"
+fn refused(local: WallTime, name: str) -> bool {
+    let _t = local.in_zone(name) absolve |_err| { return true }
+    false
+}
+let gap = WallTime::parse("2024-03-10T02:30")!
+let fold = WallTime::parse("2024-11-03T01:30")!
+check refused(gap, eastern)
+check refused(fold, eastern)
+check refused(fold, "Unknown/Place")
+check gap.resolve(eastern, Resolve::Earlier)!.iso() == "2024-03-10T06:30:00Z"
+check gap.resolve(eastern, Resolve::Later)!.iso() == "2024-03-10T07:30:00Z"
+let first = fold.resolve(eastern, Resolve::Earlier)!
+let second = fold.resolve(eastern, Resolve::Later)!
+check first.wall_time(eastern)! == second.wall_time(eastern)!
+check second.since(first) == 1h
+check first.in_zone(eastern)! == "2024-11-03T01:30:00-04:00[America/New_York]"
+check first.after(1h)! == second
+let noon = WallTime::parse("2024-03-09T12:00")!
+let next_noon = noon.add_days(1)!.in_zone(eastern)!
+check next_noon.since(noon.in_zone(eastern)!) == 23h
+check next_noon.wall_time("Asia/Kathmandu")!.local_iso() == "2024-03-10T21:45:00"
