@@ -80,6 +80,30 @@ impl<'gc> Store<'gc> {
         }
     }
 
+    fn real(&self, i: usize) -> Option<f64> {
+        match self {
+            Self::Floats(v) => v.get(i).copied(),
+            Self::View(b, o, d, n) if i < *n => b.0.borrow().real(o + i * d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn push_int(&mut self, x: i64) {
+        match self {
+            Self::U8(v) if u8::try_from(x).is_ok() => v.push(x as u8),
+            Self::U16(v) if u16::try_from(x).is_ok() => v.push(x as u16),
+            Self::U32(v) if u32::try_from(x).is_ok() => v.push(x as u32),
+            _ => {
+                // Include the new value when selecting the next width. Each
+                // buffer changes width at most three times as it grows.
+                let mut v = Vec::with_capacity(self.len() + 1);
+                v.extend((0..self.len()).map(|i| self.integer(i).unwrap()));
+                v.push(x);
+                *self = Self::integers(v);
+            }
+        }
+    }
+
     pub fn widen(&mut self) {
         if matches!(self, Self::U8(_) | Self::U16(_) | Self::U32(_)) {
             *self = Self::Ints((0..self.len()).map(|i| self.integer(i).unwrap()).collect());
@@ -109,6 +133,19 @@ fn positions<'gc>(idx: Val<'gc>, len: usize) -> RtResult<Vec<usize>> {
     let mut out = Vec::with_capacity(n);
     if let Val::IntArray(a) | Val::FloatArray(a) = idx {
         let s = a.0.borrow();
+        if let Store::Bits(words, count) = &*s {
+            if *count != len {
+                return Err(mismatch());
+            }
+            for (chunk, &bits) in words.iter().enumerate() {
+                let mut word = bits;
+                while word != 0 {
+                    out.push(chunk * 64 + word.trailing_zeros() as usize);
+                    word &= word - 1;
+                }
+            }
+            return Ok(out);
+        }
         if s.integer(0).is_some() {
             for i in 0..n {
                 let p =
@@ -136,10 +173,10 @@ fn positions<'gc>(idx: Val<'gc>, len: usize) -> RtResult<Vec<usize>> {
     Ok(out)
 }
 
-fn gather_slice<T: Copy>(xs: &[T], ids: &[i64]) -> RtResult<Vec<T>> {
+fn gather_slice<T: Copy, I: Copy + TryInto<usize>>(xs: &[T], ids: &[I]) -> RtResult<Vec<T>> {
     let mut result = Vec::with_capacity(ids.len());
     for &idx in ids {
-        let i = usize::try_from(idx).map_err(|_| RtErr::IndexOutOfBounds)?;
+        let i = idx.try_into().map_err(|_| RtErr::IndexOutOfBounds)?;
         result.push(*xs.get(i).ok_or(RtErr::IndexOutOfBounds)?);
     }
     Ok(result)
@@ -154,16 +191,43 @@ pub fn gather<'gc>(ctx: Ctx<'gc>, xs: Val<'gc>, idx: Val<'gc>) -> RtResult<Val<'
         let (s, k) = (a.0.borrow(), b.0.borrow());
         // A parent vector often indexes itself. Hoist both store checks
         // above this loop so the hot path is a single checked load.
-        if let Store::Ints(ids) = &*k {
-            match &*s {
-                Store::Ints(xs) => return Ok(Val::IntArray(ctx.new_int_array(
-                    gather_slice(xs,ids)?
-                ))),
-                Store::Floats(xs) => return Ok(Val::FloatArray(ctx.new_float_array(
-                    gather_slice(xs,ids)?
-                ))),
-                _ => {}
-            }
+        macro_rules! gather_from {
+            ($ids:expr) => {
+                match &*s {
+                    Store::Ints(xs) => {
+                        return Ok(Val::IntArray(ctx.new_int_array(gather_slice(xs, $ids)?)))
+                    }
+                    Store::Floats(xs) => {
+                        return Ok(Val::FloatArray(
+                            ctx.new_float_array(gather_slice(xs, $ids)?),
+                        ))
+                    }
+                    Store::U8(xs) => {
+                        return Ok(Val::IntArray(
+                            ctx.new_store(Store::U8(gather_slice(xs, $ids)?)),
+                        ))
+                    }
+                    Store::U16(xs) => {
+                        return Ok(Val::IntArray(
+                            ctx.new_store(Store::U16(gather_slice(xs, $ids)?)),
+                        ))
+                    }
+                    Store::U32(xs) => {
+                        return Ok(Val::IntArray(
+                            ctx.new_store(Store::U32(gather_slice(xs, $ids)?)),
+                        ))
+                    }
+                    _ => {}
+                }
+            };
+        }
+        ctx.check_alloc_n(k.len(), 8)?;
+        match &*k {
+            Store::Ints(ids) => gather_from!(ids),
+            Store::U8(ids) => gather_from!(ids),
+            Store::U16(ids) => gather_from!(ids),
+            Store::U32(ids) => gather_from!(ids),
+            _ => {}
         }
         if k.integer(0).is_some() {
             let indices = (0..k.len()).map(|i| {
@@ -191,6 +255,19 @@ pub fn gather<'gc>(ctx: Ctx<'gc>, xs: Val<'gc>, idx: Val<'gc>) -> RtResult<Val<'
         }
     }
     let pos = positions(idx, n)?;
+    if let Val::IntArray(a) | Val::FloatArray(a) = xs {
+        let s = a.0.borrow();
+        if s.integer(0).is_some() {
+            return Ok(Val::IntArray(ctx.new_int_array(
+                pos.iter().map(|&i| s.integer(i).unwrap()).collect(),
+            )));
+        }
+        if s.real(0).is_some() {
+            return Ok(Val::FloatArray(ctx.new_float_array(
+                pos.iter().map(|&i| s.real(i).unwrap()).collect(),
+            )));
+        }
+    }
     Ok(ctx.array_val(pos.into_iter().map(|p| xs.seq_get(p).unwrap()).collect()))
 }
 

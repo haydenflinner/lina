@@ -579,7 +579,13 @@ impl<'gc> Ctx<'gc> {
     }
 
     pub(crate) fn new_store(self, store: ArrayStore<'gc>) -> Seq<'gc> {
-        self.charge(crate::mem::BOX_BYTES);
+        let bytes = match &store {
+            ArrayStore::U8(v) => v.capacity(),
+            ArrayStore::U16(v) => v.capacity() * 2,
+            ArrayStore::U32(v) => v.capacity() * 4,
+            _ => 0,
+        };
+        self.charge(crate::mem::BOX_BYTES + bytes);
         Seq(Gc::new(self.mutation,RefLock::new(store)))
     }
 

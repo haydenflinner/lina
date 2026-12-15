@@ -865,15 +865,21 @@ impl<'gc> ArrayStore<'gc> {
             } else { self.demote(ctx).0.borrow_mut(&ctx).push(v); },
             ArrayStore::Empty => {
                 *self = match v {
-                    Val::Int(x) => ArrayStore::Ints(vec![x]),
+                    Val::Int(x) if u8::try_from(x).is_ok() => Self::U8(vec![x as u8]),
+                    Val::Int(x) if u16::try_from(x).is_ok() => Self::U16(vec![x as u16]),
+                    Val::Int(x) if u32::try_from(x).is_ok() => Self::U32(vec![x as u32]),
+                    Val::Int(x) => Self::Ints(vec![x]),
                     Val::Float(x) => ArrayStore::Floats(vec![x]),
                     Val::Bool(b) => ArrayStore::Bits(vec![b as u64],1),
                     _ => ArrayStore::Vals(ctx.new_array(vec![v])),
                 };
             }
-            ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_) => {
-                self.widen();
-                self.push(ctx,v);
+            Self::U8(_) | Self::U16(_) | Self::U32(_) => {
+                if let Val::Int(x) = v {
+                    self.push_int(x);
+                } else {
+                    self.demote(ctx).0.borrow_mut(&ctx).push(v);
+                }
             }
             ArrayStore::Ints(vs) => match v {
                 Val::Int(x) => vs.push(x),

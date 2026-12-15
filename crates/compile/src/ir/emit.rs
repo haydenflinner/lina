@@ -3879,6 +3879,18 @@ fn try_emit_fused_pipeline(
         return None;
     }
 
+    // r[impl lina.array.view]
+    // A literal creates a fresh buffer that cannot escape before the map.
+    // Only a chain of one-to-one stages can overwrite its input lane.
+    let reuse = matches!(consumer, api::Intrinsic::Map)
+        && ast_stages.iter().all(|s| matches!(s, StreamStageAst::Map(_)))
+        && matches!(&source, StreamSource::Array(e)
+            if matches!(e.kind(), ExprKind::Literal(Literal::Array(_)))
+            && matches!(ir.resolutions.node_ty(&e.id()), Some(Ty::Array(t, _))
+                if matches!(**t, Ty::Int | Ty::Float | Ty::Bool)
+                && matches!(arg_exprs[cb_abs_slot].map(|e| e.kind()), Some(ExprKind::Closure(cl))
+                    if ir.resolutions.node_ty(&cl.body.id()) == Some(t.as_ref()))));
+
     // Lower source, non-inlined stage closures, and consumer arguments once
     // before the fused loop in left-to-right source order.
     let lowered_source = match source {
@@ -4001,6 +4013,18 @@ fn try_emit_fused_pipeline(
     };
 
     let result = match consumer {
+        api::Intrinsic::Map if reuse => {
+            let LoweredSource::Array(out) = lowered_source else { unreachable!() };
+            let exit = emit_array_walk(ir, out, |ir, elem, i, latch| {
+                emit_stream_stages(&stages, ir, elem, latch, &mut |ir, lane, _| {
+                    if let Some(mapped) = call_stream_fn(ir, cb, &[lane]) {
+                        ir.current().set_index(out, i, mapped);
+                    }
+                });
+            });
+            ir.target(exit);
+            out
+        }
         api::Intrinsic::Map => {
             let out = ir.current().new_array();
             let exit = run_walk(ir, &mut |ir, elem, _latch| {
