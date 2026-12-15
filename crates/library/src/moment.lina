@@ -1,0 +1,40 @@
+use std::Moment;
+use std::WallTime;
+use std::Resolve;
+
+impl Show for Moment {
+    fn show(self) -> str { self.iso() }
+}
+
+impl Ord for Moment {
+    fn cmp(self, other: Moment) -> int {
+        let order = self.unix_seconds().cmp(other.unix_seconds())
+        if order == 0 { self.nanosecond().cmp(other.nanosecond()) } else { order }
+    }
+}
+
+impl Moment {
+    /// Move by elapsed time. Round a fractional nanosecond to the nearest tick.
+    fn after(self, elapsed: s) -> Moment! {
+        let ticks = (elapsed.to(1s) * 1000000000.0).round()
+        if !(ticks >= -9223372036854775808.0 && ticks < 9223372036854775808.0) {
+            raise "Duration exceeds the signed nanosecond range"
+        }
+        self.shift_ns(ticks.to_int())?
+    }
+
+    /// The signed duration since another instant, in Lina's time dimension.
+    fn since(self, other: Moment) -> s {
+        (self.unix_seconds() - other.unix_seconds()) * 1.0s +
+            (self.nanosecond() - other.nanosecond()) * 0.000000001s
+    }
+}
+
+impl Show for WallTime {
+    fn show(self) -> str { self.local_iso() }
+}
+
+impl WallTime {
+    /// Require exactly one instant for this clock reading.
+    fn in_zone(self, name: str) -> Moment! { self.resolve(name, Resolve::Reject)? }
+}

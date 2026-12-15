@@ -19,6 +19,7 @@ shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
 macros = { package = "lina-macros", path = "../macros", version = "0.2.0" }
 chompy.workspace = true
 heck = "0.5.0"
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always", "js"] }
 regex = "1.12.3"
 itertools.workspace = true
 rand.workspace = true

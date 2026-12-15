@@ -57,6 +57,7 @@ mod std_lib {
     #[cfg(feature = "tensor")]
     pub(crate) mod tensor;
     pub(crate) mod time;
+    pub(crate) mod moment;
     #[cfg(feature = "http")]
     pub(crate) mod ws;
     #[cfg(feature = "xlsx")]
@@ -181,6 +182,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::protocols>", PROTOCOLS_SRC);
     api.library.add_source("<std::template>", TEMPLATE_SRC);
     api.library.add_source("<std::path>", PATH_SRC);
+    api.library.add_source("<std::moment>", include_str!("moment.lina"));
     #[cfg(feature = "sqlite")]
     api.library.add_source("<std::sqlite>", SQLITE_SRC);
     api.library.add_source("<std::arb>", ARB_SRC);
@@ -240,6 +242,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::sqlite::install(api);
     std_lib::sys::install(api);
     std_lib::time::install(api);
+    std_lib::moment::install(api);
     #[cfg(feature = "http")]
     std_lib::ws::install(api);
 }
