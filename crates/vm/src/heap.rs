@@ -557,6 +557,13 @@ impl<'gc> Ctx<'gc> {
                 })
                 .collect();
             Val::IntArray(self.new_int_array(ints))
+        } else if items.iter().all(|v| matches!(v, Val::Bool(_))) {
+            let mut words = vec![0u64;items.len().div_ceil(64)];
+            for (i,v) in items.iter().enumerate() {
+                if matches!(v,Val::Bool(true)) { words[i/64] |= 1 << (i%64); }
+            }
+            self.charge(words.capacity()*8);
+            Val::IntArray(self.new_store(ArrayStore::Bits(words,items.len())))
         } else if items.iter().all(|v| matches!(v, Val::Float(_))) {
             let floats = items
                 .into_iter()
@@ -571,11 +578,16 @@ impl<'gc> Ctx<'gc> {
         }
     }
 
+    pub(crate) fn new_store(self, store: ArrayStore<'gc>) -> Seq<'gc> {
+        self.charge(crate::mem::BOX_BYTES);
+        Seq(Gc::new(self.mutation,RefLock::new(store)))
+    }
+
     pub fn new_int_array(self, items: Vec<i64>) -> IntArray<'gc> {
         self.charge(crate::mem::BOX_BYTES + items.capacity() * 8);
         Seq(Gc::new(
             self.mutation,
-            RefLock::new(ArrayStore::Ints(items)),
+            RefLock::new(ArrayStore::integers(items)),
         ))
     }
 
@@ -818,6 +830,8 @@ impl<'gc> Ctx<'gc> {
             // homogeneous again — invisible either way).
             Val::IntArray(a) | Val::FloatArray(a) => match &*a.0.borrow() {
                 ArrayStore::Empty => self.new_seq(),
+                s @ (ArrayStore::Bits(..) | ArrayStore::View(..) | ArrayStore::Range(_)) => self.array_val(s.to_vals()),
+                s @ (ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_)) => self.array_val(s.to_vals()),
                 ArrayStore::Ints(v) => Val::IntArray(self.new_int_array(v.clone())),
                 ArrayStore::Floats(v) => Val::FloatArray(self.new_float_array(v.clone())),
                 ArrayStore::Vals(inner) => {

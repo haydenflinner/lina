@@ -68,9 +68,16 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("argsort", argsort_int);
     api.add_method_named("argsort", argsort_float);
     api.add_method(reorder);
+    api.add(__scatter_add);
+    api.add(__list_where);
+    api.add_method(replicate);
+    api.add_method_named("integrate", prefix_int);
+    api.add_method_named("sum_before", exclusive_int);
     // r[impl lina.slice]
     api.add_method(slice);
     api.add_method(slice_from);
+    api.add(__list_slice);
+    api.add(__index_range);
     // r[impl lina.sorted]
     api.add_method_named("sorted", sorted_int);
     api.add_method(reversed);
@@ -685,18 +692,62 @@ fn zip<'gc>(a: &[anon::T<'gc>], b: &[anon::U<'gc>]) -> Vec<(anon::T<'gc>, anon::
 /// xs.reorder([2, 0, 1]); // xs is now ["c", "a", "b"]
 /// xs.reorder([0, 0]);    // xs is now ["c", "c"]
 /// ```
-fn reorder<'gc>(ctx: Ctx<'gc>, arr: &mut Vec<Val<'gc>>, perm: Vec<i64>) -> Result<(), RtErr> {
-    let out = perm
-        .iter()
-        .map(|&i| {
-            usize::try_from(i)
-                .ok()
-                .and_then(|u| arr.get(u).copied())
-                .ok_or(RtErr::IndexOutOfBounds)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    *arr = out;
+fn reorder<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc, 0>, perm: Vec<i64>) -> Result<(), RtErr> {
+    let out = vm::gather(ctx, arr.0, Val::IntArray(ctx.new_int_array(perm)))?;
+    if let (Val::IntArray(a) | Val::FloatArray(a), Val::IntArray(b) | Val::FloatArray(b)) = (arr.0,out) {
+        let mut dst = a.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
+        if !matches!(*dst, vm::ArrayStore::Vals(_)) {
+            std::mem::swap(&mut *dst,&mut *b.0.borrow_mut(&ctx));
+            return Ok(());
+        }
+    }
+    let dest = arr.0.as_untyped_array(ctx).unwrap();
+    dest.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?.0 =
+        (0..out.seq_len().unwrap()).map(|i| out.seq_get(i).unwrap()).collect();
     Ok(())
+}
+
+vm::inventory::submit! {
+    vm::api::NativeMutates { path: concat!(module_path!(), "::reorder"), index: 0 }
+}
+
+#[native]
+fn __scatter_add<'gc>(ctx: Ctx<'gc>, xs: anon::SeqOf<'gc,0>, idx: anon::SeqOf<'gc,1>, rhs: anon::SeqOf<'gc,0>) -> Result<(),RtErr> {
+    vm::scatter(ctx,xs.0,idx.0,rhs.0,true)
+}
+
+vm::inventory::submit! {
+    vm::api::NativeMutates { path: concat!(module_path!(), "::__scatter_add"), index: 0 }
+}
+
+// r[impl lina.array.mask]
+#[native]
+fn __list_where(mask: Vec<bool>) -> Vec<i64> {
+    mask.into_iter().enumerate().filter_map(|(i,b)| b.then_some(i as i64)).collect()
+}
+
+#[native]
+fn replicate<'gc>(ctx: Ctx<'gc>, xs: anon::SeqOf<'gc,0>, counts: Vec<i64>) -> Result<anon::SeqOf<'gc,0>,RtErr> {
+    if xs.0.seq_len() != Some(counts.len()) { return Err(RtErr::Custom("one count per element".into())); }
+    let mut idx = Vec::new();
+    for (i,c) in counts.into_iter().enumerate() {
+        let n = usize::try_from(c).map_err(|_| RtErr::Custom("negative or oversized count".into()))?;
+        ctx.charge(n.saturating_mul(8));
+        idx.try_reserve(n).map_err(|_| RtErr::Custom("replication too large".into()))?;
+        idx.extend(std::iter::repeat_n(i as i64,n));
+    }
+    vm::gather(ctx,xs.0,Val::IntArray(ctx.new_int_array(idx))).map(anon::SeqOf)
+}
+
+// r[impl lina.array.prefix]
+#[native]
+fn prefix_int(xs: Vec<i64>) -> Vec<i64> {
+    xs.into_iter().scan(0i64, |s,x| { *s = s.wrapping_add(x); Some(*s) }).collect()
+}
+
+#[native]
+fn exclusive_int(xs: Vec<i64>) -> Vec<i64> {
+    std::iter::once(0).chain(xs.into_iter().scan(0i64, |s,x| { *s = s.wrapping_add(x); Some(*s) })).collect()
 }
 
 /// `n` clamped into `0..=len`, as Python clamps a slice's bounds.
@@ -713,9 +764,23 @@ fn clamp_index(n: i64, len: usize) -> usize {
 /// let xs = [10, 20, 30, 40];
 /// let mid = xs[1..3]; // [20, 30]
 /// ```
-fn slice(arr: Vec<anon::T<'gc>>, a: i64, b: i64) -> Vec<anon::T<'gc>> {
-    let (a, b) = (clamp_index(a, arr.len()), clamp_index(b, arr.len()));
-    if a >= b { Vec::new() } else { arr[a..b].to_vec() }
+fn slice<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc,0>, a: i64, b: i64) -> anon::SeqOf<'gc,0> {
+    let n = arr.0.seq_len().unwrap();
+    anon::SeqOf(ctx.strided(arr.0,clamp_index(a,n),clamp_index(b,n),1))
+}
+
+#[native]
+fn __list_slice<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc,0>, a: i64, b: i64, step:i64) -> Result<anon::SeqOf<'gc,0>,RtErr> {
+    let n = arr.0.seq_len().unwrap();
+    let step = usize::try_from(step).ok().filter(|s| *s > 0).ok_or_else(||RtErr::Custom("expected a positive stride".into()))?;
+    Ok(anon::SeqOf(ctx.strided(arr.0,clamp_index(a,n),clamp_index(b,n),step)))
+}
+
+#[native]
+fn __index_range<'gc>(ctx: Ctx<'gc>, n:i64) -> Result<anon::SeqOf<'gc,0>,RtErr> {
+    let n = usize::try_from(n.max(0)).map_err(|_| RtErr::IndexOutOfBounds)?;
+    ctx.check_alloc_n(n,8)?;
+    Ok(anon::SeqOf(ctx.index_range(n)))
 }
 
 #[native]
@@ -724,9 +789,9 @@ fn slice(arr: Vec<anon::T<'gc>>, a: i64, b: i64) -> Vec<anon::T<'gc>> {
 /// ```lina
 /// let rest = [10, 20, 30][1..]; // [20, 30]
 /// ```
-fn slice_from(arr: Vec<anon::T<'gc>>, a: i64) -> Vec<anon::T<'gc>> {
-    let a = clamp_index(a, arr.len());
-    arr[a..].to_vec()
+fn slice_from<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc,0>, a: i64) -> anon::SeqOf<'gc,0> {
+    let n = arr.0.seq_len().unwrap();
+    anon::SeqOf(ctx.strided(arr.0,clamp_index(a,n),n,1))
 }
 
 #[native]

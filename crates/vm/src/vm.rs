@@ -3705,6 +3705,9 @@ pub fn get_index<'gc>(
         (Val::Int(_), Val::Int(_)) => index,
         // `xs[idxs]` gathers: one read per index, nested lists nesting the result
         (set, idx) if set.is_seq() && idx.is_seq() => {
+            if !idx.seq_get(0).is_some_and(|x| x.is_seq()) {
+                return crate::gather(ctx,set,idx);
+            }
             let n = idx.seq_len().unwrap();
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
@@ -3733,6 +3736,7 @@ pub fn set_index<'gc>(
         Ok(u)
     }
     match (set, index) {
+        (xs, idx) if xs.is_seq() && idx.is_seq() => return crate::scatter(ctx,xs,idx,value,false),
         (Val::Array(a), Val::Int(i)) => {
             let mut v = a.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
             let p = pos(i, v.len())?;

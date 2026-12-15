@@ -233,6 +233,10 @@ impl<'gc> Snapper<'gc> {
             // inner `Array`'s node.
             Val::IntArray(a) | Val::FloatArray(a) => match &*a.0.borrow() {
                 crate::val::ArrayStore::Empty => SnapNode::IntArray(Vec::new()),
+                s @ (crate::val::ArrayStore::Bits(..) | crate::val::ArrayStore::Range(_) | crate::val::ArrayStore::View(..)) =>
+                    SnapNode::Array(s.to_vals().into_iter().map(|v| self.val(v)).collect::<Result<_,_>>()?),
+                s @ (crate::val::ArrayStore::U8(_) | crate::val::ArrayStore::U16(_) | crate::val::ArrayStore::U32(_)) =>
+                    SnapNode::IntArray((0..s.len()).map(|i| s.integer(i).unwrap()).collect()),
                 crate::val::ArrayStore::Ints(v) => SnapNode::IntArray(v.clone()),
                 crate::val::ArrayStore::Floats(v) => SnapNode::FloatArray(v.clone()),
                 crate::val::ArrayStore::Vals(_) => {

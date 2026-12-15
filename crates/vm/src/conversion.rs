@@ -601,11 +601,10 @@ impl<'gc, T: LinaType<'gc>> LinaType<'gc> for Vec<T> {
         T::lina_dim_tree(reg).map(|t| DimTree::Arr(Box::new(t)))
     }
     fn from_value(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
-        let arr = v
-            .as_untyped_array(ctx)
-            .ok_or_else(|| ty_error("array", v))?;
-        let items: Vec<Val<'gc>> = arr.0.borrow().iter().copied().collect();
-        items.into_iter().map(|v| T::from_value(ctx, v)).collect()
+        // An owned argument only reads the source. Keep its numeric backing
+        // intact even when another argument names the same sequence.
+        let n = v.seq_len().ok_or_else(|| ty_error("array", v))?;
+        (0..n).map(|i| T::from_value(ctx, v.seq_get(i).unwrap())).collect()
     }
     fn into_value(self, ctx: Ctx<'gc>) -> Val<'gc> {
         let out: Vec<Val<'gc>> = self.into_iter().map(|v| v.into_value(ctx)).collect();

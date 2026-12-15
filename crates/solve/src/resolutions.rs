@@ -144,6 +144,7 @@ pub struct Resolutions {
     /// statement's value to it, so a host can show the value at its line.
     /// `None` without the stdlib — then nothing is emitted.
     pub echo_native: Option<NativeId>,
+    pub scatter_add_native: Option<NativeId>,
     pub cleanup_natives: Option<(NativeId, NativeId)>,
     /// `__in_unit`: a quantity in a named unit, for failing checks.
     pub in_unit_native: Option<NativeId>,
@@ -709,6 +710,9 @@ impl From<Solver> for Resolutions {
                 };
                 Some((native("__cleanup_mark")?, native("__cleanup_take")?))
             });
+        let scatter_add_native = solver.decs.iter()
+            .find(|(id, dec)| dec.name == "__scatter_add" && solver.dec_to_native.contains_key(id))
+            .map(|(id, _)| solver.dec_to_native[&id].id);
         let echo_native = solver
             .decs
             .iter()
@@ -926,6 +930,7 @@ impl From<Solver> for Resolutions {
             contract_native,
             ensures_native,
             echo_native,
+            scatter_add_native,
             cleanup_natives,
             in_unit_native,
             freeze_native,

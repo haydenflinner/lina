@@ -257,6 +257,18 @@ impl Ir {
             }
             StmtKind::Assignment(ass) => {
                 let place = ass.left.place(ir)?;
+                // A read followed by a write would lose repeated contributions.
+                if matches!(BinOp::from(ass.op), BinOp::Add)
+                    && let super::PlaceTarget::Index { array, index } = place
+                    && let ExprKind::Access(Access::Square { left, key, .. }) = ass.left.kind()
+                    && matches!(ir.resolutions.node_ty(&left.id()), Some(Ty::Array(..)))
+                    && matches!(ir.resolutions.node_ty(&key.id()), Some(Ty::Array(..)))
+                    && let Some(native) = ir.resolutions.scatter_add_native
+                {
+                    let rhs = ass.right.lower(ir)?;
+                    ir.current().call_native(native, vec![array, index, rhs]);
+                    return Some(());
+                }
                 let value = match ass.op.into() {
                     BinOp::Identity => ass.right.lower(ir)?,
                     op => {

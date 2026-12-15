@@ -468,7 +468,7 @@ fn indexed_get_and_remove_preserve_primitive_storage() {
     #[vm::native]
     fn primitive<'gc>(xs: vm::anon::SeqOf<'gc, 0>) -> bool {
         match xs.0 {
-            vm::Val::IntArray(a) | vm::Val::FloatArray(a) => matches!(&*a.0.borrow(), vm::ArrayStore::Ints(_) | vm::ArrayStore::Floats(_)),
+            vm::Val::IntArray(a) | vm::Val::FloatArray(a) => !matches!(&*a.0.borrow(), vm::ArrayStore::Vals(_)),
             _ => false,
         }
     }

@@ -1317,7 +1317,9 @@ impl Solve for Access {
                     depth += 1;
                     key_inner = inner.as_ref().clone().normalized(solver);
                 }
-                if depth > 0 && key_inner == Ty::Int && receiver != Ty::Str {
+                if ((depth > 0 && key_inner == Ty::Int) || (depth == 1 && key_inner == Ty::Bool))
+                    && receiver != Ty::Str
+                {
                     let value = solver.vid();
                     let optional = *kind == AccessKind::Option || rides(solver, left);
                     let seq = Ty::array(Ty::from(value));
@@ -2267,7 +2269,8 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
         && this.arguments.iter().all(|a| a.name.is_none())
         && let Some(arity) = match name.as_str() {
-            "first" | "last" | "unique" | "copy" => Some(0),
+            "first" | "last" | "unique" | "copy" | "columns" | "where" => Some(0),
+            "slice" => Some(3),
             "count" | "take" | "drop" | "group_by" | "count_by" | "position" | "windows"
             | "chunks" | "sort_by_cmp" => Some(1),
             _ => None,
@@ -2281,7 +2284,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 .is_some_and(|a| solver.adts[a].impls.contains_key(&name))
         };
         let helper = match &recv_ty {
-            Ty::Array(..) if !native_has(solver, &recv_ty) => Some(format!("__list_{name}")),
+            Ty::Array(..) if matches!(name.as_str(),"where" | "slice") || !native_has(solver, &recv_ty) => Some(format!("__list_{name}")),
             Ty::Dict(..) if name == "copy" && !native_has(solver, &recv_ty) => {
                 Some("__dict_copy".to_string())
             }

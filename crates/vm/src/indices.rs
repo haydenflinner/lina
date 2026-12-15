@@ -1,0 +1,263 @@
+//! Index vectors keep numeric lanes out of Val during gather and scatter.
+use crate::{ArrayStore as Store, Ctx, RtErr, RtResult, Val};
+
+impl<'gc> Ctx<'gc> {
+    pub fn index_range(self, n: usize) -> Val<'gc> {
+        Val::IntArray(self.new_store(Store::Range(n)))
+    }
+
+    // r[impl lina.array.view]
+    pub fn strided(self, xs: Val<'gc>, start: usize, end: usize, step: usize) -> Val<'gc> {
+        let len = xs.seq_len().unwrap();
+        let end = end.min(len);
+        if start >= end {
+            return self.new_seq();
+        }
+        let count = (end - start).div_ceil(step);
+        if let Val::IntArray(a) | Val::FloatArray(a) = xs
+            && let Ok(mut s) = a.0.try_borrow_mut(&self)
+            && !matches!(*s, Store::Vals(_))
+        {
+            let (base, off, stride) = match &*s {
+                Store::View(b, o, d, _) => (*b, *o, *d),
+                _ => {
+                    let base = self.new_store(std::mem::replace(&mut *s, Store::Empty));
+                    *s = Store::View(base, 0, 1, len);
+                    (base, 0, 1)
+                }
+            };
+            let d = if count == 1 { 1 } else { stride * step };
+            let view = self.new_store(Store::View(base, off + start * stride, d, count));
+            return if matches!(xs, Val::FloatArray(_)) {
+                Val::FloatArray(view)
+            } else {
+                Val::IntArray(view)
+            };
+        }
+        self.array_val(
+            (start..end)
+                .step_by(step)
+                .map(|i| xs.seq_get(i).unwrap())
+                .collect(),
+        )
+    }
+}
+
+impl<'gc> Store<'gc> {
+    pub(crate) fn detach(&mut self, ctx: Ctx<'gc>) {
+        if matches!(self, Self::Range(_) | Self::View(..)) {
+            let copy = ctx.array_val(self.to_vals());
+            let (Val::IntArray(a) | Val::FloatArray(a)) = copy else {
+                unreachable!()
+            };
+            *self = std::mem::replace(&mut *a.0.borrow_mut(&ctx), Self::Empty);
+        }
+    }
+    pub fn integers(v: Vec<i64>) -> Self {
+        let max = v
+            .iter()
+            .copied()
+            .map(|i| i as u64)
+            .max()
+            .unwrap_or(u64::MAX);
+        match max {
+            0..=255 => Self::U8(v.into_iter().map(|x| x as u8).collect()),
+            256..=65535 => Self::U16(v.into_iter().map(|x| x as u16).collect()),
+            65536..=4294967295 => Self::U32(v.into_iter().map(|x| x as u32).collect()),
+            _ => Self::Ints(v),
+        }
+    }
+
+    pub fn integer(&self, i: usize) -> Option<i64> {
+        match self {
+            Self::Range(n) if i < *n => Some(i as i64),
+            Self::View(b, o, d, n) if i < *n => b.0.borrow().integer(o + i * d),
+            Self::Ints(v) => v.get(i).copied(),
+            Self::U8(v) => v.get(i).copied().map(i64::from),
+            Self::U16(v) => v.get(i).copied().map(i64::from),
+            Self::U32(v) => v.get(i).copied().map(i64::from),
+            _ => None,
+        }
+    }
+
+    pub fn widen(&mut self) {
+        if matches!(self, Self::U8(_) | Self::U16(_) | Self::U32(_)) {
+            *self = Self::Ints((0..self.len()).map(|i| self.integer(i).unwrap()).collect());
+        }
+    }
+
+    pub(crate) fn write_int(&mut self, i: usize, x: i64) {
+        match self {
+            Self::U8(v) if u8::try_from(x).is_ok() => v[i] = x as u8,
+            Self::U16(v) if u16::try_from(x).is_ok() => v[i] = x as u16,
+            Self::U32(v) if u32::try_from(x).is_ok() => v[i] = x as u32,
+            _ => {
+                self.widen();
+                let Self::Ints(v) = self else { unreachable!() };
+                v[i] = x;
+            }
+        }
+    }
+}
+
+fn mismatch() -> RtErr {
+    RtErr::Custom("index and value lengths differ".into())
+}
+
+fn positions<'gc>(idx: Val<'gc>, len: usize) -> RtResult<Vec<usize>> {
+    let n = idx.seq_len().ok_or_else(mismatch)?;
+    let mut out = Vec::with_capacity(n);
+    if let Val::IntArray(a) | Val::FloatArray(a) = idx {
+        let s = a.0.borrow();
+        if s.integer(0).is_some() {
+            for i in 0..n {
+                let p =
+                    usize::try_from(s.integer(i).unwrap()).map_err(|_| RtErr::IndexOutOfBounds)?;
+                if p >= len {
+                    return Err(RtErr::IndexOutOfBounds);
+                }
+                out.push(p);
+            }
+            return Ok(out);
+        }
+    }
+    for i in 0..n {
+        match idx.seq_get(i) {
+            Some(Val::Bool(b)) if n == len => {
+                if b {
+                    out.push(i);
+                }
+            }
+            Some(Val::Bool(_)) => return Err(mismatch()),
+            Some(Val::Int(p)) if p >= 0 && p < len as i64 => out.push(p as usize),
+            _ => return Err(RtErr::IndexOutOfBounds),
+        }
+    }
+    Ok(out)
+}
+
+fn gather_slice<T: Copy>(xs: &[T], ids: &[i64]) -> RtResult<Vec<T>> {
+    let mut result = Vec::with_capacity(ids.len());
+    for &idx in ids {
+        let i = usize::try_from(idx).map_err(|_| RtErr::IndexOutOfBounds)?;
+        result.push(*xs.get(i).ok_or(RtErr::IndexOutOfBounds)?);
+    }
+    Ok(result)
+}
+
+// r[impl lina.array.indices]
+pub fn gather<'gc>(ctx: Ctx<'gc>, xs: Val<'gc>, idx: Val<'gc>) -> RtResult<Val<'gc>> {
+    let n = xs.seq_len().ok_or_else(mismatch)?;
+    if let (Val::IntArray(a) | Val::FloatArray(a), Val::IntArray(b) | Val::FloatArray(b)) =
+        (xs, idx)
+    {
+        let (s, k) = (a.0.borrow(), b.0.borrow());
+        // A parent vector often indexes itself. Hoist both store checks
+        // above this loop so the hot path is a single checked load.
+        if let Store::Ints(ids) = &*k {
+            match &*s {
+                Store::Ints(xs) => return Ok(Val::IntArray(ctx.new_int_array(
+                    gather_slice(xs,ids)?
+                ))),
+                Store::Floats(xs) => return Ok(Val::FloatArray(ctx.new_float_array(
+                    gather_slice(xs,ids)?
+                ))),
+                _ => {}
+            }
+        }
+        if k.integer(0).is_some() {
+            let indices = (0..k.len()).map(|i| {
+                let p = k.integer(i).unwrap();
+                if p < 0 || p >= n as i64 {
+                    Err(RtErr::IndexOutOfBounds)
+                } else {
+                    Ok(p as usize)
+                }
+            });
+            if let Store::Floats(v) = &*s {
+                return Ok(Val::FloatArray(ctx.new_float_array(
+                    indices.map(|i| Ok(v[i?])).collect::<RtResult<_>>()?,
+                )));
+            }
+            if s.integer(0).is_some() {
+                return Ok(Val::IntArray(
+                    ctx.new_int_array(
+                        indices
+                            .map(|i| Ok(s.integer(i?).unwrap()))
+                            .collect::<RtResult<_>>()?,
+                    ),
+                ));
+            }
+        }
+    }
+    let pos = positions(idx, n)?;
+    Ok(ctx.array_val(pos.into_iter().map(|p| xs.seq_get(p).unwrap()).collect()))
+}
+
+// r[impl lina.array.scatter]
+pub fn scatter<'gc>(
+    ctx: Ctx<'gc>,
+    xs: Val<'gc>,
+    idx: Val<'gc>,
+    rhs: Val<'gc>,
+    add: bool,
+) -> RtResult<()> {
+    let pos = positions(idx, xs.seq_len().ok_or_else(mismatch)?)?;
+    if rhs.seq_len() != Some(pos.len()) {
+        return Err(mismatch());
+    }
+    if pos.is_empty() {
+        return Ok(());
+    }
+    if let (Val::IntArray(a) | Val::FloatArray(a), Val::IntArray(b) | Val::FloatArray(b)) =
+        (xs, rhs)
+    {
+        if gc_arena::Gc::ptr_eq(a.0, b.0) {
+            let copy = match &*b.0.borrow() {
+                Store::Ints(v) => Val::IntArray(ctx.new_int_array(v.clone())),
+                Store::Floats(v) => Val::FloatArray(ctx.new_float_array(v.clone())),
+                other => ctx.array_val(other.to_vals()),
+            };
+            return scatter(ctx, xs, idx, copy, add);
+        }
+        let src = b.0.borrow();
+        let mut dst = a.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
+        dst.detach(ctx);
+        if src.integer(0).is_some() && dst.integer(0).is_some() {
+            for (i, p) in pos.into_iter().enumerate() {
+                let x = src.integer(i).unwrap();
+                let result = if add {
+                    dst.integer(p).unwrap().wrapping_add(x)
+                } else {
+                    x
+                };
+                dst.write_int(p, result);
+            }
+            return Ok(());
+        }
+        if let (Store::Floats(v), Store::Floats(w)) = (&mut *dst, &*src) {
+            for (p, &x) in pos.into_iter().zip(w) {
+                if add {
+                    v[p] += x;
+                } else {
+                    v[p] = x;
+                }
+            }
+            return Ok(());
+        }
+    }
+    let vals: Vec<_> = (0..pos.len()).map(|i| rhs.seq_get(i).unwrap()).collect();
+    for (p, x) in pos.into_iter().zip(vals) {
+        let v = if add {
+            match (xs.seq_get(p), x) {
+                (Some(Val::Int(a)), Val::Int(b)) => Val::Int(a.wrapping_add(b)),
+                (Some(Val::Float(a)), Val::Float(b)) => Val::Float(a + b),
+                _ => return Err(RtErr::Custom("scatter-add needs numeric lists".into())),
+            }
+        } else {
+            x
+        };
+        crate::set_index(ctx, xs, Val::Int(p as i64), v)?;
+    }
+    Ok(())
+}

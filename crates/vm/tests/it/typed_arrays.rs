@@ -26,7 +26,10 @@ fn seq_kind<'gc>(_ctx: Ctx<'gc>, v: Val<'gc>) -> String {
         Val::Array(_) => "array".into(),
         Val::IntArray(a) | Val::FloatArray(a) => match &*a.0.borrow() {
             ArrayStore::Empty => "typed:empty".into(),
-            ArrayStore::Ints(_) => "typed:ints".into(),
+            ArrayStore::Bits(..) => "typed:bits".into(),
+            ArrayStore::View(..) => "typed:view".into(),
+            ArrayStore::Range(_) => "typed:range".into(),
+            ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_) | ArrayStore::Ints(_) => "typed:ints".into(),
             ArrayStore::Floats(_) => "typed:floats".into(),
             ArrayStore::Vals(_) => "typed:vals".into(),
         },

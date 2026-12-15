@@ -5,9 +5,7 @@
 
 /// Index sequence `[0, 1, ..., n - 1]` (APL/Vector Pascal `ι`).
 fn ι(n: int) -> [int] {
-    let out: [int] = [];
-    for i in 0 .. n { out.push(i); }
-    out
+    __index_range(n)
 }
 
 /// ASCII alias for `ι(n)`.

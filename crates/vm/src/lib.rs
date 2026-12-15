@@ -1,5 +1,7 @@
 mod utils;
 mod vm;
+mod indices;
+pub use indices::{gather, scatter};
 
 pub use utils::*;
 pub use vm::*;
