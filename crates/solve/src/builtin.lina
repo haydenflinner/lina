@@ -97,3 +97,13 @@ impl Id {
     fn new(id: int) -> Id<T> { Id { id } }
     fn raw(self) -> int { self.id }
 }
+
+// r[impl lina.ref.table]
+// T tags an integer index with its table. Only the index occupies a slot.
+value struct Ref<T> { position: index }
+struct RowColumn<T, V> { values: [V] }
+impl RowColumn {
+    subscript(keys: [Ref<T>]) -> [V] {
+        get { for key in keys collect self.values[key.position] }
+    }
+}

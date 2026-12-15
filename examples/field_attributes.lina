@@ -16,3 +16,9 @@ check fields[2].attrs.default_value! == FieldLiteral::Integer(-2)
 check fields[2].attrs.bound! == FieldLiteral::Integer(-4)
 check fields[3].attrs.default_value! == FieldLiteral::Boolean(true)
 check fields[4].attrs.default_value == null && !fields[4].attrs.index
+
+// r[verify lina.ref.table]
+let east: Ref<Region> = Ref { position = 1 }
+let west: Ref<Region> = Ref { position = 0 }
+let codes: RowColumn<Region, str> = RowColumn { values = ["W","E"] }
+check codes[[east, west, east]] == ["E","W","E"]

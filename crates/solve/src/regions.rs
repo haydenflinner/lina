@@ -823,16 +823,8 @@ fn check_value_structs(solver: &mut crate::Solver, asts: &[&parse::Ast]) -> crat
         let Some(aid) = ty.as_adt().copied() else {
             continue;
         };
-        if !solver.adts[aid].type_params.is_empty() {
-            return Err(crate::errors::InvalidValueStructField {
-                src: solver.src(name_loc),
-                at: name_loc.into(),
-                name,
-                field: "(generic type parameters)".into(),
-                ty: "generic value structs are not supported inline".into(),
-            }
-            .into());
-        }
+        // Phantom parameters such as the table in Ref<T> never reach
+        // storage. The scalar check below still rejects fields of type T.
         let fields = struct_fields(solver, aid, name_loc);
         if fields.len() > MAX_VALUE_STRUCT_FIELDS {
             return Err(crate::errors::InvalidValueStructField {
