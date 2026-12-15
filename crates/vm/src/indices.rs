@@ -271,6 +271,23 @@ pub fn gather<'gc>(ctx: Ctx<'gc>, xs: Val<'gc>, idx: Val<'gc>) -> RtResult<Val<'
     Ok(ctx.array_val(pos.into_iter().map(|p| xs.seq_get(p).unwrap()).collect()))
 }
 
+// A pair of 64-bit lanes fits a 128-bit register. A fixed block size
+// lets LLVM vectorize both native and SIMD-enabled WASM builds. Handle
+// an incomplete final block without reading beyond the buffer.
+#[inline]
+fn add_lanes<T: Copy, const WIDTH: usize>(out: &mut [T], input: &[T], add: impl Fn(T, T) -> T) {
+    let (dst, remainder) = out.as_chunks_mut::<WIDTH>();
+    let (src, tail) = input.as_chunks::<WIDTH>();
+    for (block, values) in dst.iter_mut().zip(src) {
+        for lane in 0..WIDTH {
+            block[lane] = add(block[lane], values[lane]);
+        }
+    }
+    for (v, &x) in remainder.iter_mut().zip(tail) {
+        *v = add(*v, x);
+    }
+}
+
 // r[impl lina.array.scatter]
 pub fn scatter<'gc>(
     ctx: Ctx<'gc>,
@@ -279,7 +296,43 @@ pub fn scatter<'gc>(
     rhs: Val<'gc>,
     add: bool,
 ) -> RtResult<()> {
-    let pos = positions(idx, xs.seq_len().ok_or_else(mismatch)?)?;
+    let len = xs.seq_len().ok_or_else(mismatch)?;
+    // A full range cannot repeat an index. Update the destination
+    // in place without allocating an auxiliary position vector.
+    if let (
+        Val::IntArray(k),
+        Val::IntArray(a) | Val::FloatArray(a),
+        Val::IntArray(b) | Val::FloatArray(b),
+    ) = (idx, xs, rhs)
+        && matches!(*k.0.borrow(), Store::Range(n) if n == len)
+        && rhs.seq_len() == Some(len)
+        && !gc_arena::Gc::ptr_eq(a.0, b.0)
+        && !gc_arena::Gc::ptr_eq(a.0, k.0)
+    {
+        let src = b.0.borrow();
+        let mut dst = a.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
+        dst.detach(ctx);
+        match (&mut *dst, &*src) {
+            (Store::Floats(v), Store::Floats(w)) => {
+                if add {
+                    add_lanes::<_, 2>(v, w, |x, y| x + y);
+                } else {
+                    v.copy_from_slice(w);
+                }
+                return Ok(());
+            }
+            (Store::Ints(v), Store::Ints(w)) => {
+                if add {
+                    add_lanes::<_, 2>(v, w, i64::wrapping_add);
+                } else {
+                    v.copy_from_slice(w);
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    let pos = positions(idx, len)?;
     if rhs.seq_len() != Some(pos.len()) {
         return Err(mismatch());
     }

@@ -72,6 +72,79 @@ fn __list_unique<T>(xs: [T]) -> [T] {
     out
 }
 
+// r[impl lina.array.lift]
+fn __broadcast_pair<A, B, R>(xs: [A], ys: [B], f: (A, B) -> R) -> [R] {
+    let nx = xs.len()
+    let ny = ys.len()
+    if nx != ny && nx != 1 && ny != 1 { panic("incompatible array lengths") }
+    let n = if nx == 1 { ny } else { nx }
+    let out: [R] = []
+    for i in 0..n {
+        let x = if nx == 1 { xs[0] } else { xs[i] }
+        let y = if ny == 1 { ys[0] } else { ys[i] }
+        out.push(f(x,y))
+    }
+    out
+}
+
+// r[impl lina.array.search]
+fn __list_key<T>(xs: [T]) -> [int] {
+    let labels: {T: int} = {:}
+    let result: [int] = []
+    for x in xs {
+        if !(x in labels) { labels[x] = labels.len() }
+        result.push(labels[x]!)
+    }
+    result
+}
+
+fn __list_index_of<T>(xs: [T], probes: [T]) -> [int] {
+    let first: {T: int} = {:}
+    for i in 0..xs.len() {
+        if !(xs[i] in first) { first[xs[i]] = i }
+    }
+    for x in probes collect first[x] ?? xs.len()
+}
+
+fn __list_membership<T>(xs: [T], probes: [T]) -> [bool] {
+    let n = xs.len()
+    for i in __list_index_of(xs, probes) collect i != n
+}
+
+fn __list_searchsorted<T>(xs: [T], x: T) -> int {
+    let lo = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) ÷ 2)
+        if __val_cmp(xs[mid], x) < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+// r[impl lina.array.segments]
+fn __list_segmented_scan<T>(xs: [T], heads: [bool], f: (T,T) -> T) -> [T] {
+    if heads.len() != xs.len() { panic("expected one flag per element") }
+    let result: [T] = []
+    for i in 0..xs.len() {
+        if i == 0 || heads[i] { result.push(xs[i]) }
+        else { result.push(f(result[i - 1], xs[i])) }
+    }
+    result
+}
+
+fn __list_segmented_reduce<T>(xs: [T], heads: [bool], f: (T,T) -> T) -> [T] {
+    if heads.len() != xs.len() { panic("expected one flag per element") }
+    let result: [T] = []
+    for i in 0..xs.len() {
+        if i == 0 || heads[i] { result.push(xs[i]) }
+        else {
+            let last = result.len() - 1
+            result[last] = f(result[last], xs[i])
+        }
+    }
+    result
+}
+
 /// The items grouped under `key(x)`, each group in list order.
 fn __list_group_by<T, K>(xs: [T], key: (T) -> K) -> {K: [T]} {
     let out: {K: [T]} = {:};

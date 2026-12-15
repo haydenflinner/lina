@@ -1,0 +1,42 @@
+// r[verify lina.array.scatter]
+check {
+    let xs = [2.0, 4.0, 5.0]
+    xs[iota(3)] += [0.25, 0.5, 0.75]
+    xs
+} == [2.25,4.5,5.75]
+check {
+    let xs = [-1, 2, 3]
+    xs[iota(3)] += [-2, 1, -4]
+    xs
+} == [-3,3,-1]
+// r[verify lina.array.search]
+check ["a","b","a","c","b"].key() == [0,1,0,2,1]
+check [4,2,4].index_of([2,3,4]) == [1,3,0]
+check [4,2,4].membership([2,3,4]) == [true,false,true]
+check [1,2,2,3].searchsorted(2) == 1
+check [8,3,8].unique() == [8,3]
+// r[verify lina.array.segments]
+check [2,3,1,4].segmented_scan([true,false,true,false], |a,b| a+b) == [2,5,1,5]
+check [2,3,1,4].segmented_reduce([true,false,true,false], |a,b| a+b) == [5,5]
+
+// r[verify lina.array.lift]
+// A materialized inner map would record all three inputs first.
+check {
+    let seen: [int] = []
+    let f = |x: int| { seen.push(x); x * 10 }
+    let g = |x: int| { seen.push(x); x + 1 }
+    let out = g(f([1,2,3]))
+    out == [11,21,31] && seen == [1,10,2,20,3,30]
+}
+fn next_number(n: int) -> int { n + 1 }
+fn twice_number(n: int) -> int { n * 2 }
+check twice_number(next_number([2,3,4])) == [6,8,10]
+check next_number([[1,2],[3,4]]) == [[2,3],[4,5]]
+check next_number(4) == 5
+fn offset_value(x: int, y: int) -> int { x - y }
+check offset_value([8,5],3) == [5,2]
+check offset_value([8],[1,2]) == [7,6]
+check offset_value([1,2],[3,4]) == [-2,-2]
+
+check offset_value([[7,8],[3,4]],[2,3]) == [[5,5],[1,1]]
+check offset_value([[6],[5]],2) == [[4],[3]]

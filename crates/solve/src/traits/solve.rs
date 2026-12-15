@@ -2269,7 +2269,9 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
         && this.arguments.iter().all(|a| a.name.is_none())
         && let Some(arity) = match name.as_str() {
-            "first" | "last" | "unique" | "copy" | "columns" | "where" => Some(0),
+            "first" | "last" | "unique" | "copy" | "columns" | "where" | "key" => Some(0),
+            "segmented_scan" | "segmented_reduce" => Some(2),
+            "index_of" | "membership" | "searchsorted" => Some(1),
             "slice" => Some(3),
             "count" | "take" | "drop" | "group_by" | "count_by" | "position" | "windows"
             | "chunks" | "sort_by_cmp" => Some(1),
@@ -2845,6 +2847,162 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 ty: ty.to_string(),
             })?,
         };
+        // r[impl lina.array.lift]
+        // Only promote a named scalar function. Existing array and generic
+        // signatures continue through ordinary argument checking.
+        if let [param] = fn_data.parameters.as_slice()
+            && matches!(param.ty, Ty::Int | Ty::Float | Ty::Bool)
+            && let [arg] = this.arguments.as_slice()
+            && arg.name.is_none()
+            && let Some(name) = this.left.as_ident()
+            && let Some(dec) = solver.ribs.resolve(name)
+            && !solver.dec_to_native.contains_key(&dec)
+            && !solver.multis.contains_key(&dec)
+            && let Ty::Array(_, _) = arg.value.query(solver)?.normalized(solver)
+        {
+            // Expose the previous map to the existing pipeline fusion pass.
+            let base = solver
+                .rewrites
+                .get(&arg.value.id())
+                .cloned()
+                .unwrap_or_else(|| arg.value.clone());
+            let it = Ident::new(format!("$lane{}", id.index()), location);
+            let lane = Expr::new(ExprKind::Ident(it.clone()), location);
+            let body = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(ExprKind::Ident(name.clone()), location),
+                    arguments: vec![Argument {
+                        name: None,
+                        value: lane,
+                    }],
+                }),
+                location,
+            );
+            let closure = Expr::new(
+                ExprKind::Closure(Closure {
+                    parameters: vec![Binding {
+                        left: Pat::new(PatKind::Ident(it), location),
+                        right: None,
+                        annotation: None,
+                        optional: false,
+                        rest: false,
+                    }],
+                    body,
+                    return_type: None,
+                }),
+                location,
+            );
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: Expr::new(
+                        ExprKind::Access(Access::Dot {
+                            left: base,
+                            right: Expr::new(ExprKind::Ident(Ident::new("map", location)), location),
+                            kind: AccessKind::Direct,
+                        }),
+                        location,
+                    ),
+                    arguments: vec![Argument {
+                        name: None,
+                        value: closure,
+                    }],
+                }),
+                location,
+            );
+            let result = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(result);
+        }
+        // Evaluate both operands once before broadcasting a singleton.
+        if fn_data.parameters.len() == 2
+            && this.arguments.len() == 2
+            && fn_data
+                .parameters
+                .iter()
+                .all(|p| matches!(p.ty, Ty::Int | Ty::Float | Ty::Bool))
+            && this.arguments.iter().all(|a| a.name.is_none())
+            && let Some(name) = this.left.as_ident()
+            && let Some(dec) = solver.ribs.resolve(name)
+            && !solver.dec_to_native.contains_key(&dec)
+            && !solver.multis.contains_key(&dec)
+        {
+            let mut rank = [0; 2];
+            for (arg, depth) in this.arguments.iter().zip(&mut rank) {
+                let mut ty = arg.value.query(solver)?.normalized(solver);
+                while let Ty::Array(inner, _) = ty {
+                    *depth += 1;
+                    ty = *inner;
+                }
+            }
+            let axes = rank[0].max(rank[1]);
+            if axes > 0 {
+                // Align from the last dimension. A shorter input supplies
+                // one whole row at this level. Its inner axes are resolved
+                // when the generated closure checks the recursive call.
+                let mut args = this.arguments.clone();
+                for (arg, depth) in args.iter_mut().zip(rank) {
+                    if depth < axes {
+                        arg.value = Expr::new(
+                            ExprKind::Literal(Literal::Array(vec![arg.value.clone()])),
+                            location,
+                        );
+                    }
+                }
+                let scalar = Expr::new(ExprKind::Ident(name.clone()), location);
+                let apply = if axes == 1 {
+                    scalar
+                } else {
+                    let lanes = ["lhs", "rhs"].map(|s| Ident::new(format!("${s}{}", id.index()), location));
+                    let body = Expr::new(
+                        ExprKind::Call(Call {
+                            left: scalar,
+                            arguments: lanes
+                                .iter()
+                                .map(|i| Argument {
+                                    name: None,
+                                    value: Expr::new(ExprKind::Ident(i.clone()), location),
+                                })
+                                .collect(),
+                        }),
+                        location,
+                    );
+                    Expr::new(
+                        ExprKind::Closure(Closure {
+                            parameters: lanes
+                                .into_iter()
+                                .map(|i| Binding {
+                                    left: Pat::new(PatKind::Ident(i), location),
+                                    right: None,
+                                    annotation: None,
+                                    optional: false,
+                                    rest: false,
+                                })
+                                .collect(),
+                            body,
+                            return_type: None,
+                        }),
+                        location,
+                    )
+                };
+                args.push(Argument {
+                    name: None,
+                    value: apply,
+                });
+                let rewritten = Expr::new(
+                    ExprKind::Call(Call {
+                        left: Expr::new(
+                            ExprKind::Ident(Ident::new("__broadcast_pair", location)),
+                            location,
+                        ),
+                        arguments: args,
+                    }),
+                    location,
+                );
+                let result = rewritten.query(solver)?;
+                solver.rewrites.insert(id, rewritten);
+                return Ok(result);
+            }
+        }
         // the callee names a `multi fn`: emit lowers this call as runtime
         // dispatch over the method arms, not a direct call. the header's
         // own params still check the arguments against the bound types.
