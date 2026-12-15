@@ -332,11 +332,13 @@ fn field_value(kind: &str, f: &Named) -> String {
         let (table, column) = a.references.clone().unwrap_or_default();
         let comparison = a.check.as_ref().map_or("", |(op, _)| op.as_str());
         let default = literal_data(a.default.as_ref());
+        let magic = literal_data(a.magic.as_ref());
         let bound = literal_data(a.check.as_ref().map(|(_, value)| value));
         format!(
-            "{kind} {{ name = {}, ty = {}, attrs = FieldAttrs {{ pk = {}, unique = {}, index = {}, len = {}, default_value = {default}, comparison = {}, bound = {bound}, ref_table = {}, ref_column = {}, rename_from = {}, on_delete = {} }} }}",
+            "{kind} {{ name = {}, ty = {}, attrs = FieldAttrs {{ pk = {}, unique = {}, index = {}, len = {}, default_value = {default}, comparison = {}, bound = {bound}, ref_table = {}, ref_column = {}, rename_from = {}, on_delete = {}, endian = {}, bytes = {}, bits = {}, skip = {}, len_field = {}, when = {}, magic = {magic} }} }}",
             quote(&f.name), quote(&f.ty), a.pk, a.unique, a.index, a.len,
             quote(comparison), quote(&table), quote(&column), quote(&a.rename_from), quote(&a.on_delete),
+            quote(&a.endian), a.bytes, a.bits, a.skip, quote(&a.len_field), quote(&a.when),
         )
     }
 }

@@ -1499,17 +1499,49 @@ impl<'gc> Tensor<'gc> {
     }
 }
 
-/// An immutable byte buffer, `Val::Bytes`. `Static` because a `Box<[u8]>` holds no `Gc`
-/// pointers. Cheap to copy: the handle is one pointer, and slices and concatenations make new
-/// buffers.
+/// A view keeps its immutable backing allocation alive across collections.
+#[derive(Collect, Debug)]
+#[collect(no_drop)]
+pub struct ByteView<'gc> {
+    data: Gc<'gc, gc_arena::Static<Box<[u8]>>>,
+    start: usize,
+    end: usize,
+}
+
 #[derive(Copy, Clone, Collect, Debug)]
 #[collect(no_drop)]
-pub struct Bytes<'gc>(pub Gc<'gc, gc_arena::Static<Box<[u8]>>>);
+pub struct Bytes<'gc>(pub Gc<'gc, ByteView<'gc>>);
 
 impl<'gc> Bytes<'gc> {
+    pub(crate) fn new(ctx: Ctx<'gc>, bytes: Box<[u8]>) -> Self {
+        let end = bytes.len();
+        let data = Gc::new(ctx.mutation(), gc_arena::Static(bytes));
+        Self(Gc::new(
+            ctx.mutation(),
+            ByteView {
+                data,
+                start: 0,
+                end,
+            },
+        ))
+    }
+
+    pub fn view(self, ctx: Ctx<'gc>, lo: usize, hi: usize) -> Self {
+        let start = self.0.start + lo.min(self.as_slice().len());
+        let end = self.0.start + hi.min(self.as_slice().len());
+        Self(Gc::new(
+            ctx.mutation(),
+            ByteView {
+                data: self.0.data,
+                start,
+                end: end.max(start),
+            },
+        ))
+    }
+
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
-        &self.0.0
+        &self.0.data.0[self.0.start..self.0.end]
     }
 }
 

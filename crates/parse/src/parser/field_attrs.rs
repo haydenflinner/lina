@@ -10,6 +10,12 @@ impl<'s> Parser<'s> {
                     "pk" | "unique"
                         | "index"
                         | "len"
+                        | "bytes"
+                        | "endian"
+                        | "bits"
+                        | "skip"
+                        | "when"
+                        | "magic"
                         | "default"
                         | "check"
                         | "references"
@@ -60,10 +66,21 @@ impl<'s> Parser<'s> {
                 "pk" => a.pk = true,
                 "unique" => a.unique = true,
                 "index" => a.index = true,
-                "len" => match self.peek() {
+                "endian" => a.endian = self.require_ident().lexeme,
+                "when" => a.when = self.require_field_name().lexeme,
+                "magic" => a.magic = Some(self.field_literal()),
+                "len" if matches!(self.peek(), TokKind::Ident(_)) => {
+                    a.len_field = self.require_field_name().lexeme;
+                }
+                "len" | "bytes" | "bits" | "skip" => match self.peek() {
                     TokKind::Int(n) if n > 0 => {
                         self.advance();
-                        a.len = n;
+                        match kind {
+                            "bytes" => a.bytes = n,
+                            "bits" => a.bits = n,
+                            "skip" => a.skip = n,
+                            _ => a.len = n,
+                        }
                     }
                     _ => self.error(self.unexpected_token()),
                 },
@@ -122,7 +139,31 @@ impl<'s> Parser<'s> {
                     | ("bool", FieldLiteral::Bool(_))
             )
         };
-        let reason = if a.len > 0 && base != "str" {
+        let reason = if !a.endian.is_empty()
+            && (!matches!(a.endian.as_str(), "le" | "be")
+                || !matches!(base, "int" | "float")
+                || a.bits > 0)
+        {
+            "endian requires be or le on a byte-aligned number"
+        } else if a.bits > 0 && (base != "int" || a.bits > 63 || a.bytes > 0) {
+            "bits requires an integer of 1 to 63 bits without bytes"
+        } else if a.bytes > 0
+            && !matches!(
+                (base, a.bytes),
+                ("int", 1 | 2 | 4 | 8) | ("float", 4 | 8) | ("Bytes", _)
+            )
+        {
+            "use bytes on a fixed width number or a buffer"
+        } else if !a.len_field.is_empty() && (base != "Bytes" || a.bytes > 0) {
+            "use a length field for a variable size Bytes buffer"
+        } else if a.magic.as_ref().is_some_and(|v| {
+            !matches!(
+                (base, v),
+                ("int", FieldLiteral::Int(_)) | ("Bytes", FieldLiteral::Text(_))
+            )
+        }) {
+            "magic requires an integer or a text literal for Bytes"
+        } else if a.len > 0 && base != "str" {
             "len requires a string"
         } else if a.pk && spelling.ends_with('?') {
             "a primary key must be required"

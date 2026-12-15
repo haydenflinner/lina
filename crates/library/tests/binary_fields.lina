@@ -1,0 +1,23 @@
+use std::bytes;
+use std::bytes::Bytes;
+
+struct Frame {
+    #[bytes(2)] #[endian(le)] #[magic(19)] size: int,
+    #[bits(3)] kind: int,
+    #[bits(5)] ready: int,
+    #[when(ready)] #[skip(4)] #[len(size)] body: Bytes,
+}
+let fields = fields!(Frame)
+check fields[0].attrs.bytes == 2
+check fields[0].attrs.endian == "le"
+check fields[0].attrs.magic == FieldLiteral::Integer(19)
+check fields[1].attrs.bits == 3
+check fields[3].attrs.when == "ready"
+check fields[3].attrs.skip == 4
+check fields[3].attrs.len_field == "size"
+check fields[3].attrs.len == 0
+check {
+    let outer = bytes::from_utf8("abcde").slice(1, 4)
+    let inner = outer.slice(1, 3)
+    inner.to_utf8()! == "cd" && inner != outer.slice(0, 2)
+}

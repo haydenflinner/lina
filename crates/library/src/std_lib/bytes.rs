@@ -214,7 +214,7 @@ fn slice<'gc>(ctx: Ctx<'gc>, b: Bytes<'gc>, start: i64, end: i64) -> Bytes<'gc> 
     if lo == 0 && hi == s.len() {
         return b;
     }
-    new(ctx, &s[lo..hi])
+    b.view(ctx, lo, hi)
 }
 
 /// The bytes of `a` followed by the bytes of `b`.

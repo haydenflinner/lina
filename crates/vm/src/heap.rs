@@ -743,7 +743,7 @@ impl<'gc> Ctx<'gc> {
     pub fn new_bytes(self, bytes: impl Into<Box<[u8]>>) -> crate::val::Bytes<'gc> {
         let bytes: Box<[u8]> = bytes.into();
         self.mutation.metrics().adjust_debt(bytes.len() as f64 / 64.0);
-        crate::val::Bytes(Gc::new(self.mutation, gc_arena::Static(bytes)))
+        crate::val::Bytes::new(self, bytes)
     }
 
     #[cfg(feature = "darkly")]

@@ -46,6 +46,13 @@ pub struct FieldAttrs {
     pub references: Option<(String, String)>,
     pub rename_from: String,
     pub on_delete: String,
+    pub endian: String,
+    pub bytes: i64,
+    pub bits: i64,
+    pub skip: i64,
+    pub len_field: String,
+    pub when: String,
+    pub magic: Option<FieldLiteral>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
