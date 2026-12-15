@@ -34,8 +34,31 @@ impl From<Struct> for ItemKind {
 }
 impl IntoItem for Struct {}
 
+/// Inert metadata for declaration reflection. No expression is executed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FieldAttrs {
+    pub pk: bool,
+    pub unique: bool,
+    pub index: bool,
+    pub len: i64,
+    pub default: Option<FieldLiteral>,
+    pub check: Option<(String, FieldLiteral)>,
+    pub references: Option<(String, String)>,
+    pub rename_from: String,
+    pub on_delete: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldLiteral {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Text(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct StructField {
+    pub attrs: FieldAttrs,
     pub name: FieldKey,
     pub location: Location,
     pub annotation: Annotation,
@@ -83,6 +106,6 @@ impl std::fmt::Display for Struct {
 
 impl PartialEq for StructField {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.annotation == other.annotation
+        self.attrs == other.attrs && self.name == other.name && self.annotation == other.annotation
     }
 }

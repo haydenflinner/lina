@@ -965,12 +965,14 @@ stmt_test!(
         ident!("Foo"),
         vec![
             StructField {
+                attrs: Default::default(),
                 name: FieldKey::Int(0),
                 annotation: Annotation::Kw(TyKw::Int),
                 location: shared::Location::default(),
                 public: false,
             },
             StructField {
+                attrs: Default::default(),
                 name: FieldKey::Int(1),
                 annotation: Annotation::Kw(TyKw::Str),
                 location: shared::Location::default(),
@@ -1417,12 +1419,14 @@ stmt_test!(
         type_params: vec![ident!("A").into(), ident!("B").into()],
         fields: vec![
             StructField {
+                attrs: Default::default(),
                 name: FieldKey::Ident(ident!("first")),
                 annotation: Annotation::Ty(ident!("A")),
                 location: shared::Location::default(),
                 public: false,
             },
             StructField {
+                attrs: Default::default(),
                 name: FieldKey::Ident(ident!("second")),
                 annotation: Annotation::Ty(ident!("B")),
                 location: shared::Location::default(),
@@ -1445,12 +1449,14 @@ stmt_test!(
                 ident!("C"),
                 Member::Struct(vec![
                     StructField {
+                        attrs: Default::default(),
                         name: FieldKey::Ident(ident!("first")),
                         annotation: Annotation::Ty(ident!("T")),
                         location: shared::Location::default(),
                         public: true,
                     },
                     StructField {
+                        attrs: Default::default(),
                         name: FieldKey::Ident(ident!("rest")),
                         annotation: Annotation::Applied(
                             vec![ident!("List")],

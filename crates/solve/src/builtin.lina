@@ -58,7 +58,13 @@ struct FnSig { name: str, page: str, params: [FnParam], ret: str, doc: str, mark
 
 /// One field of a struct, or of an enum variant. A variant written
 /// `Num(float)` has the field names `0`, `1`, ….
-struct StructField { name: str, ty: str }
+enum FieldLiteral { Integer(int), Real(float), Text(str), Boolean(bool) }
+struct FieldAttrs {
+    pk: bool, unique: bool, index: bool, len: int,
+    default_value: FieldLiteral?, comparison: str, bound: FieldLiteral?,
+    ref_table: str, ref_column: str, rename_from: str, on_delete: str,
+}
+struct StructField { name: str, ty: str, attrs: FieldAttrs }
 
 /// One variant of an enum.
 struct EnumVariant { name: str, fields: [StructField] }

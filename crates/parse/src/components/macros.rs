@@ -67,6 +67,7 @@ macro_rules! struc {
             #[allow(unused_mut)]
             let fields = vec![
                 $($crate::item::StructField {
+                        attrs: Default::default(),
                         name: $crate::item::FieldKey::Ident($crate::expr::Ident::synthetic(stringify!($field).to_string())),
                         annotation: $ty,
                         location: shared::Location::default(),
@@ -87,6 +88,7 @@ macro_rules! struc {
             let mut iter = 0;
             $(
                 let field = $crate::item::StructField {
+                    attrs: Default::default(),
                     name: $crate::item::FieldKey::Int(iter),
                     annotation: $kw,
                     location: shared::Location::default(),
@@ -137,6 +139,7 @@ macro_rules! enum_struct {
             #[allow(unused_mut)]
             let fields = vec![
                 $($crate::item::StructField {
+                    attrs: Default::default(),
                     name: $crate::item::FieldKey::Ident($crate::expr::Ident::synthetic(stringify!($field).to_string())),
                     annotation: $ty,
                     location: shared::Location::default(),

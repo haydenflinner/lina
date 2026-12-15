@@ -63,6 +63,7 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 /// A name and its type as written: a parameter, or a field.
 #[derive(Clone)]
 struct Named {
+    attrs: FieldAttrs,
     name: String,
     ty: String,
     /// `x: inout T` -- the param's call convention lends the caller's slot.
@@ -308,6 +309,16 @@ fn quote(text: &str) -> String {
     out
 }
 
+fn literal_data(value: Option<&FieldLiteral>) -> String {
+    match value {
+        None => "null".into(),
+        Some(FieldLiteral::Int(i)) => format!("FieldLiteral::Integer({i})"),
+        Some(FieldLiteral::Float(x)) => format!("FieldLiteral::Real({x:?})"),
+        Some(FieldLiteral::Text(s)) => format!("FieldLiteral::Text({})", quote(s)),
+        Some(FieldLiteral::Bool(b)) => format!("FieldLiteral::Boolean({b})"),
+    }
+}
+
 fn field_value(kind: &str, f: &Named) -> String {
     if kind == "FnParam" {
         format!(
@@ -317,7 +328,16 @@ fn field_value(kind: &str, f: &Named) -> String {
             f.inout,
         )
     } else {
-        format!("{kind} {{ name = {}, ty = {} }}", quote(&f.name), quote(&f.ty))
+        let a = &f.attrs;
+        let (table, column) = a.references.clone().unwrap_or_default();
+        let comparison = a.check.as_ref().map_or("", |(op, _)| op.as_str());
+        let default = literal_data(a.default.as_ref());
+        let bound = literal_data(a.check.as_ref().map(|(_, value)| value));
+        format!(
+            "{kind} {{ name = {}, ty = {}, attrs = FieldAttrs {{ pk = {}, unique = {}, index = {}, len = {}, default_value = {default}, comparison = {}, bound = {bound}, ref_table = {}, ref_column = {}, rename_from = {}, on_delete = {} }} }}",
+            quote(&f.name), quote(&f.ty), a.pk, a.unique, a.index, a.len,
+            quote(comparison), quote(&table), quote(&column), quote(&a.rename_from), quote(&a.on_delete),
+        )
     }
 }
 
@@ -421,6 +441,7 @@ impl<'s> Parser<'s> {
                                     .iter()
                                     .enumerate()
                                     .map(|(i, t)| Named {
+                                        attrs: FieldAttrs::default(),
                                         name: i.to_string(),
                                         ty: t.to_string(),
                                         inout: false,
@@ -483,6 +504,7 @@ impl<'s> Parser<'s> {
             .parameters
             .iter()
             .map(|b| Named {
+                attrs: FieldAttrs::default(),
                 name: b
                     .left
                     .as_ident()
@@ -839,6 +861,7 @@ fn answer(d: &Decls, name: &str, target: Option<&str>, mac: Option<&str>) -> Ans
 
 fn named_field(f: &StructField) -> Named {
     Named {
+        attrs: f.attrs.clone(),
         name: match &f.name {
             FieldKey::Ident(i) => i.lexeme.clone(),
             FieldKey::Int(i) => i.to_string(),

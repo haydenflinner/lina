@@ -11,6 +11,7 @@ use std::{cell::Cell, sync::Arc};
 
 mod datalog;
 mod html;
+mod field_attrs;
 pub(crate) mod macros;
 mod reflect;
 mod style;
@@ -2892,6 +2893,7 @@ impl<'s> Parser<'s> {
                     let annotation = p.annotation();
                     index += 1;
                     StructField {
+                        attrs: Default::default(),
                         name: FieldKey::Int(index - 1),
                         annotation,
                         public,
@@ -2980,7 +2982,7 @@ impl<'s> Parser<'s> {
             } else {
                 self.peek()
             };
-            let is_field = if self.at(TokKind::Pub) {
+            let is_field = self.starts_field_attr() || if self.at(TokKind::Pub) {
                 self.nth(2) == TokKind::Colon
             } else {
                 self.nth(1) == TokKind::Colon
@@ -3090,6 +3092,7 @@ impl<'s> Parser<'s> {
                     });
                 }
                 fields.push(StructField {
+                    attrs: Default::default(),
                     name: FieldKey::Ident(name),
                     annotation,
                     public,
@@ -3114,10 +3117,12 @@ impl<'s> Parser<'s> {
     /// as field names before `:` (`type: str`, `match: bool`).
     fn named_field(&mut self) -> StructField {
         let start = self.next_start();
+        let (attrs, checked) = self.field_attrs();
         let public = self.eat(TokKind::Pub);
         let name = self.require_field_name();
         self.expect(TokKind::Colon);
         let annotation = self.annotation();
+        self.validate_field_attrs(&attrs, checked.as_deref(), &name, &annotation);
         // `x: int = 0` -- a default a literal may leave the field to
         // r[impl lina.struct.field-default]
         if self.eat(TokKind::Equal) {
@@ -3126,6 +3131,7 @@ impl<'s> Parser<'s> {
                 .push((name.lexeme.clone(), annotation.clone(), value, start));
         }
         StructField {
+            attrs,
             name: FieldKey::Ident(name),
             annotation,
             public,
