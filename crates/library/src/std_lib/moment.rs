@@ -6,7 +6,7 @@ use jiff::{
 };
 use macros::{LinaEnum, LinaStruct, native};
 use std::sync::LazyLock;
-use vm::{api::Api, conversion::Raisable};
+use vm::{Secs, api::Api, conversion::Raisable};
 
 // r[impl lina.time.moment]
 /// A point in time. Use Moment::parse, Moment::now or a Unix constructor.
@@ -43,6 +43,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("in_zone", in_zone);
     api.add_method_named("wall_time", wall_time);
     api.add_method_named("shift_ns", shift_ns);
+    api.add_method_named("after", after);
+    api.add_method_named("since", since);
     api.add_method_named("resolve", resolve);
     api.add_method_named("add_days", add_days);
     api.add_method_named("local_iso", local_iso);
@@ -144,6 +146,28 @@ fn wall_time(at: Moment, name: &str) -> Raisable<WallTime> {
 /// Move by an exact count of nanoseconds, independent of civil clock changes.
 #[native]
 fn shift_ns(at: Moment, nanos: i64) -> Raisable<Moment> {
+    shift(at, nanos)
+}
+
+/// Move by a time quantity, rounded to the nearest nanosecond.
+#[native]
+fn after(at: Moment, elapsed: Secs) -> Raisable<Moment> {
+    let ticks = (elapsed.0 * 1e9).round();
+    if !((i64::MIN as f64)..-(i64::MIN as f64)).contains(&ticks) {
+        return Err::<Moment, _>("Duration exceeds the signed nanosecond range").into();
+    }
+    shift(at, ticks as i64)
+}
+
+/// Subtract before converting to seconds to keep adjacent ticks distinct.
+#[native]
+fn since(at: Moment, other: Moment) -> Secs {
+    let seconds = i128::from(at.0) - i128::from(other.0);
+    let fraction = i128::from(at.1) - i128::from(other.1);
+    Secs((seconds * BILLION + fraction) as f64 / 1e9)
+}
+
+fn shift(at: Moment, nanos: i64) -> Raisable<Moment> {
     at.stamp()
         .and_then(|t| {
             Timestamp::from_nanosecond(t.as_nanosecond() + i128::from(nanos))

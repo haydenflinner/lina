@@ -13,27 +13,6 @@ impl Ord for Moment {
     }
 }
 
-impl Moment {
-    /// Move by elapsed time. Round a fractional nanosecond to the nearest tick.
-    fn after(self, elapsed: s) -> Moment! {
-        let ticks = (elapsed.to(1s) * 1000000000.0).round()
-        if !(ticks >= -9223372036854775808.0 && ticks < 9223372036854775808.0) {
-            raise "Duration exceeds the signed nanosecond range"
-        }
-        self.shift_ns(ticks.to_int())?
-    }
-
-    /// The signed duration since another instant, in Lina's time dimension.
-    fn since(self, other: Moment) -> s {
-        let seconds = self.unix_seconds() - other.unix_seconds()
-        let fraction = self.nanosecond() - other.nanosecond()
-        // Combine adjacent ticks as integers before crossing a second boundary.
-        if seconds >= -1 && seconds <= 1 {
-            return (seconds * 1000000000 + fraction) * 0.000000001s
-        }
-        seconds * 1.0s + fraction * 0.000000001s
-    }
-}
 
 impl Show for WallTime {
     fn show(self) -> str { self.local_iso() }
