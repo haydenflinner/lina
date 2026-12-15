@@ -25,8 +25,13 @@ impl Moment {
 
     /// The signed duration since another instant, in Lina's time dimension.
     fn since(self, other: Moment) -> s {
-        (self.unix_seconds() - other.unix_seconds()) * 1.0s +
-            (self.nanosecond() - other.nanosecond()) * 0.000000001s
+        let seconds = self.unix_seconds() - other.unix_seconds()
+        let fraction = self.nanosecond() - other.nanosecond()
+        // Combine adjacent ticks as integers before crossing a second boundary.
+        if seconds >= -1 && seconds <= 1 {
+            return (seconds * 1000000000 + fraction) * 0.000000001s
+        }
+        seconds * 1.0s + fraction * 0.000000001s
     }
 }
 

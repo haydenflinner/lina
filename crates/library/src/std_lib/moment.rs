@@ -6,10 +6,7 @@ use jiff::{
 };
 use macros::{LinaEnum, LinaStruct, native};
 use std::sync::LazyLock;
-use vm::{
-    api::Api,
-    conversion::{LinaType, Raisable},
-};
+use vm::{api::Api, conversion::Raisable};
 
 // r[impl lina.time.moment]
 /// A point in time. Use Moment::parse, Moment::now or a Unix constructor.

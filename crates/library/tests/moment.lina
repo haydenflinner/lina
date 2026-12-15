@@ -16,7 +16,11 @@ check Moment::from_unix_ms(-1)!.iso() == "1969-12-31T23:59:59.999Z"
 check Moment::parse("1970-01-01T05:30:00+05:30")! == origin
 check Moment::parse(tick.iso())! == tick
 check origin.after(-500ms)! == Moment::from_unix_ms(-500)!
-check origin.since(tick).to(1s) ≈ 0.000000001
+check origin.since(tick) == 0.000000001s
+check tick.since(origin) == -0.000000001s
+check origin.after(tick.since(origin))! == tick
+check Moment::from_unix_ms(-1001)!.unix_seconds() == -2
+check Moment::now().unix_seconds() > 0
 
 fn rejects(text: str) -> bool {
     let _parsed = Moment::parse(text) absolve |_invalid| { return true }
