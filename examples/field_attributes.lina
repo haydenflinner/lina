@@ -1,0 +1,18 @@
+// r[verify lina.reflect.field-attributes]
+struct Region { #[pk] #[len(8)] code: str }
+struct Place {
+    #[references(Region.code)] #[on_delete(cascade)] region: str,
+    #[unique] #[index] #[rename_from(label)] #[len(80)] name: str,
+    #[default(-2)] #[check(balance >= -4)] balance: int,
+    #[default(true)] active: bool, plain: float,
+}
+let fields = fields!(Place)
+check fields[0].attrs.ref_table == "Region" && fields[0].attrs.ref_column == "code"
+check fields[0].attrs.on_delete == "cascade"
+check fields[1].attrs.unique && fields[1].attrs.index && fields[1].attrs.len == 80
+check fields[1].attrs.rename_from == "label"
+check fields[2].attrs.comparison == ">="
+check fields[2].attrs.default_value! == FieldLiteral::Integer(-2)
+check fields[2].attrs.bound! == FieldLiteral::Integer(-4)
+check fields[3].attrs.default_value! == FieldLiteral::Boolean(true)
+check fields[4].attrs.default_value == null && !fields[4].attrs.index
