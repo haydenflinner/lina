@@ -38,6 +38,7 @@ impl IntoItem for Struct {}
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FieldAttrs {
     pub pk: bool,
+    pub auto: bool,
     pub unique: bool,
     pub index: bool,
     pub no_index: bool,

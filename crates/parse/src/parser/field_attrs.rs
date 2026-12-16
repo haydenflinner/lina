@@ -7,7 +7,7 @@ impl<'s> Parser<'s> {
             && matches!(
                 self.nth(1),
                 TokKind::Ident(
-                    "tag" | "finite" | "precision" | "pk" | "secret" | "pii" | "no_index" | "unique"
+                    "tag" | "finite" | "precision" | "pk" | "auto" | "secret" | "pii" | "no_index" | "unique"
                         | "index"
                         | "len"
                         | "bytes"
@@ -64,7 +64,7 @@ impl<'s> Parser<'s> {
                 });
             }
             let kind = key.lexeme.as_str();
-            let args = !matches!(kind, "tag" | "finite" | "pk" | "no_index" | "unique" | "index");
+            let args = !matches!(kind, "tag" | "finite" | "pk" | "auto" | "no_index" | "unique" | "index");
             if args {
                 self.expect(TokKind::LeftParenthesis);
             }
@@ -80,6 +80,7 @@ impl<'s> Parser<'s> {
                     }
                 }
                 "pk" => a.pk = true,
+                "auto" => a.auto = true,
                 "tag" => a.tag = true,
                 "unique" => a.unique = true,
                 "index" => a.index = true,
@@ -150,7 +151,9 @@ impl<'s> Parser<'s> {
                     | ("bool", FieldLiteral::Bool(_))
             )
         };
-        let reason = if a.no_index && (a.references.is_none() || a.index) {
+        let reason = if a.auto && (!a.pk || base != "int" || a.default.is_some()) {
+            "auto requires an integer primary key without a default"
+        } else if a.no_index && (a.references.is_none() || a.index) {
             "use no_index only on a reference without an explicit index"
         } else if !a.endian.is_empty()
             && (!matches!(a.endian.as_str(), "le" | "be")
