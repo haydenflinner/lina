@@ -237,7 +237,7 @@ fn incremental_safe(source: &str, prefix: &str) -> bool {
     if suffix_words.iter().any(|w| matches!(*w, "unit" | "infix")) {
         return false;
     }
-    // `check` and `#[tests]` names are content-derived (`<source>`,
+    // `check` and `@tests` names are content-derived (`<source>`,
     // `<source> #2` for repeats), but duplicate numbering is whole-file
     // state. The cached prefix carries its minted-name set into the suffix
     // parse, so they no longer refuse the fast path.
@@ -470,7 +470,7 @@ pub struct Parser<'s> {
     /// already mean — and what a juxtaposed argument parses under, so
     /// `f x y` stays `(f x) y` rather than `f (x y)`.
     juxta: Juxta,
-    /// Inside a `(...)` group (call args, tuples, `#[tests]` lists), where an infix operator
+    /// Inside a `(...)` group (call args, tuples, `@tests` lists), where an infix operator
     /// may bind across a newline.
     group_depth: usize,
     /// Whether a line-leading `+`/`-` may continue the expression just parsed: only in a
@@ -538,10 +538,12 @@ pub struct Parser<'s> {
     /// Top-level statements a declaration synthesized alongside itself
     /// (`opp`'s `impl Opp`), emitted right after it.
     pending: Vec<Stmt>,
-    /// Attributes on functions that are not the parser's own (`#[machine]`):
+    /// Attributes on functions that are not the parser's own (`@machine`):
     /// marks for `fns!` to read. One that no `fns!` call reads by the end
     /// of the source is an unknown attribute (`reflect::unread_marks`).
     pending_marks: Vec<(String, Location)>,
+    ref_keys: HashMap<usize, String>,
+    key_checks: Vec<(Ident, String)>,
     /// A top-level parse keeps its source so it can run a second pass when
     /// a reflection call must see a declaration below it.
     rerun: Option<reflect::Rerun<'s>>,
@@ -791,6 +793,8 @@ impl<'s> Parser<'s> {
             template_notations: lexer.template_notations().clone(),
             pending: Vec::new(),
             pending_marks: Vec::new(),
+            ref_keys: HashMap::new(),
+            key_checks: Vec::new(),
             param_prologue: Vec::new(),
             range_values: true,
             field_defaults: Vec::new(),
@@ -1258,7 +1262,7 @@ impl<'s> Parser<'s> {
             }
 
             TokKind::Module => BlockElement::Stmt(self.module_stmt()),
-            // `check <expr>` -- the literate spelling of a `#[tests]` case. The word stays
+            // `check <expr>` -- the literate spelling of a `@tests` case. The word stays
             // contextual: it only opens a check when a same-line expr follows, so `check(x)`
             // or `check = 5` still parse as ordinary expressions.
             // r[impl check.line]
@@ -1306,7 +1310,7 @@ impl<'s> Parser<'s> {
             }
             // `props { title: str, count: int = 3, msg?: str }` — top-level
             // Svelte component props block (zero-attribute shorthand for
-            // `#[svelte(props)] struct Props { ... }`).
+            // `struct Props @svelte(props) { ... }`).
             TokKind::Ident("props")
                 if self.depth == 0 && self.nth(1) == TokKind::LeftBrace =>
             {
@@ -1344,7 +1348,7 @@ impl<'s> Parser<'s> {
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
             // `value struct Name { … }` — contextual unboxed value struct (also
-            // works under `pub value struct` and `#[value] struct`).
+            // works under `pub value struct` and `@value struct`).
             TokKind::Ident("value") if self.nth(1) == TokKind::Struct => {
                 let item = self.item();
                 self.end_item(&item);
@@ -1447,7 +1451,7 @@ impl<'s> Parser<'s> {
                 self.end_item(&item);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
-            kind if kind.starts_item() && !self.at_exact_literal() && !self.at_atom() => {
+            kind if kind.starts_item() || (kind == TokKind::At && self.nth(1) == TokKind::Ident("tests")) => {
                 let first = self.next;
                 let item = self.item();
                 self.record_decl(&item, first);
@@ -1504,26 +1508,26 @@ impl<'s> Parser<'s> {
     }
 
     fn item(&mut self) -> Item {
-        fn inner(parser: &mut Parser) -> ItemKind {
+        fn inner(parser: &mut Parser, attrs: &mut Vec<Attribute>) -> ItemKind {
             match parser.peek() {
-                TokKind::Fn => parser.function().into(),
-                TokKind::Struct => parser.struct_decl().into(),
-                // `pub class V {…}`/`#[attr] record V {…}` — the bare
+                TokKind::Fn => parser.tagged_function(None, attrs).into(),
+                TokKind::Struct => parser.struct_decl(attrs).into(),
+                // `pub class V {…}`/`@attr record V {…}` — the bare
                 // forms dispatch from `node()`; the wrapped forms reach
                 // the same decl through here.
                 TokKind::Ident("class" | "record") if parser.struct_alias_intro() => {
-                    parser.struct_decl().into()
+                    parser.struct_decl(attrs).into()
                 }
                 TokKind::Pact => parser.pact_decl().into(),
                 TokKind::Ident("type") if parser.type_alias_intro(0) => {
-                    parser.type_alias_decl().into()
+                    parser.type_alias_decl(attrs).into()
                 }
                 TokKind::Enum => {
                     let start = parser.next_start();
-                    parser.enum_decl(start).into()
+                    parser.enum_decl(start, attrs).into()
                 }
-                TokKind::Impl => parser.impl_decl().into(),
-                TokKind::Const => parser.const_decl().into(),
+                TokKind::Impl => parser.impl_decl(attrs).into(),
+                TokKind::Const => parser.const_decl(attrs).into(),
                 TokKind::Use => parser.use_decl().map_or(Poison.into(), Into::into),
                 TokKind::Ident("embed") if parser.embed_intro() => parser.embed_decl().into(),
                 _ => {
@@ -1533,7 +1537,11 @@ impl<'s> Parser<'s> {
             }
         }
         let start = self.next_start();
-        let mut attrs = self.attributes();
+        let mut attrs = if self.at(TokKind::At) && self.nth(1) == TokKind::Ident("tests") {
+            vec![self.attribute()]
+        } else {
+            vec![]
+        };
         let public = self.eat(TokKind::Pub);
         if self.at(TokKind::Ident("async")) && self.nth(1) == TokKind::Fn {
             let async_loc = self.next_location();
@@ -1570,39 +1578,47 @@ impl<'s> Parser<'s> {
         let kind = if has_tests {
             self.tests_list().into()
         } else if self.at(TokKind::Ident("subscript")) {
-            // `#[attr] subscript …` — a subscript only reaches `item`
+            // `@attr subscript …` — a subscript only reaches `item`
             // carrying attributes, which `with_attrs` lands on the fn (or
-            // accessor fns) it lowers to. `#[scans]` marks the generator
+            // accessor fns) it lowers to. `@scans` marks the generator
             // for the loop-call lint (`mimas.lint.loop-call`).
             self.nested(|p| p.subscript_item(public, start))
                 .unwrap_or(Poison.into())
         } else {
-            self.nested(inner).unwrap_or(Poison.into())
+            self.nested(|p| inner(p, &mut attrs)).unwrap_or(Poison.into())
         };
 
         self.validate_attrs(&attrs, &kind, true);
         Item::new(kind, self.location(start), public).with_attrs(attrs)
     }
 
-    /// Zero or more `#[name]` markers sitting immediately before an item.
-    fn attributes(&mut self) -> Vec<Attribute> {
-        let mut attrs = vec![];
-        while self.at(TokKind::Hash) {
-            attrs.push(self.attribute());
-        }
-        attrs
-    }
 
-    /// `#[name]`, or `#[name(arg, …)]` with arguments a mark carries to
+    /// `@name`, or `@name(arg, …)` with arguments a mark carries to
     /// `FnSig.marks`. An argument is an identifier, a string, a number
     /// (`-` allowed) or `true`/`false`.
     // r[impl lina.reflect.mark-args]
     fn attribute(&mut self) -> Attribute {
-        self.bump(TokKind::Hash);
-        self.expect(TokKind::LeftSquare);
+        self.bump(TokKind::At);
         let name = self.require_ident();
         let mut args = vec![];
-        if self.eat(TokKind::LeftParenthesis) {
+        if matches!(name.lexeme.as_str(), "index" | "unique") && self.at(TokKind::LeftParenthesis) {
+            args.push(self.selectors());
+        } else if name.lexeme == "foreign_key" {
+            self.expect(TokKind::LeftParenthesis);
+            args.push(self.selectors());
+            self.expect(TokKind::Arrow);
+            let target = self.require_ident();
+            args.push(target.lexeme.clone());
+            let key = self.selectors();
+            self.key_checks.push((target, key.clone()));
+            args.push(key);
+            if self.eat(TokKind::Comma) {
+                self.expect(TokKind::Ident("on_delete"));
+                self.expect(TokKind::Colon);
+                args.push(self.require_ident().lexeme);
+            }
+            self.expect(TokKind::RightParenthesis);
+        } else if self.eat(TokKind::LeftParenthesis) {
             while !self.at(TokKind::RightParenthesis) && !self.at(TokKind::Eof) {
                 let neg = self.eat(TokKind::Minus);
                 let arg = match self.peek() {
@@ -1613,7 +1629,7 @@ impl<'s> Parser<'s> {
                         break;
                     }
                     TokKind::Ident(id) => id.to_string(),
-                    // `#[consumes(self)]`: the receiver is a valid contract
+                    // `@consumes(self)`: the receiver is a valid contract
                     // name even though it is a keyword in expression position.
                     TokKind::SelfKeyword => "self".to_string(),
                     TokKind::String(s) => crate::lex::unescape_str(s, &['"']),
@@ -1634,8 +1650,29 @@ impl<'s> Parser<'s> {
             }
             self.expect(TokKind::RightParenthesis);
         }
-        self.expect(TokKind::RightSquare);
         Attribute { name, args }
+    }
+
+    fn selectors(&mut self) -> String {
+        self.expect(TokKind::LeftParenthesis);
+        let mut names = vec![];
+        loop {
+            self.expect(TokKind::Dot);
+            let field = self.require_field_name();
+            if names.contains(&field.lexeme) { self.error(self.unexpected_token()); }
+            names.push(field.lexeme);
+            if !self.eat(TokKind::Comma) { break; }
+        }
+        self.expect(TokKind::RightParenthesis);
+        names.join(",")
+    }
+
+    fn tags(&mut self) -> Vec<Attribute> {
+        let mut attrs = vec![];
+        while self.at(TokKind::At) && !self.at_path_literal() {
+            attrs.push(self.attribute());
+        }
+        attrs
     }
 
     fn validate_attrs(&mut self, attrs: &[Attribute], kind: &ItemKind, allow_test: bool) {
@@ -1658,9 +1695,9 @@ impl<'s> Parser<'s> {
                 });
             }
             match attr.name.lexeme.as_str() {
-                // `#[grade(param, "1..1", …)]` is the phase-one exact-use
+                // `@grade(param, "1..1", …)` is the phase-one exact-use
                 // annotation: explicit, local, and intentionally separate
-                // from the lifecycle contract `#[consumes]`.
+                // from the lifecycle contract `@consumes`.
                 // r[impl grade.phase1]
                 "grade" => {
                     if seen_grade {
@@ -1690,7 +1727,7 @@ impl<'s> Parser<'s> {
                     if f.role == FnRole::Method {
                         bad(
                             self,
-                            "`#[grade]` is implemented only for ordinary local functions",
+                            "`@grade` is implemented only for ordinary local functions",
                             "annotate the function item, not one `method` arm",
                         );
                         continue;
@@ -1698,8 +1735,8 @@ impl<'s> Parser<'s> {
                     if attr.args.is_empty() || attr.args.len() % 2 != 0 {
                         bad(
                             self,
-                            "`#[grade]` takes parameter/usage pairs",
-                            "write `#[grade(x, \"1..1\")]`",
+                            "`@grade` takes parameter/usage pairs",
+                            "write `@grade(x, \"1..1\")`",
                         );
                         continue;
                     }
@@ -1725,7 +1762,7 @@ impl<'s> Parser<'s> {
                         if !seen_params.insert(param) {
                             bad(
                                 self,
-                                "`#[grade]` annotates a parameter once",
+                                "`@grade` annotates a parameter once",
                                 "remove the duplicate parameter entry",
                             );
                             continue;
@@ -1741,7 +1778,7 @@ impl<'s> Parser<'s> {
                         if !names_match {
                             bad(
                                 self,
-                                "`#[grade]` names one of the function's own parameters",
+                                "`@grade` names one of the function's own parameters",
                                 "choose a parameter from this signature",
                             );
                         }
@@ -1754,7 +1791,7 @@ impl<'s> Parser<'s> {
                         }
                     }
                 }
-                // `#[consumes(param, …)]` is a resource contract on a user
+                // `@consumes(param, …)` is a resource contract on a user
                 // fn. The checker reads it from the hoisted signature; it is
                 // not a reflection mark.
                 // r[impl lina.consumes.user-fn]
@@ -1786,7 +1823,7 @@ impl<'s> Parser<'s> {
                     if f.role == FnRole::Method {
                         bad(
                             self,
-                            "`#[consumes]` belongs on the `multi fn` it dispatches through",
+                            "`@consumes` belongs on the `multi fn` it dispatches through",
                             "annotate the generic, not one `method` arm",
                         );
                         continue;
@@ -1794,8 +1831,8 @@ impl<'s> Parser<'s> {
                     if attr.args.is_empty() {
                         bad(
                             self,
-                            "`#[consumes]` names the parameters a call consumes",
-                            "write `#[consumes(name)]` with at least one parameter",
+                            "`@consumes` names the parameters a call consumes",
+                            "write `@consumes(name)` with at least one parameter",
                         );
                         continue;
                     }
@@ -1804,7 +1841,7 @@ impl<'s> Parser<'s> {
                         if !seen_args.insert(arg) {
                             bad(
                                 self,
-                                "`#[consumes]` names a parameter once",
+                                "`@consumes` names a parameter once",
                                 "remove the duplicate name",
                             );
                             continue;
@@ -1820,13 +1857,13 @@ impl<'s> Parser<'s> {
                         if !names_match {
                             bad(
                                 self,
-                                "`#[consumes]` names a parameter of this function",
-                                "write `#[consumes(param)]` using a name from the signature",
+                                "`@consumes` names a parameter of this function",
+                                "write `@consumes(param)` using a name from the signature",
                             );
                         }
                     }
                 }
-                // `#[must_use]` mirrors the native annotation: a bare call
+                // `@must_use` mirrors the native annotation: a bare call
                 // statement discarding the result warns.
                 // r[impl lina.consumes.user-must-use]
                 "must_use" => {
@@ -1851,8 +1888,8 @@ impl<'s> Parser<'s> {
                         self.error(Misdirection {
                             src: self.src(),
                             at: attr.name.location.into(),
-                            msg: "`#[value]` only applies to `struct` declarations".into(),
-                            label: "write `value struct Name { ... }` or `#[value] struct Name { ... }`".into(),
+                            msg: "`@value` only applies to `struct` declarations".into(),
+                            label: "write `value struct Name { ... }` or `struct Name @value { ... }`".into(),
                         });
                     }
                 }
@@ -1912,7 +1949,7 @@ impl<'s> Parser<'s> {
                         }),
                     }
                 }
-                // `#[skip_law(name, "why")]` on a pact impl: that law is not
+                // `@skip_law(name, "why")` on a pact impl: that law is not
                 // checked for this impl, and the reason says why
                 // (r[impl lina.pact.law.skip])
                 "skip_law" => {
@@ -1922,12 +1959,12 @@ impl<'s> Parser<'s> {
                         self.error(Misdirection {
                             src: self.src(),
                             at: attr.name.location.into(),
-                            msg: "`#[skip_law]` names one law of the impl's pact and says why".into(),
-                            label: "write `#[skip_law(commutative, \"why this impl breaks it\")]` on a pact impl".into(),
+                            msg: "`@skip_law` names one law of the impl's pact and says why".into(),
+                            label: "write `@skip_law(commutative, \"why this impl breaks it\")` on a pact impl".into(),
                         });
                     }
                 }
-                // `#[scans]` — the fn walks its input collections on
+                // `@scans` — the fn walks its input collections on
                 // purpose: the loop-call lint trusts calls to it and
                 // looped calls inside it (`mimas.lint.loop-call`).
                 "scans" => {
@@ -1939,11 +1976,21 @@ impl<'s> Parser<'s> {
                         });
                     }
                 }
-                // `#[ts(...)]` and `#[svelte(...)]` — target hints read by
+                // `@ts(...)` and `@svelte(...)` — target hints read by
                 // `tsgen` when ejecting Lina to TypeScript or Svelte 5; no-ops
                 // in the Lina VM so the same `.lina` source passes `check`
                 // directly without a second dialect.
                 "ts" | "svelte" => {}
+                "index" | "unique" | "foreign_key" if matches!(kind, ItemKind::Struct(_)) => {
+                    let ItemKind::Struct(s) = kind else { unreachable!() };
+                    let local = attr.args.first().map(String::as_str).unwrap_or("");
+                    if !local.split(',').all(|n| s.fields.iter().any(|f| matches!(&f.name, FieldKey::Ident(i) if i.lexeme == n)))
+                        || (attr.name.lexeme == "foreign_key" && (local.split(',').count() != attr.args[2].split(',').count()
+                            || attr.args.get(3).is_some_and(|s| !matches!(s.as_str(), "cascade" | "restrict" | "set_null")))) {
+                        self.error(Misdirection { src: self.src(), at: attr.name.location.into(),
+                            msg: "invalid key declaration".into(), label: "check field names, arity and delete action".into() });
+                    }
+                }
                 "card" if matches!(kind, ItemKind::Struct(_) | ItemKind::Impl(_)) && attr.args.len() <= 1 => {}
                 // A mark on a function or a method, for `fns!(name)` to
                 // read. It is judged at the end of the source: a mark
@@ -1961,7 +2008,7 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `#[tests] [ expr, expr, ... ]` -- each expression is a check the inspector runs.
+    /// `@tests [ expr, expr, ... ]` -- each expression is a check the inspector runs.
     fn tests_list(&mut self) -> Tests {
         self.expect(TokKind::LeftSquare);
         self.in_group(|p| {
@@ -2368,7 +2415,7 @@ impl<'s> Parser<'s> {
 
     /// A `check` is one line: `check <expr>` — `check f(2) == 3` — becoming one
     /// [TestCase] in a [Tests] item, so `Vm::run_tests` sees it exactly like a
-    /// `#[tests]` entry. `,`/`;` chain more checks on the same line. The
+    /// `@tests` entry. `,`/`;` chain more checks on the same line. The
     /// expression may be a block: `check { let a = 2; a * 3 } == 6`.
     fn check_block(&mut self) -> Tests {
         self.advance();
@@ -2385,7 +2432,7 @@ impl<'s> Parser<'s> {
 
     // r[impl check.block]
     /// `check <expr>` inside a block (a `fn` body, a loop, an `if`, a
-    /// `#[test]` fn): an assertion that runs where it stands, with the
+    /// `@test` fn): an assertion that runs where it stands, with the
     /// block's locals in scope. A failure records itself (`__check_miss`)
     /// and the run goes on. Each check also gets an entry in the run's
     /// check list under its source text, as a top-level check does, whose
@@ -2729,10 +2776,11 @@ impl<'s> Parser<'s> {
         stmt
     }
 
-    fn const_decl(&mut self) -> Const {
+    fn const_decl(&mut self, attrs: &mut Vec<Attribute>) -> Const {
         self.bump(TokKind::Const);
         let left = self.pattern();
         let annotation = self.eat(TokKind::Colon).then(|| self.annotation());
+        attrs.extend(self.tags());
         self.expect(TokKind::Equal);
         let right = self.expr();
         Const {
@@ -2873,11 +2921,12 @@ impl<'s> Parser<'s> {
     /// `struct V {…}` — and its `class`/`record` spellings, which
     /// [Parser::struct_alias_intro] dispatched on. `struct_decl` eats
     /// whichever word opened it.
-    fn struct_decl(&mut self) -> Struct {
+    fn struct_decl(&mut self, attrs: &mut Vec<Attribute>) -> Struct {
         let start = self.next_start();
         self.advance();
         let name = self.require_ident();
         let type_params = self.type_params();
+        attrs.extend(self.tags());
         let outer_defaults = std::mem::take(&mut self.field_defaults);
         let mut items = vec![];
         let fields = if self.eat(TokKind::SemiColon) {
@@ -2982,7 +3031,7 @@ impl<'s> Parser<'s> {
             } else {
                 self.peek()
             };
-            let is_field = self.starts_field_attr() || if self.at(TokKind::Pub) {
+            let is_field = if self.at(TokKind::Pub) {
                 self.nth(2) == TokKind::Colon
             } else {
                 self.nth(1) == TokKind::Colon
@@ -2990,7 +3039,7 @@ impl<'s> Parser<'s> {
             match kind {
                 _ if is_field => {
                     fields.push(self.named_field());
-                    if !self.eat(TokKind::Comma) && !self.at(TokKind::RightBrace) {
+                    if !self.eat(TokKind::Comma) && !self.at(TokKind::RightBrace) && !self.at_line_start() {
                         self.expect(TokKind::Comma);
                     }
                 }
@@ -3002,12 +3051,13 @@ impl<'s> Parser<'s> {
                     self.end_item(&item);
                     items.push(item);
                 }
-                TokKind::Const | TokKind::Fn | TokKind::Hash => {
+                k if matches!(k, TokKind::Const | TokKind::Fn)
+                    || (k == TokKind::At && self.nth(1) == TokKind::Ident("tests")) => {
                     let item = self.item();
                     for attr in item.attrs() {
-                        // r[impl check.test.impl] `#[test]` may sit on a
+                        // r[impl check.test.impl] `@test` may sit on a
                         // self-less member — `validate_attrs` already judged
-                        // it — but a `#[tests]` list is not an impl member
+                        // it — but a `@tests` list is not an impl member
                         // at all.
                         if matches!(attr.name.lexeme.as_str(), "tests") {
                             self.error(TestOnMethod {
@@ -3033,7 +3083,7 @@ impl<'s> Parser<'s> {
                 }
                 _ => {
                     fields.push(self.named_field());
-                    if !self.eat(TokKind::Comma) && !self.at(TokKind::RightBrace) {
+                    if !self.eat(TokKind::Comma) && !self.at(TokKind::RightBrace) && !self.at_line_start() {
                         self.expect(TokKind::Comma);
                     }
                 }
@@ -3060,8 +3110,8 @@ impl<'s> Parser<'s> {
     }
 
     /// `props { name: Type, count: int = 3, msg?: str }` — component props
-    /// declaration, lowering to `#[svelte(props)] struct Props { ... }` with
-    /// automatic `#[ts(optional, field)]` for `field?: T` and `__dflt_Props_*`
+    /// declaration, lowering to `struct Props @svelte(props) { ... }` with
+    /// automatic `@ts(optional, field)` for `field?: T` and `__dflt_Props_*`
     /// for `= default`.
     fn props_item(&mut self, start: usize) -> Item {
         let kw_loc = self.next_location();
@@ -3117,19 +3167,41 @@ impl<'s> Parser<'s> {
     /// as field names before `:` (`type: str`, `match: bool`).
     fn named_field(&mut self) -> StructField {
         let start = self.next_start();
-        let (attrs, checked) = self.field_attrs();
+        let mut default = None;
         let public = self.eat(TokKind::Pub);
         let name = self.require_field_name();
         self.expect(TokKind::Colon);
+        let type_start = self.next;
         let annotation = self.annotation();
-        self.validate_field_attrs(&attrs, checked.as_deref(), &name, &annotation);
+        let mut reference = None;
         // `x: int = 0` -- a default a literal may leave the field to
         // r[impl lina.struct.field-default]
         if self.eat(TokKind::Equal) {
             let value = self.expr();
+            // Reflect constants without evaluating the generated default function.
+            default = match value.kind() {
+                ExprKind::Literal(Literal::Int(i)) => Some(FieldLiteral::Int(*i)),
+                ExprKind::Literal(Literal::Float(x)) => Some(FieldLiteral::Float(*x)),
+                ExprKind::Literal(Literal::String(s)) => Some(FieldLiteral::Text(s.clone())),
+                ExprKind::Literal(Literal::True) => Some(FieldLiteral::Bool(true)),
+                ExprKind::Literal(Literal::False) => Some(FieldLiteral::Bool(false)),
+                ExprKind::Unary(u) if matches!(u.op, UnaryOp::Negative) => match u.right.kind() {
+                    ExprKind::Literal(Literal::Int(i)) => i.checked_neg().map(FieldLiteral::Int),
+                    ExprKind::Literal(Literal::Float(x)) => Some(FieldLiteral::Float(-x)),
+                    _ => None,
+                },
+                _ => None,
+            };
             self.field_defaults
                 .push((name.lexeme.clone(), annotation.clone(), value, start));
         }
+        let (mut attrs, checked) = self.field_attrs();
+        if let Some(table) = annotation.to_string().trim_end_matches('?').strip_prefix("Ref<").and_then(|s| s.strip_suffix('>')) {
+            reference = Some((table.to_owned(), self.ref_keys.remove(&(type_start + 1)).unwrap_or_default()));
+        }
+        attrs.references = reference;
+        attrs.default = default;
+        self.validate_field_attrs(&attrs, checked.as_deref(), &name, &annotation);
         StructField {
             attrs,
             name: FieldKey::Ident(name),
@@ -3402,10 +3474,11 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn enum_decl(&mut self, start: usize) -> Enum {
+    fn enum_decl(&mut self, start: usize, attrs: &mut Vec<Attribute>) -> Enum {
         self.bump(TokKind::Enum);
         let head = self.require_ident();
         let type_params = self.type_params();
+        attrs.extend(self.tags());
         let outer_variants = std::mem::take(&mut self.variant_defaults);
         let (members, glyphs) = if self.expect(TokKind::LeftBrace) {
             self.enum_members()
@@ -3600,6 +3673,7 @@ impl<'s> Parser<'s> {
             });
         }
         let (wheres, ensures) = self.contract_clauses();
+        let tags = self.tags();
         let saved = self.generator_type.replace(element.clone());
         let saved_place = self.generator_place.take();
         let body = self.block();
@@ -3638,7 +3712,7 @@ impl<'s> Parser<'s> {
             )),
             body,
         };
-        Item::new(f.into(), self.location(start), public)
+        Item::new(f.into(), self.location(start), public).with_attrs(tags)
     }
 
     /// A `subscript` reached through `item` — the leading attributes
@@ -3686,11 +3760,11 @@ impl<'s> Parser<'s> {
     fn type_alias_intro(&self, j: usize) -> bool {
         self.nth(j) == TokKind::Ident("type")
             && matches!(self.nth(j + 1), TokKind::Ident(_))
-            && matches!(self.nth(j + 2), TokKind::Equal | TokKind::Less)
+            && matches!(self.nth(j + 2), TokKind::Equal | TokKind::Less | TokKind::At)
     }
 
     /// `type Name<T> = T | #Missing;` (r[impl lina.union.alias]).
-    fn type_alias_decl(&mut self) -> TypeAlias {
+    fn type_alias_decl(&mut self, attrs: &mut Vec<Attribute>) -> TypeAlias {
         let kw = self.advance(); // `type`
         // `item()` itself is one grammar level deep; a real block is deeper.
         if self.depth != 1 {
@@ -3703,6 +3777,7 @@ impl<'s> Parser<'s> {
         }
         let name = self.require_ident();
         let type_params = self.type_params();
+        attrs.extend(self.tags());
         self.expect(TokKind::Equal);
         let annotation = self.annotation();
         self.eat(TokKind::SemiColon);
@@ -3982,7 +4057,7 @@ impl<'s> Parser<'s> {
         )
     }
 
-    fn impl_decl(&mut self) -> Impl {
+    fn impl_decl(&mut self, attrs: &mut Vec<Attribute>) -> Impl {
         self.bump(TokKind::Impl);
         // `impl<T: AbelianGroup> Mul<Stream<T>> for int`: parameters of the
         // impl itself, which its pact arguments and target may name
@@ -4115,6 +4190,7 @@ impl<'s> Parser<'s> {
             None
         };
         let mut items = vec![];
+        attrs.extend(self.tags());
         let mut assoc = vec![];
         // a via impl may carry no braces at all
         if via.is_some() && !self.at(TokKind::LeftBrace) {
@@ -4153,12 +4229,13 @@ impl<'s> Parser<'s> {
                         items.push(self.member_generator_item(public));
                     }
                 }
-                // `#[scans]` may sit on a method: `item` reads the
+                // `@scans` may sit on a method: `item` reads the
                 // attributes and `validate_attrs` judges them.
-                // r[impl check.test.impl] `#[test]` is fine on a self-less
-                // member — it runs as `Type::name`; a `#[tests]` list is
+                // r[impl check.test.impl] `@test` is fine on a self-less
+                // member — it runs as `Type::name`; a `@tests` list is
                 // not a member.
-                TokKind::Const | TokKind::Fn | TokKind::Hash => {
+                k if matches!(k, TokKind::Const | TokKind::Fn)
+                    || (k == TokKind::At && self.nth(1) == TokKind::Ident("tests")) => {
                     let item = self.item();
                     for attr in item.attrs() {
                         if matches!(attr.name.lexeme.as_str(), "tests") {
@@ -4380,20 +4457,25 @@ impl<'s> Parser<'s> {
     /// keyword already consumed, its name prefixed (`notation x` is
     /// `fn __lit_x`).
     fn function_with(&mut self, prefix: Option<&str>) -> Function {
+        self.tagged_function(prefix, &mut vec![])
+    }
+
+    fn tagged_function(&mut self, prefix: Option<&str>, attrs: &mut Vec<Attribute>) -> Function {
         let generator = self.generator_type.take();
         let place = self.generator_place.take();
-        let f = self.ordinary_function_with(prefix);
+        let f = self.ordinary_function_with(prefix, attrs);
         self.generator_type = generator;
         self.generator_place = place;
         f
     }
 
-    fn ordinary_function_with(&mut self, prefix: Option<&str>) -> Function {
+    fn ordinary_function_with(&mut self, prefix: Option<&str>, attrs: &mut Vec<Attribute>) -> Function {
         let start = self.next_start();
         let outer = std::mem::take(&mut self.param_prologue);
         let (name, type_params, parameters, return_type) = self.function_sig(true, prefix);
         let prologue = std::mem::replace(&mut self.param_prologue, outer);
         let (wheres, ensures) = self.contract_clauses();
+        attrs.extend(self.tags());
         let body = if self.at(TokKind::LeftBrace) {
             let shown = match prefix {
                 Some(p) => name.lexeme.strip_prefix(p).unwrap_or(&name.lexeme).to_string(),
@@ -6881,7 +6963,7 @@ impl<'s> Parser<'s> {
                 // `x @up` is the direction word; `x @a/b` — a *spaced*
                 // `@`, the path form hugs only itself — is x applied to
                 // a path literal. `x@a/b` (glued) stays direction+divide.
-                TokKind::At if !fresh_line && !self.spaced_path_ahead() => self.at_suffix(expr),
+                TokKind::At if !fresh_line && !self.starts_field_attr() && !self.spaced_path_ahead() => self.at_suffix(expr),
                 // `x y` — juxtaposition applies: `f x` is `f(x)`, the same
                 // call `f (x)` already was. Same-line only (the `(`/`[`/`!`
                 // rule), atoms only (`f - x` stays subtraction), and never
@@ -8331,7 +8413,22 @@ impl<'s> Parser<'s> {
                     // `List<T>`, `mod::Pair<A, B>`, or `Interval<kW>` (a unit arg -- the
                     // checker knows whether the head is generic or takes a unit)
                     _ if self.at(TokKind::Less) => {
+                        let open = self.next;
                         self.bump(TokKind::Less);
+                        if segments.len() == 1 && segments[0].lexeme == "Ref" && self.nth(1) == TokKind::Comma {
+                            let target = self.require_ident();
+                            self.expect(TokKind::Comma);
+                            let key = if self.at(TokKind::LeftParenthesis) {
+                                self.selectors()
+                            } else {
+                                self.expect(TokKind::Dot);
+                                self.require_field_name().lexeme
+                            };
+                            self.expect(TokKind::Greater);
+                            self.key_checks.push((target.clone(), key.clone()));
+                            self.ref_keys.insert(open, key);
+                            return Annotation::Applied(segments, vec![Annotation::Ty(target)]);
+                        }
                         let args = self.ungrouped(|p| {
                             p.list(TokKind::Greater, TokKind::starts_annotation, |p| {
                                 p.annotation()
@@ -8340,11 +8437,10 @@ impl<'s> Parser<'s> {
                         Annotation::Applied(segments, args)
                     }
                     // `px↕`, `usd@flow`, `wpx↓`: a lone unit followed by its axis
-                    1 if matches!(
+                    1 if (self.at(TokKind::At) && self.glued()) || matches!(
                         self.peek(),
                         TokKind::LeftRightArrow
                             | TokKind::UpDownArrow
-                            | TokKind::At
                             | TokKind::RightArrow
                             | TokKind::LeftArrow
                             | TokKind::UpArrow
@@ -8610,7 +8706,7 @@ impl<'s> Parser<'s> {
                 // A `starts`-accepted token the element left behind
                 // feeds the next iteration forever (`#[` inside call
                 // args was one: `Hash` starts an expr for the `#1.10`
-                // literal but `#[name]` parses nothing). Report it and
+                // literal but `@name` parses nothing). Report it and
                 // step past.
                 if self.next == at {
                     self.error(self.unexpected_token());
@@ -9170,7 +9266,7 @@ impl<'s> Parser<'s> {
     }
 
     /// `#EmptyList`: a `#` glued to a name opens an atom, not an
-    /// attribute (`#[`) or a section comment (`# `) (r[impl lina.atom.literal]).
+    /// section comment (`# `) (r[impl lina.atom.literal]).
     fn at_atom(&self) -> bool {
         self.peek() == TokKind::Hash
             && matches!(self.nth(1), TokKind::Ident(_))

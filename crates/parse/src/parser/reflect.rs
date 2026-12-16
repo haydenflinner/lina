@@ -12,7 +12,7 @@
 //!                         //   ty = "float" }], ret = "float", doc = "Twice a number.", marks = [] }
 //! sig!(double => m)       // m!(double; (x: float) -> float; "Twice a number.")
 //!
-//! fns!(machine)           // [FnSig] of the functions marked `#[machine]`
+//! fns!(machine)           // [FnSig] of the functions marked `@machine`
 //! fns!(machine => m)      // [m!(…), m!(…)], one call for each of them
 //! fns!()                  // every function declared so far
 //!
@@ -45,9 +45,9 @@
 //! as the declarations "ahead", and only then is a missing name an error.
 //! A file whose calls all look upward parses once.
 //!
-//! A mark on a function is an attribute nobody else knows: `#[machine]`.
+//! A mark on a function is an attribute nobody else knows: `@machine`.
 //! It is legal when some `fns!(machine …)` in the program reads it, so a
-//! misspelled `#[tets]` is still an error (see `Parser::unread_marks`).
+//! misspelled `@tets` is still an error (see `Parser::unread_marks`).
 //!
 //! The expansion is source text, lexed and put in place of the call the
 //! way a declared macro's template is. The struct types it names
@@ -80,7 +80,7 @@ struct FnRec {
     params: Vec<Named>,
     ret: String,
     doc: String,
-    /// Each mark's name and its arguments as text: `#[command("f s")]` is
+    /// Each mark's name and its arguments as text: `@command("f s")` is
     /// `("command", ["f s"])`.
     marks: Vec<(String, Vec<String>)>,
     /// The body as parsed. `graph!` lowers it to a dataflow; the other
@@ -282,7 +282,7 @@ pub(super) fn is_builtin(name: &str) -> bool {
     matches!(name, "sig" | "fns" | "fields" | "variants" | "graph" | "columns" | "for_fields")
 }
 
-/// Whether some `fns!` call has read functions marked `#[name]`.
+/// Whether some `fns!` call has read functions marked `@name`.
 pub(super) fn mark_is_read(name: &str) -> bool {
     DECLS.with(|d| {
         let d = d.borrow();
@@ -335,8 +335,8 @@ fn field_value(kind: &str, f: &Named) -> String {
         let magic = literal_data(a.magic.as_ref());
         let bound = literal_data(a.check.as_ref().map(|(_, value)| value));
         format!(
-            "{kind} {{ name = {}, ty = {}, attrs = FieldAttrs {{ pk = {}, unique = {}, index = {}, len = {}, default_value = {default}, comparison = {}, bound = {bound}, ref_table = {}, ref_column = {}, rename_from = {}, on_delete = {}, endian = {}, bytes = {}, bits = {}, skip = {}, len_field = {}, when = {}, magic = {magic} }} }}",
-            quote(&f.name), quote(&f.ty), a.pk, a.unique, a.index, a.len,
+            "{kind} {{ name = {}, ty = {}, attrs = FieldAttrs {{ pk = {}, unique = {}, index = {}, no_index = {}, keys = {}, pii = {}, len = {}, default_value = {default}, comparison = {}, bound = {bound}, ref_table = {}, ref_column = {}, rename_from = {}, on_delete = {}, endian = {}, bytes = {}, bits = {}, skip = {}, len_field = {}, when = {}, magic = {magic} }} }}",
+            quote(&f.name), quote(&f.ty), a.pk, a.unique, a.index, a.no_index, marks_value(&a.keys), list_value("str", a.pii.iter().map(|s| quote(s)).collect()), a.len,
             quote(comparison), quote(&table), quote(&column), quote(&a.rename_from), quote(&a.on_delete),
             quote(&a.endian), a.bytes, a.bits, a.skip, quote(&a.len_field), quote(&a.when),
         )
@@ -352,20 +352,17 @@ fn list_value(elem: &str, items: Vec<String>) -> String {
     }
 }
 
+fn marks_value(marks: &[(String, Vec<String>)]) -> String {
+    let values = marks.iter().map(|(name, args)| {
+        format!("FnMark {{ name = {}, args = {} }}", quote(name),
+            list_value("str", args.iter().map(|a| quote(a)).collect()))
+    }).collect();
+    list_value("FnMark", values)
+}
+
 impl FnRec {
     fn value(&self) -> String {
         let params: Vec<_> = self.params.iter().map(|p| field_value("FnParam", p)).collect();
-        let marks: Vec<_> = self
-            .marks
-            .iter()
-            .map(|(name, args)| {
-                format!(
-                    "FnMark {{ name = {}, args = {} }}",
-                    quote(name),
-                    list_value("str", args.iter().map(|a| quote(a)).collect())
-                )
-            })
-            .collect();
         format!(
             "FnSig {{ name = {}, page = {}, params = {}, ret = {}, doc = {}, marks = {}, writes = __fn_writes({}) }}",
             quote(&self.name),
@@ -373,7 +370,7 @@ impl FnRec {
             list_value("FnParam", params),
             quote(&self.ret),
             quote(&self.doc),
-            list_value("FnMark", marks),
+            marks_value(&self.marks),
             if self.page.is_empty() {
                 self.name.clone()
             } else {
@@ -423,7 +420,14 @@ impl<'s> Parser<'s> {
                 self.record_impl_members(i);
             }
             ItemKind::Struct(s) => {
-                let fields = s.fields.iter().map(named_field).collect();
+                let mut fields: Vec<_> = s.fields.iter().map(named_field).collect();
+                if let Some(first) = fields.first_mut() {
+                    for a in item.attrs() {
+                        if matches!(a.name.lexeme.as_str(), "index" | "unique" | "foreign_key") {
+                            first.attrs.keys.push((a.name.lexeme.clone(), a.args.clone()));
+                        }
+                    }
+                }
                 let name = s.name.lexeme.clone();
                 DECLS.with(|d| {
                     let structs = &mut d.borrow_mut().structs;
@@ -563,6 +567,17 @@ impl<'s> Parser<'s> {
     /// once the whole source is parsed.
     // r[impl lina.reflect.mark]
     pub(super) fn unread_marks(&mut self) {
+        for (table, key) in std::mem::take(&mut self.key_checks) {
+            let valid = DECLS.with(|d| d.borrow().find_struct(&table.lexeme).is_some_and(|fields| {
+                let pk = fields.iter().filter(|f| f.attrs.pk).map(|f| f.name.as_str()).collect::<Vec<_>>().join(",");
+                key == pk || fields.iter().any(|f| (f.attrs.unique && key == f.name)
+                    || f.attrs.keys.iter().any(|(tag, args)| tag == "unique" && args.first() == Some(&key)))
+            }));
+            if !valid {
+                self.error(Misdirection { src: self.src(), at: table.location.into(),
+                    msg: "invalid reference target".into(), label: format!("{key} must be a primary or unique key") });
+            }
+        }
         for (name, at) in std::mem::take(&mut self.pending_marks) {
             if !mark_is_read(&name) {
                 self.error(UnknownAttribute {
@@ -844,7 +859,17 @@ fn answer(d: &Decls, name: &str, target: Option<&str>, mac: Option<&str>) -> Ans
                 ),
                 None => list_value(
                     "StructField",
-                    fields.iter().map(|f| field_value("StructField", f)).collect(),
+                    fields.iter().map(|f| {
+                        let mut resolved = f.clone();
+                        if let Some((table, key)) = &mut resolved.attrs.references {
+                            if key.is_empty() {
+                                if let Some(parent) = d.find_struct(table) {
+                                    *key = parent.iter().filter(|p| p.attrs.pk).map(|p| p.name.as_str()).collect::<Vec<_>>().join(",");
+                                }
+                            }
+                        }
+                        field_value("StructField", &resolved)
+                    }).collect(),
                 ),
             })
         }

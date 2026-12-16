@@ -50,7 +50,7 @@ impl Pact {
 #[derive(Debug, PartialEq, Clone)]
 pub struct Law {
     /// `check associative |a, b, c| …`: the law's name, which an impl's
-    /// `#[skip_law(associative, "why")]` names (`mimas.pact.law.skip`).
+    /// `@skip_law(associative, "why")` names (`mimas.pact.law.skip`).
     pub name: Option<String>,
     pub text: String,
     /// The closure's body as written: each impl's law check runs a copy of

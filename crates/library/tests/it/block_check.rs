@@ -1,5 +1,5 @@
 //! `check` inside a block: a `fn` body, a loop, an `if`, a closure, a
-//! `#[test]` fn. Each runs where it stands with the block's locals in
+//! `@test` fn. Each runs where it stands with the block's locals in
 //! scope, does not stop the run when it fails, and has its own entry in
 //! the check list under its source text.
 
@@ -18,7 +18,7 @@ fn find<'a>(results: &'a [vm::TestResult], name: &str) -> &'a vm::TestResult {
 // r[verify check.block]
 #[test]
 fn a_check_in_a_test_fn_passes() {
-    let results = run("#[test]\nfn t() { let v = 2; check v == 2 }\n");
+    let results = run("fn t() @test { let v = 2; check v == 2 }\n");
     assert_eq!(results.len(), 2, "{results:?}");
     assert!(results.iter().all(|r| r.passed()), "{results:?}");
 }
@@ -26,7 +26,7 @@ fn a_check_in_a_test_fn_passes() {
 // r[verify check.block]
 #[test]
 fn a_failing_check_in_a_test_fn_fails_the_test_and_names_it() {
-    let results = run("#[test]\nfn t() { let v = 2; check v == 3 }\n");
+    let results = run("fn t() @test { let v = 2; check v == 3 }\n");
     let t = find(&results, "t");
     let err = t.error.as_deref().expect("t fails");
     assert!(err.contains("in t:") && err.contains("2 == 3"), "{err}");
@@ -86,7 +86,7 @@ fn a_semicolon_ends_a_block_check() {
 // r[verify check.block]
 #[test]
 fn checks_in_closures_and_notations() {
-    let src = "notation word(s: str) -> int { s.len() }\ncheck word\"abc\" == 3\n#[test]\nfn t() { check word\"ab\" == 2 }\nlet xs = [1, 2, 3].map(|v| { check v < 3; v * 10 })\n";
+    let src = "notation word(s: str) -> int { s.len() }\ncheck word\"abc\" == 3\nfn t() @test { check word\"ab\" == 2 }\nlet xs = [1, 2, 3].map(|v| { check v < 3; v * 10 })\n";
     let results = run(src);
     assert!(find(&results, "word\"abc\" == 3").passed(), "{results:?}");
     assert!(find(&results, "t").passed(), "{results:?}");

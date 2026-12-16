@@ -44,13 +44,13 @@ opp StartEnd { Start "⇤", End "⇥" }
 /// One parameter of a function.
 struct FnParam { name: str, ty: str, inout: bool }
 
-/// A mark on a function: `#[machine]` is `FnMark { name = "machine",
-/// args = [] }`, and `#[command("f s", "tidy")]` carries its arguments as
+/// A mark on a function: `@machine` is `FnMark { name = "machine",
+/// args = [] }`, and `@command("f s", "tidy")` carries its arguments as
 /// text, `args = ["f s", "tidy"]`.
 struct FnMark { name: str, args: [str] }
 
 /// A function as data: its name, its parameters, its return type, its
-/// doc comment on one line, and the marks (`#[machine]`) it carries.
+/// doc comment on one line, and the marks (`@machine`) it carries.
 /// `page` is the `//# page:` region it is declared in, `""` for the
 /// page's own text. `writes` is the derived write set: the param paths a call may
 /// mutate, like `w.tour.step` or `xs` for a whole binding.
@@ -60,7 +60,7 @@ struct FnSig { name: str, page: str, params: [FnParam], ret: str, doc: str, mark
 /// `Num(float)` has the field names `0`, `1`, ….
 enum FieldLiteral { Integer(int), Real(float), Text(str), Boolean(bool) }
 struct FieldAttrs {
-    pk: bool, unique: bool, index: bool, len: int,
+    pk: bool, unique: bool, index: bool, no_index: bool, keys: [FnMark], pii: [str], len: int,
     default_value: FieldLiteral?, comparison: str, bound: FieldLiteral?,
     ref_table: str, ref_column: str, rename_from: str, on_delete: str,
     endian: str, bytes: int, bits: int, skip: int,

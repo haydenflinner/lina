@@ -1,7 +1,7 @@
 //! Phase-2 quantitative usage-grade checker (Granule graded types + destructive moves).
 //!
 //! Grades live directly in [`shared::Ty::Graded`] and [`shared::FnParam::grade`]
-//! (via `T use 1`, `T use 0..1`, `T use linear`, `T use affine`, or `#[grade(x, "lo..hi")]`).
+//! (via `T use 1`, `T use 0..1`, `T use linear`, `T use affine`, or `@grade(x, "lo..hi")`).
 //!
 //! Semantics enforced:
 //! - Interval semiring `(lo..hi)` over `N ∪ {∞}`: sequential composition adds,
@@ -110,7 +110,7 @@ struct TrackedBinding {
 }
 
 /// Function-level grade signatures harvested across all ASTs (from both
-/// `Ty::Graded` annotations and `#[grade(param, "lo..hi")]` attributes).
+/// `Ty::Graded` annotations and `@grade(param, "lo..hi")` attributes).
 #[derive(Default)]
 struct FnGradeTable {
     params: FxHashMap<DecId, Vec<Option<UsageGrade>>>,

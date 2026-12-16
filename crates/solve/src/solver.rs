@@ -213,8 +213,8 @@ pub(crate) struct ProbeSnapshot {
     len_checks: FxIndexMap<NodeId, Vec<Option<usize>>>,
 }
 
-/// Resource contract a user function declared with `#[consumes]` /
-/// `#[must_use]`. Unlike native signatures this is indexed by the callee's
+/// Resource contract a user function declared with `@consumes` /
+/// `@must_use`. Unlike native signatures this is indexed by the callee's
 /// dec: it crosses source-level function boundaries, while remaining opt-in.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UserFnGrades {
@@ -682,7 +682,7 @@ pub struct Solver {
     /// reach the lent path -- `f(&w.tour, w)` is legal when `w`'s slot
     /// only reads. r[impl lina.inout.exclusive]
     pub(crate) deferred_inout: Vec<DeferredInout>,
-    /// User fns carrying `#[consumes]` / `#[must_use]`, callee dec → contract.
+    /// User fns carrying `@consumes` / `@must_use`, callee dec → contract.
     /// Filled while signatures hoist; the grades pass enforces it at calls.
     pub(crate) user_fn_grades: FxHashMap<DecId, UserFnGrades>,
     /// The grades pass's derived write sets: fn dec -> (param position,
@@ -7359,12 +7359,12 @@ pub(crate) struct NativeFnSig {
     /// The native's declared effect footprint (`#[effects(...)]`), read by the grades
     /// pass. `None` = unannotated: inference treats the call as `Fx::unknown()`.
     pub effects: Option<shared::Fx>,
-    /// Parallel to `params` (`#[consumes]`): passing a binding to a true slot
+    /// Parallel to `params` (`@consumes`): passing a binding to a true slot
     /// consumes it -- the grades pass kills the `DecId` at the call site.
     pub consumes: Vec<bool>,
-    /// `#[consumes(self)]` on a method -- the receiver binding is consumed.
+    /// `@consumes(self)` on a method -- the receiver binding is consumed.
     pub consumes_recv: bool,
-    /// `#[must_use]` -- the grades pass warns on a discarded result.
+    /// `@must_use` -- the grades pass warns on a discarded result.
     pub must_use: bool,
     /// A field constructor — `Some(map)` where `map[i]` is the parameter supplying the
     /// receiver's field `i` (declared order), so a `T::f(const…)` call reduces to

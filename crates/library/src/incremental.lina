@@ -154,8 +154,7 @@ fn zflat_map<A, B>(t: Tally<A>, f: (A) -> [B]) -> Tally<B> {
 struct ZMap<A, B> { f: (A) -> B }
 fn zmap_op<A, B>(f: (A) -> B) -> ZMap<A, B> { ZMap { f } }
 impl ZMap {
-    #[scans]
-    fn step(self, c: Tally<A>) -> Tally<B> {
+    fn step(self, c: Tally<A>) -> Tally<B> @scans {
         let out: Tally<B> = tally([]);
         for p in c.pairs() { out.put(self.f(p.0), p.1); }
         out
@@ -171,8 +170,7 @@ impl ZMap {
 struct ZFilter<A> { keep: (A) -> bool }
 fn zfilter_op<A>(keep: (A) -> bool) -> ZFilter<A> { ZFilter { keep } }
 impl ZFilter {
-    #[scans]
-    fn step(self, c: Tally<A>) -> Tally<A> {
+    fn step(self, c: Tally<A>) -> Tally<A> @scans {
         let out: Tally<A> = tally([]);
         for p in c.pairs() { if self.keep(p.0) { out.put(p.0, p.1); } }
         out
@@ -188,8 +186,7 @@ impl ZFilter {
 struct ZFlatMap<A, B> { f: (A) -> [B] }
 fn zflat_map_op<A, B>(f: (A) -> [B]) -> ZFlatMap<A, B> { ZFlatMap { f } }
 impl ZFlatMap {
-    #[scans]
-    fn step(self, c: Tally<A>) -> Tally<B> {
+    fn step(self, c: Tally<A>) -> Tally<B> @scans {
         let out: Tally<B> = tally([]);
         for p in c.pairs() { for y in self.f(p.0) { out.put(y, p.1); } }
         out
@@ -243,8 +240,7 @@ fn zjoin_op<A, B, K, C>(ka: (A) -> K, kb: (B) -> K, both: (A, B) -> C) -> ZJoin<
 
 impl ZJoin {
     /// The change of the join for the changes `da` and `db`.
-    #[scans]
-    fn step(self, da: Tally<A>, db: Tally<B>) -> Tally<C> {
+    fn step(self, da: Tally<A>, db: Tally<B>) -> Tally<C> @scans {
         let out: Tally<C> = tally([]);
         // Δa ⋈ (B + Δb): the left change against the right as it will be.
         let db_by: {K: Tally<B>} = {:};
@@ -306,8 +302,7 @@ struct ZDistinct<A> { acc: Tally<A> }
 fn zdistinct_op<A>() -> ZDistinct<A> { ZDistinct { acc: tally([]) } }
 
 impl ZDistinct {
-    #[scans]
-    fn step(self, c: Tally<A>) -> Tally<A> {
+    fn step(self, c: Tally<A>) -> Tally<A> @scans {
         let out: Tally<A> = tally([]);
         for p in c.pairs() {
             let before = self.acc.weight(p.0);
@@ -369,8 +364,7 @@ fn zgroup_sum_op<A, K>(key: (A) -> K, val: (A) -> int) -> ZGroupSum<A, K> {
 }
 
 impl ZGroupSum {
-    #[scans]
-    fn step(self, c: Tally<A>) -> Tally<(K, int)> {
+    fn step(self, c: Tally<A>) -> Tally<(K, int)> @scans {
         // The groups this change touches, with their rows before the step.
         let touched: {K: K} = {:};
         let old_sum: {K: int} = {:};
@@ -492,8 +486,7 @@ impl ZFixpoint {
     }
 
     /// The change of the fixpoint for the change `di` of the input.
-    #[scans]
-    fn step(self, di: Tally<I>) -> Tally<R> {
+    fn step(self, di: Tally<I>) -> Tally<R> @scans {
         let d: Tally<R> = tally([]);
         let i = 0;
         while true {

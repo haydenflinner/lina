@@ -5,7 +5,7 @@ use crate::{
     item::{IntoItem, ItemKind},
 };
 
-/// One expression in a `#[tests]` list. Compiled as a 0-arg body the inspector runs; the name
+/// One expression in a `@tests` list. Compiled as a 0-arg body the inspector runs; the name
 /// is the source snippet so failures read as the check that failed.
 #[derive(Debug, Clone)]
 pub struct TestCase {
@@ -20,7 +20,7 @@ impl PartialEq for TestCase {
     }
 }
 
-/// A `#[tests] [ expr, expr, ... ]` item. The inspector evaluates each expression; `false` or a
+/// A `@tests [ expr, expr, ... ]` item. The inspector evaluates each expression; `false` or a
 /// panic is a failure.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Tests {

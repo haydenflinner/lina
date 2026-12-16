@@ -28,7 +28,7 @@ pub struct Ir {
     pub bodies: IdVec<BodyId, Body>,
     pub str_interner: StrInterner,
     pub item_bodies: HashMap<DecId, BodyId>,
-    /// Names of functions marked `#[test]`, in source order -- the inspector (and anything else
+    /// Names of functions marked `@test`, in source order -- the inspector (and anything else
     /// that wants to run tests) looks these up in `Program::items` after compile.
     pub tests: Vec<String>,
     pub closure_bodies: HashMap<BodyId, NodeId>,
@@ -47,7 +47,7 @@ pub struct Ir {
     /// `tail_recurse`). Non-zero suppresses top-level/test `echo` calls so
     /// inlining preserves closure echo semantics identically.
     pub(crate) inlined_depth: u32,
-    /// Bodies holding a test case (`check` lines, `#[tests]` exprs, `#[test]` fns): their
+    /// Bodies holding a test case (`check` lines, `@tests` exprs, `@test` fns): their
     /// statements echo at any depth, so a host that re-runs a failing check with `Echoes`
     /// on gets the tape of what it computed. The calls cost one no-op native entry while
     /// recording stays off. r[impl check.tape]

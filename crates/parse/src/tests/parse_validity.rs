@@ -168,22 +168,22 @@ test_fail!(
 test_ok!(fn_with_body_ok, "fn foo() {}", "fn foo() -> int { 0 }");
 test_fail!(missing_fn_body_toplevel, "fn foo();", "fn foo() -> int;");
 
-// `#[test]` attributes
+// `@test` attributes
 test_ok!(
     test_attribute_ok,
-    "#[test] fn foo() {}",
-    "#[test]\nfn foo() {}",
-    "#[test] pub fn foo() {}"
+    "fn foo() @test {}",
+    "fn foo() @test {}",
+    "pub fn foo() @test {}"
 );
 test_fail!(
     test_attribute_rejected,
-    "#[test] fn foo(x: int) {}",
-    "#[test] fn foo(self) {}",
-    "#[test] struct Foo {}",
-    "#[test] const X = 1;",
-    "#[unknown] fn foo() {}",
-    "#[test] #[test] fn foo() {}",
-    "impl Foo { #[test] fn foo(self) {} }"
+    "fn foo(x: int) @test {}",
+    "fn foo(self) @test {}",
+    "struct Foo @test {}",
+    "@test const X = 1;",
+    "fn foo() @unknown {}",
+    "fn foo() @test @test {}",
+    "impl Foo { fn foo(self) @test {} }"
 );
 
 // `assert!(expr)` -- parse-time rewrite; empty / extra args are rejected
@@ -204,38 +204,38 @@ test_fail!(
     "assert!(1, 2, 3);"
 );
 
-// `#[tests] [ expr, ... ]`
+// `@tests [ expr, ... ]`
 test_ok!(
     tests_list_ok,
-    "#[tests] [ true ]",
-    "#[tests] [ true, false ]",
-    "#[tests] [\n    1 == 1,\n    2 == 2,\n]",
-    "#[tests] [ true, ]"
+    "@tests [ true ]",
+    "@tests [ true, false ]",
+    "@tests [\n    1 == 1,\n    2 == 2,\n]",
+    "@tests [ true, ]"
 );
 test_fail!(
     tests_list_rejected,
-    "#[tests] []",
-    "#[tests] fn foo() {}",
-    "#[tests] struct Foo {}",
-    "pub #[tests] [ true ]",
-    "#[tests] pub [ true ]",
-    "#[test] [ true ]",
-    "#[tests] #[tests] [ true ]"
+    "@tests []",
+    "@tests fn foo() {}",
+    "@tests struct Foo {}",
+    "pub @tests [ true ]",
+    "@tests pub [ true ]",
+    "@test [ true ]",
+    "@tests @tests [ true ]"
 );
 
 #[test]
 fn tests_list_keeps_expressions() {
-    let lexer = crate::lex::Lexer::new("#[tests] [ 1 == 2, true ]", 0, "test".into());
+    let lexer = crate::lex::Lexer::new("@tests [ 1 == 2, true ]", 0, "test".into());
     let ast = crate::Parser::new(lexer).try_into_ast().unwrap();
     assert_eq!(super::utils::file_stmts(&ast).len(), 1);
     let text = super::utils::file_stmts(&ast)[0].to_string();
-    assert!(text.contains("#[tests]"), "{text}");
+    assert!(text.contains("@tests"), "{text}");
     assert!(text.contains("1 == 2"), "{text}");
     assert!(text.contains("true"), "{text}");
     assert!(!text.contains("panic"), "{text}");
 }
 
-// `check <expr>` lines -- the literate spelling of a `#[tests]` case
+// `check <expr>` lines -- the literate spelling of a `@tests` case
 test_ok!(
     // r[verify check.line]
     checks_ok,
@@ -294,7 +294,7 @@ fn check_item(source: &str) -> crate::Tests {
 
 #[test]
 fn check_line_is_ordinary_equality() {
-    // each `check` line is its own `#[tests]` item, named by its expr snippet
+    // each `check` line is its own `@tests` item, named by its expr snippet
     let lexer = crate::lex::Lexer::new(
         "check square(0) == 0\ncheck square(4) == 16\n",
         0,
@@ -387,10 +387,10 @@ fn same_source_checks_mint_distinct_names() {
         })
         .collect();
     assert_eq!(names, ["f()", "f() #2"]);
-    // a `#[tests]` list draws from the same table, so the two spellings
+    // a `@tests` list draws from the same table, so the two spellings
     // can't mint each other's names either
     let lexer =
-        crate::lex::Lexer::new("check f()\n#[tests] [f(), f()]\n", 0, "test".into());
+        crate::lex::Lexer::new("check f()\n@tests [f(), f()]\n", 0, "test".into());
     let ast = crate::Parser::new(lexer).try_into_ast().unwrap();
     let names: Vec<String> = super::utils::file_stmts(&ast)
         .iter()
@@ -1000,16 +1000,16 @@ fn for_fields_prefixes_recover_without_panicking() {
     }
 }
 
-// `#[scans]` on a method: the loop-call lint flags methods too, so the
+// `@scans` on a method: the loop-call lint flags methods too, so the
 // mark that answers it must be writable there
 test_ok!(
     scans_on_an_impl_method,
-    "impl S {\n    #[scans]\n    fn f(self) -> int { self.a }\n}",
-    "impl S {\n    #[scans]\n    pub fn f(self) -> int { self.a }\n}"
+    "impl S {\n    fn f(self) -> int @scans { self.a }\n}",
+    "impl S {\n    pub fn f(self) -> int @scans { self.a }\n}"
 );
 test_fail!(
     an_unknown_attribute_on_a_method_still_fails,
-    "impl S {\n    #[nope]\n    fn f(self) -> int { 1 }\n}"
+    "impl S {\n    fn f(self) -> int @nope { 1 }\n}"
 );
 
 // `impl<T: B> P<…> for X`: an impl's own type parameters

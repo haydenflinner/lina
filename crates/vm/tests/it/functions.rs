@@ -147,11 +147,9 @@ fn host_passes_typed_args() {
 #[test]
 fn test_attribute_runs_on_compile() {
     const SOURCE: &str = "
-        #[test]
-        fn it_works() {}
+        fn it_works() @test {}
 
-        #[test]
-        fn it_fails() {
+        fn it_fails() @test {
             let x: int? = null;
             x!;
         }
@@ -169,7 +167,7 @@ fn test_attribute_runs_on_compile() {
 
 #[test]
 fn test_attribute_is_rejected_on_parameterized_fn() {
-    vm_test_utils::assert_fails("#[test] fn foo(x: int) {}");
+    vm_test_utils::assert_fails("fn foo(x: int) @test {}");
 }
 
 // r[verify check.test.impl]
@@ -179,10 +177,8 @@ fn test_attribute_runs_on_impl_member() {
         struct C { base: int }
         impl C {
             fn fetch(self) -> int { self.base }
-            #[test]
-            fn fetch_works() {}
-            #[test]
-            fn fetch_fails() {
+            fn fetch_works() @test {}
+            fn fetch_fails() @test {
                 let x: int? = null;
                 x!;
             }
@@ -203,8 +199,7 @@ fn test_attribute_on_struct_body_member_runs() {
     const SOURCE: &str = "
         struct C {
             base: int,
-            #[test]
-            fn in_body() {}
+            fn in_body() @test {}
         }
     ";
     let mut vm = vm::Vm::compile(SOURCE, |_| {}).unwrap();

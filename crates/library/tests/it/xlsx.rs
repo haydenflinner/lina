@@ -2,7 +2,7 @@
 //! See `crates/library/src/std_lib/xlsx.rs`.
 //!
 //! Like `darkly.rs`'s tests, the paths only exist at test run time (a real fixture on disk
-//! plus fresh temp files per test), so these are plain `#[test]` fns driving
+//! plus fresh temp files per test), so these are plain `@test` fns driving
 //! `test_runner::render`/`render_display`/`try_execute` directly.
 #![cfg(feature = "xlsx")]
 

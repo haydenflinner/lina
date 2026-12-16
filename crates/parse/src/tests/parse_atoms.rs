@@ -1,5 +1,5 @@
 //! `#Name` atoms: the literal, its payloads, its arms, and the `#` forms
-//! that stay what they were (`# ` section comments, `#[attr]`, `#1.10`).
+//! that stay what they were (`# ` section comments, `@attr`, `#1.10`).
 
 use crate::{Ast, ExprKind, StmtKind, components::PatKind, expr::AtomPayload};
 
@@ -92,7 +92,7 @@ fn atom_arms() {
 fn section_comment_attribute_and_exact_literal_unchanged() {
     let ast = parse("# a section\n## a sub-section\nlet a = 1;");
     assert_eq!(ast.own_stmts().len(), 1);
-    let ast = parse("#[test]\nfn t() {}");
+    let ast = parse("fn t() @test {}");
     let StmtKind::Item(item) = ast.own_stmts()[0].kind() else { panic!("not an item") };
     assert_eq!(item.attrs()[0].name.lexeme, "test");
     let e = let_value("let d = #1.10;");

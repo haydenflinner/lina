@@ -569,6 +569,7 @@ enum Cls {
 /// cell from the second on (`Cells` lists every cell's first token).
 enum Anchor {
     One(usize),
+    Field { ty: usize, tag: Option<usize>, end: usize },
     Cells(Vec<usize>),
 }
 
@@ -1302,6 +1303,32 @@ impl<'s> Fmt<'s> {
                         pads.push((*t, pad));
                     }
                 }
+                // r[impl lina.fmt.struct-tags]
+                Anchor::Field { .. } => {
+                    let mut types = 0;
+                    let mut width = 0;
+                    for a in group {
+                        let Anchor::Field { ty, end, .. } = *a else { unreachable!() };
+                        types = types.max(pos[ty].1);
+                        let t = &self.toks[end];
+                        if pos[end].0 != pos[ty].0 { return false; }
+                        width = width.max(pos[end].1 - pos[ty].1 + self.src[t.start..t.end].chars().count());
+                    }
+                    if types > MAX_ALIGN_COL { return false; }
+                    for a in group {
+                        let Anchor::Field { ty, tag, .. } = *a else { unreachable!() };
+                        let pad = types + 1 - pos[ty].1;
+                        if pad > MAX_ALIGN_PAD { return false; }
+                        pads.push((ty, pad));
+                        if let Some(i) = tag {
+                            if pos[i].0 != pos[ty].0 { return false; }
+                            let Some(gap) = (width + 2).checked_sub(pos[i].1 - pos[ty].1) else { return false };
+                            if types + width < MAX_ALIGN_COL && gap <= MAX_ALIGN_PAD {
+                                pads.push((i, gap));
+                            }
+                        }
+                    }
+                }
                 Anchor::Cells(first_cells) => {
                     // each column's target chains off the previous one's:
                     // cell k's start is `prev_target + dist`, `dist` the
@@ -1369,7 +1396,17 @@ impl<'s> Fmt<'s> {
             && self.kind(sigs[1]) == TokKind::Colon
             && self.depth[sigs[1]] == d0
         {
-            return Some((Cls::Colon, Anchor::One(sigs[2])));
+            let ty = sigs[2];
+            // A compact row with several fields has no single tag column.
+            if sigs[3..].iter().any(|&i| self.depth[i] == d0 && self.kind(i) == TokKind::Colon) {
+                return None;
+            }
+            let tag = sigs[3..].iter().copied().find(|&i| self.depth[i] == d0
+                && self.kind(i) == TokKind::At && self.gap_bytes(i) > 0);
+            let mut end = tag.map_or(*sigs.last()?, |i| self.sig_prev[i]);
+            if self.kind(end) == TokKind::Comma { end = self.sig_prev[end]; }
+            if end < ty { return None; }
+            return Some((Cls::Colon, Anchor::Field { ty, tag, end }));
         }
         // `P => v` arms pivot on `=>`
         if let Some(&t) = sigs
@@ -1597,6 +1634,9 @@ impl<'s> Fmt<'s> {
             return if self.tight_brace[i - 1] { "" } else { " " }.into();
         }
         // tight-before ( `)`, `]`, `,`, `;`, `:` )
+        if pk == TokKind::Comma && ck == TokKind::Dot {
+            return " ".into();
+        }
         if tight_before(ck) {
             return String::new();
         }
@@ -1812,6 +1852,50 @@ mod tests {
 
     fn unchanged(src: &str) {
         assert_eq!(fmt(src), src, "expected {src:?} to be canonical");
+    }
+
+    // r[verify lina.fmt.struct-tags]
+    #[test]
+    fn struct_tags() {
+        let wide = "struct Ledger {
+    id: int @pk // stable
+    owner: Ref<AnAccountWithAnEspeciallyLongDescriptiveName> @no_index
+
+    entries: [
+        int
+    ]
+}";
+        let once = fmt(wide);
+        assert_eq!(fmt(&once), once);
+        assert!(once.contains("@pk // stable") && once.contains("> @no_index"));
+        assert!(once.lines().all(|line| line.trim_end() == line));
+        unchanged("struct Question @index(.pub_date) {
+    id:            int    @pk
+    question_text: str    @unique @len(200)
+    pub_date:      Moment
+}
+");
+        unchanged("struct Parent @unique(.a, .b) { a: int, b: int }
+struct Row {
+    /// A unique pair.
+    parent: Ref<Parent, (.a, .b)> @no_index
+    x:      int                   @pk
+}
+");
+        let src = "struct Choice {\nid:int @pk\nquestion:Ref<Question> @on_delete(cascade)\nchoice_text:str @len(200)\nvotes:int = 0 @check(votes >= 0)\n\n// details\nx:int @unique // key\nlong:str\n}";
+        let expected = "struct Choice {
+    id:          int           @pk
+    question:    Ref<Question> @on_delete(cascade)
+    choice_text: str           @len(200)
+    votes:       int = 0       @check(votes >= 0)
+
+    // details
+    x:    int @unique // key
+    long: str
+}
+";
+        assert_eq!(fmt(src), expected);
+        unchanged(expected);
     }
 
     // r[verify lina.dict.empty-literal]

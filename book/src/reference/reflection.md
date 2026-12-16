@@ -38,19 +38,17 @@ An attribute that the language does not know is a mark on a function.
 they were declared:
 
 ```lina
-#[machine]
-fn hyp(a: float, b: float) -> float { (a * a + b * b).sqrt() }
+fn hyp(a: float, b: float) -> float @machine { (a * a + b * b).sqrt() }
 
-#[machine]
-fn majority(a: bool, b: bool, c: bool) -> bool { (a && b) || (b && c) || (a && c) }
+fn majority(a: bool, b: bool, c: bool) -> bool @machine { (a && b) || (b && c) || (a && c) }
 
 fns!(machine).map(|f| f.name)   // ["hyp", "majority"]
 fns!()                          // every function declared so far
 ```
 
 A mark is legal when some `fns!` in the program reads it. A mark that
-nothing reads is an error, so a misspelled `#[tets]` does not pass in
-silence. `#[test]` is not a mark.
+nothing reads is an error, so a misspelled `@tets` does not pass in
+silence. `@test` is not a mark.
 
 ## Handing a declaration to a macro
 

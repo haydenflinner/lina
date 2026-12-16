@@ -525,10 +525,10 @@ test_fail!(
 test_ty!(
     tests_list_typechecks,
     "fn add(a: int, b: int) -> int { a + b }
-     #[tests] [ add(1, 2) == 3, true ]",
+     @tests [ add(1, 2) == 3, true ]",
     "add" => func!((Int, Int) -> Int)
 );
-test_fail!(tests_list_requires_bool, "#[tests] [ 1 ]");
+test_fail!(tests_list_requires_bool, "@tests [ 1 ]");
 
 // a second `fn g` in one scope is an error, not a silent replace
 // r[verify lina.fn.no-shadow]

@@ -101,8 +101,7 @@ fn copied() -> [int] { let c = [...xs]; c.push(9); c }
     "[...ys.map(|v| v * 10), 1]" => "[50, 60, 1]",
 );
 
-const STATUS: &str = "#[ts(string_union, snake_case)]
-enum Status { Open, InProgress, Done }
+const STATUS: &str = "enum Status @ts(string_union, snake_case) { Open, InProgress, Done }
 fn col(cells: [str?]) -> [Status]! { enum_column(cells, |s| Status::parse(s), \"data card `todo`, column `state: Status`\") }
 fn opt(cells: [str?]) -> [Status?]! { enum_column_opt(cells, |s| Status::parse(s), \"data card `todo`, column `state: Status?`\") }
 fn col_n(cells: [str?]) -> int! { let c = col(cells)?; c.len() }
@@ -128,8 +127,7 @@ test_run!(
 // `columnAccessor`) writes for a header `state: Status` or `state: Status?`,
 // over a CSV whose second row leaves the cell blank.
 const CARD: &str = "use std::polars::*;
-#[ts(string_union, snake_case)]
-enum Status { Open, Done }
+enum Status @ts(string_union, snake_case) { Open, Done }
 fn __card_data(name: str) -> DataFrame! { from_csv(\"id,state\\n1,open\\n2,\\n3,done\\n\") }
 fn __typo_data(name: str) -> DataFrame! { from_csv(\"id,state\\n1,open\\n2,dnoe\\n\") }
 fn todo_state() -> [Status?]! { enum_column_opt(__card_data(\"todo\")!.pull(\"state\")!, |s| Status::parse(s), \"data card `todo`, column `state: Status?`\")? }

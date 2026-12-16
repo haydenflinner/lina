@@ -2,7 +2,7 @@
 //! `ParquetReader`/`ParquetWriter`). See `crates/library/src/std_lib/parquet.rs`.
 //!
 //! Like `xlsx.rs`'s tests: paths only exist at test run time (fresh temp files per test),
-//! so these are plain `#[test]` fns driving `test_runner::render`/`try_execute` directly.
+//! so these are plain `@test` fns driving `test_runner::render`/`try_execute` directly.
 //! No fixture on disk -- every test writes its parquet with `to_parquet` first, which also
 //! exercises the write path on the way to the read path.
 #![cfg(feature = "parquet")]

@@ -16,8 +16,8 @@ fn native(name: &str, fx: Option<Fx>) {
     native_opts(name, 0, &[], false, fx);
 }
 
-/// `arity` untyped params, `consumes[i]` marks slot `i` `#[consumes]`, `must_use`
-/// flags the return. What `#[consumes]`/`#[must_use]` land as post-install.
+/// `arity` untyped params, `consumes[i]` marks slot `i` `@consumes`, `must_use`
+/// flags the return. What `@consumes`/`@must_use` land as post-install.
 fn native_opts(name: &str, arity: usize, consumes: &[usize], must_use: bool, fx: Option<Fx>) {
     TEST_SESSION.with(|s| {
         let mut slots = vec![false; arity];
@@ -641,13 +641,13 @@ fn non_must_use_discard_is_quiet() {
     assert!(w.is_empty(), "{w:?}");
 }
 
-// ---- user-facing `#[consumes]` / `#[must_use]` contracts
+// ---- user-facing `@consumes` / `@must_use` contracts
 
 // r[verify lina.consumes.user-fn]
 #[test]
 fn user_fn_use_after_consume_errors() {
     let _t = TestResetter;
-    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; close(ch); ch }").unwrap();
+    let e = err("fn close(ch) @consumes(ch) {} fn f() -> int { let ch = 1; close(ch); ch }").unwrap();
     assert!(e.contains("`ch` was consumed by `close`"), "{e}");
 }
 
@@ -655,14 +655,14 @@ fn user_fn_use_after_consume_errors() {
 #[test]
 fn user_fn_valid_consume_is_fine() {
     let _t = TestResetter;
-    run("#[consumes(ch)] fn close(ch) {} fn f() { let ch = 1; close(ch); }");
+    run("fn close(ch) @consumes(ch) {} fn f() { let ch = 1; close(ch); }");
 }
 
 // r[verify lina.consumes.user-fn]
 #[test]
 fn user_fn_consume_branch_poisons_join() {
     let _t = TestResetter;
-    let e = err("#[consumes(ch)] fn close(ch) {} fn f(c: bool) -> int { let ch = 1; if c { close(ch); }; ch }").unwrap();
+    let e = err("fn close(ch) @consumes(ch) {} fn f(c: bool) -> int { let ch = 1; if c { close(ch); }; ch }").unwrap();
     assert!(e.contains("consumed"), "{e}");
 }
 
@@ -670,7 +670,7 @@ fn user_fn_consume_branch_poisons_join() {
 #[test]
 fn user_method_can_consume_receiver() {
     let _t = TestResetter;
-    let e = err("struct H { id: int } impl H { #[consumes(self)] fn finish(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
+    let e = err("struct H { id: int } impl H { fn finish(self) @consumes(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
     assert!(e.contains("`h` was consumed by `finish`"), "{e}");
 }
 
@@ -678,17 +678,17 @@ fn user_method_can_consume_receiver() {
 #[test]
 fn user_method_consumption_offsets_arguments_after_self() {
     let _t = TestResetter;
-    let e = err("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); b.id }").unwrap();
+    let e = err("struct H { id: int } impl H { fn absorb(self, other: H) @consumes(other) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); b.id }").unwrap();
     assert!(e.contains("`b` was consumed by `absorb`"), "{e}");
     // `other` is slot 1, so consuming it leaves the receiver itself live.
-    run("struct H { id: int } impl H { #[consumes(other)] fn absorb(self, other: H) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); a.id }");
+    run("struct H { id: int } impl H { fn absorb(self, other: H) @consumes(other) {} } fn f() -> int { let a = H { id = 1 }; let b = H { id = 2 }; a.absorb(b); a.id }");
 }
 
 // r[verify lina.consumes.user-must-use]
 #[test]
 fn user_must_use_result_discard_warns() {
     let _t = TestResetter;
-    let w = warns("#[must_use] fn reply() -> int { 1 } fn f() { reply(); }");
+    let w = warns("fn reply() -> int @must_use { 1 } fn f() { reply(); }");
     assert_eq!(
         w,
         ["the result of `reply` is `must_use` and can't be discarded"]
@@ -699,7 +699,7 @@ fn user_must_use_result_discard_warns() {
 #[test]
 fn user_must_use_result_bound_is_quiet() {
     let _t = TestResetter;
-    let w = warns("#[must_use] fn reply() -> int { 1 } fn f() { let _x = reply(); }");
+    let w = warns("fn reply() -> int @must_use { 1 } fn f() { let _x = reply(); }");
     assert!(w.is_empty(), "{w:?}");
 }
 
@@ -707,7 +707,7 @@ fn user_must_use_result_bound_is_quiet() {
 #[test]
 fn consuming_one_name_consumes_direct_aliases() {
     let _t = TestResetter;
-    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); same }").unwrap();
+    let e = err("fn close(ch) @consumes(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); same }").unwrap();
     assert!(e.contains("`same` was consumed by `close`"), "{e}");
 }
 
@@ -715,14 +715,14 @@ fn consuming_one_name_consumes_direct_aliases() {
 #[test]
 fn rebirth_of_one_name_reborns_direct_aliases() {
     let _t = TestResetter;
-    run("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); ch = 2; same }");
+    run("fn close(ch) @consumes(ch) {} fn f() -> int { let ch = 1; let same = ch; close(ch); ch = 2; same }");
 }
 
 // r[verify lina.consumes.user-fn]
 #[test]
 fn function_value_rebind_keeps_the_consumption_contract() {
     let _t = TestResetter;
-    let e = err("#[consumes(ch)] fn close(ch) {} fn f() -> int { let ch = 1; let close2 = close; close2(ch); ch }").unwrap();
+    let e = err("fn close(ch) @consumes(ch) {} fn f() -> int { let ch = 1; let close2 = close; close2(ch); ch }").unwrap();
     assert!(e.contains("`ch` was consumed by `close`"), "{e}");
 }
 
@@ -730,7 +730,7 @@ fn function_value_rebind_keeps_the_consumption_contract() {
 #[test]
 fn pact_dispatch_conservatively_takes_impl_consumption() {
     let _t = TestResetter;
-    let e = err("pact Finish { fn finish(self); } struct H { id: int } impl Finish for H { #[consumes(self)] fn finish(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
+    let e = err("pact Finish { fn finish(self); } struct H { id: int } impl Finish for H { fn finish(self) @consumes(self) {} } fn f() -> int { let h = H { id = 1 }; h.finish(); h.id }").unwrap();
     assert!(e.contains("`h` was consumed by `finish`"), "{e}");
 }
 
@@ -739,7 +739,7 @@ fn pact_dispatch_conservatively_takes_impl_consumption() {
 fn state_indexed_protocol_accepts_the_valid_transition() {
     let _t = TestResetter;
     run(
-        "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          #[consumes(a)] fn finish(a: Artifact<Ready>) -> Artifact<Done> { Artifact { id = a.id, state = Done {} } }          fn f() -> int { let a = start(1); let d = finish(a); d.id }",
+        "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          fn finish(a: Artifact<Ready>) -> Artifact<Done> @consumes(a) { Artifact { id = a.id, state = Done {} } }          fn f() -> int { let a = start(1); let d = finish(a); d.id }",
     );
 }
 
@@ -747,7 +747,7 @@ fn state_indexed_protocol_accepts_the_valid_transition() {
 #[test]
 fn state_indexed_protocol_rejects_reconsumption_and_wrong_state() {
     let _t = TestResetter;
-    let src = "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          #[consumes(a)] fn finish(a: Artifact<Ready>) -> Artifact<Done> { Artifact { id = a.id, state = Done {} } } ";
+    let src = "struct Ready {} struct Done {} struct Artifact<S> { id: int, state: S }          fn start(id: int) -> Artifact<Ready> { Artifact { id, state = Ready {} } }          fn finish(a: Artifact<Ready>) -> Artifact<Done> @consumes(a) { Artifact { id = a.id, state = Done {} } } ";
     let e = err(&format!(
         "{src} fn f() {{ let a = start(1); finish(a); finish(a); }}"
     ))
@@ -1318,24 +1318,21 @@ fn handing_a_loop_an_outer_collection_still_warns() {
 #[test]
 fn exact_use_once_positive() {
     let _t = TestResetter;
-    run("#[grade(x, \"1\")]
-fn once(x: int) -> int { x + 1 }");
+    run("fn once(x: int) -> int @grade(x, \"1\") { x + 1 }");
 }
 
 // r[verify grade.phase1]
 #[test]
 fn exact_use_context_addition_positive() {
     let _t = TestResetter;
-    run("#[grade(x, \"2\")]
-fn copy2(x: int) -> (int, int) { (x, x) }");
+    run("fn copy2(x: int) -> (int, int) @grade(x, \"2\") { (x, x) }");
 }
 
 // r[verify grade.phase1]
 #[test]
 fn exact_use_counterexample_names_budget_and_observed() {
     let _t = TestResetter;
-    let e = err("#[grade(x, \"1\")]
-fn twice(x: int) -> int { x + x }")
+    let e = err("fn twice(x: int) -> int @grade(x, \"1\") { x + x }")
     .unwrap();
     assert!(e.contains("annotated `1`"), "{e}");
     assert!(e.contains("uses it 2 times"), "{e}");
@@ -1345,8 +1342,7 @@ fn twice(x: int) -> int { x + x }")
 #[test]
 fn exact_use_dereliction_zero_positive() {
     let _t = TestResetter;
-    run("#[grade(x, \"0\")]
-fn drop_like(x: int) -> int { 0 }");
+    run("fn drop_like(x: int) -> int @grade(x, \"0\") { 0 }");
 }
 
 // r[verify grade.phase1]
@@ -1355,34 +1351,29 @@ fn exact_use_branch_join_positive() {
     let _t = TestResetter;
     // `x` occurs in both arm texts, but the arms are alternatives: the join
     // is one, not the sequential sum two.
-    run("#[grade(x, \"1\")]
-fn branch(flag: bool, x: int) -> int { if flag { x } else { x } }");
+    run("fn branch(flag: bool, x: int) -> int @grade(x, \"1\") { if flag { x } else { x } }");
 }
 
 // r[verify grade.phase1]
 #[test]
 fn exact_use_interval_from_maybe_positive() {
     let _t = TestResetter;
-    run("#[grade(default, \"0..1\")]
-fn from_maybe(flag: bool, default: int) -> int { if flag { default } else { 0 } }");
+    run("fn from_maybe(flag: bool, default: int) -> int @grade(default, \"0..1\") { if flag { default } else { 0 } }");
 }
 
 // r[verify grade.phase1]
 #[test]
 fn exact_use_wildcard_consumes_nothing() {
     let _t = TestResetter;
-    run("#[grade(x, \"0\")]
-fn wildcard_drop(x: int) -> int { match x { _ => 0 } }");
+    run("fn wildcard_drop(x: int) -> int @grade(x, \"0\") { match x { _ => 0 } }");
 }
 
 // r[verify grade.phase1]
 #[test]
 fn exact_use_constructor_consumes_once() {
     let _t = TestResetter;
-    run("#[grade(x, \"1\")]
-fn inspect_literal(x: int) -> int { match x { 0 => 0, _ => 1 } }");
-    let e = err("#[grade(x, \"0\")]
-fn bad_inspect_literal(x: int) -> int { match x { 0 => 0, _ => 1 } }")
+    run("fn inspect_literal(x: int) -> int @grade(x, \"1\") { match x { 0 => 0, _ => 1 } }");
+    let e = err("fn bad_inspect_literal(x: int) -> int @grade(x, \"0\") { match x { 0 => 0, _ => 1 } }")
     .unwrap();
     assert!(e.contains("uses it 1 times"), "{e}");
 }
@@ -1391,10 +1382,8 @@ fn bad_inspect_literal(x: int) -> int { match x { 0 => 0, _ => 1 } }")
 #[test]
 fn exact_use_closure_invocations_multiply_captures() {
     let _t = TestResetter;
-    run("#[grade(x, \"2\")]
-fn promoted_twice(x: int) -> int { let f = || { x }; f(); f() }");
-    let e = err("#[grade(x, \"1\")]
-fn bad_promoted_twice(x: int) -> int { let f = || { x }; f(); f() }")
+    run("fn promoted_twice(x: int) -> int @grade(x, \"2\") { let f = || { x }; f(); f() }");
+    let e = err("fn bad_promoted_twice(x: int) -> int @grade(x, \"1\") { let f = || { x }; f(); f() }")
     .unwrap();
     assert!(e.contains("uses it 2 times"), "{e}");
 }
@@ -1403,8 +1392,7 @@ fn bad_promoted_twice(x: int) -> int { let f = || { x }; f(); f() }")
 #[test]
 fn exact_use_escaping_closure_is_explicitly_unsupported() {
     let _t = TestResetter;
-    let e = err("#[grade(x, \"0..∞\")]
-fn escape(x: int) { let f = || { x }; f }")
+    let e = err("fn escape(x: int) @grade(x, \"0..∞\") { let f = || { x }; f }")
     .unwrap();
     assert!(
         e.contains("escaping closure") || e.contains("cannot check"),

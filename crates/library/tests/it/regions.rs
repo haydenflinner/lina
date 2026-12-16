@@ -5,14 +5,12 @@
 
 use crate::test_runner::try_execute;
 
-// k13: a kit and the page both mark `#[on] fn click`
+// k13: a kit and the page both mark `fn click @on`
 const K13: &str = "//# page: button-kit
-#[on]
-fn click(me: str) -> str { \"kit handled \" + me }
+fn click(me: str) -> str @on { \"kit handled \" + me }
 fn kit_click(me: str) -> str { click(me) }
 //# page: 
-#[on]
-fn click(me: str) -> str { \"page handled \" + me }
+fn click(me: str) -> str @on { \"page handled \" + me }
 let ONS = fns!(on);
 ";
 

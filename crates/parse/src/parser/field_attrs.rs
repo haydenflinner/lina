@@ -3,11 +3,11 @@ use super::*;
 
 impl<'s> Parser<'s> {
     pub(super) fn starts_field_attr(&self) -> bool {
-        self.at(TokKind::Hash)
+        self.at(TokKind::At)
             && matches!(
-                self.nth(2),
+                self.nth(1),
                 TokKind::Ident(
-                    "pk" | "unique"
+                    "pk" | "pii" | "no_index" | "unique"
                         | "index"
                         | "len"
                         | "bytes"
@@ -16,9 +16,7 @@ impl<'s> Parser<'s> {
                         | "skip"
                         | "when"
                         | "magic"
-                        | "default"
                         | "check"
-                        | "references"
                         | "rename_from"
                         | "on_delete"
                 )
@@ -46,8 +44,16 @@ impl<'s> Parser<'s> {
         let mut checked = None;
         let mut seen = std::collections::HashSet::new();
         while self.starts_field_attr() {
-            self.bump(TokKind::Hash);
-            self.expect(TokKind::LeftSquare);
+            if self.nth(1) == TokKind::Ident("pii") {
+                let attr = self.attribute();
+                if !seen.insert(attr.name.lexeme) || attr.args.is_empty() {
+                    self.error(Misdirection { src: self.src(), at: attr.name.location.into(),
+                        msg: "invalid privacy tag".into(), label: "give one @pii tag with its categories".into() });
+                }
+                a.pii = attr.args;
+                continue;
+            }
+            self.bump(TokKind::At);
             let key = self.require_ident();
             if !seen.insert(key.lexeme.clone()) {
                 self.error(Misdirection {
@@ -58,7 +64,7 @@ impl<'s> Parser<'s> {
                 });
             }
             let kind = key.lexeme.as_str();
-            let args = !matches!(kind, "pk" | "unique" | "index");
+            let args = !matches!(kind, "pk" | "no_index" | "unique" | "index");
             if args {
                 self.expect(TokKind::LeftParenthesis);
             }
@@ -66,6 +72,7 @@ impl<'s> Parser<'s> {
                 "pk" => a.pk = true,
                 "unique" => a.unique = true,
                 "index" => a.index = true,
+                "no_index" => a.no_index = true,
                 "endian" => a.endian = self.require_ident().lexeme,
                 "when" => a.when = self.require_field_name().lexeme,
                 "magic" => a.magic = Some(self.field_literal()),
@@ -84,14 +91,8 @@ impl<'s> Parser<'s> {
                     }
                     _ => self.error(self.unexpected_token()),
                 },
-                "references" => {
-                    let table = self.require_ident().lexeme;
-                    self.expect(TokKind::Dot);
-                    a.references = Some((table, self.require_field_name().lexeme));
-                }
                 "rename_from" => a.rename_from = self.require_field_name().lexeme,
                 "on_delete" => a.on_delete = self.require_ident().lexeme,
-                "default" => a.default = Some(self.field_literal()),
                 "check" => {
                     checked = Some(self.require_field_name().lexeme);
                     let op = self.peek();
@@ -113,7 +114,6 @@ impl<'s> Parser<'s> {
             if args {
                 self.expect(TokKind::RightParenthesis);
             }
-            self.expect(TokKind::RightSquare);
         }
         (a, checked)
     }
@@ -139,7 +139,9 @@ impl<'s> Parser<'s> {
                     | ("bool", FieldLiteral::Bool(_))
             )
         };
-        let reason = if !a.endian.is_empty()
+        let reason = if a.no_index && (a.references.is_none() || a.index) {
+            "use no_index only on a reference without an explicit index"
+        } else if !a.endian.is_empty()
             && (!matches!(a.endian.as_str(), "le" | "be")
                 || !matches!(base, "int" | "float")
                 || a.bits > 0)
@@ -167,7 +169,7 @@ impl<'s> Parser<'s> {
             "len requires a string"
         } else if a.pk && spelling.ends_with('?') {
             "a primary key must be required"
-        } else if a.default.as_ref().is_some_and(|v| !valid(v)) {
+        } else if matches!(base, "int" | "float" | "str" | "bool") && a.default.as_ref().is_some_and(|v| !valid(v)) {
             "the default must match the field type"
         } else if checked.is_some_and(|n| n != field.lexeme)
             || a.check

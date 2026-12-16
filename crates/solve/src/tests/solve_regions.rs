@@ -15,8 +15,7 @@ fn value_struct_valid_scalars_pass() {
     let _t = TestResetter;
     run("value struct Vec2 { x: float, y: float }
 value struct Particle { x: float, y: float, vx: float, vy: float }
-#[value]
-struct Flagged { id: int, active: bool }
+struct Flagged @value { id: int, active: bool }
 fn step(p: Particle, dt: float) -> Particle {
     Particle { x = p.x + p.vx * dt, y = p.y + p.vy * dt, vx = p.vx, vy = p.vy }
 }");

@@ -1112,7 +1112,7 @@ impl Hoist for Const {
 }
 
 /// One hoisted user function's consumption contract, read from its item's
-/// `#[consumes]`/`#[must_use]` attributes into the solver table the grades pass
+/// `@consumes`/`@must_use` attributes into the solver table the grades pass
 /// checks. Positions are the signature's own (`self` is slot 0), so a method's
 /// receiver can consume independently of its ordinary arguments.
 /// r[impl lina.consumes.user-method]

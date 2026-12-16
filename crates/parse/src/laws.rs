@@ -765,7 +765,7 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
             if !closed {
                 continue;
             }
-            // `#[skip_law(name, "why")]`: the impl opts out of one named law,
+            // `@skip_law(name, "why")`: the impl opts out of one named law,
             // with a reason; a name the pact has no law for is an error
             // (r[impl lina.pact.law.skip])
             let skipped: Vec<String> = item

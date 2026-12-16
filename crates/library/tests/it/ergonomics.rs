@@ -383,10 +383,8 @@ fn drain() -> [int] { let out: [int] = []; let i = 0; while let v? = next(i) { o
 test_run!(
     enum_parse_and_name,
     "enum Color { Red, DarkGreen }
-#[ts(string_union, snake_case)]
-enum Kind { PathItem, Line }
-#[ts(string_union, kebab_case)]
-enum Mode { DryRun }
+enum Kind @ts(string_union, snake_case) { PathItem, Line }
+enum Mode @ts(string_union, kebab_case) { DryRun }
 fn pick(s: str) -> str { (Color::parse(s) ?? Color::Red).name() }",
     r#"Color::parse("DarkGreen") == Color::DarkGreen"# => "true",
     r#"Color::parse("darkgreen")"# => "null",

@@ -63,35 +63,34 @@ style("hi", size=18, bold=true); // skip `italic`, set the other two
 
 ## Tests
 
-A function marked `#[test]` is a check the inspector runs when it loads the file -- it is not part of the script's top-to-bottom execution. Tests take no parameters and are called with none; a panic (or any other runtime error) is a failure, anything else is a pass.
+A function marked `@test` is a check the inspector runs when it loads the file -- it is not part of the script's top-to-bottom execution. Tests take no parameters and are called with none; a panic (or any other runtime error) is a failure, anything else is a pass.
 
 ```lina
 fn add(a: int, b: int) -> int {
     a + b
 }
 
-#[test]
-fn add_works() {
+fn add_works() @test {
     assert!(add(1, 2) == 3)
 }
 ```
 
 `assert!(expr)` is rewritten at parse time into an `if`/`panic` check. Comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`) and membership (`in`, `!in`) evaluate each side once and interpolate the values into the panic message, pytest-style; any other expression becomes `if !expr { panic("assertion failed: ...") }`. `assert` is a normal name -- only `assert!(...)` is special.
 
-`#[test]` sits in front of `pub` when both are present (`#[test] pub fn ...`). It is only valid on free functions -- not methods, and not other items.
+Write `pub fn add_works() @test { ... }`. A test takes no arguments. It can also be an associated function without a receiver.
 
-A `#[tests]` list is a compact form of the same thing -- a list of boolean expressions the inspector evaluates when it loads the file. `true` is a pass; `false` or a panic is a failure. The check's source is its name.
+A `@tests` list is a compact form of the same thing -- a list of boolean expressions the inspector evaluates when it loads the file. `true` is a pass; `false` or a panic is a failure. The check's source is its name.
 
 ```lina
 fn add(a: int, b: int) -> int { a + b }
 
-#[tests] [
+@tests [
     add(1, 2) == 3,
     add(0, 0) == 0,
 ]
 ```
 
-The literate spelling of the same thing is a `check` line, which lowers to a `#[tests]` case. Each `check` is one expression on one line; `,` chains another.
+The literate spelling of the same thing is a `check` line, which lowers to a `@tests` case. Each `check` is one expression on one line; `,` chains another.
 
 ```lina
 fn add(a: int, b: int) -> int { a + b }

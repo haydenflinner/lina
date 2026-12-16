@@ -4,7 +4,7 @@
 //! pseudo-enums (`kind == "path"`), where a typo compiles. Both methods are derived: the
 //! solver rewrites the call into a `match` over the variants, so nothing new runs at run
 //! time. A variant's text is its name as written (`Red`), or, under
-//! `#[ts(string_union, style)]`, its name in that case style, the same text tsgen ejects.
+//! `@ts(string_union, style)`, its name in that case style, the same text tsgen ejects.
 //! An enum that defines its own `parse` or `name` keeps it.
 // r[impl lina.enum.text]
 
@@ -15,7 +15,7 @@ use parse::{
 };
 use shared::{Located, Location};
 
-/// How `#[ts(string_union, …)]` spells a variant's text.
+/// How `@ts(string_union, …)` spells a variant's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaseStyle {
     Pascal,
@@ -37,7 +37,7 @@ impl CaseStyle {
         }
     }
 
-    /// The style an enum's attributes name: `#[ts(string_union)]` alone is snake case.
+    /// The style an enum's attributes name: `@ts(string_union)` alone is snake case.
     pub(crate) fn of(attrs: &[parse::Attribute]) -> Option<Self> {
         attrs.iter().find_map(|a| {
             (a.name.lexeme == "ts" && a.args.first().map(String::as_str) == Some("string_union"))

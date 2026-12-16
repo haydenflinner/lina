@@ -474,8 +474,7 @@ impl TokKind<'_> {
     pub(crate) fn starts_item(self) -> bool {
         matches!(
             self,
-            TokKind::Hash
-                | TokKind::Pub
+            TokKind::Pub
                 | TokKind::Fn
                 | TokKind::Struct
                 | TokKind::Pact

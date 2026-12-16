@@ -78,13 +78,11 @@ fn assert_in_test_fn() {
     const SOURCE: &str = r#"
         fn add(a: int, b: int) -> int { a + b }
 
-        #[test]
-        fn add_works() {
+        fn add_works() @test {
             assert!(add(1, 2) == 3)
         }
 
-        #[test]
-        fn add_fails() {
+        fn add_fails() @test {
             assert!(add(1, 2) == 4)
         }
     "#;
@@ -109,7 +107,7 @@ fn assert_in_test_fn() {
 fn tests_list_runs() {
     const SOURCE: &str = r#"
         fn add(a: int, b: int) -> int { a + b }
-        #[tests] [
+        @tests [
             add(1, 2) == 3,
             add(1, 2) == 4,
         ]

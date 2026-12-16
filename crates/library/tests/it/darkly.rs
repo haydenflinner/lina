@@ -2,7 +2,7 @@
 //! See `crates/library/src/std_lib/darkly.rs`.
 //!
 //! Unlike `dataframe.rs`'s tests, `open` takes a file *path*, and the path is only known at test
-//! run time (a fresh temp file per test) -- so these are plain `#[test]` fns calling
+//! run time (a fresh temp file per test) -- so these are plain `@test` fns calling
 //! `test_runner::render`/`render_display`/`try_execute` directly instead of going through the
 //! `test_run!`/`test_run_display!` macros (which need a `const` preamble known at compile time).
 #![cfg(feature = "darkly")]

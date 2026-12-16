@@ -389,7 +389,7 @@ pub struct ResolvedAdt {
     pub implements: Vec<PactId>,
     pub methods: FxIndexMap<String, DecId>,
     pub dispatch_ids: Vec<AdtId>,
-    /// True for `value struct` / `#[value] struct` (unboxed inline scalar layout).
+    /// True for `value struct` / `struct S @value` (unboxed inline scalar layout).
     pub is_value: bool,
 }
 

@@ -363,8 +363,8 @@ struct Cell<T> { value: T }
 
 /// `a + b`. Each `impl Add for T` checks the laws on sampled values of
 /// `T`, floats equal up to rounding; an impl that means `+` otherwise (a
-/// concatenation is not commutative) says so with `#[skip_law(commutative,
-/// "why")]`. r[impl lina.std.ops.laws]
+/// concatenation is not commutative) says so with `@skip_law(commutative,
+/// "why")`. r[impl lina.std.ops.laws]
 pact Add<Rhs = Self> {
     type Out;
     fn add(self, o: Rhs) -> Out;

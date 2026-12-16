@@ -2,10 +2,10 @@ use std::bytes;
 use std::bytes::Bytes;
 
 struct Frame {
-    #[bytes(2)] #[endian(le)] #[magic(19)] size: int,
-    #[bits(3)] kind: int,
-    #[bits(5)] ready: int,
-    #[when(ready)] #[skip(4)] #[len(size)] body: Bytes,
+    size: int @bytes(2) @endian(le) @magic(19),
+    kind: int @bits(3),
+    ready: int @bits(5),
+    body: Bytes @when(ready) @skip(4) @len(size),
 }
 let fields = fields!(Frame)
 check fields[0].attrs.bytes == 2

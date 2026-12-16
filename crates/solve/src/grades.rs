@@ -31,14 +31,14 @@
 //! or never -- v1 treats the write as "could do anything it captured", not as a call).
 //!
 //! Stage 1 (`consuming`/`must_use`) rides the same walk. A native may mark a param
-//! `#[consumes]` (or `#[consumes(self)]` on a method): handing a place to that slot kills
+//! `@consumes` (or `@consumes(self)` on a method): handing a place to that slot kills
 //! the named region of its dec -- `f(r.id)` dies `r.id` (and `r` read whole afterwards,
 //! not `r.other`), `f(r)` dies `r` outright, and touching a dead path is a compile
 //! error, the one finding this pass fails the solve for. Consumed marks union across
 //! branches (a maybe-dead region is gone), a store to a dead field reborns its subtree,
 //! and consuming is refused for index-terminated paths (the element can't be named --
 //! bind `let x = a[i]` first), globals, captures, and decs bound outside the enclosing
-//! loop. `#[must_use]` on a native warns when a bare call statement discards its result.
+//! loop. `@must_use` on a native warns when a bare call statement discards its result.
 //!
 //! What the pass deliberately does not do beyond that: it does not grade types (modes live
 //! on bindings and signatures -- `int` is ungraded), and Stage 3's certificate checks read
@@ -64,7 +64,7 @@ use crate::{
     },
 };
 
-/// One `#[consumes]` kill: the field path under the dec that died (`[]` =
+/// One `@consumes` kill: the field path under the dec that died (`[]` =
 /// the whole binding), where it happened, and the callee that took it.
 /// The vec is a small set under `paths_overlap` -- `r.a` dead and `r.b`
 /// dead are separate marks, while `r` dead alone covers both.
@@ -161,7 +161,7 @@ struct Flow {
     /// Write sites created inside this path segment. Killing one is unconditional -- it
     /// can't exist on a sibling path -- so it reports straight away.
     born: FxHashSet<Location>,
-    /// dec -> the `(path, site, callee)` marks `#[consumes]` params took on this
+    /// dec -> the `(path, site, callee)` marks `@consumes` params took on this
     /// path. Unioned at merges: a region *maybe* consumed on any surviving path is
     /// gone from the join on -- matching Rust's move-out-of-one-branch behavior.
     consumed: FxHashMap<DecId, Vec<ConsumeMark>>,
@@ -326,7 +326,7 @@ struct Pass<'a> {
     grants: Vec<(Location, String, Fx)>,
 
     /// Call sites walked under an enclosing loop: `(site, caller, callee
-    /// Fns marked `#[scans]` — their collection walks are deliberate:
+    /// Fns marked `@scans` — their collection walks are deliberate:
     /// calls to them, and looped calls inside them, don't lint.
     scan_marked: FxHashSet<DecId>,
     /// dec, per-arg ambient bits)`. `loop_reads` non-empty is the
@@ -442,7 +442,7 @@ fn deep_lints() -> bool {
 
 /// Fill `solver.dec_uses`, `solver.fn_effects`, `solver.script_effects`, `solver.warnings`.
 /// Runs after `dims::check` at the tail of `solve_all`. Lints only warn, but a
-/// `#[consumes]` violation is a real refusal: `Err` fails the solve like any other pass.
+/// `@consumes` violation is a real refusal: `Err` fails the solve like any other pass.
 pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result<()> {
     let timing = std::env::var_os("LINA_SOLVE_TIMING").or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING")).is_some();
     let mut last = timing.then(std::time::Instant::now);
@@ -641,7 +641,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     // to stability like the fx fixpoint's.
     //
     // A deep lint, on by default (`MIMAS_DEEP_LINT=0` opts out): the
-    // corpus's deliberate scanners carry `#[scans]`, so what remains is a
+    // corpus's deliberate scanners carry `@scans`, so what remains is a
     // real quadratic shape the call site cannot show a reader.
     if !deep_lints() {
         loop_calls.clear();
@@ -963,7 +963,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         if !iterates.is_some_and(|set| set.contains(&callee))
             || Some(callee) == blocked
             || !scans_arg
-            // `#[scans]` on the callee says its walks are deliberate;
+            // `@scans` on the callee says its walks are deliberate;
             // on the caller, that its looped calls are. Either way the
             // pair is acknowledged, not flagged.
             || scan_marked.contains(&callee)
@@ -1315,7 +1315,7 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Reading/storing `path` under `dec` after a `#[consumes]` call took an
+    /// Reading/storing `path` under `dec` after a `@consumes` call took an
     /// overlapping region: `r` read whole after `r.id` died counts, `r.other`
     /// doesn't. Reports once per dead path, not per touch.
     fn consume_check(&mut self, dec: DecId, path: &[String], at: Location) {
@@ -1351,7 +1351,7 @@ impl<'a> Pass<'a> {
 
     /// `dec` was read (by name, or through a resolved access leaf) at `at`. Its pending
     /// writes move to `read_spans` -- proof of life that vetoes a dead verdict at later
-    /// merges. Reading a dec a `#[consumes]` call already took is a solve error.
+    /// merges. Reading a dec a `@consumes` call already took is a solve error.
     fn read(&mut self, dec: DecId, at: Location) {
         self.uses.entry(dec).or_default().reads.tick();
         // a read inside any enclosing loop's text can observe that loop's
@@ -1823,7 +1823,7 @@ impl<'a> Pass<'a> {
         union
     }
 
-    /// A `#[consumes]` slot took `arg`. Kills the named region of the binding's
+    /// A `@consumes` slot took `arg`. Kills the named region of the binding's
     /// dec: `f(r.id)` dies `r.id` (and `r` read whole afterwards), `f(r)` dies
     /// `r` outright. Globals are shared with the entry frame, captures and
     /// loop-outer decs can't die somewhere they'll be read again, and an index
@@ -2151,7 +2151,7 @@ impl<'a> Pass<'a> {
                 self.needs.push((stmt.location(), needs.needs_fx()));
             }
             StmtKind::Expr(e) => {
-                // a `#[must_use]` native's or user fn's result dropped on the
+                // a `@must_use` native's or user fn's result dropped on the
                 // floor warns (`let _x = f()` still counts as a use -- Rust agrees)
                 // r[impl lina.consumes.user-must-use]
                 if let ExprKind::Call(c) = e.kind()
@@ -2606,7 +2606,7 @@ impl<'a> Pass<'a> {
                 }
                 let callee = self.callee_dec(&c.left);
                 let binding = callee.and_then(|d| self.solver.dec_to_native.get(&d));
-                // A user `#[consumes]` contract is keyed by the callee dec.
+                // A user `@consumes` contract is keyed by the callee dec.
                 // Its positions count `self` as slot 0, while `arguments` never
                 // do -- hence the receiver offset below.
                 // r[impl lina.consumes.user-fn]

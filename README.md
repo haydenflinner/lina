@@ -61,7 +61,7 @@ This tree is a permanently separate fork of [Mimas](https://github.com/imlazyeye
 | `const` | Takes irrefutable patterns: `const (A, B) = (1, 2)` (`parse/src/item/item_kinds/const.rs`) | `const` binds a single name |
 | Generics | `fn map<T, U>(…)`, `struct Pair<A, B>`, generic enums/impls; `Ty::Param` (`shared/src/ty.rs`) | monomorphic declarations |
 | `expr?` demote | `T!` → `T?`: a raised error reads back as `null` (`parse/src/expr/expr_kinds/demote.rs`) | `?` applies to options only |
-| Tests | `#[test]` / `tests`/`check` items are syntax (`#[attr]` tokens, `parse/src/item/item_kinds/tests.rs`) | not present |
+| Tests | `@test` / `tests`/`check` items are syntax (`@attr` tokens, `parse/src/item/item_kinds/tests.rs`) | not present |
 | Globals | Top-level `let`s are globals any `fn` can read/write via the entry frame (`LoadEntry`/`StoreEntry`) | top-level `let` is invisible inside `fn`s |
 | Docstrings | `"""…"""` in statement position is captured for tooling (`parse/src/lex/lexer.rs`) | not present |
 | Macros | `macro twice($e:expr) { $e * 2 }` then `twice!(21)`: `macro_rules!`-style patterns with `$( … ),*` repeats, expanded by the parser before checking, hygienic for template locals (`parse/src/parser/macros.rs`) | not present |
@@ -81,7 +81,7 @@ This tree is a permanently separate fork of [Mimas](https://github.com/imlazyeye
 | Host → script calls | `call_fn`, `call_method_on_first_instance[_inspect]` invoke fns/methods from outside (`vm/src/vm.rs`) | `run` only |
 | Inspection | `Inspect` views incl. `Inspect::Table` (DataFrame flattened for hosts) (`vm/src/val.rs`) | not present |
 | Output plumbing | `print`/`warn` route through `Out`/`Prints`/`DebugInfo` fixtures to host sinks, not stdout (`library/src/prelude.rs`, `vm/src/fixtures.rs`) | `print` is `println!` |
-| Test runner | `Vm::run_tests` executes `#[test]`/`check` items for the host (`vm/src/vm.rs`) | not present |
+| Test runner | `Vm::run_tests` executes `@test`/`check` items for the host (`vm/src/vm.rs`) | not present |
 | Tooling maps | `Resolutions::node_dims`/`want_dims` expose each expr's computed/demanded dim to editors (`solve/src/resolutions.rs`) | not present |
 | Data values | `DataFrame`/`PlExpr` are first-class `Val`s behind the `dataframe` feature (`vm/`, `library/src/std_lib/dataframe.rs`) | not present |
 

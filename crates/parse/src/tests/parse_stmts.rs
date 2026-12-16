@@ -1127,7 +1127,7 @@ fn struct_members_become_an_impl() {
 // r[verify check.test.impl]
 #[test]
 fn test_attr_on_impl_member() {
-    let src = "impl C {\n    #[test]\n    fn works() { assert!(1 == 1) }\n}";
+    let src = "impl C {\n    fn works() @test { assert!(1 == 1) }\n}";
     let ast = crate::Parser::new(crate::lex::Lexer::new(src, 0, "t".into()))
         .try_into_ast()
         .unwrap();
@@ -1144,7 +1144,7 @@ fn test_attr_on_impl_member() {
 // r[verify check.test.impl]
 #[test]
 fn test_attr_on_struct_member() {
-    let src = "struct C {\n    v: int,\n    #[test]\n    fn works() { assert!(1 == 1) }\n}";
+    let src = "struct C {\n    v: int,\n    fn works() @test { assert!(1 == 1) }\n}";
     let ast = crate::Parser::new(crate::lex::Lexer::new(src, 0, "t".into()))
         .try_into_ast()
         .unwrap();
@@ -1162,19 +1162,19 @@ fn test_attr_on_struct_member() {
 // r[verify check.test.impl]
 #[test]
 fn test_attr_on_method_still_fails() {
-    let src = "impl C {\n    #[test]\n    fn works(self) {}\n}";
+    let src = "impl C {\n    fn works(self) @test {}\n}";
     let errors = crate::Parser::new(crate::lex::Lexer::new(src, 0, "t".into()))
         .try_into_ast()
         .unwrap_err();
     assert!(errors[0]
         .to_string()
-        .contains("`#[test]` cannot annotate a method"));
+        .contains("`@test` cannot annotate a method"));
 }
 
 // r[verify check.test.impl]
 #[test]
 fn tests_list_in_impl_still_fails() {
-    let src = "impl C {\n    #[tests]\n    [C{base: 1}.base == 1]\n}";
+    let src = "impl C {\n    @tests\n    [C{base: 1}.base == 1]\n}";
     let errors = crate::Parser::new(crate::lex::Lexer::new(src, 0, "t".into()))
         .try_into_ast()
         .unwrap_err();
@@ -1189,7 +1189,7 @@ stmt_test!(
 
 stmt_test!(
     test_attribute,
-    "#[test] fn foo() {}",
+    "fn foo() @test {}",
     Function::new(ident!("foo"), vec![], None, block!())
         .into_item()
         .with_attrs(vec![Attribute {
@@ -1200,7 +1200,7 @@ stmt_test!(
 
 stmt_test!(
     test_attribute_before_pub,
-    "#[test] pub fn foo() {}",
+    "pub fn foo() @test {}",
     Function::new(ident!("foo"), vec![], None, block!())
         .into_item()
         .with_attrs(vec![Attribute {

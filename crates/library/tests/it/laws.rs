@@ -259,7 +259,7 @@ fn an_operator_impl_checks_its_laws_up_to_rounding() {
     assert!(laws.iter().any(|(n, _)| n.starts_with("law Mul for V: associative, ")), "{r:?}");
 }
 
-// A law the impl breaks fails; `#[skip_law(name, "why")]` takes that one
+// A law the impl breaks fails; `@skip_law(name, "why")` takes that one
 // law out for that impl, and the others still run.
 // r[verify lina.pact.law.named] r[verify lina.pact.law.skip]
 #[test]
@@ -273,7 +273,7 @@ fn an_impl_skips_a_named_law_with_a_reason() {
     assert_eq!(failed.len(), 1, "{broken:?}");
     assert!(failed[0].0.contains("commutative"), "{broken:?}");
     let skipped = results(&format!(
-        "{cat}\n#[skip_law(commutative, \"joining keeps the order\")]\nimpl Add for Cat {{ type Out = Cat; fn add(self, o: Cat) -> Cat {{ Cat {{ s: self.s + o.s }} }} }}"
+        "{cat}\nimpl Add for Cat @skip_law(commutative, \"joining keeps the order\") {{ type Out = Cat; fn add(self, o: Cat) -> Cat {{ Cat {{ s: self.s + o.s }} }} }}"
     ));
     let laws: Vec<_> = skipped.iter().filter(|(n, _)| n.starts_with("law ")).collect();
     assert_eq!(laws.len(), 1, "{skipped:?}");
@@ -285,12 +285,12 @@ fn an_impl_skips_a_named_law_with_a_reason() {
 fn a_skip_needs_a_named_law_and_a_reason() {
     let bad = |attr: &str| {
         let src = format!(
-            "struct C {{ n: int }}\nimpl C {{ fn samples() -> [C] {{ [C {{ n: 1 }}] }} }}\n{attr}\nimpl Add for C {{ type Out = C; fn add(self, o: C) -> C {{ C {{ n: self.n + o.n }} }} }}"
+            "struct C {{ n: int }}\nimpl C {{ fn samples() -> [C] {{ [C {{ n: 1 }}] }} }}\nimpl Add for C {attr} {{ type Out = C; fn add(self, o: C) -> C {{ C {{ n: self.n + o.n }} }} }}"
         );
         let err = Vm::compile(&src, |api| library::std(api)).err().expect("refused");
         format!("{err:?}")
     };
-    assert!(bad("#[skip_law(commutative)]").contains("says why"));
-    assert!(bad("#[skip_law(commutative, \"\")]").contains("says why"));
-    assert!(bad("#[skip_law(closed, \"no such law\")]").contains("no law named `closed`"));
+    assert!(bad("@skip_law(commutative)").contains("says why"));
+    assert!(bad("@skip_law(commutative, \"\")").contains("says why"));
+    assert!(bad("@skip_law(closed, \"no such law\")").contains("no law named `closed`"));
 }

@@ -308,7 +308,7 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
             span: span.clone(),
             message,
             rationale: format!(
-                "Binding `{}` was already consumed by `{}` under a `#[consumes]` resource contract and cannot be read again.",
+                "Binding `{}` was already consumed by `{}` under a `@consumes` resource contract and cannot be read again.",
                 e.name, e.by
             ),
             spec_ref: Some("lina.consumes.user-fn".into()),

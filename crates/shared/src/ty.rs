@@ -467,7 +467,7 @@ pub struct FnParam {
     pub ty: Ty,
     pub has_default: bool,
     /// Optional usage grade declared on this parameter (from `x: T use r` or
-    /// `#[grade(x, "r")]`). `None` means unrestricted (`0..∞`).
+    /// `@grade(x, "r")`). `None` means unrestricted (`0..∞`).
     pub grade: Option<UsageGrade>,
 }
 

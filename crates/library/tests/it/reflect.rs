@@ -7,11 +7,9 @@ fn double(x: float) -> float { x * 2.0 }
 
 /// The long side of a right triangle
 /// with short sides `a` and `b`.
-#[machine]
-fn hyp(a: float, b: float) -> float { (a * a + b * b).sqrt() }
+fn hyp(a: float, b: float) -> float @machine { (a * a + b * b).sqrt() }
 
-#[machine]
-fn majority(a: bool, b: bool, c: bool) -> bool { (a && b) || (b && c) || (a && c) }
+fn majority(a: bool, b: bool, c: bool) -> bool @machine { (a && b) || (b && c) || (a && c) }
 
 fn shout() { }
 
@@ -55,10 +53,8 @@ test_run!(
 
 const LIFT: &str = r#"
 fn double(x: float) -> float { x * 2.0 }
-#[op]
-fn add(a: float, b: float) -> float { a + b }
-#[op]
-fn neg(a: float) -> float { 0.0 - a }
+fn add(a: float, b: float) -> float @op { a + b }
+fn neg(a: float) -> float @op { 0.0 - a }
 
 struct Op { name: str, arity: int, run: ([float]) -> float }
 
@@ -125,9 +121,9 @@ test_fail!(
     // r[verify lina.reflect.visible]
     reflection_errors,
     // a mark that no `fns!` reads is still an unknown attribute
-    "#[tets]\nfn f() -> int { 1 }\nlet TEST_VALUE = f();",
+    "fn f() -> int @tets { 1 }\nlet TEST_VALUE = f();",
     // a mark goes on a top-level function only
-    "#[machine]\nstruct S { x: int }\nlet m = fns!(machine);\nlet TEST_VALUE = 1;",
+    "struct S @machine { x: int }\nlet m = fns!(machine);\nlet TEST_VALUE = 1;",
     // the name must be declared somewhere
     "let TEST_VALUE = sig!(nothing).name;",
     "let TEST_VALUE = sig!(Nothing::m).name;",
@@ -137,6 +133,18 @@ test_fail!(
     // a call takes a name, or a name and `=> macro`
     "fn f() -> int { 1 }\nlet TEST_VALUE = sig!(f, f).name;",
     "let TEST_VALUE = sig!().name;",
+);
+
+test_fail!(
+    // r[verify lina.reflect.field-attributes]
+    invalid_key_selectors,
+    "struct S @index(.absent) { a: int }",
+    "struct S @index(a) { a: int }",
+    "struct S @unique(.a, .a) { a: int }",
+    "struct P { a: int @pk, b: int @pk } struct S { p: Ref<P, .a> }",
+    "struct P { a: int @pk } struct S { p: Ref<P, .absent> }",
+    "struct P { a: int @pk } struct S @foreign_key((.a, .b) -> P(.a)) { a: int, b: int }",
+    "struct S { a: int @no_index }",
 );
 
 test_run!(
@@ -149,9 +157,9 @@ test_run!(
 
 test_run!(
     // r[verify lina.reflect.mark]
-    // a read mark is legal, and `#[test]` is not a mark
+    // a read mark is legal, and `@test` is not a mark
     a_read_mark_is_legal,
-    "#[shiny]\nfn a() -> int { 1 }\n#[shiny]\nfn b() -> int { 2 }\nlet N = fns!(shiny).len();",
+    "fn a() -> int @shiny { 1 }\nfn b() -> int @shiny { 2 }\nlet N = fns!(shiny).len();",
     "N" => "2",
     "fns!(shiny).map(|s| s.marks.len())" => "[1, 1]",
 );
@@ -161,7 +169,7 @@ test_run!(
     // a mark with arguments: identifiers, strings (escapes read), numbers and
     // bools, each as text; `fns!` still picks by the mark's name
     a_mark_carries_its_arguments,
-    "/// Tidy the page.\n#[command(\"f s\", \"tidy \\\"it\\\"\")]\nfn tidy() { }\n#[on(click, -2, 1.5, true)]\nfn press() { }\n#[command]\nfn bare() { }\nlet CMDS = fns!(command);\nlet ONS = fns!(on);",
+    "/// Tidy the page.\nfn tidy() @command(\"f s\", \"tidy \\\"it\\\"\") { }\nfn press() @on(click, -2, 1.5, true) { }\nfn bare() @command { }\nlet CMDS = fns!(command);\nlet ONS = fns!(on);",
     "CMDS.map(|f| f.name)" => "[\"tidy\", \"bare\"]",
     "CMDS[0].marks[0].name" => "\"command\"",
     "CMDS[0].marks[0].args[0]" => "\"f s\"",
@@ -175,7 +183,7 @@ test_fail!(
     // r[verify lina.reflect.mark-args]
     // the attributes the language reads itself take no arguments
     a_language_attribute_takes_no_arguments,
-    "#[test(x)]\nfn t() { }\nlet TEST_VALUE = 1;"
+    "fn t() @test(x) { }\nlet TEST_VALUE = 1;"
 );
 
 test_run!(
@@ -193,7 +201,7 @@ test_run!(
     // a call sees the declarations below it in its own file: the old
     // "declared before this `sig!`" error, on purpose, is gone
     reflection_sees_below_the_call,
-    "let EARLY = fns!(cmd);\nlet S = sig!(later);\nlet F = fields!(Late);\nlet V = variants!(Mode);\n#[cmd]\nfn later() -> int { 1 }\nstruct Late { a: int, b: str }\nenum Mode { A, B(int) }\n#[cmd]\nfn last() { }",
+    "let EARLY = fns!(cmd);\nlet S = sig!(later);\nlet F = fields!(Late);\nlet V = variants!(Mode);\nfn later() -> int @cmd { 1 }\nstruct Late { a: int, b: str }\nenum Mode { A, B(int) }\nfn last() @cmd { }",
     "EARLY.map(|f| f.name)" => "[\"later\", \"last\"]",
     "S.ret" => "\"int\"",
     "F.map(|f| f.name)" => "[\"a\", \"b\"]",
@@ -205,7 +213,7 @@ test_run!(
     // methods count as `Type::name`, from an `impl` and from a struct body,
     // and a mark on a method reads back through `fns!`
     reflection_sees_methods,
-    "struct Ball { x: int }\nimpl Ball {\n    /// One step.\n    #[command(\"b s\")]\n    fn step(self, by: int) -> Ball { Ball { x: self.x + by } }\n    fn origin() -> Ball { Ball { x: 0 } }\n}\nstruct Pen {\n    w: int,\n    #[command]\n    fn widen(self) -> Pen { Pen { w: self.w + 1 } }\n}\nlet CMDS = fns!(command);",
+    "struct Ball { x: int }\nimpl Ball {\n    /// One step.\n    fn step(self, by: int) -> Ball @command(\"b s\") { Ball { x: self.x + by } }\n    fn origin() -> Ball { Ball { x: 0 } }\n}\nstruct Pen {\n    w: int,\n    fn widen(self) -> Pen @command { Pen { w: self.w + 1 } }\n}\nlet CMDS = fns!(command);",
     "sig!(Ball::step).name" => "\"Ball::step\"",
     "sig!(Ball::step).doc" => "\"One step.\"",
     "sig!(Ball::step).params.map(|p| p.name)" => "[\"self\", \"by\"]",

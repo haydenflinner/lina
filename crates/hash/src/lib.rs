@@ -1009,7 +1009,7 @@ fn calls_it() -> int { square(3) }
         let c = extract("pub fn square(n: int) -> int { n * n }\n");
         let d = extract("pub fn sq(n: int) -> int { n * n }\n");
         assert_eq!(c[0].hash(), d[0].hash());
-        let e = extract("#[test]\nfn square() { 1 }\n");
+        let e = extract("fn square() @test { 1 }\n");
         assert!(e[0].canonical_source().contains("fn _"), "{canon}");
     }
 
@@ -1104,13 +1104,13 @@ fn calls_it() -> int { square(3) }
 
     #[test]
     fn parser_extraction_covers_attrs_and_pub() {
-        // The brace matcher missed `#[test]`/`pub` prefixes; the parser's
+        // The brace matcher missed `@test`/`pub` prefixes; the parser's
         // item span covers them.
-        let src = "#[test]\nfn checked() { 1 }\npub fn open() { 2 }\n";
+        let src = "fn checked() @test { 1 }\npub fn open() { 2 }\n";
         let items = extract(src);
         assert_eq!(names(&items), vec!["checked", "open"]);
         assert!(
-            items[0].source.starts_with("#[test]"),
+            items[0].source.contains("@test"),
             "{}",
             items[0].source
         );

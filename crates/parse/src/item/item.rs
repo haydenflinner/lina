@@ -42,13 +42,13 @@ declare_item_kinds!(
     }
 );
 
-/// A `#[name]` marker on an item. Only `#[test]` and `#[tests]` are recognized today.
+/// A tag on a declaration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attribute {
     pub name: Ident,
-    /// `#[command("f s", "tidy the page")]`: each argument as text. An
+    /// `@command("f s", "tidy the page")`: each argument as text. An
     /// identifier is its name, a string its contents (escapes read), a number
-    /// or `true`/`false` as written. A bare `#[mark]` has none.
+    /// or `true`/`false` as written. A bare `@mark` has none.
     pub args: Vec<String>,
 }
 
@@ -75,7 +75,7 @@ impl Item {
         }
     }
 
-    /// Attach outer `#[...]` attributes, replacing any previously set.
+    /// Attach trailing tags, replacing any previously set.
     pub fn with_attrs(mut self, attrs: Vec<Attribute>) -> Self {
         self.attrs = attrs;
         self
@@ -111,12 +111,12 @@ impl Item {
         self.public
     }
 
-    /// Outer `#[...]` attributes on this item, in source order.
+    /// Trailing tags on this item, in source order.
     pub fn attrs(&self) -> &[Attribute] {
         &self.attrs
     }
 
-    /// Whether this item is marked `#[test]`.
+    /// Whether this item is marked `@test`.
     pub fn is_test(&self) -> bool {
         self.attrs.iter().any(|a| a.name.lexeme == "test")
     }
@@ -147,7 +147,7 @@ impl IntoStmt for Item {}
 impl std::fmt::Display for Item {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for attr in &self.attrs {
-            write!(f, "#[{}] ", attr.name)?;
+            write!(f, "@{} ", attr.name)?;
         }
         if self.public {
             f.write_str("pub ")?;

@@ -351,7 +351,7 @@ impl Constant {
                 Some(solve::ResolvedDeclKind::Variant { .. })
             ),
             // r[impl lina.const.ctor]
-            // a `#[ctor]` call (`Vec2::new(..)`) is the only call solve lets into
+            // a `@ctor` call (`Vec2::new(..)`) is the only call solve lets into
             // a const; it builds a struct, so each use site emits it
             ExprKind::Call(_) => true,
             _ => false,

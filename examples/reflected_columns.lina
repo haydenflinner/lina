@@ -1,9 +1,9 @@
 // r[verify lina.array.reflected]
 enum Tint { Red, Green }
 struct Point { x: int, y: int }
-struct Sample { #[bytes(2)] tag: int, active: bool, weight: float, tint: Tint, point: Point }
+struct Sample { tag: int @bytes(2), active: bool, weight: float, tint: Tint, point: Point }
 struct KeyRow { id: int }
-struct RangeRow { #[check(code < 65536)] code: int, delta: int, value: float }
+struct RangeRow { code: int @check(code < 65536), delta: int, value: float }
 columns!(Sample)
 columns!(KeyRow)
 columns!(RangeRow)

@@ -1897,7 +1897,7 @@ pub struct ParamWriteDies {
     code(loop_call),
     severity(Warning),
     help(
-        "hoist `{name}` out of the loop, or pass it a cursor so its scan resumes where it stopped; if one walk per pass is the point (a lookup per item), mark `{name}` `#[scans]`"
+        "hoist `{name}` out of the loop, or pass it a cursor so its scan resumes where it stopped; if one walk per pass is the point (a lookup per item), mark `{name}` `@scans`"
     )
 )]
 pub struct LoopCall {
@@ -2331,7 +2331,7 @@ pub struct AmbiguousBareVariant {
     pub other: String,
 }
 
-/// A `#[grade(x, "lo..hi")]` parameter whose pure body observes a different
+/// A `@grade(x, "lo..hi")` parameter whose pure body observes a different
 /// exact-use count. r[impl grade.phase1]
 #[derive(Error, Debug, Diagnostic)]
 #[error("`{name}` is annotated `{budget}`, but this body uses it {observed} times")]
@@ -2350,7 +2350,7 @@ pub struct ExactUseMismatch {
 
 /// A construct outside the small pure-local phase-one checker.
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[grade]` cannot check {construct} yet")]
+#[error("`@grade` cannot check {construct} yet")]
 #[diagnostic(help("{why}"))]
 pub struct ExactUseUnsupported {
     #[source_code]

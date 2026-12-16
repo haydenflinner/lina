@@ -2,7 +2,7 @@
 //! region-escape checking (`region r { ... }`).
 //!
 //! 1. **Unboxed Value Structs**:
-//!    - Explicit `value struct` / `#[value] struct` acts as a compile-time
+//!    - Explicit `value struct` / `struct S @value` acts as a compile-time
 //!      guarantee/assertion: marks `AdtFlags::IS_VALUE` and fails compilation
 //!      if a field stores a generic parameter or another non-scalar, or
 //!      if the struct exceeds four fields. Phantom parameters take no space.
@@ -782,7 +782,7 @@ impl<'a, 'b> BodyScope<'a, 'b> {
     }
 }
 
-/// Pass 1: validate every explicit `value struct` / `#[value] struct` as a
+/// Pass 1: validate every explicit `value struct` / `struct S @value` as a
 /// compile-time guarantee (at most four inline scalar fields) and
 /// automatically infer `AdtFlags::IS_VALUE` for every plain user-defined
 /// `struct` that is structurally eligible and free of reference-identity
@@ -814,7 +814,7 @@ fn check_value_structs(solver: &mut crate::Solver, asts: &[&parse::Ast]) -> crat
         walk_stmts(ast.stmts(), &mut finder);
     }
 
-    // 1. Explicit `value struct` / `#[value] struct`: static guarantee!
+    // 1. Explicit `value struct` / `struct S @value`: static guarantee!
     for (name_id, name_loc, name) in finder.explicit {
         let Some(&dec) = solver.node_decs.get(&name_id) else {
             continue;

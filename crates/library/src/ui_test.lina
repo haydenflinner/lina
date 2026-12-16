@@ -3,8 +3,7 @@ fn initial_count() -> int { 4 }
 //# page:
 use ui;
 
-#[card(boxmodel)]
-struct BoxModel { n: int = 0 }
+struct BoxModel @card(boxmodel) { n: int = 0 }
 
 impl BoxModel {
     fn plus(self) -> BoxModel { BoxModel { n = self.n + 1 } }

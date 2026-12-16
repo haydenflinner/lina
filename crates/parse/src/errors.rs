@@ -321,7 +321,7 @@ pub struct GenericsNotAllowed {
 #[derive(Error, Debug, Diagnostic)]
 #[error("unknown attribute")]
 #[diagnostic(help(
-    "language attributes include `#[test]`, `#[tests]`, `#[consumes(…)]` and `#[must_use]`. Any other name is a mark on a function, and it needs a `fns!(name)` in the program that reads it"
+    "language attributes include `@test`, `@tests`, `@consumes(…)` and `@must_use`. Any other name is a mark on a function, and it needs a `fns!(name)` in the program that reads it"
 ))]
 pub struct UnknownAttribute {
     #[source_code]
@@ -332,12 +332,12 @@ pub struct UnknownAttribute {
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[{name}]` takes no arguments")]
-#[diagnostic(help("write `#[{name}]`. Only a mark, an attribute `fns!` reads, carries arguments"))]
+#[error("`@{name}` takes no arguments")]
+#[diagnostic(help("write `@{name}`. Only a mark, an attribute `fns!` reads, carries arguments"))]
 pub struct AttributeTakesNoArguments {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
-    #[label("the language reads `#[{name}]` itself")]
+    #[label("the language reads `@{name}` itself")]
     pub at: SourceSpan,
     pub name: String,
 }
@@ -347,13 +347,13 @@ pub struct AttributeTakesNoArguments {
 pub struct DuplicateAttribute {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
-    #[label("`#[{name}]` was already specified")]
+    #[label("`@{name}` was already specified")]
     pub at: SourceSpan,
     pub name: String,
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[{name}]` is only valid on functions")]
+#[error("`@{name}` is only valid on functions")]
 pub struct AttributeNotOnFunction {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -363,7 +363,7 @@ pub struct AttributeNotOnFunction {
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[test]` functions cannot take parameters")]
+#[error("`@test` functions cannot take parameters")]
 pub struct TestTakesParameters {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -372,7 +372,7 @@ pub struct TestTakesParameters {
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[test]` cannot annotate a method")]
+#[error("`@test` cannot annotate a method")]
 pub struct TestOnMethod {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -391,9 +391,9 @@ pub struct AssertArity {
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[tests]` annotates a list of expressions")]
+#[error("`@tests` annotates a list of expressions")]
 #[diagnostic(help(
-    "write `#[tests] [ add(1, 2) == 3, add(0, 0) == 0 ]`, or mark a function `#[test]`"
+    "write `@tests [ add(1, 2) == 3, add(0, 0) == 0 ]`, or mark a function `@test`"
 ))]
 pub struct TestsNeedsList {
     #[source_code]
@@ -403,7 +403,7 @@ pub struct TestsNeedsList {
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[tests]` list cannot be empty")]
+#[error("`@tests` list cannot be empty")]
 pub struct TestsEmpty {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
@@ -412,7 +412,7 @@ pub struct TestsEmpty {
 }
 
 #[derive(Error, Debug, Diagnostic)]
-#[error("`#[tests]` cannot be `pub`")]
+#[error("`@tests` cannot be `pub`")]
 pub struct TestsNotPublic {
     #[source_code]
     pub src: NamedSource<Arc<str>>,

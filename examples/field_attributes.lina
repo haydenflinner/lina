@@ -1,10 +1,10 @@
 // r[verify lina.reflect.field-attributes]
-struct Region { #[pk] #[len(8)] code: str }
+struct Region { code: str @pk @len(8) }
 struct Place {
-    #[references(Region.code)] #[on_delete(cascade)] region: str,
-    #[unique] #[index] #[rename_from(label)] #[len(80)] name: str,
-    #[default(-2)] #[check(balance >= -4)] balance: int,
-    #[default(true)] active: bool, plain: float,
+    region:  Ref<Region, .code>        @on_delete(cascade),
+    name:    str                       @unique @index @rename_from(label) @len(80),
+    balance: int = -2                  @check(balance >= -4),
+    active:  bool = true, plain: float @pii(location),
 }
 let fields = fields!(Place)
 check fields[0].attrs.ref_table == "Region" && fields[0].attrs.ref_column == "code"
@@ -16,9 +16,10 @@ check fields[2].attrs.default_value! == FieldLiteral::Integer(-2)
 check fields[2].attrs.bound! == FieldLiteral::Integer(-4)
 check fields[3].attrs.default_value! == FieldLiteral::Boolean(true)
 check fields[4].attrs.default_value == null && !fields[4].attrs.index
+check fields[4].attrs.pii == ["location"]
 
 // r[verify lina.ref.table]
-let east: Ref<Region> = Ref { position = 1 }
-let west: Ref<Region> = Ref { position = 0 }
-let codes: RowColumn<Region, str> = RowColumn { values = ["W","E"] }
-check codes[[east, west, east]] == ["E","W","E"]
+let east: Ref<Region>             = Ref { position = 1 }
+let west: Ref<Region>             = Ref { position = 0 }
+let codes: RowColumn<Region, str> = RowColumn { values = ["W", "E"] }
+check codes[[east, west, east]] == ["E", "W", "E"]
