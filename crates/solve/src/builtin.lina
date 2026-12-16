@@ -60,7 +60,7 @@ struct FnSig { name: str, page: str, params: [FnParam], ret: str, doc: str, mark
 /// `Num(float)` has the field names `0`, `1`, ….
 enum FieldLiteral { Integer(int), Real(float), Text(str), Boolean(bool) }
 struct FieldAttrs {
-    pk: bool, unique: bool, index: bool, no_index: bool, keys: [FnMark], pii: [str], len: int,
+    pk: bool, unique: bool, index: bool, no_index: bool, keys: [FnMark], pii: [str], secret: [str], len: int,
     default_value: FieldLiteral?, comparison: str, bound: FieldLiteral?,
     ref_table: str, ref_column: str, rename_from: str, on_delete: str,
     endian: str, bytes: int, bits: int, skip: int,

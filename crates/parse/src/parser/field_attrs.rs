@@ -7,7 +7,7 @@ impl<'s> Parser<'s> {
             && matches!(
                 self.nth(1),
                 TokKind::Ident(
-                    "pk" | "pii" | "no_index" | "unique"
+                    "pk" | "secret" | "pii" | "no_index" | "unique"
                         | "index"
                         | "len"
                         | "bytes"
@@ -44,13 +44,13 @@ impl<'s> Parser<'s> {
         let mut checked = None;
         let mut seen = std::collections::HashSet::new();
         while self.starts_field_attr() {
-            if self.nth(1) == TokKind::Ident("pii") {
+            if matches!(self.nth(1), TokKind::Ident("pii" | "secret")) {
                 let attr = self.attribute();
-                if !seen.insert(attr.name.lexeme) || attr.args.is_empty() {
+                if !seen.insert(attr.name.lexeme.clone()) || attr.args.is_empty() {
                     self.error(Misdirection { src: self.src(), at: attr.name.location.into(),
-                        msg: "invalid privacy tag".into(), label: "give one @pii tag with its categories".into() });
+                        msg: "invalid privacy tag".into(), label: "give each privacy tag once with its categories".into() });
                 }
-                a.pii = attr.args;
+                if attr.name.lexeme == "secret" { a.secret = attr.args; } else { a.pii = attr.args; }
                 continue;
             }
             self.bump(TokKind::At);

@@ -43,6 +43,7 @@ pub struct FieldAttrs {
     pub no_index: bool,
     pub keys: Vec<(String, Vec<String>)>,
     pub pii: Vec<String>,
+    pub secret: Vec<String>,
     pub len: i64,
     pub default: Option<FieldLiteral>,
     pub check: Option<(String, FieldLiteral)>,

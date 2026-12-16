@@ -5,6 +5,7 @@ struct Place {
     name:    str                       @unique @index @rename_from(label) @len(80),
     balance: int = -2                  @check(balance >= -4),
     active:  bool = true, plain: float @pii(location),
+    token: str @secret(api),
 }
 let fields = fields!(Place)
 check fields[0].attrs.ref_table == "Region" && fields[0].attrs.ref_column == "code"
@@ -16,7 +17,8 @@ check fields[2].attrs.default_value! == FieldLiteral::Integer(-2)
 check fields[2].attrs.bound! == FieldLiteral::Integer(-4)
 check fields[3].attrs.default_value! == FieldLiteral::Boolean(true)
 check fields[4].attrs.default_value == null && !fields[4].attrs.index
-check fields[4].attrs.pii == ["location"]
+check fields[4].attrs.pii == ["location"] && fields[4].attrs.secret == []
+check fields[5].attrs.secret == ["api"] && fields[5].attrs.pii == []
 
 // r[verify lina.ref.table]
 let east: Ref<Region>             = Ref { position = 1 }
