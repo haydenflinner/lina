@@ -1681,6 +1681,7 @@ impl<'s> Parser<'s> {
         let mut seen_consumes = false;
         let mut seen_must_use = false;
         let mut seen_grade = false;
+        let mut seen_tag = false;
         for attr in attrs {
             if !attr.args.is_empty()
                 && matches!(
@@ -1981,6 +1982,19 @@ impl<'s> Parser<'s> {
                 // in the Lina VM so the same `.lina` source passes `check`
                 // directly without a second dialect.
                 "ts" | "svelte" => {}
+                "tag" if matches!(kind, ItemKind::Struct(_)) => {
+                    if seen_tag {
+                        self.error(DuplicateAttribute {
+                            src: self.src(), at: attr.name.location.into(), name: attr.name.lexeme.clone(),
+                        });
+                    }
+                    if !attr.args.is_empty() {
+                        self.error(AttributeTakesNoArguments {
+                            src: self.src(), at: attr.name.location.into(), name: attr.name.lexeme.clone(),
+                        });
+                    }
+                    seen_tag = true;
+                }
                 "index" | "unique" | "foreign_key" if matches!(kind, ItemKind::Struct(_)) => {
                     let ItemKind::Struct(s) = kind else { unreachable!() };
                     let local = attr.args.first().map(String::as_str).unwrap_or("");
@@ -2929,7 +2943,7 @@ impl<'s> Parser<'s> {
         attrs.extend(self.tags());
         let outer_defaults = std::mem::take(&mut self.field_defaults);
         let mut items = vec![];
-        let fields = if self.eat(TokKind::SemiColon) {
+        let mut fields = if self.eat(TokKind::SemiColon) {
             vec![]
         } else if self.eat(TokKind::LeftParenthesis) {
             let mut index = 0;
@@ -2973,9 +2987,13 @@ impl<'s> Parser<'s> {
             self.expect(TokKind::LeftBrace);
             vec![]
         };
+        if attrs.iter().any(|a| a.name.lexeme == "tag") {
+            for field in &mut fields {
+                field.attrs.struct_tag = true;
+            }
+        }
         // r[impl lina.struct.field-default]
-        // each field default becomes `fn __dflt_S_x() -> T { value }`; a
-        // literal that leaves `x` out, and `S::default()`, call it
+        // Each field default becomes a function for literals that omit it.
         let defaults = std::mem::replace(&mut self.field_defaults, outer_defaults);
         self.emit_field_defaults(&name.lexeme, defaults);
         // r[impl lina.struct.members]

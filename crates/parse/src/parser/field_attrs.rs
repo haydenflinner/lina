@@ -7,7 +7,7 @@ impl<'s> Parser<'s> {
             && matches!(
                 self.nth(1),
                 TokKind::Ident(
-                    "finite" | "precision" | "pk" | "secret" | "pii" | "no_index" | "unique"
+                    "tag" | "finite" | "precision" | "pk" | "secret" | "pii" | "no_index" | "unique"
                         | "index"
                         | "len"
                         | "bytes"
@@ -64,7 +64,7 @@ impl<'s> Parser<'s> {
                 });
             }
             let kind = key.lexeme.as_str();
-            let args = !matches!(kind, "finite" | "pk" | "no_index" | "unique" | "index");
+            let args = !matches!(kind, "tag" | "finite" | "pk" | "no_index" | "unique" | "index");
             if args {
                 self.expect(TokKind::LeftParenthesis);
             }
@@ -80,6 +80,7 @@ impl<'s> Parser<'s> {
                     }
                 }
                 "pk" => a.pk = true,
+                "tag" => a.tag = true,
                 "unique" => a.unique = true,
                 "index" => a.index = true,
                 "no_index" => a.no_index = true,

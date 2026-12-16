@@ -1,0 +1,11 @@
+// r[verify lina.reflect.field-attributes]
+struct Visit @tag { id: int @pk, hours: int @tag }
+struct Reading { label: str @tag, count: int }
+
+let visit_fields = fields!(Visit)
+check visit_fields.len() == 2
+check visit_fields.all(|f| f.attrs.struct_tag)
+check visit_fields[0].attrs.pk && !visit_fields[0].attrs.tag
+check visit_fields[1].attrs.tag
+check fields!(Reading).all(|f| !f.attrs.struct_tag)
+check fields!(Reading).filter(|f| f.attrs.tag).map(|f| f.name) == ["label"]

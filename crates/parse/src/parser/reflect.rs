@@ -335,8 +335,8 @@ fn field_value(kind: &str, f: &Named) -> String {
         let magic = literal_data(a.magic.as_ref());
         let bound = literal_data(a.check.as_ref().map(|(_, value)| value));
         format!(
-            "{kind} {{ name = {}, ty = {}, attrs = FieldAttrs {{ pk = {}, unique = {}, index = {}, no_index = {}, finite = {}, precision = {}, scale = {}, keys = {}, pii = {}, secret = {}, len = {}, default_value = {default}, comparison = {}, bound = {bound}, ref_table = {}, ref_column = {}, rename_from = {}, on_delete = {}, endian = {}, bytes = {}, bits = {}, skip = {}, len_field = {}, when = {}, magic = {magic} }} }}",
-            quote(&f.name), quote(&f.ty), a.pk, a.unique, a.index, a.no_index, a.finite, a.precision, a.scale, marks_value(&a.keys), list_value("str", a.pii.iter().map(|s| quote(s)).collect()), list_value("str", a.secret.iter().map(|s| quote(s)).collect()), a.len,
+            "{kind} {{ name = {}, ty = {}, attrs = FieldAttrs {{ pk = {}, unique = {}, index = {}, no_index = {}, finite = {}, precision = {}, scale = {}, tag = {}, struct_tag = {}, keys = {}, pii = {}, secret = {}, len = {}, default_value = {default}, comparison = {}, bound = {bound}, ref_table = {}, ref_column = {}, rename_from = {}, on_delete = {}, endian = {}, bytes = {}, bits = {}, skip = {}, len_field = {}, when = {}, magic = {magic} }} }}",
+            quote(&f.name), quote(&f.ty), a.pk, a.unique, a.index, a.no_index, a.finite, a.precision, a.scale, a.tag, a.struct_tag, marks_value(&a.keys), list_value("str", a.pii.iter().map(|s| quote(s)).collect()), list_value("str", a.secret.iter().map(|s| quote(s)).collect()), a.len,
             quote(comparison), quote(&table), quote(&column), quote(&a.rename_from), quote(&a.on_delete),
             quote(&a.endian), a.bytes, a.bits, a.skip, quote(&a.len_field), quote(&a.when),
         )

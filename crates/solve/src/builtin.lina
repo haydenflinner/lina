@@ -65,6 +65,7 @@ struct FieldAttrs {
     ref_table: str, ref_column: str, rename_from: str, on_delete: str,
     endian: str, bytes: int, bits: int, skip: int,
     len_field: str, when: str, magic: FieldLiteral?,
+    tag: bool, struct_tag: bool,
 }
 struct StructField { name: str, ty: str, attrs: FieldAttrs }
 

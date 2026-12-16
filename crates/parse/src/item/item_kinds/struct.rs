@@ -44,6 +44,8 @@ pub struct FieldAttrs {
     pub finite: bool,
     pub precision: i64,
     pub scale: i64,
+    pub tag: bool,
+    pub struct_tag: bool,
     pub keys: Vec<(String, Vec<String>)>,
     pub pii: Vec<String>,
     pub secret: Vec<String>,
