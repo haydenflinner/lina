@@ -204,19 +204,28 @@ fn value_ref_to_sql_value(v: ValueRef<'_>) -> SqlValue {
     }
 }
 
+// SQLite changes a bound NaN to NULL before it evaluates CHECK constraints.
+fn finite_parameter(value: f64) -> Result<RusqliteValue, String> {
+    if value.is_finite() {
+        Ok(RusqliteValue::Real(value))
+    } else {
+        Err("SQLite requires a finite float parameter".into())
+    }
+}
+
 fn mimas_val_to_rusqlite<'gc>(ctx: Ctx<'gc>, v: Val<'gc>) -> Result<RusqliteValue, String> {
     match v {
         Val::Null => Ok(RusqliteValue::Null),
         Val::Bool(b) => Ok(RusqliteValue::Integer(if b { 1 } else { 0 })),
         Val::Int(i) => Ok(RusqliteValue::Integer(i)),
-        Val::Float(f) => Ok(RusqliteValue::Real(f)),
+        Val::Float(f) => finite_parameter(f),
         Val::Str(s) => Ok(RusqliteValue::Text(s.as_str().to_string())),
         other => {
             if let Ok(sv) = SqlValue::from_value(ctx, other) {
                 return match sv {
                     SqlValue::Null => Ok(RusqliteValue::Null),
                     SqlValue::Int(i) => Ok(RusqliteValue::Integer(i)),
-                    SqlValue::Float(f) => Ok(RusqliteValue::Real(f)),
+                    SqlValue::Float(f) => finite_parameter(f),
                     SqlValue::Text(s) => Ok(RusqliteValue::Text(s)),
                     SqlValue::Blob(b64) => Ok(RusqliteValue::Blob(decode_base64_bytes(&b64)?)),
                 };
@@ -373,7 +382,7 @@ fn sqlite_open<'gc>(ctx: Ctx<'gc>, path: Val<'gc>) -> Raisable<Sqlite> {
         let conn = Connection::open_with_flags(&p, flags)
             .map_err(|e| format!("Sqlite::open({p:?}): {e}"))?;
         conn.execute_batch(
-            "PRAGMA query_only = ON; PRAGMA busy_timeout = 2000; PRAGMA trusted_schema = OFF;",
+            "PRAGMA query_only = ON; PRAGMA busy_timeout = 2000; PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;",
         )
         .map_err(|e| format!("Sqlite::open({p:?}) pragma setup: {e}"))?;
         Ok(ctx.fixture::<SqliteTable>().insert(conn, true, p))
@@ -431,7 +440,7 @@ fn sqlite_from_bytes<'gc>(ctx: Ctx<'gc>, b64: &str) -> Raisable<Sqlite> {
             .map_err(|e| format!("Sqlite::from_bytes: open_in_memory: {e}"))?;
         conn.deserialize_read_exact(MAIN_DB, &bytes[..], bytes.len(), true)
             .map_err(|e| format!("Sqlite::from_bytes: deserialize failed: {e}"))?;
-        conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")
+        conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")
             .map_err(|e| format!("Sqlite::from_bytes: pragma setup: {e}"))?;
         Ok(ctx
             .fixture::<SqliteTable>()

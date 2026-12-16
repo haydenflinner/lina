@@ -7,7 +7,7 @@ impl<'s> Parser<'s> {
             && matches!(
                 self.nth(1),
                 TokKind::Ident(
-                    "pk" | "secret" | "pii" | "no_index" | "unique"
+                    "finite" | "precision" | "pk" | "secret" | "pii" | "no_index" | "unique"
                         | "index"
                         | "len"
                         | "bytes"
@@ -64,11 +64,21 @@ impl<'s> Parser<'s> {
                 });
             }
             let kind = key.lexeme.as_str();
-            let args = !matches!(kind, "pk" | "no_index" | "unique" | "index");
+            let args = !matches!(kind, "finite" | "pk" | "no_index" | "unique" | "index");
             if args {
                 self.expect(TokKind::LeftParenthesis);
             }
             match kind {
+                "finite" => a.finite = true,
+                "precision" => {
+                    if let FieldLiteral::Int(n) = self.field_literal() { a.precision = n; }
+                    self.expect(TokKind::Comma);
+                    if let FieldLiteral::Int(n) = self.field_literal() { a.scale = n; } else { a.scale = -1; }
+                    if !(1..=65).contains(&a.precision) || !(0..=a.precision.min(30)).contains(&a.scale) {
+                        self.error(Misdirection { src: self.src(), at: key.location.into(),
+                            msg: "invalid precision".into(), label: "use 1 to 65 digits and a scale from 0 to the smaller of 30 and the precision".into() });
+                    }
+                }
                 "pk" => a.pk = true,
                 "unique" => a.unique = true,
                 "index" => a.index = true,
@@ -165,8 +175,12 @@ impl<'s> Parser<'s> {
             )
         }) {
             "magic requires an integer or a text literal for Bytes"
-        } else if a.len > 0 && base != "str" {
-            "len requires a string"
+        } else if a.finite && base != "float" {
+            "finite requires a float"
+        } else if a.precision > 0 && !matches!(base, "Decimal" | "std::Decimal") {
+            "precision requires a Decimal"
+        } else if a.len > 0 && !matches!(base, "str" | "Bytes") {
+            "len requires a string or Bytes"
         } else if a.pk && spelling.ends_with('?') {
             "a primary key must be required"
         } else if matches!(base, "int" | "float" | "str" | "bool") && a.default.as_ref().is_some_and(|v| !valid(v)) {

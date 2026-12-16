@@ -58,6 +58,7 @@ mod std_lib {
     pub(crate) mod tensor;
     pub(crate) mod time;
     pub(crate) mod moment;
+    pub(crate) mod scalar;
     #[cfg(feature = "http")]
     pub(crate) mod ws;
     #[cfg(feature = "xlsx")]
@@ -243,6 +244,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::sys::install(api);
     std_lib::time::install(api);
     std_lib::moment::install(api);
+    std_lib::scalar::install(api);
     #[cfg(feature = "http")]
     std_lib::ws::install(api);
 }
