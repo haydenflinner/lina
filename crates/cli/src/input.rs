@@ -42,6 +42,12 @@ impl Cli {
 pub enum Commands {
     /// Checks the validity of the provided directory of lina code.
     Check {
+        /// Check a flat set of entry files in one query session.
+        #[clap(long, multiple_values = true, min_values = 1, conflicts_with = "path", parse(from_os_str))]
+        files: Vec<PathBuf>,
+        /// Include query counters for --files.
+        #[clap(long, requires = "files")]
+        stats: bool,
         /// The path to the project directory to run on. Uses the current directory if not
         /// provided.
         #[clap(parse(from_os_str))]

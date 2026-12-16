@@ -225,6 +225,13 @@ impl Prepared {
     /// returned them. The solver can't take poison yet, so a parse error in
     /// any file skips the solve.
     pub fn solve<'a>(&self, files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Loaded {
+        self.solve_selected(files, None)
+    }
+
+    pub(crate) fn solve_selected<'a>(
+        &self, files: impl IntoIterator<Item = (&'a str, &'a str)>,
+        cached: Option<crate::FxHashSet<(usize, usize)>>,
+    ) -> Loaded {
         // the program's `unit` declarations build on the shipped table and
         // copy it before writing, so the next program starts clean
         // `MIMAS_SOLVE_TIMING=1`: the solve's fixed costs, to stderr
@@ -270,6 +277,10 @@ impl Prepared {
         }
         lap("parse");
         let mut solver = self.solver.clone();
+        if let Some(cached) = cached {
+            solver.cached_bodies = cached;
+            solver.checked_bodies = Some(Default::default());
+        }
         lap("clone solver");
         // the host's `data "…"` resolver rides on the program's solver --
         // per-program input, like the sources below

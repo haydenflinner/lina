@@ -228,6 +228,9 @@ pub(crate) struct UserFnGrades {
 
 #[derive(Clone)]
 pub struct Solver {
+    // Check-only queries can reuse a validated body after hoisting its signature.
+    pub(crate) cached_bodies: FxHashSet<(usize, usize)>,
+    pub(crate) checked_bodies: Option<FxHashSet<(usize, usize)>>,
     pub(crate) decs: IdVec<DecId, Dec>,
     pub(crate) adts: Shared<IdVec<AdtId, Adt>>,
     pub(crate) pacts: Shared<IdVec<PactId, shared::Pact>>,
@@ -763,6 +766,8 @@ pub(crate) struct PendingMethod {
 impl Solver {
     pub fn new() -> Self {
         let mut solver = Self {
+            cached_bodies: Default::default(),
+            checked_bodies: None,
             vids: IdVec::new(),
             subs: Subs::default(),
             frozen_node_tys: None,
@@ -1523,6 +1528,10 @@ impl Solver {
     }
 
     fn solve_bodies(&mut self, ast: &Ast) -> Result<()> {
+        // A partially checked solver must never enter the codegen checkpoint.
+        if self.checked_bodies.is_some() {
+            return ast.stmts().iter().try_for_each(|v| self.visit_stmt(v));
+        }
         let Some(checkpoint) = crate::solveckpt::plan(ast, self) else {
             return ast.stmts().iter().try_for_each(|v| self.visit_stmt(v));
         };

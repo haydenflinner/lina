@@ -97,7 +97,7 @@ fn page_dirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn resolve(from: &Path, spec: &str) -> Result<Option<PathBuf>, IncludeError> {
+pub(crate) fn resolve(from: &Path, spec: &str) -> Result<Option<PathBuf>, IncludeError> {
     let target = ImportTarget::new(spec);
     let dir = from.parent().unwrap_or(Path::new("."));
     let mut searched = Vec::new();
@@ -163,11 +163,16 @@ pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedF
     // Analyze the entire program after dependency discovery. This lets
     // a check use a suffix declared by another page. The slice preserves
     // byte offsets, so each file still has its own diagnostic source.
-    if walk.out.len() > 1 {
+    slice_files(&mut walk.out);
+    Ok(walk.out)
+}
+
+pub(crate) fn slice_files(files: &mut [IncludedFile]) {
+    if files.len() > 1 {
         let mut program = String::new();
         let mut ranges = Vec::new();
-        for (i, file) in walk.out.iter().enumerate() {
-            let name = if i + 1 == walk.out.len() { "" } else {
+        for (i, file) in files.iter().enumerate() {
+            let name = if i + 1 == files.len() { "" } else {
                 file.path.file_stem().and_then(|p| p.to_str()).unwrap_or("module")
             };
             program.push_str(&parse::imports::page_mark(name));
@@ -177,18 +182,17 @@ pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedF
             program.push_str("\n\n");
         }
         let sliced = parse::imports::slice(&program);
-        for (file, range) in walk.out.iter_mut().zip(ranges) {
+        for (file, range) in files.iter_mut().zip(ranges) {
             file.source = sliced[range].to_owned();
         }
     }
-    Ok(walk.out)
 }
 
 /// A `.memex` file as an importable module: its code cards' text
 /// (```lina|mimas|mim|exercise fences) concatenated, prose and the other
 /// card kinds left out). Only the entry page keeps its tests.
 // r[impl lina.use.memex.module]
-fn memex_code(source: &str) -> String {
+pub(crate) fn memex_code(source: &str) -> String {
     const CODE_FENCES: [&str; 4] = ["lina", "mimas", "mim", "exercise"];
     let lines: Vec<&str> = source.lines().collect();
     let mut cards: Vec<String> = vec![];

@@ -22,7 +22,10 @@ fn main() {
     }
     let json = input.is_json();
     let status_code = match input.command {
-        Some(Commands::Check { path }) => check(path, input.color, json),
+        Some(Commands::Check { path, files, stats }) => {
+            if files.is_empty() { check(path, input.color, json) }
+            else { check_files(&files, stats, json) }
+        }
         Some(Commands::Build { path }) => build(
             path,
             vec![],
@@ -50,6 +53,19 @@ fn main() {
         None => 0,
     };
     std::process::exit(status_code);
+}
+
+fn check_files(files: &[PathBuf], stats: bool, json: bool) -> i32 {
+    let lib = vm::Vm::new().install_library(library::std);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let report = solve::query::QueryDb::default().files(files, &lib, workers);
+    if json {
+        println!("{}", report.json(stats));
+    } else {
+        for diag in &report.diagnostics { eprintln!("{}: {}", diag.code, diag.message); }
+        if stats { println!("{}", report.stats); }
+    }
+    i32::from(report.artifact.is_none())
 }
 
 fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {

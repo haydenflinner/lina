@@ -50,6 +50,8 @@ pub use exhaustion::missing_patterns;
 mod frames;
 mod enum_text;
 pub mod file_uses;
+#[cfg(any(test, feature = "capillary"))]
+pub mod query;
 mod lens;
 mod narrow_paths;
 mod load;
@@ -80,6 +82,7 @@ pub use errors::{Error, Result};
 mod tests {
     #[macro_use]
     pub mod solve_test_utils;
+    mod capillary;
 
     mod reduce_exprs;
     mod solve_atoms;

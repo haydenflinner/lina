@@ -13,6 +13,7 @@ name = "solve"
 path = "src/lib.rs"
 
 [dependencies]
+blake3 = { version = "1", optional = true }
 shared = { package = "lina-shared", path = "../shared", version = "0.2.0" }
 parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
 api = { package = "lina-api", path = "../api", version = "0.2.0" }
@@ -33,4 +34,8 @@ walkdir.workspace = true
 normal = ["pretty_assertions"]
 
 [features]
+capillary = ["dep:blake3"]
 logging = []
+
+[dev-dependencies]
+blake3 = "1"

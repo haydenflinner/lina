@@ -4901,6 +4901,13 @@ impl Solve for Function {
         let Ty::Fn(fn_data) = ty else {
             unreachable!("hoist seeded the vid with something other than Ty::Fn")
         };
+        let at = self.name.location;
+        if solver.cached_bodies.contains(&(at.file_id, at.span.start)) {
+            return Ok(Ty::Fn(fn_data));
+        }
+        if let Some(checked) = &mut solver.checked_bodies {
+            checked.insert((at.file_id, at.span.start));
+        }
 
         // declared type params are rigid names inside the body (`let y: T = x` is legal and
         // means exactly the caller's `T`). popped after the body's been checked

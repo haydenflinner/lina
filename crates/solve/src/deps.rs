@@ -184,3 +184,16 @@ fn collect_item<'a>(item: &'a Item, out: &mut Vec<&'a Item>) {
         }
     }
 }
+
+impl Solver {
+    /// Keep self edges here. The closure counters above intentionally drop them.
+    #[cfg(any(test, feature = "capillary"))]
+    pub(crate) fn body_reads(&self, body: &parse::Expr) -> Vec<(usize, usize)> {
+        let mut scan = DependencyScan { solver: self, deps: Default::default(), unresolved: 0 };
+        visit::walk_expr(body, &mut scan);
+        scan.deps.into_iter().filter_map(|id| {
+            let at = self.decs.get(id)?.location;
+            Some((at.file_id, at.span.start))
+        }).collect()
+    }
+}
