@@ -578,4 +578,3 @@ fn failure(code: &'static str, message: String) -> Report {
     report.error(code, message);
     report
 }
-
