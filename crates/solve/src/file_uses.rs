@@ -158,6 +158,16 @@ impl Walk {
 // r[impl lina.use.file]
 pub fn include_files(entry: &Path, entry_source: String) -> Result<Vec<IncludedFile>, IncludeError> {
     let canon = std::fs::canonicalize(entry).map_err(|e| IncludeError::Io(entry.to_path_buf(), e))?;
+    include_entry(entry, canon, entry_source)
+}
+
+/// A snippet has a display name but no file to canonicalize. Its imports
+/// still resolve against the working directory and use real file identities.
+pub fn include_virtual(entry: &Path, source: String) -> Result<Vec<IncludedFile>, IncludeError> {
+    include_entry(entry, entry.to_owned(), source)
+}
+
+fn include_entry(entry: &Path, canon: PathBuf, entry_source: String) -> Result<Vec<IncludedFile>, IncludeError> {
     let mut walk = Walk { graph: ImportWalk::new(), out: Vec::new() };
     walk.visit(entry, canon, entry_source, None)?;
     // Analyze the entire program after dependency discovery. This lets

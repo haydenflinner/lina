@@ -35,6 +35,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(bytes);
     api.add_assoc(shared::Ty::Str, from_bytes);
     api.add_method(lines);
+    api.add_method(split_nul);
     api.add_method(grep);
     api.add_method(sed);
     api.add_method(sed_first);
@@ -224,6 +225,27 @@ fn chars(s: &str) -> Vec<String> {
 /// ```
 fn lines(s: &str) -> Vec<String> {
     s.lines().map(From::from).collect()
+}
+
+// r[impl lina.std.records]
+/// Split text from find -print0 or git ls-files -z. Keep empty records
+/// between delimiters, with no extra record after the final NUL.
+#[native]
+#[effects()]
+fn split_nul(s: &str) -> Vec<String> {
+    nul_records(s)
+}
+
+fn nul_records(s: &str) -> Vec<String> {
+    s.split_terminator('\0').map(String::from).collect()
+}
+
+#[test]
+fn nul_delimiters_preserve_empty_records_and_newlines() {
+    assert!(nul_records("").is_empty());
+    assert_eq!(nul_records("\0"), [""]);
+    assert_eq!(nul_records("a\nb\0\0c\0"), ["a\nb", "", "c"]);
+    assert_eq!(nul_records("α\0β"), ["α", "β"]);
 }
 
 // An invalid pattern is an expected failure (raise with the regex error);

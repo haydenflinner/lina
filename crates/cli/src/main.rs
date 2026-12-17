@@ -28,6 +28,7 @@ fn main() {
         }
         Some(Commands::Build { path }) => build(
             path,
+            None,
             vec![],
             input.color,
             json,
@@ -40,8 +41,9 @@ fn main() {
         Some(Commands::Hash { path, scoped, deps }) => hash(path, scoped || deps, deps),
         Some(Commands::Link { addr, blobs }) => link(&addr, blobs),
         Some(Commands::Cpp { path }) => cpp_dump(&path),
-        Some(Commands::Run { path, script_args }) => build(
+        Some(Commands::Run { path, eval, script_args }) => build(
             path,
+            eval,
             script_args,
             input.color,
             json,
@@ -375,6 +377,7 @@ fn scoped_dir(blobs: Option<PathBuf>) -> Result<PathBuf, String> {
 #[allow(clippy::too_many_arguments)]
 fn build(
     path: Option<PathBuf>,
+    eval: Option<String>,
     script_args: Vec<String>,
     color: bool,
     json: bool,
@@ -384,9 +387,16 @@ fn build(
     time: bool,
 ) -> i32 {
     let timer = std::time::Instant::now();
-    let path = resolve_path(path);
+    // r[impl lina.cli.snippets]
+    let (path, source) = match eval {
+        Some(code) => (PathBuf::from("<eval>"), Some(Ok(code))),
+        None if execute && path.as_deref() == Some(std::path::Path::new("-")) => {
+            (PathBuf::from("<stdin>"), Some(std::io::read_to_string(std::io::stdin())))
+        }
+        None => (resolve_path(path), None),
+    };
 
-    let (mut vm, summary) = match ice::catch("check", || build::solve(&path)) {
+    let (mut vm, summary) = match ice::catch("check", || build::solve_input(&path, source)) {
         Ok(s) => s,
         Err(report) => {
             report.emit();
@@ -537,8 +547,36 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
         "check", "build", "hash", "run", "link", "cpp", "fmt", "help",
     ];
     let mut i = 1;
+    let mut running = false;
     while i < args.len() {
         let a = args[i].as_str();
+        if a == "--" { break; }
+        if !running && a == "run" {
+            running = true;
+            i += 1;
+            continue;
+        }
+        if a == "-e" || a == "-" {
+            let stdin = a == "-";
+            if !running {
+                args.insert(i, "run".into());
+                i += 1;
+            }
+            if stdin {
+                // Keep global flags before the first script argument.
+                i += 1;
+                while i < args.len() {
+                    match args[i].as_str() {
+                        "--" => break,
+                        "--format" => i += 2,
+                        "--color" | "--json" | "--time" | "--dump-ir" | "--dump-bytes" => i += 1,
+                        flag if flag.starts_with("--format=") => i += 1,
+                        _ => { args.insert(i, "--".into()); break; }
+                    }
+                }
+            }
+            break;
+        }
         if a == "--format" {
             i += 2;
             continue;
@@ -547,7 +585,7 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
             i += 1;
             continue;
         }
-        if !SUBCOMMANDS.contains(&a) {
+        if !running && !SUBCOMMANDS.contains(&a) {
             args.insert(i, "run".to_string());
         }
         break;

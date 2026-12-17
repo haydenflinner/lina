@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[clap(
     author,
     version,
-    about = "The lina compiler and runtime: check, build, and run .lina scripts."
+    about = "Check, build, and run Lina. Use lina -e 'print(2 + 3)' or pipe source to lina -."
 )]
 #[clap(setting(clap::AppSettings::ArgRequiredElseHelp))]
 pub struct Cli {
@@ -55,8 +55,10 @@ pub enum Commands {
     },
     /// Runs a lina script, or a project directory containing a main.lina.
     Run {
-        /// The path to the project directory to run on. Uses the current directory if not
-        /// provided.
+        /// Evaluate source directly. Use print(...) for output.
+        #[clap(short = 'e', value_name = "CODE", conflicts_with = "path", allow_hyphen_values = true)]
+        eval: Option<String>,
+        /// Script, project directory (default current directory), or - for stdin.
         #[clap(parse(from_os_str))]
         path: Option<PathBuf>,
 

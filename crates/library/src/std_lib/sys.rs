@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
-use std::{cell::RefCell, io::Read as _};
+use std::cell::RefCell;
 
 use macros::native;
 use vm::{
@@ -17,6 +17,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(envs);
     m.add(exit);
     m.add(stdin);
+    m.add(stdin_lines);
     m.add(pid);
     m.add(os);
     m.add(trap_signals);
@@ -98,11 +99,18 @@ fn exit<'gc>(code: i32) -> NeverReturn {
 #[native]
 #[effects(io)]
 fn stdin<'gc>() -> Raisable<String> {
-    let mut buf = String::new();
-    std::io::stdin()
-        .read_to_string(&mut buf)
-        .map(|_| buf)
-        .into()
+    read_input().into()
+}
+
+fn read_input() -> std::io::Result<String> {
+    std::io::read_to_string(std::io::stdin())
+}
+
+/// Read UTF-8 standard input through EOF and strip LF or CRLF endings.
+#[native]
+#[effects(io)]
+fn stdin_lines<'gc>() -> Raisable<Vec<String>> {
+    read_input().map(|s| s.lines().map(String::from).collect::<Vec<_>>()).into()
 }
 
 /// Returns the OS process identifier of the current process.

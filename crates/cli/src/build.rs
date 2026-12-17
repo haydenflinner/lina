@@ -4,6 +4,10 @@ use solve::{Error as SolveError, Solver};
 use std::{collections::HashMap, path::Path};
 
 pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
+    solve_input(path, None)
+}
+
+pub fn solve_input(path: &Path, source: Option<std::io::Result<String>>) -> (vm::Vm, SolveSummary) {
     let mut vm = vm::Vm::new();
     let library = vm.install_library(library::std);
 
@@ -12,7 +16,8 @@ pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
     let mut lines_parsed = 0;
     let mut has_main = false;
 
-    if path.is_dir() {
+    let virtual_entry = source.is_some();
+    if !virtual_entry && path.is_dir() {
         // Odin-style directory package loading: 1 directory = 1 flat namespace
         // across all `*.mimas` and `*.mim` files, with explicit cross-package
         // imports and strict cycle rejection.
@@ -34,7 +39,7 @@ pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
         }
     } else {
         // Single-file mode: preserve `.mim`, `.mimas`, and `.cpp` transpilation.
-        let mimas = match std::fs::read_to_string(path) {
+        let mimas = match source.unwrap_or_else(|| std::fs::read_to_string(path)) {
             Ok(mimas) => Some(mimas),
             Err(e) => {
                 io_errors.push(std::io::Error::new(
@@ -69,7 +74,12 @@ pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
             };
             if let Some(mimas) = mimas {
                 // `use "rel/path";` reads that file next to the script
-                match solve::file_uses::include_files(path, mimas) {
+                let include = if virtual_entry {
+                    solve::file_uses::include_virtual
+                } else {
+                    solve::file_uses::include_files
+                };
+                match include(path, mimas) {
                     Ok(included) => {
                         for f in included {
                             lines_parsed += f.source.lines().count();
