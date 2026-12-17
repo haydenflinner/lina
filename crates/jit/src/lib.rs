@@ -78,8 +78,10 @@ impl From<cranelift_module::ModuleError> for Error {
 }
 
 /// C ABI parameter type for a helper signature: everything is pointer-sized
-/// except `u8`/`u32` scalars and `Ctx`, which the `#[repr(C)]` two-pointer
-/// struct passes as *two* consecutive i64 params.
+/// except `u8`/`u32` scalars and `Ctx`. `Ctx` is *two* consecutive i64
+/// params: the Rust helper takes `mc: *const Mutation, st: *const State` as
+/// two pointer params, never the `Ctx` struct by value (see the
+/// `vm::bc::jit` module docs for the x86_64 System V reason).
 #[derive(Clone, Copy)]
 pub(crate) enum Pt {
     /// pointer / `usize` / `u64` / `i64`
@@ -87,7 +89,8 @@ pub(crate) enum Pt {
     I8,
     I32,
     F64,
-    /// `Ctx<'gc>` — `#[repr(C)]` pair of pointers, by value.
+    /// The two `Ctx` words, `mc` then `st` — two pointer params on the Rust
+    /// side.
     Ctx,
 }
 
@@ -352,8 +355,13 @@ fn module_with_helpers(
             for p in s.params {
                 match p {
                     Pt::P => sig.params.push(AbiParam::new(types::I64)),
-                    Pt::I8 => sig.params.push(AbiParam::new(types::I8)),
-                    Pt::I32 => sig.params.push(AbiParam::new(types::I32)),
+                    // Zero-extend narrow ints at the call site. rustc marks
+                    // `u8` params `zeroext` (callers widen them to 32 bits
+                    // on x86_64 and Apple arm64), and the helpers `match` or
+                    // `transmute` them, so garbage high bits must not reach
+                    // them.
+                    Pt::I8 => sig.params.push(AbiParam::new(types::I8).uext()),
+                    Pt::I32 => sig.params.push(AbiParam::new(types::I32).uext()),
                     Pt::F64 => sig.params.push(AbiParam::new(types::F64)),
                     Pt::Ctx => {
                         sig.params.push(AbiParam::new(types::I64));

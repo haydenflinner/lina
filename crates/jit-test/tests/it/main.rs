@@ -3,6 +3,7 @@
 //! `mod`. Run one file with `cargo test -p mimas-jit-test --test it --
 //! parity::`.
 
+mod abi;
 mod parity;
 mod repro;
 mod speed;

@@ -159,8 +159,9 @@ fn rename_body_names(text: &str, hashes: &[u64]) -> String {
 // ---- `vm::bc::jit` helper ABI table (the subset this emitter calls) ----
 //
 // Mirrors `jit/src/lib.rs::SPECS`: `P` is a pointer-width word (ptr or
-// usize), `Ctx` expands to the two `Ctx` words, `I8`/`I32`/`F64` are real
-// narrow params. The emitted callee type uses `llvm.ptr (0)` for `P` —
+// usize), `Ctx` expands to the two `Ctx` words (the helpers take them as two
+// pointer params on every target, wasm32 included), `I8`/`I32`/`F64` are
+// real narrow params. The emitted callee type uses `llvm.ptr (0)` for `P` —
 // `usize`s cross as `inttoptr`'d words, identical in the C ABI.
 
 #[derive(Clone, Copy)]
@@ -343,9 +344,8 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
     (
         H::CallNative,
         "mj_call_native",
-        // `mj_call_native`'s Rust sig takes `mc`/`st` as two explicit
-        // params (not a by-value `Ctx`), so it wants two words on both
-        // ABIs — `Pt::P, Pt::P` where the other helpers write `Ctx`.
+        // `mj_call_native` spells its two `Ctx` words as `Pt::P, Pt::P`;
+        // the other helpers write `Ctx`. Both lower to the same two words.
         &[
             Pt::P,
             Pt::P,
@@ -682,9 +682,6 @@ struct Env {
     code: String,
     ctx0: String,
     ctx1: String,
-    /// `&env.mutation` — the two-word `Ctx` pair's address, passed as the
-    /// single indirect `Ctx` arg on wasm.
-    ctx_p: String,
     strs: String,
     fuel_p: String,
     opip_p: String,
@@ -750,8 +747,6 @@ struct Em<'a> {
     prog: &'a Program,
     lyt: &'a Layout,
     sh: &'a Sh,
-    /// wasm32 ABI: `Ctx` args pass indirectly (see [`sig`]).
-    wasm: bool,
 
     /// Completed blocks, in creation order: `(label, lines)`.
     done: Vec<(String, Vec<String>)>,
@@ -804,10 +799,9 @@ struct Em<'a> {
 }
 
 /// `(ret_ty, ptys)` for a helper signature — the shared spelling used by
-/// the extern declarations and by [`Em::hcall`]. On wasm `Ctx` lowers
-/// indirectly (one pointer to the two-word pair) instead of the two
-/// machine words the native ABI splits it into.
-fn sig(params: &[Pt], ret: Hr, wasm: bool) -> (String, String) {
+/// the extern declarations and by [`Em::hcall`]. `Ctx` is two pointer
+/// params on every target: the helpers never take the struct by value.
+fn sig(params: &[Pt], ret: Hr) -> (String, String) {
     let ret_ty = match ret {
         Hr::Void => VOID,
         Hr::U8 => I8,
@@ -817,7 +811,7 @@ fn sig(params: &[Pt], ret: Hr, wasm: bool) -> (String, String) {
     let mut ptys = String::new();
     for p in params.iter() {
         let n = match p {
-            Pt::Ctx if !wasm => 2,
+            Pt::Ctx => 2,
             _ => 1,
         };
         for _ in 0..n {
@@ -1091,7 +1085,7 @@ pub fn assemble_module_ex(
     // Each decl gets its own `!N` outline index; refs are unique per op.
     let mut outlines: Vec<String> = Vec::new();
     for (i, (_, name, params, ret)) in SPECS.iter().enumerate() {
-        let (ret_ty, ptys) = sig(params, *ret, wasm);
+        let (ret_ty, ptys) = sig(params, *ret);
         members.push(format!(
             "llvm.func @{name}: llvm.func <{ret_ty} ({ptys}) variadic = false> [] !{i}"
         ));
@@ -1459,7 +1453,6 @@ fn fill_body_fn(em: &mut Em, thin: bool, nexts: &[usize]) {
     let ops = em.ops;
     let lyt = em.lyt;
     let sh = em.sh;
-    let wasm = em.wasm;
     let chunk = &em.prog.chunks[compile::BodyId::from(em.self_i as u32)];
     // the alloca size operand (a single shared `i32 1` const)
     em.prelude.push(format!(
@@ -1515,13 +1508,6 @@ fn fill_body_fn(em: &mut Em, thin: bool, nexts: &[usize]) {
     env.code = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, code)));
     env.ctx0 = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, mutation)));
     env.ctx1 = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, state)));
-    if wasm {
-        // `mutation`/`state` are adjacent `repr(C)` fields — a gep to
-        // `mutation` is the `{mutation, state}` pair's address, the
-        // single indirect `Ctx` arg the wasm ABI wants.
-        let c = em.iconst(envoff(std::mem::offset_of!(BodyEnv<'_>, mutation)) as i64);
-        env.ctx_p = em.gep_dyn(&env_p, &c);
-    }
     env.strs = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, strs)));
     env.fuel_p = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, fuel)));
     env.opip_p = em.envld(&env_p, envoff(std::mem::offset_of!(BodyEnv<'_>, op_ip)));
@@ -1840,7 +1826,10 @@ impl<'a> Em<'a> {
         prog: &'a Program,
         self_i: usize,
         lyt: &'a Layout,
-        wasm: bool,
+        // Body text no longer depends on the target: every helper takes
+        // `Ctx` as two pointer params, wasm32 included. The flag stays on
+        // the emit API so its callers do not change.
+        _wasm: bool,
         ops: &'a [(usize, Op)],
         sh: &'a Sh,
         chunk_off: usize,
@@ -1851,7 +1840,6 @@ impl<'a> Em<'a> {
             prog,
             lyt,
             sh,
-            wasm,
             done: Vec::new(),
             cur_name: String::new(),
             cur: Vec::new(),
@@ -2189,25 +2177,16 @@ impl<'a> Em<'a> {
         for p in params.iter() {
             match p {
                 Pt::Ctx => {
-                    if self.wasm {
-                        // Two arg slots but one ABI word: `&env.mutation`
-                        // addresses the live `{mutation, state}` pair
-                        // (adjacent `repr(C)` fields) — the indirect
-                        // `Ctx` the callee dereferences.
-                        ai.next().unwrap();
-                        ai.next().unwrap();
-                        av.push(self.env.ctx_p.clone());
-                    } else {
-                        for _ in 0..2 {
-                            match ai.next().unwrap() {
-                                A::V(v) => {
-                                    let v = v.clone();
-                                    let p = self.i2p(&v);
-                                    av.push(p);
-                                }
-                                A::P(v) => av.push(v.clone()),
-                                _ => panic!("Ctx param needs a word/ptr arg"),
+                    // two pointer params, `mc` then `st`, on every target
+                    for _ in 0..2 {
+                        match ai.next().unwrap() {
+                            A::V(v) => {
+                                let v = v.clone();
+                                let p = self.i2p(&v);
+                                av.push(p);
                             }
+                            A::P(v) => av.push(v.clone()),
+                            _ => panic!("Ctx param needs a word/ptr arg"),
                         }
                     }
                 }
@@ -2235,7 +2214,7 @@ impl<'a> Em<'a> {
             }
         }
         assert!(ai.next().is_none(), "extra args for {name}");
-        let (ret_ty, ptys) = sig(params, ret, self.wasm);
+        let (ret_ty, ptys) = sig(params, ret);
         let fty = format!("llvm.func <{ret_ty} ({ptys}) variadic = false>");
         // `llvm.call` is one-result even for `llvm.void` — always bind.
         let v = self.v();

@@ -349,6 +349,13 @@ pub use smallvec::SmallVec;
 ///   `1` = `out` holds a `Flow`/`Err` to propagate (return immediately).
 /// - `Frame`/`ThreadState`/`Decoder` internals are only ever touched here — JIT code keeps
 ///   pointers, never layouts.
+/// - No helper takes an aggregate by value. A `Ctx` crosses as two pointer params, `mc` then
+///   `st`, and the helper rebuilds it with `Ctx::from_parts`. The JIT and plgen pass `Ctx` as two
+///   flat words. A by-value 16-byte struct does not always go in two flat word slots: when only
+///   one integer register is left, the C ABI puts the whole struct on the stack. On x86_64
+///   System V that happens at the 6th register slot (on AAPCS64, the 8th), and the callee then
+///   reads a wrong `Mutation` pointer. `jit_abi_no_by_value_ctx` in `lina-jit-test` checks this
+///   rule.
 #[doc(hidden)]
 pub mod jit {
     use super::*;
@@ -418,7 +425,12 @@ pub mod jit {
 
     /// `&ctx.state().paused` — the cooperative-pause cell. Stable for the life
     /// of the `Vm`'s arena (the GC never moves `State`).
-    pub unsafe extern "C" fn paused_ptr(ctx: Ctx<'_>) -> *const bool {
+    pub unsafe extern "C" fn paused_ptr<'gc>(
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
+    ) -> *const bool {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         ctx.state().paused.as_ptr() as *const bool
     }
 
@@ -1754,10 +1766,13 @@ pub mod jit {
         regs: *mut Val<'gc>,
         nregs: usize,
         code: *mut Decoder,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         strs: *const StrInterner,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let t = &mut *thread;
             // SAFETY: `regs`/`nregs` are the top frame's window, handed up
@@ -1788,10 +1803,13 @@ pub mod jit {
         regs: *mut Val<'gc>,
         nregs: usize,
         code: *mut Decoder,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         strs: *const StrInterner,
         out: *mut RtResult<Flow<'gc>>,
     ) -> *mut Val<'gc> {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let t = &mut *thread;
             let depth = t.frames.len();
@@ -1843,10 +1861,13 @@ pub mod jit {
         regs: *mut Val<'gc>,
         code: *mut Decoder,
         off: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         strs: *const StrInterner,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let code = &mut *code;
             let saved = code.ip;
@@ -1942,9 +1963,12 @@ pub mod jit {
         regs: *mut Val<'gc>,
         d: usize,
         s: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             match *regs.add(s) {
                 Val::Null => {
@@ -1971,9 +1995,12 @@ pub mod jit {
         regs: *mut Val<'gc>,
         d: usize,
         s: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             match *regs.add(s) {
                 Val::Raised(err) => {
@@ -1996,9 +2023,12 @@ pub mod jit {
     pub unsafe extern "C" fn raise<'gc>(
         regs: *const Val<'gc>,
         s: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let err = *regs.add(s);
             *out = Ok(Flow::Return(Val::Raised(Gc::new(ctx.mutation(), err))));
@@ -2012,9 +2042,12 @@ pub mod jit {
         l: usize,
         op: u8,
         r: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             // SAFETY: `op` was encoded from a `BinOp` (repr(u8)).
             let op: BinOp = std::mem::transmute(op);
@@ -2037,9 +2070,12 @@ pub mod jit {
         d: usize,
         op: u8,
         s: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let op: UnaryOp = std::mem::transmute(op);
             match crate::val::unary(*regs.add(s), ctx, op) {
@@ -2062,9 +2098,12 @@ pub mod jit {
         s: usize,
         i: usize,
         kind: u8,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let kind = match kind {
                 0 => AccessKind::Direct,
@@ -2090,9 +2129,12 @@ pub mod jit {
         s: usize,
         i: usize,
         v: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             match super::set_index(ctx, *regs.add(s), *regs.add(i), *regs.add(v)) {
                 Ok(()) => 0,
@@ -2111,9 +2153,12 @@ pub mod jit {
         src: usize,
         slot: usize,
         kind: u8,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let kind = match kind {
                 0 => AccessKind::Direct,
@@ -2157,9 +2202,12 @@ pub mod jit {
         receiver: usize,
         slot: usize,
         value: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let recv_val = *regs.add(receiver);
             let value = *regs.add(value);
@@ -2202,8 +2250,11 @@ pub mod jit {
         regs: *mut Val<'gc>,
         array: usize,
         value: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
     ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             seq_push(ctx, *regs.add(array), *regs.add(value));
         }
@@ -2215,9 +2266,12 @@ pub mod jit {
         dict: usize,
         key: u32,
         value: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         strs: *const StrInterner,
     ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let dict = (*regs.add(dict)).as_dict().unwrap();
             let key = ctx.intern((&*strs).get(StrId::from(key)));
@@ -2267,9 +2321,12 @@ pub mod jit {
         regs: *mut Val<'gc>,
         d: usize,
         id: u32,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         strs: *const StrInterner,
     ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             *regs.add(d) = Val::Str(ctx.intern((&*strs).get(StrId::from(id))));
         }
@@ -2285,14 +2342,28 @@ pub mod jit {
 
     /// `Op::NewArray` — `regs[d] = []` (the pending-typed `new_seq` — same
     /// shape `step_one`'s cold arm produces).
-    pub unsafe extern "C" fn new_array<'gc>(regs: *mut Val<'gc>, d: usize, ctx: Ctx<'gc>) {
+    pub unsafe extern "C" fn new_array<'gc>(
+        regs: *mut Val<'gc>,
+        d: usize,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
+    ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             *regs.add(d) = ctx.new_seq();
         }
     }
 
     /// `Op::NewDict` — `regs[d] = dict::new()`.
-    pub unsafe extern "C" fn new_dict<'gc>(regs: *mut Val<'gc>, d: usize, ctx: Ctx<'gc>) {
+    pub unsafe extern "C" fn new_dict<'gc>(
+        regs: *mut Val<'gc>,
+        d: usize,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
+    ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             *regs.add(d) = Val::Dict(ctx.new_dict(DictMap::new()));
         }
@@ -2305,8 +2376,11 @@ pub mod jit {
         adt: u32,
         fields_idx: *const u32,
         nfields: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
     ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             if ctx.is_unboxed_adt(adt) && nfields <= crate::region::INLINE_VALUE_FIELDS {
                 let mut vals = [Val::Null; crate::region::INLINE_VALUE_FIELDS];
@@ -2342,11 +2416,15 @@ pub mod jit {
         }
     }
 
-    pub unsafe extern "C" fn enter_region<'gc>(ctx: Ctx<'gc>) {
+    pub unsafe extern "C" fn enter_region<'gc>(mc: *const Mutation<'gc>, st: *const State<'gc>) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         ctx.enter_region();
     }
 
-    pub unsafe extern "C" fn exit_region<'gc>(ctx: Ctx<'gc>) {
+    pub unsafe extern "C" fn exit_region<'gc>(mc: *const Mutation<'gc>, st: *const State<'gc>) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         ctx.exit_region();
     }
 
@@ -2357,8 +2435,11 @@ pub mod jit {
         body: u32,
         caps_idx: *const u32,
         ncaps: usize,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
     ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             let captures: Vec<Val> = (0..ncaps)
                 .map(|i| *regs.add(*caps_idx.add(i) as usize))
@@ -2370,10 +2451,8 @@ pub mod jit {
     /// `Op::CallNative` — resolves the native, refreshes the DebugInfo stack
     /// mirror (top ip = `code.ip`, which the body has already advanced past
     /// the op), calls, and writes `regs[d]` or the error into `out`.
-    /// `ctx` arrives as two raw words (`mc`/`st`), not a by-value `Ctx`: this
-    /// shim has enough leading params that a 16-byte composite at that slot
-    /// lands wholly on the stack under AAPCS64, while Cranelift's flat
-    /// signature would split it — `Ctx::from_parts` reassembles it.
+    /// `ctx` arrives as two raw words (`mc`/`st`), like every helper here (see
+    /// the module docs). `Ctx::from_parts` puts it back together.
     pub unsafe extern "C" fn call_native<'gc>(
         thread: *mut ThreadState<'gc>,
         regs: *mut Val<'gc>,
@@ -2728,7 +2807,7 @@ pub mod nat {
     }
 
     nat! {
-        mj_paused_ptr = paused_ptr(ctx: Ctx<'gc>) -> *const bool;
+        mj_paused_ptr = paused_ptr(mc: *const Mutation<'gc>, st: *const State<'gc>) -> *const bool;
         mj_ops_left_ptr = ops_left_ptr(thread: *mut ThreadState<'gc>) -> *mut u64;
         mj_ip_ptr = ip_ptr(code: *mut Decoder) -> *mut usize;
         mj_frame_base = frame_base(thread: *const ThreadState<'gc>) -> usize;
@@ -2754,31 +2833,31 @@ pub mod nat {
         mj_out_kind = out_kind(out: *const RtResult<Flow<'gc>>) -> u8;
         mj_out_call = out_call(out: *mut RtResult<Flow<'gc>>, regs: *const Val<'gc>, callee: usize, dst: usize, args_idx: *const u32, nargs: usize);
         mj_out_call_direct = out_call_direct(out: *mut RtResult<Flow<'gc>>, regs: *const Val<'gc>, body: u32, dst: usize, args_idx: *const u32, nargs: usize);
-        mj_format = format(regs: *mut Val<'gc>, code: *mut Decoder, off: usize, ctx: Ctx<'gc>, strs: *const StrInterner, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_format = format(regs: *mut Val<'gc>, code: *mut Decoder, off: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, strs: *const StrInterner, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_len = len(regs: *const Val<'gc>, s: usize, v: *mut i64, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_is_raised = is_raised(regs: *mut Val<'gc>, d: usize, s: usize);
         mj_unwrap_raised = unwrap_raised(regs: *mut Val<'gc>, d: usize, s: usize);
-        mj_unwrap = unwrap(regs: *mut Val<'gc>, d: usize, s: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_unwrap_unit = unwrap_unit(regs: *mut Val<'gc>, d: usize, s: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_raise = raise(regs: *const Val<'gc>, s: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>);
-        mj_bin = bin(regs: *mut Val<'gc>, d: usize, l: usize, op: u8, r: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_unary = unary(regs: *mut Val<'gc>, d: usize, op: u8, s: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_get_index = get_index(regs: *mut Val<'gc>, d: usize, s: usize, i: usize, kind: u8, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_set_index = set_index(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_get_field = get_field(regs: *mut Val<'gc>, d: usize, src: usize, slot: usize, kind: u8, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_set_field = set_field(regs: *mut Val<'gc>, receiver: usize, slot: usize, value: usize, ctx: Ctx<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, ctx: Ctx<'gc>);
-        mj_insert = insert(regs: *mut Val<'gc>, dict: usize, key: u32, value: usize, ctx: Ctx<'gc>, strs: *const StrInterner);
+        mj_unwrap = unwrap(regs: *mut Val<'gc>, d: usize, s: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_unwrap_unit = unwrap_unit(regs: *mut Val<'gc>, d: usize, s: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_raise = raise(regs: *const Val<'gc>, s: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>);
+        mj_bin = bin(regs: *mut Val<'gc>, d: usize, l: usize, op: u8, r: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_unary = unary(regs: *mut Val<'gc>, d: usize, op: u8, s: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_get_index = get_index(regs: *mut Val<'gc>, d: usize, s: usize, i: usize, kind: u8, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_set_index = set_index(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_get_field = get_field(regs: *mut Val<'gc>, d: usize, src: usize, slot: usize, kind: u8, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_set_field = set_field(regs: *mut Val<'gc>, receiver: usize, slot: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);
+        mj_insert = insert(regs: *mut Val<'gc>, dict: usize, key: u32, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, strs: *const StrInterner);
         mj_contains = contains_op(regs: *mut Val<'gc>, d: usize, needle: usize, haystack: usize, condition: u8);
         mj_bin_str = bin_str(regs: *mut Val<'gc>, d: usize, l: usize, r: usize, eq: u8) -> u8;
-        mj_load_const_str = load_const_str(regs: *mut Val<'gc>, d: usize, id: u32, ctx: Ctx<'gc>, strs: *const StrInterner);
+        mj_load_const_str = load_const_str(regs: *mut Val<'gc>, d: usize, id: u32, mc: *const Mutation<'gc>, st: *const State<'gc>, strs: *const StrInterner);
         mj_is_instance = is_instance(regs: *mut Val<'gc>, d: usize, s: usize, adt: u32);
-        mj_new_array = new_array(regs: *mut Val<'gc>, d: usize, ctx: Ctx<'gc>);
-        mj_new_dict = new_dict(regs: *mut Val<'gc>, d: usize, ctx: Ctx<'gc>);
-        mj_new_instance = new_instance(regs: *mut Val<'gc>, d: usize, adt: u32, fields_idx: *const u32, nfields: usize, ctx: Ctx<'gc>);
-        mj_enter_region = enter_region(ctx: Ctx<'gc>);
-        mj_exit_region = exit_region(ctx: Ctx<'gc>);
-        mj_new_closure = new_closure(regs: *mut Val<'gc>, d: usize, body: u32, caps_idx: *const u32, ncaps: usize, ctx: Ctx<'gc>);
+        mj_new_array = new_array(regs: *mut Val<'gc>, d: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);
+        mj_new_dict = new_dict(regs: *mut Val<'gc>, d: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);
+        mj_new_instance = new_instance(regs: *mut Val<'gc>, d: usize, adt: u32, fields_idx: *const u32, nfields: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);
+        mj_enter_region = enter_region(mc: *const Mutation<'gc>, st: *const State<'gc>);
+        mj_exit_region = exit_region(mc: *const Mutation<'gc>, st: *const State<'gc>);
+        mj_new_closure = new_closure(regs: *mut Val<'gc>, d: usize, body: u32, caps_idx: *const u32, ncaps: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);
         mj_call_native = call_native(thread: *mut ThreadState<'gc>, regs: *mut Val<'gc>, d: usize, id: u32, args_idx: *const u32, nargs: usize, code: *mut Decoder, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_call_target = call_target(regs: *const Val<'gc>, callee: usize, signatures: *const IdVec<BodyId, Option<Function>>, body: *mut u32, caps: *mut *const Val<'gc>, ncaps: *mut usize, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_enter = enter(thread: *mut ThreadState<'gc>, code: *mut Decoder, chunks: *const IdVec<BodyId, Chunk>, body: u32, dst: usize, regs: *const Val<'gc>, args_idx: *const u32, nargs: usize, caps: *const Val<'gc>, ncaps: usize, out: *mut RtResult<Flow<'gc>>) -> u8;
@@ -2837,12 +2916,13 @@ pub mod nat {
         regs: *mut Val<'gc>,
         nregs: usize,
         code: *mut Decoder,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         strs: *const StrInterner,
         out: *mut RtResult<Flow<'gc>>,
     ) -> u8 {
         MJ_ESTEP.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        unsafe { jit::step_at(thread, regs, nregs, code, ctx, strs, out) }
+        unsafe { jit::step_at(thread, regs, nregs, code, mc, st, strs, out) }
     }
 
     /// `jit::step_at_w` plus the estep counter — the window-returning
@@ -2854,12 +2934,13 @@ pub mod nat {
         regs: *mut Val<'gc>,
         nregs: usize,
         code: *mut Decoder,
-        ctx: Ctx<'gc>,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
         strs: *const StrInterner,
         out: *mut RtResult<Flow<'gc>>,
     ) -> *mut Val<'gc> {
         MJ_ESTEP.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        unsafe { jit::step_at_w(thread, regs, nregs, code, ctx, strs, out) }
+        unsafe { jit::step_at_w(thread, regs, nregs, code, mc, st, strs, out) }
     }
 
     #[unsafe(no_mangle)]

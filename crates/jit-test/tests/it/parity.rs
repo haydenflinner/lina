@@ -53,6 +53,24 @@ fn dict_keys_parity() {
     assert_eq!(run(source, None), (v, k, e));
 }
 
+/// The helpers that took `Ctx` by value at the 6th integer slot crashed on
+/// x86_64 Linux: `new_closure` (SIGSEGV in `basic_parity`), `new_instance`,
+/// `bin`, `get_index` and `get_field`. This fixture makes closures with zero
+/// to five captures, closures that share a captured local, a struct past the
+/// inline field count, and index and field reads, and runs both lanes.
+/// `abi::jit_abi_no_by_value_ctx` is the static half of the same check.
+#[test]
+fn closures_parity() {
+    let source = include_str!("../../fixtures/closures.lina");
+    let j = jit_bodies(source);
+    assert!(j.bodies().iter().all(|b| b.is_some()));
+    let (v, k, e) = run(source, Some(j.bodies()));
+    assert!(e.is_none(), "jit closures run errored: {e:?}");
+    // 7 + 27 + 33 + 46 + 10 + 7 + 2, see the fixture
+    assert!(matches!(v, Some(Captured::Int(132))), "{v:?}");
+    assert_eq!(run(source, None), (v, k, e));
+}
+
 #[test]
 fn cold_parity() {
     let source = include_str!("../../fixtures/cold.lina");
