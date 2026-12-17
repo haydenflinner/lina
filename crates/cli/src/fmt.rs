@@ -2274,8 +2274,7 @@ struct Row {
     fn corpus_idempotent() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = vec![];
-        let mut fails = 0;
-        collect(&root, &mut files, &mut fails);
+        collect(&root, &mut files, &mut |error| panic!("{error}"));
         files.sort();
         files.dedup();
         assert!(files.len() > 40, "corpus too small: {}", files.len());
