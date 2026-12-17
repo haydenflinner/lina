@@ -293,6 +293,28 @@ fn an_enum_match_takes_its_variant_arm() {
     assert_eq!(&got[got.len() - 6..], &[1.5, 3.0, 7.0, 2.0, 11.0, 12.0], "{got:?}");
 }
 
+/// The switch default has no value to merge with these float arms.
+/// Using the result in arithmetic forces a scalar phi before return.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn exhaustive_enum_match_keeps_a_float_phi() {
+    let got = run_echoes(r#"
+enum Motion { Walk { dx: float }, Jump { dy: float, g: float }, Rest }
+fn height(m: Motion) -> float {
+    let h = match m {
+        Motion::Walk { dx } => dx * 2.0,
+        Motion::Jump { dy, g } => dy + g,
+        Motion::Rest => 1.0,
+    }
+    h + 0.5
+}
+height(Motion::Walk { dx = 3.0 })
+height(Motion::Jump { dy = 8.0, g = 2.0 })
+height(Motion::Rest)
+"#);
+    assert_eq!(&got[got.len() - 3..], &[6.5, 10.5, 1.5]);
+}
+
 /// The body cache keeps a body's compiled ops across compiles in one
 /// process, and a hit used to skip `optimize_body`, which rewrites the IR
 /// in place. wasmgen reads that IR, so the second compile of the same

@@ -2837,7 +2837,20 @@ fn emit_match_dispatch(
     };
 
     let is_switched = switched.is_some();
+    // An exhaustive enum switch still needs a default target. No valid tag
+    // reaches it, so it must not feed a synthetic null into a scalar phi.
+    let mut exhaustive = false;
     if let Some((base, table, default)) = switched {
+        if default == fallthrough
+            && let Some(Ty::Adt(adt, _)) = ir.resolutions.node_ty(&m.identity.id())
+        {
+            let tags = &ir.resolutions.adts[*adt].dispatch_ids;
+            exhaustive = !tags.is_empty() && tags.iter().all(|tag| {
+                (tag.index() as u32).checked_sub(base)
+                    .and_then(|i| table.get(i as usize))
+                    .is_some_and(|&target| target != fallthrough)
+            });
+        }
         ir.current().switch(scrut_val, base, table, default);
     } else {
         ir.current()
@@ -2874,7 +2887,11 @@ fn emit_match_dispatch(
 
     let old = ir.current_block_id();
     ir.target(fallthrough);
-    on_branch(ir, None);
+    if exhaustive {
+        ir.current().panic();
+    } else {
+        on_branch(ir, None);
+    }
     ir.target(old);
 
     Some(())
