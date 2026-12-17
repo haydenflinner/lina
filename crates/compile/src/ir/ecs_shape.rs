@@ -1,8 +1,8 @@
 //! System adapters are ordinary VM closures. The schedule can carry functions
 //! of different arities without a dynamic cast or a nested VM invocation.
+//! Arguments and results stay native VM values: no codec runs per call.
 // r[impl lina.std.ecs.pure-system]
-use super::{Body, Constant, InstId, Ir, json_shape::shape_of};
-use api::{Intrinsic, NativeId};
+use super::{Body, Constant, InstId, Ir};
 use parse::{Access, AccessKind, Call, Expr, ExprKind, ItemKind, Stmt, StmtKind};
 use solve::{
     Resolutions,
@@ -19,6 +19,20 @@ fn key(r: &Resolutions, t: &Ty) -> String {
 }
 
 fn input(r: &Resolutions, t: &Ty) -> String {
+    // `x: inout T` is a `__Place<T>` parameter. It lends one stored value,
+    // either a component or a `Res<T>`. The planner refuses any other kind.
+    // r[impl lina.std.ecs.inout-system]
+    if let Ty::Adt(a, args) = t
+        && r.adts[*a].name == "__Place"
+        && let [inner] = args.as_slice()
+    {
+        return match input(r, inner).split_once(':') {
+            Some(("component", k)) => format!("inout:{k}"),
+            Some(("res", k)) => format!("inout_res:{k}"),
+            Some((kind, k)) => format!("inout_{kind}:{k}"),
+            None => format!("inout_unknown:{}", inner.display(r)),
+        };
+    }
     if let Ty::Option(t) = t {
         return format!("optional:{}", key(r, t));
     }
@@ -128,25 +142,9 @@ fn literal(ir: &mut Ir, s: &str) -> InstId {
     ir.current().constant(Constant::Str(id))
 }
 
-fn native(ir: &Ir, kind: Intrinsic) -> NativeId {
-    *ir.intrinsics
-        .iter()
-        .find(|(_, i)| **i == kind)
-        .expect("std::ecs requires std::json")
-        .0
-}
-
-fn decode(ir: &mut Ir, raw: InstId, t: &Ty) -> InstId {
-    let shape = shape_of(&ir.resolutions, t);
-    let shape = literal(ir, &shape);
-    let nid = native(ir, Intrinsic::JsonDecode);
-    let result = ir.current().call_native(nid, vec![raw, shape]);
-    // Optional components legitimately decode to null. Only trap raised values.
-    let _ = ir.current().unwrap_unit(result);
-    result
-}
-
-fn adapter(ir: &mut Ir, callee: InstId, types: &[Ty]) -> InstId {
+// The adapter spreads a list of stored values over the system's parameters
+// and hands back its result as it is. An `inout` slot is already a place.
+fn adapter(ir: &mut Ir, callee: InstId, arity: usize) -> InstId {
     let body = ir.bodies.push(Body::new());
     ir.in_body(body, |ir| {
         let args = ir.synthetic_local("$ecs_args");
@@ -155,17 +153,13 @@ fn adapter(ir: &mut Ir, callee: InstId, types: &[Ty]) -> InstId {
         ir.current_body_mut().captures = vec![f];
         let args = ir.current().get_local(args);
         let f = ir.current().get_local(f);
-        let mut decoded = vec![];
-        for (i, t) in types.iter().enumerate() {
+        let mut values = Vec::with_capacity(arity);
+        for i in 0..arity {
             let index = ir.current().constant(Constant::Int(i as i64));
-            let raw = ir.current().get_index(args, index, AccessKind::Direct);
-            decoded.push(decode(ir, raw, t));
+            values.push(ir.current().get_index(args, index, AccessKind::Direct));
         }
-        let out = ir.current().call(f, decoded);
-        let nid = native(ir, Intrinsic::JsonEncode);
-        let json = ir.current().call_native(nid, vec![out]);
-        let json = ir.current().unwrap(json);
-        ir.current().ret(json);
+        let out = ir.current().call(f, values);
+        ir.current().ret(out);
     });
     ir.current().make_closure(body, vec![callee])
 }
@@ -198,23 +192,10 @@ pub(super) fn attach(ir: &mut Ir, dec: DecId, c: &Call, args: &mut [InstId]) {
             let k = key(&ir.resolutions, &t);
             args[last] = literal(ir, &k);
         }
-        "__ecs_key" | "__ecs_reader" => {
+        "__ecs_key" => {
             let Ty::Fn(witness) = t else { return };
-            let ty = *witness.return_ty;
-            let read = marker == "__ecs_reader";
-            let k = key(&ir.resolutions, &ty);
-            args[last - usize::from(read)] = literal(ir, &k);
-            if read {
-                let body = ir.bodies.push(Body::new());
-                ir.in_body(body, |ir| {
-                    let raw = ir.synthetic_local("$ecs_json");
-                    ir.current_body_mut().params = vec![raw];
-                    let raw = ir.current().get_local(raw);
-                    let value = decode(ir, raw, &ty);
-                    ir.current().ret(value);
-                });
-                args[last] = ir.current().ref_body(body);
-            }
+            let k = key(&ir.resolutions, &witness.return_ty);
+            args[last] = literal(ir, &k);
         }
         "__ecs_target" | "__ecs_invoke" => {
             let Ty::Fn(h) = t else { return };
@@ -238,7 +219,7 @@ pub(super) fn attach(ir: &mut Ir, dec: DecId, c: &Call, args: &mut [InstId]) {
                 .map(|m| m.join(";"))
                 .unwrap_or_default();
             args[last - 1] = literal(ir, &format!("{name}|{inputs}|{outputs}|{marks}"));
-            args[last] = adapter(ir, args[last - 2], &ts);
+            args[last] = adapter(ir, args[last - 2], ts.len());
         }
         _ => {}
     }

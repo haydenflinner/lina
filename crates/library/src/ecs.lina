@@ -2,42 +2,57 @@ module std::ecs;
 use std::json;
 
 // r[impl lina.std.ecs.world-change]
-// Values cross the heterogeneous column boundary as typed JSON. A generated
-// reader reconstructs the declared type. No mutable component escapes a step.
+// r[impl lina.std.ecs.native-values]
+// Columns hold native values of any type. The world freezes each value it
+// keeps, as a `const` is frozen, so world versions share values without a
+// copy. A system reads a stored value in place. An `inout` parameter works
+// on its own copy, and the copy commits with the wave.
 pub struct Entity { slot: int, generation: int }
 pub struct Res<T> { value: T }
 pub struct Events<T> { items: [T] }
 pub struct View<T> { ids: [Entity], rows: [T] }
-pub struct Cell { raw: str, added_tick: int, changed_tick: int }
+pub struct Cell { value: any, added_tick: int, changed_tick: int }
 pub struct World {
     order: [Entity], generations: [int], free: [int],
-    columns: {str: {int: Cell}}, resources: {str: str}, queues: {str: [str]},
+    columns: {str: {int: Cell}}, resources: {str: any}, queues: {str: [any]},
     cursors: {str: int}, revision: int, steps: int,
 }
 pub struct WorldView { snapshot: World }
-pub struct Cmd { op: str, key: str = "", raw: str = "", target: Entity? = null }
+pub struct Cmd { op: str, key: str = "", value: any = null, target: Entity? = null }
+// The scratch box an `inout` parameter or a column's `inout` arm lends.
+struct Slot<T> { value: T }
 
 impl Cmd {
     pub fn spawn<T>(bundle: T, __ecs_value: str = "") -> Cmd {
-        Cmd { op = "spawn", key = __ecs_value, raw = json::encode(bundle)! }
+        Cmd { op = "spawn", key = __ecs_value, value = bundle }
     }
     pub fn insert<T>(e: Entity, value: T, __ecs_value: str = "") -> Cmd {
-        Cmd { op = "insert", target = e, key = __ecs_value, raw = json::encode(value)! }
+        Cmd { op = "insert", target = e, key = __ecs_value, value }
     }
     pub fn remove<T>(e: Entity, _witness: (T) -> T, __ecs_key: str = "") -> Cmd {
         Cmd { op = "remove", target = e, key = __ecs_key }
     }
     pub fn despawn(e: Entity) -> Cmd { Cmd { op = "despawn", target = e } }
     pub fn set_res<T>(value: T, __ecs_value: str = "") -> Cmd {
-        Cmd { op = "res", key = __ecs_value, raw = json::encode(value)! }
+        Cmd { op = "res", key = __ecs_value, value }
     }
     pub fn send_event<T>(value: T, __ecs_value: str = "") -> Cmd {
-        Cmd { op = "event", key = __ecs_value, raw = json::encode(value)! }
+        Cmd { op = "event", key = __ecs_value, value }
     }
 }
 
-fn parts(key: str, raw: str) -> [str] {
-    if key.contains("+") { __ecs_parts(raw)! } else { [raw] }
+// A `+` key names a tuple bundle. At run time a tuple is a list, so its
+// members come out without a codec.
+fn parts(key: str, value: any) -> [any] {
+    let values: [any] = [value]
+    if key.contains("+") { values = __ecs_cast(value) }
+    values
+}
+
+fn copy_cells(d: {int: Cell}) -> {int: Cell} {
+    let out: {int: Cell} = {:}
+    for k in d.keys() { out[k] = d[k]! }
+    out
 }
 
 impl World {
@@ -46,36 +61,94 @@ impl World {
             queues = {:}, cursors = {:}, revision = 0, steps = 0 }
     }
     pub fn tick(self) -> int { self.steps }
-    pub fn spawn<T>(bundle: T, __ecs_value: str = "") -> World {
-        self.apply(Cmd { op = "spawn", key = __ecs_value, raw = json::encode(bundle)! })
+
+    // A new world that shares every frozen value with this one. Only the
+    // containers are new, so editing the copy leaves this world as it was.
+    fn fork(self) -> World {
+        let columns: {str: {int: Cell}} = {:}
+        for k in self.columns.keys() { columns[k] = copy_cells(self.columns[k]!) }
+        let resources: {str: any} = {:}
+        for k in self.resources.keys() { resources[k] = self.resources[k]! }
+        let queues: {str: [any]} = {:}
+        for k in self.queues.keys() { queues[k] = self.queues[k]!.map(|v| v) }
+        let cursors: {str: int} = {:}
+        for k in self.cursors.keys() { cursors[k] = self.cursors[k]! }
+        World { order = self.order.map(|e| e), generations = self.generations.map(|g| g),
+            free = self.free.map(|s| s), columns, resources, queues, cursors,
+            revision = self.revision, steps = self.steps }
+    }
+
+    // Pure edits return a new world and keep the receiver unchanged.
+    pub fn spawn<T>(self, bundle: T, __ecs_value: str = "") -> World {
+        self.apply(Cmd { op = "spawn", key = __ecs_value, value = bundle })
     }
     pub fn with_res<T>(self, value: T, __ecs_value: str = "") -> World {
-        self.apply(Cmd { op = "res", key = __ecs_value, raw = json::encode(value)! })
+        self.apply(Cmd { op = "res", key = __ecs_value, value })
     }
     pub fn send_event<T>(self, value: T, __ecs_value: str = "") -> World {
-        self.apply(Cmd { op = "event", key = __ecs_value, raw = json::encode(value)! })
+        self.apply(Cmd { op = "event", key = __ecs_value, value })
     }
     pub fn apply(self, cmd: Cmd) -> World {
-        let w = deep_clone(self)
+        let w = self.fork()
         w.commit(cmd)
         w
     }
-    fn put(self, e: Entity, key: str, raw: str) {
+
+    // Edits in place lend the caller's binding with `inout self`. The binding
+    // receives a new world. Other bindings of the old world keep it.
+    // r[impl lina.std.ecs.inout-world]
+    pub fn create<T>(inout self, bundle: T, __ecs_value: str = "") -> Entity {
+        let next = self.fork()
+        next.commit(Cmd { op = "spawn", key = __ecs_value, value = bundle })
+        self = next
+        next.order[next.order.len() - 1]
+    }
+    pub fn despawn(inout self, e: Entity) { self = self.apply(Cmd::despawn(e)) }
+    pub fn put_res<T>(inout self, value: T, __ecs_value: str = "") {
+        self = self.apply(Cmd { op = "res", key = __ecs_value, value })
+    }
+    pub fn run(inout self, plan: Plan) -> [Run] {
+        let result = plan.step(self)
+        self = result.world
+        result.report
+    }
+    // A typed lens on one column. Taking it forks the world into the caller's
+    // binding, so writes through the lens never reach an older version.
+    // r[impl lina.std.ecs.column]
+    pub fn column<T>(inout self, _witness: (T) -> T, __ecs_key: str = "") -> Column<T> {
+        let next = self.fork()
+        self = next
+        Column { world = next, key = __ecs_key }
+    }
+
+    fn alive(self, e: Entity) -> bool {
+        e.slot >= 0 && e.slot < self.generations.len()
+            && self.generations[e.slot] == e.generation && !self.free.contains(e.slot)
+    }
+    pub fn contains(self, e: Entity) -> bool { self.alive(e) }
+
+    // An equal value keeps its revisions. Only a real change moves the tick.
+    fn put(self, e: Entity, key: str, value: any) {
         let col: {int: Cell} = self.columns.get(key) ?? {:}
         let added = self.revision
         if let old? = col.get(e.slot) {
-            if __ecs_equal(old.raw, raw) { return }
+            if old.value == value { return }
             added = old.added_tick
         }
-        col[e.slot] = Cell { raw, added_tick = added, changed_tick = self.revision }
+        col[e.slot] = Cell { value = __ecs_keep(value), added_tick = added, changed_tick = self.revision }
         self.columns[key] = col
+    }
+    fn put_bundle(self, e: Entity, key: str, value: any) {
+        let keys = key.split("+")
+        let values = parts(key, value)
+        for i in 0..keys.len() { self.put(e, keys[i], values[i]) }
     }
     fn commit(self, cmd: Cmd) {
         self.revision += 1
-        if cmd.op == "res" { self.resources[cmd.key] = cmd.raw; return }
+        if cmd.op == "res" { self.resources[cmd.key] = __ecs_keep(cmd.value); return }
         if cmd.op == "event" {
-            let q: [str] = self.queues.get(cmd.key) ?? []
-            q.push(cmd.raw)
+            let q: [any] = self.queues.get(cmd.key) ?? []
+            q.push(__ecs_keep(cmd.value))
             self.queues[cmd.key] = q
             return
         }
@@ -85,18 +158,16 @@ impl World {
             else { self.generations.push(0) }
             let e = Entity { slot, generation = self.generations[slot] }
             self.order.push(e)
-            let keys = cmd.key.split("+")
-            let values = parts(cmd.key, cmd.raw)
-            for i in 0..keys.len() { self.put(e, keys[i], values[i]) }
+            self.put_bundle(e, cmd.key, cmd.value)
             return
         }
         let e? = cmd.target else { return }
-        if e.slot < 0 || e.slot >= self.generations.len() { return }
-        if self.generations[e.slot] != e.generation || self.free.contains(e.slot) { return }
-        if cmd.op == "insert" { self.put(e, cmd.key, cmd.raw) }
+        if !self.alive(e) { return }
+        if cmd.op == "insert" { self.put_bundle(e, cmd.key, cmd.value) }
         if cmd.op == "remove" || cmd.op == "despawn" {
+            let gone = cmd.key.split("+")
             for k in self.columns.keys() {
-                if cmd.op == "despawn" || k == cmd.key {
+                if cmd.op == "despawn" || gone.contains(k) {
                     let col = self.columns[k]!
                     let _removed = col.remove(e.slot)
                     self.columns[k] = col
@@ -113,43 +184,96 @@ impl World {
         let col? = self.columns.get(k) else { return null }
         col.get(e.slot)
     }
-    fn row(self, e: Entity, key: str) -> str? {
-        let values: [str] = []
+    fn has(self, e: Entity, key: str) -> bool {
         for k in key.split("+") {
-            let c? = self.cell(e, k) else { return null }
-            values.push(c.raw)
+            if self.cell(e, k) == null { return false }
         }
-        if values.len() == 1 { values[0] } else { "[" + values.join(",") + "]" }
+        true
     }
-    fn project<T>(self, key: str, read: (str) -> T) -> View<T> {
+    // One stored value, or a tuple of them for a `+` key. Ask `has` first.
+    fn row(self, e: Entity, key: str) -> any {
+        let values: [any] = []
+        for k in key.split("+") { values.push(self.cell(e, k)!.value) }
+        if values.len() == 1 { return values[0] }
+        let joined: any = values
+        joined
+    }
+    fn project(self, key: str) -> View<any> {
         let ids: [Entity] = []
-        let rows: [T] = []
+        let rows: [any] = []
         for e in self.order {
-            if let raw? = self.row(e, key) { ids.push(e); rows.push(read(raw)) }
+            if self.has(e, key) { ids.push(e); rows.push(self.row(e, key)) }
         }
         View { ids, rows }
     }
-    pub fn res<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> T {
-        let read = __ecs_reader!
-        read(self.resources[__ecs_key]!)
+    pub fn res<T>(self, _witness: (T) -> T, __ecs_key: str = "") -> T {
+        __ecs_cast(self.resources[__ecs_key]!)
     }
-    pub fn events<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> [T] {
-        let read = __ecs_reader!
-        let items: [str] = self.queues.get(__ecs_key) ?? []
-        items.map(|raw| read(raw))
+    pub fn events<T>(self, _witness: (T) -> T, __ecs_key: str = "") -> [T] {
+        let items: [any] = self.queues.get(__ecs_key) ?? []
+        __ecs_cast(items)
     }
-    pub fn query<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> View<T> {
-        self.project(__ecs_key, __ecs_reader!)
+    pub fn query<T>(self, _witness: (T) -> T, __ecs_key: str = "") -> View<T> {
+        __ecs_cast(self.project(__ecs_key))
     }
-    pub fn table<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> [T] {
-        self.project(__ecs_key, __ecs_reader!).rows
+    pub fn table<T>(self, _witness: (T) -> T, __ecs_key: str = "") -> [T] {
+        __ecs_cast(self.project(__ecs_key).rows)
     }
 }
 
 impl WorldView {
-    pub fn res<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> T {
-        let read = __ecs_reader!
-        read(self.snapshot.resources[__ecs_key]!)
+    pub fn res<T>(self, _witness: (T) -> T, __ecs_key: str = "") -> T {
+        __ecs_cast(self.snapshot.resources[__ecs_key]!)
+    }
+}
+
+// r[impl lina.std.ecs.column]
+// `col[e]` reads, writes and removes one component of one entity, and
+// `col.live` walks the places of every entity that has it. Reads share the
+// frozen value. A compound write works on a copy and commits it only when
+// the value changed, so a read-only walk moves no change tick.
+pub struct Column<T> { world: World, key: str }
+
+impl Column {
+    pub fn has(self, e: Entity) -> bool { self.world.has(e, self.key) }
+    pub fn ids(self) -> [Entity] { self.world.project(self.key).ids }
+    pub fn len(self) -> int { self.ids().len() }
+
+    subscript(e: Entity) -> T {
+        get {
+            if !self.world.has(e, self.key) {
+                let key = self.key
+                let slot = e.slot
+                panic(f"column {key}: entity {slot} has no value")
+            }
+            __ecs_cast(self.world.row(e, self.key))
+        }
+        set {
+            if !self.world.alive(e) {
+                let slot = e.slot
+                panic(f"column: entity {slot} is not alive")
+            }
+            self.world.revision += 1
+            self.world.put_bundle(e, self.key, new_value)
+        }
+        inout {
+            let before = self[e]
+            let slot: Slot<T> = Slot { value = deep_clone(before) }
+            yield slot.value;
+            if slot.value != before {
+                self.world.revision += 1
+                self.world.put_bundle(e, self.key, slot.value)
+            }
+        }
+        remove {
+            self.world.commit(Cmd { op = "remove", target = e, key = self.key })
+        }
+    }
+
+    subscript live() -> T {
+        for e in self.world.order {
+            if self.world.has(e, self.key) { yield &self[e]; }
+        }
     }
 }
 
@@ -158,7 +282,7 @@ pub struct Node {
     filters: [str], per_entity: bool,
 }
 pub struct SystemDesc {
-    node: Node, invoke: ([str]) -> str, guard: ((WorldView) -> bool)?,
+    node: Node, invoke: ([any]) -> any, guard: ((WorldView) -> bool)?,
 }
 pub struct Edge { source: str, target: str }
 pub struct Schedule { phases: [str], entries: [SystemDesc], links: [Edge] }
@@ -173,7 +297,10 @@ pub struct StepResult { world: World, report: [Run] }
 
 fn fields(s: str) -> [str] { s.split(";").filter(|v| v != "") }
 
-fn describe(stage: str, meta: str, invoke: ([str]) -> str) -> SystemDesc {
+// r[impl lina.std.ecs.inout-system]
+// A plain parameter reads its store. An `inout` parameter reads and writes
+// it. A return value writes it.
+fn describe(stage: str, meta: str, invoke: ([any]) -> any) -> SystemDesc {
     let bits = meta.split("|")
     let inputs = fields(bits[1])
     let outputs = fields(bits[2])
@@ -184,10 +311,14 @@ fn describe(stage: str, meta: str, invoke: ([str]) -> str) -> SystemDesc {
     for arg in inputs {
         let (kind, key) = arg.split_once(":")!
         if kind == "res" || kind == "event" { reads.push(arg) }
+        else if kind == "inout_res" { reads.push("res:" + key); writes.push("res:" + key) }
         else {
             if kind != "view" { per_entity = true }
             if kind != "entity" {
-                for k in key.split("+") { reads.push("component:" + k) }
+                for k in key.split("+") {
+                    reads.push("component:" + k)
+                    if kind == "inout" { writes.push("component:" + k) }
+                }
             }
         }
     }
@@ -208,8 +339,7 @@ fn describe(stage: str, meta: str, invoke: ([str]) -> str) -> SystemDesc {
 
 fn target_name<T>(value: T, reflected: str) -> str {
     if reflected != "" { return reflected }
-    let name: str = json::decode(json::encode(value)!)!
-    name
+    __ecs_cast(value)
 }
 
 impl Schedule {
@@ -218,10 +348,10 @@ impl Schedule {
     fn append(self, desc: SystemDesc) -> Schedule {
         Schedule { phases = self.phases, entries = [self.entries, [desc]].flatten(), links = self.links }
     }
-    pub fn add<F>(self, _system: F, __ecs_meta: str = "", __ecs_invoke: (([str]) -> str)? = null) -> Schedule {
+    pub fn add<F>(self, _system: F, __ecs_meta: str = "", __ecs_invoke: (([any]) -> any)? = null) -> Schedule {
         self.append(describe(self.phases[0], __ecs_meta, __ecs_invoke!))
     }
-    pub fn in_stage<F>(self, stage: str, _system: F, __ecs_meta: str = "", __ecs_invoke: (([str]) -> str)? = null) -> Schedule {
+    pub fn in_stage<F>(self, stage: str, _system: F, __ecs_meta: str = "", __ecs_invoke: (([any]) -> any)? = null) -> Schedule {
         self.append(describe(stage, __ecs_meta, __ecs_invoke!))
     }
     pub fn merge(self, other: Schedule) -> Schedule {
@@ -281,59 +411,99 @@ fn accepted(w: World, node: Node, e: Entity, since: int) -> bool {
     true
 }
 
-// Prepare a shared relation once per system, then fill only entity slots.
-fn shared_args(w: World, node: Node) -> [str]? {
-    let args: [str] = []
+// A lent value: the slot the system edits and the frozen value it started
+// from. The slot commits as an ordinary write when the two differ.
+struct Loan { key: str, res: bool, slot: Slot<any>, before: any }
+struct Frame { args: [any], loans: [Loan] }
+
+// The place an `inout` parameter holds, built over a scratch slot.
+fn lend(slot: Slot<any>) -> any {
+    __Place { read = || slot.value, write = |v| { slot.value = v } }
+}
+
+// Prepare shared arguments once per system, then fill only entity slots.
+// A lent resource stays one slot for the whole run, so a per-entity system
+// can fold every entity into it.
+fn shared_args(w: World, node: Node) -> Frame? {
+    let args: [any] = []
+    let loans: [Loan] = []
     for arg in node.inputs {
         let (kind, key) = arg.split_once(":")!
-        let raw = ""
-        if kind == "res" {
-            let value? = w.resources.get(key) else { return null }
-            raw = "{\"value\":" + value + "}"
-        }
-        if kind == "event" {
-            let items: [str] = w.queues.get(key) ?? []
-            raw = "{\"items\":[" + items.join(",") + "]}"
-        }
-        if kind == "view" {
-            let v: View<str> = w.project(key, |s| s)
-            raw = "{\"ids\":" + json::encode(v.ids)! + ",\"rows\":[" + v.rows.join(",") + "]}"
-        }
-        args.push(raw)
+        if kind == "res" || kind == "inout_res" {
+            if !w.resources.contains_key(key) { return null }
+            let value = w.resources[key]!
+            if kind == "res" { args.push(Res { value }) }
+            else {
+                let slot: Slot<any> = Slot { value = Res { value = deep_clone(value) } }
+                loans.push(Loan { key, res = true, slot, before = value })
+                args.push(lend(slot))
+            }
+        } else if kind == "event" {
+            let items: [any] = w.queues.get(key) ?? []
+            args.push(Events { items })
+        } else if kind == "view" {
+            args.push(w.project(key))
+        } else { args.push(null) }
     }
-    args
+    Frame { args, loans }
 }
 
-fn entity_args(w: World, node: Node, e: Entity, shared: [str]) -> [str]? {
-    let args: [str] = []
+fn entity_args(w: World, node: Node, e: Entity, shared: [any]) -> Frame? {
+    let args: [any] = []
+    let loans: [Loan] = []
     for i in 0..node.inputs.len() {
         let (kind, key) = node.inputs[i].split_once(":")!
-        if kind == "entity" { args.push(json::encode(e)!) }
-        else if kind == "component" || kind == "optional" {
-            let raw = w.row(e, key)
-            if kind == "component" && raw == null { return null }
-            args.push(raw ?? "null")
+        if kind == "entity" { args.push(e) }
+        else if kind == "component" || kind == "inout" {
+            if !w.has(e, key) { return null }
+            let value = w.row(e, key)
+            if kind == "component" { args.push(value) }
+            else {
+                let slot: Slot<any> = Slot { value = deep_clone(value) }
+                loans.push(Loan { key, res = false, slot, before = value })
+                args.push(lend(slot))
+            }
+        } else if kind == "optional" {
+            if w.has(e, key) { args.push(w.row(e, key)) } else { args.push(null) }
         } else { args.push(shared[i]) }
     }
-    args
+    Frame { args, loans }
 }
 
-fn returned(node: Node, e: Entity?, raw: str) -> [Cmd] {
-    let values = if node.outputs.len() > 1 { __ecs_parts(raw)! } else { [raw] }
+// r[impl lina.std.ecs.inout-system]
+fn settle(loans: [Loan], e: Entity?) -> [Cmd] {
+    let batch: [Cmd] = []
+    for loan in loans {
+        let now = loan.slot.value
+        if loan.res {
+            let held: Res<any> = __ecs_cast(now)
+            if held.value != loan.before {
+                batch.push(Cmd { op = "res", key = loan.key, value = held.value })
+            }
+        } else if now != loan.before {
+            batch.push(Cmd { op = "insert", key = loan.key, target = e, value = now })
+        }
+    }
+    batch
+}
+
+fn returned(node: Node, e: Entity?, out: any) -> [Cmd] {
+    let values: [any] = [out]
+    if node.outputs.len() > 1 { values = __ecs_cast(out) }
     let batch: [Cmd] = []
     for i in 0..node.outputs.len() {
         let key = node.outputs[i]
         let value = values[i]
-        if value != "null" {
+        if value != null {
             if key == "commands" {
-                let commands: [Cmd] = json::decode(value)!
+                let commands: [Cmd] = __ecs_cast(value)
                 for cmd in commands { batch.push(cmd) }
             } else if key == "cmd" {
-                let cmd: Cmd = json::decode(value)!
+                let cmd: Cmd = __ecs_cast(value)
                 batch.push(cmd)
             } else {
                 let op = if node.per_entity { "insert" } else { "res" }
-                batch.push(Cmd { op, key, target = e, raw = value })
+                batch.push(Cmd { op, key, target = e, value })
             }
         }
     }
@@ -342,7 +512,7 @@ fn returned(node: Node, e: Entity?, raw: str) -> [Cmd] {
 
 impl Plan {
     pub fn step(self, world: World) -> StepResult {
-        let w = deep_clone(world)
+        let w = world.fork()
         let report: [Run] = []
         for wave in 0..self.graph.groups.len() {
             let pending: [Cmd] = []
@@ -351,7 +521,7 @@ impl Plan {
                 let node = entry.node
                 let start = __ecs_us()
                 let ran = true
-                if let guard? = entry.guard { ran = guard(WorldView { snapshot = deep_clone(w) }) }
+                if let guard? = entry.guard { ran = guard(WorldView { snapshot = w.fork() }) }
                 let count = 0
                 let before = pending.len()
                 if ran {
@@ -361,15 +531,19 @@ impl Plan {
                             let since = w.cursors.get(node.name) ?? 0
                             for e in w.order {
                                 if accepted(w, node, e, since) {
-                                    if let args? = entity_args(w, node, e, shared) {
-                                        for cmd in returned(node, e, invoke(args)) { pending.push(cmd) }
+                                    if let frame? = entity_args(w, node, e, shared.args) {
+                                        let out = invoke(frame.args)
+                                        for cmd in settle(frame.loans, e) { pending.push(cmd) }
+                                        for cmd in returned(node, e, out) { pending.push(cmd) }
                                         count += 1
                                     }
                                 }
                             }
                         } else {
-                            for cmd in returned(node, null, invoke(shared)) { pending.push(cmd) }
+                            let out = invoke(shared.args)
+                            for cmd in returned(node, null, out) { pending.push(cmd) }
                         }
+                        for cmd in settle(shared.loans, null) { pending.push(cmd) }
                         w.cursors[node.name] = w.revision
                     } else { ran = false }
                 }
@@ -434,6 +608,10 @@ impl Plan {
                 boxes.push(detail(x + 10.0, y + 40.0, "Read   " + short(node.reads)))
                 boxes.push(detail(x + 10.0, y + 58.0, "Write  " + short(node.writes)))
                 let tags = node.filters.map(|s| "@" + s.replace(":", "(") + ")")
+                for arg in node.inputs {
+                    let (kind, key) = arg.split_once(":")!
+                    if kind == "inout" || kind == "inout_res" { tags.push("&" + key.replace("+", ", ")) }
+                }
                 boxes.push(detail(x + 10.0, y + 77.0, tags.join(" ")))
                 boxes.push(label(x + 10.0, y + 100.0, status, 12.0))
             }

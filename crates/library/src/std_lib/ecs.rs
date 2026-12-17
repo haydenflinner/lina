@@ -2,24 +2,31 @@
 // r[impl lina.std.ecs.schedule]
 use macros::native;
 use serde_json::{Value, json};
-use vm::{api::Api, conversion::Raisable};
+use vm::{Ctx, anon, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(__ecs_graph);
-    api.add(__ecs_parts);
-    api.add(__ecs_equal);
+    api.add(__ecs_cast);
+    api.add(__ecs_keep);
     api.add(__ecs_us);
 }
 
-// Tuple projection can change JSON object key order. Cell revisions follow
-// the value, even when a later system returns a component on its own.
+/// `__ecs_cast(v)`: a stored `any` back at the type its key names. The
+/// world keys each column by the static type that filled it, so the value
+/// already has that shape and the cast moves no data.
+// r[impl lina.std.ecs.native-values]
 #[native]
-fn __ecs_equal(a: &str, b: &str) -> bool {
-    a == b
-        || matches!(
-            (serde_json::from_str::<Value>(a), serde_json::from_str::<Value>(b)),
-            (Ok(x), Ok(y)) if x == y
-        )
+fn __ecs_cast<'gc>(v: anon::T<'gc>) -> anon::U<'gc> {
+    anon::Anon(v.0)
+}
+
+/// `__ecs_keep(v)`: freeze a value the world keeps, as a `const` is frozen.
+/// World versions then share it without a copy, and a system that tries to
+/// change its by-value argument in place fails instead of editing history.
+#[native]
+fn __ecs_keep<'gc>(ctx: Ctx<'gc>, v: anon::T<'gc>) -> anon::T<'gc> {
+    ctx.freeze(v.0);
+    v
 }
 
 #[native]
@@ -34,14 +41,6 @@ fn __ecs_us() -> i64 {
     {
         0
     }
-}
-
-#[native]
-fn __ecs_parts(raw: &str) -> Raisable<Vec<String>> {
-    serde_json::from_str::<Vec<Value>>(raw)
-        .map(|v| v.into_iter().map(|x| x.to_string()).collect::<Vec<_>>())
-        .map_err(|e| e.to_string())
-        .into()
 }
 
 #[native]
@@ -86,6 +85,70 @@ fn path(edges: &[Vec<usize>], start: usize, goal: usize) -> Option<Vec<usize>> {
     None
 }
 
+// One system's own parameters obey the `inout` exclusivity rule: a lent
+// value has no second name in the same call, and a value has one writer.
+// r[impl lina.std.ecs.inout-system]
+fn exclusive(n: &str, s: &Value) -> Result<(), String> {
+    const KINDS: [&str; 8] = [
+        "entity",
+        "component",
+        "optional",
+        "res",
+        "event",
+        "view",
+        "inout",
+        "inout_res",
+    ];
+    let mut lent = vec![];
+    let mut read = vec![];
+    for input in list(s, "inputs")? {
+        let text = input.as_str().ok_or("expected input name")?;
+        let (kind, key) = text.split_once(':').ok_or("expected input kind")?;
+        if !KINDS.contains(&kind) {
+            return Err(match kind.strip_prefix("inout_") {
+                Some(other) => {
+                    format!("system {n}: inout lends a component or a Res<T>, not {other} {key}")
+                }
+                None => format!("system {n}: unknown input {text}"),
+            });
+        }
+        if matches!(kind, "entity" | "event") {
+            continue;
+        }
+        let store = if kind.ends_with("res") {
+            "res"
+        } else {
+            "component"
+        };
+        for k in key.split('+') {
+            let k = format!("{store}:{k}");
+            if kind.starts_with("inout") {
+                lent.push(k)
+            } else {
+                read.push(k)
+            }
+        }
+    }
+    for (i, k) in lent.iter().enumerate() {
+        let shown = k.split_once(':').map_or(k.as_str(), |p| p.1);
+        if lent[..i].contains(k) {
+            return Err(format!("system {n} lends {shown} twice"));
+        }
+        if read.contains(k) {
+            return Err(format!("system {n} reads {shown} while it lends it"));
+        }
+    }
+    let writes = list(s, "writes")?;
+    for (i, w) in writes.iter().enumerate() {
+        if writes[..i].contains(w) {
+            let w = w.as_str().unwrap_or_default();
+            let shown = w.split_once(':').map_or(w, |p| p.1);
+            return Err(format!("system {n} writes {shown} twice"));
+        }
+    }
+    Ok(())
+}
+
 fn plan(raw: &str) -> Result<Value, String> {
     let g: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let nodes = list(&g, "systems")?;
@@ -97,6 +160,7 @@ fn plan(raw: &str) -> Result<Value, String> {
         if names.contains(&n) {
             return Err(format!("duplicate system {n}"));
         }
+        exclusive(n, s)?;
         names.push(n);
         let stage = name(s, "stage")?;
         phase.push(

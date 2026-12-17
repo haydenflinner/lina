@@ -25,11 +25,10 @@ use super::parse::Value;
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::json");
     m.add(quote);
-    let encode_id = m.add(encode);
+    m.add(encode);
     let decode_id = m.add(decode);
     drop(m);
     api.mark_intrinsic(decode_id, api::Intrinsic::JsonDecode);
-    api.mark_intrinsic(encode_id, api::Intrinsic::JsonEncode);
 }
 
 /// `s` as a JSON string literal, quotes included. Escapes `"` and `\`, writes `\b`, `\f`,

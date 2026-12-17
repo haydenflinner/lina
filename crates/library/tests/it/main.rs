@@ -7,6 +7,7 @@
 #[macro_use]
 mod test_runner;
 
+mod any_type;
 mod approx;
 mod array;
 mod assert;

@@ -325,3 +325,44 @@ test_fail!(
      let s = Store { items: [1] };
      for v in s.live { v += 10; }",
 );
+
+// an accessor with a `remove` arm still yields its place: the pull hands
+// out `read` and `write`, and leaves `remove` out.
+// r[verify lina.generator.place]
+test_run!(
+    place_generator_yields_a_removable_accessor,
+    "struct Row { v: int }
+     struct Store { items: [Row], gone: [bool] }
+     impl Store {
+         subscript(i: int) -> Row {
+             inout { yield self.items[i]; }
+             remove { self.gone[i] = true; }
+         }
+         subscript live() -> Row {
+             for i in 0 .. self.items.len() { if !self.gone[i] { yield &self[i]; } }
+         }
+     }
+     let s = Store { items: [Row { v: 1 }, Row { v: 2 }], gone: [false, false] };
+     s[0].remove();
+     for r in s.live { r.v += 10 }
+     let got = [r.v for r in s.items];",
+    "got" => "[1, 12]",
+);
+
+// r[verify lina.generator.place]
+test_fail!(
+    place_generator_accessor_yield_has_no_remove,
+    "struct Row { v: int }
+     struct Store { items: [Row], gone: [bool] }
+     impl Store {
+         subscript(i: int) -> Row {
+             inout { yield self.items[i]; }
+             remove { self.gone[i] = true; }
+         }
+         subscript live() -> Row {
+             for i in 0 .. self.items.len() { if !self.gone[i] { yield &self[i]; } }
+         }
+     }
+     let s = Store { items: [Row { v: 1 }], gone: [false] };
+     for r in s.live { r.remove(); }",
+);

@@ -122,3 +122,215 @@ test_run!(
     "fault(Schedule::new().add(seed).before(left).add(left).before(right).add(right).before(seed))" => r#""cycle: seed -> left -> right -> seed""#,
     r#"Schedule::stages(["one","two"]).in_stage("one",seed).in_stage("two",again).compile()!.step(World::new()).world.res<A>().n"# => "8",
 );
+
+// Components and resources keep native values: units, enums, closures and
+// nested lists cross a system call with no codec, and the old world keeps
+// its own values.
+// r[verify lina.std.ecs.native-values]
+test_run!(
+    native_values,
+    r#"
+    use std::ecs::*;
+    enum Mode { Idle, Run(int) }
+    struct Pos { x: px }
+    struct Vel { dx: px/s }
+    struct Clock { dt: s }
+    struct Brain { pick: (int) -> int, path: [[int]], mode: Mode }
+    fn integrate(p: Pos, v: Vel, c: Res<Clock>) -> Pos { Pos { x = p.x + v.dx * c.value.dt } }
+    fn think(b: Brain) -> Brain {
+        let next = match b.mode { Idle => Mode::Run(b.pick(1)), Run(n) => Mode::Run(b.pick(n)) }
+        Brain { pick = b.pick, path = [b.path, [[1, 2]]].flatten(), mode = next }
+    }
+    fn speed(b: Brain) -> int { match b.mode { Idle => 0, Run(n) => n } }
+    let w = World::new().with_res(Clock { dt = 0.5s })
+        .spawn((Pos { x = 1.0px }, Vel { dx = 4.0px/s }))
+        .spawn(Brain { pick = |n| n * 10, path = [], mode = Mode::Idle })
+    let plan = Schedule::new().add(integrate).add(think).compile()!
+    let after = plan.step(w).world
+    let twice = plan.step(after).world
+    "#,
+    "after.table<Pos>()[0].x == 3.0px" => "true",
+    "w.table<Pos>()[0].x == 1.0px" => "true",
+    "speed(after.table<Brain>()[0])" => "10",
+    "speed(twice.table<Brain>()[0])" => "100",
+    "twice.table<Brain>()[0].path" => "[[1, 2], [1, 2]]",
+    "after.table<Brain>()[0].pick(4)" => "40",
+    "after.res<Clock>().dt == 0.5s" => "true",
+);
+
+// A kept value is read-only: a system that edits its by-value argument in
+// place fails instead of changing a value an older world shares.
+// r[verify lina.std.ecs.native-values]
+test_fail!(
+    stored_values_are_read_only,
+    "use std::ecs::*;
+     struct P { x: int }
+     fn sneaky(p: P) -> P { p.x = 5; p }
+     let w = World::new().spawn(P { x = 1 })
+     let s = Schedule::new().add(sneaky).compile()!.step(w)",
+);
+
+// `inout` parameters lend a component per entity or one resource per run.
+// A lent resource folds every entity call, and an unchanged loan writes
+// nothing and moves no change tick.
+// r[verify lina.std.ecs.inout-system]
+test_run!(
+    inout_systems,
+    r#"
+    use std::ecs::*;
+    struct Pos { x: int }
+    struct Vel { dx: int }
+    struct Hit { n: int }
+    struct Score { total: int }
+    fn nudge(p: inout Pos, v: Vel) { p.x += v.dx }
+    fn tally(hits: Events<Hit>, score: inout Res<Score>) {
+        for h in hits.items { score.value.total += h.n }
+    }
+    fn sum(p: Pos, total: inout Res<Score>) { total.value.total += p.x }
+    fn hold(p: inout Pos) { }
+    fn watch(p: Pos) -> [Cmd] @changed(Pos) { [] }
+    let w = World::new().spawn((Pos { x = 1 }, Vel { dx = 2 })).spawn(Pos { x = 10 })
+        .with_res(Score { total = 0 }).send_event(Hit { n = 3 }).send_event(Hit { n = 4 })
+    let a = Schedule::new().add(nudge).add(tally).compile()!.step(w)
+    let b = Schedule::new().add(sum).compile()!.step(w)
+    let quiet = Schedule::new().add(hold).add(watch).after(hold).compile()!
+    let q1 = quiet.step(w)
+    let q2 = quiet.step(q1.world)
+    let busy = Schedule::new().add(nudge).add(watch).after(nudge).compile()!
+    let b2 = busy.step(busy.step(w).world)
+    "#,
+    "a.world.table<Pos>().map(|p| p.x)" => "[3, 10]",
+    "a.world.res<Score>().total" => "7",
+    "b.world.res<Score>().total" => "11",
+    "w.table<Pos>().map(|p| p.x)" => "[1, 10]",
+    "a.report[0].entities_matched == 1 && a.report[0].writes == 1" => "true",
+    "q1.report[0].entities_matched == 2 && q1.report[0].writes == 0" => "true",
+    "q1.report[1].entities_matched" => "2",
+    "q2.report[1].entities_matched" => "0",
+    "b2.report[1].entities_matched" => "1",
+    r#"quiet.nodes()[0].writes == ["component:Pos"] && quiet.nodes()[0].reads == ["component:Pos"]"# => "true",
+    r#"Schedule::new().add(tally).compile()!.nodes()[0].writes == ["res:Score"]"# => "true",
+    r#"quiet.draw().children.any(|m| m.text == "&Pos")"# => "true",
+);
+
+// An `inout` writer and a returning writer of one type are unordered
+// writers until the schedule orders them. One system may not lend a value
+// twice, read what it lends, or write one type twice.
+// r[verify lina.std.ecs.inout-system]
+// r[verify lina.std.ecs.schedule]
+test_run!(
+    inout_conflicts,
+    r#"
+    use std::ecs::*;
+    struct Pos { x: int }
+    struct Vel { dx: int }
+    struct Hit { n: int }
+    fn nudge(p: inout Pos, v: Vel) { p.x += v.dx }
+    fn step_pos(p: Pos) -> Pos { Pos { x = p.x + 1 } }
+    fn read_back(p: Pos) -> Hit { Hit { n = p.x } }
+    fn both(p: inout Pos, q: inout Pos) { }
+    fn peek(p: inout Pos, q: Pos) { }
+    fn twice(p: inout Pos) -> Pos { Pos { x = p.x } }
+    fn evt(h: inout Events<Hit>) { }
+    fn fault(s: Schedule) -> str {
+        let msg = ""
+        let _plan = s.compile() absolve |e: str| { msg = e; Schedule::new().compile()! }
+        msg
+    }
+    "#,
+    "fault(Schedule::new().add(nudge).add(step_pos)).contains(\"nudge and step_pos\")" => "true",
+    "Schedule::new().add(nudge).add(step_pos).after(nudge).compile()!.waves() == [[0], [1]]" => "true",
+    "Schedule::new().add(read_back).add(nudge).compile()!.waves() == [[1], [0]]" => "true",
+    "fault(Schedule::new().add(both))" => r#""system both lends Pos twice""#,
+    "fault(Schedule::new().add(peek))" => r#""system peek reads Pos while it lends it""#,
+    "fault(Schedule::new().add(twice))" => r#""system twice writes Pos twice""#,
+    "fault(Schedule::new().add(evt))" => r#""system evt: inout lends a component or a Res<T>, not event Hit""#,
+);
+
+// `inout self` edits replace the caller's binding and leave other bindings
+// of the old world alone.
+// r[verify lina.std.ecs.inout-world]
+test_run!(
+    inout_world_edits,
+    r#"
+    use std::ecs::*;
+    struct P { x: int }
+    struct Gold { n: int }
+    fn grow(p: P) -> P { P { x = p.x + 1 } }
+    let w = World::new()
+    let a = w.create(P { x = 1 })
+    let b = w.create(P { x = 5 })
+    let kept = w
+    w.despawn(a)
+    w.put_res(Gold { n = 3 })
+    let report = w.run(Schedule::new().add(grow).compile()!)
+    "#,
+    "w.table<P>().map(|p| p.x)" => "[6]",
+    "kept.table<P>().map(|p| p.x)" => "[1, 5]",
+    "w.res<Gold>().n" => "3",
+    "report[0].entities_matched" => "1",
+    "w.contains(b) && !w.contains(a) && kept.contains(a)" => "true",
+    "w.tick()" => "1",
+);
+
+// a call result has no slot for `inout self` to write back to.
+// r[verify lina.std.ecs.inout-world]
+test_fail!(
+    inout_world_edit_needs_a_binding,
+    "use std::ecs::*;
+     struct P { x: int }
+     let e = World::new().create(P { x = 1 })",
+);
+
+// `col[e]` reads, writes and removes one component; `col.live` walks its
+// places. Writes reach the caller's world, never an older version, and only
+// a real change moves the change tick.
+// r[verify lina.std.ecs.column]
+// r[verify lina.generator.place]
+test_run!(
+    column_subscripts,
+    r#"
+    use std::ecs::*;
+    struct P { x: int }
+    struct V { dx: int }
+    fn seen(p: P) -> [Cmd] @changed(P) { [] }
+    let w = World::new().spawn((P { x = 1 }, V { dx = 2 })).spawn(P { x = 5 }).spawn(V { dx = 9 })
+    let old = w
+    let ids = w.order
+    let ps = w.column<P>()
+    ps[ids[0]] = P { x = 10 }
+    ps[ids[1]].x += 1
+    let total = 0
+    for p in ps.live { total += p.x }
+    for p in ps.live { p.x *= 2 }
+    ps[ids[1]].remove()
+    let vs = w.column<V>()
+    let watch = Schedule::new().add(seen).compile()!
+    let w2 = watch.step(w).world
+    let ps2 = w2.column<P>()
+    for p in ps2.live { let _seen = p.x }
+    let quiet = watch.step(w2).report[0].entities_matched
+    ps2[ids[0]] = P { x = 20 }
+    let same = watch.step(w2).report[0].entities_matched
+    ps2[ids[0]].x += 1
+    let moved = watch.step(w2).report[0].entities_matched
+    "#,
+    "total" => "16",
+    "w.table<P>().map(|p| p.x)" => "[20]",
+    "old.table<P>().map(|p| p.x)" => "[1, 5]",
+    "ps.len() == 1 && !ps.has(ids[1]) && ps.has(ids[0])" => "true",
+    "vs[ids[2]].dx" => "9",
+    "w.query<P, V>().rows.len()" => "1",
+    "quiet == 0 && same == 0 && moved == 1" => "true",
+);
+
+// a column walk hands out places without `remove`.
+// r[verify lina.std.ecs.column]
+test_fail!(
+    column_walk_cannot_remove,
+    "use std::ecs::*;
+     struct P { x: int }
+     let w = World::new().spawn(P { x = 1 })
+     let ps = w.column<P>()
+     for p in ps.live { p.remove() }",
+);

@@ -7604,7 +7604,7 @@ impl<'s> Parser<'s> {
             },
             _ => return false,
         };
-        if !matches!(name, "res" | "query" | "events" | "table" | "remove") { return false }
+        if !matches!(name, "res" | "query" | "events" | "table" | "column" | "remove") { return false }
         let mut depth = 1;
         for i in 1..=64 {
             match self.nth(i) {

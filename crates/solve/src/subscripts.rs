@@ -623,16 +623,27 @@ impl Solver {
         } else {
             self.builtin_place(id, &argument.value)?
         };
-        let ty = rewritten.query(self)?;
-        // a removable place can't be yielded -- `remove` mid-walk would
-        // shift the very rows the generator is pulling over.
-        if matches!(self.place_element(&ty), Some((true, _))) {
-            return Err(crate::errors::SubscriptUse {
-                src: self.src(at),
-                at: at.into(),
-                message: "a place yield can't hand out a removable place -- `remove` mid-walk would shift the rows under it".into(),
-            }
-            .into());
+        let mut ty = rewritten.query(self)?;
+        // the pull hands out the place minus `remove`: a removal mid-walk
+        // would shift the very rows the generator is pulling over. An
+        // accessor with a `remove` arm still yields -- its descriptor's
+        // `read` and `write` lead, so it serves as a `__Place` the way a
+        // removable `&` lends to an `inout` param that offers no removal.
+        if let Some((true, element)) = self.place_element(&ty) {
+            let place = self
+                .adts
+                .iter()
+                .find(|(_, a)| a.name == "__Place")
+                .map(|(id, _)| id)
+                .ok_or_else(|| -> shared::Error {
+                    crate::errors::SubscriptUse {
+                        src: self.src(at),
+                        at: at.into(),
+                        message: "the prelude has no `__Place` descriptor".into(),
+                    }
+                    .into()
+                })?;
+            ty = Ty::Adt(place, vec![element]);
         }
         // a place lent to this call (`inout` param or a re-lend of one)
         // can't be yielded -- it would outlive the loan.

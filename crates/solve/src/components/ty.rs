@@ -269,6 +269,14 @@ impl TyExt for Ty {
                 solver.note(&ident, ty.clone(), None);
                 Ok(ty)
             }
+            // `any`: a value of statically unknown shape, the type an
+            // `absolve` handler already binds. Every `T` fulfills it, `==`
+            // and `x?` probe it at run time, and `match` narrows it. A type
+            // the program declares as `any` still wins.
+            // r[impl lina.type.any]
+            Annotation::Ty(ident) if ident.lexeme == "any" && !names_a_type(solver, &ident) => {
+                Ok(Ty::Any)
+            }
             // a unit written where a type goes (`kW`, `usd`) is a float whose dimension the
             // checker tracks -- unless the program declares a type by that name, which wins.
             // An integer unit (`index`, `row`, `col`, `unit node: int;`) is the exception:
