@@ -5,6 +5,7 @@ mod ir {
     mod emit;
     pub(crate) mod json_shape;
     mod cli_shape;
+    pub(crate) mod ecs_shape;
     pub(crate) use emit::is_generic_law;
     use emit::*;
     mod place;

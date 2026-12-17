@@ -32,6 +32,7 @@ mod std_lib {
     #[cfg(feature = "dataframe")]
     pub(crate) mod dataframe;
     pub(crate) mod debug;
+    pub(crate) mod ecs;
     pub(crate) mod fmt;
     pub(crate) mod fs;
     pub(crate) mod group;
@@ -206,6 +207,8 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     api.library.add_source("<std::autodiff>", AUTODIFF_SRC);
     api.library.add_source("<std::array_ops>", ARRAY_OPS_SRC);
     api.library.add_source("<ui>", UI_SRC);
+    api.library.add_source("<std::ecs>", include_str!("ecs.lina"));
+    std_lib::ecs::install(api);
     std_lib::group::install(api);
     methods::dec::install(api);
     prelude::install(api);

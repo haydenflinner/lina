@@ -35,6 +35,7 @@ pub struct Ir {
     /// Names of functions marked `@test`, in source order -- the inspector (and anything else
     /// that wants to run tests) looks these up in `Program::items` after compile.
     pub tests: Vec<String>,
+    pub(crate) ecs_marks: HashMap<DecId, Vec<String>>,
     pub closure_bodies: HashMap<BodyId, NodeId>,
     pub(crate) resolutions: Resolutions,
     pub(crate) intrinsics: HashMap<NativeId, Intrinsic>,
@@ -112,6 +113,7 @@ impl Ir {
             body_stack: Vec::new(),
             item_bodies: HashMap::new(),
             tests: Vec::new(),
+            ecs_marks: HashMap::new(),
             hole_shapes: Vec::new(),
             structured_output: None,
             capture_values: HashMap::new(),
@@ -262,6 +264,7 @@ impl Ir {
     }
 
     pub fn lower<S: Borrow<parse::Stmt>>(&mut self, stmts: &[S]) {
+        super::ecs_shape::collect(self, stmts);
         use super::Lower;
         use shared::Located;
         // r[impl lina.const.computed]

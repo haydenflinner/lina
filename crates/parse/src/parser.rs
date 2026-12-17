@@ -2006,6 +2006,8 @@ impl<'s> Parser<'s> {
                     }
                 }
                 "card" if matches!(kind, ItemKind::Struct(_) | ItemKind::Impl(_)) && attr.args.len() <= 1 => {}
+                "with" | "without" | "changed" | "added"
+                    if matches!(kind, ItemKind::Function(_)) && attr.args.len() == 1 => {}
                 // A mark on a function or a method, for `fns!(name)` to
                 // read. It is judged at the end of the source: a mark
                 // nothing reads is an unknown attribute.
@@ -6893,6 +6895,26 @@ impl<'s> Parser<'s> {
                 }
                 TokKind::LeftParenthesis if self.spaced_paren_ends && !self.glued() => break expr,
                 TokKind::LeftParenthesis => self.call(expr),
+                // A typed lookup passes a type witness as its last argument.
+                // Keep spaced comparisons and unrelated member names untouched.
+                TokKind::Less if self.glued() && self.typed_lookup(&expr) => {
+                    let start = expr.span().start();
+                    self.advance();
+                    let types = self.list(TokKind::Greater, TokKind::starts_annotation, |p| p.annotation());
+                    let ty = if types.len() == 1 { types.into_iter().next().unwrap() }
+                        else { Annotation::Tuple(types) };
+                    let mut binding = Binding::new(self.ident_at("__lookup_value", start));
+                    binding.annotation = Some(ty);
+                    let witness = self.new_expr(Closure {
+                        parameters: vec![binding],
+                        body: self.new_expr(self.ident_at("__lookup_value", start), start),
+                        return_type: None,
+                    }, start);
+                    let call = self.call(expr);
+                    let ExprKind::Call(mut c) = call.into_kind() else { return self.poison_expr(start) };
+                    c.arguments.push(Argument { name: None, value: witness });
+                    self.new_expr(c, start)
+                }
                 // r[impl lina.query.zset.notation]
                 // `z⁺`, `z⁻`: the positive and negative parts, glued after
                 // the operand and tighter than any other operator
@@ -7571,6 +7593,30 @@ impl<'s> Parser<'s> {
             },
             start,
         )
+    }
+
+    fn typed_lookup(&self, left: &Expr) -> bool {
+        let name = match left.kind() {
+            ExprKind::Access(Access::DoubleColon { right, .. }) => right.lexeme.as_str(),
+            ExprKind::Access(Access::Dot { right, .. }) => match right.as_ident() {
+                Some(id) => id.lexeme.as_str(),
+                None => return false,
+            },
+            _ => return false,
+        };
+        if !matches!(name, "res" | "query" | "events" | "table" | "remove") { return false }
+        let mut depth = 1;
+        for i in 1..=64 {
+            match self.nth(i) {
+                TokKind::Less => depth += 1,
+                TokKind::Greater => depth -= 1,
+                TokKind::DoubleRightCaret => depth -= 2,
+                TokKind::Ident(_) | TokKind::Comma | TokKind::DoubleColon => {}
+                _ => return false,
+            }
+            if depth <= 0 { return depth == 0 && self.nth(i+1) == TokKind::LeftParenthesis }
+        }
+        false
     }
 
     fn call(&mut self, left: Expr) -> Expr {

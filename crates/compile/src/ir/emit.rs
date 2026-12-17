@@ -1040,6 +1040,7 @@ impl Emit for Call {
                 api::Intrinsic::CliParse(_) | api::Intrinsic::CliArgs | api::Intrinsic::CliDescribe => {
                     crate::ir::cli_shape::emit(ir, intrinsic, nid, args, call, call_id)
                 }
+                api::Intrinsic::JsonEncode => ir.current().call_native(nid, args.to_vec()),
                 api::Intrinsic::JsonDecode => {
                     // r[impl lina.std.json]
                     let want = match ir.resolutions.node_ty(&call_id).cloned() {
@@ -1493,7 +1494,8 @@ impl Emit for Call {
 
                 let do_call = |ir: &mut Ir, receiver: InstId| -> Option<InstId> {
                     let receiver = takes_self.then_some(receiver);
-                    let args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, receiver)?;
+                    let mut args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, receiver)?;
+                    super::ecs_shape::attach(ir, dec, self, &mut args);
                     Some(match (native_id, body) {
                         (Some(nid), _) => match ir.intrinsics.get(&nid) {
                             Some(&i) => emit_intrinsic(ir, i, nid, &args, self, id),
@@ -1572,7 +1574,10 @@ impl Emit for Call {
         }
 
         let defaults = dec_defaults(ir, callee_dec);
-        let args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, None)?;
+        let mut args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, None)?;
+        if let Some(dec) = callee_dec {
+            super::ecs_shape::attach(ir, dec, self, &mut args);
+        }
 
         // a `multi fn` call: first-match dispatch over its `method` arms,
         // the generic's own body as the final fallback. r[impl lina.multi]

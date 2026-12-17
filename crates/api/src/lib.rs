@@ -27,6 +27,8 @@ pub enum Intrinsic {
     CliParse(usize),
     CliArgs,
     CliDescribe,
+    /// Also used by generated system adapters to encode their return value.
+    JsonEncode,
     /// `xs.map(f)` -- lowers to a generated loop that calls `f` per element and
     /// collects the results. The `#[native]` body is unreachable; the signature
     /// (`[T] -> ((T) -> U) -> [U]`) is what the checker checks calls against.

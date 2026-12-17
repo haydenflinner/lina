@@ -1,0 +1,449 @@
+module std::ecs;
+use std::json;
+
+// r[impl lina.std.ecs.world-change]
+// Values cross the heterogeneous column boundary as typed JSON. A generated
+// reader reconstructs the declared type. No mutable component escapes a step.
+pub struct Entity { slot: int, generation: int }
+pub struct Res<T> { value: T }
+pub struct Events<T> { items: [T] }
+pub struct View<T> { ids: [Entity], rows: [T] }
+pub struct Cell { raw: str, added_tick: int, changed_tick: int }
+pub struct World {
+    order: [Entity], generations: [int], free: [int],
+    columns: {str: {int: Cell}}, resources: {str: str}, queues: {str: [str]},
+    cursors: {str: int}, revision: int, steps: int,
+}
+pub struct WorldView { snapshot: World }
+pub struct Cmd { op: str, key: str = "", raw: str = "", target: Entity? = null }
+
+impl Cmd {
+    pub fn spawn<T>(bundle: T, __ecs_value: str = "") -> Cmd {
+        Cmd { op = "spawn", key = __ecs_value, raw = json::encode(bundle)! }
+    }
+    pub fn insert<T>(e: Entity, value: T, __ecs_value: str = "") -> Cmd {
+        Cmd { op = "insert", target = e, key = __ecs_value, raw = json::encode(value)! }
+    }
+    pub fn remove<T>(e: Entity, _witness: (T) -> T, __ecs_key: str = "") -> Cmd {
+        Cmd { op = "remove", target = e, key = __ecs_key }
+    }
+    pub fn despawn(e: Entity) -> Cmd { Cmd { op = "despawn", target = e } }
+    pub fn set_res<T>(value: T, __ecs_value: str = "") -> Cmd {
+        Cmd { op = "res", key = __ecs_value, raw = json::encode(value)! }
+    }
+    pub fn send_event<T>(value: T, __ecs_value: str = "") -> Cmd {
+        Cmd { op = "event", key = __ecs_value, raw = json::encode(value)! }
+    }
+}
+
+fn parts(key: str, raw: str) -> [str] {
+    if key.contains("+") { __ecs_parts(raw)! } else { [raw] }
+}
+
+impl World {
+    pub fn new() -> World {
+        World { order = [], generations = [], free = [], columns = {:}, resources = {:},
+            queues = {:}, cursors = {:}, revision = 0, steps = 0 }
+    }
+    pub fn tick(self) -> int { self.steps }
+    pub fn spawn<T>(bundle: T, __ecs_value: str = "") -> World {
+        self.apply(Cmd { op = "spawn", key = __ecs_value, raw = json::encode(bundle)! })
+    }
+    pub fn with_res<T>(self, value: T, __ecs_value: str = "") -> World {
+        self.apply(Cmd { op = "res", key = __ecs_value, raw = json::encode(value)! })
+    }
+    pub fn send_event<T>(self, value: T, __ecs_value: str = "") -> World {
+        self.apply(Cmd { op = "event", key = __ecs_value, raw = json::encode(value)! })
+    }
+    pub fn apply(self, cmd: Cmd) -> World {
+        let w = deep_clone(self)
+        w.commit(cmd)
+        w
+    }
+    fn put(self, e: Entity, key: str, raw: str) {
+        let col: {int: Cell} = self.columns.get(key) ?? {:}
+        let added = self.revision
+        if let old? = col.get(e.slot) {
+            if __ecs_equal(old.raw, raw) { return }
+            added = old.added_tick
+        }
+        col[e.slot] = Cell { raw, added_tick = added, changed_tick = self.revision }
+        self.columns[key] = col
+    }
+    fn commit(self, cmd: Cmd) {
+        self.revision += 1
+        if cmd.op == "res" { self.resources[cmd.key] = cmd.raw; return }
+        if cmd.op == "event" {
+            let q: [str] = self.queues.get(cmd.key) ?? []
+            q.push(cmd.raw)
+            self.queues[cmd.key] = q
+            return
+        }
+        if cmd.op == "spawn" {
+            let slot = self.generations.len()
+            if self.free.len() > 0 { slot = self.free.pop()! }
+            else { self.generations.push(0) }
+            let e = Entity { slot, generation = self.generations[slot] }
+            self.order.push(e)
+            let keys = cmd.key.split("+")
+            let values = parts(cmd.key, cmd.raw)
+            for i in 0..keys.len() { self.put(e, keys[i], values[i]) }
+            return
+        }
+        let e? = cmd.target else { return }
+        if e.slot < 0 || e.slot >= self.generations.len() { return }
+        if self.generations[e.slot] != e.generation || self.free.contains(e.slot) { return }
+        if cmd.op == "insert" { self.put(e, cmd.key, cmd.raw) }
+        if cmd.op == "remove" || cmd.op == "despawn" {
+            for k in self.columns.keys() {
+                if cmd.op == "despawn" || k == cmd.key {
+                    let col = self.columns[k]!
+                    let _removed = col.remove(e.slot)
+                    self.columns[k] = col
+                }
+            }
+        }
+        if cmd.op == "despawn" {
+            self.generations[e.slot] += 1
+            self.free.push(e.slot)
+            self.order = self.order.filter(|id| id != e)
+        }
+    }
+    fn cell(self, e: Entity, k: str) -> Cell? {
+        let col? = self.columns.get(k) else { return null }
+        col.get(e.slot)
+    }
+    fn row(self, e: Entity, key: str) -> str? {
+        let values: [str] = []
+        for k in key.split("+") {
+            let c? = self.cell(e, k) else { return null }
+            values.push(c.raw)
+        }
+        if values.len() == 1 { values[0] } else { "[" + values.join(",") + "]" }
+    }
+    fn project<T>(self, key: str, read: (str) -> T) -> View<T> {
+        let ids: [Entity] = []
+        let rows: [T] = []
+        for e in self.order {
+            if let raw? = self.row(e, key) { ids.push(e); rows.push(read(raw)) }
+        }
+        View { ids, rows }
+    }
+    pub fn res<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> T {
+        let read = __ecs_reader!
+        read(self.resources[__ecs_key]!)
+    }
+    pub fn events<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> [T] {
+        let read = __ecs_reader!
+        let items: [str] = self.queues.get(__ecs_key) ?? []
+        items.map(|raw| read(raw))
+    }
+    pub fn query<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> View<T> {
+        self.project(__ecs_key, __ecs_reader!)
+    }
+    pub fn table<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> [T] {
+        self.project(__ecs_key, __ecs_reader!).rows
+    }
+}
+
+impl WorldView {
+    pub fn res<T>(self, _witness: (T) -> T, __ecs_key: str = "", __ecs_reader: ((str) -> T)? = null) -> T {
+        let read = __ecs_reader!
+        read(self.snapshot.resources[__ecs_key]!)
+    }
+}
+
+pub struct Node {
+    name: str, stage: str, inputs: [str], outputs: [str], reads: [str], writes: [str],
+    filters: [str], per_entity: bool,
+}
+pub struct SystemDesc {
+    node: Node, invoke: ([str]) -> str, guard: ((WorldView) -> bool)?,
+}
+pub struct Edge { source: str, target: str }
+pub struct Schedule { phases: [str], entries: [SystemDesc], links: [Edge] }
+struct Request { stages: [str], systems: [Node], links: [Edge] }
+pub struct Graph { systems: [Node], links: [Edge], groups: [[int]] }
+pub struct Plan { entries: [SystemDesc], graph: Graph }
+pub struct Run {
+    name: str, stage: str, wave: int, ran: bool, skipped: bool,
+    entities_matched: int, writes: int, duration_us: int,
+}
+pub struct StepResult { world: World, report: [Run] }
+
+fn fields(s: str) -> [str] { s.split(";").filter(|v| v != "") }
+
+fn describe(stage: str, meta: str, invoke: ([str]) -> str) -> SystemDesc {
+    let bits = meta.split("|")
+    let inputs = fields(bits[1])
+    let outputs = fields(bits[2])
+    let filters: [str] = []
+    let reads: [str] = []
+    let writes: [str] = []
+    let per_entity = false
+    for arg in inputs {
+        let (kind, key) = arg.split_once(":")!
+        if kind == "res" || kind == "event" { reads.push(arg) }
+        else {
+            if kind != "view" { per_entity = true }
+            if kind != "entity" {
+                for k in key.split("+") { reads.push("component:" + k) }
+            }
+        }
+    }
+    for tag in fields(bits[3]) {
+        let (kind, key) = tag.split_once(":")!
+        if kind == "write" { writes.push(key) }
+        else { filters.push(tag); reads.push("component:" + key) }
+    }
+    for out in outputs {
+        if out != "cmd" && out != "commands" {
+            if per_entity { writes.push("component:" + out) }
+            else { writes.push("res:" + out) }
+        }
+    }
+    let node = Node { name = bits[0], stage, inputs, outputs, reads, writes, filters, per_entity }
+    SystemDesc { node, invoke, guard = null }
+}
+
+fn target_name<T>(value: T, reflected: str) -> str {
+    if reflected != "" { return reflected }
+    let name: str = json::decode(json::encode(value)!)!
+    name
+}
+
+impl Schedule {
+    pub fn new() -> Schedule { Schedule::stages(["Update"]) }
+    pub fn stages(names: [str]) -> Schedule { Schedule { phases = names, entries = [], links = [] } }
+    fn append(self, desc: SystemDesc) -> Schedule {
+        Schedule { phases = self.phases, entries = [self.entries, [desc]].flatten(), links = self.links }
+    }
+    pub fn add<F>(self, _system: F, __ecs_meta: str = "", __ecs_invoke: (([str]) -> str)? = null) -> Schedule {
+        self.append(describe(self.phases[0], __ecs_meta, __ecs_invoke!))
+    }
+    pub fn in_stage<F>(self, stage: str, _system: F, __ecs_meta: str = "", __ecs_invoke: (([str]) -> str)? = null) -> Schedule {
+        self.append(describe(stage, __ecs_meta, __ecs_invoke!))
+    }
+    pub fn merge(self, other: Schedule) -> Schedule {
+        let phases = self.phases.map(|s| s)
+        for s in other.phases { if !phases.contains(s) { phases.push(s) } }
+        Schedule { phases, entries = [self.entries, other.entries].flatten(),
+            links = [self.links, other.links].flatten() }
+    }
+    pub fn when(self, enabled: bool, build: (Schedule) -> Schedule) -> Schedule {
+        if enabled { build(self) } else { self }
+    }
+    pub fn run_if(self, pred: (WorldView) -> bool) -> Schedule {
+        let i = self.entries.len() - 1
+        let old = self.entries[i]
+        let next = SystemDesc { node = old.node, invoke = old.invoke, guard = pred }
+        let entries = self.entries.map(|entry| entry)
+        entries[i] = next
+        Schedule { phases = self.phases, entries, links = self.links }
+    }
+    fn link(self, source: str, target: str) -> Schedule {
+        let edge = Edge { source, target }
+        Schedule { phases = self.phases, entries = self.entries, links = [self.links, [edge]].flatten() }
+    }
+    pub fn after<T>(self, target: T, __ecs_target: str = "") -> Schedule {
+        self.link(target_name(target, __ecs_target), self.entries[self.entries.len()-1].node.name)
+    }
+    pub fn before<T>(self, target: T, __ecs_target: str = "") -> Schedule {
+        self.link(self.entries[self.entries.len()-1].node.name, target_name(target, __ecs_target))
+    }
+    pub fn compile(self) -> Plan! {
+        let request = Request { stages = self.phases, systems = self.entries.map(|s| s.node), links = self.links }
+        let raw = __ecs_graph(json::encode(request)?)?
+        let graph: Graph = json::decode(raw)?
+        Plan { entries = self.entries, graph }
+    }
+}
+
+impl Plan {
+    pub fn nodes(self) -> [Node] { self.graph.systems }
+    pub fn edges(self) -> [Edge] { self.graph.links }
+    pub fn waves(self) -> [[int]] { self.graph.groups }
+    pub fn to_json(self) -> str { json::encode(self.graph)! }
+}
+
+fn accepted(w: World, node: Node, e: Entity, since: int) -> bool {
+    for filter in node.filters {
+        let (kind, key) = filter.split_once(":")!
+        let cell = w.cell(e, key)
+        if kind == "without" {
+            if cell != null { return false }
+        } else {
+            let c? = cell else { return false }
+            if kind == "changed" && c.changed_tick <= since { return false }
+            if kind == "added" && c.added_tick <= since { return false }
+        }
+    }
+    true
+}
+
+// Prepare a shared relation once per system, then fill only entity slots.
+fn shared_args(w: World, node: Node) -> [str]? {
+    let args: [str] = []
+    for arg in node.inputs {
+        let (kind, key) = arg.split_once(":")!
+        let raw = ""
+        if kind == "res" {
+            let value? = w.resources.get(key) else { return null }
+            raw = "{\"value\":" + value + "}"
+        }
+        if kind == "event" {
+            let items: [str] = w.queues.get(key) ?? []
+            raw = "{\"items\":[" + items.join(",") + "]}"
+        }
+        if kind == "view" {
+            let v: View<str> = w.project(key, |s| s)
+            raw = "{\"ids\":" + json::encode(v.ids)! + ",\"rows\":[" + v.rows.join(",") + "]}"
+        }
+        args.push(raw)
+    }
+    args
+}
+
+fn entity_args(w: World, node: Node, e: Entity, shared: [str]) -> [str]? {
+    let args: [str] = []
+    for i in 0..node.inputs.len() {
+        let (kind, key) = node.inputs[i].split_once(":")!
+        if kind == "entity" { args.push(json::encode(e)!) }
+        else if kind == "component" || kind == "optional" {
+            let raw = w.row(e, key)
+            if kind == "component" && raw == null { return null }
+            args.push(raw ?? "null")
+        } else { args.push(shared[i]) }
+    }
+    args
+}
+
+fn returned(node: Node, e: Entity?, raw: str) -> [Cmd] {
+    let values = if node.outputs.len() > 1 { __ecs_parts(raw)! } else { [raw] }
+    let batch: [Cmd] = []
+    for i in 0..node.outputs.len() {
+        let key = node.outputs[i]
+        let value = values[i]
+        if value != "null" {
+            if key == "commands" {
+                let commands: [Cmd] = json::decode(value)!
+                for cmd in commands { batch.push(cmd) }
+            } else if key == "cmd" {
+                let cmd: Cmd = json::decode(value)!
+                batch.push(cmd)
+            } else {
+                let op = if node.per_entity { "insert" } else { "res" }
+                batch.push(Cmd { op, key, target = e, raw = value })
+            }
+        }
+    }
+    batch
+}
+
+impl Plan {
+    pub fn step(self, world: World) -> StepResult {
+        let w = deep_clone(world)
+        let report: [Run] = []
+        for wave in 0..self.graph.groups.len() {
+            let pending: [Cmd] = []
+            for index in self.graph.groups[wave] {
+                let entry = self.entries[index]
+                let node = entry.node
+                let start = __ecs_us()
+                let ran = true
+                if let guard? = entry.guard { ran = guard(WorldView { snapshot = deep_clone(w) }) }
+                let count = 0
+                let before = pending.len()
+                if ran {
+                    if let shared? = shared_args(w, node) {
+                        let invoke = entry.invoke
+                        if node.per_entity {
+                            let since = w.cursors.get(node.name) ?? 0
+                            for e in w.order {
+                                if accepted(w, node, e, since) {
+                                    if let args? = entity_args(w, node, e, shared) {
+                                        for cmd in returned(node, e, invoke(args)) { pending.push(cmd) }
+                                        count += 1
+                                    }
+                                }
+                            }
+                        } else {
+                            for cmd in returned(node, null, invoke(shared)) { pending.push(cmd) }
+                        }
+                        w.cursors[node.name] = w.revision
+                    } else { ran = false }
+                }
+                report.push(Run { name = node.name, stage = node.stage, wave, ran, skipped = !ran,
+                    entities_matched = count, writes = pending.len() - before, duration_us = __ecs_us() - start })
+            }
+            for cmd in pending { w.commit(cmd) }
+        }
+        w.steps += 1
+        w.queues = {:}
+        StepResult { world = w, report }
+    }
+}
+
+pub struct Mark {
+    kind: str, x: float, y: float, x2: float = 0.0, y2: float = 0.0,
+    w: float = 0.0, h: float = 0.0, fill: str = "#14233a", stroke: str = "#69819d",
+    stroke_w: float = 1.5, head: float = 7.0, text: str = "", size: float = 12.0,
+}
+pub struct Scene { w: float, h: float, children: [Mark] }
+struct Anchor { x: float, y: float }
+
+fn label(x: float, y: float, text: str, size: float) -> Mark {
+    Mark { kind = "text", x, y, text, size, fill = "#14233a" }
+}
+fn short(keys: [str]) -> str {
+    keys.join(", ").replace("component:", "").replace("res:", "R·").replace("event:", "E·")
+}
+fn detail(x: float, y: float, text: str) -> Mark {
+    let size = if text.len() > 33 { 360.0 / text.len().to_float() } else { 11.0 }
+    label(x, y, text, size)
+}
+impl Plan {
+    pub fn draw(self) -> Scene { self.draw_with([]) }
+    pub fn draw_with(self, report: [Run]) -> Scene {
+        let marks: [Mark] = []
+        let boxes: [Mark] = []
+        let anchors: {str: Anchor} = {:}
+        let height = 60.0
+        for wave in 0..self.graph.groups.len() {
+            let x = 12.0 + wave.to_float() * 266.0
+            let group = self.graph.groups[wave]
+            let stage = self.graph.systems[group[0]].stage
+            boxes.push(label(x, 20.0, f"{wave + 1}   {stage}", 14.0))
+            for row in 0..group.len() {
+                let node = self.graph.systems[group[row]]
+                let y = 40.0 + row.to_float() * 136.0
+                if y + 135.0 > height { height = y + 135.0 }
+                anchors[node.name] = Anchor { x, y = y + 60.0 }
+                let fill = "#edf3fc"
+                let status = "Ready"
+                for run in report {
+                    if run.name == node.name {
+                        if run.ran {
+                            fill = "#cef2df"
+                            status = f"{run.entities_matched} entities   {run.writes} writes"
+                        } else { fill = "#fee4cd"; status = "Skipped" }
+                    }
+                }
+                boxes.push(Mark { kind = "rect", x, y, w = 226.0, h = 120.0, fill })
+                boxes.push(label(x + 10.0, y + 17.0, node.name, 14.0))
+                boxes.push(detail(x + 10.0, y + 40.0, "Read   " + short(node.reads)))
+                boxes.push(detail(x + 10.0, y + 58.0, "Write  " + short(node.writes)))
+                let tags = node.filters.map(|s| "@" + s.replace(":", "(") + ")")
+                boxes.push(detail(x + 10.0, y + 77.0, tags.join(" ")))
+                boxes.push(label(x + 10.0, y + 100.0, status, 12.0))
+            }
+        }
+        for edge in self.graph.links {
+            let a = anchors[edge.source]!
+            let b = anchors[edge.target]!
+            marks.push(Mark { kind = "arrow", x = a.x + 226.0, y = a.y, x2 = b.x, y2 = b.y })
+        }
+        Scene { w = 24.0 + self.graph.groups.len().to_float() * 266.0, h = height,
+            children = [marks, boxes].flatten() }
+    }
+}
