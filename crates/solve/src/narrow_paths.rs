@@ -30,6 +30,9 @@ pub(crate) type PathKey = (DecId, Vec<PathSeg>);
 pub(crate) struct PathNarrows {
     keys: FxHashMap<PathKey, DecId>,
     next: u32,
+    /// Open payload types of options that a null test proved non-null (`let x = l.get(k)`
+    /// before `l`'s value type is known). `x!` on one of them passes through.
+    payloads: Vec<shared::Vid>,
 }
 
 impl Solver {
@@ -97,13 +100,34 @@ impl Solver {
         self.active_narrows.iter().rev().find(|(d, _)| *d == dec).map(|(_, ty)| ty.clone())
     }
 
+    /// Records `ty` as the payload of an option that a test proved non-null. Only an open
+    /// payload needs the record: a closed one already reads as a non-option type.
+    pub(crate) fn note_nonnull_payload(&mut self, ty: &Ty) {
+        if let Ty::Vid(v) = ty {
+            self.path_narrows.payloads.push(*v);
+        }
+    }
+
+    /// True when `v` is still the open payload of an option that a test proved non-null.
+    fn is_nonnull_payload(&self, v: shared::Vid) -> bool {
+        self.path_narrows
+            .payloads
+            .iter()
+            .any(|p| Ty::Vid(*p).normalized(self) == Ty::Vid(v))
+    }
+
     /// `inner!`, `inner?` or `inner ?? x` where a test already proved the path or local
     /// `inner` non-null: the operator has nothing left to do, so the node reads as `inner`
     /// itself. Code written before this narrowing keeps its `d[k]!` after `if k in d` and its
-    /// `v!` after `if v == null { break }`.
+    /// `v!` after `if v == null { break }`. The narrowed type can still be open (`x` came from
+    /// `l.get(k)` before `l`'s value type was known): when the test recorded that open type as
+    /// an option's payload, the operator passes through too.
+    // r[impl lina.union.narrow.open-payload]
     pub(crate) fn narrowed_passthrough(&mut self, id: parse::NodeId, inner: &Expr, inner_ty: &Ty) -> Option<Ty> {
-        if matches!(inner_ty, Ty::Option(_) | Ty::Result(_) | Ty::Null | Ty::Vid(_)) {
-            return None;
+        match inner_ty {
+            Ty::Option(_) | Ty::Result(_) | Ty::Null => return None,
+            Ty::Vid(v) if !self.is_nonnull_payload(*v) => return None,
+            _ => {}
         }
         let narrowed_local = inner.as_ident().and_then(|i| self.ribs.resolve(i)).is_some_and(|dec| self.active_narrows.iter().any(|(d, _)| *d == dec));
         if !narrowed_local {

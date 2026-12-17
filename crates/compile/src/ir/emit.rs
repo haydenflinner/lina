@@ -3475,10 +3475,11 @@ fn can_inline_closure(ir: &Ir, cl: &Closure, expected_arity: usize) -> bool {
         }
     }
 
-    struct Check {
+    struct Check<'a> {
         safe: bool,
+        rewrites: &'a solve::FxIndexMap<parse::NodeId, Expr>,
     }
-    impl parse::Visitor for Check {
+    impl parse::Visitor for Check<'_> {
         fn stmt(&mut self, stmt: &Stmt) {
             match stmt.kind() {
                 StmtKind::Let(s) if s.else_branch.is_some() => self.safe = false,
@@ -3489,6 +3490,29 @@ fn can_inline_closure(ir: &Ir, cl: &Closure, expected_arity: usize) -> bool {
         fn expr(&mut self, e: &Expr) {
             match e.kind() {
                 ExprKind::Return(_) | ExprKind::Raise(_) | ExprKind::Propagate(_) => {
+                    self.safe = false;
+                }
+                // `r?.x` and `r?.m()` on a result: the solver rewrote the `?.` to the
+                // propagate operator, an early exit (r[impl lina.propagate.result-chain])
+                ExprKind::Access(
+                    Access::Dot {
+                        kind: AccessKind::Option,
+                        ..
+                    }
+                    | Access::Square {
+                        kind: AccessKind::Option,
+                        ..
+                    },
+                ) if self.rewrites.contains_key(&e.id()) => self.safe = false,
+                ExprKind::Call(c)
+                    if matches!(
+                        c.left.kind(),
+                        ExprKind::Access(Access::Dot {
+                            kind: AccessKind::Option,
+                            ..
+                        })
+                    ) && self.rewrites.contains_key(&e.id()) =>
+                {
                     self.safe = false;
                 }
                 ExprKind::Call(c)
@@ -3509,7 +3533,10 @@ fn can_inline_closure(ir: &Ir, cl: &Closure, expected_arity: usize) -> bool {
         }
     }
 
-    let mut check = Check { safe: true };
+    let mut check = Check {
+        safe: true,
+        rewrites: &ir.resolutions.rewrites,
+    };
     parse::walk_expr(&cl.body, &mut check);
     check.safe
 }

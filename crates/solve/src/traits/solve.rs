@@ -1104,6 +1104,31 @@ impl Solve for Access {
         {
             solver.raw_places.insert(left.id());
         }
+        // `r?.x` and `r?[i]` on a result read `(r?).x` and `(r?)[i]`
+        // (r[impl lina.propagate.result-chain])
+        if let Access::Dot {
+            left,
+            kind: AccessKind::Option,
+            ..
+        }
+        | Access::Square {
+            left,
+            kind: AccessKind::Option,
+            ..
+        } = self
+            && let Some(recv) = result_chain_receiver(solver, left)?
+        {
+            let mut direct = self.clone();
+            if let Access::Dot { left, kind, .. } | Access::Square { left, kind, .. } = &mut direct
+            {
+                *left = recv;
+                *kind = AccessKind::Direct;
+            }
+            let rewritten = Expr::new(ExprKind::Access(direct), location);
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
         if let Some(ty) = solver.subscript_read(id, self, location)? {
             return Ok(ty);
         }
@@ -1241,6 +1266,13 @@ impl Solve for Access {
         // fails to unify (option vs array/dict), so no dedicated error is needed. only the solver
         // needs this; codegen still null-checks anything `?`-tainted, which stays correct for what
         // the solver lets through.
+        // a `?.` on a result propagates instead (`result_chain_receiver`), so it starts no chain
+        fn chains(solver: &mut Solver, kind: AccessKind, left: &Expr) -> bool {
+            kind == AccessKind::Option
+                && !left
+                    .query(solver)
+                    .is_ok_and(|t| matches!(t.normalized(solver).ungraded(), Ty::Result(_)))
+        }
         fn rides(solver: &mut Solver, e: &Expr) -> bool {
             match e.kind() {
                 ExprKind::Access(Access::Square { left, key, kind }) => {
@@ -1255,10 +1287,10 @@ impl Solve for Access {
                                 Ty::Option(inner) => matches!(*inner, Ty::Dict(..)),
                                 _ => false,
                             });
-                    !dict && (*kind == AccessKind::Option || rides(solver, left))
+                    !dict && (chains(solver, *kind, left) || rides(solver, left))
                 }
                 ExprKind::Access(Access::Dot { left, kind, .. }) => {
-                    *kind == AccessKind::Option || rides(solver, left)
+                    chains(solver, *kind, left) || rides(solver, left)
                 }
                 _ => false,
             }
@@ -1844,6 +1876,33 @@ impl Solve for Break {
 
 impl Solve for Call {
     fn solve(&self, id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
+        // `r?.m()` on a result calls `m` on `r?` (r[impl lina.propagate.result-chain])
+        if let ExprKind::Access(Access::Dot {
+            left,
+            right,
+            kind: AccessKind::Option,
+        }) = self.left.kind()
+            && let Some(recv) = result_chain_receiver(solver, left)?
+        {
+            let method = Expr::new(
+                ExprKind::Access(Access::Dot {
+                    left: recv,
+                    right: right.clone(),
+                    kind: AccessKind::Direct,
+                }),
+                self.left.location(),
+            );
+            let rewritten = Expr::new(
+                ExprKind::Call(Call {
+                    left: method,
+                    arguments: self.arguments.clone(),
+                }),
+                location,
+            );
+            let ty = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(ty);
+        }
         // `E::parse(s)` and `e.name()` on a data-free enum (r[impl lina.enum.text])
         if let Some(rewritten) = derived_enum_call(self, location, solver)? {
             let ty = rewritten.query(solver)?;
@@ -2468,7 +2527,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
         && this.arguments.iter().all(|a| a.name.is_none())
         && let Some(arity) = match name.as_str() {
-            "first" | "last" | "unique" | "copy" | "columns" | "where" | "key" => Some(0),
+            "first" | "last" | "unique" | "copy" | "columns" | "where" | "key" | "ok" => Some(0),
             "segmented_scan" | "segmented_reduce" => Some(2),
             "index_of" | "membership" | "searchsorted" | "find_index" => Some(1),
             "slice" => Some(3),
@@ -2497,6 +2556,8 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             Ty::Dict(..) if name == "copy" && !native_has(solver, &recv_ty) => {
                 Some("__dict_copy".to_string())
             }
+            // `r.ok()`: a result's value, or `null` for its raise (r[impl lina.result.ok])
+            Ty::Result(_) if name == "ok" => Some("__result_ok".to_string()),
             _ => None,
         };
         if let Some(helper) = helper {
@@ -2614,6 +2675,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 }) =>
         {
             let pact = left.as_ident().unwrap().clone();
+            let pact_name = pact.lexeme.clone();
             let at = location;
             let recv = Ident::new("__pact_recv", at);
             let bind = Stmt::new(
@@ -2650,6 +2712,13 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 at,
             );
             let ty = rewritten.query(solver)?;
+            let ty = pact_call_self(
+                solver,
+                &pact_name,
+                &right.lexeme,
+                this.arguments[0].value.id(),
+                ty,
+            );
             solver.rewrites.insert(id, rewritten);
             return Ok(ty);
         }
@@ -5317,7 +5386,12 @@ fn null_test_narrow(solver: &mut Solver, condition: &Expr) -> Option<(DecId, Ty,
     };
     let scrut = solver.node_ty(value.id())?.normalized(solver);
     let nonnull = match scrut.clone() {
-        Ty::Option(inner) => *inner,
+        Ty::Option(inner) => {
+            // an open payload (`Vid`) stays open here; note it so `x!` passes through
+            // (r[impl lina.union.narrow.open-payload])
+            solver.note_nonnull_payload(&inner);
+            *inner
+        }
         Ty::Null => Ty::Never,
         other => other,
     };
@@ -5347,6 +5421,7 @@ fn in_test_narrow(solver: &mut Solver, test: &parse::In) -> Option<(DecId, Ty, T
     let dec = solver.path_dec(&read)?;
     let maybe = Ty::Option(value.clone());
     let value = value.normalized(solver);
+    solver.note_nonnull_payload(&value);
     if test.condition { Some((dec, value, maybe)) } else { Some((dec, maybe, value)) }
 }
 
@@ -7103,6 +7178,75 @@ fn derived_enum_call(call: &Call, at: Location, solver: &mut Solver) -> Result<O
         }
         _ => Ok(None),
     }
+}
+
+/// `r?.x`, `r?[i]` or `r?.m()` where `r` is a result (`T!`): a result has no null to chain
+/// past, so its `?` is the propagate operator and the access reads `(r?).x`. On an option
+/// `?.` stays the optional chain (`o?.x` is `null` when `o` is). The propagated receiver, or
+/// `None` when `left` is not a result.
+// r[impl lina.propagate.result-chain]
+fn result_chain_receiver(solver: &mut Solver, left: &Expr) -> Result<Option<Expr>> {
+    if !matches!(
+        left.query(solver)?.normalized(solver).ungraded(),
+        Ty::Result(_)
+    ) {
+        return Ok(None);
+    }
+    let propagate = parse::Propagate { expr: left.clone() };
+    Ok(Some(Expr::new(
+        ExprKind::Propagate(propagate),
+        left.location(),
+    )))
+}
+
+/// `Pact::m(x, …)` dispatches through `x` seen as the pact, so a `Self` in `m`'s result
+/// comes back as the pact. When `x` has one concrete type, the impl that answers is that
+/// type's own, and its `Self` is that type: `w = Game::tick(w, dt)` keeps `w: W`.
+/// `got` is the result as the pact call typed it; each `Self` slot of the declared result
+/// (bare, in an option, a result, a list or a tuple) takes `x`'s type.
+// r[impl lina.pact.member-self]
+fn pact_call_self(solver: &mut Solver, pact: &str, member: &str, recv: NodeId, got: Ty) -> Ty {
+    fn slots(decl: &Ty, got: Ty, recv: &Ty) -> Ty {
+        match (decl, got) {
+            (Ty::Skolem(_), _) => recv.clone(),
+            (Ty::Option(d), Ty::Option(g)) => Ty::Option(Box::new(slots(d, *g, recv))),
+            (Ty::Result(d), Ty::Result(g)) => Ty::Result(Box::new(slots(d, *g, recv))),
+            (Ty::Array(d, _), Ty::Array(g, len)) => Ty::Array(Box::new(slots(d, *g, recv)), len),
+            (Ty::Tuple(ds), Ty::Tuple(gs)) if ds.len() == gs.len() => {
+                Ty::Tuple(ds.iter().zip(gs).map(|(d, g)| slots(d, g, recv)).collect())
+            }
+            (_, got) => got,
+        }
+    }
+    let mut found = solver
+        .pacts
+        .iter()
+        .filter(|(_, p)| p.name == pact)
+        .filter_map(|(_, p)| p.functions.get(member).map(|(h, _)| (*h.return_ty).clone()));
+    let (Some(decl), None) = (found.next(), found.next()) else {
+        return got;
+    };
+    if !decl.contains_skolem() {
+        return got;
+    }
+    let Some(recv_ty) = solver.node_ty(recv) else {
+        return got;
+    };
+    if matches!(
+        recv_ty,
+        Ty::Vid(_)
+            | Ty::Pacts(_)
+            | Ty::Skolem(_)
+            | Ty::Param(_)
+            | Ty::App(..)
+            | Ty::Union(_)
+            | Ty::Any
+            | Ty::Never
+    ) {
+        return got;
+    }
+    let got = got.normalized(solver);
+    slots(&decl, got, &recv_ty)
 }
 
 fn adt_from_type_path(left: &Expr, solver: &mut Solver) -> Result<AdtId> {

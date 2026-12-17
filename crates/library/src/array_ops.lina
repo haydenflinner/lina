@@ -401,3 +401,8 @@ fn __axis_into<T>(xs: [T], reuse: bool, n: int, f: (int) -> T) -> [T] {
     xs
 }
 fn __axis_at<T>(xs: [T], i: int) -> T { xs[i mod xs.len()] }
+
+/// `r.ok()` on a result: its value, or `null` when it raised. The raise is dropped, the same
+/// as `r?` in a function that returns an option.
+// r[impl lina.result.ok]
+fn __result_ok<T>(r: T!) -> T? { r? }

@@ -17,6 +17,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(ends_with);
     api.add_method(strip_prefix);
     api.add_method(strip_suffix);
+    api.add_method(trim_end_matches);
+    api.add_method(index_of);
     api.add_method(split_once);
     api.add_method(rsplit_once);
     api.add_method(to_upper);
@@ -580,6 +582,40 @@ fn strip_prefix(s: &str, prefix: &str) -> Option<String> {
 /// ```
 fn strip_suffix(s: &str, suffix: &str) -> Option<String> {
     s.strip_suffix(suffix).map(str::to_string)
+}
+
+// r[impl lina.str.trim-end-matches]
+#[native]
+#[effects()]
+/// Returns `s` with every trailing copy of `pat` removed. `strip_suffix` removes one copy
+/// and gives `null` when there is none; this removes all of them and gives `s` unchanged
+/// when there is none. An empty `pat` removes nothing.
+///
+/// ```lina
+/// let a = "a.txt.txt".trim_end_matches(".txt"); // "a"
+/// let b = "1.500".trim_end_matches("0");        // "1.5"
+/// ```
+fn trim_end_matches(s: &str, pat: &str) -> String {
+    if pat.is_empty() {
+        return s.to_string();
+    }
+    s.trim_end_matches(pat).to_string()
+}
+
+// r[impl lina.str.index-of]
+#[native]
+#[effects()]
+/// Returns the character position of the first `needle` in `s`, or `null` when `needle`
+/// does not appear. The position counts characters, the same as `s[i]` and `s.slice`.
+///
+/// ```lina
+/// let a = "hello".index_of("ll"); // 2
+/// let b = "héllo".index_of("l");  // 2
+/// let c = "hello".index_of("z");  // null
+/// ```
+fn index_of(s: &str, needle: &str) -> Option<i64> {
+    let at = s.find(needle)?;
+    Some(s[..at].chars().count() as i64)
 }
 
 #[native]

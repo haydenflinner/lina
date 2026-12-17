@@ -247,3 +247,32 @@ test_ty!(
      fn use_never() -> str { from_never() }",
     "\"ok\"" => crate::components::Ty::Str,
 );
+
+// ---- a pact call on a concrete receiver -------------------------------------------
+// `Pact::m(w, …)` on `w: W` answers `W` for each `Self` in the result, so
+// `w = Game::tick(w, dt)` keeps `w: W`.
+// r[verify lina.pact.member-self]
+test_ty!(
+    pact_call_self_is_the_receiver_type,
+    "pact Game { fn tick(self, dt: float) -> Self; fn spawn(self) -> Self?; fn pair(self) -> (Self, int); }
+     struct W { n: int }
+     impl Game for W {
+         fn tick(self, dt: float) -> W { W { n = self.n + 1 } }
+         fn spawn(self) -> W? { null }
+         fn pair(self) -> (W, int) { (self, self.n) }
+     }
+     let w = W { n = 0 };",
+    "Game::tick(w, 0.1).n" => Int,
+    "{ let v = W { n = 1 }; v = Game::tick(v, 0.1); v.n }" => Int,
+    "(Game::spawn(w) ?? w).n" => Int,
+    "Game::pair(w).0.n" => Int,
+);
+// a pact-typed receiver is some implementer: `Self` stays the pact
+// r[verify lina.pact.member-self]
+test_fail!(
+    pact_call_self_on_a_pact_value_stays_the_pact,
+    "pact Ident { fn id(self) -> Self; }
+     struct Wrap { v: int }
+     impl Ident for Wrap { fn id(self) -> Wrap { self } }
+     fn leak(x: Ident) -> Wrap { Ident::id(x) }"
+);

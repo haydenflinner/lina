@@ -707,3 +707,55 @@ test_ty!(
     "fn f(bad: bool) -> int! { let y = if bad { raise \"nope\" } else { 42 }; return y; }",
     "f(false)!" => Int,
 );
+
+// `x!` after a null test passes through while `x`'s payload type is still open
+// (`let x = last(xs)` in a loop before anything says what `xs` holds)
+// r[verify lina.union.narrow.open-payload]
+test_ty!(
+    unwrap_after_null_test_on_an_open_payload,
+    "fn last<T>(xs: [T]) -> T? { null }
+     fn pick() -> int { let xs = []; let t = 0; for _i in 0..3 { let x = last(xs); t = if x == null { 0 } else { x! }; } t }
+     fn skip() -> int { let xs = []; let t = 0; for _i in 0..3 { let x = last(xs); if x == null { continue } t = x!; } t }",
+    "pick()" => Int,
+    "skip()" => Int,
+);
+// r[verify lina.union.narrow.open-payload]
+test_fail!(
+    unwrap_on_the_null_arm_of_an_open_payload,
+    "fn last<T>(xs: [T]) -> T? { null }
+     fn bad() -> int { let xs: [int] = []; let t = 0; for _i in 0..3 { let x = last(xs); if x == null { t = x!; } } t }",
+);
+
+// `r?.x`, `r?.m()` and `r?[i]` on a result propagate the raise, then access:
+// a result has no null to chain past. On an option `?.` stays the chain.
+// r[verify lina.propagate.result-chain]
+test_ty!(
+    result_chain_propagates,
+    "struct P { x: int, xs: [int] }
+     impl P { fn dbl(self) -> int { self.x * 2 } }
+     fn f(n: int) -> P! { if n > 0 { P { x = n, xs = [n] } } else { raise \"no\" } }
+     fn q(n: int) -> [int]! { if n > 0 { [n] } else { raise \"no\" } }
+     fn g(n: int) -> int! { f(n)?.x }
+     fn h(n: int) -> int! { f(n)?.dbl() }
+     fn k(n: int) -> int! { f(n)?.xs[0] }
+     fn r(n: int) -> int! { q(n)?[0] }
+     fn quiet(n: int) -> int? { f(n)?.x }
+     fn o(p: P?) -> int? { p?.x }",
+    "g(1)!" => Int,
+    "h(1)!" => Int,
+    "k(1)!" => Int,
+    "r(1)!" => Int,
+    "quiet(1)" => option!(Int),
+    "o(null)" => option!(Int),
+    "{ let p: P? = null; p?.x }" => option!(Int),
+);
+// r[verify lina.propagate.result-chain]
+test_fail!(
+    result_chain_needs_somewhere_to_go,
+    "struct P { x: int }
+     fn f(n: int) -> P! { P { x = n } }
+     let a = f(1)?.x;",
+    "struct P { x: int }
+     fn f(n: int) -> P! { P { x = n } }
+     fn g(n: int) -> int { f(n)?.x }",
+);

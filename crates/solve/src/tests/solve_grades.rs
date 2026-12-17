@@ -1312,6 +1312,43 @@ fn handing_a_loop_an_outer_collection_still_warns() {
     assert!(w.iter().any(|m| m.contains("poly") && m.contains("iterates too")), "{w:?}");
 }
 
+/// A method that walks `self`, and a loop that calls it; `mark` goes after
+/// the method's signature.
+fn looped_method(mark: &str) -> String {
+    format!(
+        "struct D {{ words: [int] }}
+         impl D {{
+             fn find(self, w: int) -> int {mark} {{ let n = 0; for x in self.words {{ if x == w {{ n += 1; }} }} n }}
+         }}
+         fn count(d: D, ws: [int]) -> int {{
+             let acc = 0;
+             for w in ws {{ acc += d.find(w); }}
+             acc
+         }}"
+    )
+}
+
+// r[verify lina.lint.loop-call]
+#[test]
+fn a_loop_calling_a_scanning_method_warns() {
+    let _t = TestResetter;
+    let w = warns(&looped_method(""));
+    assert!(
+        w.iter()
+            .any(|m| m.contains("find") && m.contains("iterates too")),
+        "{w:?}"
+    );
+}
+
+// `@scans` on the method quiets it, the same as on a free fn
+// r[verify lina.lint.loop-call]
+#[test]
+fn scans_on_a_method_quiets_its_looped_call() {
+    let _t = TestResetter;
+    let w = warns(&looped_method("@scans"));
+    assert!(!w.iter().any(|m| m.contains("iterates too")), "{w:?}");
+}
+
 // ---- phase-one exact-use grades
 
 // r[verify grade.phase1]

@@ -24,8 +24,8 @@ use std::collections::BTreeSet;
 use crate::{FxHashMap, FxHashSet, FxIndexMap};
 use itertools::Itertools;
 use parse::{
-    Ast, AtomPayload, Expr, ExprKind, FieldKey, Function, Item, ItemKind, NodeId, Stmt, StmtKind,
-    Visitor,
+    Access, AccessKind, Ast, AtomPayload, Expr, ExprKind, FieldKey, Function, Item, ItemKind,
+    NodeId, Stmt, StmtKind, Visitor,
     components::{Pat, PatKind},
 };
 use shared::{Located, Location};
@@ -470,6 +470,33 @@ struct Sets<'a> {
     busy: FxHashSet<DecId>,
 }
 
+/// The receiver of a `?.` access or a `?.m()` call: `r` in `r?.x`, `r?[i]` and `r?.m()`.
+fn chain_left(k: &ExprKind) -> Option<&Expr> {
+    match k {
+        ExprKind::Access(
+            Access::Dot {
+                left,
+                kind: AccessKind::Option,
+                ..
+            }
+            | Access::Square {
+                left,
+                kind: AccessKind::Option,
+                ..
+            },
+        ) => Some(left),
+        ExprKind::Call(c) => match c.left.kind() {
+            ExprKind::Access(Access::Dot {
+                left,
+                kind: AccessKind::Option,
+                ..
+            }) => Some(left),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Every node of one kind under an expression, closures excluded: what a
 /// function body does itself, not what a closure it builds does later.
 fn own_nodes<'a>(body: &'a Expr, want: fn(&ExprKind) -> bool) -> Vec<&'a Expr> {
@@ -855,7 +882,7 @@ impl<'a> Sets<'a> {
             matches!(
                 k,
                 ExprKind::Raise(_) | ExprKind::Propagate(_) | ExprKind::Return(_)
-            )
+            ) || chain_left(k).is_some()
         });
         for exit in exits {
             let more = match exit.kind() {
@@ -876,7 +903,15 @@ impl<'a> Sets<'a> {
                     Some(v) => self.raised(v),
                     None => Some(Set::new()),
                 },
-                _ => unreachable!(),
+                // `r?.x` or `r?.m()` on a result: the solver rewrote the `?` to a
+                // propagate, so it re-raises what `r` raises
+                // (r[impl lina.propagate.result-chain])
+                k => match chain_left(k) {
+                    Some(left) if self.solver.rewrites.contains_key(&exit.id()) => {
+                        self.raised(left)
+                    }
+                    _ => Some(Set::new()),
+                },
             };
             set = union(set, more);
         }

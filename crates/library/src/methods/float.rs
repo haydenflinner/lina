@@ -37,6 +37,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(sinh);
     api.add_method(cosh);
     api.add_method(ln);
+    api.add_method(log10);
     api.add_method(is_nan);
     api.add_method(total_cmp);
     api.add_method(is_finite);
@@ -329,6 +330,19 @@ fn exp(n: f64) -> f64 {
 /// ```
 fn ln(n: f64) -> f64 {
     n.ln()
+}
+
+// r[impl lina.float.log10]
+#[native]
+/// Returns the base-10 logarithm. `0.0` gives negative infinity, and a negative number gives
+/// `NaN`. Like `ln`, it is a method: `std::math` holds constants and vector types only.
+///
+/// ```lina
+/// let a = 1000.0.log10(); // 3.0
+/// let b = 0.01.log10();   // -2.0
+/// ```
+fn log10(n: f64) -> f64 {
+    n.log10()
 }
 
 #[native]

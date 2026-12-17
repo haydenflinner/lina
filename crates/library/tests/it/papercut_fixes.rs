@@ -1,7 +1,9 @@
-//! Five papercuts from `docs/lina-papercuts.memex`, each run through the std
-//! VM: `+` on two lists whose element types meet, the float total order and
+//! Papercuts from `docs/lina-papercuts.memex`, each run through the std VM:
+//! `+` on two lists whose element types meet, the float total order and
 //! tuple keys for `sorted_by`, `find_index`, `while let v? = …` over an
-//! option and a result, and an `if` expression as a call argument.
+//! option and a result, an `if` expression as a call argument, `x!` after a
+//! null test on an open type, a pact call that returns `Self`, `f()?.x`,
+//! `@scans` on a method, and the small std helpers.
 
 // ── `+` on two lists unifies their element types ─────────────────────────
 
@@ -181,4 +183,135 @@ test_run!(
     "add(if 1 < 2 { 10 } else { 20 }, 1)" => "11",
     "add(1, if false { 10 } else { 20 })" => "21",
     "[1, 2].map(|x: int| if x > 1 { x * 10 } else { x })" => "[1, 20]",
+);
+
+// ── `x!` after a null test while the payload type is still open ─────────────
+
+const LAST: &str =
+    "fn last<T>(xs: [T]) -> T? { if xs.len() == 0 { null } else { xs[xs.len() - 1] } }
+fn seen_if() -> int {
+    let xs = [];
+    let seen = 0;
+    for i in 0..3 {
+        let x = last(xs);
+        let v = if x == null { 0 } else { x! };
+        seen += v;
+        xs.push(i + 10);
+    }
+    seen
+}";
+
+// the literate-eval sim test's `if x == null { 0 } else { x! }` on `l.get("x")`
+// r[verify lina.union.narrow.open-payload]
+test_run!(
+    unwrap_after_a_null_test_on_an_open_type,
+    LAST,
+    "seen_if()" => "21",
+);
+
+// ── a pact call answers the receiver's own type for `Self` ──────────────────
+
+const GAME: &str = "pact Game {
+    fn tick(self, dt: float) -> Self;
+    fn score(self) -> int;
+}
+struct W { n: int }
+impl Game for W {
+    fn tick(self, dt: float) -> W { W { n = self.n + 1 } }
+    fn score(self) -> int { self.n * 10 }
+}
+fn run(steps: int) -> int {
+    let w = W { n = 0 };
+    for _i in 0..steps { w = Game::tick(w, 0.1); }
+    w.n + Game::score(w)
+}";
+
+// literate-eval's game driver: `w = Game::tick(w, ..)` with `w: W`
+// r[verify lina.pact.member-self]
+test_run!(
+    a_pact_call_keeps_the_receiver_type,
+    GAME,
+    "run(3)" => "33",
+    "Game::tick(W { n = 5 }, 0.1).n" => "6",
+);
+
+// ── `f(x)?.field` and `f(x)?.method()` on a result ──────────────────────────
+
+const CHAIN: &str = "struct P { x: int, xs: [int] }
+impl P { fn dbl(self) -> int { self.x * 2 } }
+fn f(n: int) -> P! { if n > 0 { P { x = n, xs = [n, n + 1] } } else { raise \"no\" } }
+fn field(n: int) -> int! { f(n)?.x }
+fn method(n: int) -> int! { f(n)?.dbl() }
+fn second(n: int) -> int! { f(n)?.xs[1] }
+fn quiet(n: int) -> int? { f(n)?.x }
+fn each(ns: [int]) -> [int?] { ns.map(|n: int| -> int? { f(n)?.x }) }
+fn opt(p: P?) -> int? { p?.x }";
+
+// r[verify lina.propagate.result-chain]
+test_run!(
+    result_chain_propagates_then_reads,
+    CHAIN,
+    "field(3)!" => "3",
+    "method(3)!" => "6",
+    "second(3)!" => "4",
+    "field(0) absolve |e| { -1 }" => "-1",
+    "method(0) absolve |e| { -1 }" => "-1",
+    // a raise in an option function drops to null
+    "quiet(0)" => "null",
+    // the closure returns from itself, not from `each`
+    "each([1, 0, 2])" => "[1, null, 2]",
+    // on an option `?.` is still the chain
+    "opt(null)" => "null",
+    "opt(P { x = 5, xs = [] })" => "5",
+);
+
+// ── small std helpers ───────────────────────────────────────────────────────
+
+const RAISES: &str =
+    "fn half(n: int) -> int! { if n mod 2 == 0 { n ~/ 2 } else { raise \"odd\" } }";
+
+// r[verify lina.result.ok]
+test_run!(
+    a_result_gives_its_value_or_null,
+    RAISES,
+    "half(4).ok()" => "2",
+    "half(3).ok()" => "null",
+    "half(3).ok() ?? -1" => "-1",
+    "[2, 3, 6].map(|n: int| half(n).ok())" => "[1, null, 3]",
+);
+
+// r[verify lina.str.index-of]
+test_run!(
+    str_index_of_counts_characters,
+    r#""hello".index_of("ll")"# => "2",
+    r#""héllo".index_of("l")"# => "2",
+    r#""hello".index_of("z")"# => "null",
+    r#""hello".index_of("")"# => "0",
+    // a list keeps its own `index_of`, which takes a list of items
+    "[4, 5, 6].index_of([5])" => "[1]",
+);
+
+// r[verify lina.str.trim-end-matches]
+test_run!(
+    str_trim_end_matches_removes_every_copy,
+    r#""a.txt.txt".trim_end_matches(".txt")"# => r#""a""#,
+    r#""1.500".trim_end_matches("0")"# => r#""1.5""#,
+    r#""abc".trim_end_matches("x")"# => r#""abc""#,
+    r#""abc".trim_end_matches("")"# => r#""abc""#,
+);
+
+// r[verify lina.float.log10]
+test_run!(
+    float_log10,
+    "1000.0.log10()" => "3.0",
+    "1.0.log10()" => "0.0",
+);
+
+// r[verify lina.bytes.index]
+test_run!(
+    bytes_index_reads_one_byte,
+    "use std::bytes;\nlet bs = bytes::from_list([80, 65, 82])!;",
+    "bs[0]" => "80",
+    "bs[2] + bs[1]" => "147",
+    "bs.get(1)!" => "65",
 );

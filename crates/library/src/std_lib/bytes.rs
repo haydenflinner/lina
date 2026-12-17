@@ -10,8 +10,11 @@
 //! the read instead of returning garbage.
 
 use macros::native;
-use vm::conversion::{BytesTy, Raisable};
-use vm::{Bytes, Ctx, api::Api};
+use vm::{
+    Bytes, Ctx, RtErr,
+    api::Api,
+    conversion::{BytesTy, Raisable},
+};
 
 use super::crypto::{decode_base64_bytes, decode_hex_bytes, encode_base64_bytes, to_hex as hex_of};
 
@@ -64,6 +67,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(to_list);
     api.add_method(len);
     api.add_method(get);
+    api.add_method(index);
     api.add_method(slice);
     api.add_method(concat);
     api.add_method(find);
@@ -196,6 +200,27 @@ fn get<'gc>(b: Bytes<'gc>, i: i64) -> Raisable<i64> {
         ));
     }
     Raisable::Ok(i64::from(s[i as usize]))
+}
+
+// r[impl lina.bytes.index]
+/// `b[i]`: the byte at index `i`, as an int in `0..=255`. An index outside the buffer is a
+/// run-time error, the same as `xs[i]` on a list. `b.get(i)` raises instead, so a handler can
+/// recover.
+///
+/// ```lina
+/// use std::bytes;
+///
+/// let b = bytes::from_list([80, 65, 82])!;
+/// let first = b[0]; // 80
+/// ```
+#[native]
+fn index<'gc>(b: Bytes<'gc>, i: i64) -> Result<i64, RtErr> {
+    let s = b.as_slice();
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| s.get(i))
+        .map(|&v| i64::from(v))
+        .ok_or(RtErr::IndexOutOfBounds)
 }
 
 /// The bytes from `start` up to (not including) `end`. Both ends clamp to the buffer, and a

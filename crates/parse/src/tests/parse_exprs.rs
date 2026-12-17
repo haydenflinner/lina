@@ -1598,6 +1598,33 @@ expr_test!(
     }
 );
 
+// `f(x)?.m()` and `f(x)?[0]`: the `?` binds to the call, then the access. The
+// parser keeps the option access; the solver reads it as `(f(x)?).m()` when
+// `f(x)` is a result (r[verify lina.propagate.result-chain])
+expr_test!(
+    indirect_method_call_from_call_with_argument,
+    "foo(x)?.bar()",
+    Call::new(
+        Access::Dot {
+            left: Call::new(ident_expr!("foo"), vec![Argument::new(ident_expr!("x"))]).into_expr(),
+            right: ident_expr!("bar"),
+            kind: AccessKind::Option,
+        }
+        .into_expr(),
+        vec![],
+    )
+);
+
+expr_test!(
+    indirect_square_access_from_call,
+    "foo(x)?[0]",
+    Access::Square {
+        left: Call::new(ident_expr!("foo"), vec![Argument::new(ident_expr!("x"))]).into_expr(),
+        key: int!(0),
+        kind: AccessKind::Option,
+    }
+);
+
 expr_test!(
     chained_calls,
     "foo().bar()",
