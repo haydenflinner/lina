@@ -25,6 +25,10 @@ pub(crate) struct ActiveEnsures {
 }
 
 pub struct Ir {
+    /// Only a host requesting structured prints supplies the output native
+    /// and source slices. Other targets keep their original call ABI.
+    pub structured_output: Option<(NativeId, HashMap<usize, std::sync::Arc<str>>)>,
+    pub(crate) capture_values: HashMap<NodeId, Option<InstId>>,
     pub bodies: IdVec<BodyId, Body>,
     pub str_interner: StrInterner,
     pub item_bodies: HashMap<DecId, BodyId>,
@@ -109,6 +113,8 @@ impl Ir {
             item_bodies: HashMap::new(),
             tests: Vec::new(),
             hole_shapes: Vec::new(),
+            structured_output: None,
+            capture_values: HashMap::new(),
             closure_bodies: HashMap::new(),
             current_loc: Location::SYNTHETIC,
             stmt_depth: 0,

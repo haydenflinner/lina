@@ -3,13 +3,27 @@ use parse::{Ast, Stmt};
 use solve::{Error as SolveError, Solver};
 use std::{collections::HashMap, path::Path};
 
-pub fn solve(path: &Path) -> (vm::Vm, SolveSummary) {
-    solve_input(path, None)
-}
-
-pub fn solve_input(path: &Path, source: Option<std::io::Result<String>>) -> (vm::Vm, SolveSummary) {
+pub fn solve_input(
+    path: &Path,
+    source: Option<std::io::Result<String>>,
+    json: bool,
+    execute: bool,
+) -> (vm::Vm, SolveSummary) {
     let mut vm = vm::Vm::new();
-    let library = vm.install_library(library::std);
+    let mut output = None;
+    let library = vm.install_library(|api| {
+        library::std(api);
+        if json && execute {
+            output = Some(library::structured_output(api));
+        }
+    });
+    if json {
+        vm.fixture::<vm::fixtures::Out>().set(|_| {});
+        if execute {
+            vm.fixture::<vm::fixtures::JsonOut>()
+                .set(|line| println!("{line}"));
+        }
+    }
 
     let mut files: Vec<(String, String)> = vec![];
     let mut io_errors: Vec<std::io::Error> = vec![];
@@ -56,8 +70,10 @@ pub fn solve_input(path: &Path, source: Option<std::io::Result<String>>) -> (vm:
             let mimas = if is_cpp {
                 match cpp::transpile(&mimas) {
                     Ok(out) => {
-                        for diag in &out.diagnostics {
-                            eprintln!("{diag}");
+                        if !json {
+                            for diag in &out.diagnostics {
+                                eprintln!("{diag}");
+                            }
                         }
                         Some(out.source)
                     }
@@ -108,6 +124,7 @@ pub fn solve_input(path: &Path, source: Option<std::io::Result<String>>) -> (vm:
         .collect();
 
     let summary = SolveSummary {
+        output,
         sources: loaded.sources,
         errors: loaded.errors,
         warnings: loaded.warnings,
@@ -121,6 +138,7 @@ pub fn solve_input(path: &Path, source: Option<std::io::Result<String>>) -> (vm:
 }
 
 pub struct SolveSummary {
+    pub output: Option<NativeId>,
     pub sources: vm::Sources,
     pub errors: Vec<SolveError>,
     /// Non-fatal lint diagnostics from the grades pass -- the solve

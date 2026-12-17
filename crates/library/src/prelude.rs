@@ -5,7 +5,7 @@ use vm::{
     anon::{self},
     api::Api,
     conversion::NeverReturn,
-    fixtures::{BlockChecks, DebugInfo, DisplayShapes, Echoes, Out, PrintDims, Prints, Witnesses},
+    fixtures::{BlockChecks, DebugInfo, DisplayShapes, Echoes, JsonOut, Out, PrintDims, Prints, Witnesses},
 };
 
 /// The ` {unit}` a `print`/`dbg`/`warn` appends when the dims pass proved the value's
@@ -61,6 +61,87 @@ fn filled<'gc>(n: i64, v: anon::T<'gc>) -> Vec<anon::T<'gc>> {
     vec![v; n.max(0) as usize]
 }
 
+type OutputParts<'gc> = (String, Vec<String>, Vec<Val<'gc>>);
+
+pub(crate) fn output<'gc>(
+    ctx: Ctx<'gc>,
+    kind: &str,
+    value: Val<'gc>,
+    text: &str,
+    parts: Option<OutputParts<'gc>>,
+) {
+    use crate::std_lib::{json::output_value, template::output_parts};
+    use shared::json_string as quote;
+    let sink = ctx.fixture::<JsonOut>();
+    if sink.0.borrow().is_none() {
+        if kind == "eprint" {
+            eprintln!("{text}");
+        } else if kind == "warn" {
+            ctx.warn(text);
+        } else {
+            ctx.fixture::<Out>().write(text);
+        }
+        return;
+    }
+    if kind == "warn"
+        && let Some(loc) = ctx.fixture::<DebugInfo>().top_loc()
+        && !ctx.fixture::<Prints>().push_warn(loc, text.to_owned())
+    {
+        return;
+    }
+    let fields = match parts.or_else(|| output_parts(ctx, value)) {
+        Some((pattern, names, values)) => {
+            let values = values
+                .into_iter()
+                .map(|v| output_value(ctx, v))
+                .collect::<Vec<_>>()
+                .join(",");
+            let names = names.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",");
+            format!(
+                r#""template":{},"values":[{values}],"exprs":[{names}]"#,
+                quote(&pattern)
+            )
+        }
+        None => format!(r#""value":{}"#, output_value(ctx, value)),
+    };
+    let line = format!(r#"{{"kind":"{kind}",{fields},"text":{}}}"#, quote(text));
+    if let Some(write) = sink.0.borrow_mut().as_mut() {
+        write(&line);
+    }
+}
+
+#[native]
+#[effects(io)]
+pub fn __structured_output<'gc>(
+    ctx: Ctx<'gc>,
+    text: &str,
+    pattern: &str,
+    names: Vec<String>,
+    values: Vec<Val<'gc>>,
+    warning: bool,
+) {
+    let rendered = Val::Str(ctx.intern(text));
+    // A Show receiver contributes one typed value and no interpolation.
+    let (value, parts) = if names.is_empty() && values.len() == 1 {
+        (values[0], None)
+    } else {
+        (rendered, Some((pattern.to_owned(), names, values)))
+    };
+    output(
+        ctx,
+        if warning { "warn" } else { "print" },
+        value,
+        text,
+        parts,
+    );
+    if !warning && let Some(loc) = ctx.fixture::<DebugInfo>().top_loc() {
+        ctx.fixture::<Prints>().push(
+            loc,
+            ctx.display(rendered).unwrap_or_else(|_| text.to_owned()),
+        );
+    }
+}
+
 #[native]
 #[effects(io)]
 /// Writes `value` to standard output, followed by a newline. A string prints as its plain text,
@@ -79,7 +160,7 @@ fn print<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
     let loc = ctx.fixture::<DebugInfo>().top_loc();
     if let Some(line) = shaped_at(ctx, loc, msg, false) {
         let line = line?;
-        ctx.fixture::<Out>().write(&line);
+        output(ctx, "print", msg, &line, None);
         if let Some(loc) = loc {
             let text = shaped_at(ctx, Some(loc), msg, true).and_then(Result::ok).unwrap_or(line);
             ctx.fixture::<Prints>().push(loc, text);
@@ -93,7 +174,7 @@ fn print<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
         _ => unit_suffix(ctx, loc),
     };
     let line = ctx.to_string(msg)?;
-    ctx.fixture::<Out>().write(&format!("{line}{suffix}"));
+    output(ctx, "print", msg, &format!("{line}{suffix}"), None);
     // `display` (quoted strings, structured values) is the richer read
     // a host tooltip wants; the plain line above is all `print` is
     // without one.
@@ -115,12 +196,12 @@ fn print<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
 fn warn<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
     let loc = ctx.fixture::<DebugInfo>().top_loc();
     if let Some(line) = shaped_at(ctx, loc, msg, false) {
-        ctx.warn(&line?);
+        output(ctx, "warn", msg, &line?, None);
         return Ok(());
     }
     let suffix = unit_suffix(ctx, loc);
     let line = ctx.to_string(msg)?;
-    ctx.warn(&format!("{line}{suffix}"));
+    output(ctx, "warn", msg, &format!("{line}{suffix}"), None);
     Ok(())
 }
 
@@ -522,7 +603,7 @@ fn dbg<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>) -> Result<anon::T<'gc>, RtErr> {
         Some(shown) => format!("dbg value: {}", shown?),
         None => format!("dbg value: {}{}", ctx.display(val.0)?, unit_suffix(ctx, loc)),
     };
-    ctx.fixture::<Out>().write(&text);
+    output(ctx, "dbg", val.0, &text, None);
     if let Some(loc) = loc {
         ctx.fixture::<Prints>().push(loc, text);
     }

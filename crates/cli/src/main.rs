@@ -1,6 +1,7 @@
 use clap::Parser;
 use colored::Colorize;
 use num_format::{Locale, ToFormattedString};
+use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 
 mod build;
@@ -14,17 +15,41 @@ const ICE_EXIT_CODE: i32 = 101;
 
 fn main() {
     ice::install_hook();
-    let input = Cli::parse_from(massage_args(std::env::args().collect()));
-    if input.color {
+    let args = massage_args(std::env::args().collect());
+    let input = match Cli::try_parse_from(&args) {
+        Ok(input) => input,
+        Err(error) if error.use_stderr() && requested_json(&args) => {
+            println!("{}", json!({"ok":false,"error":error.to_string()}));
+            std::process::exit(2);
+        }
+        Err(error) => error.exit(),
+    };
+    if input.color && !input.is_json() {
         unsafe {
             std::env::set_var("CLICOLOR_FORCE", "1");
         }
     }
     let json = input.is_json();
-    let status_code = match input.command {
+    let status_code = if json {
+        ice::catch("command", || dispatch(input, json)).unwrap_or_else(|report| {
+            report.emit(true);
+            ICE_EXIT_CODE
+        })
+    } else {
+        dispatch(input, json)
+    };
+    std::process::exit(status_code);
+}
+
+// r[impl lina.cli.json-all]
+fn dispatch(input: Cli, json: bool) -> i32 {
+    match input.command {
         Some(Commands::Check { path, files, stats }) => {
-            if files.is_empty() { check(path, input.color, json) }
-            else { check_files(&files, stats, json) }
+            if files.is_empty() {
+                check(path, input.color, json)
+            } else {
+                check_files(&files, stats, json)
+            }
         }
         Some(Commands::Build { path }) => build(
             path,
@@ -37,11 +62,15 @@ fn main() {
             input.dump_ir,
             input.time,
         ),
-        Some(Commands::Fmt { check, paths }) => fmt::run(&paths, check),
-        Some(Commands::Hash { path, scoped, deps }) => hash(path, scoped || deps, deps),
-        Some(Commands::Link { addr, blobs }) => link(&addr, blobs),
-        Some(Commands::Cpp { path }) => cpp_dump(&path),
-        Some(Commands::Run { path, eval, script_args }) => build(
+        Some(Commands::Fmt { check, paths }) => fmt::run(&paths, check, json),
+        Some(Commands::Hash { path, scoped, deps }) => hash(path, scoped || deps, deps, json),
+        Some(Commands::Link { addr, blobs }) => link(&addr, blobs, json),
+        Some(Commands::Cpp { path }) => cpp_dump(&path, json),
+        Some(Commands::Run {
+            path,
+            eval,
+            script_args,
+        }) => build(
             path,
             eval,
             script_args,
@@ -52,9 +81,15 @@ fn main() {
             input.dump_ir,
             input.time,
         ),
+        None if json => {
+            println!(
+                "{}",
+                json!({"ok":false,"error":"expected a command or script"})
+            );
+            2
+        }
         None => 0,
-    };
-    std::process::exit(status_code);
+    }
 }
 
 fn check_files(files: &[PathBuf], stats: bool, json: bool) -> i32 {
@@ -64,8 +99,12 @@ fn check_files(files: &[PathBuf], stats: bool, json: bool) -> i32 {
     if json {
         println!("{}", report.json(stats));
     } else {
-        for diag in &report.diagnostics { eprintln!("{}: {}", diag.code, diag.message); }
-        if stats { println!("{}", report.stats); }
+        for diag in &report.diagnostics {
+            eprintln!("{}: {}", diag.code, diag.message);
+        }
+        if stats {
+            println!("{}", report.stats);
+        }
     }
     i32::from(report.artifact.is_none())
 }
@@ -73,13 +112,14 @@ fn check_files(files: &[PathBuf], stats: bool, json: bool) -> i32 {
 fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
     let timer = std::time::Instant::now();
     let path = resolve_path(path);
-    let (mut vm, summary) = match ice::catch("check", || build::solve(&path)) {
-        Ok(s) => s,
-        Err(report) => {
-            report.emit();
-            return ICE_EXIT_CODE;
-        }
-    };
+    let (mut vm, summary) =
+        match ice::catch("check", || build::solve_input(&path, None, json, false)) {
+            Ok(s) => s,
+            Err(report) => {
+                report.emit(json);
+                return ICE_EXIT_CODE;
+            }
+        };
     let total_duration = timer.elapsed();
 
     // When static solve succeeded, also run pure `ensures` property-test checks under a
@@ -96,12 +136,18 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
             summary.sources,
             summary.intrinsics,
         );
-        if let Ok(program) = ice::catch("ensures-check-compile", || {
+        let compiled = ice::catch("ensures-check-compile", || {
             let resolutions = solve::Resolutions::from(solver);
             let mut ir = compile::Ir::new(resolutions, intrinsics);
             ir.lower(&stmts);
             compile::Compiler::new().compile(&mut ir)
-        }) && program.tests.iter().any(|n| n.starts_with("ensures "))
+        });
+        if json && let Err(report) = &compiled {
+            report.emit(true);
+            return ICE_EXIT_CODE;
+        }
+        if let Ok(program) = compiled
+            && program.tests.iter().any(|n| n.starts_with("ensures "))
         {
             vm.load_program(program);
             vm.set_sources(sources);
@@ -211,7 +257,8 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
 /// callee references — a different hash namespace than the token-level one.
 /// `--deps` additionally indents each item's relocation sites beneath it:
 /// `-> <name>  <dep hash>` per `@dep:` edge, `-> @self` for recursion.
-fn hash(path: Option<PathBuf>, scoped: bool, deps: bool) -> i32 {
+fn hash(path: Option<PathBuf>, scoped: bool, deps: bool, json: bool) -> i32 {
+    let mut records = Vec::new();
     let path = resolve_path(path);
     let (paths, io_errors) = if path.is_file() {
         (vec![path], vec![])
@@ -256,15 +303,24 @@ fn hash(path: Option<PathBuf>, scoped: bool, deps: bool) -> i32 {
                 Some(globals) => item.scoped_hash(globals),
                 None => item.hash(),
             };
-            println!(
-                "{prefix}fn {}  L{}  {}",
-                item.name,
-                item.line(&source),
-                digest
-            );
+            let mut edges = Vec::new();
+            if !json {
+                println!(
+                    "{prefix}fn {}  L{}  {}",
+                    item.name,
+                    item.line(&source),
+                    digest
+                );
+            }
             if deps && let Some(globals) = &globals {
                 for reloc in item.relocs(globals).unwrap_or_default() {
                     match reloc {
+                        hash::Reloc::Dep { name, hash, .. } if json => {
+                            edges.push(json!({"kind":"dep","name":name,"hash":hash}));
+                        }
+                        hash::Reloc::SelfRef { .. } if json => {
+                            edges.push(json!({"kind":"self","name":null,"hash":null}));
+                        }
                         hash::Reloc::Dep { name, hash, .. } => {
                             println!("{prefix}  -> {name}  {hash}");
                         }
@@ -274,8 +330,20 @@ fn hash(path: Option<PathBuf>, scoped: bool, deps: bool) -> i32 {
                     }
                 }
             }
+            if json {
+                records.push(json!({"file":file_path.to_string_lossy(), "name":item.name,
+                    "line":item.line(&source), "hash":digest.to_string(), "deps":edges}));
+            }
             n_items += 1;
         }
+    }
+    if json {
+        let errors: Vec<_> = io_errors.iter().map(ToString::to_string).collect();
+        println!(
+            "{}",
+            json!({"ok":errors.is_empty(),"scoped":scoped,"items":records,"errors":errors})
+        );
+        return i32::from(!errors.is_empty());
     }
     if !io_errors.is_empty() {
         println!(
@@ -297,11 +365,15 @@ fn hash(path: Option<PathBuf>, scoped: bool, deps: bool) -> i32 {
 /// address names: fetch its blob, follow `@dep:` edges breadth-first,
 /// patch the markers, print the self-contained source. `--blobs` names
 /// the base dir (`<dir>-scoped` is read) or a scoped dir outright.
-fn link(addr: &str, blobs: Option<PathBuf>) -> i32 {
+fn link(addr: &str, blobs: Option<PathBuf>, json: bool) -> i32 {
     let dir = match scoped_dir(blobs) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("{e}");
+            if json {
+                println!("{}", json!({"ok":false,"addr":addr,"error":e}));
+            } else {
+                eprintln!("{e}");
+            }
             return 2;
         }
     };
@@ -311,6 +383,10 @@ fn link(addr: &str, blobs: Option<PathBuf>) -> i32 {
     };
     match hash::link::link(addr, fetch) {
         Ok(linked) => {
+            if json {
+                println!("{}", json!({"ok":true,"addr":addr,"source":linked.source}));
+                return 0;
+            }
             print!("{}", linked.source);
             if !linked.source.ends_with('\n') {
                 println!();
@@ -318,7 +394,11 @@ fn link(addr: &str, blobs: Option<PathBuf>) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("link {addr}: {e}");
+            if json {
+                println!("{}", json!({"ok":false,"addr":addr,"error":e.to_string()}));
+            } else {
+                eprintln!("link {addr}: {e}");
+            }
             1
         }
     }
@@ -326,16 +406,29 @@ fn link(addr: &str, blobs: Option<PathBuf>) -> i32 {
 
 /// `mimas cpp <file>` — transpile a C++ file to mimas source and print it.
 /// Diagnostics go to stderr so the emitted `.mim` can be piped.
-fn cpp_dump(path: &std::path::Path) -> i32 {
+fn cpp_dump(path: &std::path::Path, json: bool) -> i32 {
+    let file = path.to_string_lossy();
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{}: {e}", path.display());
+            if json {
+                println!("{}", json!({"ok":false,"file":file,"error":e.to_string()}));
+            } else {
+                eprintln!("{}: {e}", path.display());
+            }
             return 2;
         }
     };
     match cpp::transpile(&source) {
         Ok(out) => {
+            if json {
+                let diagnostics: Vec<_> = out.diagnostics.iter().map(ToString::to_string).collect();
+                println!(
+                    "{}",
+                    json!({"ok":true,"file":file,"source":out.source,"diagnostics":diagnostics})
+                );
+                return 0;
+            }
             for diag in &out.diagnostics {
                 eprintln!("{diag}");
             }
@@ -343,7 +436,11 @@ fn cpp_dump(path: &std::path::Path) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("{e}");
+            if json {
+                println!("{}", json!({"ok":false,"file":file,"error":e.to_string()}));
+            } else {
+                eprintln!("{e}");
+            }
             1
         }
     }
@@ -374,6 +471,26 @@ fn scoped_dir(blobs: Option<PathBuf>) -> Result<PathBuf, String> {
     }
 }
 
+fn emit_summary(
+    lines: usize,
+    warnings: usize,
+    diagnostics: Vec<shared::AgentDiagnostic>,
+    mut fields: serde_json::Value,
+) {
+    let errors = diagnostics.len() - warnings;
+    let report = shared::DiagnosticReport {
+        ok: errors == 0,
+        error_count: errors,
+        warning_count: warnings,
+        lines_parsed: lines,
+        diagnostics,
+    };
+    let base: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&report.to_json()).expect("valid diagnostic report");
+    fields.as_object_mut().unwrap().extend(base);
+    println!("{fields}");
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build(
     path: Option<PathBuf>,
@@ -390,19 +507,21 @@ fn build(
     // r[impl lina.cli.snippets]
     let (path, source) = match eval {
         Some(code) => (PathBuf::from("<eval>"), Some(Ok(code))),
-        None if execute && path.as_deref() == Some(std::path::Path::new("-")) => {
-            (PathBuf::from("<stdin>"), Some(std::io::read_to_string(std::io::stdin())))
-        }
+        None if execute && path.as_deref() == Some(std::path::Path::new("-")) => (
+            PathBuf::from("<stdin>"),
+            Some(std::io::read_to_string(std::io::stdin())),
+        ),
         None => (resolve_path(path), None),
     };
 
-    let (mut vm, summary) = match ice::catch("check", || build::solve_input(&path, source)) {
-        Ok(s) => s,
-        Err(report) => {
-            report.emit();
-            return ICE_EXIT_CODE;
-        }
-    };
+    let (mut vm, summary) =
+        match ice::catch("check", || build::solve_input(&path, source, json, execute)) {
+            Ok(s) => s,
+            Err(report) => {
+                report.emit(json);
+                return ICE_EXIT_CODE;
+            }
+        };
     if json && summary.had_errors() {
         println!(
             "{}",
@@ -425,20 +544,34 @@ fn build(
     }
 
     let lines = summary.lines_parsed;
+    let output = summary.output;
+    let mut diagnostics = Vec::new();
+    if json {
+        diagnostics.extend(
+            summary
+                .warnings
+                .iter()
+                .map(solve::report_to_agent_diagnostic),
+        );
+    }
+    let warning_count = diagnostics.len();
+    let disasm = disasm && !json;
     let (stmts, solver, sources, intrinsics) = summary.into_compilation();
-    let srcs: std::collections::HashMap<usize, std::sync::Arc<str>> = if disasm {
-        sources
-            .iter()
-            .map(|(&id, ns)| (id, ns.inner().clone()))
-            .collect()
-    } else {
-        std::collections::HashMap::new()
-    };
+    let mut srcs: std::collections::HashMap<usize, std::sync::Arc<str>> =
+        if disasm || output.is_some() {
+            sources
+                .iter()
+                .map(|(&id, ns)| (id, ns.inner().clone()))
+                .collect()
+        } else {
+            std::collections::HashMap::new()
+        };
     let program = match ice::catch("compilation", || {
         let resolutions = solve::Resolutions::from(solver);
         let mut ir = compile::Ir::new(resolutions, intrinsics);
+        ir.structured_output = output.map(|native| (native, std::mem::take(&mut srcs)));
         ir.lower(&stmts);
-        if dump_ir {
+        if dump_ir && !json {
             println!("{ir}");
         }
         compile::Compiler::new()
@@ -448,10 +581,11 @@ fn build(
     }) {
         Ok(p) => p,
         Err(report) => {
-            report.emit();
+            report.emit(json);
             return ICE_EXIT_CODE;
         }
     };
+    // r[impl lina.cli.run-jsonl]
     if execute {
         let mut resolved_args = Vec::with_capacity(script_args.len() + 1);
         resolved_args.push(path.to_string_lossy().into_owned());
@@ -473,20 +607,13 @@ fn build(
         });
         match result {
             Err(report) => {
-                report.emit();
+                report.emit(json);
                 return ICE_EXIT_CODE;
             }
             Ok(Err(report)) => {
                 if json {
-                    let diag = runtime_report_to_agent_diagnostic(&report);
-                    let envelope = shared::DiagnosticReport {
-                        ok: false,
-                        error_count: 1,
-                        warning_count: 0,
-                        lines_parsed: lines,
-                        diagnostics: vec![diag],
-                    };
-                    println!("{}", envelope.to_json());
+                    diagnostics.push(runtime_report_to_agent_diagnostic(&report));
+                    emit_summary(lines, warning_count, diagnostics, json!({"kind":"result"}));
                 } else {
                     emit_runtime_error(&report, color);
                 }
@@ -494,8 +621,45 @@ fn build(
             }
             Ok(Ok((ops, checks))) => {
                 let failed: Vec<_> = checks.iter().filter(|c| c.failed()).collect();
+                if json {
+                    let unreached = checks.iter().filter(|c| c.not_reached).count();
+                    for c in &checks {
+                        println!(
+                            "{}",
+                            json!({"kind":"check","name":c.name,"ok":!c.failed() && !c.not_reached,
+                            "not_reached":c.not_reached,"error":c.error})
+                        );
+                        if let Some(error) = &c.error {
+                            diagnostics.push(shared::AgentDiagnostic {
+                                code: "check-failed".into(),
+                                severity: "error".into(),
+                                span: None,
+                                message: format!("{}: {error}", c.name),
+                                rationale: "The check failed during execution.".into(),
+                                spec_ref: Some("check.run.fails".into()),
+                                suggested_fix: None,
+                            });
+                        }
+                    }
+                    emit_summary(
+                        lines,
+                        warning_count,
+                        diagnostics,
+                        json!({
+                            "kind":"result","ops":ops,"elapsed_ms":timer.elapsed().as_millis(),
+                            "checks_passed":checks.len() - failed.len() - unreached,
+                            "checks_failed":failed.len(),"checks_unreached":unreached
+                        }),
+                    );
+                    return i32::from(!failed.is_empty());
+                }
                 for c in &failed {
-                    eprintln!("{} {}: {}", "✕".red(), c.name, c.error.as_deref().unwrap_or("failed"));
+                    eprintln!(
+                        "{} {}: {}",
+                        "✕".red(),
+                        c.name,
+                        c.error.as_deref().unwrap_or("failed")
+                    );
                 }
                 // a `check` in a block no run reached: neither pass nor fail
                 // (r[impl check.block.unreached])
@@ -522,6 +686,15 @@ fn build(
     }
 
     if !execute {
+        if json {
+            emit_summary(
+                lines,
+                warning_count,
+                diagnostics,
+                json!({"elapsed_ms":timer.elapsed().as_millis()}),
+            );
+            return 0;
+        }
         let seperator = "-".repeat(50);
         println!("{seperator}");
         println!(
@@ -550,7 +723,9 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
     let mut running = false;
     while i < args.len() {
         let a = args[i].as_str();
-        if a == "--" { break; }
+        if a == "--" {
+            break;
+        }
         if !running && a == "run" {
             running = true;
             i += 1;
@@ -571,7 +746,10 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
                         "--format" => i += 2,
                         "--color" | "--json" | "--time" | "--dump-ir" | "--dump-bytes" => i += 1,
                         flag if flag.starts_with("--format=") => i += 1,
-                        _ => { args.insert(i, "--".into()); break; }
+                        _ => {
+                            args.insert(i, "--".into());
+                            break;
+                        }
                     }
                 }
             }
@@ -591,6 +769,24 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
         break;
     }
     args
+}
+
+// Only needed when clap could not construct Cli. massage_args has already
+// inserted the implicit separator for stdin script arguments.
+fn requested_json(args: &[String]) -> bool {
+    let mut args = args.iter().skip(1).map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--" => break,
+            "-e" => {
+                args.next();
+            }
+            "--json" | "--format=json" => return true,
+            "--format" if args.next() == Some("json") => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn resolve_path(path: Option<PathBuf>) -> PathBuf {

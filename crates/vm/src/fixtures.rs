@@ -459,6 +459,16 @@ impl Trace {
 
 pub type OutSink = Box<dyn FnMut(&str)>;
 
+/// Optional stream, independent of the bounded IDE print history.
+#[derive(Default)]
+pub struct JsonOut(pub RefCell<Option<OutSink>>);
+
+impl JsonOut {
+    pub fn set(&self, sink: impl FnMut(&str) + 'static) {
+        *self.0.borrow_mut() = Some(Box::new(sink));
+    }
+}
+
 /// Where `print`/`dbg` and friends send their lines. The default sink is
 /// the process's stdout; an embedder (a repl, the wasm eval worker) swaps
 /// in a capture with [`Out::set`] and drains it after the run. Each call

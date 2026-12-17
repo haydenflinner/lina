@@ -177,6 +177,11 @@ pub fn scalar<'gc>(api: &mut Api<'_, 'gc>) {
     methods::bool::install(api);
 }
 
+/// Install only for a compiler that emits structured output calls.
+pub fn structured_output<'gc>(api: &mut Api<'_, 'gc>) -> api::NativeId {
+    api.add(prelude::__structured_output)
+}
+
 pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     api.library.add_source("<std::opp>", OPP_SRC);
     api.library.add_source("<std::approx>", APPROX_SRC);

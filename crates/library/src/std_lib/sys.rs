@@ -132,7 +132,7 @@ fn os() -> String {
 #[effects(io)]
 fn eprint<'gc>(ctx: Ctx<'gc>, msg: Val<'gc>) -> Result<(), RtErr> {
     let line = ctx.to_string(msg)?;
-    eprintln!("{line}");
+    crate::prelude::output(ctx, "eprint", msg, &line, None);
     Ok(())
 }
 

@@ -31,6 +31,7 @@ pub(crate) trait Emit {
 pub(crate) trait Lower {
     #[must_use]
     fn lower(&self, ir: &mut Ir) -> Option<InstId>;
+    fn lower_regular(&self, ir: &mut Ir) -> Option<InstId>;
 }
 
 impl Ir {
@@ -1729,8 +1730,114 @@ impl Emit for Evaluation {
     }
 }
 
+// r[impl lina.cli.run-jsonl]
+// Keep the ordinary Format instruction and any Show calls. Their original
+// operands are already SSA values, so reusing them costs no second evaluation.
+fn structured_call(expr: &Expr, ir: &mut Ir) -> Option<Option<InstId>> {
+    let native = ir.structured_output.as_ref()?.0;
+    let ExprKind::Call(call) = expr.kind() else {
+        return None;
+    };
+    let [arg] = call.arguments.as_slice() else {
+        return None;
+    };
+    let warn = match call.left.as_ident()?.lexeme.as_str() {
+        "print" => false,
+        "warn" => true,
+        _ => return None,
+    };
+    let dec = ir.try_node_dec(call.left.id())?;
+    if !matches!(
+        &ir.resolutions.decs[dec].kind,
+        ResolvedDeclKind::Item {
+            native: Some(_),
+            ..
+        }
+    ) {
+        return None;
+    }
+    let mut inner = &arg.value;
+    while let ExprKind::Grouping(g) = inner.kind() {
+        inner = &g.inner;
+    }
+    let mut template = String::new();
+    let mut holes = Vec::new();
+    let rendered = if let ExprKind::FString(f) = inner.kind() {
+        for part in &f.parts {
+            match part {
+                FStringPart::Literal(s) => {
+                    template.push_str(&s.replace('{', "{{").replace('}', "}}"))
+                }
+                FStringPart::Expr(e) => {
+                    let loc = e.location();
+                    let src = ir
+                        .structured_output
+                        .as_ref()?
+                        .1
+                        .get(&loc.file_id)?
+                        .get(loc.span.start..loc.span.end)?
+                        .trim();
+                    template.push('{');
+                    template.push_str(src);
+                    template.push('}');
+                    holes.push((e.id(), src.to_owned()));
+                }
+            }
+        }
+        arg.value.clone()
+    } else {
+        // print(x) rewritten to print(x.show()) keeps x as its typed value.
+        let rewritten = ir.resolutions.rewrites.get(&expr.id())?;
+        let ExprKind::Call(shown) = rewritten.kind() else {
+            return None;
+        };
+        holes.push((arg.value.id(), String::new()));
+        shown.arguments.first()?.value.clone()
+    };
+    Some(ir.with_loc(expr.location(), |ir| {
+        for (id, _) in &holes {
+            ir.capture_values.insert(*id, None);
+        }
+        let text = rendered.lower(ir);
+        let values: Vec<_> = holes
+            .iter()
+            .map(|(id, _)| ir.capture_values.remove(id).flatten())
+            .collect();
+        let text = text?;
+        let names = ir.current().new_array();
+        let args = ir.current().new_array();
+        for ((_, name), value) in holes.iter().zip(values) {
+            if !name.is_empty() {
+                let s = ir.intern_str(name);
+                let s = ir.current().constant(Constant::Str(s));
+                ir.current().push(names, s);
+            }
+            let value = value.unwrap_or(text);
+            ir.current().push(args, value);
+        }
+        let pattern = ir.intern_str(&template);
+        let pattern = ir.current().constant(Constant::Str(pattern));
+        let warning = ir.current().constant(Constant::Bool(warn));
+        Some(
+            ir.current()
+                .call_native(native, vec![text, pattern, names, args, warning]),
+        )
+    }))
+}
+
 impl Lower for Expr {
     fn lower(&self, ir: &mut Ir) -> Option<InstId> {
+        if ir.structured_output.is_none() {
+            return self.lower_regular(ir);
+        }
+        let value = structured_call(self, ir).unwrap_or_else(|| self.lower_regular(ir))?;
+        if let Some(slot) = ir.capture_values.get_mut(&self.id()) {
+            *slot = Some(value);
+        }
+        Some(value)
+    }
+
+    fn lower_regular(&self, ir: &mut Ir) -> Option<InstId> {
         let id = self.id();
         if let Some(rewritten) = ir.resolutions.rewrites.get(&id).cloned() {
             return rewritten.lower(ir);

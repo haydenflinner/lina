@@ -87,46 +87,60 @@ const MAX_ALIGN_PAD: usize = 32;
 
 /// `mimas fmt` entry point: files/dirs to rewrite, or `-`/nothing for
 /// stdin → stdout.
-pub fn run(paths: &[PathBuf], check: bool) -> i32 {
+pub fn run(paths: &[PathBuf], check: bool, json: bool) -> i32 {
     if paths.is_empty() || paths.iter().any(|p| p.as_os_str() == "-") {
-        return run_stdio(check);
+        return run_stdio(check, json);
     }
     let mut files = vec![];
-    let mut failures = 0;
+    let mut errors = Vec::new();
+    let mut fail = |error: String| {
+        if !json {
+            eprintln!("{error}");
+        }
+        errors.push(error);
+    };
     for path in paths {
-        collect(path, &mut files, &mut failures);
+        collect(path, &mut files, &mut fail);
     }
     files.sort();
     files.dedup();
-    let mut changed = 0usize;
+    let mut changed = Vec::new();
     for file in &files {
         let src = match std::fs::read_to_string(file) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("fmt: {}: {e}", file.display());
-                failures += 1;
+                fail(format!("fmt: {}: {e}", file.display()));
                 continue;
             }
         };
         match format_source(&src, &file.to_string_lossy()) {
             Err(_) => {
-                eprintln!("fmt: {}: skipped (doesn't parse)", file.display());
-                failures += 1;
+                fail(format!("fmt: {}: skipped (doesn't parse)", file.display()));
             }
             Ok(out) if out == src => {}
             Ok(out) => {
-                changed += 1;
-                println!("{}", file.display());
+                changed.push(file.to_string_lossy());
+                if !json {
+                    println!("{}", file.display());
+                }
                 if !check && let Err(e) = std::fs::write(file, &out) {
-                    eprintln!("fmt: {}: {e}", file.display());
-                    failures += 1;
+                    fail(format!("fmt: {}: {e}", file.display()));
                 }
             }
         }
     }
-    if failures > 0 {
+    let needs_format = check && !changed.is_empty();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"ok":errors.is_empty() && !needs_format,
+            "check":check,"files_checked":files.len(),"changed":changed,
+            "errors":errors,"failure_count":errors.len()})
+        );
+    }
+    if !errors.is_empty() {
         2
-    } else if check && changed > 0 {
+    } else if needs_format {
         1
     } else {
         0
@@ -134,7 +148,7 @@ pub fn run(paths: &[PathBuf], check: bool) -> i32 {
 }
 
 /// `.mim`/`.mimas` files under a dir, or the file itself.
-fn collect(path: &Path, files: &mut Vec<PathBuf>, failures: &mut usize) {
+fn collect(path: &Path, files: &mut Vec<PathBuf>, fail: &mut impl FnMut(String)) {
     if path.is_file() {
         files.push(path.to_path_buf());
         return;
@@ -157,25 +171,40 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>, failures: &mut usize) {
                     }
                 }
                 Err(e) => {
-                    eprintln!("fmt: {}: {e}", dir.display());
-                    *failures += 1;
+                    fail(format!("fmt: {}: {e}", dir.display()));
                 }
             }
         }
         return;
     }
-    eprintln!("fmt: {}: no such file or directory", path.display());
-    *failures += 1;
+    fail(format!(
+        "fmt: {}: no such file or directory",
+        path.display()
+    ));
 }
 
 /// stdin → stdout, for editor integration.
-fn run_stdio(check: bool) -> i32 {
+fn run_stdio(check: bool, json: bool) -> i32 {
     let mut src = String::new();
-    if std::io::stdin().read_to_string(&mut src).is_err() {
-        eprintln!("fmt: could not read stdin");
-        return 2;
+    let formatted = std::io::stdin()
+        .read_to_string(&mut src)
+        .map_err(|_| "fmt: could not read stdin")
+        .and_then(|_| format_source(&src, "<stdin>").map_err(|_| "fmt: stdin doesn't parse"));
+    if json {
+        let changed = formatted.as_ref().is_ok_and(|out| out != &src);
+        let errors: Vec<_> = formatted.as_ref().err().into_iter().collect();
+        println!(
+            "{}",
+            serde_json::json!({"ok":errors.is_empty() && !(check && changed),
+            "check":check,"changed":changed,"formatted":formatted.as_ref().ok(),"errors":errors})
+        );
+        return if formatted.is_err() {
+            2
+        } else {
+            i32::from(check && changed)
+        };
     }
-    match format_source(&src, "<stdin>") {
+    match formatted {
         Ok(out) => {
             if check {
                 i32::from(out != src)
@@ -184,8 +213,8 @@ fn run_stdio(check: bool) -> i32 {
                 0
             }
         }
-        Err(_) => {
-            eprintln!("fmt: stdin doesn't parse");
+        Err(error) => {
+            eprintln!("{error}");
             2
         }
     }

@@ -74,7 +74,14 @@ where
 }
 
 impl IceReport {
-    pub fn emit(&self) {
+    pub fn emit(&self, json: bool) {
+        if json {
+            println!("{}", serde_json::json!({
+                "kind":"result", "ice":true, "ok":false, "error_count":1,
+                "message":self.info.message, "stage":self.stage, "diagnostics":[]
+            }));
+            return;
+        }
         eprintln!();
         eprintln!(
             "{}: mimas panicked during {}",

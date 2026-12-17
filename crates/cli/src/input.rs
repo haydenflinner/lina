@@ -21,11 +21,10 @@ pub struct Cli {
     /// Dump the SSA IR (blocks, phis, instructions) before codegen.
     #[clap(long = "dump-ir", global = true)]
     pub dump_ir: bool,
-    /// Emit structured agent-first JSON diagnostics (`{ code, severity, span, message, rationale, spec_ref, suggested_fix }`).
-    /// Inspired by Vera (Alasdair Allan, https://veralang.dev/).
+    /// Emit JSON on every command. Run streams JSONL with print templates, typed values, checks and a final result.
     #[clap(long, global = true)]
     pub json: bool,
-    /// Diagnostic output format: `text` (default) or `json`.
+    /// Output format for all commands, text (default) or json (same as --json).
     #[clap(long, global = true, value_name = "FORMAT")]
     pub format: Option<String>,
     #[clap(subcommand)]

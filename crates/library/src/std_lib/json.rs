@@ -108,6 +108,16 @@ fn positional(names: &[String]) -> bool {
     names.iter().all(|n| n.is_empty() || n.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Preserve exact decimal spelling and let non-JSON values remain printable.
+pub(crate) fn output_value<'gc>(ctx: Ctx<'gc>, v: Val<'gc>) -> String {
+    let mut out = String::new();
+    if matches!(v, Val::Float(f) if !f.is_finite()) || encode_into(ctx, v, &mut out, 0).is_err() {
+        out.clear();
+        quote_into(&ctx.to_string(v).unwrap_or_else(|_| "<unprintable>".into()), &mut out);
+    }
+    out
+}
+
 fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, depth: usize) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("json::encode: value nests too deeply (a cycle?)".into());

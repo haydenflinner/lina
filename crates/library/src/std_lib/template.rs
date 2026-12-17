@@ -162,6 +162,30 @@ fn unpack_hole<'gc>(inst: Instance<'gc>) -> RtResult<(String, Val<'gc>)> {
     Ok((expr.as_str().to_string(), val))
 }
 
+pub(crate) fn output_parts<'gc>(ctx: Ctx<'gc>, v: Val<'gc>) -> Option<(String, Vec<String>, Vec<Val<'gc>>)> {
+    let Val::Instance(inst) = v else { return None };
+    if inst.0.borrow().struct_id != template_struct_id(ctx).ok()? {
+        return None;
+    }
+    let (strings, holes) = unpack_template(inst).ok()?;
+    let mut pattern = String::new();
+    let mut names = Vec::new();
+    let mut values = Vec::new();
+    for (i, chunk) in strings.iter().enumerate() {
+        let Val::Str(s) = chunk else { return None };
+        pattern.push_str(&s.as_str().replace('{', "{{").replace('}', "}}"));
+        if let Some(Val::Instance(h)) = holes.get(i) {
+            let (name, value) = unpack_hole(*h).ok()?;
+            pattern.push('{');
+            pattern.push_str(&name);
+            pattern.push('}');
+            names.push(name);
+            values.push(value);
+        }
+    }
+    Some((pattern, names, values))
+}
+
 pub(crate) mod tpl {
     use super::*;
 
