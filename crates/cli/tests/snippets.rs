@@ -205,7 +205,7 @@ fn single_document_commands_and_bare_path() {
         1
     );
     assert_eq!(
-        records(&["fmt", "--check", "--json"], b"let x=1", 1)[0]["changed"],
+        records(&["fmt", "--check", "--json"], b"let x=1;", 1)[0]["changed"],
         true
     );
     assert_eq!(
