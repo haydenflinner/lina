@@ -38,6 +38,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(cosh);
     api.add_method(ln);
     api.add_method(is_nan);
+    api.add_method(total_cmp);
     api.add_method(is_finite);
     api.add_method(is_infinite);
     api.add_assoc(Ty::Float, random);
@@ -107,6 +108,25 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// ```
 fn is_nan(n: f64) -> bool {
     n.is_nan()
+}
+
+// r[impl lina.float.total-order]
+#[native]
+/// Compares two numbers in the IEEE 754 total order and answers `-1`, `0` or `1`. Every pair is
+/// ordered: `-0.0` comes before `0.0`, and `NAN` comes after `INF`. A sort by it gives the same
+/// order every time, also when the list holds `NAN`. `impl Ord for float` compares with it.
+///
+/// ```lina
+/// let a = 1.0.total_cmp(2.0);        // -1
+/// let b = (-0.0).total_cmp(0.0);     // -1
+/// let c = float::NAN.total_cmp(1.0); // 1
+/// ```
+fn total_cmp(a: f64, b: f64) -> i64 {
+    match a.total_cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
 }
 
 #[native]

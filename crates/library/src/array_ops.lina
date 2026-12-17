@@ -165,6 +165,18 @@ fn __list_count_by<T, K>(xs: [T], key: (T) -> K) -> {K: int} {
     out
 }
 
+/// The index of the first item equal to `x`, or `null` when no item is.
+/// `xs.find_index(x)` calls it; `index_of` takes a list of probes instead.
+// r[impl lina.list.find-index]
+fn __list_find_index<T>(xs: [T], x: T) -> int? {
+    let i = 0;
+    while i < xs.len() {
+        if xs[i] == x { return i; }
+        i += 1;
+    }
+    null
+}
+
 /// The index of the first item `p` keeps, or `null`.
 fn __list_position<T>(xs: [T], p: (T) -> bool) -> int? {
     let i = 0;
@@ -254,6 +266,46 @@ fn __min_cmp<T>(xs: [T], cmp: (T, T) -> int) -> T? {
     if xs.len() == 0 { return null; }
     let best = xs[0];
     for x in xs { if cmp(x, best) < 0 { best = x; } }
+    best
+}
+
+// `sorted_by`, `max_by` and `min_by` with a key that is a tuple of orderable
+// items (`|r| (r.score, r.id)`) call these with `__val_order`, so the keys
+// order item by item, as `sorted()` orders a list of tuples.
+// r[impl lina.list.tuple-key]
+
+/// A copy sorted by `cmp` on `key(x)`, smallest key first; equal keys keep their order.
+fn __sorted_by_cmp<T, K>(xs: [T], key: (T) -> K, cmp: (K, K) -> int) -> [T] {
+    let keys: [K] = [];
+    for x in xs { keys.push(key(x)); }
+    let idx: [int] = [];
+    for i in 0 .. xs.len() { idx.push(i); }
+    let out: [T] = [];
+    for i in __order_cmp(keys, idx, cmp) { out.push(xs[i]); }
+    out
+}
+
+/// The item with the largest key by `cmp`, the first of equals; `null` if empty.
+fn __max_by_cmp<T, K>(xs: [T], key: (T) -> K, cmp: (K, K) -> int) -> T? {
+    if xs.len() == 0 { return null; }
+    let best = xs[0];
+    let top = key(best);
+    for x in xs {
+        let k = key(x);
+        if cmp(k, top) > 0 { best = x; top = k; }
+    }
+    best
+}
+
+/// The item with the smallest key by `cmp`, the first of equals; `null` if empty.
+fn __min_by_cmp<T, K>(xs: [T], key: (T) -> K, cmp: (K, K) -> int) -> T? {
+    if xs.len() == 0 { return null; }
+    let best = xs[0];
+    let low = key(best);
+    for x in xs {
+        let k = key(x);
+        if cmp(k, low) < 0 { best = x; low = k; }
+    }
     best
 }
 

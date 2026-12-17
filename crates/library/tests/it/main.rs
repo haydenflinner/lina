@@ -60,6 +60,7 @@ mod operators;
 mod ops_pacts;
 mod pact_ops;
 mod plain_messages;
+mod papercut_fixes;
 mod parquet;
 mod percent;
 mod template;

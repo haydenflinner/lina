@@ -390,6 +390,42 @@ test_ty!(
     "if let b? = a { b } else { 0 }" => Int,
 );
 
+// `while let b? = …` binds the value inside an option or a result, as
+// `if let b? = …` does; `while let b = o` still unwraps an option itself
+// r[verify lina.while.nullbind]
+test_ty!(
+    while_let_nullbind_option,
+    "let a: int? = 0;",
+    "while let b? = a { break b + 1; }" => option!(Int),
+);
+// r[verify lina.while.nullbind]
+test_ty!(
+    while_let_nullbind_result,
+    "fn step(i: int) -> int! { if i < 3 { i } else { raise \"done\" } }",
+    "while let b? = step(0) { break b * 2; }" => option!(Int),
+    "if let b? = step(0) { b } else { 0 }" => Int,
+);
+// r[verify lina.while.nullbind]
+test_fail!(
+    while_let_nullbind_needs_an_option,
+    "let a = 0;
+     let c = while let b? = a { break b; };",
+);
+
+// an `if` expression is a call argument like any other, also to a method
+// (snake-royale's `w.net.set("winner", if alive_n == 1 { last.nick } else { "nobody" })`)
+test_ty!(
+    if_expression_as_call_argument,
+    "fn pick(k: str, v: str) -> str { k + v }
+     struct Net { tag: str }
+     impl Net { fn set(self, k: str, v: str) -> str { k + v + self.tag } }
+     let n = Net { tag = \"!\" };
+     let alive_n = 1;",
+    "pick(\"w\", if alive_n == 1 { \"ann\" } else { \"nobody\" })" => Str,
+    "n.set(\"winner\", if alive_n == 1 { \"ann\" } else { \"nobody\" })" => Str,
+    "pick(if alive_n > 0 { \"a\" } else { \"b\" }, \"c\")" => Str,
+);
+
 // Simple literals
 test_ty!(unit, "()" => Unit);
 test_ty!(bools, "true" => Bool, "false" => Bool);

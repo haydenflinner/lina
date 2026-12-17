@@ -84,8 +84,10 @@ impl Ord for int {
     fn cmp(self, o: int) -> int { if self < o { -1 } else if self > o { 1 } else { 0 } }
 }
 
+// the IEEE total order, so a sort over a `NAN` or a `-0.0` key gives one
+// answer, the same one `sorted()` gives (r[impl lina.float.total-order])
 impl Ord for float {
-    fn cmp(self, o: float) -> int { if self < o { -1 } else if self > o { 1 } else { 0 } }
+    fn cmp(self, o: float) -> int { self.total_cmp(o) }
 }
 
 impl Ord for str {

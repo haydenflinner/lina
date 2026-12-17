@@ -5155,16 +5155,39 @@ impl Solver {
                         Some(names) => {
                             let place_n = place.clone().normalized(self);
                             let right_n = right.query(self)?.normalized(self);
-                            crate::traits::op_dispatch(
-                                self,
-                                stmt.id(),
-                                names,
-                                left,
-                                right,
-                                &place_n,
-                                &right_n,
-                                left.location(),
-                            )?
+                            // `acc += [x]` on two lists joins them before `add` could
+                            // push the list as one item, as `acc + [x]` does
+                            // (r[impl lina.list.concat.unify])
+                            let seq_op = match *op {
+                                parse::AssignmentOp::PlusEqual => Some(parse::EvaluationOp::Plus),
+                                parse::AssignmentOp::MinusEqual => Some(parse::EvaluationOp::Minus),
+                                _ => None,
+                            };
+                            let joined = match seq_op {
+                                Some(seq_op) => crate::traits::seq_op_dispatch(
+                                    self,
+                                    stmt.id(),
+                                    seq_op,
+                                    right,
+                                    &place_n,
+                                    &right_n,
+                                    left.location(),
+                                )?,
+                                None => None,
+                            };
+                            match joined {
+                                Some(ty) => Some(ty),
+                                None => crate::traits::op_dispatch(
+                                    self,
+                                    stmt.id(),
+                                    names,
+                                    left,
+                                    right,
+                                    &place_n,
+                                    &right_n,
+                                    left.location(),
+                                )?,
+                            }
                         }
                         None => None,
                     };

@@ -726,10 +726,11 @@ fn __in_unit<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>, scale: f64, name: &str) -> R
     shown_text(ctx, val.0, &shown)
 }
 
-/// Lexicographic order over plain values: numbers by value (an `int` against a `float` too),
-/// strings by code point, `false` before `true`, `null` first, and lists, tuples and struct
-/// fields item by item, a shorter prefix first. Backs `sorted`, `max` and `min` on a list of
-/// tuples (`lina.list.tuple-ord`).
+/// Lexicographic order over plain values: numbers by value (an `int` against a `float` too,
+/// two floats in the IEEE total order), strings by code point, `false` before `true`, `null`
+/// first, and lists, tuples and struct fields item by item, a shorter prefix first. Backs
+/// `sorted`, `max` and `min` on a list of tuples (`lina.list.tuple-ord`) and a tuple key of
+/// `sorted_by`, `max_by` and `min_by` (`lina.list.tuple-key`).
 // r[impl lina.list.tuple-ord]
 #[native]
 fn __val_cmp<'gc>(a: vm::anon::T<'gc>, b: vm::anon::T<'gc>) -> i64 {
@@ -760,8 +761,12 @@ fn val_order<'gc>(a: Val<'gc>, b: Val<'gc>) -> std::cmp::Ordering {
         (Val::Int(x), Val::Int(y)) => x.cmp(y),
         (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
         (Val::Str(x), Val::Str(y)) => x.as_str().cmp(y.as_str()),
+        // floats in the IEEE total order (r[impl lina.float.total-order]); an
+        // `int` against a `float` by value, and a `NAN` beside it in that order too
+        (Val::Float(x), Val::Float(y)) => x.total_cmp(y),
         _ if num(&a).is_some() && num(&b).is_some() => {
-            num(&a).unwrap().partial_cmp(&num(&b).unwrap()).unwrap_or(Ordering::Equal)
+            let (x, y) = (num(&a).unwrap(), num(&b).unwrap());
+            x.partial_cmp(&y).unwrap_or_else(|| x.total_cmp(&y))
         }
         _ if a.is_seq() && b.is_seq() => {
             let (n, m) = (a.seq_len().unwrap_or(0), b.seq_len().unwrap_or(0));

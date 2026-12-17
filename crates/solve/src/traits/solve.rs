@@ -550,6 +550,12 @@ fn ambiguous_impls_decs(
 /// `union`/`minus` natives when the rhs is a same-element list (the
 /// element shapes `add`/`sub` are `op_dispatch`'s business). `None`
 /// leaves `eval`'s diagnostics — `[int] - "a"` still errors.
+///
+/// The two element types meet by unification, so a type var open on either
+/// side takes the other side's type: `xs + []` and `[] + xs`, and
+/// `[ui::text(s)] + buttons`, where the literal is a `[View<?T>]` and
+/// `buttons` a `[View<M>]`. A probe that does not fit leaves no
+/// substitution behind. (r[impl lina.list.concat.unify])
 pub(crate) fn seq_op_dispatch(
     solver: &mut Solver,
     id: NodeId,
@@ -567,17 +573,16 @@ pub(crate) fn seq_op_dispatch(
     let (Ty::Array(inner, _), Ty::Array(other, _)) = (lhs, rhs) else {
         return Ok(None);
     };
-    // `xs + []`: an empty literal's element is still open -- it takes the left's
-    // (r[impl lina.list.prelude])
-    if matches!(other.as_ref().clone().normalized(solver), Ty::Vid(_)) {
-        right.fulfill_ty(lhs.clone(), solver)?;
-    } else if other != inner {
-        return Ok(None);
-    }
     let Some(aid) = solver.builtin_adt(lhs) else {
         return Ok(None);
     };
-    let Some((dec, f)) = op_method_sig(solver, aid, name, lhs, &[], location)? else {
+    // `xs + []`: an empty literal's element is still open -- it takes the left's
+    // (r[impl lina.list.prelude])
+    if !list_elems_meet(solver, inner, other) {
+        return Ok(None);
+    }
+    let lhs = lhs.clone().normalized(solver);
+    let Some((dec, f)) = op_method_sig(solver, aid, name, &lhs, &[], location)? else {
         return Ok(None);
     };
     let Some(operand) = f.parameters.first().map(|p| p.ty.clone()) else {
@@ -585,7 +590,27 @@ pub(crate) fn seq_op_dispatch(
     };
     right.fulfill_ty(operand, solver)?;
     solver.op_decs.insert(id, OpDispatch { dec, swap: false });
-    Ok(Some(Ty::array(inner.as_ref().clone())))
+    Ok(Some(Ty::array(inner.as_ref().clone()).normalized(solver)))
+}
+
+/// Whether two list element types are one type, binding any type var that
+/// is open on either side. The elements unify inside a list, so they meet
+/// exactly: a union member does not inject into the union (`[Car]` and
+/// `[Car | Truck]` stay apart), and a fixed length never enters the probe.
+/// A failed probe restores the solver.
+fn list_elems_meet(solver: &mut Solver, inner: &Ty, other: &Ty) -> bool {
+    let mut l = Ty::array(inner.clone().normalized(solver));
+    let mut r = Ty::array(other.clone().normalized(solver));
+    if l == r {
+        return true;
+    }
+    let snap = solver.probe_snapshot();
+    if l.fulfill_ty(&mut r, solver).is_ok() {
+        true
+    } else {
+        solver.restore_probe(snap);
+        false
+    }
 }
 
 /// `f ∘ g` with a function on each side: a call of the prelude's
@@ -2361,6 +2386,59 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             solver.rewrites.insert(id, rewritten);
             return Ok(ty);
         }
+        // a key that is a tuple of orderable items orders item by item, as
+        // `sorted()` on a list of tuples does: `xs.sorted_by(|r| (r.score, r.id))`
+        // (r[impl lina.list.tuple-key]). The key fn solves first, its parameter
+        // typed by the list's element, so its result type picks the helper.
+        if let (Ty::Array(elem, _), "sorted_by" | "max_by" | "min_by") = (&recv_ty, name.as_str()) {
+            let key_fn = &this.arguments[0].value;
+            let elem = elem.as_ref().clone().normalized(solver);
+            let key = Ty::Vid(solver.vid());
+            let want = Ty::Fn(FnHeader::new(
+                vec![FnParam::new(None, elem, false)],
+                key,
+                false,
+            ));
+            solver.hint_records(key_fn, &want);
+            let key_ty = match key_fn.query(solver)?.normalized(solver) {
+                Ty::Fn(header) => header.return_ty.as_ref().clone().normalized(solver),
+                _ => Ty::Unit,
+            };
+            if orderable_tuple(&key_ty) {
+                let helper = match name.as_str() {
+                    "sorted_by" => "__sorted_by_cmp",
+                    "max_by" => "__max_by_cmp",
+                    _ => "__min_by_cmp",
+                };
+                let at = location;
+                let rewritten = Expr::new(
+                    ExprKind::Call(Call {
+                        left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                        arguments: vec![
+                            Argument {
+                                name: None,
+                                value: recv.clone(),
+                            },
+                            Argument {
+                                name: None,
+                                value: key_fn.clone(),
+                            },
+                            Argument {
+                                name: None,
+                                value: Expr::new(
+                                    ExprKind::Ident(Ident::new("__val_order", at)),
+                                    at,
+                                ),
+                            },
+                        ],
+                    }),
+                    at,
+                );
+                let ty = rewritten.query(solver)?;
+                solver.rewrites.insert(id, rewritten);
+                return Ok(ty);
+            }
+        }
         if let Some(helper) = helper {
             let at = location;
             let mut arguments = vec![Argument {
@@ -2392,7 +2470,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         && let Some(arity) = match name.as_str() {
             "first" | "last" | "unique" | "copy" | "columns" | "where" | "key" => Some(0),
             "segmented_scan" | "segmented_reduce" => Some(2),
-            "index_of" | "membership" | "searchsorted" => Some(1),
+            "index_of" | "membership" | "searchsorted" | "find_index" => Some(1),
             "slice" => Some(3),
             "count" | "take" | "drop" | "group_by" | "count_by" | "position" | "windows"
             | "chunks" | "sort_by_cmp" => Some(1),
@@ -4478,6 +4556,14 @@ impl Solve for Evaluation {
         {
             return Ok(ty);
         }
+        // two lists whose elements meet join first (`union`/`minus`), so `[] + [1, 2]`
+        // is `[1, 2]`; only a right side that is not such a list reaches `add`/`sub`,
+        // which take one item (r[impl lina.list.concat.unify])
+        if let Some(ty) =
+            seq_op_dispatch(solver, id, self.op, &self.right, &lhs_n, &rhs_n, location)?
+        {
+            return Ok(ty);
+        }
         if let Some(ty) = op_dispatch(
             solver,
             id,
@@ -4487,16 +4573,7 @@ impl Solve for Evaluation {
             &lhs_n,
             &rhs_n,
             location,
-        )?
-        .or(seq_op_dispatch(
-            solver,
-            id,
-            self.op,
-            &self.right,
-            &lhs_n,
-            &rhs_n,
-            location,
-        )?) {
+        )? {
             return Ok(ty);
         }
         // r[impl lina.group.affine.add-posts]

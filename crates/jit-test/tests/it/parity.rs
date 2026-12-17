@@ -464,3 +464,41 @@ fn pact_dispatch_on_built_ins_parity() {
     );
     assert_eq!(interpreted, run(source, Some(j.bodies())));
 }
+
+// `+` on two lists whose element types meet (a generic leaf `V<?T>` beside
+// a `[V<M>]`, and `[] + xs`), `while let v? = …` over an option and over a
+// result, and an `if` expression as a call argument run the same on JIT
+// bodies as on the interpreter.
+// r[verify lina.list.concat.unify] r[verify lina.while.nullbind]
+#[test]
+fn papercut_fixes_parity() {
+    let source = r#"
+struct V<T> { name: str, kids: [V<T>] }
+fn text<T>(s: str) -> V<T> { V { name = s, kids = [] } }
+struct M { n: int }
+fn btn(s: str) -> V<M> { V { name = s, kids = [] } }
+fn lead(bs: [V<M>]) -> [V<M>] { [text("Why?")] + bs + [text("end")] }
+fn opt(i: int) -> int? { if i < 3 { i } else { null } }
+fn step(i: int) -> int! { if i < 4 { i } else { raise "done" } }
+fn add(a: int, b: int) -> int { a + b }
+let joined = lead([btn("a"), btn("b")]).len();
+let empty = ([] + [1, 2, 3]).len();
+let total = 0;
+let i = 0;
+while let v? = opt(i) { total += v; i += 1; }
+let j = 0;
+while let v? = step(j) { total += v * 10; j += 1; }
+let picked = add(if total > 10 { 100 } else { 0 }, 1);
+keep(joined);
+keep(picked);
+let TEST_VALUE = joined * 10000 + empty * 1000 + total * 10 + picked;
+"#;
+    let j = jit_bodies(source);
+    let interpreted = run(source, None);
+    // joined 4, empty 3, total 0+1+2 + (0+1+2+3)*10 = 63, picked 101
+    assert!(
+        matches!(interpreted.0, Some(Captured::Int(43731))),
+        "{interpreted:?}"
+    );
+    assert_eq!(interpreted, run(source, Some(j.bodies())));
+}
