@@ -23,6 +23,10 @@ pub enum Intrinsic {
     /// `json::decode(raw)` -- the compiler appends the call site's expected type as a shape
     /// descriptor (`std_lib/json.rs`), so the native can build that struct, enum or list.
     JsonDecode,
+    /// CLI natives take a compiler-built descriptor after their public arguments.
+    CliParse(usize),
+    CliArgs,
+    CliDescribe,
     /// `xs.map(f)` -- lowers to a generated loop that calls `f` per element and
     /// collects the results. The `#[native]` body is unreachable; the signature
     /// (`[T] -> ((T) -> U) -> [U]`) is what the checker checks calls against.

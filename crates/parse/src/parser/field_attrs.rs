@@ -8,6 +8,7 @@ impl<'s> Parser<'s> {
                 self.nth(1),
                 TokKind::Ident(
                     "tag" | "finite" | "precision" | "pk" | "auto" | "secret" | "pii" | "no_index" | "unique"
+                        | "help" | "short" | "name" | "env" | "positional" | "flatten" | "hidden"
                         | "index"
                         | "len"
                         | "bytes"
@@ -64,11 +65,20 @@ impl<'s> Parser<'s> {
                 });
             }
             let kind = key.lexeme.as_str();
-            let args = !matches!(kind, "tag" | "finite" | "pk" | "auto" | "no_index" | "unique" | "index");
+            let args = !matches!(kind, "tag" | "finite" | "pk" | "auto" | "no_index" | "unique" | "index" | "positional" | "flatten" | "hidden");
             if args {
                 self.expect(TokKind::LeftParenthesis);
             }
             match kind {
+                "positional" | "flatten" | "hidden" => a.keys.push((kind.into(), vec![])),
+                "help" | "short" | "name" | "env" => {
+                    if let TokKind::String(s) = self.peek() {
+                        a.keys.push((kind.into(), vec![crate::lex::unescape_str(s, &['"'])]));
+                        self.advance();
+                    } else {
+                        self.expected("a quoted string");
+                    }
+                }
                 "finite" => a.finite = true,
                 "precision" => {
                     if let FieldLiteral::Int(n) = self.field_literal() { a.precision = n; }

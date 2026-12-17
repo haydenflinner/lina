@@ -12,6 +12,7 @@ mod array;
 mod assert;
 mod block_check;
 mod capture;
+mod cli;
 mod closure_expected;
 mod atoms;
 mod axes;

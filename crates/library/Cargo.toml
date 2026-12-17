@@ -90,6 +90,10 @@ zstd = { version = "0.13", optional = true }
 # `std::archive::gzip_*`: the pure-Rust miniz backend `zip` already pulls in.
 flate2 = { version = "1", optional = true }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# Standalone builds need the browser entropy source for rand, even without the web host.
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

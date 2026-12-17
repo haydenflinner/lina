@@ -377,6 +377,7 @@ pub struct ResolvedAdt {
     /// `S::default()` lowering substitutes with the call site's args.
     /// Empty for enums and modules.
     pub member_tys: Vec<Ty>,
+    pub member_tags: Vec<Vec<(String, Vec<String>)>>,
     /// Each member's declared unit, parallel to `fields` (through `?`/`[..]`):
     /// `next: index?` is `Some(INDEX)`. `None` for unitless members and tuples.
     pub member_dims: Vec<Option<shared::units::Dim>>,
@@ -530,6 +531,9 @@ impl ResolvedAdt {
         Self {
             name: adt.name.clone(),
             module,
+            member_tags: fields.iter().map(|name| {
+                solver.member_tags.get(&(aid, name.clone())).cloned().unwrap_or_default()
+            }).collect(),
             fields,
             member_tys,
             member_dims,

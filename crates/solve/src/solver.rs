@@ -592,6 +592,7 @@ pub struct Solver {
     /// units, one per tuple slot: `(struct name, field name)`. Surfaces on
     /// [`ResolvedAdt::member_shapes`](crate::ResolvedAdt).
     pub(crate) member_shapes: FxHashMap<(String, String), shared::units::Shape>,
+    pub(crate) member_tags: FxHashMap<(AdtId, String), Vec<(String, Vec<String>)>>,
     /// Exprs that fulfill a `[T; n]` position with a length the compiler couldn't
     /// prove -- emit wraps each in a runtime dim check (see `lens.rs`).
     /// Surfaces on [`Resolutions::len_checks`](crate::Resolutions).
@@ -877,6 +878,7 @@ impl Solver {
             field_dims: FxHashMap::default(),
             member_units: FxHashMap::default(),
             member_shapes: FxHashMap::default(),
+            member_tags: FxHashMap::default(),
             len_checks: FxIndexMap::default(),
             ensures_result_decs: FxHashMap::default(),
             discharged_ensures: FxHashSet::default(),
@@ -1617,6 +1619,22 @@ impl Solver {
                 _ => None,
             };
             let Some(adt) = adt else { return Ok(()) };
+            // Keep the same inert marks that fields! and variants! expose, by layout.
+            let layouts = match item.kind() {
+                ItemKind::Struct(st) => vec![(adt, &st.fields)],
+                ItemKind::Enum(e) => e.members.iter().filter_map(|(name, member)| {
+                    let Member::Struct(fields) = member else { return None };
+                    Some((self.adts[adt].variants.get(&name.lexeme)?.layout()?, fields))
+                }).collect(),
+                _ => unreachable!(),
+            };
+            for (layout, fields) in layouts {
+                for field in fields {
+                    if !field.attrs.keys.is_empty() {
+                        self.member_tags.insert((layout, field.name.to_string()), field.attrs.keys.clone());
+                    }
+                }
+            }
             if let ItemKind::Enum(_) = item.kind()
                 && let Some(style) = crate::enum_text::CaseStyle::of(item.attrs())
             {

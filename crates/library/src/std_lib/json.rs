@@ -81,7 +81,7 @@ fn encode<'gc>(ctx: Ctx<'gc>, v: anon::T<'gc>) -> Raisable<String> {
 
 const MAX_DEPTH: usize = 512;
 
-fn variant_name(ctx: Ctx, sid: u32) -> String {
+pub(super) fn variant_name(ctx: Ctx, sid: u32) -> String {
     let names = ctx.state().struct_names.borrow();
     let full = names.get(sid as usize).cloned().unwrap_or_default();
     full.rsplit("::").next().unwrap_or(&full).to_string()
@@ -95,7 +95,7 @@ fn is_variant(ctx: Ctx, sid: u32) -> bool {
         .is_some_and(Option::is_some)
 }
 
-fn field_names(ctx: Ctx, sid: u32) -> Vec<String> {
+pub(super) fn field_names(ctx: Ctx, sid: u32) -> Vec<String> {
     ctx.state()
         .field_names
         .borrow()
@@ -118,7 +118,7 @@ pub(crate) fn output_value<'gc>(ctx: Ctx<'gc>, v: Val<'gc>) -> String {
     out
 }
 
-fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, depth: usize) -> Result<(), String> {
+pub(super) fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, depth: usize) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("json::encode: value nests too deeply (a cycle?)".into());
     }
@@ -278,8 +278,8 @@ pub(crate) enum Def {
 }
 
 pub(crate) struct Shape {
-    top: Ty,
-    defs: Vec<Def>,
+    pub(super) top: Ty,
+    pub(super) defs: Vec<Def>,
 }
 
 struct Cursor<'s> {
@@ -400,7 +400,7 @@ impl Shape {
         Ok(Shape { top, defs })
     }
 
-    fn build<'gc>(
+    pub(super) fn build<'gc>(
         &self,
         ctx: Ctx<'gc>,
         ty: &Ty,

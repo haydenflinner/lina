@@ -1037,6 +1037,9 @@ impl Emit for Call {
                         ir.current().call_native(nid, vec![])
                     }
                 }
+                api::Intrinsic::CliParse(_) | api::Intrinsic::CliArgs | api::Intrinsic::CliDescribe => {
+                    crate::ir::cli_shape::emit(ir, intrinsic, nid, args, call, call_id)
+                }
                 api::Intrinsic::JsonDecode => {
                     // r[impl lina.std.json]
                     let want = match ir.resolutions.node_ty(&call_id).cloned() {

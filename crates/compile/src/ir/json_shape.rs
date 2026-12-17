@@ -11,7 +11,16 @@ use solve::{
 /// The descriptor for `ty`, e.g. `@0;S7(s,i,?@0)` for `struct Node { name: str, n: int,
 /// next: Node? }`.
 pub(crate) fn shape_of(res: &Resolutions, ty: &Ty) -> String {
-    let mut w = Writer { res, defs: Vec::new(), keys: Vec::new() };
+    describe(res, ty, None)
+}
+
+pub(super) fn describe(res: &Resolutions, ty: &Ty, layouts: Option<&mut Vec<AdtId>>) -> String {
+    let mut w = Writer {
+        res,
+        defs: Vec::new(),
+        keys: Vec::new(),
+        layouts,
+    };
     let top = w.ty(ty, 0);
     let mut out = top;
     for d in &w.defs {
@@ -21,7 +30,8 @@ pub(crate) fn shape_of(res: &Resolutions, ty: &Ty) -> String {
     out
 }
 
-struct Writer<'r> {
+struct Writer<'r, 'a> {
+    layouts: Option<&'a mut Vec<AdtId>>,
     res: &'r Resolutions,
     /// Finished def texts, by def index.
     defs: Vec<String>,
@@ -29,7 +39,7 @@ struct Writer<'r> {
     keys: Vec<String>,
 }
 
-impl Writer<'_> {
+impl Writer<'_, '_> {
     fn ty(&mut self, ty: &Ty, depth: usize) -> String {
         if depth > 64 {
             return "a".into();
@@ -84,8 +94,12 @@ impl Writer<'_> {
         self.keys.push(key);
         self.defs.push(String::new());
         let adt = &self.res.adts[aid];
-        let subst: Vec<(shared::ParamId, Ty)> =
-            adt.type_params.iter().copied().zip(args.iter().cloned()).collect();
+        let subst: Vec<(shared::ParamId, Ty)> = adt
+            .type_params
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
         let is_enum = adt.dispatch_ids.first() != Some(&aid);
         let def = if is_enum {
             let layouts = adt.dispatch_ids.clone();
@@ -104,9 +118,14 @@ impl Writer<'_> {
     }
 
     fn members(&mut self, aid: AdtId, subst: &[(shared::ParamId, Ty)], depth: usize) -> String {
+        if let Some(layouts) = &mut self.layouts {
+            layouts.push(aid);
+        }
         let tys = self.res.adts[aid].member_tys.clone();
-        let parts: Vec<String> =
-            tys.iter().map(|t| self.ty(&substitute(t, subst), depth + 1)).collect();
+        let parts: Vec<String> = tys
+            .iter()
+            .map(|t| self.ty(&substitute(t, subst), depth + 1))
+            .collect();
         parts.join(",")
     }
 }
@@ -120,7 +139,10 @@ fn substitute(ty: &Ty, subst: &[(shared::ParamId, Ty)]) -> Ty {
             .map_or_else(|| ty.clone(), |(_, t)| t.clone()),
         Ty::Option(i) => Ty::Option(Box::new(substitute(i, subst))),
         Ty::Array(i, l) => Ty::Array(Box::new(substitute(i, subst)), l.clone()),
-        Ty::Dict(k, v) => Ty::Dict(Box::new(substitute(k, subst)), Box::new(substitute(v, subst))),
+        Ty::Dict(k, v) => Ty::Dict(
+            Box::new(substitute(k, subst)),
+            Box::new(substitute(v, subst)),
+        ),
         Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| substitute(t, subst)).collect()),
         Ty::Adt(a, args) => Ty::Adt(*a, args.iter().map(|t| substitute(t, subst)).collect()),
         Ty::Identity(a, args) => {

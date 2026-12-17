@@ -5483,6 +5483,7 @@ dependencies = [
  "camino",
  "chompy",
  "flate2",
+ "getrandom 0.4.3",
  "heck 0.5.0",
  "inventory",
  "itertools 0.10.5",
