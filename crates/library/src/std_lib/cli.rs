@@ -646,7 +646,7 @@ impl<'gc> Spec<'gc> {
 
     fn encoded(&self, v: Val<'gc>) -> Checked<String> {
         let mut out = String::new();
-        json::encode_into(self.ctx, v, &mut out, 0)?;
+        json::encode_into(self.ctx, v, &mut out, 0, usize::MAX)?;
         Ok(out)
     }
 

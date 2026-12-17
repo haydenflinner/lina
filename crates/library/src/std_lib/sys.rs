@@ -9,6 +9,21 @@ use vm::{
     conversion::{NeverReturn, Raisable},
 };
 
+pub(crate) fn install_child<'gc>(api: &mut Api<'_, 'gc>) {
+    let mut m = api.module("std::sys");
+    m.add(arg);
+    m.add(args);
+    m.add(os);
+    m.add(super::child::env);
+    m.add(super::child::envs);
+    m.add(super::child::stdin);
+    m.add(super::child::stdin_lines);
+    m.add(super::child::exit);
+    m.add(super::child::eprint);
+    let file = m.add(file);
+    api.mark_intrinsic(file, api::Intrinsic::File);
+}
+
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::sys");
     m.add(arg);

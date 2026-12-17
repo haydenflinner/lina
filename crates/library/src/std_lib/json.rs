@@ -76,7 +76,7 @@ pub(crate) fn quote_into(s: &str, out: &mut String) {
 #[native]
 fn encode<'gc>(ctx: Ctx<'gc>, v: anon::T<'gc>) -> Raisable<String> {
     let mut out = String::new();
-    encode_into(ctx, v.0, &mut out, 0).map(|()| out).into()
+    encode_into(ctx, v.0, &mut out, 0, usize::MAX).map(|()| out).into()
 }
 
 const MAX_DEPTH: usize = 512;
@@ -111,14 +111,15 @@ fn positional(names: &[String]) -> bool {
 /// Preserve exact decimal spelling and let non-JSON values remain printable.
 pub(crate) fn output_value<'gc>(ctx: Ctx<'gc>, v: Val<'gc>) -> String {
     let mut out = String::new();
-    if matches!(v, Val::Float(f) if !f.is_finite()) || encode_into(ctx, v, &mut out, 0).is_err() {
+    if matches!(v, Val::Float(f) if !f.is_finite()) || encode_into(ctx, v, &mut out, 0, usize::MAX).is_err() {
         out.clear();
         quote_into(&ctx.to_string(v).unwrap_or_else(|_| "<unprintable>".into()), &mut out);
     }
     out
 }
 
-pub(super) fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, depth: usize) -> Result<(), String> {
+pub(super) fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, depth: usize, limit: usize) -> Result<(), String> {
+    if out.len() > limit { return Err("JSON output limit reached".into()); }
     if depth > MAX_DEPTH {
         return Err("json::encode: value nests too deeply (a cycle?)".into());
     }
@@ -132,7 +133,7 @@ pub(super) fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, dep
                 }
                 quote_into(name, out);
                 out.push(':');
-                encode_into(ctx, *f, out, depth + 1)?;
+                encode_into(ctx, *f, out, depth + 1, limit)?;
             }
             out.push('}');
             Ok(())
@@ -151,14 +152,14 @@ pub(super) fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, dep
         if !positional(&names) {
             write_obj(out)?;
         } else if fields.len() == 1 {
-            encode_into(ctx, fields[0], out, depth + 1)?;
+            encode_into(ctx, fields[0], out, depth + 1, limit)?;
         } else {
             out.push('[');
             for (i, f) in fields.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                encode_into(ctx, *f, out, depth + 1)?;
+                encode_into(ctx, *f, out, depth + 1, limit)?;
             }
             out.push(']');
         }
@@ -181,7 +182,7 @@ pub(super) fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, dep
                 if i > 0 {
                     out.push(',');
                 }
-                encode_into(ctx, v.seq_get(i).unwrap_or(Val::Null), out, depth + 1)?;
+                encode_into(ctx, v.seq_get(i).unwrap_or(Val::Null), out, depth + 1, limit)?;
             }
             out.push(']');
         }
@@ -198,7 +199,7 @@ pub(super) fn encode_into<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, out: &mut String, dep
                     k => quote_into(&vm::key_label(&k), out),
                 }
                 out.push(':');
-                encode_into(ctx, val, out, depth + 1)?;
+                encode_into(ctx, val, out, depth + 1, limit)?;
             }
             out.push('}');
         }

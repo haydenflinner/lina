@@ -57,11 +57,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 #[native]
 /// A list of `n` copies of `v`: `filled(3, 0)` is `[0, 0, 0]`. A
 /// non-positive `n` gives an empty list. r[impl lina.list.filled]
-fn filled<'gc>(n: i64, v: anon::T<'gc>) -> Vec<anon::T<'gc>> {
-    vec![v; n.max(0) as usize]
+fn filled<'gc>(ctx: Ctx<'gc>, n: i64, v: anon::T<'gc>) -> Result<Vec<anon::T<'gc>>, RtErr> {
+    let len = usize::try_from(n.max(0)).unwrap_or(usize::MAX);
+    ctx.check_alloc_n(len, std::mem::size_of::<Val>())?;
+    Ok(vec![v; len])
 }
 
-type OutputParts<'gc> = (String, Vec<String>, Vec<Val<'gc>>);
+pub(crate) type OutputParts<'gc> = (String, Vec<String>, Vec<Val<'gc>>);
 
 pub(crate) fn output<'gc>(
     ctx: Ctx<'gc>,
@@ -72,6 +74,9 @@ pub(crate) fn output<'gc>(
 ) {
     use crate::std_lib::{json::output_value, template::output_parts};
     use shared::json_string as quote;
+    if crate::std_lib::child::capture(ctx, kind, text, value, parts.as_ref()) {
+        return;
+    }
     let sink = ctx.fixture::<JsonOut>();
     if sink.0.borrow().is_none() {
         if kind == "eprint" {
@@ -264,6 +269,7 @@ fn todo<'gc>(ctx: Ctx<'gc>, msg: Option<anon::T<'gc>>) -> Result<NeverReturn, Rt
 /// the out sink.
 /// r[impl lina.echo]
 fn echo<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>) -> Result<(), RtErr> {
+    crate::std_lib::child::echo(ctx, val.0);
     let echoes = ctx.fixture::<Echoes>();
     if !echoes.on.get() || matches!(val.0, Val::Null) {
         return Ok(());
@@ -650,9 +656,12 @@ fn __check_miss<'gc>(ctx: Ctx<'gc>, name: &str, within: &str, message: &str) -> 
 /// A `check` inside a block ran (r[impl check.block.unreached]): its entry
 /// then reports pass or fail, never "not reached". Not for user code; the
 /// `check` desugar calls it.
-fn __check_hit<'gc>(ctx: Ctx<'gc>, name: &str) -> Result<(), RtErr> {
+fn __check_hit<'gc>(ctx: Ctx<'gc>, name: &str) -> Result<bool, RtErr> {
+    if !crate::std_lib::child::checks_enabled(ctx) {
+        return Ok(false);
+    }
     ctx.fixture::<BlockChecks>().hit(name);
-    Ok(())
+    Ok(true)
 }
 
 #[native]

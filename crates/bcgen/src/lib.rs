@@ -1898,6 +1898,7 @@ fn emit_op(
             wln!("    if let Some(top) = stack.last_mut() {{ top.1 = {next}u32; }}");
             wln!("}}");
             wln!("*io.op_ip = {offset};");
+            wln!("ctx.fixture::<DispatchLimits>().remaining.set(thread.ops_left);");
             wln!(
                 "let v = match native.call(ctx, &args) {{ Ok(v) => v, Err(e) => {{ return Err(e) }} }};"
             );

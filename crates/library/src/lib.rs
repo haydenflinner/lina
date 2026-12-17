@@ -21,6 +21,7 @@ mod methods {
 }
 
 mod std_lib {
+    pub(crate) mod child;
     #[cfg(feature = "archive")]
     pub(crate) mod archive;
     pub(crate) mod bytes;
@@ -97,6 +98,7 @@ pub fn fsum(xs: impl IntoIterator<Item = f64>) -> f64 {
 /// `Object`/`String` shapes a page builds in source.
 pub use std_lib::parse::Value as JsonValue;
 pub use std_lib::sys::ScriptArgs;
+pub use std_lib::child::ChildGrants;
 
 use vm::api::Api;
 
@@ -184,14 +186,20 @@ pub fn structured_output<'gc>(api: &mut Api<'_, 'gc>) -> api::NativeId {
 }
 
 pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
+    install(api, false);
+}
+
+fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     api.library.add_source("<std::opp>", OPP_SRC);
     api.library.add_source("<std::approx>", APPROX_SRC);
     api.library.add_source("<std::protocols>", PROTOCOLS_SRC);
     api.library.add_source("<std::template>", TEMPLATE_SRC);
-    api.library.add_source("<std::path>", PATH_SRC);
-    api.library.add_source("<std::moment>", include_str!("moment.lina"));
-    #[cfg(feature = "sqlite")]
-    api.library.add_source("<std::sqlite>", SQLITE_SRC);
+    if !child {
+        api.library.add_source("<std::path>", PATH_SRC);
+        api.library.add_source("<std::moment>", include_str!("moment.lina"));
+        #[cfg(feature = "sqlite")]
+        api.library.add_source("<std::sqlite>", SQLITE_SRC);
+    }
     api.library.add_source("<std::arb>", ARB_SRC);
     api.library.add_source("<std::group>", GROUP_SRC);
     api.library.add_source("<std::incremental>", INCREMENTAL_SRC);
@@ -210,6 +218,23 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     methods::rng::install(api);
     methods::generator::install(api);
     methods::accessor_cleanup::install(api);
+    if child {
+        // Explicit allowlist. Adding an adapter to the host below must
+        // never implicitly make it available to untrusted source.
+        std_lib::bytes::install(api);
+        std_lib::fmt::install(api);
+        std_lib::interval::install(api);
+        std_lib::percent::install(api);
+        std_lib::template::install(api);
+        std_lib::iso::install(api);
+        std_lib::json::install(api);
+        std_lib::math::install(api);
+        std_lib::parse::install(api);
+        std_lib::regex::install(api);
+        std_lib::sys::install_child(api);
+        std_lib::child::install(api);
+        return;
+    }
     #[cfg(feature = "dataframe")]
     std_lib::dataframe::install(api);
     #[cfg(feature = "tensor")]
@@ -254,6 +279,7 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     std_lib::scalar::install(api);
     #[cfg(feature = "http")]
     std_lib::ws::install(api);
+    std_lib::child::install(api);
 }
 
 #[cfg(test)]

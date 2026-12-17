@@ -459,8 +459,17 @@ fn run<'gc>(
     stdin: Option<&str>,
     opts: Option<SpawnOpts>,
 ) -> Raisable<String> {
+    run_command(cmd, args, stdin, opts, false)
+}
+
+pub(super) fn run_command(
+    cmd: &str, args: Vec<&str>, stdin: Option<&str>, opts: Option<SpawnOpts>, isolated: bool,
+) -> Raisable<String> {
     let inner = || -> Result<String, String> {
         let mut command = std::process::Command::new(cmd);
+        if isolated {
+            command.env_clear().stdin(Stdio::null());
+        }
         command.args(args);
         if let Some(ref o) = opts {
             apply_common_opts(&mut command, o);

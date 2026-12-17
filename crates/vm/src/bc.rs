@@ -320,7 +320,7 @@ pub fn wr<'gc>(regs: &mut [Val<'gc>], r: Reg, v: Val<'gc>) {
 // interpreter would (after pointing `code.ip` past the op, which the
 // interpreter's decode had already done).
 pub use crate::{
-    CallTarget, Closure, Ctx, DebugInfo, DictMap, Fields, Flow, Frame, INLINE_FIELDS,
+    CallTarget, Closure, Ctx, DebugInfo, DispatchLimits, DictMap, Fields, Flow, Frame, INLINE_FIELDS,
     INLINE_VALUE_FIELDS, InlineStruct, Native,
     RtErr, RtResult, ThreadState, Val, bin, bin_cold, bin_cold_imm_float, bin_cold_imm_int,
     branch_cold, branch_cold_imm_float, branch_cold_imm_int, constant_to_val, contains, enter_call,
@@ -2487,6 +2487,7 @@ pub mod jit {
                     top.1 = (*code).ip as u32;
                 }
             }
+            ctx.fixture::<crate::DispatchLimits>().remaining.set(t.ops_left);
             match native.call(ctx, &args) {
                 Ok(v) => {
                     *regs.add(d) = v;

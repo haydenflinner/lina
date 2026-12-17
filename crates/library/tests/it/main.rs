@@ -111,3 +111,4 @@ mod units;
 mod with;
 mod xlsx;
 mod zset;
+mod vm_child;

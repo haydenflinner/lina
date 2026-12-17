@@ -2470,8 +2470,11 @@ impl<'s> Parser<'s> {
             self.soft_check = None;
             // r[impl check.block.unreached] the run reached this check
             let hit = self.internal_call("__check_hit", vec![self.str_lit(&name, at)], at);
-            body.push(self.new_stmt(StmtKind::Expr(hit), at));
-            body.push(self.new_stmt(StmtKind::Expr(asserted), at));
+            // A child with run_checks=false must skip the expression
+            // itself, including any side effects of its operands.
+            let assertion = self.new_stmt(StmtKind::Expr(asserted), at);
+            let guarded = self.assert_if_block(at, vec![], hit, vec![assertion]);
+            body.push(self.new_stmt(StmtKind::Expr(guarded), at));
             let verdict = self.internal_call("__check_verdict", vec![self.str_lit(&name, at)], at);
             let entry = self.new_expr(
                 Block {

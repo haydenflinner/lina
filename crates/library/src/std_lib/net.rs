@@ -12,7 +12,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// Allocates and returns an available ephemeral TCP port on `127.0.0.1`.
 #[native]
 #[effects(net)]
-fn free_port() -> Raisable<i64> {
+pub(super) fn free_port() -> Raisable<i64> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let inner = || -> Result<i64, String> {
@@ -36,7 +36,7 @@ fn free_port() -> Raisable<i64> {
 /// (default `2000` ms), `false` otherwise.
 #[native]
 #[effects(net)]
-fn tcp_reachable(host: &str, port: i64, timeout_ms: Option<i64>) -> bool {
+pub(super) fn tcp_reachable(host: &str, port: i64, timeout_ms: Option<i64>) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::net::{TcpStream, ToSocketAddrs};

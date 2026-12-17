@@ -240,6 +240,7 @@ impl TestResult {
 /// the program is a copy, and no Vm writes to what it shares (the
 /// warnings).
 pub struct Kept {
+    allowed: Option<shared::Fx>,
     /// [`::api::Library::fingerprint`] of the library the compile had
     library: u64,
     program: Program,
@@ -2257,6 +2258,9 @@ fn run_dispatch_inner<'gc>(
                 // (regs[base..base+count]), refreshed after every resize/truncate
                 // below. The pointer is the only live reference into the window.
                 let regs = unsafe { std::slice::from_raw_parts_mut(regs_ptr, regs_len) };
+                if code.bytes[op_ip] == OpCode::CallNative as u8 {
+                    ctx.fixture::<crate::DispatchLimits>().remaining.set(thread.ops_left);
+                }
                 // r[impl lina.show.runtime] in this lane an op that displays a
                 // `Show` value may stop, have its `show`s run, and run again
                 step_one(regs, code, ctx, strs, &thread.frames)
@@ -4587,6 +4591,14 @@ impl Vm {
         &self.tests
     }
 
+    /// First source line of an item, including a desugared check.
+    pub fn item_line(&self, name: &str) -> Option<usize> {
+        let (_, loc) = self.chunks[*self.items.get(name)?].locs.iter()
+            .find(|(_, loc)| !loc.is_synthetic())?;
+        let source = self.sources.get(&loc.file_id)?;
+        Some(byte_offset_to_line_col(source.inner(), loc.span().start()).0)
+    }
+
     /// Every top-level callable name (the `items` keys), sorted. Hosts that
     /// dispatch on naming conventions — `live*` draw functions, `main` — use
     /// this instead of re-parsing the source.
@@ -4712,6 +4724,9 @@ impl Vm {
             // across its call (r[impl check.ops])
             let before = self.ops_left();
             let ran = self.call_fn_result(&name);
+            if self.fixture::<crate::DispatchLimits>().exit.get().is_some() {
+                return results;
+            }
             let ops = before.saturating_sub(self.ops_left());
             // the desugared assert records its operands just before the
             // panic unwinds; take whatever this call left, pass or fail
@@ -5657,12 +5672,42 @@ impl Vm {
     where
         F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
     {
+        Self::compile_with_inventory(files, |api| { install_lib(api); None }, allowed, debug, true)
+    }
+
+    /// Install only the explicit library. Linked host natives must never
+    /// become ambient authority in an embedded program.
+    pub fn compile_isolated<F>(files: &[(&str, &str)], install_lib: F) -> Result<Self, ExecuteError>
+    where
+        F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>) -> ::api::NativeId,
+    {
+        Self::compile_with_inventory(files, |api| Some(install_lib(api)), None, false, false)
+    }
+
+    fn compile_with_inventory<F>(
+        files: &[(&str, &str)], install_lib: F, allowed: Option<shared::Fx>,
+        debug: bool, inventory: bool,
+    ) -> Result<Self, ExecuteError>
+    where
+        F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>) -> Option<::api::NativeId>,
+    {
         // `MIMAS_COMPILE_TIMING=1`: the compile's phases, to stderr.
         let mut lap = compile_lap();
         let mut vm = Self::new();
-        let library = vm.install_library(install_lib);
+        vm.fixture::<crate::DispatchLimits>().allowed.set(allowed);
+        let mut output = None;
+        let library = if inventory {
+            vm.install_library(|api| output = install_lib(api))
+        } else {
+            vm.arena.mutate(|mc, state| {
+                let mut library = ::api::Library::new();
+                output = install_lib(&mut crate::api::Api { ctx: state.ctx(mc), library: &mut library });
+                library.mark_install_span(0, 0);
+                library
+            })
+        };
         lap("install library");
-        let built = Self::build_program(files, &library, allowed, debug, false)?;
+        let built = Self::build_program(files, &library, allowed, debug, false, output)?;
         lap("build program");
 
         vm.warnings = Rc::new(built.warnings);
@@ -5691,8 +5736,9 @@ impl Vm {
     {
         let mut vm = Self::new();
         let library = vm.install_library(install_lib);
-        let built = Self::build_program(files, &library, allowed, debug, false)?;
+        let built = Self::build_program(files, &library, allowed, debug, false, None)?;
         let kept = Rc::new(Kept {
+            allowed,
             library: library.fingerprint(),
             program: built.program,
             sources: built.sources,
@@ -5728,6 +5774,7 @@ impl Vm {
 
     /// What `compile_files_opts` does with a built program, from a kept copy.
     fn load_kept(&mut self, kept: &Kept) {
+        self.fixture::<crate::DispatchLimits>().allowed.set(kept.allowed);
         self.warnings = kept.warnings.clone();
         self.script_fx = kept.script_fx.clone();
         self.script_segments = kept.script_segments.clone();
@@ -5802,7 +5849,7 @@ impl Vm {
     {
         let mut probe = Self::new();
         let library = probe.install_library(install_lib);
-        let built = Self::build_program(files, &library, None, false, false)?;
+        let built = Self::build_program(files, &library, None, false, false, None)?;
         Ok((built.program, built.sources))
     }
 
@@ -5819,7 +5866,7 @@ impl Vm {
         let mut probe = Self::new();
         let library = probe.install_library(install_lib);
         // the caller lowers the IR (wasmgen): every body leaves optimized
-        let built = Self::build_program(files, &library, None, false, true)?;
+        let built = Self::build_program(files, &library, None, false, true, None)?;
         Ok((built.program, built.ir, built.sources))
     }
 
@@ -5844,6 +5891,7 @@ impl Vm {
         allowed: Option<shared::Fx>,
         debug: bool,
         ir_out: bool,
+        output: Option<::api::NativeId>,
     ) -> std::result::Result<BuiltProgram, ExecuteError> {
         use solve::Resolutions;
 
@@ -5893,6 +5941,9 @@ impl Vm {
             resolutions,
             library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
         );
+        ir.structured_output = output.map(|native| {
+            (native, sources.iter().map(|(&id, src)| (id, src.inner().clone())).collect())
+        });
         // Reserve the shipped prefix's unconditional item bodies before any
         // user body can allocate: std body ids are then stable across edits,
         // which is what inline checkpointing keys on. The entry still lowers

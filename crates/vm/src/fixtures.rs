@@ -52,6 +52,15 @@ use web_time::Instant;
 pub trait Fixture: Default + Any + 'static {}
 impl<T: Default + Any + 'static> Fixture for T {}
 
+/// The dispatcher owns the thread borrow during a native call. Publish its
+/// remaining fuel here so a nested interpreter can borrow only that much.
+#[derive(Default)]
+pub struct DispatchLimits {
+    pub remaining: Cell<u64>,
+    pub allowed: Cell<Option<shared::Fx>>,
+    pub exit: Cell<Option<i32>>,
+}
+
 /// Debug info for the loaded program: per-chunk loc tables (indexed by `BodyId`) and each
 /// file's source text. `Vm::load_program`/`Vm::set_sources` refresh it so `std::dbg` natives
 /// can map a live frame's `(chunk, ip)` back to a source line -- natives see only a `Ctx`,
