@@ -169,6 +169,7 @@ mod tests {
     mod lex_tokens;
     mod node_at;
     mod parse_exprs;
+    mod parse_pact_fx;
     mod parse_poison;
     mod parse_stmts;
     mod parse_unions;

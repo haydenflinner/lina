@@ -132,6 +132,9 @@ impl Compiler {
         let clock = || timing.then(std::time::Instant::now);
         let since = |t: Option<std::time::Instant>| t.map_or(std::time::Duration::ZERO, |t| t.elapsed());
         let t_start = clock();
+        // static `with` handlers become direct calls before any body is
+        // read: the clones it makes get signatures below (r[impl lina.fx.mono])
+        let mono = crate::specialize_with(ir);
         let (mut t_keys, mut t_hits, mut t_misses) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
 
         // body -> source name, for the --disasm dump only
@@ -284,6 +287,14 @@ impl Compiler {
             });
         }
 
+        // a `with` clone is called like the body it copies
+        for (orig, clone) in &mono.clones {
+            let copied = signatures[*orig].clone().map(|mut f| {
+                f.body = *clone;
+                f
+            });
+            signatures[*clone] = copied;
+        }
         let root = std::mem::take(&mut ir.resolutions.root);
         let root = export(ir, &signatures, root);
 

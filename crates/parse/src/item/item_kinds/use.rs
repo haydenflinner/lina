@@ -80,6 +80,19 @@ impl HostUse {
                 .fold(Fx::empty(), |acc, fx| acc | fx)
         })
     }
+
+    /// The pact handlers a `granting { … }` clause hands down (`Clock`),
+    /// or `None` with no clause.
+    // r[impl lina.fx.grant-pact]
+    pub fn grants_pacts(&self) -> Option<Vec<String>> {
+        self.grants.as_ref().map(|grants| {
+            grants
+                .iter()
+                .filter(|g| crate::parser::pact_fx::is_pact_name(&g.lexeme))
+                .map(|g| g.lexeme.clone())
+                .collect()
+        })
+    }
 }
 
 /// What a `use "…"` name asks the host for. The `@` tail grammar:

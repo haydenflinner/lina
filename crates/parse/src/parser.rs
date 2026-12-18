@@ -13,6 +13,7 @@ mod datalog;
 mod html;
 mod field_attrs;
 pub(crate) mod macros;
+pub mod pact_fx;
 mod reflect;
 mod style;
 mod subscripts;
@@ -443,6 +444,9 @@ enum Juxta {
 pub struct Parser<'s> {
     /// Always ends with an `Eof`.
     tokens: Vec<Tok<TokKind<'s>>>,
+    /// Pact effects: the prescan's `fn … needs { Pact }` signatures and the
+    /// handler scopes open at the cursor (`pact_fx`).
+    pact_fx: pact_fx::PactFx,
     /// Each doc comment, keyed by the index of the token after it.
     docs: HashMap<usize, &'s str>,
     /// Index of the next token in `tokens`.
@@ -781,8 +785,10 @@ impl<'s> Parser<'s> {
                 err.into()
             })
             .collect();
+        let fx_table = pact_fx::PactFx::scan(&tokens);
         Self {
             tokens,
+            pact_fx: fx_table,
             docs,
             next: 0,
             fuel: Cell::new(FUEL),
@@ -2008,6 +2014,10 @@ impl<'s> Parser<'s> {
                 "card" if matches!(kind, ItemKind::Struct(_) | ItemKind::Impl(_)) && attr.args.len() <= 1 => {}
                 "with" | "without" | "changed" | "added"
                     if matches!(kind, ItemKind::Function(_)) && attr.args.len() == 1 => {}
+                // `needs { … }` in a fn signature tail lands here: its
+                // names, for the solver's per-fn effect check
+                // (r[impl lina.fx.fn-needs])
+                "needs" if matches!(kind, ItemKind::Function(_)) => {}
                 // A mark on a function or a method, for `fns!(name)` to
                 // read. It is judged at the end of the source: a mark
                 // nothing reads is an unknown attribute.
@@ -2131,13 +2141,13 @@ impl<'s> Parser<'s> {
     fn needs_stmt(&mut self, start: usize) -> Stmt {
         self.advance(); // `needs`
         self.bump(TokKind::LeftBrace);
-        let names = self.list(TokKind::RightBrace, TokKind::is_ident, Self::require_ident);
+        let names = self.list(TokKind::RightBrace, TokKind::is_ident, Self::fx_path);
         for name in &names {
-            if shared::Fx::named(&name.lexeme).is_none() {
+            if shared::Fx::named(&name.lexeme).is_none() && !pact_fx::is_pact_name(&name.lexeme) {
                 self.error(Expected {
                     src: self.src(),
                     at: name.location.into(),
-                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`, `any`, `unaudited`)",
+                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`, `any`, `unaudited`) or a pact (`Fs`)",
                 });
             }
         }
@@ -2176,42 +2186,68 @@ impl<'s> Parser<'s> {
     // r[impl lina.fx.with]
     fn with_expr(&mut self, start: usize) -> Expr {
         self.advance(); // `with`
-        let name = self.require_ident();
-        self.expect(TokKind::Equal);
-        // like a loop head: `{` after the spec opens the body, never a literal
-        let spec = self.with_juxta(Juxta::Off, |p| p.struct_literals(false, Self::expr));
+        // `with Fs = MemFs::new(), Clock = FixedClock { t = 1700 } { … }`:
+        // comma-separated bindings, the first outermost
+        // (r[impl lina.fx.with-discharge])
+        let mut binds: Vec<(Ident, Expr)> = vec![];
+        loop {
+            let name = self.require_ident();
+            self.expect(TokKind::Equal);
+            // like a loop head: `{` after the spec opens the body, never a literal
+            let spec = self.with_juxta(Juxta::Off, |p| p.struct_literals(false, Self::expr));
+            binds.push((name, spec));
+            if !self.eat(TokKind::Comma) {
+                break;
+            }
+        }
         if !self.at(TokKind::LeftBrace) {
+            let shown = binds
+                .last()
+                .map_or(String::new(), |(n, _)| n.lexeme.clone());
             self.error_here(Misdirection {
                 src: self.src(),
                 at: self.next_location().into(),
-                msg: format!("`with {} = <spec>` wants a `{{` body", name.lexeme),
+                msg: format!("`with {shown} = <spec>` wants a `{{` body"),
                 label: "the scoped region goes here".into(),
             });
             return self.poison_expr(start);
         }
+        let pacts: Vec<String> = binds
+            .iter()
+            .filter(|(n, _)| pact_fx::is_pact_name(&n.lexeme))
+            .map(|(n, _)| n.lexeme.clone())
+            .collect();
+        self.pact_fx_enter_with(pacts);
         let body = self.block();
-        match shared::Fx::named(&name.lexeme) {
-            Some(fx) if fx == shared::Fx::RNG || fx == shared::Fx::INFERENCE => {}
-            Some(_) => self.error(Misdirection {
-                src: self.src(),
-                at: name.location.into(),
-                msg: format!(
-                    "`with` can't install `{}` yet — only `rng` and `inference` have scoped state",
-                    name.lexeme
-                ),
-                label: "`with rng = …` or `with inference = …` are the working spellings".into(),
-            }),
-            None => self.error(Misdirection {
-                src: self.src(),
-                at: name.location.into(),
-                msg: format!(
-                    "`{}` isn't an effect — `needs`/`granting` write `doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`",
-                    name.lexeme
-                ),
-                label: "the effect the `with` installs".into(),
-            }),
+        self.pact_fx_leave();
+        let mut restores = false;
+        for (name, _) in &binds {
+            match shared::Fx::named(&name.lexeme) {
+                Some(fx) if fx == shared::Fx::RNG || fx == shared::Fx::INFERENCE => restores = true,
+                Some(_) => self.error(Misdirection {
+                    src: self.src(),
+                    at: name.location.into(),
+                    msg: format!(
+                        "`with` can't install `{}` yet — only `rng`, `inference` and pacts have scoped state",
+                        name.lexeme
+                    ),
+                    label: "`with rng = …`, `with inference = …` or `with Fs = …` are the working spellings".into(),
+                }),
+                None if pact_fx::is_pact_name(&name.lexeme) => {}
+                None => self.error(Misdirection {
+                    src: self.src(),
+                    at: name.location.into(),
+                    msg: format!(
+                        "`{}` isn't an effect — `with` installs `rng`, `inference`, or a pact handler (`Fs`)",
+                        name.lexeme
+                    ),
+                    label: "the effect the `with` installs".into(),
+                }),
+            }
         }
-        if let Some((at, exit)) = with_region_escape(&body) {
+        // a pact handler is a plain local, restored by scope on every exit:
+        // only a pushed fixture state can be skipped by a jump
+        if restores && let Some((at, exit)) = with_region_escape(&body) {
             self.error(Misdirection {
                 src: self.src(),
                 at: at.into(),
@@ -2221,7 +2257,15 @@ impl<'s> Parser<'s> {
                 label: format!("handle it inside, or restructure so the `{exit}` sits outside"),
             });
         }
-        self.with_desugar(&name.lexeme, spec, body, start)
+        let mut out = body;
+        for (name, spec) in binds.into_iter().rev() {
+            out = if pact_fx::is_pact_name(&name.lexeme) {
+                self.with_pact_desugar(&name, spec, out, start)
+            } else {
+                self.with_desugar(&name.lexeme, spec, out, start)
+            };
+        }
+        out
     }
 
     /// `{ __fx_<fx>_push(spec); let __with_N = body; __fx_<fx>_pop(); __with_N }`
@@ -2720,13 +2764,14 @@ impl<'s> Parser<'s> {
             return Some(vec![]);
         }
         self.bump(TokKind::LeftBrace);
-        let grants = self.list(TokKind::RightBrace, TokKind::is_ident, Self::require_ident);
+        let grants = self.list(TokKind::RightBrace, TokKind::is_ident, Self::fx_path);
+        // r[impl lina.fx.grant-pact] a pact name grants its handler
         for grant in &grants {
-            if shared::Fx::named(&grant.lexeme).is_none() {
+            if shared::Fx::named(&grant.lexeme).is_none() && !pact_fx::is_pact_name(&grant.lexeme) {
                 self.error(Expected {
                     src: self.src(),
                     at: grant.location.into(),
-                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`, `any`, `unaudited`)",
+                    what: "an effect name (`doc`, `net`, `rng`, `yield`, `io`, `time`, `inference`, `any`, `unaudited`) or a pact (`Clock`)",
                 });
             }
         }
@@ -4495,9 +4540,25 @@ impl<'s> Parser<'s> {
     fn ordinary_function_with(&mut self, prefix: Option<&str>, attrs: &mut Vec<Attribute>) -> Function {
         let start = self.next_start();
         let outer = std::mem::take(&mut self.param_prologue);
-        let (name, type_params, parameters, return_type) = self.function_sig(true, prefix);
+        let (name, mut type_params, mut parameters, return_type) = self.function_sig(true, prefix);
         let prologue = std::mem::replace(&mut self.param_prologue, outer);
+        // `needs { Fs, net }` may sit before or after `where`/`ensures`
+        // (r[impl lina.fx.fn-needs])
+        let mut needs = self.fn_needs_clause();
         let (wheres, ensures) = self.contract_clauses();
+        if needs.is_none() {
+            needs = self.fn_needs_clause();
+        }
+        let pacts = match &needs {
+            Some(names) => self.add_evidence(names, &mut type_params, &mut parameters),
+            None => vec![],
+        };
+        if let Some(names) = &needs {
+            attrs.push(Attribute {
+                name: Ident::new("needs", name.location),
+                args: names.iter().map(|n| n.lexeme.clone()).collect(),
+            });
+        }
         attrs.extend(self.tags());
         let body = if self.at(TokKind::LeftBrace) {
             let shown = match prefix {
@@ -4505,7 +4566,9 @@ impl<'s> Parser<'s> {
                 None => name.lexeme.clone(),
             };
             self.fn_names.push(shown);
+            self.pact_fx_enter_fn(pacts, needs.is_some());
             let body = self.block();
+            self.pact_fx_leave();
             self.fn_names.pop();
             body
         } else {
@@ -5435,6 +5498,9 @@ impl<'s> Parser<'s> {
             let mut parser = Parser::with_src_at(lexer.with_offset(offset), outer.src(), relocate);
             // nested f-strings would otherwise restart the depth guard
             parser.depth = outer.depth;
+            // a hole sees the handlers in scope: `f"{Clock::now()}"` inside
+            // a `needs { Clock }` fn (r[impl lina.fx.pact-effect])
+            parser.pact_fx = outer.pact_fx.clone();
             // r[impl lina.macro.hygiene]
             // a macro template's f-string names the template's own locals
             if let Some((_, mark)) = template {
@@ -7689,6 +7755,8 @@ impl<'s> Parser<'s> {
                 })
             })
         });
+        // r[impl lina.fx.pact-effect]
+        let (left, arguments) = self.pact_fx_call(left, arguments);
         self.new_expr(Call::new(left, arguments), start)
     }
 

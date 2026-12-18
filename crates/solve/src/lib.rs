@@ -56,6 +56,7 @@ mod lens;
 mod narrow_paths;
 mod load;
 pub mod packages;
+mod pact_fx;
 mod pact_params;
 mod resolutions;
 mod solver;
@@ -94,6 +95,7 @@ mod tests {
     mod solve_functions;
     mod solve_generics;
     mod solve_grades;
+    mod solve_pact_fx;
     mod solve_inferred;
     mod solve_match;
     mod solve_modules;

@@ -46,6 +46,10 @@ pub use codegen::*;
 mod dataflow;
 pub use dataflow::*;
 
+// r[impl lina.fx.mono]
+mod with_mono;
+pub use with_mono::{MonoReport, specialize_with};
+
 #[cfg(test)]
 mod tests {
     #[macro_use]
@@ -54,4 +58,5 @@ mod tests {
     mod bytecode;
     mod ir_tests;
     mod opt_tests;
+    mod with_mono_tests;
 }

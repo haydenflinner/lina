@@ -324,6 +324,16 @@ struct Pass<'a> {
     /// or ambient `Fx::ANY` when it declares none) -- and the spliced-in
     /// page's inferred set must fit the grant.
     grants: Vec<(Location, String, Fx)>,
+    /// `fn … needs { … }` signatures walked: `(fn dec, site, declared
+    /// bits, declared pacts)`. After the fixpoint each fn's inferred set
+    /// must fit its bits joined with its pacts' handler effects
+    /// (`lina.fx.fn-needs`).
+    fn_needs: Vec<(DecId, Location, Fx, Vec<String>)>,
+    /// Pact names a page-level `needs { … }` declares: `(site, pacts)`.
+    page_pacts: Vec<(Location, Vec<String>)>,
+    /// `use "…" granting { … }` sites with their pact names: `(site,
+    /// spelled name, granted pacts)` (`lina.fx.grant-pact`).
+    pact_grants: Vec<(Location, String, Vec<String>)>,
 
     /// Call sites walked under an enclosing loop: `(site, caller, callee
     /// Fns marked `@scans` — their collection walks are deliberate:
@@ -464,6 +474,8 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     // per file, in `asts` order: its `needs` decls and `granting` sites --
     // checked per page once the fixpoint has every caller's set
     let mut decl_fx: Vec<(Vec<(Location, Fx)>, Vec<(Location, String, Fx)>)> = Vec::new();
+    // per file, in `asts` order: its pact-effect declarations (`pact_fx`)
+    let mut pact_decls: Vec<crate::pact_fx::PactDecls> = Vec::new();
     // the quadratic lint's raw material: call sites under an enclosing
     // loop, callers holding their own loops (the `iterates` seeds), the
     // param positions each caller's loops scan, and every call's arg
@@ -513,6 +525,9 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             pact_members: solver.pact_members.values().copied().collect(),
             needs: Vec::new(),
             grants: Vec::new(),
+            fn_needs: Vec::new(),
+            page_pacts: Vec::new(),
+            pact_grants: Vec::new(),
             loop_calls: Vec::new(),
             own_loops: FxHashSet::default(),
             param_pos: FxHashMap::default(),
@@ -555,6 +570,11 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             std::mem::take(&mut pass.needs),
             std::mem::take(&mut pass.grants),
         ));
+        pact_decls.push(crate::pact_fx::PactDecls {
+            fn_needs: std::mem::take(&mut pass.fn_needs),
+            page_pacts: std::mem::take(&mut pass.page_pacts),
+            grants: std::mem::take(&mut pass.pact_grants),
+        });
         for (caller, fx) in pass.own_fx {
             if let Caller::Fn(d) = caller {
                 *fn_fx.entry(d).or_insert(Fx::empty()) |= fx;
@@ -986,6 +1006,8 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     // this solve's own fns, for the grant check below: `fn_effects` may
     // still hold decs an earlier solve of the same session minted
     let solved_fns: Vec<(DecId, Fx)> = fn_fx.iter().map(|(d, fx)| (*d, *fx)).collect();
+    // r[impl lina.fx.fn-needs] r[impl lina.fx.pact-effect]
+    crate::pact_fx::check_fn_needs(solver, &fn_fx, &pact_decls, &mut errors);
     for (caller, fx) in fn_fx {
         solver.fn_effects.insert(caller, fx);
     }
@@ -1045,6 +1067,8 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         // for) -- still narrower than `unknown()`, which also carries
         // UNAUDITED.
         let (needs, grants) = &decl_fx[i];
+        // r[impl lina.fx.grant-pact]
+        crate::pact_fx::check_pact_grants(solver, &pact_decls[i], &page_of, &mut errors);
         let mut authority: FxHashMap<&str, (Location, Fx)> = FxHashMap::default();
         for (site, declared) in needs {
             let page = page_of(site.span.start);
@@ -1085,6 +1109,10 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
                     .into(),
                 );
             }
+            // r[impl lina.fx.grant-pact] a granted pact hands down its
+            // handlers' effects with it
+            let granted =
+                &(*granted | crate::pact_fx::granted_allowance(solver, &pact_decls[i], site));
             // r[impl lina.use.page.grant-check] -- the spliced-in page's own
             // top-level set must fit what its `use` granted. Lookup by the
             // spelled name first (`kit@latest` marks land verbatim), then the
@@ -2149,6 +2177,7 @@ impl<'a> Pass<'a> {
                 // the page's declared authority -- checked against its inferred
                 // set after the fixpoint (`mimas.fx.needs`)
                 self.needs.push((stmt.location(), needs.needs_fx()));
+                self.page_pacts.push((stmt.location(), needs.needs_pacts()));
             }
             StmtKind::Expr(e) => {
                 // a `@must_use` native's or user fn's result dropped on the
@@ -2189,8 +2218,31 @@ impl<'a> Pass<'a> {
                 if let Some(fx) = host.grants_fx() {
                     self.grants.push((item.location(), host.name.clone(), fx));
                 }
+                if let Some(pacts) = host.grants_pacts() {
+                    self.pact_grants
+                        .push((item.location(), host.name.clone(), pacts));
+                }
             }
             ItemKind::Function(f) => {
+                // r[impl lina.fx.fn-needs] the signature's `needs { … }`
+                if let Some(attr) = item.attrs().iter().find(|a| a.name.lexeme == "needs")
+                    && let Some(&d) = self
+                        .dec_by_site
+                        .get(&(f.name.location.file_id, f.name.location.span.start))
+                {
+                    let bits = attr
+                        .args
+                        .iter()
+                        .filter_map(|n| Fx::named(n))
+                        .fold(Fx::empty(), |acc, fx| acc | fx);
+                    let pacts = attr
+                        .args
+                        .iter()
+                        .filter(|n| parse::pact_fx::is_pact_name(n))
+                        .cloned()
+                        .collect();
+                    self.fn_needs.push((d, f.name.location, bits, pacts));
+                }
                 if item.attrs().iter().any(|a| a.name.lexeme == "scans")
                     && let Some(&d) = self
                         .dec_by_site

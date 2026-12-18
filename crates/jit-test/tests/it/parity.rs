@@ -502,3 +502,34 @@ let TEST_VALUE = joined * 10000 + empty * 1000 + total * 10 + picked;
     );
     assert_eq!(interpreted, run(source, Some(j.bodies())));
 }
+
+// A static `with` handler specializes its callees to direct calls
+// (`compile::specialize_with`); the JIT runs the specialized bodies and
+// must return what the interpreter returns.
+// r[verify lina.fx.mono]
+#[test]
+fn typed_effects_with_parity() {
+    let source = "pact Clock { fn now(self) -> int }
+struct Fixed { t: int }
+impl Clock for Fixed { fn now(self) -> int { self.t } }
+struct Wall { t: int }
+impl Clock for Wall { fn now(self) -> int { self.t * 2 } }
+fn stamp() -> int needs { Clock } { Clock::now() }
+fn twice() -> int needs { Clock } { stamp() + stamp() }
+fn sum(n: int) -> int needs { Clock } {
+    let s = 0;
+    for i in 0..n { s += stamp() + i; }
+    s
+}
+let a = with Clock = (Fixed { t = 3 }) { twice() + sum(10) };
+let b = with Clock = (Wall { t = 3 }) { twice() + sum(10) };
+let TEST_VALUE = [a, b];";
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(
+        plain.0,
+        Some(Captured::Array(vec![Captured::Int(81), Captured::Int(117)]))
+    );
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}

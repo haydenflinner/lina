@@ -31,6 +31,17 @@ impl Needs {
             .filter_map(|n| Fx::named(&n.lexeme))
             .fold(Fx::empty(), |acc, fx| acc | fx)
     }
+
+    /// The pact effects the declaration names (`Fs`, `std::io::Fs`), in
+    /// source order: the page's authority over handlers.
+    // r[impl lina.fx.grant-pact]
+    pub fn needs_pacts(&self) -> Vec<String> {
+        self.names
+            .iter()
+            .filter(|n| crate::parser::pact_fx::is_pact_name(&n.lexeme))
+            .map(|n| n.lexeme.clone())
+            .collect()
+    }
 }
 
 impl From<Needs> for StmtKind {

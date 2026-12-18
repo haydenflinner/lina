@@ -2053,6 +2053,53 @@ pub struct NeedsExceeded {
     pub missing: String,
 }
 
+/// A fn's inferred built-in effects escape its own `needs { … }`.
+// r[impl lina.fx.fn-needs]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{name}` does {missing} beyond its declared `needs {declared}`")]
+#[diagnostic(help(
+    "name the effect in the fn's `needs`, name a pact whose handlers do it, or take the call out"
+))]
+pub struct FnNeedsExceeded {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("`{name}` declares {declared} here")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub declared: String,
+    pub missing: String,
+}
+
+/// A spliced-in page has a fn that needs a pact its `use` did not grant.
+// r[impl lina.fx.grant-pact]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{name}` needs pact `{pact}` in `{fn_name}`, but the `use` grants only {granted}")]
+#[diagnostic(help("add the pact to the `granting {{ … }}` clause, or keep the kit off that pact"))]
+pub struct PactGrantDenied {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("the grant is written here")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub fn_name: String,
+    pub pact: String,
+    pub granted: String,
+}
+
+/// A `granting` clause hands down a pact the including page does not hold.
+// r[impl lina.fx.grant-pact]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`use \"{name}\"` grants pact `{pact}`, which this page's `needs` does not name")]
+#[diagnostic(help("grants narrow, never widen: name the pact in the page's `needs` first"))]
+pub struct PactGrantExceeded {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("grants `{pact}` here")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub pact: String,
+}
+
 /// A `granting` clause asks for more than the page that wrote it holds.
 #[derive(Error, Debug, Diagnostic)]
 #[error("`use \"{name}\" granting {granted}` exceeds this page's own authority {authority}")]
