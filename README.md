@@ -4,24 +4,22 @@
 
 # Lina
 
-**Lina — a flexible, statically typed scripting language for Rust and Vannevar Memex.**
+**A flexible, statically typed scripting language for Rust and Vannevar Memex.**
 
 [![built with Rust](https://img.shields.io/badge/built_with-Rust-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![license](https://img.shields.io/badge/license-MIT_OR_Apache--2.0-8E9BFF?style=flat-square)](#license)
 [![tests](https://img.shields.io/badge/tests-1%2C900%2B_passing-5BD6B0?style=flat-square)](https://github.com/haydenflinner/lina)
 
 [**Vannevar Memex**](https://vannevar.tech) ·
-[Upstream Mimas docs](https://mim.as/introduction/tour.html) ·
-[Benchmarks](https://mim.as/introduction/benchmarks.html) ·
-[Reference](https://mim.as/reference.html)
+[Tour](book/src/introduction/tour.md) ·
+[Benchmarks](book/src/introduction/benchmarks.md) ·
+[Reference](book/src/reference.md)
 
 </div>
 
 ---
 
-> **Lina** is named for [Caroline Lucretia "Lina" Herschel](https://en.wikipedia.org/wiki/Caroline_Herschel) (1750–1848), the pioneering astronomer and sister of William Herschel, who discovered Saturn's moon Mimas. Lina began as a fork of [Mimas](https://github.com/imlazyeye/mimas) ([mim.as](https://mim.as)) by Gabe Weiner (MIT / Apache-2.0), whose clean Rust-shaped core, type checker, and VM gave Lina its foundation before growing into its own language.
-
-Lina is a statically typed, embeddable scripting language for Rust and Vannevar Memex. It carries over much of Rust's syntax and ergonomics, reshaping the rest to deliver what a scripting layer is good for: fast iteration, quick compile times, and runtime flexibility -- without trading away the safety that keeps you out of the debugger.
+Lina is a statically typed scripting language. You embed it in a Rust program, and Vannevar Memex runs it in its pages. Lina keeps much of Rust's syntax and feel. It changes the rest to suit a scripting layer: you iterate fast, compiles are quick, and the runtime stays flexible. You keep the type safety that catches mistakes before the script runs.
 
 ```rust
 enum Shape {
@@ -30,7 +28,7 @@ enum Shape {
 }
 
 fn area(shape: Shape) -> float {
-    match shape {                          // exhaustive -- miss a variant and it won't compile
+    match shape {                          // exhaustive: a missing variant fails to compile
         Shape::Circle(r) => r * r * std::math::PI,
         Shape::Rect(w, h) => w * h,
     }
@@ -42,74 +40,20 @@ for s in shapes { total += area(s); }
 print(f"area of {shapes.len()} shapes: {total}");
 ```
 
-## This fork
-
-This tree is a permanently separate fork of [Mimas](https://github.com/imlazyeye/mimas), developed at [haydenflinner/lina](https://github.com/haydenflinner/lina). Upstream fixes are cherry-picked in (e.g. `00681ea`), but the changes below are deliberate, ours, and not bound for upstream. Everything listed is verified against the code; paths are under `crates/`.
-
-### Language syntax & semantics
-
-| Area | Ours | Upstream |
-| --- | --- | --- |
-| Units of measure | Quantity literals `25kW`, `0.14usd/kWh`, `90deg` + compile-time dimensional analysis (`shared/src/units.rs`, `solve/src/dims.rs`); unit names work as annotations (`fn cost(e: kWh) -> usd`, `Interval<kW>`) and `pct`/`bp`/`prob`/`logit` are dimensionless intent scales | numbers are plain `int`/`float` |
-| `±` intervals | `x ± d` / `x ± d%` desugar to `Interval::within`/`Interval::pm` (`parse/src/parser.rs`, `library/src/std_lib/interval.rs`) | not present |
-| `%` / `mod` | spacing tells them apart: `50%` (glued) is postfix percent (`0.5`), `a % b` (spaced) is infix modulo, same as `a mod b`; `x %=` still means `x = x % 2`. indexes are ints, so `index / index` floats like `int / int`; `a ÷ b` is the rich quotient — the tuple `(a ~/ b, a % b)`, destructure `let (q, r) = a ÷ b` | `%` is infix modulo; `//` is floor division |
-| `|>` | Removed — method chains (`x.f(a)`) are the one spelling for pipelines | `x |> f(a)` ≡ `f(x, a)` |
-| `xor` / names | xor spells `⊕`/`⊻`/`xor`; `^` and `-` join identifiers, so `x^2` and `foo-bar` are single names (`parse/src/lex/lexer.rs`) | `^` is an operator; `-` is always minus |
-| `table {}` / `query {}` | Literal dataframes and PRQL-style query blocks with `$expr` splices (`parse/src/parser.rs`, `solve/src/traits/query.rs`); the checker tracks column→type schemas (`solve/src/frames.rs`) | not present |
-| `use` | `use "page-name";` is a host-resolved include (`Use::Host`, `parse/src/item/item_kinds/use.rs`); `name@<64-hex>` pins, `name@latest` follows, `granting {…}` caps effects | `use` takes `a::b::{…}` paths only |
-| `name_(…)` patterns | `FIELD_(X, Y)` binds `FIELD_X`, `FIELD_Y` in every pattern position (`parse/src/parser.rs`) | not present |
-| `const` | Takes irrefutable patterns: `const (A, B) = (1, 2)` (`parse/src/item/item_kinds/const.rs`) | `const` binds a single name |
-| Generics | `fn map<T, U>(…)`, `struct Pair<A, B>`, generic enums/impls; `Ty::Param` (`shared/src/ty.rs`) | monomorphic declarations |
-| `expr?` demote | `T!` → `T?`: a raised error reads back as `null` (`parse/src/expr/expr_kinds/demote.rs`) | `?` applies to options only |
-| Tests | `@test` / `tests`/`check` items are syntax (`@attr` tokens, `parse/src/item/item_kinds/tests.rs`) | not present |
-| Globals | Top-level `let`s are globals any `fn` can read/write via the entry frame (`LoadEntry`/`StoreEntry`) | top-level `let` is invisible inside `fn`s |
-| Docstrings | `"""…"""` in statement position is captured for tooling (`parse/src/lex/lexer.rs`) | not present |
-| Macros | `macro twice($e:expr) { $e * 2 }` then `twice!(21)`: `macro_rules!`-style patterns with `$( … ),*` repeats, expanded by the parser before checking, hygienic for template locals (`parse/src/parser/macros.rs`) | not present |
-| Invertible fns | `iso`/`lens`/`un`/`under`/`at` (Uiua-style `un`/`under`); `under`/`at` lower in codegen (`library/src/std_lib/iso.rs`, `api/src/lib.rs` `Intrinsic`) | not present |
-
-### Host integration & embedding
-
-| Area | Ours | Upstream |
-| --- | --- | --- |
-| Native metadata | `#[native]`/`#[lina]` submit `NativeMeta` via `inventory`: doc + `param_names` + `param_dims` on `ApiFunction`/`ApiMethod` (`api/src/records.rs`, `macros/src/lib.rs`) | `doc` only |
-| Axes and directions | `50.0px↑`, `x↓`, `5usd@in`: a direction after the value claims a sign convention on its axis; `px↕`/`wpx↑`/`usd@flow` in types; `axis flow (out, in);`; `+ - < ==` need agreeing axes, `* /` xor them (`shared/src/units.rs` `AXIS0`, `solve/src/dims.rs`) | not present |
-| Math spellings | `≠ ≤ ≥ ¬ ∧ ∨ ∈ ∉`; prefix reductions `∑ ∏ ⨅ ⨆`; `a ⋅ b`; a list against a scalar is a mask; `xs[idxs]` gathers (`parser.rs` `unary`, `library/src/methods/array.rs`) | not present |
-| Units at the boundary | `#[lina_dim("s")]` field attr and `Px`/`Secs`/`Hz` wrapper types put dims on native signatures (`macros/src/derive.rs`, `vm/src/units.rs`) | not present |
-| Cooperative frames | Natives can `yield_frame`-pause the VM; host pumps via `Vm::debug_step`, caps work via `set_op_budget` (`vm/src/vm.rs`) | `Vm::run` to completion |
-| Snapshots | `Vm::snapshot`/`restore` clone the whole paused heap to host memory (`vm/src/snapshot.rs`) | not present |
-| Hot reload | `Vm::rebind` carries a snapshot into an edited program, matching state by name (`vm/src/rebind.rs`) | not present |
-| Host → script calls | `call_fn`, `call_method_on_first_instance[_inspect]` invoke fns/methods from outside (`vm/src/vm.rs`) | `run` only |
-| Inspection | `Inspect` views incl. `Inspect::Table` (DataFrame flattened for hosts) (`vm/src/val.rs`) | not present |
-| Output plumbing | `print`/`warn` route through `Out`/`Prints`/`DebugInfo` fixtures to host sinks, not stdout (`library/src/prelude.rs`, `vm/src/fixtures.rs`) | `print` is `println!` |
-| Test runner | `Vm::run_tests` executes `@test`/`check` items for the host (`vm/src/vm.rs`) | not present |
-| Tooling maps | `Resolutions::node_dims`/`want_dims` expose each expr's computed/demanded dim to editors (`solve/src/resolutions.rs`) | not present |
-| Data values | `DataFrame`/`PlExpr` are first-class `Val`s behind the `dataframe` feature (`vm/`, `library/src/std_lib/dataframe.rs`) | not present |
-
-### Other divergences
-
-| Area | Ours | Upstream |
-| --- | --- | --- |
-| `hash` crate | Unison-style content-addressed code: scoped alpha-renamed hashing, SCC groups, link-by-hash loader, cross-page `use "…"` edges (`crates/hash/`) | no such crate |
-| Stdlib surface | Adds `std::polars` (dataframes), `std::interval`, `std::iso`, `std::darkly`, `std::debug`, parquet/xlsx I/O (`library/src/std_lib/`) | `std::{fs, math, parse, process, sys}` |
-| Deps | `polars` pinned to a git fork (`haydenflinner/polars` rev `c90a33e`); `dataframe`/`darkly`/`xlsx`/`parquet` features are default-on (`library/Cargo.toml`) | no polars dep |
-| Check-time literals | Literal args validated at compile time: `5kg.to("parsecs")`, bad regex in `str.find` fail the check (`solve/src/errors.rs` `BadLiteralArg`) | runtime errors |
-| RNG | One seeded `Rng` stream behind every random native (`library/src/methods/rng.rs`) | unseeded per-call |
-| Diagnostics | Dim mismatches name the written unit: `2px + 5ft` says `length (ft)`, not `length (m)` (`shared/src/units.rs` `describe_unit`) | n/a (no dims) |
-
 ## What you get
 
 | | |
 | --- | --- |
-| 🪶 **Flexible** | Inference writes your types, compiles stay fast, and errors point toward the fix instead of just turning you away. Garbage collected -- no borrow checker, no lifetimes. |
-| 🛡️ **Typed** | Static typing with inference, user-defined types, exhaustive [pattern matching](https://mim.as/reference/control-flow/match.html), and `T?` option safety so an unexpected `null` can't reach you. |
-| 🧩 **Extendable** | Share Rust types and functions with the `#[lina]` macro -- they're type-checked just like native ones. |
-| ✅ **Robust** | Every panic is treated as a bug, top to bottom. Over **1,900 tests** (the tests are tested, via [cargo mutants](https://mutants.rs)), with clear diagnostics powered by [miette](https://github.com/zkat/miette). |
+| Flexible | Inference writes your types, and compiles stay fast. Error messages point toward the fix. Lina has garbage collection, so there is no borrow checker and there are no lifetimes. |
+| Typed | Static types with inference, user-defined types, exhaustive [pattern matching](book/src/reference/control-flow/match.md), and `T?` options, so an unexpected `null` cannot reach you. |
+| Extendable | The `#[lina]` macro shares Rust types and functions with scripts. The checker types them like any other Lina code. |
+| Robust | Lina treats every panic as a bug. It has over 1,900 tests, and [cargo mutants](https://mutants.rs) tests the tests. [miette](https://github.com/zkat/miette) renders the diagnostics. |
 
-Read the [full tour](https://mim.as/introduction/tour.html) for a quick pass over the whole language.
+The [tour](book/src/introduction/tour.md) covers the whole language in one quick pass.
 
 ## Quick start
 
-**At the command line** -- mirroring cargo, with `check`, `build`, and `run`:
+At the command line, `lina` works like cargo, with `check`, `build` and `run`:
 
 ```sh
 cargo install --path crates/cli
@@ -120,7 +64,7 @@ lina run my_project        # runs the project's main.lina
 lina my_project            # running with no subcommand defaults to `run`
 ```
 
-**Embedded in a Rust project** -- add `lina` and compile a script in two lines:
+In a Rust project, add the `lina` crate. Two lines compile and run a script:
 
 ```rust
 const SOURCE: &str = include_str!("my_script.lina");
@@ -129,7 +73,7 @@ let mut vm = lina::compile_source(SOURCE).unwrap();
 let _ = vm.run();
 ```
 
-Sharing your own Rust types is one attribute away:
+One attribute shares a Rust type with your scripts:
 
 ```rust
 #[lina]
@@ -146,46 +90,113 @@ let user = User("lina");
 user.greet(); // -> Hello, lina!
 ```
 
-The original embedding guide lives at [Extension with Rust](https://mim.as/extension-with-rust.html).
+The embedding guide is [Extension with Rust](book/src/extension-with-rust.md).
 
 ## Performance
 
-Lina compiles `.lina` source to bytecode for a register-based VM with a lifetime-safe ([gc-arena](https://github.com/kyren/gc-arena)) heap. It outpaces the other pure Rust languages in most tests and is within shooting range of Luau, a mature C++ runtime. See the [full benchmarks](https://mim.as/introduction/benchmarks.html) for the methodology and numbers.
+Lina compiles `.lina` source to bytecode for a register-based VM. The heap uses [gc-arena](https://github.com/kyren/gc-arena), which keeps it lifetime-safe. In most tests Lina is faster than the other pure Rust languages, and it comes close to Luau, a mature C++ runtime. The [benchmarks](book/src/introduction/benchmarks.md) page gives the method and the numbers.
 
-The compiler is quick too: the whole pipeline (parse, type-check, lower, emit bytecode) runs at roughly **500,000 lines per second**, so for scripts there's effectively no compile step you'd notice.
+The compiler is fast too. The whole pipeline (parse, type-check, lower, emit bytecode) runs at about 500,000 lines per second. For a script, you will not notice a compile step.
+
+## Language features
+
+Each row names the source that implements it. Paths are under `crates/`. [`docs/features.md`](docs/features.md) has a longer log of additions, newest first.
+
+### Syntax and semantics
+
+| Feature | What it does |
+| --- | --- |
+| Units of measure | Quantity literals such as `25kW`, `0.14usd/kWh` and `90deg`, with dimensional analysis at compile time. Unit names work as types: `fn cost(e: kWh) -> usd`, `Interval<kW>`. `pct`, `bp`, `prob` and `logit` are dimensionless scales that state intent. (`shared/src/units.rs`, `solve/src/dims.rs`) |
+| Axes and directions | In `50.0px↑`, `x↓` and `5usd@in`, a direction after the value sets a sign convention on its axis. Types can carry one too: `px↕`, `wpx↑`, `usd@flow`. `axis flow (out, in);` declares an axis. `+ - < ==` need matching axes, and `* /` xor them. (`shared/src/units.rs` `AXIS0`, `solve/src/dims.rs`) |
+| `±` intervals | `x ± d` and `x ± d%` desugar to `Interval::within` and `Interval::pm`. (`parse/src/parser.rs`, `library/src/std_lib/interval.rs`) |
+| `%` and `mod` | Spacing tells them apart. A glued `50%` is a postfix percent (`0.5`). A spaced `a % b` is modulo, the same as `a mod b`, and `x %= 2` means `x = x % 2`. Use `int / int` for a float. The compiler rejects `index / index`. Use `a ÷ b` for the quotient and `quot_rem(a, b)` for the pair `(quotient, remainder)`. |
+| Pipelines | A method chain (`x.f(a)`) is the one way to write a pipeline. Lina has no `\|>` operator. |
+| `xor` and names | xor is `⊕`, `⊻` or `xor`. `^` and `-` can be part of a name, so `x^2` and `foo-bar` are single identifiers. (`parse/src/lex/lexer.rs`) |
+| Math spellings | `≠ ≤ ≥ ¬ ∧ ∨ ∈ ∉`, the prefix reductions `∑ ∏ ⨅ ⨆`, and `a ⋅ b`. A list against a scalar is a mask, and `xs[idxs]` gathers. (`parse/src/parser.rs` `unary`, `library/src/methods/array.rs`) |
+| `table {}` and `query {}` | Literal dataframes, and PRQL-style query blocks with `$expr` splices. The checker tracks the type of each column. (`parse/src/parser.rs`, `solve/src/traits/query.rs`, `solve/src/frames.rs`) |
+| `use` | `use "page-name";` is an include that the host resolves (`Use::Host`). `name@<64-hex>` pins one version, and `name@latest` follows the newest. `granting {…}` limits the effects of the include. (`parse/src/item/item_kinds/use.rs`) |
+| `name_(…)` patterns | `FIELD_(X, Y)` binds `FIELD_X` and `FIELD_Y` in every pattern position. (`parse/src/parser.rs`) |
+| `const` patterns | `const` takes irrefutable patterns: `const (A, B) = (1, 2)`. (`parse/src/item/item_kinds/const.rs`) |
+| Generics | `fn map<T, U>(…)`, `struct Pair<A, B>`, and generic enums and impls. (`shared/src/ty.rs` `Ty::Param`) |
+| `expr?` | Works on a `T?` and on a `T!`. It gives the value, or it returns early from the function with the `null` or the raised error. (`parse/src/expr/expr_kinds/propagate.rs`) |
+| Tests | `@test`, `tests` and `check` items are part of the syntax. (`parse/src/item/item_kinds/tests.rs`) |
+| Globals | A top-level `let` is a global. Any `fn` can read and write it through the entry frame (`LoadEntry`, `StoreEntry`). |
+| Docstrings | The lexer keeps a `"""…"""` string in statement position for tools. (`parse/src/lex/lexer.rs`) |
+| Macros | Write `macro twice($e:expr) { $e * 2 }`, then call `twice!(21)`. Patterns follow `macro_rules!`, with `$( … ),*` repeats. The parser expands macros before the type check, and template locals are hygienic. (`parse/src/parser/macros.rs`) |
+| Invertible functions | `iso`, `lens`, `un`, `under` and `at`. `un` and `under` work as in Uiua. Codegen lowers `under` and `at`. (`library/src/std_lib/iso.rs`, `api/src/lib.rs` `Intrinsic`) |
+
+### Host integration and embedding
+
+| Feature | What it does |
+| --- | --- |
+| Native metadata | `#[native]` and `#[lina]` submit `NativeMeta` through `inventory`: the doc, `param_names` and `param_dims` on `ApiFunction` and `ApiMethod`. (`api/src/records.rs`, `macros/src/lib.rs`) |
+| Units at the boundary | The `#[lina_dim("s")]` field attribute and the `Px`, `Secs` and `Hz` wrapper types put dimensions on native signatures. (`macros/src/derive.rs`, `vm/src/units.rs`) |
+| Cooperative frames | A native can pause the VM with `yield_frame`. The host steps the VM with `Vm::debug_step` and limits its work with `set_op_budget`. (`vm/src/vm.rs`) |
+| Snapshots | `Vm::snapshot` and `Vm::restore` copy the whole paused heap to host memory. (`vm/src/snapshot.rs`) |
+| Hot reload | `Vm::rebind` carries a snapshot into an edited program and matches state by name. (`vm/src/rebind.rs`) |
+| Host calls into scripts | `call_fn` and `call_method_on_first_instance[_inspect]` call script functions and methods from the host. (`vm/src/vm.rs`) |
+| Inspection | `Inspect` gives the host views of values. `Inspect::Table` flattens a DataFrame. (`vm/src/val.rs`) |
+| Output | `print` and `warn` go through the `Out`, `Prints` and `DebugInfo` fixtures to host sinks, not to stdout. (`library/src/prelude.rs`, `vm/src/fixtures.rs`) |
+| Test runner | `Vm::run_tests` runs the `@test` and `check` items for the host. (`vm/src/vm.rs`) |
+| Editor maps | `Resolutions::node_dims` and `want_dims` tell an editor the computed and the expected dimension of each expression. (`solve/src/resolutions.rs`) |
+| Data values | `DataFrame` and `PlExpr` are first-class `Val`s behind the `dataframe` feature. (`vm/`, `library/src/std_lib/dataframe.rs`) |
+
+### Library and checks
+
+| Feature | What it does |
+| --- | --- |
+| Content-addressed code | The `hash` crate hashes code in the style of Unison: scoped alpha-renamed hashing, SCC groups, a loader that links by hash, and `use "…"` edges across pages. (`hash/`) |
+| Standard library | Modules include `std::polars` (dataframes), `std::darkly`, `std::debug`, `std::tensor`, `std::ecs`, `std::http`, `std::sqlite`, `std::json`, `std::regex`, `std::fs` and `std::process`, plus intervals, invertible functions, and parquet and xlsx I/O. (`library/src/std_lib/`) Parts of the library are written in Lina. (`library/src/*.lina`) |
+| Dependencies | `polars` comes from a git fork (`haydenflinner/polars`, rev `d4c600d`). The `dataframe`, `darkly`, `xlsx`, `parquet`, `tensor`, `http`, `sqlite` and `archive` features are on by default. (`library/Cargo.toml`) |
+| Compile-time literals | The checker validates literal arguments. `5kg.to("parsecs")` and a bad regex in `str.find` fail the check. (`solve/src/errors.rs` `BadLiteralArg`) |
+| RNG | One seeded `Rng` stream feeds every random native. (`library/src/methods/rng.rs`) |
+| Diagnostics | A dimension error names the unit you wrote: `2px + 5ft` reports `length (ft)`, not `length (m)`. (`shared/src/units.rs` `describe_unit`) |
 
 ## Examples
 
-Runnable projects live in [`examples/`](examples):
+The runnable projects are in [`examples/`](examples):
 
-- [`extension`](examples/extension) -- sharing Rust structs, enums, methods, and fallible functions with a script via `#[lina]`.
-- [`game-loop`](examples/game-loop) -- driving a script from a host game loop, using fixtures and `FreezeCell` to safely hand Lina a `&mut` to host state.
-- [`bevy`](examples/bevy), a breakout game on the `bevy` feature, which runs `.lina` scripts as hot-reloaded Bevy assets with typed access to reflected components, resources, and messages. See the [Bevy guide](https://mim.as/extension/bevy.html), and run it with `cargo run --manifest-path examples/bevy/Cargo.toml`.
+- [`extension`](examples/extension) shares Rust structs, enums, methods and fallible functions with a script through `#[lina]`.
+- [`game-loop`](examples/game-loop) drives a script from a host game loop. It uses fixtures and `FreezeCell` to give Lina a safe `&mut` to host state.
+- [`bevy`](examples/bevy) is a breakout game on the `bevy` feature. It runs `.lina` scripts as hot-reloaded Bevy assets, with typed access to reflected components, resources and messages. Run it with `cargo run --manifest-path examples/bevy/Cargo.toml`. The [Bevy guide](book/src/extension/bevy.md) has the details.
 
 ## Editor support
 
-A language server, `lina-lsp`, gives any LSP-capable editor diagnostics, hover, go to definition, references, rename, outlines, and inlay hints. It only knows the standard library for now, so it doesn't yet work for scripts that use types or functions from a Rust host. See the [Language Server](https://mim.as/introduction/lsp.html) page for setup and limitations.
+The `lina-lsp` language server gives any LSP editor diagnostics, hover, go to definition, references, rename, outlines and inlay hints. For now it knows only the standard library. It does not yet work for scripts that use types or functions from a Rust host. The [language server](book/src/introduction/lsp.md) page covers setup and limits.
 
-A VS Code extension lives in [`tools/vscode`](tools/vscode) -- syntax highlighting, snippets, and language configuration for `.lina` files, plus the language server when `lina-lsp` is installed. Build it with `vsce package` and install the `.vsix`. The TextMate grammar it uses ([`tools/highlighter`](tools/highlighter)) is written in Lina, and is the same one that colors the docs.
-
-## Status
-
-Lina is early in development. It compiles, type-checks, and runs end-to-end, but nothing is promised to be stable yet. Expect sharp edges, expect things to move, and feel most welcome to [contribute](./CONTRIBUTING.md).
+[`tools/vscode`](tools/vscode) holds a VS Code extension. It gives `.lina` files syntax highlighting, snippets and language configuration, and it starts the language server when `lina-lsp` is installed. Build it with `vsce package` and install the `.vsix`. Its TextMate grammar comes from [`tools/highlighter`](tools/highlighter), which is written in Lina. The same grammar colors the docs.
 
 ## How it's built
 
-A single pipeline turns source into a running program, split across a handful of crates in [`crates/`](crates):
+One pipeline turns source into a running program. Each stage is a crate in [`crates/`](crates):
 
 ```
 .lina -> parse -> solve (type check) -> compile (lower + bytecode) -> vm (register VM)
 ```
 
-`shared` carries the common vocabulary, `api` and `macros` back the `#[lina]` embedding surface, `library` is the standard library, and `cli` is the `lina` binary.
+- `shared` holds the types that all stages use.
+- `api` and `macros` implement the `#[lina]` embedding surface.
+- `library` is the standard library, and `cli` builds the `lina` binary.
+- `lina` is the crate that Rust hosts depend on.
+- `lsp` is the language server, and `bevy` is the Bevy plugin.
+- `hash` gives each item a content address.
+- `jit` is a Cranelift JIT tier for the bytecode. `bcgen` specializes the interpreter for each bytecode body.
+- `wasmgen` emits wasm for the chunks it supports. `plgen` emits pliron LLVM-dialect IR, and `natrt` and `plwasm` are its native and wasm runtimes.
+- `rsgen` emits a Rust crate with no dependencies from the protocol subset of Lina.
+- `cpp` parses a subset of C++ with tree-sitter and emits Lina source.
+
+## Status
+
+Lina is early in development. It compiles, type-checks and runs end to end, but nothing is stable yet. Expect sharp edges and expect things to move. You are welcome to [contribute](./CONTRIBUTING.md).
+
+## Name and origin
+
+Lina is named for [Caroline Lucretia "Lina" Herschel](https://en.wikipedia.org/wiki/Caroline_Herschel) (1750-1848). She was an astronomer and the sister of William Herschel, who discovered Saturn's moon Mimas.
+
+Lina started as a fork of [Mimas](https://github.com/imlazyeye/mimas) ([mim.as](https://mim.as)) by Gabe Weiner. Mimas gave Lina its Rust-shaped core, its type checker and its VM. Lina is now a separate language, developed at [haydenflinner/lina](https://github.com/haydenflinner/lina). It still takes upstream fixes when they apply. The book in [`book/`](book) and some crate descriptions still use the Mimas name and text.
 
 ## License
 
-Dual licensed under your choice of [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
+Dual licensed under your choice of [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). Both licenses came with the Mimas code, and the MIT file keeps Gabe Weiner's copyright notice.
 
-Built on the shoulders of [gc-arena](https://github.com/kyren/gc-arena), [miette](https://github.com/zkat/miette), and [chompy](https://github.com/imlazyeye/chompy); the `gc-arena` singleton and freeze patterns are adapted from [fabricator](https://github.com/kyren/fabricator).
-</content>
-</invoke>
+Lina builds on [gc-arena](https://github.com/kyren/gc-arena), [miette](https://github.com/zkat/miette) and [chompy](https://github.com/imlazyeye/chompy). The `gc-arena` singleton and freeze patterns are adapted from [fabricator](https://github.com/kyren/fabricator).
