@@ -262,10 +262,10 @@ test_ty!(
          fn pair(self) -> (W, int) { (self, self.n) }
      }
      let w = W { n = 0 };",
-    "Game::tick(w, 0.1).n" => Int,
-    "{ let v = W { n = 1 }; v = Game::tick(v, 0.1); v.n }" => Int,
-    "(Game::spawn(w) ?? w).n" => Int,
-    "Game::pair(w).0.n" => Int,
+    "Game::tick(w, 0.1).n" => crate::components::Ty::Int,
+    "{ let v = W { n = 1 }; v = Game::tick(v, 0.1); v.n }" => crate::components::Ty::Int,
+    "(Game::spawn(w) ?? w).n" => crate::components::Ty::Int,
+    "Game::pair(w).0.n" => crate::components::Ty::Int,
 );
 // a pact-typed receiver is some implementer: `Self` stays the pact
 // r[verify lina.pact.member-self]

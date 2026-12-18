@@ -2678,17 +2678,39 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             let pact_name = pact.lexeme.clone();
             let at = location;
             let recv = Ident::new("__pact_recv", at);
-            let bind = Stmt::new(
+            // a receiver that is not a name binds first, unannotated, so it keeps its
+            // own type for `pact_call_self` (r[impl lina.pact.member-self])
+            let mut body = Vec::new();
+            let arg = this.arguments[0].value.clone();
+            let arg = if arg.as_ident().is_some() {
+                arg
+            } else {
+                let tmp = Ident::new("__pact_arg", at);
+                body.push(Stmt::new(
+                    Let {
+                        left: tmp.clone().into(),
+                        annotation: None,
+                        right: arg,
+                        else_branch: None,
+                    }
+                    .into(),
+                    NodeId::new(),
+                    at,
+                ));
+                Expr::new(ExprKind::Ident(tmp), at)
+            };
+            let recv_node = arg.id();
+            body.push(Stmt::new(
                 Let {
                     left: recv.clone().into(),
                     annotation: Some(parse::components::Annotation::Ty(pact)),
-                    right: this.arguments[0].value.clone(),
+                    right: arg,
                     else_branch: None,
                 }
                 .into(),
                 NodeId::new(),
                 at,
-            );
+            ));
             let method = Expr::new(
                 ExprKind::Access(Access::Dot {
                     left: Expr::new(ExprKind::Ident(Ident::new("__pact_recv", at)), at),
@@ -2706,7 +2728,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             );
             let rewritten = Expr::new(
                 ExprKind::Block(parse::Block {
-                    body: vec![bind],
+                    body,
                     yielded_expr: Some(call),
                 }),
                 at,
@@ -2716,7 +2738,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 solver,
                 &pact_name,
                 &right.lexeme,
-                this.arguments[0].value.id(),
+                recv_node,
                 ty,
             );
             solver.rewrites.insert(id, rewritten);
@@ -7229,9 +7251,13 @@ fn pact_call_self(solver: &mut Solver, pact: &str, member: &str, recv: NodeId, g
     if !decl.contains_skolem() {
         return got;
     }
-    let Some(recv_ty) = solver.node_ty(recv) else {
+    // the rewrite binds `let __pact_recv: Pact = x`, and a `let` shares its right
+    // side's type var, so the node of `x` reads as the pact after the call is typed.
+    // A named receiver keeps its own type on its binding.
+    let Some(&dec) = solver.node_decs.get(&recv) else {
         return got;
     };
+    let recv_ty = Ty::Vid(solver.decs[dec].vid).normalized(solver);
     if matches!(
         recv_ty,
         Ty::Vid(_)
