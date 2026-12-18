@@ -36,13 +36,17 @@ test_fail!(
     "let xs: [int; 2] = [1, 2]; xs += 3;",
 );
 
-// `rows += [[]]` type checks (where `rows + [[]]` is refused) and runs
-// as an elementwise add, which met a 1-item row against a 0-item one.
-// That was an unwrap panic in the VM (panic_fuzz found it); it is a
-// runtime error that names the two lengths now.
-test_fail!(
-    ragged_elementwise_is_an_error_not_a_panic,
+// `rows += [[]]` used to type check (where `rows + [[]]` was refused) and
+// ran as an elementwise add, which met a 1-item row against a 0-item one.
+// That was an unwrap panic in the VM (panic_fuzz found it); the VM names
+// the two lengths now. Both forms join since the item types `[int]` and
+// `[?T]` meet (`lina.list.concat.unify`), so the ragged pair no longer
+// reaches the elementwise add from source.
+test_run!(
+    ragged_rows_join,
     "let rows = [[2]]; rows += [[]];",
+    "rows" => "[[2], []]",
+    "[[2]] + [[]]" => "[[2], []]",
 );
 
 // A spaced `!` never reads as postfix unwrap (it hugs like `x%`), so a
