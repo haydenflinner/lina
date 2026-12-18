@@ -2572,12 +2572,12 @@ impl Em<'_> {
                     self.iconst(array.index() as i64),
                     self.iconst(value.index() as i64),
                 );
-                self.helper_op_v(
+                self.helper_op(
                     i,
                     off,
                     next,
                     H::Push,
-                    &[regs, a, v, self.env.ctx0, self.env.ctx1],
+                    &[regs, a, v, self.env.ctx0, self.env.ctx1, self.env.out],
                 );
             }
             Op::Insert { dict, key, value } => {

@@ -837,6 +837,10 @@ impl Emit for Block {
             ir.current_body_mut().region_depth += 1;
         }
 
+        // r[impl lina.generator.place]
+        // `yield &self[i]` (`__yield_place`) can lend an accessor's `inout`
+        // arm, and that arm's tail must run when the block ends after the
+        // pull resumes. Without a scope the tail would never run.
         struct CleanupUse(bool);
         impl parse::Visitor for CleanupUse {
             fn expr(&mut self, e: &Expr) {
@@ -844,7 +848,10 @@ impl Emit for Block {
                     && c.left.as_ident().is_some_and(|i| {
                         matches!(
                             i.lexeme.as_str(),
-                            "__borrow_place" | "__cleanup_register" | "__cleanup_promote"
+                            "__borrow_place"
+                                | "__yield_place"
+                                | "__cleanup_register"
+                                | "__cleanup_promote"
                         )
                     })
                 {
@@ -3488,7 +3495,10 @@ fn can_inline_closure(ir: &Ir, cl: &Closure, expected_arity: usize) -> bool {
                     if c.left.as_ident().is_some_and(|i| {
                         matches!(
                             i.lexeme.as_str(),
-                            "__borrow_place" | "__cleanup_register" | "__cleanup_promote"
+                            "__borrow_place"
+                                | "__yield_place"
+                                | "__cleanup_register"
+                                | "__cleanup_promote"
                         )
                     }) =>
                 {

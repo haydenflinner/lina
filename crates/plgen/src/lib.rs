@@ -255,7 +255,7 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
         &[Pt::P, Pt::P, Pt::I32, Pt::P, Pt::P, Ctx],
         Hr::Void,
     ),
-    (H::Push, "mj_push", &[Pt::P, Pt::P, Pt::P, Ctx], Hr::Void),
+    (H::Push, "mj_push", &[Pt::P, Pt::P, Pt::P, Ctx, Pt::P], Hr::U8),
     (
         H::Insert,
         "mj_insert",
@@ -3421,7 +3421,7 @@ impl<'a> Em<'a> {
                 let regs = self.regs();
                 let a = self.iconst(array.index() as i64);
                 let v = self.iconst(value.index() as i64);
-                self.helper_op_v(
+                self.helper_op(
                     i,
                     off,
                     next,
@@ -3432,6 +3432,7 @@ impl<'a> Em<'a> {
                         A::V(v),
                         A::P(self.env.ctx0.clone()),
                         A::P(self.env.ctx1.clone()),
+                        A::P(self.env.out.clone()),
                     ],
                 );
             }

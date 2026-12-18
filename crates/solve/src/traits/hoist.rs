@@ -68,8 +68,13 @@ impl<'a> HoistCtx<'a> {
         );
         let ty = Ty::adt(adt_id);
         // r[impl lina.prelude.shadow]
+        // A library type inside a named module (`module std::ecs;`) is out of
+        // scope until a `use` brings it in, so a user type of that name
+        // shadows nothing and does not warn.
         if self.solver.in_prelude {
-            self.solver.prelude_types.insert(ident.lexeme.clone());
+            if self.solver.ribs.current_module() == AdtId::DANGLING {
+                self.solver.prelude_types.insert(ident.lexeme.clone());
+            }
             self.solver.prelude_adts.insert(ident.lexeme.clone(), adt_id);
         } else if self.solver.prelude_types.contains(&ident.lexeme) {
             self.solver.warnings.push(std::rc::Rc::new(

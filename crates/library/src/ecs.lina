@@ -198,7 +198,9 @@ impl World {
         let joined: any = values
         joined
     }
-    fn project(self, key: str) -> View<any> {
+    // One walk per call is the point: `has` and `row` scan only the parts
+    // of a `+` key.
+    fn project(self, key: str) -> View<any> @scans {
         let ids: [Entity] = []
         let rows: [any] = []
         for e in self.order {
@@ -239,7 +241,7 @@ impl Column {
     pub fn ids(self) -> [Entity] { self.world.project(self.key).ids }
     pub fn len(self) -> int { self.ids().len() }
 
-    subscript(e: Entity) -> T {
+    pub subscript(e: Entity) -> T {
         get {
             if !self.world.has(e, self.key) {
                 let key = self.key
@@ -270,8 +272,10 @@ impl Column {
         }
     }
 
-    subscript live() -> T {
-        for e in self.world.order {
+    // The walk reads a snapshot of the ids. A yielded place can write the
+    // world, so the walk must not hold `self.world.order` itself.
+    pub subscript live() -> T {
+        for e in self.ids() {
             if self.world.has(e, self.key) { yield &self[e]; }
         }
     }
@@ -424,7 +428,7 @@ fn lend(slot: Slot<any>) -> any {
 // Prepare shared arguments once per system, then fill only entity slots.
 // A lent resource stays one slot for the whole run, so a per-entity system
 // can fold every entity into it.
-fn shared_args(w: World, node: Node) -> Frame? {
+fn shared_args(w: World, node: Node) -> Frame? @scans {
     let args: [any] = []
     let loans: [Loan] = []
     for arg in node.inputs {
@@ -511,7 +515,9 @@ fn returned(node: Node, e: Entity?, out: any) -> [Cmd] {
 }
 
 impl Plan {
-    pub fn step(self, world: World) -> StepResult {
+    // A step walks waves, systems and entities, and each pass does work in
+    // proportion to its own row: one fork per wave, one commit per command.
+    pub fn step(self, world: World) -> StepResult @scans {
         let w = world.fork()
         let report: [Run] = []
         for wave in 0..self.graph.groups.len() {

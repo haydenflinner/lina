@@ -3828,6 +3828,8 @@ fn tensor_overload_ty(lhs: &Ty, rhs: &Ty, solver: &Solver) -> Option<Ty> {
 /// answers a list of bools, as deep as the list nests (`[[T]] == T` is `[[bool]]`), the way
 /// a tensor does. Two lists still compare structurally, a list against `null` is still the
 /// option check, and an unresolved scalar keeps its inference (no mask is claimed for it).
+/// An `any` side can hold a list itself, so `xs == v` with `v: any` stays one structural
+/// comparison (r[impl lina.type.any]).
 fn seq_cmp_overload_ty(lhs: &Ty, rhs: &Ty, solver: &mut Solver) -> Option<Ty> {
     fn mask(seq: &Ty, scalar: &Ty, solver: &mut Solver) -> Option<Ty> {
         let Ty::Array(inner, _) = seq else {
@@ -3839,7 +3841,13 @@ fn seq_cmp_overload_ty(lhs: &Ty, rhs: &Ty, solver: &mut Solver) -> Option<Ty> {
         }
         if matches!(
             scalar,
-            Ty::Array(..) | Ty::Null | Ty::Option(_) | Ty::Vid(_) | Ty::Dict(..) | Ty::Tuple(_)
+            Ty::Array(..)
+                | Ty::Null
+                | Ty::Option(_)
+                | Ty::Vid(_)
+                | Ty::Dict(..)
+                | Ty::Tuple(_)
+                | Ty::Any
         ) {
             return None;
         }

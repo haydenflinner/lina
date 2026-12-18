@@ -366,3 +366,37 @@ test_fail!(
      let s = Store { items: [Row { v: 1 }], gone: [false] };
      for r in s.live { r.remove(); }",
 );
+
+// an accessor `inout` arm that works on a copy commits it after `yield`. A
+// pull of that place runs the tail when the walk moves on, so writes land
+// and a read-only walk commits nothing.
+// r[verify lina.generator.place]
+test_run!(
+    place_generator_runs_the_inout_tail,
+    "struct Row { v: int }
+     struct Copy { value: Row }
+     struct Store { items: [Row], commits: int }
+     impl Store {
+         subscript(i: int) -> Row {
+             get { self.items[i] }
+             inout {
+                 let before = self.items[i];
+                 let copy = Copy { value: Row { v: before.v } };
+                 yield copy.value;
+                 if copy.value != before { self.items[i] = copy.value; self.commits += 1; }
+             }
+             remove { self.commits -= 100; }
+         }
+         subscript live() -> Row {
+             for i in 0 .. self.items.len() { yield &self[i]; }
+         }
+     }
+     let s = Store { items: [Row { v: 1 }, Row { v: 2 }], commits: 0 };
+     for r in s.live { let _seen = r.v; }
+     let quiet = s.commits;
+     for r in s.live { r.v *= 10; }
+     let got = [r.v for r in s.items];",
+    "quiet" => "0",
+    "got" => "[10, 20]",
+    "s.commits" => "2",
+);

@@ -131,17 +131,17 @@ test_run!(
     native_values,
     r#"
     use std::ecs::*;
-    enum Mode { Idle, Run(int) }
+    enum Mode { Idle, Walk(int) }
     struct Pos { x: px }
     struct Vel { dx: px/s }
     struct Clock { dt: s }
     struct Brain { pick: (int) -> int, path: [[int]], mode: Mode }
     fn integrate(p: Pos, v: Vel, c: Res<Clock>) -> Pos { Pos { x = p.x + v.dx * c.value.dt } }
     fn think(b: Brain) -> Brain {
-        let next = match b.mode { Idle => Mode::Run(b.pick(1)), Run(n) => Mode::Run(b.pick(n)) }
+        let next = match b.mode { Idle => Mode::Walk(b.pick(1)), Walk(n) => Mode::Walk(b.pick(n)) }
         Brain { pick = b.pick, path = [b.path, [[1, 2]]].flatten(), mode = next }
     }
-    fn speed(b: Brain) -> int { match b.mode { Idle => 0, Run(n) => n } }
+    fn speed(b: Brain) -> int { match b.mode { Idle => 0, Walk(n) => n } }
     let w = World::new().with_res(Clock { dt = 0.5s })
         .spawn((Pos { x = 1.0px }, Vel { dx = 4.0px/s }))
         .spawn(Brain { pick = |n| n * 10, path = [], mode = Mode::Idle })

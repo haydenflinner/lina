@@ -13,6 +13,7 @@ test_run!(
      fn shown(v: any) -> int { if let n? = v { 1 } else { 0 } }",
     "xs.len()" => "3",
     "xs[1] == \"two\" && xs[2] == [3]" => "true",
+    "[3] == xs[2] && [4] != xs[2]" => "true",
     "k == 2 && k != 3" => "true",
     "shown(k) + shown(gap)" => "1",
 );

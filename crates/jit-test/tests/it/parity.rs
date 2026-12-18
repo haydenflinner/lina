@@ -41,6 +41,51 @@ fn basic_parity() {
     assert_eq!(run(source, None), run(source, Some(bodies)));
 }
 
+// A frozen value (a dict's struct key here, or a value an ECS world keeps)
+// faults on a write in both lanes. The JIT's inline store sees the held
+// borrow and takes the helper, which reports the interpreter's error.
+// r[verify lina.const.frozen]
+#[test]
+fn frozen_field_write_faults_in_both_lanes() {
+    let source = "struct P { x: int }
+fn bump(p: P) -> int { p.x = 2; p.x }
+fn walk() -> int {
+    let d: {P: int} = {:};
+    d[P { x: 1 }] = 5;
+    let s = 0;
+    for (k, v) in d { s += bump(k) + v; }
+    s
+}
+let TEST_VALUE = walk();";
+    let pushes = "fn grow(xs: [int]) -> int { xs.push(1); xs.len() }
+fn walk() -> int {
+    let xs = [1, 2];
+    freeze(xs);
+    grow(xs)
+}
+let TEST_VALUE = walk();";
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(
+        plain
+            .2
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot change a constant")),
+        "{plain:?}"
+    );
+    assert_eq!(plain, run(source, Some(j.bodies())));
+    let j = jit_bodies(pushes);
+    let plain = run(pushes, None);
+    assert!(
+        plain
+            .2
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot change a constant")),
+        "{plain:?}"
+    );
+    assert_eq!(plain, run(pushes, Some(j.bodies())));
+}
+
 // r[verify lina.dict.key.for]
 #[test]
 fn dict_keys_parity() {

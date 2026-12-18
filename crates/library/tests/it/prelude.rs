@@ -227,6 +227,37 @@ test_run!(
     "StartEnd::End.pad([1], 2, 0) == [1, 0]" => "true",
 );
 
+// r[verify lina.prelude.shadow]
+// A library module's types stay out of scope until a `use`, so a program's
+// own `World` or `Node` shadows nothing and does not warn. A root prelude
+// type still does.
+#[test]
+fn module_types_do_not_count_as_builtins() {
+    let quiet = [(
+        "main",
+        "struct World { n: int }\nstruct Node { v: int }\nlet _w = World { n = Node { v = 1 }.v };",
+    )];
+    let audit = vm::Vm::audit_files(&quiet, library::std).unwrap();
+    assert!(
+        !audit
+            .warnings
+            .iter()
+            .any(|w| format!("{w:?}").contains("shadowed_builtin")),
+        "{:?}",
+        audit.warnings
+    );
+    let loud = [("main", "enum PosNeg { Up, Down }\nlet _p = PosNeg::Up;")];
+    let audit = vm::Vm::audit_files(&loud, library::std).unwrap();
+    assert!(
+        audit
+            .warnings
+            .iter()
+            .any(|w| format!("{w:?}").contains("shadowed_builtin")),
+        "{:?}",
+        audit.warnings
+    );
+}
+
 // r[verify lina.opp.glyph]
 // r[verify lina.ident.symbols]
 // An opp's ends may carry glyphs (`glyph` on `Opp` defaults to `""`), the

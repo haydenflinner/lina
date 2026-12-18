@@ -653,7 +653,9 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
     let mut has_samples: HashSet<String> = Default::default();
     // `impl Arbitrary for T`, std's or the program's — `T::gen`/`x.shrink()`
     let mut arb: HashSet<String> = Default::default();
-    // non-generic structs and enums, for derived generation
+    // non-generic structs and enums, for derived generation. The user files
+    // come first, and the first definition of a name wins: a library type of
+    // the same name (`std::ecs`'s `Node`) must not replace the program's.
     let mut defs: HashMap<String, Adt> = HashMap::new();
     for ast in all() {
         for stmt in ast.stmts() {
@@ -665,13 +667,17 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
                         .extend(p.laws.iter().cloned());
                 }
                 ItemKind::Struct(s) if s.type_params.is_empty() => {
-                    defs.insert(s.name.lexeme.clone(), Adt::Struct(s.fields.clone()));
+                    defs.entry(s.name.lexeme.clone())
+                        .or_insert_with(|| Adt::Struct(s.fields.clone()));
                 }
                 ItemKind::Enum(e) if e.type_params.is_empty() => {
                     let plain = e
                         .members
                         .iter()
                         .all(|(_, m)| matches!(m, Member::Struct(f) if f.is_empty()));
+                    if defs.contains_key(&e.head.lexeme) {
+                        continue;
+                    }
                     if plain {
                         variants.insert(
                             e.head.lexeme.clone(),

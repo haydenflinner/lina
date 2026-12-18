@@ -13,6 +13,7 @@ pub fn install(api: &mut vm::api::Api<'_, '_>) {
     api.add_named("host_add", host_add);
     api.add_named("keep", keep);
     api.add_named("pause", pause);
+    api.add_named("freeze", freeze);
 }
 
 #[vm::native]
@@ -22,6 +23,12 @@ fn host_add<'gc>(_ctx: vm::Ctx<'gc>, a: i64, b: i64) -> i64 {
 
 fn keep<'gc>(ctx: vm::Ctx<'gc>, v: vm::Val<'gc>) {
     ctx.fixture::<Kept>().0.borrow_mut().push(v.capture());
+}
+
+/// Freeze a value in place, as a `const` or a kept ECS value is frozen, so a
+/// fixture can check that both lanes refuse a write to it.
+fn freeze<'gc>(ctx: vm::Ctx<'gc>, v: vm::Val<'gc>) {
+    ctx.freeze(v);
 }
 
 /// `yield_frame`-style native: latches the cooperative-pause flag so the next

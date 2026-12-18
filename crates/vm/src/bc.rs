@@ -2211,6 +2211,13 @@ pub mod jit {
         unsafe {
             let recv_val = *regs.add(receiver);
             let value = *regs.add(value);
+            // r[impl lina.const.frozen]
+            // a frozen value (a `const`, a dict key, a value an ECS world
+            // keeps) refuses the write lock: fault as the interpreter does
+            if ctx.is_frozen(recv_val) {
+                *out = Err(RtErr::const_write());
+                return 1;
+            }
             match recv_val {
                 Val::Instance(i) => i.0.borrow_mut(&ctx).fields[slot] = value,
                 Val::InlineStruct(mut s) => {
@@ -2246,17 +2253,26 @@ pub mod jit {
     /// `Op::Push` — `seq_push(ctx, regs[array], regs[value])`, the shared body
     /// (typed arrays push through `ArrayStore`; `Val::Array` is just the
     /// `Vec<Val>` push it always was).
+    /// A frozen list faults as the interpreter's arm does.
     pub unsafe extern "C" fn push<'gc>(
         regs: *mut Val<'gc>,
         array: usize,
         value: usize,
         mc: *const Mutation<'gc>,
         st: *const State<'gc>,
-    ) {
+        out: *mut RtResult<Flow<'gc>>,
+    ) -> u8 {
         // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
         let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
-            seq_push(ctx, *regs.add(array), *regs.add(value));
+            let array = *regs.add(array);
+            // r[impl lina.const.frozen]
+            if ctx.is_frozen(array) {
+                *out = Err(RtErr::const_write());
+                return 1;
+            }
+            seq_push(ctx, array, *regs.add(value));
+            0
         }
     }
 
@@ -2847,7 +2863,7 @@ pub mod nat {
         mj_set_index = set_index(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_get_field = get_field(regs: *mut Val<'gc>, d: usize, src: usize, slot: usize, kind: u8, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_set_field = set_field(regs: *mut Val<'gc>, receiver: usize, slot: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
-        mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);
+        mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_insert = insert(regs: *mut Val<'gc>, dict: usize, key: u32, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, strs: *const StrInterner);
         mj_contains = contains_op(regs: *mut Val<'gc>, d: usize, needle: usize, haystack: usize, condition: u8);
         mj_bin_str = bin_str(regs: *mut Val<'gc>, d: usize, l: usize, r: usize, eq: u8) -> u8;
