@@ -232,6 +232,7 @@ test_run!(
     fn peek(p: inout Pos, q: Pos) { }
     fn twice(p: inout Pos) -> Pos { Pos { x = p.x } }
     fn evt(h: inout Events<Hit>) { }
+    fn two_spawns() -> [Cmd] { [Cmd::spawn((Pos { x = 1 }, Vel { dx = 1 })), Cmd::spawn(Pos { x = 2 })] }
     fn fault(s: Schedule) -> str {
         let msg = ""
         let _plan = s.compile() absolve |e: str| { msg = e; Schedule::new().compile()! }
@@ -245,6 +246,7 @@ test_run!(
     "fault(Schedule::new().add(peek))" => r#""system peek reads Pos while it lends it""#,
     "fault(Schedule::new().add(twice))" => r#""system twice writes Pos twice""#,
     "fault(Schedule::new().add(evt))" => r#""system evt: inout lends a component or a Res<T>, not event Hit""#,
+    "Schedule::new().add(two_spawns).compile()!.waves() == [[0]]" => "true",
 );
 
 // `inout self` edits replace the caller's binding and leave other bindings

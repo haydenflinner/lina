@@ -138,11 +138,24 @@ fn exclusive(n: &str, s: &Value) -> Result<(), String> {
             return Err(format!("system {n} reads {shown} while it lends it"));
         }
     }
-    let writes = list(s, "writes")?;
-    for (i, w) in writes.iter().enumerate() {
-        if writes[..i].contains(w) {
-            let w = w.as_str().unwrap_or_default();
-            let shown = w.split_once(':').map_or(w, |p| p.1);
+    // A value has one writer: a lend or a returned value. Commands may
+    // repeat a type, as two spawned bundles that both hold `Pos` do.
+    let store = if s["per_entity"].as_bool().unwrap_or(false) {
+        "component"
+    } else {
+        "res"
+    };
+    let mut owned = lent;
+    for out in list(s, "outputs")? {
+        let out = out.as_str().ok_or("expected output name")?;
+        if matches!(out, "commands" | "cmd") {
+            continue;
+        }
+        owned.extend(out.split('+').map(|k| format!("{store}:{k}")));
+    }
+    for (i, w) in owned.iter().enumerate() {
+        if owned[..i].contains(w) {
+            let shown = w.split_once(':').map_or(w.as_str(), |p| p.1);
             return Err(format!("system {n} writes {shown} twice"));
         }
     }
