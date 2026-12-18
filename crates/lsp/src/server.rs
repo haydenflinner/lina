@@ -25,6 +25,8 @@ pub struct Server<'a> {
     open: HashMap<PathBuf, String>,
     /// Keyed by root (the directory holding `main.mim`, or the lone file itself).
     projects: HashMap<PathBuf, Project>,
+    /// Warm Capillary query sessions, keyed like `projects`.
+    capillary: crate::capillary::Sessions,
 }
 
 impl<'a> Server<'a> {
@@ -35,6 +37,7 @@ impl<'a> Server<'a> {
             library,
             open: HashMap::new(),
             projects: HashMap::new(),
+            capillary: Default::default(),
         }
     }
 
@@ -43,6 +46,7 @@ impl<'a> Server<'a> {
             match message {
                 Message::Request(req) => {
                     if self.connection.handle_shutdown(&req)? {
+                        self.capillary.save_all();
                         return Ok(());
                     }
                     self.handle_request(req)?;
@@ -238,7 +242,7 @@ impl<'a> Server<'a> {
         paths.sort();
         paths.dedup();
 
-        let files = paths
+        let files: Vec<(PathBuf, String)> = paths
             .into_iter()
             .filter_map(|path| {
                 let text = match self.open.get(&path) {
@@ -265,6 +269,10 @@ impl<'a> Server<'a> {
             !stale
         });
 
+        // r[impl lina.capillary.tooling]
+        if let Some(line) = self.capillary.refresh(&root, &files, &self.library) {
+            eprintln!("{line}");
+        }
         let project = Project::load(files, &self.library);
         for (uri, diagnostics) in project.diagnostics() {
             cleared.retain(|c| *c != uri);

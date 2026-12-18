@@ -1,3 +1,4 @@
+mod capillary;
 mod project;
 mod server;
 mod source_file;

@@ -47,6 +47,12 @@ pub enum Commands {
         /// Include query counters for --files.
         #[clap(long, requires = "files")]
         stats: bool,
+        /// Store the --files query cache here (default .lina-cache/capillary.v1).
+        #[clap(long, requires = "files", parse(from_os_str))]
+        cache: Option<PathBuf>,
+        /// Start --files cold and do not write the query cache.
+        #[clap(long, requires = "files")]
+        no_cache: bool,
         /// The path to the project directory to run on. Uses the current directory if not
         /// provided.
         #[clap(parse(from_os_str))]
@@ -60,6 +66,16 @@ pub enum Commands {
         /// Script, project directory (default current directory), or - for stdin.
         #[clap(parse(from_os_str))]
         path: Option<PathBuf>,
+
+        /// Reuse cached passes of checks that no edit can reach. Runs the rest.
+        #[clap(long)]
+        affected: bool,
+        /// Store the --affected query cache here (default .lina-cache/capillary.v1).
+        #[clap(long, requires = "affected", parse(from_os_str))]
+        cache: Option<PathBuf>,
+        /// With --affected, plan from a cold cache and do not write it.
+        #[clap(long, requires = "affected")]
+        no_cache: bool,
 
         /// Arguments forwarded to the script, accessible as `std::sys::arg(1..)`.
         /// `std::sys::arg(0)` is always the script path.

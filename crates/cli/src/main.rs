@@ -5,6 +5,7 @@ use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 
 mod build;
+mod capillary;
 mod fmt;
 mod ice;
 mod input;
@@ -44,11 +45,19 @@ fn main() {
 // r[impl lina.cli.json-all]
 fn dispatch(input: Cli, json: bool) -> i32 {
     match input.command {
-        Some(Commands::Check { path, files, stats }) => {
+        Some(Commands::Check {
+            path,
+            files,
+            stats,
+            cache,
+            no_cache,
+        }) => {
             if files.is_empty() {
                 check(path, input.color, json)
             } else {
-                check_files(&files, stats, json)
+                // r[impl lina.capillary.persist]
+                let cache = capillary::Cache::new(cache, no_cache);
+                capillary::check_files(&files, stats, &cache, json)
             }
         }
         Some(Commands::Build { path }) => build(
@@ -61,6 +70,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             input.dump_bytes,
             input.dump_ir,
             input.time,
+            None,
         ),
         Some(Commands::Fmt { check, paths }) => fmt::run(&paths, check, json),
         Some(Commands::Hash { path, scoped, deps }) => hash(path, scoped || deps, deps, json),
@@ -69,6 +79,9 @@ fn dispatch(input: Cli, json: bool) -> i32 {
         Some(Commands::Run {
             path,
             eval,
+            affected,
+            cache,
+            no_cache,
             script_args,
         }) => build(
             path,
@@ -80,6 +93,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             input.dump_bytes,
             input.dump_ir,
             input.time,
+            affected.then(|| capillary::Cache::new(cache, no_cache)),
         ),
         None if json => {
             println!(
@@ -90,23 +104,6 @@ fn dispatch(input: Cli, json: bool) -> i32 {
         }
         None => 0,
     }
-}
-
-fn check_files(files: &[PathBuf], stats: bool, json: bool) -> i32 {
-    let lib = vm::Vm::new().install_library(library::std);
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let report = solve::query::QueryDb::default().files(files, &lib, workers);
-    if json {
-        println!("{}", report.json(stats));
-    } else {
-        for diag in &report.diagnostics {
-            eprintln!("{}: {}", diag.code, diag.message);
-        }
-        if stats {
-            println!("{}", report.stats);
-        }
-    }
-    i32::from(report.artifact.is_none())
 }
 
 fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
@@ -502,6 +499,7 @@ fn build(
     disasm: bool,
     dump_ir: bool,
     time: bool,
+    affected: Option<capillary::Cache>,
 ) -> i32 {
     let timer = std::time::Instant::now();
     // r[impl lina.cli.snippets]
@@ -591,12 +589,22 @@ fn build(
         resolved_args.push(path.to_string_lossy().into_owned());
         resolved_args.extend(script_args);
         vm.fixture::<library::ScriptArgs>().set(resolved_args);
+        // r[impl lina.capillary.affected-checks]
+        let affected = affected.and_then(|cache| capillary::Affected::plan(&path, cache));
+        let reused = affected
+            .as_ref()
+            .map(capillary::Affected::reused)
+            .unwrap_or_default();
+        let skip = reused.clone();
 
         // the program, then its `check` lines on the world it left: a
         // failing check fails the run (exit 1), as it goes red on a page
         // (r[impl check.run.fails])
         let result = ice::catch("execution", move || {
             vm.load_program(program);
+            if !skip.is_empty() {
+                vm.retain_tests(|name| !skip.contains(name));
+            }
             vm.set_sources(sources);
             // the run's whole spend, top level + checks: no budget armed,
             // so the count falls out of `ops_left` (r[impl check.ops])
@@ -620,9 +628,17 @@ fn build(
                 return 1;
             }
             Ok(Ok((ops, checks))) => {
+                let capillary = affected.map(|plan| plan.finish(&checks));
                 let failed: Vec<_> = checks.iter().filter(|c| c.failed()).collect();
                 if json {
                     let unreached = checks.iter().filter(|c| c.not_reached).count();
+                    for name in &reused {
+                        println!(
+                            "{}",
+                            json!({"kind":"check","name":name,"ok":true,
+                            "not_reached":false,"error":null,"cached":true})
+                        );
+                    }
                     for c in &checks {
                         println!(
                             "{}",
@@ -648,7 +664,8 @@ fn build(
                         json!({
                             "kind":"result","ops":ops,"elapsed_ms":timer.elapsed().as_millis(),
                             "checks_passed":checks.len() - failed.len() - unreached,
-                            "checks_failed":failed.len(),"checks_unreached":unreached
+                            "checks_failed":failed.len(),"checks_unreached":unreached,
+                            "checks_reused":reused.len(),"capillary":capillary
                         }),
                     );
                     return i32::from(!failed.is_empty());
@@ -665,6 +682,9 @@ fn build(
                 // (r[impl check.block.unreached])
                 for c in checks.iter().filter(|c| c.not_reached) {
                     eprintln!("{} {}: not reached", "○".bright_black(), c.name);
+                }
+                if !reused.is_empty() {
+                    eprintln!("{} checks reused from the cache", reused.len());
                 }
                 if !failed.is_empty() {
                     eprintln!("{} of {} checks failed", failed.len(), checks.len());

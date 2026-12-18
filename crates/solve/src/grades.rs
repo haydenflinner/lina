@@ -2460,6 +2460,13 @@ impl<'a> Pass<'a> {
     }
 
     fn function(&mut self, f: &'a Function) {
+        if self
+            .solver
+            .cached_bodies
+            .contains(&(f.name.location.file_id, f.name.location.span.start))
+        {
+            return;
+        }
         // `and`/`or`/`not` are operator words unless the source declares a
         // fn by that name (the lexer's pre-scan) -- allowed, but said
         if let Some(symbol) = parse::lex::shadowable_word_symbol(&f.name.lexeme) {

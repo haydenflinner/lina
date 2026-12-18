@@ -4591,6 +4591,12 @@ impl Vm {
         &self.tests
     }
 
+    /// Keep only the checks `keep` accepts. `lina run --affected` drops the
+    /// checks whose cached pass is still valid before it runs the rest.
+    pub fn retain_tests(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.tests.retain(|name| keep(name));
+    }
+
     /// First source line of an item, including a desugared check.
     pub fn item_line(&self, name: &str) -> Option<usize> {
         let (_, loc) = self.chunks[*self.items.get(name)?].locs.iter()

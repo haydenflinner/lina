@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
-solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }
+solve = { package = "lina-solve", path = "../solve", version = "0.2.0", features = ["capillary"] }
 vm = { package = "lina-vm", path = "../vm", version = "0.2.0" }
 library = { package = "lina-library", path = "../library", version = "0.2.0" }
 api = { package = "lina-api", path = "../api", version = "0.2.0" }

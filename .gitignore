@@ -19,3 +19,6 @@ tools/vscode/out/
 *.vsix
 .DS_Store
 benchmarks/bc-bench/target
+
+# Persistent Capillary query cache (lina check --files, lina run --affected)
+.lina-cache/

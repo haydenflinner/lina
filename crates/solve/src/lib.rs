@@ -83,6 +83,7 @@ mod tests {
     #[macro_use]
     pub mod solve_test_utils;
     mod capillary;
+    mod capillary_persist;
 
     mod reduce_exprs;
     mod solve_atoms;

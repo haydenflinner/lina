@@ -2,10 +2,17 @@
 //! thread boundaries. Solver arenas, macro state and ASTs stay on their thread.
 //! Cached bodies must never be passed to code generation.
 use crate::file_uses::{self, IncludedFile};
-use parse::{ItemKind, StmtKind, imports, lex::Lexer};
+use parse::{ItemKind, StmtKind, components::PatKind, imports, lex::Lexer};
 use shared::Located;
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 use std::path::{Path, PathBuf};
+
+mod alpha;
+mod checks;
+pub mod keys;
+mod store;
+pub use keys::{CodegenKey, Tier};
+pub use store::{CacheState, DEFAULT_CACHE, SCHEMA};
 
 type Fingerprint = [u8; 32];
 type Reads = Map<Key, Fingerprint>;
@@ -23,6 +30,9 @@ enum Key {
     Body(String),
     TypedItem(String),
     EmittedArtifact,
+    // r[impl lina.capillary.alpha-id]
+    // The workspace definitions a body names. A rename elsewhere keeps it.
+    Names(String),
 }
 
 #[derive(Clone)]
@@ -39,13 +49,21 @@ pub struct Stats {
     pub cutoffs: usize,
     pub cycles: usize,
     pub checked: Vec<String>,
+    /// Definitions whose cached result this revision reused.
+    pub reused_defs: usize,
+    /// Checks whose cached pass is still valid.
+    pub reused_checks: Vec<String>,
+    /// Checks that must run: new, changed, failed, effectful or not unique.
+    pub rerun_checks: Vec<String>,
 }
 
 impl std::fmt::Display for Stats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "executed={} hits={} cutoffs={} cycles={} checked={} [{}]",
+        write!(f, "executed={} hits={} cutoffs={} cycles={} checked={} [{}] reused_defs={} \
+            reused_checks={} rerun_checks={} [{}]",
             self.executed, self.hits, self.cutoffs, self.cycles, self.checked.len(),
-            self.checked.join(", "))
+            self.checked.join(", "), self.reused_defs, self.reused_checks.len(),
+            self.rerun_checks.len(), self.rerun_checks.join(", "))
     }
 }
 
@@ -73,6 +91,15 @@ pub struct QueryDb {
     links: Map<String, Set<String>>,
     // The last successful body graph. Failed revisions never publish edges.
     calls: Map<String, Set<String>>,
+    // Per-revision fingerprint of the workspace names each body mentions.
+    names: Map<String, Fingerprint>,
+    // True when a definition's inferred effects can change a check result.
+    effects: Map<String, bool>,
+    script_volatile: bool,
+    checks: Vec<checks::Row>,
+    // r[impl lina.capillary.affected-checks]
+    // Check name -> fingerprint of its last pass.
+    verdicts: Map<String, Fingerprint>,
 }
 
 #[derive(Clone)]
@@ -179,9 +206,19 @@ struct Item {
     at: (usize, usize),
     sig: Fingerprint,
     body: Fingerprint,
+    short: String,
+    mentions: Set<String>,
 }
 
-type Index = (Fingerprint, Map<String, Item>, bool);
+#[derive(Clone)]
+struct Index {
+    residual: Fingerprint,
+    items: Map<String, Item>,
+    full: bool,
+    checks: Vec<checks::Source>,
+    // Names the top-level statements mention.
+    mentions: Set<String>,
+}
 
 fn key(name: &str, alias: &Option<String>) -> String {
     alias.as_ref().map_or_else(|| name.to_owned(), |a| format!("{name} as {a}"))
@@ -342,6 +379,9 @@ impl QueryDb {
         if let Some(children) = calls.get(name) {
             for child in children { self.read(&mut reads, Key::ItemSig(child.clone())); }
         }
+        if let Some(names) = self.names.get(name) {
+            reads.insert(Key::Names(name.into()), *names);
+        }
         reads
     }
 
@@ -369,6 +409,8 @@ impl QueryDb {
             }
             if self.cached(&Key::EmittedArtifact, &manifest, &mut report.stats) {
                 report.artifact = Some(hex(self.memo[&Key::EmittedArtifact].output));
+                report.stats.reused_defs = self.calls.len();
+                checks::report(self, &mut report.stats);
                 return;
             }
         }
@@ -391,17 +433,17 @@ impl QueryDb {
         let mut scope = vec![environment];
         let mut conservative = false;
         for (i, id) in identities.iter().enumerate() {
-            let (residual, functions, full) = &self.indexes[id].1;
-            scope.push(*residual);
-            conservative |= *full;
-            for (name, entry) in functions {
+            let index = &self.indexes[id].1;
+            scope.push(index.residual);
+            conservative |= index.full;
+            for (name, entry) in &index.items {
                 let mut item = entry.clone();
                 item.at.0 = i;
                 if items.insert(name.clone(), item).is_some() { conservative = true; }
             }
         }
-        let names: Vec<_> = items.keys().collect();
-        scope.push(digest(format!("{names:?}")));
+        // Each body reads the names it mentions, not the whole name list.
+        self.names = names(&items);
         if conservative { scope.push(digest(format!("{inputs:?}"))); }
         let scope_hash = digest(scope.concat());
         self.publish(Key::ResolvedScope, raw_inputs, scope_hash, &mut report.stats);
@@ -467,6 +509,22 @@ impl QueryDb {
             return;
         }
         self.calls = calls;
+        self.effects.retain(|name, _| items.contains_key(name));
+        for (dec, fx) in &loaded.solver.fn_effects {
+            let Some(d) = loaded.solver.decs.get(*dec) else {
+                continue;
+            };
+            if let Some(name) = locations.get(&(d.location.file_id, d.location.span.start))
+                && report.stats.checked.binary_search(name).is_ok()
+            {
+                self.effects.insert(name.clone(), checks::volatile(*fx));
+            }
+        }
+        self.script_volatile = loaded
+            .solver
+            .script_effects
+            .values()
+            .any(|fx| checks::volatile(*fx));
         manifest.clear();
         self.read(&mut manifest, Key::ResolvedScope);
         for name in items.keys() {
@@ -482,7 +540,36 @@ impl QueryDb {
         let artifact = digest(format!("capillary-v1:{manifest:?}"));
         self.publish(Key::EmittedArtifact, manifest, artifact, &mut report.stats);
         report.artifact = Some(hex(artifact));
+        report.stats.reused_defs = items.len().saturating_sub(report.stats.checked.len());
+        let mut sources = Vec::new();
+        let mut top = Set::new();
+        for id in &identities {
+            let index = &self.indexes[id].1;
+            sources.extend(index.checks.iter().cloned());
+            top.extend(index.mentions.iter().cloned());
+        }
+        self.checks = checks::plan(self, &items, &sources, &top);
+        checks::report(self, &mut report.stats);
     }
+}
+
+/// For each item, the workspace definitions that share a name it mentions.
+fn names(items: &Map<String, Item>) -> Map<String, Fingerprint> {
+    let mut by_short = Map::<&str, Vec<&str>>::new();
+    for (key, item) in items {
+        by_short.entry(&item.short).or_default().push(key);
+    }
+    items
+        .iter()
+        .map(|(key, item)| {
+            let found: Vec<_> = item
+                .mentions
+                .iter()
+                .filter_map(|m| by_short.get(m.as_str()))
+                .collect();
+            (key.clone(), digest(format!("{found:?}")))
+        })
+        .collect()
 }
 
 // Unresolved constants have no DecId edge yet. On a failed solve retain
@@ -521,14 +608,38 @@ fn index(i: usize, file: &IncludedFile) -> Index {
     let mut rest = String::new();
     let mut previous = 0;
     let mut items = Map::new();
+    let mut checks = Vec::new();
     let id = key(&file.display_name, &file.alias);
     for stmt in ast.own_stmts() {
         let StmtKind::Item(item) = stmt.kind() else { continue };
+        let span = item.location().span;
+        if let ItemKind::Tests(tests) = item.kind() {
+            // A check names no definition, so its text stays out of the scope.
+            let (Some(gap), Some(text)) =
+                (src.get(previous..span.start), src.get(span.start..span.end))
+            else {
+                full = true;
+                continue;
+            };
+            rest.push_str(gap);
+            rest.push('\n');
+            previous = span.end;
+            for case in &tests.cases {
+                let at = case.expr.location().span;
+                let code = src.get(at.start..at.end).unwrap_or(text);
+                let name = case.name.lexeme.clone();
+                checks.push(checks::Source {
+                    name,
+                    text: tokens(code),
+                    mentions: alpha::mentions(code),
+                });
+            }
+            continue;
+        }
         let ItemKind::Function(f) = item.kind() else {
             if !matches!(item.kind(), ItemKind::Use(_)) { full = true; }
             continue;
         };
-        let span = item.location().span;
         let body = f.body.location().span.start;
         let (Some(gap), Some(header), Some(code)) =
             (src.get(previous..span.start), src.get(span.start..body), src.get(body..span.end))
@@ -539,11 +650,40 @@ fn index(i: usize, file: &IncludedFile) -> Index {
         full |= f.return_type.is_none() || f.parameters.iter().any(|p| p.annotation.is_none())
             || !f.wheres.is_empty() || !f.ensures.is_empty();
         let name = format!("{id}::{}", f.name.lexeme);
-        let entry = Item { at: (i, f.name.location.span.start), sig: tokens(header), body: tokens(code) };
+        let whole = &src[span.start..span.end];
+        let params: Set<String> = f
+            .parameters
+            .iter()
+            .filter_map(|p| match p.left.kind() {
+                PatKind::Ident(ident) => Some(ident.lexeme.clone()),
+                _ => None,
+            })
+            .collect();
+        let entry = Item {
+            at: (i, f.name.location.span.start),
+            sig: alpha::signature(header),
+            body: alpha::body(code, body, &f.body, &params).unwrap_or_else(|| tokens(code)),
+            short: f.name.lexeme.clone(),
+            mentions: alpha::mentions(whole),
+        };
+        if item.is_test() {
+            let name = f.name.lexeme.clone();
+            checks.push(checks::Source {
+                name,
+                text: tokens(whole),
+                mentions: alpha::mentions(whole),
+            });
+        }
         if items.insert(name, entry).is_some() { full = true; }
     }
     rest.push_str(&src[previous..]);
-    (tokens(&rest), items, full)
+    Index {
+        residual: tokens(&rest),
+        items,
+        full,
+        checks,
+        mentions: alpha::mentions(&rest),
+    }
 }
 
 impl Report {
@@ -555,8 +695,11 @@ impl Report {
         )).collect::<Vec<_>>().join(",");
         let extra = if stats {
             let s = &self.stats;
-            format!(r#","stats":{{"executed":{},"hits":{},"cutoffs":{},"cycles":{},"checked":[{}]}}"#,
-                s.executed, s.hits, s.cutoffs, s.cycles, list(&s.checked))
+            // r[impl lina.capillary.tooling]
+            format!(concat!(r#","stats":{{"executed":{},"hits":{},"cutoffs":{},"cycles":{},"checked":[{}],"#,
+                r#""reused_defs":{},"rechecked_defs":{},"cutoff_hits":{},"reused_checks":[{}],"rerun_checks":[{}]}}"#),
+                s.executed, s.hits, s.cutoffs, s.cycles, list(&s.checked), s.reused_defs, s.checked.len(),
+                s.cutoffs, list(&s.reused_checks), list(&s.rerun_checks))
         } else { String::new() };
         format!(r#"{{"ok":{},"artifact":{},"diagnostics":[{}]{}}}"#, self.artifact.is_some(),
             self.artifact.as_deref().map_or_else(|| "null".to_owned(), quote), ds, extra)
