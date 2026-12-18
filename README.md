@@ -193,10 +193,10 @@ Lina is early in development. It compiles, type-checks and runs end to end, but 
 
 Lina is named for [Caroline Lucretia "Lina" Herschel](https://en.wikipedia.org/wiki/Caroline_Herschel) (1750-1848). She was an astronomer and the sister of William Herschel, who discovered Saturn's moon Mimas.
 
-Lina started as a fork of [Mimas](https://github.com/imlazyeye/mimas) ([mim.as](https://mim.as)) by Gabe Weiner. Mimas gave Lina its Rust-shaped core, its type checker and its VM. Lina is now a separate language, developed at [haydenflinner/lina](https://github.com/haydenflinner/lina). It still takes upstream fixes when they apply. The book in [`book/`](book) and some crate descriptions still use the Mimas name and text.
+Lina started as a fork of [Mimas](https://github.com/imlazyeye/mimas) ([mim.as](https://mim.as)) by Gabe Weiner. Mimas gave Lina its Rust-shaped core, its type checker and its VM. Lina is now a separate language, developed at [haydenflinner/lina](https://github.com/haydenflinner/lina). It still takes upstream fixes when they apply.
 
 ## License
 
-Dual licensed under your choice of [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). Both licenses came with the Mimas code, and the MIT file keeps Gabe Weiner's copyright notice.
+Dual licensed under your choice of [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
 
 Lina builds on [gc-arena](https://github.com/kyren/gc-arena), [miette](https://github.com/zkat/miette) and [chompy](https://github.com/imlazyeye/chompy). The `gc-arena` singleton and freeze patterns are adapted from [fabricator](https://github.com/kyren/fabricator).

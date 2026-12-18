@@ -1,11 +1,11 @@
 # Language Reference
 
-This is the complete reference for the mimas language in version `0.1.0`. It describes the syntax and mechanics of the language itself -- the parts you write in a `.mim` file. Extending mimas from Rust is covered separately in [Extension with Rust](./extension-with-rust.md).
+This is the complete reference for the Lina language in version `0.1.0`. It describes the syntax and mechanics of the language itself -- the parts you write in a `.lina` file. Extending Lina from Rust is covered separately in [Extension with Rust](./extension-with-rust.md).
 
 Each page introduces one concept with short examples. Most are complete programs you can drop into a file and run; a few are fragments or deliberate errors, noted where they appear:
 
 ```sh
-mimas example.mim
+lina example.lina
 ```
 
 | Page | Covers |
@@ -26,4 +26,4 @@ mimas example.mim
 | [Modules](./reference/modules.md) | Declaring, nesting, and importing |
 | [Scripts](./reference/scripts.md) | No `main`; files run top to bottom |
 | [Memory](./reference/memory.md) | Garbage collection and its limits |
-| [Notable Exclusions](./reference/notable-exclusions.md) | What mimas leaves out, and why |
+| [Notable Exclusions](./reference/notable-exclusions.md) | What Lina leaves out, and why |

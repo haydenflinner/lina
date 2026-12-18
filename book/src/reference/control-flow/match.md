@@ -23,7 +23,7 @@ let label = match status {
 
 ## Patterns
 
-mimas supports a wide range of patterns:
+Lina supports a wide range of patterns:
 
 ```lina
 match value {
@@ -46,7 +46,7 @@ A few things to keep in mind:
 
 ## Exhaustiveness
 
-mimas checks matches for exhaustiveness using the same Maranget-style analysis as Rust: the compiler proves that every possible value is covered.
+Lina checks matches for exhaustiveness using the same Maranget-style analysis as Rust: the compiler proves that every possible value is covered.
 
 ```lina
 enum Flag { On, Off }

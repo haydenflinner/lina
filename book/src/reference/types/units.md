@@ -1,6 +1,6 @@
 # Units
 
-Numbers with units keep their meaning. Write a unit straight after a number and mimas checks that the arithmetic makes sense:
+Numbers with units keep their meaning. Write a unit straight after a number and Lina checks that the arithmetic makes sense:
 
 ```lina
 const LOAD = 25kW;                       // power
@@ -72,7 +72,7 @@ print(c.i + 1px);   // compile error: cannot add index (idx) and pixels (px)
 * `.abs()`, `.round()`, `.min(q)`, `.max(q)` and `.clamp(a, b)` keep the dimension; `.sqrt()` halves it (all exponents must be even); `.pow(n)` scales it; `.sin()`, `.exp()` and friends need a plain number.
 * Struct fields, function parameters, return types and list elements (`[kW]`) take unit annotations, and the dimension follows values through them.
 
-Native functions can declare their units too: a Rust parameter wrapped in a unit type (`Secs`, `Hz`, `Beats`, `St`, `Tempo`, `Bits` — thin `f64` wrappers in `mimas::vm`) lands in the API record as the slot's dimension, so `music::play_for(tab, n, amp, 0.5s, 1200Hz)` in the wrong order is a compile error, not a silent honk. Natives that declare nothing, unannotated closures, and anything else the checker can't follow are simply *unknown*, and unknown never causes an error. So code without units is unaffected, and you can adopt them one function at a time.
+Native functions can declare their units too: a Rust parameter wrapped in a unit type (`Secs`, `Hz`, `Beats`, `St`, `Tempo`, `Bits` — thin `f64` wrappers in `lina::vm`) lands in the API record as the slot's dimension, so `music::play_for(tab, n, amp, 0.5s, 1200Hz)` in the wrong order is a compile error, not a silent honk. Natives that declare nothing, unannotated closures, and anything else the checker can't follow are simply *unknown*, and unknown never causes an error. So code without units is unaffected, and you can adopt them one function at a time.
 
 ## Intervals and columns keep their units
 

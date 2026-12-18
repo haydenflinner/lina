@@ -1,6 +1,6 @@
 # Operators
 
-mimas's operators will look familiar coming from Rust or C-family languages. This page is the full list.
+Lina's operators will look familiar coming from Rust or C-family languages. This page is the full list.
 
 ## Arithmetic
 

@@ -3,10 +3,10 @@
 :root {
     /* accents from the logo designer; the surfaces are ours -- kept low-sat on
        purpose so the saturation lives in the accents, not the backdrop */
-    --mimas-blue: #3d8ef7;
+    --lina-blue: #3d8ef7;
     --atmosphere-cyan: #66e8ff;
-    --mimas-accent: var(--mimas-blue);
-    --mimas-accent-dark: #2b72d6;
+    --lina-accent: var(--lina-blue);
+    --lina-accent-dark: #2b72d6;
     --deep-space: #12141d;
     --slate: #0d0f16;
     --soft-white: #f6f8fb;
@@ -75,7 +75,7 @@ body:has(.logo_title) .menu-title {
 }
 
 a:hover {
-    color: var(--mimas-accent-dark);
+    color: var(--lina-accent-dark);
 }
 
 :is(.navy, .coal, .ayu) a:hover {
@@ -97,7 +97,7 @@ a:hover {
     --icons: #6b7388;
     --icons-hover: #c3c8d8;
 
-    --links: var(--mimas-accent);
+    --links: var(--lina-accent);
 
     --inline-code-color: #9cc3f7;
 
@@ -137,7 +137,7 @@ a:hover {
 
     --sidebar-bg: #eef1f7;
     --sidebar-fg: #3a4252;
-    --sidebar-active: var(--mimas-accent-dark);
+    --sidebar-active: var(--lina-accent-dark);
     --sidebar-spacer: #dde3ee;
 
     --scrollbar: #c3cad8;
@@ -145,7 +145,7 @@ a:hover {
     --icons: #8a93a6;
     --icons-hover: #1f2533;
 
-    --links: var(--mimas-accent-dark);
+    --links: var(--lina-accent-dark);
 
     --theme-popup-bg: #ffffff;
     --theme-popup-border: #d4dbe8;
@@ -207,7 +207,7 @@ a:hover {
     flex-direction: column;
     gap: 0.15rem;
     padding: 0.85rem 1.1rem;
-    border: 1px solid var(--mimas-accent);
+    border: 1px solid var(--lina-accent);
     border-radius: 8px;
     text-decoration: none !important;
     transition: transform 0.08s ease, background 0.12s ease;
@@ -215,22 +215,22 @@ a:hover {
 
 .cta:hover {
     transform: translateY(-1px);
-    background: color-mix(in srgb, var(--mimas-accent) 10%, var(--bg));
+    background: color-mix(in srgb, var(--lina-accent) 10%, var(--bg));
 }
 
 .cta__label {
     font-weight: 600;
-    color: var(--mimas-accent);
+    color: var(--lina-accent);
 }
 
 .cta--primary {
-    background: var(--mimas-accent);
-    border-color: var(--mimas-accent);
+    background: var(--lina-accent);
+    border-color: var(--lina-accent);
 }
 
 .cta--primary:hover {
-    background: var(--mimas-accent-dark);
-    border-color: var(--mimas-accent-dark);
+    background: var(--lina-accent-dark);
+    border-color: var(--lina-accent-dark);
 }
 
 .cta--primary .cta__label,
@@ -250,7 +250,7 @@ a:hover {
     }
 }
 
-.hljs.language-mimas {
+.hljs.language-lina {
     display: block;
     padding: 1rem;
     font-family: var(--mono-font);
@@ -281,7 +281,7 @@ a:hover {
 
 /* benchmarks -- per-test cards; Charts.css draws the bars. each bar's --size is a 0–1 fraction of
    the slowest run in that card. bar color derives from the theme --fg so it adapts light/dark; the
-   mimas bar (td.me) uses the brand accent. */
+   Lina bar (td.me) uses the brand accent. */
 .bench {
     margin: 0.9rem 0;
     padding: 0.8rem 1.05rem;
@@ -320,12 +320,12 @@ a:hover {
 
 .bench .charts-css td {
     border-radius: 0.3em;
-    --color: color-mix(in srgb, var(--mimas-accent) 20%, color-mix(in srgb, var(--fg) 26%, transparent));
+    --color: color-mix(in srgb, var(--lina-accent) 20%, color-mix(in srgb, var(--fg) 26%, transparent));
 }
 
 .bench .charts-css td.me {
-    --color: linear-gradient(to right, var(--mimas-accent-dark), var(--atmosphere-cyan));
-    --data-color: var(--mimas-accent-dark);
+    --color: linear-gradient(to right, var(--lina-accent-dark), var(--atmosphere-cyan));
+    --data-color: var(--lina-accent-dark);
 }
 
 .navy .bench .charts-css td.me {
@@ -433,6 +433,6 @@ a:hover {
 }
 
 #breakout:focus-visible {
-    outline: 2px solid var(--mimas-accent);
+    outline: 2px solid var(--lina-accent);
     outline-offset: 2px;
 }

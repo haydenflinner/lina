@@ -1,9 +1,9 @@
-# mimas for VS Code
+# Lina for VS Code
 
-Syntax highlighting, snippets, and language configuration for [mimas](https://mim.as) `.mim` files, plus diagnostics and hover through the mimas language server.
+The extension highlights syntax and provides snippets for `.lina` files. Install the language server for diagnostics and hover information.
 
-The server is the `mimas-lsp` binary from the mimas repo (`cargo install --path crates/lsp`). The extension looks for it on `PATH`, or wherever `mimas.serverPath` points -- without it you still get highlighting. `mimas.trace.server` logs the messages to the "mimas" output channel.
+From the [Lina repository](https://github.com/haydenflinner/lina), run `cargo install --path crates/lsp`. Put `lina-lsp` on your `PATH` and restart VS Code.
 
-The TextMate grammar's source of truth is `tools/highlighter/mimas.tmLanguage.json`; `npm run sync-grammar` copies it in (also runs automatically on `vsce package`). `npm install`, then <kbd>F5</kbd> compiles and opens an Extension Development Host.
+To test the extension, run `npm install` in `tools/vscode` and press F5 in VS Code.
 
-Dual-licensed under MIT or Apache 2.0, same as mimas.
+You can use the extension under the MIT or Apache 2.0 license.

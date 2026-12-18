@@ -1,8 +1,8 @@
 # Pacts
 
-mimas is built for embedded use, so Rust's full trait machinery -- associated types, blanket impls, coherence rules, and the constraint solver behind them -- is intentionally out of scope. Even so, abstracting over types is sometimes genuinely useful: without any way to do it, every function that wants to handle "anything with this behavior" has to be rewritten per concrete type.
+Lina is built for embedded use, so Rust's full trait machinery -- associated types, blanket impls, coherence rules, and the constraint solver behind them -- is intentionally out of scope. Even so, abstracting over types is sometimes genuinely useful: without any way to do it, every function that wants to handle "anything with this behavior" has to be rewritten per concrete type.
 
-It comes up most at the FFI line. A host project large enough to span several crates often leans on traits at its boundaries, and a mimas script needs some way to interoperate with at least the simplest of those patterns.
+It comes up most at the FFI line. A host project large enough to span several crates often leans on traits at its boundaries, and a Lina script needs some way to interoperate with at least the simplest of those patterns.
 
 A **pact** fills that role. It's a named set of method, associated-function, and constant signatures -- a contract a type satisfies by writing `impl PactName for TheType { ... }` and supplying the listed items. Anywhere a type is expected, a pact can stand in, and the checker will accept any value whose type fulfills it.
 

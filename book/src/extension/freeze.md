@@ -8,7 +8,7 @@ Let's wire up an example similar to what we did on the `Fixtures` page, only thi
 
 ```rust
 // rust
-use mimas::vm::freeze::{Freeze, FreezeCell};
+use lina::vm::freeze::{Freeze, FreezeCell};
 
 struct Database(Vec<String>);
 
@@ -21,7 +21,7 @@ type DatabaseCell = FreezeCell<Freeze![&'freeze mut Database]>;
 // rust
 fn main() {
     let mut database = Database(Vec::new());
-    let mut vm = mimas::compile_source(SOURCE).unwrap();
+    let mut vm = lina::compile_source(SOURCE).unwrap();
     vm.run().unwrap();
 
     let cell = vm.fixture::<DatabaseCell>();
@@ -35,7 +35,7 @@ Now any native can add to the database, and our script can use it like anything 
 
 ```rust
 // rust
-#[mimas]
+#[lina]
 fn add_entry(ctx: Ctx, entry: String) {
     ctx.fixture::<DatabaseCell>()
         .with_mut(|database| {
@@ -46,7 +46,7 @@ fn add_entry(ctx: Ctx, entry: String) {
 ```
 
 ```lina
-// mimas
+// Lina
 fn call_me() {
     add_entry("hello!");
 }
@@ -63,4 +63,4 @@ A few things worth noticing:
 The freeze pattern comes from Catherine West: it originates in [piccolo](https://github.com/kyren/piccolo)'s `freeze` module, and our implementation follows the slimmer form another of her projects, [fabricator](https://github.com/kyren/fabricator).
 ```
 
-A complete, runnable example of this pattern lives at [examples/game-loop](https://github.com/imlazyeye/mimas/tree/main/examples/game-loop).
+A complete, runnable example of this pattern lives at [examples/game-loop](https://github.com/haydenflinner/lina/tree/master/examples/game-loop).

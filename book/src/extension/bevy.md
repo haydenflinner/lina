@@ -1,6 +1,6 @@
 # Bevy
 
-The `bevy` feature runs mimas scripts inside a [Bevy](https://bevy.org) 0.19 app. Scripts are assets, so they hot reload with Bevy's `file_watcher` feature, and they're type-checked against your app's components and resources when they load.
+The `bevy` feature runs Lina scripts inside a [Bevy](https://bevy.org) 0.19 app. Scripts are assets, so they hot reload with Bevy's `file_watcher` feature, and they're type-checked against your app's components and resources when they load.
 
 The core scaffolding for this plugin is solid, but practical use will likely require further expansion of its abilities and support for bevy types/features. Please feel welcome to contribute these yourself or open an issue to request them!
 
@@ -55,13 +55,13 @@ Space serves, A and D steer.
 </script>
 
 ```admonish question title="Why not bevy_mod_scripting?"
-[bevy_mod_scripting](https://github.com/makspll/bevy_mod_scripting) hosts Lua and Rhai in Bevy. mimas isn't a good fit for it right now, for a few reasons:
+[bevy_mod_scripting](https://github.com/makspll/bevy_mod_scripting) hosts Lua and Rhai in Bevy. Lina isn't a good fit for it right now, for a few reasons:
 
-- mimas's garbage collector is single-threaded, but `bevy_mod_scripting` requires a script's context to be `Send`. A backend would need an unsafe wrapper and a guarantee that every native is thread-safe.
-- `bevy_mod_scripting` gives scripts live handles into the world, so every field read or write runs through reflection. mimas's field access has no way to call a getter or setter, so it can't work that way. Our plugin copies Bevy's data into scripts and writes changes back instead, which has [its own advantages](#hooks).
-- The other backends let `+`, `-`, and the other operators work on Bevy types like `Vec3` by calling functions registered on that type. mimas has no operator overloading yet, so scripts would have to call those as methods, like `a.add(b)`.
+- Lina's garbage collector is single-threaded, but `bevy_mod_scripting` requires a script's context to be `Send`. A backend would need an unsafe wrapper and a guarantee that every native is thread-safe.
+- `bevy_mod_scripting` gives scripts live handles into the world, so every field read or write runs through reflection. Lina's field access has no way to call a getter or setter, so it can't work that way. Our plugin copies Bevy's data into scripts and writes changes back instead, which has [its own advantages](#hooks).
+- The other backends let `+`, `-`, and the other operators work on Bevy types like `Vec3` by calling functions registered on that type. Lina has no operator overloading yet, so scripts would have to call those as methods, like `a.add(b)`.
 
-Additionally, `bevy_mod_scripting`'s API is built for dynamic languages. mimas is statically typed, so this plugin leans into that instead. A hook takes its components and resources as typed parameters, and a wrong field or type is caught when the script compiles. We'll explore that below!
+Additionally, `bevy_mod_scripting`'s API is built for dynamic languages. Lina is statically typed, so this plugin leans into that instead. A hook takes its components and resources as typed parameters, and a wrong field or type is caught when the script compiles. We'll explore that below!
 ```
 
 ## Setup
@@ -69,12 +69,12 @@ Additionally, `bevy_mod_scripting`'s API is built for dynamic languages. mimas i
 ```toml
 [dependencies]
 bevy = "0.19"
-mimas = { version = "0.2", features = ["bevy"] }
+lina = { git = "https://github.com/haydenflinner/lina", features = ["bevy"] }
 ```
 
 ```rust
 use bevy::prelude::*;
-use mimas::bevy::prelude::*;
+use lina::bevy::prelude::*;
 
 #[derive(Component, Reflect)]
 #[reflect(Component)]
@@ -85,12 +85,12 @@ struct Velocity {
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, MimasPlugin::default()))
+        .add_plugins((DefaultPlugins, LinaPlugin::default()))
         .add_systems(Startup, |mut commands: Commands, assets: Res<AssetServer>| {
             commands.spawn((
                 Velocity { x: 50.0, y: 0.0 },
                 Transform::default(),
-                Script(assets.load("scripts/mover.mim")),
+                Script(assets.load("scripts/mover.lina")),
             ));
         })
         .run();
@@ -98,7 +98,7 @@ fn main() {
 ```
 
 ```lina
-// assets/scripts/mover.mim
+// assets/scripts/mover.lina
 fn move_along(v: Velocity, t: bevy::Transform) {
     t.translation.x += v.x * bevy::time::delta();
 }
@@ -106,11 +106,11 @@ fn move_along(v: Velocity, t: bevy::Transform) {
 bevy::update(move_along);
 ```
 
-`Velocity` reaches the script without being registered for it. Any component or resource that derives bevy's `Reflect` with `#[reflect(Component)]` or `#[reflect(Resource)]` is reachable as long as mimas can represent its fields. Bevy's own types live in a `bevy` module, like `bevy::Transform` and `bevy::Visibility`, and your app's types sit at the root.
+`Velocity` reaches the script without being registered for it. Any component or resource that derives bevy's `Reflect` with `#[reflect(Component)]` or `#[reflect(Resource)]` is reachable as long as Lina can represent its fields. Bevy's own types live in a `bevy` module, like `bevy::Transform` and `bevy::Visibility`, and your app's types sit at the root.
 
 ## Scripts and modules
 
-`MimasPlugin::default()` loads every `.mim` file under `assets/scripts` at startup. `MimasPlugin::folder(path)` loads another folder instead, and `MimasPlugin::new([path, ..])` loads just the scripts you name, which is what a web build needs, since a folder can't be listed over HTTP. A file that starts with a `module` declaration compiles into every other script and never runs on its own. Every other file compiles into its own Vm, shared by the entities whose `Script` points at it.
+`LinaPlugin::default()` loads every `.lina` file under `assets/scripts` at startup. `LinaPlugin::folder(path)` loads another folder instead, and `LinaPlugin::new([path, ..])` loads just the scripts you name, which is what a web build needs, since a folder can't be listed over HTTP. A file that starts with a `module` declaration compiles into every other script and never runs on its own. Every other file compiles into its own Vm, shared by the entities whose `Script` points at it.
 
 Adding, editing, or removing any file recompiles every script. A recompile that fails keeps the previous version running.
 
@@ -158,12 +158,12 @@ A second `get` in the same hook returns the same copy, and `insert` or `remove` 
 Natives of your own go in through `app.script_installer`, and reach the world through `ScriptCtx`:
 
 ```rust
-use mimas::{Ctx, bevy::prelude::*};
+use lina::{Ctx, bevy::prelude::*};
 
 app.script_installer(|api| {
     api.module("game").add_named(
         "spawn_at",
-        |ctx: Ctx, x: f32| -> mimas::bevy::Entity {
+        |ctx: Ctx, x: f32| -> lina::bevy::Entity {
             ctx.world(|world| world.spawn(Transform::from_xyz(x, 0.0, 0.0)).id().into())
         },
     );
@@ -173,7 +173,7 @@ app.script_installer(|api| {
 ## Built in
 
 ```admonish todo title="A temporary home"
-This list stands in for a proper reference. mimas doesn't have a pipeline for generating API reference docs yet, and once [it does](https://github.com/imlazyeye/mimas/issues/26), these natives will move there.
+The list below describes the native functions that scripts can call.
 ```
 
 - `bevy::Entity::spawn()`, `e.despawn()`, `e.exists()`, `bevy::ecs::me()`, and `bevy::ecs::attach_script(e, path)`
@@ -187,11 +187,11 @@ Compile errors and runtime faults print to stderr as full diagnostics, log as on
 
 ## Known limits
 
-- Scripts can use numbers, strings, `bool`, `Vec2`, `Vec3`, `Quat`, `Entity`, `Option` and `Vec` of those, and structs and enums built from them. A type with any other field, like a `Handle<T>`, map, array, tuple, or `Duration`, is left out, and scripts can't name it. [Open an issue](https://github.com/imlazyeye/mimas/issues/new) if you need one!
+- Scripts can use numbers, strings, `bool`, `Vec2`, `Vec3`, `Quat`, `Entity`, `Option` and `Vec` of those, and structs and enums built from them. A type with any other field, like a `Handle<T>`, map, array, tuple, or `Duration`, is left out, and scripts can't name it. [Open an issue](https://github.com/haydenflinner/lina/issues/new) if you need one!
 - Types that contain themselves, directly or through each other, are skipped.
 - A `u64` or `usize` above `i64::MAX` reaches scripts as a negative `int` with the same bits, and writes back unchanged.
 - An entity runs one script at a time. Giving it another `Script` swaps the old one out, running its `stop` hooks first.
 - A script can replace a resource, but not create one.
 - Values cross between Bevy and scripts through reflection, which costs more than a hand-written conversion.
-- mimas pins the same glam minor version as Bevy, so a host that depends on glam directly has to match it.
+- Lina pins the same glam minor version as Bevy, so a host that depends on glam directly has to match it.
 - Scripts run one hook at a time on the main thread, with no step limit, so a stuck loop stalls the frame.

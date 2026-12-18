@@ -1,6 +1,6 @@
 # Advanced Usage
 
-The `mimas` macro has two jobs: it translates your item into a format that can satisfy the type requirements of API installation, _and_ it automatically performs that installation for you. In this section we'll break down how to do the first part without the second so that you can handle installation manually.
+The `lina` macro has two jobs: it translates your item into a format that can satisfy the type requirements of API installation, _and_ it automatically performs that installation for you. In this section we'll break down how to do the first part without the second so that you can handle installation manually.
 
 The first reason you may want to approach things this way is if you are using multiple crates to build/use your API -- [see why here](./basics.md#admonition-magic-is-dangerous).
 
@@ -8,11 +8,11 @@ The second reason is to have more flexibility in _how_ your item is installed. S
 
 ## The `native` macro
 
-`#[native]` is the conversion half of `#[mimas]`. It rewrites your function into the shape the VM can call -- everything from [Working With Types](./working-with-types.md) applies, including `Ctx`, the borrow shapes, and `anon`, but no registration happens; the function just sits there waiting for you to install it.
+`#[native]` is the conversion half of `#[lina]`. It rewrites your function into the shape the VM can call -- everything from [Working With Types](./working-with-types.md) applies, including `Ctx`, the borrow shapes, and `anon`, but no registration happens; the function just sits there waiting for you to install it.
 
 ```rust
 // rust
-use mimas::native;
+use lina::native;
 
 #[native]
 fn shout(s: &str) -> String {
@@ -26,10 +26,10 @@ Installation happens through an **installer**: a function handed an `Api` that r
 
 ```rust
 // rust
-use mimas::Api;
+use lina::Api;
 
 fn installer(api: &mut Api) {
-    mimas::library::std(api);
+    lina::library::std(api);
     my_library(api);
 }
 
@@ -39,21 +39,21 @@ fn my_library(api: &mut Api) {
 }
 
 fn main() {
-    let mut vm = mimas::Vm::compile(r#"print("hey".shout());"#, installer).unwrap();
+    let mut vm = lina::Vm::compile(r#"print("hey".shout());"#, installer).unwrap();
     vm.run().unwrap(); // > HEY!
 }
 ```
 
 A few things worth noticing:
 
-- The standard library only arrives if you ask for it -- that's the `mimas::library::std(api)` line, and you almost always want it first. (`mimas::compile_source` is nothing more than `Vm::compile` with `library::std` alone as the installer.)
-- Going manual doesn't turn the magic off. Any `mimas`-tagged items that made it into your binary still install themselves, interleaved with your installer: tagged types first, then your installer, then tagged functions. That ordering means your installer can reference `#[mimas]` types, and `#[mimas]` functions can reference yours -- the two styles mix freely.
+- The standard library only arrives if you ask for it -- that's the `lina::library::std(api)` line, and you almost always want it first. (`lina::compile_source` is nothing more than `Vm::compile` with `library::std` alone as the installer.)
+- Going manual doesn't turn the magic off. Any `lina`-tagged items that made it into your binary still install themselves, interleaved with your installer: tagged types first, then your installer, then tagged functions. That ordering means your installer can reference `#[lina]` types, and `#[lina]` functions can reference yours -- the two styles mix freely.
 
 ## The `Api` surface
 
 Everything an installer can do:
 
-| Call | Installs | mimas name |
+| Call | Installs | Lina name |
 | :-- | :-- | :-- |
 | `api.add(f)` | A function in the prelude | The Rust ident |
 | `api.add_named("name", f)` | A function in the prelude | `"name"` |
@@ -65,17 +65,17 @@ Everything an installer can do:
 | `api.assoc_constant(ty, "NAME", ...)` | An associated constant on `ty` | `"NAME"` |
 | `api.module("a::b").add(f)` | A function, type, or constant inside a module | As above |
 
-`api.module` returns a scoped handle, so module placement is one extra call rather than a different API: `api.module("game").add(spawn)` is the manual spelling of `#[mimas(game)]`. Methods and associated functions take no module -- they belong to their receiver.
+`api.module` returns a scoped handle, so module placement is one extra call rather than a different API: `api.module("game").add(spawn)` is the manual spelling of `#[lina(game)]`. Methods and associated functions take no module -- they belong to their receiver.
 
 ## Struct/Enum Conversion
 
-`#[mimas]` on a type is just an alias for our derive macros, `MimasStruct` and `MimasEnum`, plus an automatic `add_adt`. Done by hand:
+`#[lina]` on a type is just an alias for our derive macros, `LinaStruct` and `LinaEnum`, plus an automatic `add_adt`. Done by hand:
 
 ```rust
 // rust
-use mimas::{MimasStruct, native};
+use lina::{LinaStruct, native};
 
-#[derive(MimasStruct)]
+#[derive(LinaStruct)]
 struct Player {
     name: String,
     health: i64,
@@ -87,7 +87,7 @@ fn spawn(name: String) -> Player {
 }
 
 fn installer(api: &mut Api) {
-    mimas::library::std(api);
+    lina::library::std(api);
     api.add_adt::<Player>();
     api.add(spawn);
 }
@@ -112,11 +112,11 @@ api.add_method(abs);
 ```
 
 ```lina
-// mimas
+// Lina
 print((-5).abs()); // > 5
 ```
 
-The receiver follows the [conversion table](./working-with-types.md#the-conversion-table) like any other parameter, so the borrow shapes pick which type you're attaching to: a first parameter of `&[anon::T<'gc>]` makes an array method, `&DictMap<'gc>` a dict method, and a `#[derive(MimasStruct)]` type works too (though for your own types, [`#[mimas] impl`](./basics.md) is the comfortable path).
+The receiver follows the [conversion table](./working-with-types.md#the-conversion-table) like any other parameter, so the borrow shapes pick which type you're attaching to: a first parameter of `&[anon::T<'gc>]` makes an array method, `&DictMap<'gc>` a dict method, and a `#[derive(LinaStruct)]` type works too (though for your own types, [`#[lina] impl`](./basics.md) is the comfortable path).
 
 ## Associated functions
 
@@ -124,7 +124,7 @@ Associated functions have no `self` parameter to introspect, so you name the rec
 
 ```rust
 // rust
-use mimas::Ty;
+use lina::Ty;
 
 #[native]
 fn roll(sides: i64) -> i64 { /* ... */ }
@@ -133,7 +133,7 @@ api.add_assoc(Ty::Int, roll);
 ```
 
 ```lina
-// mimas
+// Lina
 print(int::roll(20));
 ```
 
@@ -160,7 +160,7 @@ api.add_method_named("max", max_float);
 ```
 
 ```lina
-// mimas
+// Lina
 print([1, 5, 3].max()!);     // > 5
 print([1.0, 2.5].max()!);    // > 2.5
 ```

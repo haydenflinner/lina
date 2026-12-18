@@ -1,6 +1,6 @@
 # Primitive Types
 
-mimas has four primitive types: `int`, `float`, `bool`, and `str`.
+Lina has four primitive types: `int`, `float`, `bool`, and `str`.
 
 ## Integers
 
@@ -44,7 +44,7 @@ let b: int   = 7 ~/ 2; // 3
 ```
 ````
 
-To convert deliberately between the two, use the conversion methods rather than a cast -- mimas has no `as`.
+To convert deliberately between the two, use the conversion methods rather than a cast -- Lina has no `as`.
 
 ```lina
 let n: int = 42;
@@ -66,7 +66,7 @@ See [Operators](./operations.md) for the full set of comparison and logical oper
 
 ## Strings
 
-Text is always `str`. mimas has no separate character type -- a single character is just a one-character `str`. Strings use double quotes only (`"`), never single (`'`).
+Text is always `str`. Lina has no separate character type -- a single character is just a one-character `str`. Strings use double quotes only (`"`), never single (`'`).
 
 ```lina
 let a: str = "hello!";

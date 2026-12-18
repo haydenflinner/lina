@@ -2,7 +2,7 @@
 name = "bevy"
 version = "0.1.0"
 edition = "2024"
-description = "A breakout game scripted in mimas through its `bevy` feature."
+description = "A breakout game scripted in Lina through its `bevy` feature."
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 publish = false

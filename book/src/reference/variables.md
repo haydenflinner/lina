@@ -20,7 +20,7 @@ a = 10;     // reassignment is fine
 ```
 
 ```admonish tip title="Inference does the heavy lifting"
-Type inference in mimas is strong. The only places you *must* write a type are function signatures and type declarations (`struct`, `enum`, `pact`). Everywhere else the compiler works it out from the value.
+Type inference in Lina is strong. The only places you *must* write a type are function signatures and type declarations (`struct`, `enum`, `pact`). Everywhere else the compiler works it out from the value.
 
 We still annotate freely throughout this book -- `let a: int = 0` -- purely to make each example's types obvious. You won't need most of them in real code.
 ```

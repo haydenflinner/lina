@@ -1,6 +1,6 @@
 # Privacy
 
-Privacy in mimas is drawn at the **[module](./modules.md) boundary**. Everything is private to its own module by default; the `pub` keyword is what makes an item -- or a struct field -- reachable from *other* modules.
+Privacy in Lina is drawn at the **[module](./modules.md) boundary**. Everything is private to its own module by default; the `pub` keyword is what makes an item -- or a struct field -- reachable from *other* modules.
 
 ```lina
 pub fn api() {}      // callable from other modules

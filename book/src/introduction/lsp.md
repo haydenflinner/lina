@@ -1,6 +1,6 @@
 # Language Server
 
-mimas ships a language server to use in the editor of your choice. It is still very young but offers
+Lina ships a language server to use in the editor of your choice. It is still very young but offers
 diagnostics, hover, navigation, rename, outlines, and inlay hints for scripting use.
 
 ```admonish warning title="Host types are not yet seen"
@@ -75,7 +75,7 @@ let count = items.len(); // your editor can render this as `let count: int = ...
 ## What it does not support
 
 - **Only the standard library is known.** The server can't see the functions, types, and
-  constants a host registers from Rust (through `#[mimas]`, the Bevy plugin, or by hand), so a
+  constants a host registers from Rust (through `#[lina]`, the Bevy plugin, or by hand), so a
   script that uses them gets an undefined-name error at the first one. Because the solver stops at
   its first error (see below), that also leaves the rest of the project without type information.
   For now the server is only useful for scripts that stick to `std`.
@@ -85,11 +85,11 @@ let count = items.len(); // your editor can render this as `let count: int = ...
 - **No completion, formatting, signature help, or code actions.** These are the obvious next
   steps, but none of them exist today.
 - **Navigation stops at the language boundary.** Natives from the standard library, builtin types
-  like `int`, and module names have no mimas source to jump to, so nothing happens. This will come
+  like `int`, and module names have no Lina source to jump to, so nothing happens. This will come
   in the future.
 - **One project is one directory.** The server walks up from the file you opened to the nearest
-  directory holding a `main.mim` and treats every `.mim` beneath it as the project. A file with no
-  `main.mim` above it is a project of one.
+  directory holding a `main.lina` and treats every `.lina` beneath it as the project. A file with no
+  `main.lina` above it is a project of one.
 
 ## Setting it up
 
@@ -98,10 +98,10 @@ let count = items.len(); // your editor can render this as `let count: int = ...
 Install the lsp via cargo:
 
 ```sh
-cargo install mimas-lsp
+cargo install --path crates/lsp
 ```
 
-That puts a `mimas-lsp` binary on your `PATH`, which is where editors will look for it by default.
+That puts a `lina-lsp` binary on your `PATH`, which is where editors will look for it by default.
 
 ### The extension
 
@@ -112,13 +112,13 @@ VSIX".
 ### Other editors
 
 Any LSP client works. The server speaks the protocol over stdio, takes no arguments, and wants to
-be started for the `mimas` language on `.mim` files. In Neovim, for example:
+be started for the `lina` language on `.lina` files. In Neovim, for example:
 
 ```lua
-vim.lsp.config.mimas = {
-    cmd = { "mimas-lsp" },
-    filetypes = { "mimas" },
-    root_markers = { "main.mim" },
+vim.lsp.config.lina = {
+    cmd = { "lina-lsp" },
+    filetypes = { "lina" },
+    root_markers = { "main.lina" },
 }
-vim.lsp.enable("mimas")
+vim.lsp.enable("lina")
 ```

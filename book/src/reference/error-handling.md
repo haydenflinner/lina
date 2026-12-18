@@ -1,6 +1,6 @@
 # Results & Error Handling
 
-mimas has two tiers of failure: an unrecoverable **panic** that tears down the VM, and a recoverable **result** that a caller can inspect and handle.
+Lina has two tiers of failure: an unrecoverable **panic** that tears down the VM, and a recoverable **result** that a caller can inspect and handle.
 
 ## Panicking
 

@@ -1,15 +1,15 @@
 # Compiling to Rust
 
-mimas normally runs on a bytecode VM, which is what the numbers on the
+Lina normally runs on a bytecode VM, which is what the numbers on the
 [benchmarks](./benchmarks.md) page measure. But the same `parse → solve`
 frontend produces a fully-typed AST, and nothing stops that AST from going
 somewhere other than the bytecode emitter — so `rustgen`
-(`host/eval/src/rustgen.rs`) transpiles mimas source directly to Rust.
+(`host/eval/src/rustgen.rs`) transpiles Lina source directly to Rust.
 
-Same `.mim` file in, `gen.rs` out. The generated code links against a small
+Same `.lina` file in, `gen.rs` out. The generated code links against a small
 runtime shim instead of the VM:
 
-- **`mrt.rs`** — mimas's collection and stdlib surface re-implemented over
+- **`mrt.rs`** — Lina's collection and stdlib surface re-implemented over
   persistent structures: `imbl::Vector` for `[T]` arrays,
   `indexmap::IndexMap` for `{T}` dicts (insertion-ordered, exactly like
   the VM's `DictMap`), plus JSON and scalar helpers.
@@ -23,13 +23,13 @@ runtime shim instead of the VM:
 Same source files as the interpreter benchmarks, transpiled and run in
 release mode, best-of-5 wall clock on the same machine:
 
-| workload | mimas VM | rustgen→native | speedup |
+| workload | Lina VM | rustgen→native | speedup |
 |---|---:|---:|---:|
-| [fib_rec](https://github.com/haydenflinner/dsa/blob/master/mimas/benchmarks/fib_rec/fib_rec.mim) — fib(30) recursively, 20× ([generated](https://github.com/haydenflinner/dsa/blob/master/host/eval/src/gen_fib_rec.rs)) | ~1490 ms | **~2.6 ms** | **~570×** |
-| [fib_iter](https://github.com/haydenflinner/dsa/blob/master/mimas/benchmarks/fib_iter/fib_iter.mim) — 20M modular additions ([generated](https://github.com/haydenflinner/dsa/blob/master/host/eval/src/gen_fib_iter.rs)) | ~360 ms | **~67 ms** | ~5× |
-| [trips_gen](https://github.com/haydenflinner/dsa/blob/master/mimas/benchmarks/trips_query/trips_gen.mim) — generate 200k taxi rows ([generated](https://github.com/haydenflinner/dsa/blob/master/host/eval/src/gen_trips_gen.rs)) | ~180 ms | **~104 ms** | ~1.7× |
-| [trips_query](https://github.com/haydenflinner/dsa/blob/master/mimas/benchmarks/trips_query/trips_query.mim) — join/group/filter/sort over 200k rows ([generated](https://github.com/haydenflinner/dsa/blob/master/host/eval/src/gen_trips_query.rs)) | ~190 ms | **~101 ms** | ~1.9× |
-| [meridian](https://github.com/haydenflinner/dsa/blob/master/host/web/games/meridian.mimas) — a real 1900-line game engine: rules + MCTS ([generated](https://github.com/haydenflinner/dsa/blob/master/host/eval/src/gen.rs)) | ~250 MCTS iters/s | **~4,200 iters/s** | ~17× |
+| [fib_rec](https://github.com/haydenflinner/lina/blob/master/benchmarks/fib_rec/fib_rec.lina) — fib(30) recursively, 20× | ~1490 ms | **~2.6 ms** | **~570×** |
+| [fib_iter](https://github.com/haydenflinner/lina/blob/master/benchmarks/fib_iter/fib_iter.lina) — 20M modular additions | ~360 ms | **~67 ms** | ~5× |
+| [trips_gen](https://github.com/haydenflinner/lina/blob/master/benchmarks/trips_query/trips_gen.lina) — generate 200k taxi rows | ~180 ms | **~104 ms** | ~1.7× |
+| [trips_query](https://github.com/haydenflinner/lina/blob/master/benchmarks/trips_query/trips_query.lina) — join/group/filter/sort over 200k rows | ~190 ms | **~101 ms** | ~1.9× |
+| [meridian](https://github.com/haydenflinner/memex/blob/master/host/web/games/meridian.lina) — a real 1900-line game engine: rules + MCTS | ~250 MCTS iters/s | **~4,200 iters/s** | ~17× |
 
 Read the table as a spectrum:
 
@@ -40,7 +40,7 @@ Read the table as a spectrum:
 - **`fib_iter` (~5×)** is the VM's best case already — a flat loop over
   specialized integer ops — so there's less overhead left to remove.
 - **`trips_*` (~2×)** both sides bottom out in the same polars kernels and
-  string formatting. The transpiler removes the mimas-side cost; it can't
+  string formatting. The transpiler removes the Lina-side cost; it can't
   make polars itself faster.
 - **meridian (~17×)** is the honest middle: real game code with
   allocation, collections, and control flow in roughly the proportions a
@@ -48,7 +48,7 @@ Read the table as a spectrum:
 
 ## The interesting part: semantics
 
-mimas has reference semantics — `let tn = arena[cur]` *aliases* into the
+Lina has reference semantics — `let tn = arena[cur]` *aliases* into the
 arena, and writes through `tn` land on the original. Rust doesn't allow
 that shape, so the emitter resolves each binding by use:
 
@@ -63,7 +63,7 @@ that shape, so the emitter resolves each binding by use:
 
 ## How do we know it's correct?
 
-Differentially, against the VM. `meridian.mimas` contains a
+Differentially, against the VM. `meridian.lina` contains a
 `fuzz_run(seed, steps)` function — a deterministic LCG plays random legal
 moves and returns a transcript of state signatures — so *the same source*
 runs under both engines and `host/eval/examples/fuzz.rs` diffs the
@@ -81,15 +81,15 @@ whole rule suite runs natively under `cargo test` — all 15 pass.
 ## Caveats
 
 - This is an experimental backend in the `dsa` workspace, not part of the
-  published mimas compiler.
+  published Lina compiler.
 - The emitter covers the AST subset these programs exercise; exotic
   corners may not emit yet.
 - `game::*` calls compile to headless stubs, so native output can't host
   the interactive canvas — it exists for servers, tests, and search.
 - meridian regenerates at build time — `host/meridian-gen/build.rs` reruns
-  the transpile whenever `meridian.mimas` changes, so the engine can never
+  the transpile whenever `meridian.lina` changes, so the engine can never
   go stale. Ad-hoc regen for other sources: `cargo run -p rustgen
-  --example rustgen -- in.mim out.rs`.
+  --example rustgen -- in.lina out.rs`.
 
 ## Reproduce
 

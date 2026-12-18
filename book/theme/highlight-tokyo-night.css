@@ -1,7 +1,7 @@
 /* Tokyo Night code highlighting. Generated from the upstream VS Code themes;
-   restyles highlight.js token classes, so it covers mimas blocks too (no preprocessor change). */
+   restyles highlight.js token classes, so it covers Lina blocks too (no preprocessor change). */
 
-/* Mimas Dark -> Tokyo Night */
+/* Lina Dark -> Tokyo Night */
 .navy pre, .navy pre code.hljs { background: #1a1b26; }
 .navy code.hljs { color: #a9b1d6; }
 .navy .hljs-comment, .navy .hljs-quote { color: #51597d; }
@@ -20,7 +20,7 @@
 .navy .hljs-emphasis { font-style: italic; }
 .navy .hljs-strong { font-weight: 700; }
 
-/* Mimas Light -> Tokyo Night Light */
+/* Lina Light -> Tokyo Night Light */
 .light pre, .light pre code.hljs { background: #e6e7ed; }
 .light code.hljs { color: #343b59; }
 .light .hljs-comment, .light .hljs-quote { color: #888b94; }

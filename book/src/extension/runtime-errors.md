@@ -8,13 +8,13 @@ Using an ordinary `Result` as the return type of your function will raise the er
 
 ```rs
 // rust
-#[mimas]
+#[lina]
 fn oops() -> Result<(), RtErr> {
     Err(RtErr::Custom("oops!"));
 }
 ```
 ```lina
-// mimas
+// Lina
 oops(); // runtime error: oops!
 ```
 
@@ -22,11 +22,11 @@ The standard library avoids using these in favor of relying on the type system o
 
 ## Raisable errors
 
-To return an actual _mimas_ Result, you use `Raisable`.
+To return an actual _Lina_ Result, you use `Raisable`.
 
 ```rs
 // rust
-#[mimas]
+#[lina]
 fn test(b: bool) -> Raisable<()> {
     if b {
         Raisable::Ok(())
@@ -36,14 +36,14 @@ fn test(b: bool) -> Raisable<()> {
 }
 ```
 ```lina
-// mimas
+// Lina
 test(false) absolve |e| print(e); // > not true!
 ```
 
 `Raisable` has a blanket implementation on `Result<T, E>` (so long as `E` is `Display`).
 
 ```rs
-#[mimas]
+#[lina]
 fn load_file(path: &str) -> Raisable<String> {
     std::fs::read_to_string(path).into()
 }

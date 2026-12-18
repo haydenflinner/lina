@@ -1,14 +1,14 @@
 # Scripts
 
-There is no implicit `main` function in mimas. Unlike Rust, a script just runs top to bottom -- write whatever code you like at the file's root and execute it directly, the way you would with Python or JavaScript.
+There is no implicit `main` function in Lina. Unlike Rust, a script just runs top to bottom -- write whatever code you like at the file's root and execute it directly, the way you would with Python or JavaScript.
 
 ```lina
-// hello.mim
+// hello.lina
 print("Hello, world!"); // runs the moment you execute the file
 ```
 
 ```sh
-mimas run hello.mim
+lina run hello.lina
 ```
 
 Top-level statements run in order, and top-level `fn`s, `struct`s, and similar declarations are available throughout the file regardless of where they're declared.

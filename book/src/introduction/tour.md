@@ -169,7 +169,7 @@ let answer = loop { break 42; }; // `loop` can `break value` -> 42
 while ready() { work(); }
 for item in xs { print(item); }  // iterates arrays, dicts, str, 0..n on int
 
-// `collect` turns any loop into an array builder -- mimas's comprehension
+// `collect` turns any loop into an array builder -- Lina's comprehension
 let doubled = for n in xs collect n * 2;
 let evens = for n in xs { 
     if n % 2 == 0 collect n;     // filter with `if`
@@ -331,7 +331,7 @@ impl Shape {
 
 *See [Pacts](../reference/pacts.md).*
 
-A **pact** is mimas's trait analogue: a named set of method, associated-function, and constant signatures a type satisfies with `impl Pact for Type`. It's how you abstract over types without generics.
+A **pact** is Lina's trait analogue: a named set of method, associated-function, and constant signatures a type satisfies with `impl Pact for Type`. It's how you abstract over types without generics.
 
 ```lina
 pact Draw {
@@ -360,7 +360,7 @@ struct Widget {
 A plain file is a **script** -- it runs top to bottom, no `main` required. A file that opens with `module` is a **library**: it organizes items and can't run top-level code.
 
 ```lina
-// colors.mim
+// colors.lina
 module @; // name the module after the file (or: `module graphics::colors;`)
 
 const INTERNAL = 0;          // private by default
@@ -372,7 +372,7 @@ pub fn mix(a: int, b: int) -> int {
 ```
 
 ```lina
-// main.mim -- a script
+// main.lina -- a script
 use colors;               // reach items via colors::RED
 use colors::{ RED, mix }; // or pull names in directly (also `colors::*`)
 
@@ -383,19 +383,19 @@ print(mix(RED, 0x00ff00));
 
 *See [Extension with Rust](../extension-with-rust.md).*
 
-mimas is built to embed: share Rust types and functions with the `#[mimas]` macro and they're type-checked like native ones.
+Lina is built to embed: share Rust types and functions with the `#[lina]` macro and they're type-checked like native ones.
 
 ```rust
-#[mimas]
+#[lina]
 struct User(String);
 
-#[mimas]
+#[lina]
 impl User {
     fn greet(self) { println!("Hello, {}!", self.0); }
 }
 ```
 
 ```lina
-let user = User("mimas");
-user.greet(); // -> Hello, mimas!
+let user = User("lina");
+user.greet(); // -> Hello, Lina!
 ```

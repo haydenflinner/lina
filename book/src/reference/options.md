@@ -10,7 +10,7 @@ let b: int? = 0;
 b = null; // valid
 ```
 
-An option is mimas's answer to the [billion-dollar mistake](https://www.infoq.com/presentations/Null-References-The-Billion-Dollar-Mistake-Tony-Hoare/): `null` only exists where a `?` invites it, so the compiler can guarantee you never trip over an unexpected null access.
+An option is Lina's answer to the [billion-dollar mistake](https://www.infoq.com/presentations/Null-References-The-Billion-Dollar-Mistake-Tony-Hoare/): `null` only exists where a `?` invites it, so the compiler can guarantee you never trip over an unexpected null access.
 
 ## An option is not its inner type
 
@@ -61,13 +61,13 @@ d[0] = null; // compile error: expected int, found null
 
 ## Flattening
 
-There is no "option of an option." If a type would come out as `T??`, mimas automatically flattens it to `T?` -- the same choice Kotlin makes.
+There is no "option of an option." If a type would come out as `T??`, Lina automatically flattens it to `T?` -- the same choice Kotlin makes.
 
 ```lina
 fn maybe() -> int? { null }
 
 // `maybe()` is already int?, and the other branch is null, so this would be int??
-// -- mimas flattens it straight to int?.
+// -- Lina flattens it straight to int?.
 let nested: int? = if ready { maybe() } else { null };
 ```
 

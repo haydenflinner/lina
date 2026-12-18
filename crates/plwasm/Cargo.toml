@@ -3,7 +3,7 @@ name = "lina-plwasm"
 version = "0.2.0"
 edition = "2024"
 publish = false
-description = "wasm32 companion-runtime entry for plgen-compiled mimas bodies: links a generated `mimas_pliron` wasm object (mimas_body_*/mimas_pliron_init exports, env.mj_* imports) against lina-vm's mj_* runtime and runs a source program under install_bc — the wasm twin of the pliron-mimas dylib lane."
+description = "wasm32 companion-runtime entry for plgen-compiled Lina bodies: links a generated `Lina_pliron` wasm object (Lina_body_*/Lina_pliron_init exports, env.mj_* imports) against lina-vm's mj_* runtime and runs a source program under install_bc — the wasm twin of the pliron-Lina dylib lane."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -17,7 +17,7 @@ crate-type = ["cdylib"]
 vm = { package = "lina-vm", path = "../vm", version = "0.2.0", default-features = false }
 compile = { package = "lina-compile", path = "../compile", version = "0.2.0" }
 library = { package = "lina-library", path = "../library", version = "0.2.0", default-features = false }
-# The shared fixture native table — the pliron-mimas driver registers
+# The shared fixture native table — the pliron-lina driver registers
 # the same install; do not reintroduce a local copy.
 fixture_natives = { package = "lina-fixture-natives", path = "../fixture-natives", version = "0.2.0" }
 # `register_custom_getrandom!` — the build passes

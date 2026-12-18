@@ -2,7 +2,7 @@
 name = "lina-compile"
 version = "0.2.0"
 edition = "2024"
-description = "Bytecode compiler for the mimas language. Internal to mimas; not intended for direct use."
+description = "Bytecode compiler for the Lina language. Internal to Lina; not intended for direct use."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

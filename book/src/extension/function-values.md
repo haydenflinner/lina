@@ -4,14 +4,14 @@ Scripts are able to pass their own functions or closures back to the host. The h
 
 Functions and closures can be passed to the host like any other value. Generally, its easiest to do so with `anon::T`.
 
-Calling `signature` on a mimas function hands back the `FnHeader` that the compiler worked out for it (the parameters with their types and defaults as well as the return type). The header is borrowed straight out of the loaded program rather than copied, so a check like the one below costs nothing.
+Calling `signature` on a Lina function hands back the `FnHeader` that the compiler worked out for it (the parameters with their types and defaults as well as the return type). The header is borrowed straight out of the loaded program rather than copied, so a check like the one below costs nothing.
 
 ```rust
 // rust
 use std::cell::RefCell;
 
-use mimas::{
-    Ctx, Val, mimas,
+use lina::{
+    Ctx, Val, Lina,
     vm::{RtErr, Stashed, anon},
 };
 
@@ -19,7 +19,7 @@ use mimas::{
 #[derive(Default)]
 struct Pending(RefCell<Vec<Stashed>>);
 
-#[mimas]
+#[lina]
 fn execute_call<'gc>(ctx: Ctx<'gc>, f: anon::T<'gc>) -> Result<(), RtErr> {
     let Some(header) = f.0.signature(ctx) else {
         return Err(RtErr::InvalidArgument(
@@ -45,7 +45,7 @@ A handle belongs to the Vm that made it. You cannot use a stashed value on a Vm 
 
 ```rust
 // rust
-let mut vm = mimas::compile_source(SOURCE).unwrap();
+let mut vm = lina::compile_source(SOURCE).unwrap();
 vm.run().unwrap();
 
 let pending: Vec<Stashed> = vm.fixture::<Pending>().0.borrow_mut().drain(..).collect();
@@ -71,7 +71,7 @@ Everything so far called a function that needed nothing from the host. A method 
 #[derive(Default)]
 struct Tick(RefCell<Option<(Stashed, Stashed)>>);
 
-#[mimas]
+#[lina]
 fn on_tick<'gc>(ctx: Ctx<'gc>, f: anon::T<'gc>, receiver: anon::U<'gc>) {
     *ctx.fixture::<Tick>().0.borrow_mut() = Some((ctx.stash(f.0), ctx.stash(receiver.0)));
 }
@@ -117,7 +117,7 @@ That leaves one handle to keep and nothing to pair up. Reach for the method and 
 
 ```rust
 // rust
-#[mimas]
+#[lina]
 fn handler<'gc>(ctx: Ctx<'gc>) -> Val<'gc> {
     match ctx.fixture::<Pending>().0.borrow().first() {
         Some(f) => ctx.fetch(f),

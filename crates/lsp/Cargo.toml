@@ -2,7 +2,7 @@
 name = "lina-lsp"
 version = "0.1.0"
 edition = "2024"
-description = "Language server for mimas."
+description = "Language server for Lina."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

@@ -1,6 +1,6 @@
 # The Unit & Never Types
 
-Three things in mimas stand in for "no ordinary value here," and they mean genuinely different things:
+Three things in Lina stand in for "no ordinary value here," and they mean genuinely different things:
 
 - **`null`** -- there *could* be a value, but right now there isn't. It's a real value you can hold and test, and it only appears behind an [option](./options.md) (`T?`).
 - **`()`**, the unit type -- truly nothing. The result of an expression that was never going to hand back a value.

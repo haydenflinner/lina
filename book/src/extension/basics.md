@@ -1,25 +1,25 @@
 # Basics
 
-Providing new types and functions to mimas is made easy by the `mimas` macro.
+Providing new types and functions to Lina is made easy by the `lina` macro.
 
 ```rust
 // rust
-#[mimas]
+#[lina]
 const HELLO: &str = "Hello!";
 
-#[mimas]
+#[lina]
 fn echo(message: &str) {
     println!("{message}");
 }
 
-#[mimas]
+#[lina]
 struct MyType(usize);
 ```
 
-By default the macro will place its imported items into the prelude, meaning your mimas code can reach it from anywhere.
+By default the macro will place its imported items into the prelude, meaning your Lina code can reach it from anywhere.
 
 ```lina
-// mimas
+// Lina
 let hello: str = HELLO;
 ```
 
@@ -27,17 +27,17 @@ Alternatively, you can dynamically create modules by specifying them to the macr
 
 ```rs
 // rust
-#[mimas(entities)]
+#[lina(entities)]
 const ENTITY_COUNT: usize = 2;
 
-#[mimas(entities::enemies)]
+#[lina(entities::enemies)]
 struct Monster {
     health: usize,
 }
 ```
 
 ```lina
-// mimas
+// Lina
 print(entities::ENTITY_COUNT);
 
 let monster = entities::enemies::Monster {
@@ -49,13 +49,13 @@ Methods come along too: tag an `impl` block and everything inside attaches to th
 
 ```rs
 // rust
-#[mimas]
+#[lina]
 struct Player {
     name: String,
     health: i64,
 }
 
-#[mimas]
+#[lina]
 impl Player {
     const MAX_HEALTH: i64 = 100;
 
@@ -70,7 +70,7 @@ impl Player {
 ```
 
 ```lina
-// mimas
+// Lina
 let player = Player::new("Ferris");
 player.damage(30);
 print(player.health); // 70
@@ -81,7 +81,7 @@ Your `Player` doesn't live inside the VM -- its fields do. Calling a method copi
 ```
 
 ````admonish warning title="Magic is dangerous!"
-We use the [inventory](https://github.com/dtolnay/inventory) crate to automatically make your `mimas` tagged items visible to mimas. For most projects (where their API will be defined in the same crate that runs mimas) this carries no complications. However, if you ever wish for your API declarations to _cross crates_, you need to do one of the following:
+We use the [inventory](https://github.com/dtolnay/inventory) crate to automatically make your `lina` tagged items visible to Lina. For most projects (where their API will be defined in the same crate that runs Lina) this carries no complications. However, if you ever wish for your API declarations to _cross crates_, you need to do one of the following:
 
 1. Pin the crate holding them to a single codegen unit in your root `Cargo.toml`, and make sure your binary actually uses that crate (calling any one function from it is enough):
 

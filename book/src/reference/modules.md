@@ -1,14 +1,14 @@
 # Modules
 
-A module is a named collection of items -- functions, constants, types -- that you can share across files. Modules are how a mimas project grows past a single script: they group related code and draw the [privacy](./privacy.md) boundary that `pub` controls.
+A module is a named collection of items -- functions, constants, types -- that you can share across files. Modules are how a Lina project grows past a single script: they group related code and draw the [privacy](./privacy.md) boundary that `pub` controls.
 
 ## Declaring a module
 
-A file becomes a module with a `module` declaration at the top. Name it explicitly, or use `@` to take the file's own name (so `colors.mim` becomes the `colors` module).
+A file becomes a module with a `module` declaration at the top. Name it explicitly, or use `@` to take the file's own name (so `colors.lina` becomes the `colors` module).
 
 ```lina
 module colors;
-// equivalently, in colors.mim:
+// equivalently, in colors.lina:
 module @;
 
 const INTERNAL = 0; // private to this module

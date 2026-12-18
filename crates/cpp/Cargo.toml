@@ -2,7 +2,7 @@
 name = "lina-cpp"
 version = "0.1.0"
 edition = "2024"
-description = "C++ frontend for mimas: parses a C++ subset with tree-sitter and emits mimas source."
+description = "C++ frontend for Lina: parses a C++ subset with tree-sitter and emits Lina source."
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

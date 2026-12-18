@@ -1,6 +1,6 @@
 # Collect
 
-`collect` is a control-flow operator unique to mimas. It turns any loop into an array builder: each value you `collect` is appended to a running list, and when the loop finishes -- whether it runs out of iterations or hits a `break` -- the whole loop evaluates to that array.
+`collect` is a control-flow operator unique to Lina. It turns any loop into an array builder: each value you `collect` is appended to a running list, and when the loop finishes -- whether it runs out of iterations or hits a `break` -- the whole loop evaluates to that array.
 
 Think of it as `continue` that carries a value: like `continue`, it moves on to the next iteration.
 

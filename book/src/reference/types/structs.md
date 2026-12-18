@@ -77,7 +77,7 @@ Works for tuple structs and field-free structs too. Declaring your own `default`
 
 ## Reaching items through a value
 
-mimas has one deliberate split from Rust: dot access can *also* reach an associated item through a value, not just through the type name. This matters for [pacts](../pacts.md), where you have a value but not its concrete type name.
+Lina has one deliberate split from Rust: dot access can *also* reach an associated item through a value, not just through the type name. This matters for [pacts](../pacts.md), where you have a value but not its concrete type name.
 
 
 ```lina

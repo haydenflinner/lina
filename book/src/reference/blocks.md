@@ -1,6 +1,6 @@
 # Blocks & Scope
 
-Like Rust and Zig, a block in mimas is an **expression**. Curly braces group statements, and if the last thing inside -- before the closing brace -- is a bare expression (no trailing `;`), the block evaluates to it.
+Like Rust and Zig, a block in Lina is an **expression**. Curly braces group statements, and if the last thing inside -- before the closing brace -- is a bare expression (no trailing `;`), the block evaluates to it.
 
 ```lina
 let a = {};          // -> ()  (no trailing expression)
@@ -16,7 +16,7 @@ Because blocks are expressions, the same rule powers [`if`](./control-flow/if-el
 
 ## Scope
 
-mimas is lexically scoped: a block defines a scope. Code can read and reassign variables from any block that encloses it, but not the other way around. When a block ends, the variables it declared fall out of scope.
+Lina is lexically scoped: a block defines a scope. Code can read and reassign variables from any block that encloses it, but not the other way around. When a block ends, the variables it declared fall out of scope.
 
 ```lina
 let a = 0;

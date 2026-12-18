@@ -1,7 +1,7 @@
 # Summary
 
 - [Introduction](./introduction.md)
-  - [Why mimas?](./introduction/why-lina.md)
+  - [Why Lina?](./introduction/why-lina.md)
   - [Tour](./introduction/tour.md)
   - [Benchmarks](./introduction/benchmarks.md)
   - [Compiling to Rust](./introduction/compiling-to-rust.md)
