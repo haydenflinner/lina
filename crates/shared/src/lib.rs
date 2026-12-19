@@ -7,6 +7,7 @@ mod interner;
 mod literal;
 mod location;
 mod num;
+pub mod proof;
 pub mod schema;
 mod ty;
 pub mod units;
@@ -20,6 +21,7 @@ pub use interner::*;
 pub use literal::*;
 pub use location::*;
 pub use num::*;
+pub use proof::{CheckedOp, ProvedTrap, TrapKind};
 pub use ty::*;
 
 pub type Error = miette::Report;

@@ -141,6 +141,10 @@ pub struct Program {
     /// O(1) runtime dispatch vtables for pact methods (`Op::CallPact`), indexed
     /// by the dense table id assigned during IR lowering.
     pub pact_vtables: Vec<PactVtable>,
+    /// Compact source-span records for every runtime trap check eliminated by
+    /// octagon / difference-logic analysis.
+    // r[impl lina.blood3.octagon]
+    pub proved_traps: Vec<shared::ProvedTrap>,
 }
 
 /// Everything a script declares, in declaration order: the fns, consts, types, and modules of
@@ -206,6 +210,16 @@ impl Program {
             out.push((offset, Op::decode(&mut decoder)));
         }
         out
+    }
+
+    /// Whether the opcode at absolute byte offset `abs_ip` inside `body` was
+    /// proved trap-free by octagon analysis.
+    pub fn checked_op(&self, body: BodyId, abs_ip: usize) -> shared::CheckedOp {
+        let chunk = &self.chunks[body];
+        match abs_ip.checked_sub(chunk.offset).and_then(|r| u32::try_from(r).ok()) {
+            Some(rel) => chunk.checked_op(rel),
+            None => shared::CheckedOp::Checked,
+        }
     }
 }
 
@@ -391,6 +405,9 @@ pub struct Chunk {
     /// register holds a value of its kind. The VM ignores this; wasmgen's
     /// `analyze_body` re-derives classes rather than reading it.
     pub kinds: Vec<OperandKind>,
+    /// Chunk-relative byte offsets of ops proven trap-free by octagon analysis.
+    // r[impl lina.blood3.octagon]
+    pub proved_ops: std::collections::HashSet<u32>,
 }
 
 impl Chunk {
@@ -401,6 +418,15 @@ impl Chunk {
             Location::SYNTHETIC
         } else {
             self.locs[idx - 1].1
+        }
+    }
+
+    /// Whether the opcode at chunk-relative byte offset `ip` is proved trap-free.
+    pub fn checked_op(&self, ip: u32) -> shared::CheckedOp {
+        if self.proved_ops.contains(&ip) {
+            shared::CheckedOp::Proved
+        } else {
+            shared::CheckedOp::Checked
         }
     }
 }

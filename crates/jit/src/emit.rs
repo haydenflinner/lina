@@ -651,9 +651,20 @@ struct Em<'a> {
     /// (checked once for `bcn >= run_len[i]`), `0` for an interior op of the
     /// preceding run (no per-op branch or `br_table` entry).
     run_len: &'a [usize],
+    /// Current body id, for querying `CheckedOp::Proved` octagon metadata.
+    body_id: BodyId,
 }
 
 impl Em<'_> {
+    #[inline]
+    fn is_proved(&self, abs_off: usize) -> bool {
+        let chunk = &self.chunks[self.body_id];
+        abs_off
+            .checked_sub(chunk.offset)
+            .and_then(|r| u32::try_from(r).ok())
+            .is_some_and(|rel| chunk.checked_op(rel).is_proved())
+    }
+
     // ---- small IR helpers ----
 
     fn iconst(&mut self, v: i64) -> Value {
@@ -1564,6 +1575,7 @@ pub(crate) fn emit_body(
         dirty_in: &dirty_in,
         cur_op: 0,
         run_len: &run_len,
+        body_id,
     };
     let mk_slot = |fb: &mut FunctionBuilder, size: u32| {
         fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3))
@@ -2028,32 +2040,60 @@ impl Em<'_> {
             Op::AddInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                self.emit_checked(i, *dst, a, b, false);
+                if self.is_proved(off) {
+                    let v = self.fb.ins().iadd(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                } else {
+                    self.emit_checked(i, *dst, a, b, false);
+                }
             }
             Op::SubInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                self.emit_checked(i, *dst, a, b, true);
+                if self.is_proved(off) {
+                    let v = self.fb.ins().isub(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                } else {
+                    self.emit_checked(i, *dst, a, b, true);
+                }
             }
             Op::MultInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                let (v, of) = self.fb.ins().smul_overflow(a, b);
-                let okb = self.fb.create_block();
-                let t = self.err_tramp();
-                self.fb.ins().brif(of, t, &[], okb, &[]);
-                self.fb.switch_to_block(okb);
-                self.wr_int_dst(dst.index() as u32, v);
-                {
+                if self.is_proved(off) {
+                    let v = self.fb.ins().imul(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
                     let nb = self.next_blk(i);
                     self.fb.ins().jump(nb, &[]);
+                } else {
+                    let (v, of) = self.fb.ins().smul_overflow(a, b);
+                    let okb = self.fb.create_block();
+                    let t = self.err_tramp();
+                    self.fb.ins().brif(of, t, &[], okb, &[]);
+                    self.fb.switch_to_block(okb);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    {
+                        let nb = self.next_blk(i);
+                        self.fb.ins().jump(nb, &[]);
+                    }
+                    self.fill_err(t, ERR_OVFW);
                 }
-                self.fill_err(t, ERR_OVFW);
             }
             Op::ModInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                self.emit_mod_int(i, *dst, a, b);
+                if self.is_proved(off) {
+                    let v = self.fb.ins().srem(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                } else {
+                    self.emit_mod_int(i, *dst, a, b);
+                }
             }
             Op::IntLt { dst, left, right } => {
                 self.emit_eval_i(i, *dst, *left, *right, IntCC::SignedLessThan)
@@ -2076,32 +2116,60 @@ impl Em<'_> {
             Op::AddIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                self.emit_checked(i, *dst, a, b, false);
+                if self.is_proved(off) {
+                    let v = self.fb.ins().iadd(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                } else {
+                    self.emit_checked(i, *dst, a, b, false);
+                }
             }
             Op::SubIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                self.emit_checked(i, *dst, a, b, true);
+                if self.is_proved(off) {
+                    let v = self.fb.ins().isub(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                } else {
+                    self.emit_checked(i, *dst, a, b, true);
+                }
             }
             Op::MultIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                let (v, of) = self.fb.ins().smul_overflow(a, b);
-                let okb = self.fb.create_block();
-                let t = self.err_tramp();
-                self.fb.ins().brif(of, t, &[], okb, &[]);
-                self.fb.switch_to_block(okb);
-                self.wr_int_dst(dst.index() as u32, v);
-                {
+                if self.is_proved(off) {
+                    let v = self.fb.ins().imul(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
                     let nb = self.next_blk(i);
                     self.fb.ins().jump(nb, &[]);
+                } else {
+                    let (v, of) = self.fb.ins().smul_overflow(a, b);
+                    let okb = self.fb.create_block();
+                    let t = self.err_tramp();
+                    self.fb.ins().brif(of, t, &[], okb, &[]);
+                    self.fb.switch_to_block(okb);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    {
+                        let nb = self.next_blk(i);
+                        self.fb.ins().jump(nb, &[]);
+                    }
+                    self.fill_err(t, ERR_OVFW);
                 }
-                self.fill_err(t, ERR_OVFW);
             }
             Op::ModIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                self.emit_mod_int(i, *dst, a, b);
+                if self.is_proved(off) {
+                    let v = self.fb.ins().srem(a, b);
+                    self.wr_int_dst(dst.index() as u32, v);
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                } else {
+                    self.emit_mod_int(i, *dst, a, b);
+                }
             }
             Op::IntLtImm { dst, left, val } => {
                 self.emit_eval_imm_i(i, *dst, *left, *val, IntCC::SignedLessThan)

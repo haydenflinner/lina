@@ -2401,10 +2401,11 @@ impl<'a> WFx<'a> {
         match kind {
             OperandKind::Int => match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mult | BinOp::Mod | BinOp::IDiv => {
+                    let proved = self.body.checked_op(dst).is_proved();
                     let v = if let Some(c) = imm {
-                        self.checked_int_imm(nc, c, op)?
+                        self.checked_int_imm(nc, c, op, proved)?
                     } else {
-                        self.checked_int(l, r, op)?
+                        self.checked_int(l, r, op, proved)?
                     };
                     self.store_dst(dst, v, K::Int)?;
                     return Ok(());
@@ -2613,8 +2614,10 @@ impl<'a> WFx<'a> {
         }
     }
 
-    /// `l OP r` checked for i64 overflow; returns the result value.
-    fn checked_int(&mut self, l: InstId, r: InstId, op: BinOp) -> Result<Value, Bail> {
+    /// `l OP r` checked for i64 overflow; when `proved`, octagon analysis
+    /// eliminated the trap branch.
+    // r[impl lina.blood3.octagon]
+    fn checked_int(&mut self, l: InstId, r: InstId, op: BinOp, proved: bool) -> Result<Value, Bail> {
         if matches!(op, BinOp::Mod | BinOp::IDiv) {
             let a = self.get(l, K::Int)?;
             let b = self.get(r, K::Int)?;
@@ -2640,6 +2643,9 @@ impl<'a> WFx<'a> {
             &[a, b],
             &[WTy::I64],
         );
+        if proved {
+            return Ok(tmp);
+        }
         match op {
             BinOp::Add | BinOp::Sub => {
                 let (c1, c2) = if op == BinOp::Add {
@@ -2679,7 +2685,7 @@ impl<'a> WFx<'a> {
         Ok(tmp)
     }
 
-    fn checked_int_imm(&mut self, l: InstId, v: i64, op: BinOp) -> Result<Value, Bail> {
+    fn checked_int_imm(&mut self, l: InstId, v: i64, op: BinOp, proved: bool) -> Result<Value, Bail> {
         match op {
             BinOp::Mod | BinOp::IDiv => {
                 if v == 0 {
@@ -2715,6 +2721,9 @@ impl<'a> WFx<'a> {
             &[a, c],
             &[WTy::I64],
         );
+        if proved {
+            return Ok(tmp);
+        }
         match op {
             BinOp::Add | BinOp::Sub => {
                 let (c1, c2) = if op == BinOp::Add {

@@ -796,7 +796,7 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
                 }
                 let mut arm = String::new();
                 let t = |x: usize| term_tail(k, enext, x);
-                emit_op(&mut arm, &sh, program, *off, next, op, &t);
+                emit_op(&mut arm, &sh, program, body_id, *off, next, op, &t);
                 w.push_str(&defer(
                     &arm,
                     &sh,
@@ -1455,11 +1455,13 @@ fn emit_op(
     w: &mut String,
     sh: &Sh,
     program: &Program,
+    body_id: compile::BodyId,
     offset: usize,
     next: usize,
     op: &Op,
     tail: &dyn Fn(usize) -> String,
 ) {
+    let proved = program.checked_op(body_id, offset).is_proved();
     // The cold helpers (`bin_cold`, `branch_cold`) expect `code.ip` past the
     // op's operands — the interpreter's decode already did that for them — so
     // generated code sets it explicitly before tail-calling. `step` instead
@@ -2128,8 +2130,9 @@ fn emit_op(
             *left,
             *right,
             next,
-            "checked_add",
+            if proved { "wrapping_add" } else { "checked_add" },
             "Add",
+            proved,
         ),
         Op::SubInt { dst, left, right } => emit_int_arith(
             &mut s,
@@ -2139,8 +2142,9 @@ fn emit_op(
             *left,
             *right,
             next,
-            "checked_sub",
+            if proved { "wrapping_sub" } else { "checked_sub" },
             "Sub",
+            proved,
         ),
         Op::MultInt { dst, left, right } => emit_int_arith(
             &mut s,
@@ -2150,8 +2154,9 @@ fn emit_op(
             *left,
             *right,
             next,
-            "checked_mul",
+            if proved { "wrapping_mul" } else { "checked_mul" },
             "Mult",
+            proved,
         ),
         Op::ModInt { dst, left, right } => {
             let cold = format!(
@@ -2163,7 +2168,9 @@ fn emit_op(
             let a = int_opnd(sh, *left, next, offset, &cold);
             let b = int_opnd(sh, *right, next, offset, &cold);
             wln!("let b = {b};");
-            wln!("if b == 0 {{ *io.op_ip = {offset}; return Err(RtErr::ModByZero); }}");
+            if !proved {
+                wln!("if b == 0 {{ *io.op_ip = {offset}; return Err(RtErr::ModByZero); }}");
+            }
             if let Some(d) = sh.int(*dst) {
                 wln!(
                     "{d} = {a} % b; r{}ok = true; code.ip = {next};",
@@ -2286,8 +2293,9 @@ fn emit_op(
             *left,
             *val,
             next,
-            "checked_add",
+            if proved { "wrapping_add" } else { "checked_add" },
             "Add",
+            proved,
         ),
         Op::SubIntImm { dst, left, val } => emit_int_arith_imm(
             &mut s,
@@ -2297,8 +2305,9 @@ fn emit_op(
             *left,
             *val,
             next,
-            "checked_sub",
+            if proved { "wrapping_sub" } else { "checked_sub" },
             "Sub",
+            proved,
         ),
         Op::MultIntImm { dst, left, val } => emit_int_arith_imm(
             &mut s,
@@ -2308,8 +2317,9 @@ fn emit_op(
             *left,
             *val,
             next,
-            "checked_mul",
+            if proved { "wrapping_mul" } else { "checked_mul" },
             "Mult",
+            proved,
         ),
         Op::ModIntImm { dst, left, val } => {
             let a = int_opnd(
@@ -2323,7 +2333,9 @@ fn emit_op(
                     reg(*left)
                 ),
             );
-            wln!("if {val}i64 == 0 {{ *io.op_ip = {offset}; return Err(RtErr::ModByZero); }}");
+            if !proved {
+                wln!("if {val}i64 == 0 {{ *io.op_ip = {offset}; return Err(RtErr::ModByZero); }}");
+            }
             if let Some(d) = sh.int(*dst) {
                 wln!(
                     "{d} = {a} % {val}i64; r{}ok = true; code.ip = {next};",
@@ -2944,8 +2956,9 @@ fn emit_int_arith(
     left: Reg,
     right: Reg,
     next: usize,
-    checked: &str,
+    op_fn: &str,
     binop: &str,
+    proved: bool,
 ) {
     let cold = format!(
         "return bin_cold(regs, {}, {}, {}, ctx, BinOp::{binop});",
@@ -2955,10 +2968,14 @@ fn emit_int_arith(
     );
     let a = int_opnd(sh, left, next, off, &cold);
     let b = int_opnd(sh, right, next, off, &cold);
-    let _ = writeln!(
-        s,
-        "let Some(v) = ({a}).{checked}({b}) else {{ *io.op_ip = {off}; return Err(RtErr::IntegerOverflow) }};"
-    );
+    if proved {
+        let _ = writeln!(s, "let v = ({a}).{op_fn}({b});");
+    } else {
+        let _ = writeln!(
+            s,
+            "let Some(v) = ({a}).{op_fn}({b}) else {{ *io.op_ip = {off}; return Err(RtErr::IntegerOverflow) }};"
+        );
+    }
     sh.wr_shadow(s, dst, "Int", "v");
     let _ = writeln!(s, "code.ip = {next};");
 }
@@ -3077,8 +3094,9 @@ fn emit_int_arith_imm(
     left: Reg,
     val: i64,
     next: usize,
-    checked: &str,
+    op_fn: &str,
     binop: &str,
+    proved: bool,
 ) {
     let cold = format!(
         "return bin_cold_imm_int(regs, {}, {}, {val}i64, ctx, BinOp::{binop});",
@@ -3086,10 +3104,14 @@ fn emit_int_arith_imm(
         reg(left)
     );
     let a = int_opnd(sh, left, next, off, &cold);
-    let _ = writeln!(
-        s,
-        "let Some(v) = ({a}).{checked}({val}i64) else {{ *io.op_ip = {off}; return Err(RtErr::IntegerOverflow) }};"
-    );
+    if proved {
+        let _ = writeln!(s, "let v = ({a}).{op_fn}({val}i64);");
+    } else {
+        let _ = writeln!(
+            s,
+            "let Some(v) = ({a}).{op_fn}({val}i64) else {{ *io.op_ip = {off}; return Err(RtErr::IntegerOverflow) }};"
+        );
+    }
     sh.wr_shadow(s, dst, "Int", "v");
     let _ = writeln!(s, "code.ip = {next};");
 }

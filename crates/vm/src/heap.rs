@@ -220,6 +220,13 @@ pub struct State<'gc> {
     /// from `Program::pact_vtables` on `load_program`.
     #[collect(require_static)]
     pub pact_vtables: RefCell<Vec<compile::PactVtable>>,
+    /// Absolute bytecode offsets proved trap-free by octagon analysis, synced on `load_program`.
+    // r[impl lina.blood3.octagon]
+    #[collect(require_static)]
+    pub proved_ips: RefCell<std::collections::HashSet<usize>>,
+    /// Compact span metadata for eliminated traps, surfaced to hosts/inspectors.
+    #[collect(require_static)]
+    pub proved_traps: RefCell<Vec<shared::ProvedTrap>>,
 }
 
 impl<'gc> State<'gc> {
@@ -269,6 +276,8 @@ impl<'gc> State<'gc> {
             tier_hot: crate::tier::Hot::default(),
             chunk_names: RefCell::new(std::collections::HashMap::new()),
             pact_vtables: RefCell::new(Vec::new()),
+            proved_ips: RefCell::new(std::collections::HashSet::new()),
+            proved_traps: RefCell::new(Vec::new()),
         }
     }
 

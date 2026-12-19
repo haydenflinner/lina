@@ -23,6 +23,10 @@ pub struct Body {
     /// The solved type of each inst that lowered from an expr, by value class. Codegen
     /// allocates registers per class from this.
     pub kinds: HashMap<InstId, OperandKind>,
+    /// Instructions whose runtime bounds/overflow/div-by-zero checks were statically
+    /// eliminated by octagon / difference-logic analysis.
+    // r[impl lina.blood3.octagon]
+    pub proved_insts: std::collections::HashSet<InstId>,
 
     pub(crate) current_block: BlockId,
     pub(crate) loop_stack: Vec<LoopCtx>,
@@ -52,6 +56,7 @@ impl Body {
             artifacts: HashMap::new(),
             shadows: HashMap::new(),
             kinds: HashMap::new(),
+            proved_insts: std::collections::HashSet::new(),
 
             #[cfg(feature = "logging")]
             block_names: vec![(BlockId::ZERO, "root".to_string())]
@@ -66,6 +71,15 @@ impl Body {
 
     pub(crate) fn current_stream_mut(&mut self) -> &mut Vec<InstId> {
         &mut self.blocks[self.current_block].stream
+    }
+
+    /// Whether octagon analysis proved `inst` cannot trap at runtime.
+    pub fn checked_op(&self, inst: InstId) -> shared::CheckedOp {
+        if self.proved_insts.contains(&inst) {
+            shared::CheckedOp::Proved
+        } else {
+            shared::CheckedOp::Checked
+        }
     }
 }
 

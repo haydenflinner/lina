@@ -1996,6 +1996,9 @@ impl Lower for Expr {
             _ => out,
         };
         if let Some(iid) = out {
+            if ir.resolutions.proved_ops.contains(&id) {
+                ir.current_body_mut().proved_insts.insert(iid);
+            }
             let kind = num_kind_of(ir, id);
             let slot = ir.current_body_mut().kinds.entry(iid).or_insert(kind);
             if *slot == OperandKind::Generic {

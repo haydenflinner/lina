@@ -46,6 +46,8 @@ mod affine;
 mod contracts;
 mod deps;
 pub use contracts::FnContract;
+mod octagon;
+pub use octagon::Octagon;
 mod atoms;
 mod exhaustion;
 pub use exhaustion::missing_patterns;

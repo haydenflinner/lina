@@ -131,6 +131,11 @@ pub struct Resolutions {
     pub ensures_result_decs: FxHashMap<NodeId, DecId>,
     /// `Expr::id()` of each `ensures` predicate statically discharged at solve time.
     pub discharged_ensures: rustc_hash::FxHashSet<NodeId>,
+    /// `Expr::id()` of each potentially-trapping op proven trap-free by octagon analysis.
+    // r[impl lina.blood3.octagon]
+    pub proved_ops: rustc_hash::FxHashSet<NodeId>,
+    /// Compact span records for every trap check eliminated by octagon analysis.
+    pub proved_traps: Vec<shared::ProvedTrap>,
     /// `S::default()` calls the solver blessed: call node → the struct's adt.
     /// Emit lowers each to a `NewInstance` whose members are the types'
     /// defaults instead of a call.
@@ -938,6 +943,8 @@ impl From<Solver> for Resolutions {
             len_checks: solver.len_checks,
             ensures_result_decs: solver.ensures_result_decs,
             discharged_ensures: solver.discharged_ensures,
+            proved_ops: solver.proved_ops,
+            proved_traps: solver.proved_traps,
             default_ctors: solver.default_ctors,
             contract_native,
             ensures_native,

@@ -485,6 +485,7 @@ impl Compiler {
             let mut block_offset: IdVec<BlockId, usize> =
                 IdVec::from(vec![0usize; body.blocks.len()]);
             let mut locs: Vec<(u32, Location)> = Vec::new();
+            let mut proved_ops: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let push_loc = |off: usize, loc: Location, locs: &mut Vec<(u32, Location)>| {
                 let rel = u32::try_from(off - chunk_offset).unwrap();
                 if locs.last().is_none_or(|(_, prev)| *prev != loc) {
@@ -795,6 +796,11 @@ impl Compiler {
                             free.push(left);
                         }
                         push_loc(byte_offset, loc, &mut locs);
+                        if body.checked_op(iid).is_proved()
+                            && let Ok(rel) = u32::try_from(byte_offset)
+                        {
+                            proved_ops.insert(rel);
+                        }
                         byte_offset += imm.encoded_len();
                         body_ops.push(imm);
                         continue;
@@ -826,6 +832,11 @@ impl Compiler {
                     }
 
                     push_loc(byte_offset, loc, &mut locs);
+                    if body.checked_op(iid).is_proved()
+                        && let Ok(rel) = u32::try_from(byte_offset)
+                    {
+                        proved_ops.insert(rel);
+                    }
                     byte_offset += op.encoded_len();
                     body_ops.push(op);
                 }
@@ -976,6 +987,7 @@ impl Compiler {
                 cells,
                 locs,
                 kinds: reg_kinds,
+                proved_ops,
             };
             if let Some(k) = key {
                 let fresh = bodycache::Entry::new(&body_ops, &chunk);
@@ -1201,6 +1213,7 @@ impl Compiler {
             tests,
             units: shared::units::snapshot(),
             pact_vtables,
+            proved_traps: ir.resolutions.proved_traps.clone(),
         }
     }
 }

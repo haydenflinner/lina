@@ -647,6 +647,11 @@ pub struct Solver {
     /// `Expr::id()` of each `ensures` predicate statically discharged by const-folding
     /// or linear-interval reasoning (`lens.rs`), so emit may elide the runtime check.
     pub(crate) discharged_ensures: FxHashSet<NodeId>,
+    /// `Expr::id()` of each potentially-trapping op proven trap-free by octagon analysis.
+    // r[impl lina.blood3.octagon]
+    pub(crate) proved_ops: FxHashSet<NodeId>,
+    /// Compact span records for every trap check eliminated by octagon analysis.
+    pub(crate) proved_traps: Vec<shared::ProvedTrap>,
     /// `S::default()` calls the solver blessed: call node → the struct's adt.
     /// Emit lowers each to a `NewInstance` with every member set to its
     /// type's default rather than a call.
@@ -930,6 +935,8 @@ impl Solver {
             len_checks: FxIndexMap::default(),
             ensures_result_decs: FxHashMap::default(),
             discharged_ensures: FxHashSet::default(),
+            proved_ops: FxHashSet::default(),
+            proved_traps: Vec::new(),
             default_ctors: FxIndexMap::default(),
             multis: FxHashMap::default(),
             multi_calls: FxIndexMap::default(),
@@ -1462,6 +1469,9 @@ impl Solver {
         // Rattle/AnTT contract ladder (`@never_panics`, `@total`) with opaque callee checks
         crate::contracts::check(self, &asts)?;
         lap("contracts");
+        // Microsecond octagon / difference-logic prover for trap elimination
+        crate::octagon::check(self, &asts)?;
+        lap("octagon");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())

@@ -798,6 +798,15 @@ struct Em<'a> {
     seg: Option<SegEmit>,
 }
 
+impl Em<'_> {
+    #[inline]
+    fn is_proved(&self, abs_off: usize) -> bool {
+        self.prog
+            .checked_op(compile::BodyId::from(self.self_i as u32), abs_off)
+            .is_proved()
+    }
+}
+
 /// `(ret_ty, ptys)` for a helper signature — the shared spelling used by
 /// the extern declarations and by [`Em::hcall`]. `Ctx` is two pointer
 /// params on every target: the helpers never take the struct by value.
@@ -3104,22 +3113,50 @@ impl<'a> Em<'a> {
             Op::AddInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                self.emit_ovf(i, *dst, "llvm.sadd.with.overflow", &a, &b);
+                if self.is_proved(off) {
+                    let v = self.add(&a, &b);
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_ovf(i, *dst, "llvm.sadd.with.overflow", &a, &b);
+                }
             }
             Op::SubInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                self.emit_ovf(i, *dst, "llvm.ssub.with.overflow", &a, &b);
+                if self.is_proved(off) {
+                    let v = self.sub(&a, &b);
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_ovf(i, *dst, "llvm.ssub.with.overflow", &a, &b);
+                }
             }
             Op::MultInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                self.emit_ovf(i, *dst, "llvm.smul.with.overflow", &a, &b);
+                if self.is_proved(off) {
+                    let v = self.mul(&a, &b);
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_ovf(i, *dst, "llvm.smul.with.overflow", &a, &b);
+                }
             }
             Op::ModInt { dst, left, right } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.int_opnd(right.index() as u32);
-                self.emit_mod_int(i, *dst, &a, &b);
+                if self.is_proved(off) {
+                    let v = self.ev(format!("llvm.srem {a}, {b} : {I64}"));
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_mod_int(i, *dst, &a, &b);
+                }
             }
             Op::IntLt { dst, left, right } => self.emit_eval_i(i, *dst, *left, *right, "SLT"),
             Op::IntLe { dst, left, right } => self.emit_eval_i(i, *dst, *left, *right, "SLE"),
@@ -3130,22 +3167,50 @@ impl<'a> Em<'a> {
             Op::AddIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                self.emit_ovf(i, *dst, "llvm.sadd.with.overflow", &a, &b);
+                if self.is_proved(off) {
+                    let v = self.add(&a, &b);
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_ovf(i, *dst, "llvm.sadd.with.overflow", &a, &b);
+                }
             }
             Op::SubIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                self.emit_ovf(i, *dst, "llvm.ssub.with.overflow", &a, &b);
+                if self.is_proved(off) {
+                    let v = self.sub(&a, &b);
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_ovf(i, *dst, "llvm.ssub.with.overflow", &a, &b);
+                }
             }
             Op::MultIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                self.emit_ovf(i, *dst, "llvm.smul.with.overflow", &a, &b);
+                if self.is_proved(off) {
+                    let v = self.mul(&a, &b);
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_ovf(i, *dst, "llvm.smul.with.overflow", &a, &b);
+                }
             }
             Op::ModIntImm { dst, left, val } => {
                 let a = self.int_opnd(left.index() as u32);
                 let b = self.iconst(*val);
-                self.emit_mod_int(i, *dst, &a, &b);
+                if self.is_proved(off) {
+                    let v = self.ev(format!("llvm.srem {a}, {b} : {I64}"));
+                    self.wr_int_dst(dst.index() as u32, &v);
+                    let nb = self.next_blk(i);
+                    self.br(&nb);
+                } else {
+                    self.emit_mod_int(i, *dst, &a, &b);
+                }
             }
             Op::IntLtImm { dst, left, val } => self.emit_eval_imm_i(i, *dst, *left, *val, "SLT"),
             Op::IntLeImm { dst, left, val } => self.emit_eval_imm_i(i, *dst, *left, *val, "SLE"),

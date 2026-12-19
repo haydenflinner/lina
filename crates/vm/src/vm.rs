@@ -794,6 +794,7 @@ impl Vm {
             tests,
             units,
             pact_vtables,
+            proved_traps,
         } = program;
         self.value_adts = value_adts.into_values().collect();
         let unboxed_adts: Vec<bool> = unboxed_adts.into_values().collect();
@@ -871,6 +872,14 @@ impl Vm {
             *state.variant_ordinals.borrow_mut(mc) = variant_ordinals;
             *state.chunk_names.borrow_mut() = self.chunk_names.clone();
             *state.pact_vtables.borrow_mut() = pact_vtables;
+            let mut proved_ips = std::collections::HashSet::new();
+            for (_, chunk) in self.chunks.iter() {
+                for &rel in &chunk.proved_ops {
+                    proved_ips.insert(chunk.offset + rel as usize);
+                }
+            }
+            *state.proved_ips.borrow_mut() = proved_ips;
+            *state.proved_traps.borrow_mut() = proved_traps;
             *state.unboxed_adts.borrow_mut(mc) = unboxed_adts;
             state.regions.borrow_mut(mc).clear();
             // refresh the debug fixture's loc tables so `std::dbg` maps (chunk, ip) → loc
@@ -1668,15 +1677,25 @@ macro_rules! wr {
 // `RtResult<Flow>` verbatim -- no per-arm Err-widening, and the operands are consumed by value by
 // the cold fn and never read again here, so they never need a stack home across the tag check.
 // r[impl lina.int.checked]
+#[inline]
+fn is_proved_ip(ctx: Ctx<'_>, op_ip: usize) -> bool {
+    ctx.state().proved_ips.borrow().contains(&op_ip)
+}
+
 macro_rules! int_arith {
-    ($regs:ident, $code:ident, $ctx:ident, $checked:ident, $op:expr) => {{
+    ($regs:ident, $code:ident, $ctx:ident, $op_ip:ident, $checked:ident, $wrapping:ident, $op:expr) => {{
         let dst = Reg::decode($code);
         let left = Reg::decode($code);
         let right = Reg::decode($code);
         match (rd!($regs, left), rd!($regs, right)) {
             (Val::Int(a), Val::Int(b)) => {
-                let Some(v) = a.$checked(b) else {
-                    return Err(RtErr::IntegerOverflow);
+                let v = if is_proved_ip($ctx, $op_ip) {
+                    a.$wrapping(b)
+                } else {
+                    let Some(v) = a.$checked(b) else {
+                        return Err(RtErr::IntegerOverflow);
+                    };
+                    v
                 };
                 wr!($regs, dst, Val::Int(v));
             }
@@ -1766,14 +1785,19 @@ macro_rules! branch_float {
 }
 
 macro_rules! int_arith_imm {
-    ($regs:ident, $code:ident, $ctx:ident, $checked:ident, $op:expr) => {{
+    ($regs:ident, $code:ident, $ctx:ident, $op_ip:ident, $checked:ident, $wrapping:ident, $op:expr) => {{
         let dst = Reg::decode($code);
         let left = Reg::decode($code);
         let val = $code.i64();
         match rd!($regs, left) {
             Val::Int(a) => {
-                let Some(v) = a.$checked(val) else {
-                    return Err(RtErr::IntegerOverflow);
+                let v = if is_proved_ip($ctx, $op_ip) {
+                    a.$wrapping(val)
+                } else {
+                    let Some(v) = a.$checked(val) else {
+                        return Err(RtErr::IntegerOverflow);
+                    };
+                    v
                 };
                 wr!($regs, dst, Val::Int(v));
             }
@@ -2637,6 +2661,7 @@ pub(crate) fn step_one<'gc>(
     strs: &StrInterner,
     frames: &[Frame],
 ) -> RtResult<Flow<'gc>> {
+    let op_ip = code.ip;
     match OpCode::decode(code) {
         OpCode::LoadConst => {
             let reg = Reg::decode(code);
@@ -3035,16 +3060,14 @@ pub(crate) fn step_one<'gc>(
             };
             wr!(regs, dst, Val::Bool(l != r));
         }
-        OpCode::AddInt => int_arith!(regs, code, ctx, checked_add, BinOp::Add),
+        OpCode::AddInt => int_arith!(regs, code, ctx, op_ip, checked_add, wrapping_add, BinOp::Add),
         OpCode::ModInt => {
-            // unique since right now the None -> integer overflow, but this is mod by zero
-            // which is different, and annoying, and ugly
             let dst = Reg::decode(code);
             let left = Reg::decode(code);
             let right = Reg::decode(code);
             match (rd!(regs, left), rd!(regs, right)) {
                 (Val::Int(a), Val::Int(b)) => {
-                    if b == 0 {
+                    if b == 0 && !is_proved_ip(ctx, op_ip) {
                         return Err(RtErr::ModByZero);
                     }
                     wr!(regs, dst, Val::Int(a % b));
@@ -3052,8 +3075,8 @@ pub(crate) fn step_one<'gc>(
                 _ => return bin_cold(regs, dst, left, right, ctx, BinOp::Mod),
             }
         }
-        OpCode::SubInt => int_arith!(regs, code, ctx, checked_sub, BinOp::Sub),
-        OpCode::MultInt => int_arith!(regs, code, ctx, checked_mul, BinOp::Mult),
+        OpCode::SubInt => int_arith!(regs, code, ctx, op_ip, checked_sub, wrapping_sub, BinOp::Sub),
+        OpCode::MultInt => int_arith!(regs, code, ctx, op_ip, checked_mul, wrapping_mul, BinOp::Mult),
         OpCode::IntLt => int_eval!(regs, code, ctx, <, BinOp::LessThan),
         OpCode::IntLe => int_eval!(regs, code, ctx, <=, BinOp::LessEqual),
         OpCode::IntGt => int_eval!(regs, code, ctx, >, BinOp::GreaterThan),
@@ -3078,17 +3101,16 @@ pub(crate) fn step_one<'gc>(
         OpCode::BIntGe => branch_int!(regs, code, ctx, >=, BinOp::GreaterEqual),
         OpCode::BIntEq => branch_int!(regs, code, ctx, ==, BinOp::Identity),
         OpCode::BIntNe => branch_int!(regs, code, ctx, !=, BinOp::NotEqual),
-        OpCode::AddIntImm => int_arith_imm!(regs, code, ctx, checked_add, BinOp::Add),
-        OpCode::SubIntImm => int_arith_imm!(regs, code, ctx, checked_sub, BinOp::Sub),
-        OpCode::MultIntImm => int_arith_imm!(regs, code, ctx, checked_mul, BinOp::Mult),
+        OpCode::AddIntImm => int_arith_imm!(regs, code, ctx, op_ip, checked_add, wrapping_add, BinOp::Add),
+        OpCode::SubIntImm => int_arith_imm!(regs, code, ctx, op_ip, checked_sub, wrapping_sub, BinOp::Sub),
+        OpCode::MultIntImm => int_arith_imm!(regs, code, ctx, op_ip, checked_mul, wrapping_mul, BinOp::Mult),
         OpCode::ModIntImm => {
-            // see above ModInt, still annoying, still ugly
             let dst = Reg::decode(code);
             let left = Reg::decode(code);
             let val = code.i64();
             match rd!(regs, left) {
                 Val::Int(a) => {
-                    if val == 0 {
+                    if val == 0 && !is_proved_ip(ctx, op_ip) {
                         return Err(RtErr::ModByZero);
                     }
                     wr!(regs, dst, Val::Int(a % val));

@@ -855,6 +855,7 @@ mod tests {
             cells: Vec::new(),
             locs: Vec::new(),
             kinds: Vec::new(),
+            proved_ops: std::collections::HashSet::new(),
         };
         let mut e_old = Entry::new(&[], &empty_chunk);
         e_old.used = 1;
