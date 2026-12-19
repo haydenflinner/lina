@@ -22,8 +22,10 @@
 //! the interpreter's own `step_one` through the `vm::bc::jit` shim table — so
 //! coverage is always total.
 
+mod cache;
 mod emit;
 mod passtime;
+pub use cache::{CacheStats, clear as cache_clear, stats as cache_stats};
 
 #[cfg(all(feature = "async-compile", not(target_arch = "wasm32")))]
 mod async_compile;
@@ -322,9 +324,9 @@ fn module_with_helpers(
     // cranelift's default verifier on costs a fifth to a quarter of every
     // small-body compile in the tiering lane. It can be re-enabled when
     // changing the emitter.
-    let verify = std::env::var("LINA_JIT_ENABLE_VERIFIER").or_else(|_| std::env::var("MIMAS_JIT_ENABLE_VERIFIER")).is_ok_and(|v| {
-        !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")
-    });
+    let verify = std::env::var("LINA_JIT_ENABLE_VERIFIER")
+        .or_else(|_| std::env::var("MIMAS_JIT_ENABLE_VERIFIER"))
+        .is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"));
     flags
         .set("enable_verifier", if verify { "true" } else { "false" })
         .map_err(|e| Error(format!("cranelift flag: {e}")))?;
@@ -586,12 +588,12 @@ fn compile_batch(
     installed: &[Option<BodyFn>],
     knobs: &vm::tier::Knobs,
 ) -> Result<Vec<vm::tier::Compiled>, Error> {
-    let wanted = std::env::var("LINA_JIT_PASS_TIMING").or_else(|_| std::env::var("MIMAS_JIT_PASS_TIMING")).is_ok_and(|v| {
-        !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")
-    });
-    let verify = std::env::var("LINA_JIT_ENABLE_VERIFIER").or_else(|_| std::env::var("MIMAS_JIT_ENABLE_VERIFIER")).is_ok_and(|v| {
-        !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")
-    });
+    let wanted = std::env::var("LINA_JIT_PASS_TIMING")
+        .or_else(|_| std::env::var("MIMAS_JIT_PASS_TIMING"))
+        .is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"));
+    let verify = std::env::var("LINA_JIT_ENABLE_VERIFIER")
+        .or_else(|_| std::env::var("MIMAS_JIT_ENABLE_VERIFIER"))
+        .is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"));
     let total0 = std::time::Instant::now();
     let mut phases = BatchPhases::default();
     let (result, passes) = if wanted {
@@ -607,7 +609,11 @@ fn compile_batch(
     if wanted {
         eprintln!(
             "jit-pass-timing bodies={} opt={} verify={} total_ms={:.3} module_ms={:.3} declare_ms={:.3} emit_wall_ms={:.3} finalize_ms={:.3} {}",
-            bodies.iter().map(|b| b.index().to_string()).collect::<Vec<_>>().join(","),
+            bodies
+                .iter()
+                .map(|b| b.index().to_string())
+                .collect::<Vec<_>>()
+                .join(","),
             knobs.opt_level,
             verify,
             total0.elapsed().as_secs_f64() * 1000.0,
@@ -629,6 +635,50 @@ struct BatchPhases {
     finalize: std::time::Duration,
 }
 
+/// Compile one chunk list while reusing cached single-body JIT modules keyed
+/// on `solve::query::CodegenKey::hex()` (`Tier::Jit`).
+///
+/// Each missed body with a key is compiled in its own module so no cross-batch
+/// `FuncId` direct calls are baked in, making cross-compile and cross-rename
+/// reuse sound. Calls leaving the body use `BodyEnv`'s live table.
+pub fn compile_chunks_keyed(
+    chunks: &vm::bc::IdVec<BodyId, vm::bc::Chunk>,
+    bytes: &[u8],
+    bodies: &[BodyId],
+    keys: &[Option<String>],
+    installed: &[Option<BodyFn>],
+    knobs: &vm::tier::Knobs,
+) -> Vec<std::result::Result<vm::tier::Compiled, String>> {
+    assert_eq!(
+        bodies.len(),
+        keys.len(),
+        "compile_chunks_keyed: bodies and keys must have equal length"
+    );
+    let mut out = Vec::with_capacity(bodies.len());
+    for (body, key_opt) in bodies.iter().zip(keys.iter()) {
+        if let Some(key) = key_opt.as_deref() {
+            if let Some(hit) = cache::get(key) {
+                out.push(Ok(hit));
+                continue;
+            }
+        }
+        let mut phases = BatchPhases::default();
+        match compile_batch_owned(chunks, bytes, &[*body], installed, knobs, &mut phases) {
+            Ok((mut batch, module)) => match batch.pop() {
+                Some(compiled) => {
+                    if let Some(key) = key_opt {
+                        cache::put(key.clone(), &compiled, module);
+                    }
+                    out.push(Ok(compiled));
+                }
+                None => out.push(Err("empty single-body compile batch".into())),
+            },
+            Err(e) => out.push(Err(e.to_string())),
+        }
+    }
+    out
+}
+
 fn compile_batch_inner(
     chunks: &vm::bc::IdVec<BodyId, vm::bc::Chunk>,
     bytes: &[u8],
@@ -637,9 +687,25 @@ fn compile_batch_inner(
     knobs: &vm::tier::Knobs,
     phases: &mut BatchPhases,
 ) -> Result<Vec<vm::tier::Compiled>, Error> {
-    let _ = installed;
     if bodies.is_empty() {
         return Ok(Vec::new());
+    }
+    compile_batch_owned(chunks, bytes, bodies, installed, knobs, phases).map(|(out, _)| out)
+}
+
+fn compile_batch_owned(
+    chunks: &vm::bc::IdVec<BodyId, vm::bc::Chunk>,
+    bytes: &[u8],
+    bodies: &[BodyId],
+    installed: &[Option<BodyFn>],
+    knobs: &vm::tier::Knobs,
+    phases: &mut BatchPhases,
+) -> Result<(Vec<vm::tier::Compiled>, Arc<Mutex<JITModule>>), Error> {
+    let _ = installed;
+    if bodies.is_empty() {
+        return Err(Error(
+            "compile_batch_owned requires at least one body".into(),
+        ));
     }
     let phase0 = std::time::Instant::now();
     let (mut module, body_sig, helper_ids) = module_with_helpers(&knobs.opt_level)?;
@@ -733,5 +799,5 @@ fn compile_batch_inner(
             },
         });
     }
-    Ok(out)
+    Ok((out, module))
 }

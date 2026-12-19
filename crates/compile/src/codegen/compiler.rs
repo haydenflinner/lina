@@ -128,14 +128,21 @@ impl Compiler {
         let mut bytes = Encoder::new();
         // `MIMAS_COMPILE_TIMING=1`: where codegen's time goes, to stderr.
         // The clock is read only when asked (`Instant::now` panics on wasm32).
-        let timing = std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).is_some();
+        let timing = std::env::var_os("LINA_COMPILE_TIMING")
+            .or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING"))
+            .is_some();
         let clock = || timing.then(std::time::Instant::now);
-        let since = |t: Option<std::time::Instant>| t.map_or(std::time::Duration::ZERO, |t| t.elapsed());
+        let since =
+            |t: Option<std::time::Instant>| t.map_or(std::time::Duration::ZERO, |t| t.elapsed());
         let t_start = clock();
         // static `with` handlers become direct calls before any body is
         // read: the clones it makes get signatures below (r[impl lina.fx.mono])
         let mono = crate::specialize_with(ir);
-        let (mut t_keys, mut t_hits, mut t_misses) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let (mut t_keys, mut t_hits, mut t_misses) = (
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        );
 
         // body -> source name, for the --disasm dump only
         let names: HashMap<BodyId, String> = if self.disasm {
@@ -309,7 +316,13 @@ impl Compiler {
         let optimizing = opt::enabled();
         let mut opt_times = opt::OptTimes::new();
         let global = if optimizing {
-            opt::optimize_global(ir, &self.frame_natives, &self.mutating_natives, self.checkpoint_cache, &mut opt_times)
+            opt::optimize_global(
+                ir,
+                &self.frame_natives,
+                &self.mutating_natives,
+                self.checkpoint_cache,
+                &mut opt_times,
+            )
         } else {
             opt::Global {
                 values: opt::value_adts(ir, &self.mutating_natives),
@@ -318,7 +331,9 @@ impl Compiler {
         };
         // a dump of the optimized IR wants every body optimized before any
         // is compiled, and the disasm dump wants every body compiled
-        let dump_opt = std::env::var("LINA_DUMP_OPT").or_else(|_| std::env::var("MIMAS_DUMP_OPT")).is_ok_and(|v| v == "1");
+        let dump_opt = std::env::var("LINA_DUMP_OPT")
+            .or_else(|_| std::env::var("MIMAS_DUMP_OPT"))
+            .is_ok_and(|v| v == "1");
         let cache = match bodycache::mode() {
             _ if dump_opt || self.disasm => bodycache::Mode::Off,
             m => m,
@@ -327,7 +342,13 @@ impl Compiler {
             if optimizing {
                 for (bid, body) in ir.bodies.iter_mut() {
                     if bid != BodyId::ZERO {
-                        opt::optimize_body(body, &global, &ir.resolutions, self.shadows, &mut opt_times);
+                        opt::optimize_body(
+                            body,
+                            &global,
+                            &ir.resolutions,
+                            self.shadows,
+                            &mut opt_times,
+                        );
                     }
                 }
             }
@@ -336,8 +357,10 @@ impl Compiler {
         let t_global = since(t_global);
         let per_body_opt = optimizing && !dump_opt;
         // what changes the passes, for the cache key
-        let config = u8::from(optimizing) | u8::from(opt::ssa_enabled()) << 1 | u8::from(self.shadows) << 2;
+        let config =
+            u8::from(optimizing) | u8::from(opt::ssa_enabled()) << 1 | u8::from(self.shadows) << 2;
         let (mut hits, mut misses) = (0usize, 0usize);
+        let (mut cg_hits, mut cg_misses) = (0usize, 0usize);
         if cache != bodycache::Mode::Off {
             bodycache::begin();
         }
@@ -359,9 +382,20 @@ impl Compiler {
             // the entry body changes with nearly every edit, and its
             // registers are every other body's globals: always compiled
             let t = clock();
+            let cg_key = (cache != bodycache::Mode::Off && body_id != BodyId::ZERO)
+                .then(|| bodycache::active_codegen_key(body_id.index()))
+                .flatten();
             let key = (cache != bodycache::Mode::Off && body_id != BodyId::ZERO)
                 .then(|| bodycache::key(body, &ir.resolutions, &global, config));
-            let cached = key.as_ref().and_then(bodycache::get);
+            let cached = key.as_ref().and_then(bodycache::get).or_else(|| {
+                let hit = cg_key.as_deref().and_then(bodycache::get_by_codegen_key);
+                if hit.is_some() {
+                    cg_hits += 1;
+                } else if cg_key.is_some() {
+                    cg_misses += 1;
+                }
+                hit
+            });
             t_keys += since(t);
             let t_body = clock();
             if let Some(hit) = &cached {
@@ -369,7 +403,13 @@ impl Compiler {
                 if cache == bodycache::Mode::On {
                     if self.ir_out {
                         if per_body_opt {
-                            opt::optimize_body(body, &global, &ir.resolutions, self.shadows, &mut opt_times);
+                            opt::optimize_body(
+                                body,
+                                &global,
+                                &ir.resolutions,
+                                self.shadows,
+                                &mut opt_times,
+                            );
                         }
                         clean::clean(body);
                     }
@@ -384,10 +424,17 @@ impl Compiler {
                 }
             } else if key.is_some() {
                 misses += 1;
-                if let Ok(dir) = std::env::var("LINA_BODYCACHE_DUMP").or_else(|_| std::env::var("MIMAS_BODYCACHE_DUMP")) {
-                    let (_, text) = bodycache::key_text(body, &ir.resolutions, &global, config, true);
+                if let Ok(dir) = std::env::var("LINA_BODYCACHE_DUMP")
+                    .or_else(|_| std::env::var("MIMAS_BODYCACHE_DUMP"))
+                {
+                    let (_, text) =
+                        bodycache::key_text(body, &ir.resolutions, &global, config, true);
                     let _ = std::fs::write(
-                        format!("{dir}/miss{}.g{}.key", body_id.index(), bodycache::generation()),
+                        format!(
+                            "{dir}/miss{}.g{}.key",
+                            body_id.index(),
+                            bodycache::generation()
+                        ),
                         text,
                     );
                 }
@@ -934,18 +981,20 @@ impl Compiler {
                 let fresh = bodycache::Entry::new(&body_ops, &chunk);
                 match &cached {
                     Some(hit) if !hit.same(&fresh) => {
-                        if let Ok(dir) = std::env::var("LINA_BODYCACHE_DUMP").or_else(|_| std::env::var("MIMAS_BODYCACHE_DUMP")) {
+                        if let Ok(dir) = std::env::var("LINA_BODYCACHE_DUMP")
+                            .or_else(|_| std::env::var("MIMAS_BODYCACHE_DUMP"))
+                        {
                             hit.dump(&format!("{dir}/body{}.cached", body_id.index()));
                             fresh.dump(&format!("{dir}/body{}.fresh", body_id.index()));
                         }
                         panic!(
-                        "MIMAS_BODYCACHE=check: body {} compiled differently than its cached form \
+                            "MIMAS_BODYCACHE=check: body {} compiled differently than its cached form \
                          (a read the key misses)",
-                        body_id.index()
-                    )
+                            body_id.index()
+                        )
                     }
                     Some(_) => {}
-                    None => bodycache::put(k, fresh),
+                    None => bodycache::put_with_codegen_key(k, fresh, cg_key),
                 }
             }
             self.chunks.push(chunk);
@@ -959,9 +1008,13 @@ impl Compiler {
         let t_post = clock();
         opt_times.report();
         bodycache::record(hits, misses);
+        bodycache::record_codegen(cg_hits, cg_misses);
         if cache != bodycache::Mode::Off {
             bodycache::end();
-            if std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).is_some() {
+            if std::env::var_os("LINA_COMPILE_TIMING")
+                .or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING"))
+                .is_some()
+            {
                 eprintln!("BODYCACHE hits {hits} misses {misses}");
             }
         }
@@ -1008,16 +1061,21 @@ impl Compiler {
         // of its variant ids, names the body of its `show`
         let shows = |i: usize, by_adt: &Vec<HashMap<String, BodyId>>| -> Option<BodyId> {
             let adt = ir.resolutions.adts.values().nth(i)?;
-            let implements = adt
-                .implements
-                .iter()
-                .any(|p| ir.resolutions.pact_names.get(*p).is_some_and(|n| n == "Show"));
+            let implements = adt.implements.iter().any(|p| {
+                ir.resolutions
+                    .pact_names
+                    .get(*p)
+                    .is_some_and(|n| n == "Show")
+            });
             if !implements {
                 return None;
             }
             let table = by_adt.get(i)?;
             table.get("show").copied().or_else(|| {
-                table.iter().find(|(k, _)| k.ends_with("::show")).map(|(_, b)| *b)
+                table
+                    .iter()
+                    .find(|(k, _)| k.ends_with("::show"))
+                    .map(|(_, b)| *b)
             })
         };
         let mut show_bodies: Vec<Option<BodyId>> =
@@ -1081,16 +1139,25 @@ impl Compiler {
                 adt.member_tys
                     .iter()
                     .enumerate()
-                    .map(|(i, ty)| match adt.member_shapes.get(i).cloned().flatten() {
-                        Some(shape) => shape,
-                        None => shared::units::Shape::of_field(ty, adt.member_dims.get(i).copied().flatten()),
-                    })
+                    .map(
+                        |(i, ty)| match adt.member_shapes.get(i).cloned().flatten() {
+                            Some(shape) => shape,
+                            None => shared::units::Shape::of_field(
+                                ty,
+                                adt.member_dims.get(i).copied().flatten(),
+                            ),
+                        },
+                    )
                     .collect()
             })
             .collect::<Vec<_>>()
             .into();
-        let print_shapes = std::mem::take(&mut ir.resolutions.print_shapes).into_iter().collect();
-        let shown_units = std::mem::take(&mut ir.resolutions.shown_units).into_iter().collect();
+        let print_shapes = std::mem::take(&mut ir.resolutions.print_shapes)
+            .into_iter()
+            .collect();
+        let shown_units = std::mem::take(&mut ir.resolutions.shown_units)
+            .into_iter()
+            .collect();
         let hole_shapes = std::mem::take(&mut ir.hole_shapes);
 
         let tests = std::mem::take(&mut ir.tests);

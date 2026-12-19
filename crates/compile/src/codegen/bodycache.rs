@@ -60,7 +60,10 @@ pub(crate) fn mode() -> Mode {
     if let Some(m) = MODE.get() {
         return m;
     }
-    match std::env::var("LINA_BODYCACHE").or_else(|_| std::env::var("MIMAS_BODYCACHE")).as_deref() {
+    match std::env::var("LINA_BODYCACHE")
+        .or_else(|_| std::env::var("MIMAS_BODYCACHE"))
+        .as_deref()
+    {
         Ok("0") => Mode::Off,
         Ok("check") => Mode::Check,
         _ => Mode::On,
@@ -71,6 +74,48 @@ thread_local! {
     /// This thread's mode, over the environment's (`body_cache_verified`,
     /// `body_cache_off`).
     static MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+    /// Optional per-body `solve::query::CodegenKey` hex map (`BodyId::index() -> hex`)
+    /// supplied by a Capillary-aware caller via `body_cache_with_codegen_keys`.
+    static ACTIVE_CODEGEN_KEYS: std::cell::RefCell<HashMap<usize, String>> =
+        std::cell::RefCell::new(HashMap::new());
+    static LAST_CODEGEN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Run `f` with a mapping from `BodyId::index()` to `CodegenKey::hex()` so
+/// bytecode compilation checks and populates the `CodegenKey` secondary index.
+pub fn body_cache_with_codegen_keys<R>(keys: HashMap<usize, String>, f: impl FnOnce() -> R) -> R {
+    struct Restore(HashMap<usize, String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = std::mem::take(&mut self.0);
+            ACTIVE_CODEGEN_KEYS.with(|cell| {
+                *cell.borrow_mut() = prev;
+            });
+        }
+    }
+    let prev = ACTIVE_CODEGEN_KEYS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), keys));
+    let _restore = Restore(prev);
+    f()
+}
+
+/// Lookup the `solve::query::Tier::Bytecode` hex digest for `name` from `db`.
+pub fn body_cache_codegen_key(db: &solve::query::QueryDb, name: &str) -> Option<String> {
+    db.codegen_key(name, solve::query::Tier::Bytecode)
+        .map(|k| k.hex())
+}
+
+/// `(hits, misses)` for the `CodegenKey` secondary index on the last compile
+/// on this thread.
+pub fn body_cache_codegen_stats() -> (usize, usize) {
+    LAST_CODEGEN.with(|c| c.get())
+}
+
+pub(crate) fn active_codegen_key(body_index: usize) -> Option<String> {
+    ACTIVE_CODEGEN_KEYS.with(|cell| cell.borrow().get(&body_index).cloned())
+}
+
+pub(crate) fn record_codegen(hits: usize, misses: usize) {
+    LAST_CODEGEN.with(|c| c.set((hits, misses)));
 }
 
 fn with_mode<R>(m: Mode, f: impl FnOnce() -> R) -> R {
@@ -334,14 +379,24 @@ pub(crate) fn key(body: &Body, res: &Resolutions, g: &Global, config: u8) -> Key
 /// The key, and with `text` the text it hashes (a miss's, for
 /// `MIMAS_BODYCACHE_DUMP`: diff two compiles' to see what moved).
 // r[impl lina.bodycache.key]
-pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, text: bool) -> (Key, String) {
+pub(crate) fn key_text(
+    body: &Body,
+    res: &Resolutions,
+    g: &Global,
+    config: u8,
+    text: bool,
+) -> (Key, String) {
     let mut hasher = key_hasher();
     let mut dump = text.then(String::new);
     hasher.write_u32(VERSION);
     hasher.write_u8(config);
 
     // the body, hashed field by field (its `Debug` text only for a dump)
-    let mut d2l: Vec<_> = body.dec_to_local.iter().map(|(d, l)| (d.index(), l.index())).collect();
+    let mut d2l: Vec<_> = body
+        .dec_to_local
+        .iter()
+        .map(|(d, l)| (d.index(), l.index()))
+        .collect();
     d2l.sort_unstable();
     let mut arts: Vec<_> = body.artifacts.iter().map(|(l, n)| (l.index(), n)).collect();
     arts.sort_unstable();
@@ -489,7 +544,11 @@ pub(crate) fn key_text(body: &Body, res: &Resolutions, g: &Global, config: u8, t
 
 /// Starts the compile number, for naming dumps.
 pub(crate) fn generation() -> u64 {
-    STORE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |s| s.generation)
+    STORE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0, |s| s.generation)
 }
 
 /// A body's compiled form, relocatable: jump targets relative to the body's
@@ -612,6 +671,8 @@ impl Entry {
 
 struct Store {
     map: HashMap<Key, Entry>,
+    /// Secondary index: `CodegenKey::hex()` (`Tier::Bytecode`) -> `Key`.
+    codegen_index: HashMap<String, Key>,
     /// Compiles so far: an entry's `used` is the last one that read it.
     generation: u64,
     bytes: usize,
@@ -634,7 +695,8 @@ pub(crate) fn record(hits: usize, misses: usize) {
 }
 
 fn cap_bytes() -> usize {
-    std::env::var("LINA_BODYCACHE_MB").or_else(|_| std::env::var("MIMAS_BODYCACHE_MB"))
+    std::env::var("LINA_BODYCACHE_MB")
+        .or_else(|_| std::env::var("MIMAS_BODYCACHE_MB"))
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(64)
@@ -646,6 +708,7 @@ pub(crate) fn begin() {
     let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let s = s.get_or_insert_with(|| Store {
         map: HashMap::new(),
+        codegen_index: HashMap::new(),
         generation: 0,
         bytes: 0,
     });
@@ -662,7 +725,18 @@ pub(crate) fn get(k: &Key) -> Option<Entry> {
     Some(e.clone())
 }
 
-pub(crate) fn put(k: Key, mut e: Entry) {
+// r[impl capillary.codegen-key.bytecode]
+pub(crate) fn get_by_codegen_key(codegen_hex: &str) -> Option<Entry> {
+    let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let s = s.as_mut()?;
+    let k = *s.codegen_index.get(codegen_hex)?;
+    let g = s.generation;
+    let e = s.map.get_mut(&k)?;
+    e.used = g;
+    Some(e.clone())
+}
+
+pub(crate) fn put_with_codegen_key(k: Key, mut e: Entry, codegen_hex: Option<String>) {
     let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = s.as_mut() else { return };
     e.used = s.generation;
@@ -670,6 +744,22 @@ pub(crate) fn put(k: Key, mut e: Entry) {
     if let Some(old) = s.map.insert(k, e) {
         s.bytes -= old.size;
     }
+    if let Some(hex) = codegen_hex {
+        s.codegen_index.insert(hex, k);
+    }
+}
+
+pub fn body_cache_has_codegen_key(codegen_hex: &str) -> bool {
+    let s = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(s) = s.as_ref() else { return false };
+    s.codegen_index
+        .get(codegen_hex)
+        .is_some_and(|k| s.map.contains_key(k))
+}
+
+#[allow(dead_code)]
+pub(crate) fn put(k: Key, e: Entry) {
+    put_with_codegen_key(k, e, None);
 }
 
 /// Ends a compile: over the cap, drop the least recently used entries, never
@@ -695,4 +785,5 @@ pub(crate) fn end() {
         s.map.remove(&k);
         s.bytes -= size;
     }
+    s.codegen_index.retain(|_, k| s.map.contains_key(k));
 }

@@ -96,4 +96,16 @@ impl QueryDb {
             tier,
         })
     }
+
+    /// Code generation keys for every definition checked by the last passing
+    /// revision, ordered deterministically by definition name.
+    pub fn codegen_keys(&self, tier: Tier) -> std::collections::BTreeMap<String, CodegenKey> {
+        let mut out = std::collections::BTreeMap::new();
+        for name in self.calls.keys() {
+            if let Some(key) = self.codegen_key(name, tier) {
+                out.insert(name.clone(), key);
+            }
+        }
+        out
+    }
 }

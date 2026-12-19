@@ -204,6 +204,14 @@ fn renames_keep_structural_ids_and_codegen_keys() {
         db.codegen_key("client::price", Tier::Bytecode).unwrap(),
         key
     );
+    let all_bc = db.codegen_keys(Tier::Bytecode);
+    let all_jit = db.codegen_keys(Tier::Jit);
+    assert!(all_bc.contains_key("client::price"));
+    assert_eq!(all_bc.len(), all_jit.len());
+    assert_ne!(
+        all_bc["client::price"].hex(),
+        all_jit["client::price"].hex()
+    );
     assert!(run(&mut db, KIT_BODY).artifact.is_some());
     assert_ne!(db.structural_id("kit::step").unwrap(), id);
 }
