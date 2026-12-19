@@ -801,3 +801,63 @@ fn compile_batch_owned(
     }
     Ok((out, module))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // r[verify capillary.codegen-key.jit]
+    #[test]
+    fn compile_chunks_keyed_hits_on_unchanged_codegen_key() {
+        let _guard = cache::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        cache_clear();
+        let src =
+            "fn item308_jit_add(a: int, b: int) -> int { a + b }\nlet r = item308_jit_add(20, 22);";
+        let (program, _) = vm::Vm::compile_parts(&[("main.lina", src)], |_| {}).unwrap();
+        let body_id = BodyId::from(1u32);
+        let key = Some("item308_jit_key_0001".to_string());
+        let knobs = vm::tier::Knobs::default();
+
+        let first = compile_chunks_keyed(
+            &program.chunks,
+            &program.bytes,
+            &[body_id],
+            std::slice::from_ref(&key),
+            &[],
+            &knobs,
+        );
+        let c1 = first
+            .into_iter()
+            .next()
+            .unwrap()
+            .expect("first JIT compile");
+        let st1 = cache_stats();
+        assert_eq!(st1.entries, 1);
+        assert_eq!(st1.hits, 0);
+        assert_eq!(st1.misses, 1);
+
+        let second = compile_chunks_keyed(
+            &program.chunks,
+            &program.bytes,
+            &[body_id],
+            std::slice::from_ref(&key),
+            &[],
+            &knobs,
+        );
+        let c2 = second
+            .into_iter()
+            .next()
+            .unwrap()
+            .expect("second JIT compile");
+        let st2 = cache_stats();
+        assert!(
+            st2.hits > 0,
+            "expected JIT cache hit on unchanged CodegenKey"
+        );
+        assert_eq!(st2.hits, 1);
+        assert_eq!(st2.entries, 1);
+        assert_eq!(c1.body as usize, c2.body as usize);
+        assert_eq!(c1.code_size, c2.code_size);
+        cache_clear();
+    }
+}

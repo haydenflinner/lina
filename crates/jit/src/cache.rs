@@ -108,12 +108,16 @@ pub fn clear() {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     // r[verify capillary.codegen-key.jit]
     #[test]
     fn miss_and_clear_update_stats() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear();
         assert!(get("deadbeef").is_none());
         let st = stats();

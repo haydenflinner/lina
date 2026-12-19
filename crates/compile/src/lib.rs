@@ -36,9 +36,11 @@ mod codegen {
     mod op;
     mod program;
     mod render;
+    #[cfg(feature = "capillary")]
+    pub use bodycache::body_cache_codegen_key;
     pub use bodycache::{
-        body_cache_codegen_key, body_cache_codegen_stats, body_cache_has_codegen_key,
-        body_cache_off, body_cache_stats, body_cache_verified, body_cache_with_codegen_keys,
+        body_cache_codegen_stats, body_cache_has_codegen_key, body_cache_off, body_cache_stats,
+        body_cache_verified, body_cache_with_codegen_keys,
     };
     pub use compiler::*;
     pub use op::*;

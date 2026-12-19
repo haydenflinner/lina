@@ -99,6 +99,7 @@ pub fn body_cache_with_codegen_keys<R>(keys: HashMap<usize, String>, f: impl FnO
 }
 
 /// Lookup the `solve::query::Tier::Bytecode` hex digest for `name` from `db`.
+#[cfg(feature = "capillary")]
 pub fn body_cache_codegen_key(db: &solve::query::QueryDb, name: &str) -> Option<String> {
     db.codegen_key(name, solve::query::Tier::Bytecode)
         .map(|k| k.hex())
@@ -767,7 +768,10 @@ pub(crate) fn put(k: Key, e: Entry) {
 pub(crate) fn end() {
     let mut s = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = s.as_mut() else { return };
-    let cap = cap_bytes();
+    evict_to_cap(s, cap_bytes());
+}
+
+fn evict_to_cap(s: &mut Store, cap: usize) {
     if s.bytes <= cap {
         return;
     }
@@ -786,4 +790,108 @@ pub(crate) fn end() {
         s.bytes -= size;
     }
     s.codegen_index.retain(|_, k| s.map.contains_key(k));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compile_src(src: &str) -> crate::Program {
+        let lexer = parse::lex::Lexer::new(src, 0, String::new());
+        let ast = parse::Parser::new(lexer).try_into_ast().unwrap();
+        let mut solver = solve::Solver::new();
+        solver.solve(&ast).unwrap();
+        let resolutions = solver.into();
+        let mut ir = crate::Ir::new(resolutions, Default::default());
+        ir.lower(&ast.unpack());
+        let mut compiler = crate::Compiler::new();
+        compiler.compile(&mut ir)
+    }
+
+    // r[verify capillary.codegen-key.bytecode]
+    #[test]
+    fn codegen_key_secondary_index_hits_and_cleans_up_on_lru_eviction() {
+        let cg_hex = "item308_bc_verify_key_0001".to_string();
+        let mut keys = HashMap::new();
+        keys.insert(1usize, cg_hex.clone());
+
+        // Cold compile: populates primary cache and secondary CodegenKey index.
+        let src_a =
+            "fn item308_alpha_a(x: int) -> int { x + 30801 }\nlet out_a = item308_alpha_a(1);";
+        body_cache_with_codegen_keys(keys.clone(), || {
+            let _ = compile_src(src_a);
+        });
+        assert!(
+            body_cache_has_codegen_key(&cg_hex),
+            "cold compile must index CodegenKey in bodycache"
+        );
+        let (cold_hits, cold_misses) = body_cache_codegen_stats();
+        assert_eq!(cold_hits, 0);
+        assert_eq!(cold_misses, 1);
+
+        // Alpha-renamed/shifted layout misses primary structural Key, then hits
+        // the secondary CodegenKey index with the unchanged key.
+        let src_b = "let item308_pad = 99;\nfn item308_alpha_b(y: int) -> int { y + 30801 }\nlet out_b = item308_alpha_b(1);";
+        body_cache_with_codegen_keys(keys, || {
+            let _ = compile_src(src_b);
+        });
+        let (warm_hits, warm_misses) = body_cache_codegen_stats();
+        assert_eq!(
+            warm_hits, 1,
+            "unchanged CodegenKey must hit secondary index"
+        );
+        assert_eq!(warm_misses, 0);
+
+        // LRU eviction removes old entries from both `map` and `codegen_index`.
+        let empty_chunk = Chunk {
+            offset: 0,
+            args: 0,
+            regs: 0,
+            params: Vec::new(),
+            captures: Vec::new(),
+            locals: HashMap::new(),
+            scoped: HashMap::new(),
+            shadows: HashMap::new(),
+            cells: Vec::new(),
+            locs: Vec::new(),
+            kinds: Vec::new(),
+        };
+        let mut e_old = Entry::new(&[], &empty_chunk);
+        e_old.used = 1;
+        let mut e_new = Entry::new(&[], &empty_chunk);
+        e_new.used = 2;
+        let keep_size = e_new.size;
+
+        let k_old = Key {
+            hash: 1,
+            insts: 1,
+            blocks: 1,
+            locals: 1,
+        };
+        let k_new = Key {
+            hash: 2,
+            insts: 1,
+            blocks: 1,
+            locals: 1,
+        };
+        let mut store = Store {
+            map: HashMap::new(),
+            codegen_index: HashMap::new(),
+            generation: 2,
+            bytes: e_old.size + e_new.size,
+        };
+        store.map.insert(k_old, e_old);
+        store.map.insert(k_new, e_new);
+        store.codegen_index.insert("cg_old".to_string(), k_old);
+        store.codegen_index.insert("cg_new".to_string(), k_new);
+
+        evict_to_cap(&mut store, keep_size);
+        assert!(!store.map.contains_key(&k_old));
+        assert!(store.map.contains_key(&k_new));
+        assert!(
+            !store.codegen_index.contains_key("cg_old"),
+            "evicted entry must be removed from codegen_index"
+        );
+        assert_eq!(store.codegen_index.get("cg_new"), Some(&k_new));
+    }
 }

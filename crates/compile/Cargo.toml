@@ -26,4 +26,5 @@ pretty_assertions.workspace = true
 [features]
 # default = ["artifacts"]
 logging = []
+capillary = ["solve/capillary"]
 # artifacts = []
