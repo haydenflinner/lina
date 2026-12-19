@@ -17,6 +17,7 @@ mod cli;
 mod closure_expected;
 mod atoms;
 mod axes;
+mod bits;
 mod colrow;
 mod computed;
 mod const_read;

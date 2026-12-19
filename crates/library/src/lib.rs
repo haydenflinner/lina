@@ -24,6 +24,7 @@ mod std_lib {
     pub(crate) mod child;
     #[cfg(feature = "archive")]
     pub(crate) mod archive;
+    pub(crate) mod bits;
     pub(crate) mod bytes;
     pub(crate) mod colrow;
     pub(crate) mod crypto;
@@ -241,6 +242,7 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     if child {
         // Explicit allowlist. Adding an adapter to the host below must
         // never implicitly make it available to untrusted source.
+        std_lib::bits::install(api);
         std_lib::bytes::install(api);
         std_lib::fmt::install(api);
         std_lib::interval::install(api);
@@ -267,6 +269,7 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     std_lib::darkly::install(api);
     std_lib::colrow::install(api);
     // `bytes` installs the `Bytes` type that crypto, fs, http, process and archive take.
+    std_lib::bits::install(api);
     std_lib::bytes::install(api);
     std_lib::crypto::install(api);
     std_lib::debug::install(api);
