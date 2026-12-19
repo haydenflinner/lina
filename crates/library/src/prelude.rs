@@ -32,6 +32,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(warn);
     api.add(panic);
     api.add(todo);
+    api.add(unimplemented);
     api.add(dbg);
     api.add(echo);
     api.add(__in_unit);
@@ -250,6 +251,27 @@ fn todo<'gc>(ctx: Ctx<'gc>, msg: Option<anon::T<'gc>>) -> Result<NeverReturn, Rt
     Err(match msg {
         Some(m) => RtErr::Custom(format!("todo: {}", ctx.to_string(m.0)?)),
         None => RtErr::Custom("todo".into()),
+    })
+}
+
+#[native]
+/// Stops the script with a runtime error that marks code that is not written. The error reads
+/// `unimplemented: ` followed by `msg`, or just `unimplemented` when there is no message.
+///
+/// It is the same kind of hole as [`todo`](#todo): it never returns, so it can stand in for a
+/// body. `lina check --deny-todo` refuses both.
+///
+/// ```lina
+/// fn export(path: str) -> bool {
+///     unimplemented("no export format yet")
+/// }
+/// ```
+// r[impl lina.test.deny-todo]
+#[effects()]
+fn unimplemented<'gc>(ctx: Ctx<'gc>, msg: Option<anon::T<'gc>>) -> Result<NeverReturn, RtErr> {
+    Err(match msg {
+        Some(m) => RtErr::Custom(format!("unimplemented: {}", ctx.to_string(m.0)?)),
+        None => RtErr::Custom("unimplemented".into()),
     })
 }
 

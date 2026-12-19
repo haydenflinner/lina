@@ -98,7 +98,7 @@ pub fn fsum(xs: impl IntoIterator<Item = f64>) -> f64 {
 /// cad`'s mesh/STEP emitters) can hand a `model-gen` card the same
 /// `Object`/`String` shapes a page builds in source.
 pub use std_lib::parse::Value as JsonValue;
-pub use std_lib::sys::ScriptArgs;
+pub use std_lib::sys::{ExitTrap, ScriptArgs};
 pub use std_lib::child::ChildGrants;
 
 use vm::api::Api;

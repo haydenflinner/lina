@@ -16,19 +16,23 @@
 
 // r[impl lina.meta.tables]
 use super::{Fingerprint, QueryDb, Report, alpha, hex, parse_input, tokens};
+use crate::file_uses;
 use parse::{
     Access, Expr, ExprKind, FStringPart, FnRole, Function, Item, ItemKind, Literal, Member,
     PactItem, StmtKind, Use, Visitor, components::PatKind, lex::Lexer, walk_expr, walk_stmt,
 };
 use shared::{Fx, Located, json_string as quote};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The schema name in the first field of the table text.
 pub const META_SCHEMA: &str = "lina.meta.v1";
 
 /// The schema name in the first field of a module contract archive.
 pub const IFACE_SCHEMA: &str = "lina.iface.v1";
+
+/// The calls that mark code that is not written yet.
+pub const HOLES: [&str; 2] = ["todo", "unimplemented"];
 
 /// The table names, in the order of the output.
 pub const TABLES: [&str; 7] = [
@@ -105,6 +109,8 @@ pub struct FnRow {
     pub ret: String,
     pub line: usize,
     pub col: usize,
+    /// The line of the last token. It is not a column of the table.
+    pub end_line: usize,
     /// The structural ID: the signature and body hashes together.
     pub alpha: String,
     pub sig_hash: String,
@@ -477,6 +483,68 @@ impl Tables {
             fields.push((table, rows_json(&self.rows(table).unwrap_or_default())));
         }
         object(&fields)
+    }
+
+    /// The calls of `todo` and `unimplemented` that no definition of the
+    /// workspace resolves: the holes that `--deny-todo` refuses.
+    // r[impl lina.test.deny-todo]
+    pub fn holes(&self) -> Vec<&CallRow> {
+        self.calls
+            .iter()
+            .filter(|call| !call.resolved && HOLES.contains(&call.callee.as_str()))
+            .collect()
+    }
+
+    /// The functions with this name, `Type::name` key or ID.
+    pub fn named(&self, name: &str) -> Vec<&FnRow> {
+        self.fns
+            .iter()
+            .filter(|f| f.kind != "check" && (f.name == name || f.key == name || f.id() == name))
+            .collect()
+    }
+
+    /// The names of the checks and tests that can reach the function
+    /// `name` through the call table, or `None` when no function has that
+    /// name. A call that is not resolved counts when it has the name of a
+    /// reached function: a check too many is safe, and a check too few is
+    /// not.
+    // r[impl lina.test.only]
+    pub fn checks_reaching(&self, name: &str) -> Option<Set<String>> {
+        let targets = self.named(name);
+        if targets.is_empty() {
+            return None;
+        }
+        let mut reached: Set<(&str, &str)> = targets
+            .iter()
+            .map(|f| (f.file.as_str(), f.key.as_str()))
+            .collect();
+        let mut names: Set<&str> = targets.iter().map(|f| f.name.as_str()).collect();
+        loop {
+            let before = reached.len();
+            for call in &self.calls {
+                let hit = if call.resolved {
+                    reached.contains(&(call.callee_file.as_str(), call.callee_key.as_str()))
+                } else {
+                    let short = call.callee.rsplit("::").next().unwrap_or(&call.callee);
+                    names.contains(short)
+                };
+                if hit && reached.insert((call.file.as_str(), call.caller.as_str())) {
+                    let short = call.caller.rsplit("::").next().unwrap_or(&call.caller);
+                    names.insert(short);
+                }
+            }
+            if reached.len() == before {
+                break;
+            }
+        }
+        Some(
+            self.fns
+                .iter()
+                .filter(|f| f.kind == "check" || f.test)
+                .filter(|f| reached.contains(&(f.file.as_str(), f.key.as_str())))
+                .map(|f| f.name.clone())
+                .collect(),
+        )
     }
 
     /// Put the rows in their stable order and drop repeated rows.
@@ -1044,6 +1112,7 @@ impl<'a> Reader<'a> {
                 .map_or_else(String::new, |ret| ret.to_string()),
             line,
             col,
+            end_line: self.at(span.end.saturating_sub(1)).0,
             alpha: structural(&sig, &body_hash),
             sig_hash: hex(sig),
             body_hash: hex(body_hash),
@@ -1237,6 +1306,7 @@ impl<'a> Reader<'a> {
                         sig: code.split_whitespace().collect::<Vec<_>>().join(" "),
                         line,
                         col,
+                        end_line: self.at(span.end.saturating_sub(1)).0,
                         body_hash: hex(tokens(code)),
                         js_strings: sites.js,
                         ..FnRow::default()
@@ -1259,32 +1329,64 @@ impl<'a> Reader<'a> {
 }
 
 impl QueryDb {
-    /// Read these files as the modules of a revision, without a solve. The
-    /// tables then hold what the parser sees. A call resolves when one
-    /// function of the scanned files has its name. No effect is inferred.
+    /// Read these files and the files they import as the modules of a
+    /// revision, without a solve. The tables then hold what the parser
+    /// sees. A call resolves when one function of the scanned files has
+    /// its name. No effect is inferred.
     pub fn scan(&mut self, paths: &[PathBuf]) -> Report {
         self.revision.0 += 1;
         self.modules.clear();
         self.imports.clear();
         let mut report = Report::default();
-        for path in paths {
-            let name = match path.canonicalize() {
-                Ok(path) => path.to_string_lossy().into_owned(),
-                Err(e) => {
-                    report.error("io", format!("{}: {e}", path.display()));
-                    continue;
-                }
-            };
-            match std::fs::read_to_string(&name) {
-                Ok(text) => {
-                    let input = parse_input(&name, &text);
-                    self.parsed.insert(name.clone(), input);
-                    self.modules.push((name.clone(), name));
-                }
-                Err(e) => report.error("io", format!("{name}: {e}")),
+        let mut pending = Vec::new();
+        for path in paths.iter().rev() {
+            match path.canonicalize() {
+                Ok(path) => pending.push(path.to_string_lossy().into_owned()),
+                Err(e) => report.error("io", format!("{}: {e}", path.display())),
             }
         }
+        let mut seen = Set::new();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let text = match self.overlay.get(&name) {
+                Some(text) => text.clone(),
+                None => match std::fs::read_to_string(&name) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        report.error("io", format!("{name}: {e}"));
+                        continue;
+                    }
+                },
+            };
+            let input = parse_input(&name, &text);
+            let mut children = Vec::new();
+            for (spec, _) in &input.imports {
+                // An import that names no file is a host page or an error
+                // of the solve. A scan does not judge it.
+                if let Ok(Some(path)) = file_uses::resolve(Path::new(&name), spec)
+                    && let Ok(path) = path.canonicalize()
+                {
+                    children.push(path.to_string_lossy().into_owned());
+                }
+            }
+            pending.extend(children.iter().rev().cloned());
+            self.imports.insert(name.clone(), children);
+            self.parsed.insert(name.clone(), input);
+            self.modules.push((name.clone(), name));
+        }
         report.finish()
+    }
+
+    /// Read one source text as the only module of a revision, without a
+    /// solve: a snippet that has no file.
+    pub fn scan_source(&mut self, name: &str, text: &str) {
+        self.revision.0 += 1;
+        self.modules.clear();
+        self.imports.clear();
+        self.parsed.insert(name.to_owned(), parse_input(name, text));
+        self.modules.push((name.to_owned(), name.to_owned()));
     }
 
     /// The tables of the modules of the last revision. `solved` says if

@@ -108,6 +108,9 @@ pub struct QueryDb {
     imports: Map<String, Vec<String>>,
     // The inferred effect set of each definition of the last passing solve.
     fx: Map<String, shared::Fx>,
+    // r[impl lina.test.mutate]
+    // File name -> the text to read in place of the file: one mutant.
+    overlay: Map<String, String>,
 }
 
 #[derive(Clone)]
@@ -270,6 +273,18 @@ impl QueryDb {
         self.run(&roots, None, lib, workers)
     }
 
+    /// Read `text` in place of the file at `path` in the next revisions, or
+    /// read the file again with `None`. The path must exist. This is how a
+    /// mutation run gives one mutant to the session.
+    pub fn set_overlay(&mut self, path: &Path, text: Option<String>) -> std::io::Result<()> {
+        let name = path.canonicalize()?.to_string_lossy().into_owned();
+        match text {
+            Some(text) => self.overlay.insert(name, text),
+            None => self.overlay.remove(&name),
+        };
+        Ok(())
+    }
+
     /// Virtual page names use the host import spelling. No filesystem access.
     pub fn pages(&mut self, roots: &[String], pages: &Map<String, String>,
                  lib: &api::Library<()>, workers: usize) -> Report {
@@ -322,7 +337,10 @@ impl QueryDb {
                 if !seen.insert(name.clone()) { continue; }
                 let text = match pages {
                     Some(p) => p.get(name).cloned().ok_or_else(|| format!("missing page {name}")),
-                    None => std::fs::read_to_string(name).map_err(|e| format!("{name}: {e}")),
+                    None => match self.overlay.get(name) {
+                        Some(text) => Ok(text.clone()),
+                        None => std::fs::read_to_string(name).map_err(|e| format!("{name}: {e}")),
+                    },
                 };
                 let text = match text {
                     Ok(s) => s,

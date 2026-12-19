@@ -110,6 +110,12 @@ pub fn gather(paths: &[PathBuf], how: Gather) -> Result<Gathered, String> {
             return Err(format!("{}: {}", diag.code, diag.message));
         }
         tables = db.meta(false);
+        // The scan also read the imports. Keep the rows of the paths.
+        let wanted: Vec<String> = files
+            .iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        tables.retain_files(|name| wanted.iter().any(|file| file == name));
     } else {
         let lib = vm::Vm::new().install_library(library::std);
         let workers = std::thread::available_parallelism().map_or(1, usize::from);

@@ -46,6 +46,9 @@ pub use codegen::*;
 mod dataflow;
 pub use dataflow::*;
 
+// Mutants of a source text, for `lina test --mutate`.
+pub mod mutate;
+
 // r[impl lina.fx.mono]
 mod with_mono;
 pub use with_mono::{MonoReport, specialize_with};

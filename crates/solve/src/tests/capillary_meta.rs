@@ -77,6 +77,12 @@ fn test_library() -> api::Library<()> {
         shared::Fx::empty(),
     ));
     lib.function(native(
+        "todo",
+        0,
+        Some(shared::Ty::Never),
+        shared::Fx::empty(),
+    ));
+    lib.function(native(
         "net_get",
         0,
         Some(shared::Ty::Unit),
@@ -489,4 +495,168 @@ fn rows_of_other_modules_can_be_dropped_and_renamed() {
     both.sort();
     assert_eq!(both.modules.len(), 1);
     assert_eq!(both.fns.iter().filter(|f| f.key == "price").count(), 1);
+}
+
+const FILE_KIT: &str = "fn step(n: int) -> int {\n    let bump = 1\n    n + bump\n}\n\
+                        fn double(n: int) -> int { n * 2 }\n";
+const FILE_MAIN: &str = "use \"./kit\";\nfn price() -> int { step(2) }\n\
+                         fn fee() -> int { double(3) }\n\
+                         check price() == 3\ncheck fee() == 6\n";
+
+/// A folder with `kit.lina` and `main.lina`, and the two paths.
+fn workspace(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("capillary-meta-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("kit.lina"), FILE_KIT).unwrap();
+    std::fs::write(dir.join("main.lina"), FILE_MAIN).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    (dir.clone(), dir.join("kit.lina"), dir.join("main.lina"))
+}
+
+fn named<'a>(names: &'a [String], part: &str) -> Vec<&'a String> {
+    names.iter().filter(|n| n.contains(part)).collect()
+}
+
+// r[verify lina.test.mutate]
+#[test]
+fn an_overlay_is_one_mutant_and_only_the_reached_checks_run_again() {
+    let (dir, kit, main) = workspace("overlay");
+    let lib = test_library();
+    let mut db = QueryDb::default();
+    let base = db.files(std::slice::from_ref(&main), &lib, 1);
+    assert!(base.artifact.is_some(), "{base:?}");
+    assert_eq!(base.stats.rerun_checks.len(), 2, "{base:?}");
+    db.record_checks(base.stats.rerun_checks.iter().map(|n| (n.as_str(), true)));
+
+    // A mutant of the kit: only the check that reaches `step` runs again.
+    let mutant = FILE_KIT.replace("n + bump", "n - bump");
+    db.set_overlay(&kit, Some(mutant)).unwrap();
+    let report = db.files(std::slice::from_ref(&main), &lib, 1);
+    assert!(report.artifact.is_some(), "{report:?}");
+    assert_eq!(report.stats.rerun_checks.len(), 1, "{report:?}");
+    assert_eq!(named(&report.stats.rerun_checks, "price").len(), 1);
+    assert_eq!(named(&report.stats.reused_checks, "fee").len(), 1);
+    // The file on disk did not change.
+    assert_eq!(std::fs::read_to_string(&kit).unwrap(), FILE_KIT);
+
+    // A mutant of the entry file, after the kit is the file again.
+    db.set_overlay(&kit, None).unwrap();
+    let mutant = FILE_MAIN.replace("double(3)", "double(4)");
+    db.set_overlay(&main, Some(mutant)).unwrap();
+    let report = db.files(std::slice::from_ref(&main), &lib, 1);
+    assert_eq!(
+        named(&report.stats.rerun_checks, "fee").len(),
+        1,
+        "{report:?}"
+    );
+    assert_eq!(
+        named(&report.stats.reused_checks, "price").len(),
+        1,
+        "{report:?}"
+    );
+
+    // A mutant that does not check has no artifact.
+    let broken = FILE_MAIN.replace("double(3)", "\"three\"");
+    db.set_overlay(&main, Some(broken)).unwrap();
+    assert!(
+        db.files(std::slice::from_ref(&main), &lib, 1)
+            .artifact
+            .is_none()
+    );
+
+    // Without an overlay each pass is valid again.
+    db.set_overlay(&main, None).unwrap();
+    let report = db.files(std::slice::from_ref(&main), &lib, 1);
+    assert!(report.stats.rerun_checks.is_empty(), "{report:?}");
+    assert_eq!(report.stats.reused_checks.len(), 2, "{report:?}");
+    assert!(db.set_overlay(&dir.join("none.lina"), None).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// r[verify lina.meta.tables]
+#[test]
+fn a_scan_follows_imports_without_a_solve() {
+    let (dir, kit, main) = workspace("scan");
+    let mut db = QueryDb::default();
+    let report = db.scan(std::slice::from_ref(&main));
+    assert!(report.diagnostics.is_empty(), "{report:?}");
+    let t = db.meta(false);
+    let name = |path: &PathBuf| path.to_string_lossy().into_owned();
+    let files: Vec<_> = t.modules.iter().map(|m| m.file.clone()).collect();
+    assert_eq!(files, [name(&kit), name(&main)]);
+    let entry = t.modules.iter().find(|m| m.file == name(&main)).unwrap();
+    assert_eq!(entry.imports, [name(&kit)]);
+    let call = t.calls.iter().find(|c| c.callee == "step").unwrap();
+    assert_eq!(call.callee_id(), format!("{}::step", name(&kit)));
+    assert!(t.effects.is_empty());
+    assert!(!db.scan(&[dir.join("none.lina")]).diagnostics.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// r[verify lina.test.deny-todo]
+#[test]
+fn a_hole_is_a_call_of_todo_that_no_definition_resolves() {
+    let kit = "pub fn later(n: int) -> int { todo() }\npub fn step(n: int) -> int { n + 1 }\n";
+    let client = "use \"kit\";\npub fn price() -> int { step(2) }\n";
+    let mut db = QueryDb::default();
+    let pages = BTreeMap::from([
+        ("kit".to_string(), kit.to_string()),
+        ("client".to_string(), client.to_string()),
+    ]);
+    let report = db.pages(&["client".into(), "kit".into()], &pages, &test_library(), 1);
+    assert!(report.artifact.is_some(), "{report:?}");
+    let t = db.meta(true);
+    let holes = t.holes();
+    assert_eq!(holes.len(), 1, "{holes:?}");
+    assert_eq!(
+        (
+            holes[0].file.as_str(),
+            holes[0].caller.as_str(),
+            holes[0].callee.as_str()
+        ),
+        ("kit", "later", "todo")
+    );
+    assert_eq!((holes[0].line, holes[0].col), (1, 31));
+
+    // A snippet with no file. A function of the source named `todo` is
+    // not a hole, and `unimplemented` is one.
+    let mut db = QueryDb::default();
+    db.scan_source(
+        "<eval>",
+        "fn todo() -> int { 1 }\nfn a() -> int { todo() }\nfn b() -> int {\n    unimplemented()\n}\n",
+    );
+    let t = db.meta(false);
+    let holes = t.holes();
+    assert_eq!(holes.len(), 1, "{holes:?}");
+    assert_eq!(
+        (holes[0].callee.as_str(), holes[0].line, holes[0].col),
+        ("unimplemented", 4, 5)
+    );
+    assert_eq!(holes[0].file, "<eval>");
+}
+
+// r[verify lina.test.only]
+#[test]
+fn the_checks_that_reach_a_function_are_found_through_the_call_table() {
+    let (_, t) = tables(KIT, CLIENT);
+    let names = |name: &str| -> Vec<String> {
+        t.checks_reaching(name)
+            .unwrap_or_else(|| panic!("no function {name}"))
+            .into_iter()
+            .collect()
+    };
+    assert_eq!(names("step"), ["price() == 3"]);
+    assert_eq!(names("fetch"), ["load() == 7"]);
+    assert_eq!(names("kit::fetch"), ["load() == 7"]);
+    assert_eq!(names("probe"), ["page() == 4"]);
+    // No check calls the method.
+    assert!(names("Point::sum").is_empty());
+    assert!(t.checks_reaching("nope").is_none());
+    assert!(t.checks_reaching("check@7:7").is_none());
+    let price = t.named("price");
+    assert_eq!(price.len(), 1);
+    assert_eq!((price[0].line, price[0].end_line), (2, 2));
+    let step = t.named("kit::step");
+    assert_eq!((step[0].line, step[0].end_line), (2, 5));
 }

@@ -10,6 +10,8 @@ mod fmt;
 mod ice;
 mod input;
 mod meta;
+mod mutate;
+mod only;
 mod render;
 pub use input::*;
 
@@ -52,8 +54,24 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             stats,
             cache,
             no_cache,
+            only: only_fn,
+            deny_todo,
         }) => {
-            if files.is_empty() {
+            if deny_todo {
+                let targets = if files.is_empty() {
+                    vec![resolve_path(path.clone())]
+                } else {
+                    files.clone()
+                };
+                for target in &targets {
+                    if let Some(code) = only::deny_todo(&only::Input::Path(target), json) {
+                        return code;
+                    }
+                }
+            }
+            if let Some(name) = only_fn {
+                only::check(&resolve_path(path), &name, json)
+            } else if files.is_empty() {
                 check(path, input.color, json)
             } else {
                 // r[impl lina.capillary.persist]
@@ -71,6 +89,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             input.dump_bytes,
             input.dump_ir,
             input.time,
+            None,
             None,
         ),
         Some(Commands::Iface {
@@ -125,19 +144,62 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             affected,
             cache,
             no_cache,
+            only: only_fn,
+            deny_todo,
             script_args,
-        }) => build(
+        }) => {
+            if deny_todo && let Some(code) = deny(&path, eval.as_deref(), json) {
+                return code;
+            }
+            build(
+                path,
+                eval,
+                script_args,
+                input.color,
+                json,
+                true,
+                input.dump_bytes,
+                input.dump_ir,
+                input.time,
+                affected.then(|| capillary::Cache::new(cache, no_cache)),
+                only_fn,
+            )
+        }
+        Some(Commands::Test {
             path,
-            eval,
+            mutate: mutants,
+            only: only_fn,
+            budget,
+            classes,
+            deny_todo,
             script_args,
-            input.color,
-            json,
-            true,
-            input.dump_bytes,
-            input.dump_ir,
-            input.time,
-            affected.then(|| capillary::Cache::new(cache, no_cache)),
-        ),
+        }) => {
+            if deny_todo && let Some(code) = deny(&path, None, json) {
+                return code;
+            }
+            if mutants {
+                let options = mutate::Options {
+                    only: only_fn,
+                    budget,
+                    classes,
+                };
+                mutate::run(&resolve_path(path), &options, json)
+            } else {
+                build(
+                    path,
+                    None,
+                    script_args,
+                    input.color,
+                    json,
+                    true,
+                    input.dump_bytes,
+                    input.dump_ir,
+                    input.time,
+                    None,
+                    only_fn,
+                )
+            }
+        }
         None if json => {
             println!(
                 "{}",
@@ -146,6 +208,15 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             2
         }
         None => 0,
+    }
+}
+
+/// `--deny-todo` before a run. Source from stdin is not scanned.
+fn deny(path: &Option<PathBuf>, eval: Option<&str>, json: bool) -> Option<i32> {
+    match eval {
+        Some(code) => only::deny_todo(&only::Input::Text(code), json),
+        None if path.as_deref() == Some(std::path::Path::new("-")) => None,
+        None => only::deny_todo(&only::Input::Path(&resolve_path(path.clone())), json),
     }
 }
 
@@ -543,8 +614,30 @@ fn build(
     dump_ir: bool,
     time: bool,
     affected: Option<capillary::Cache>,
+    only_fn: Option<String>,
 ) -> i32 {
     let timer = std::time::Instant::now();
+    // r[impl lina.test.only]
+    let keep = match (&only_fn, &eval) {
+        (None, _) => None,
+        (Some(name), Some(code)) => Some(only::checks_for(&only::Input::Text(code), name)),
+        (Some(name), None) => {
+            let target = resolve_path(path.clone());
+            Some(only::checks_for(&only::Input::Path(&target), name))
+        }
+    };
+    let keep = match keep {
+        None => None,
+        Some(Ok(names)) => Some(names),
+        Some(Err(message)) => {
+            if json {
+                println!("{}", json!({"ok":false,"error":message}));
+            } else {
+                eprintln!("{message}");
+            }
+            return 2;
+        }
+    };
     // r[impl lina.cli.snippets]
     let (path, source) = match eval {
         Some(code) => (PathBuf::from("<eval>"), Some(Ok(code))),
@@ -647,6 +740,9 @@ fn build(
             vm.load_program(program);
             if !skip.is_empty() {
                 vm.retain_tests(|name| !skip.contains(name));
+            }
+            if let Some(keep) = &keep {
+                vm.retain_tests(|name| keep.contains(name));
             }
             vm.set_sources(sources);
             // the run's whole spend, top level + checks: no budget armed,
@@ -779,8 +875,8 @@ fn build(
 // bare `mimas foo.mim` means `mimas run foo.mim`; inject `run` when the first
 // positional isn't already a subcommand. `mimas` alone still falls through to help.
 fn massage_args(mut args: Vec<String>) -> Vec<String> {
-    const SUBCOMMANDS: [&str; 10] = [
-        "check", "build", "hash", "run", "link", "cpp", "fmt", "help", "iface", "meta",
+    const SUBCOMMANDS: [&str; 11] = [
+        "check", "build", "hash", "run", "link", "cpp", "fmt", "help", "iface", "meta", "test",
     ];
     let mut i = 1;
     let mut running = false;

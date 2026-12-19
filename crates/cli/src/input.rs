@@ -53,6 +53,12 @@ pub enum Commands {
         /// Start --files cold and do not write the query cache.
         #[clap(long, requires = "files")]
         no_cache: bool,
+        /// Report only the diagnostics inside this function.
+        #[clap(long, value_name = "FN", conflicts_with = "files")]
+        only: Option<String>,
+        /// Refuse a call of todo() or unimplemented().
+        #[clap(long)]
+        deny_todo: bool,
         /// The path to the project directory to run on. Uses the current directory if not
         /// provided.
         #[clap(parse(from_os_str))]
@@ -76,10 +82,45 @@ pub enum Commands {
         /// With --affected, plan from a cold cache and do not write it.
         #[clap(long, requires = "affected")]
         no_cache: bool,
+        /// Run only the checks that can reach this function.
+        #[clap(long, value_name = "FN")]
+        only: Option<String>,
+        /// Refuse a call of todo() or unimplemented().
+        #[clap(long)]
+        deny_todo: bool,
 
         /// Arguments forwarded to the script, accessible as `std::sys::arg(1..)`.
         /// `std::sys::arg(0)` is always the script path.
         /// Pass these after a `--` separator: `lina run script.lina -- foo bar`.
+        #[clap(last = true)]
+        script_args: Vec<String>,
+    },
+    /// Runs a script and its checks. With --mutate, puts one small bug at a
+    /// time in the script and runs the checks that can reach it.
+    Test {
+        /// Script or project directory (default current directory).
+        #[clap(parse(from_os_str))]
+        path: Option<PathBuf>,
+        /// Mutation testing: report each mutant as killed, survived, timeout
+        /// or invalid. Exits 1 when a mutant survived.
+        #[clap(long)]
+        mutate: bool,
+        /// Run only the checks that can reach this function. With --mutate,
+        /// make only the mutants inside it.
+        #[clap(long, value_name = "FN")]
+        only: Option<String>,
+        /// The op budget of one mutant run. The default is 10 times the ops
+        /// of the run with no mutant, and at least 2,000,000.
+        #[clap(long, requires = "mutate", value_name = "OPS")]
+        budget: Option<u64>,
+        /// The mutant classes, with commas between them: arith, cmp, const,
+        /// sign, minmax, range, logic, cond, branch, guard, return.
+        #[clap(long, requires = "mutate", value_name = "CLASSES")]
+        classes: Option<String>,
+        /// Refuse a call of todo() or unimplemented().
+        #[clap(long)]
+        deny_todo: bool,
+        /// Arguments forwarded to the script, after a `--` separator.
         #[clap(last = true)]
         script_args: Vec<String>,
     },

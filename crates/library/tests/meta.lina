@@ -54,6 +54,7 @@ check sample().reach("ui/page.lina::check@4:7") == ["ui/page.lina::check@4:7", "
 check sample().effects_of("core/kit.lina::save", "inferred") == ["io", "time"]
 check sample().tags("core/kit.lina::step", "r.impl") == ["kit.step"]
 
+// r[verify lina.test.mutate]
 // A mutant of `step` runs the one check that reaches it. A mutant of
 // `save` runs no check.
 check sample().affected_checks("core/kit.lina::step") == ["ui/page.lina::check@4:7"]

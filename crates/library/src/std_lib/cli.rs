@@ -943,6 +943,9 @@ fn parse_or_exit<'gc>(
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if ctx.fixture::<super::sys::ExitTrap>().enabled() {
+            return Err(RtErr::Custom(format!("cli::parse_or_exit({status}): {text}")));
+        }
         if status == 0 {
             println!("{text}");
         } else {

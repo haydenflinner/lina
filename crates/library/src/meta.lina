@@ -208,6 +208,7 @@ impl Meta {
     }
 
     /// The checks and tests that must run again after an edit of `id`.
+    // r[impl lina.test.mutate]
     pub fn affected_checks(self, id: str) -> [str] {
         let out: [str] = []
         for d in self.dependents(id) {

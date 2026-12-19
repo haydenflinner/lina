@@ -94,7 +94,10 @@ fn envs<'gc>() -> HashMap<String, String> {
 /// as well.
 #[native]
 #[effects(io)]
-fn exit<'gc>(code: i32) -> NeverReturn {
+fn exit<'gc>(ctx: Ctx<'gc>, code: i32) -> Result<NeverReturn, RtErr> {
+    if ctx.fixture::<ExitTrap>().enabled() {
+        return Err(RtErr::Custom(format!("sys::exit({code})")));
+    }
     std::process::exit(code)
 }
 
@@ -177,6 +180,21 @@ fn trap_signals<'gc>(ctx: Ctx<'gc>, names: Vec<&str>) -> Raisable<()> {
 #[effects()]
 fn file() -> String {
     "<unknown>".into()
+}
+
+/// When enabled, `std::sys::exit` and `std::cli::parse_or_exit` return a runtime
+/// error instead of terminating the host process (used by `lina test --mutate`).
+#[derive(Default)]
+pub struct ExitTrap(std::cell::Cell<bool>);
+
+impl ExitTrap {
+    pub fn enable(&self) {
+        self.0.set(true);
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.0.get()
+    }
 }
 
 /// The arguments `std::sys::arg` reads. The `mimas` command fills it with the script's path
