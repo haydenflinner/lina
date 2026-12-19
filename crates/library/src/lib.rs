@@ -208,6 +208,8 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     api.library.add_source("<std::array_ops>", ARRAY_OPS_SRC);
     api.library.add_source("<ui>", UI_SRC);
     api.library.add_source("<std::ecs>", include_str!("ecs.lina"));
+    // The compiler tables as rows, and the lint rules over them.
+    api.library.add_source("<std::meta>", include_str!("meta.lina"));
     std_lib::ecs::install(api);
     std_lib::group::install(api);
     methods::dec::install(api);

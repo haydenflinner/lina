@@ -336,7 +336,8 @@ pub fn emit_waffle_ir(
     let false_obj = put_str(&mut off, "false");
     let obj_obj = put_str(&mut off, "<obj>");
     let null_obj = put_str(&mut off, "null");
-    let str_ids: Vec<u32> = str_objs.keys().copied().collect();
+    let mut str_ids: Vec<u32> = str_objs.keys().copied().collect();
+    str_ids.sort_unstable();
     for id in str_ids {
         let addr = put_str(&mut off, strs.get(StrId::from(id)));
         *str_objs.get_mut(&id).unwrap() = addr;

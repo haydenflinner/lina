@@ -182,6 +182,12 @@ impl QueryDb {
                 ));
             }
         }
+        // The effect bits, for the `effects` table of a warm session.
+        for (name, fx) in &self.fx {
+            if live.contains(name.as_str()) {
+                out.push_str(&format!("fx\t{}\t{}\n", escape(name), fx.bits()));
+            }
+        }
         for row in &self.checks {
             out.push_str(&format!(
                 "check\t{}\t{}\t{}\t{}\n",
@@ -276,6 +282,12 @@ impl QueryDb {
                 ["effect", name, v] => {
                     flush(&mut db, &mut pending)?;
                     db.effects.insert(unescape(name)?, flag(v)?);
+                }
+                ["fx", name, bits] => {
+                    flush(&mut db, &mut pending)?;
+                    let bits = u8::try_from(number(bits)?).map_err(|e| e.to_string())?;
+                    db.fx
+                        .insert(unescape(name)?, shared::Fx::from_bits_truncate(bits));
                 }
                 ["check", name, fingerprint, volatile, unique] => {
                     flush(&mut db, &mut pending)?;

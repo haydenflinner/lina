@@ -54,6 +54,7 @@ mod literals;
 mod macros;
 mod math;
 mod mem_budget;
+mod meta;
 mod multi_dispatch;
 mod numbers;
 mod operators;

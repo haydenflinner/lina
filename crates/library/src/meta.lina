@@ -1,0 +1,414 @@
+module std::meta;
+use std::json;
+
+// The compiler's relational tables, read from `lina meta tables`, and
+// architecture rules over them. The tables are plain rows with scalar
+// columns, so the same text also loads as a table:
+// `polars::from_json(text, "fns")`.
+// r[impl lina.meta.tables]
+
+/// One module of the workspace: a file or a page.
+pub struct ModuleRow {
+    file: str, hash: str = "", solved: bool = true, imports: str = "", js_strings: int = 0,
+}
+
+/// One function, method or check. `alpha` is the structural ID: it stays
+/// the same after a rename of the function or of a local.
+pub struct FnRow {
+    id: str, file: str, name: str, owner: str = "", kind: str = "fn", public: bool = false,
+    sig: str = "", params: str = "", ret: str = "", line: int = 0, col: int = 0,
+    alpha: str = "", sig_hash: str = "", body_hash: str = "", test: bool = false,
+    js_strings: int = 0,
+}
+
+/// One struct, enum or pact.
+pub struct TypeRow {
+    id: str, file: str, name: str, kind: str = "struct", public: bool = false,
+    params: str = "", line: int = 0, col: int = 0,
+}
+
+/// One field of a struct, variant of an enum or member of a pact.
+pub struct FieldRow {
+    owner: str, name: str, type: str = "", kind: str = "field", public: bool = false,
+    index: int = 0,
+}
+
+/// One call. `resolved` is true when `callee_id` names a definition of the
+/// workspace.
+pub struct CallRow {
+    caller: str, file: str, callee: str, callee_id: str = "", resolved: bool = false,
+    line: int = 0, col: int = 0, str_args: int = 0,
+}
+
+/// One effect of a definition. `kind` is `declared` for a name in `needs`
+/// and `inferred` for a bit that the checker found.
+pub struct EffectRow { def: str, effect: str, kind: str = "inferred" }
+
+/// One tag on a definition. A spec link in a comment is the tag `r.impl`
+/// or `r.verify`.
+pub struct AttrRow {
+    def: str, name: str, args: str = "", index: int = 0, file: str = "", line: int = 0,
+}
+
+pub struct Meta {
+    schema: str = "lina.meta.v1", solved: bool = true,
+    modules: [ModuleRow] = [], fns: [FnRow] = [], structs: [TypeRow] = [],
+    fields: [FieldRow] = [], calls: [CallRow] = [], effects: [EffectRow] = [],
+    attrs: [AttrRow] = [],
+}
+
+/// Read the tables that `lina meta query --json` printed.
+pub fn load(text: str) -> Meta! {
+    let m: Meta = json::decode(text)?
+    m
+}
+
+// Row builders for a workspace that a page or a test writes by hand. A
+// struct literal in another module must name every field, so these take
+// the columns that matter and fill in the rest.
+
+/// A module row.
+pub fn module_row(file: str, imports: str = "", js_strings: int = 0) -> ModuleRow {
+    ModuleRow { file, imports, js_strings }
+}
+
+/// A function row. Its ID is `file::name`.
+pub fn fn_row(
+    file: str, name: str, public: bool = false, line: int = 0, col: int = 0,
+    test: bool = false, js_strings: int = 0,
+) -> FnRow {
+    FnRow { id = f"{file}::{name}", file, name, public, line, col, test, js_strings }
+}
+
+/// A check row. Its ID is `file::check@line:col` and its name is the text.
+pub fn check_row(file: str, text: str, line: int, col: int = 1) -> FnRow {
+    FnRow { id = f"{file}::check@{line}:{col}", file, name = text, kind = "check", line, col }
+}
+
+/// A call from `caller` to the definition `callee_id` of the workspace.
+pub fn call_row(caller: str, callee_id: str, line: int = 0, col: int = 0) -> CallRow {
+    CallRow {
+        caller, file = file_of(caller), callee = last_name(callee_id), callee_id,
+        resolved = true, line, col,
+    }
+}
+
+/// A call to a name outside the workspace, with `str_args` string arguments.
+pub fn outside_call_row(
+    caller: str, callee: str, str_args: int = 0, line: int = 0, col: int = 0,
+) -> CallRow {
+    CallRow { caller, file = file_of(caller), callee, line, col, str_args }
+}
+
+/// An effect row. `kind` is `inferred` or `declared`.
+pub fn effect_row(def: str, effect: str, kind: str = "inferred") -> EffectRow {
+    EffectRow { def, effect, kind }
+}
+
+/// A tag row.
+pub fn attr_row(def: str, name: str, args: str = "") -> AttrRow {
+    AttrRow { def, name, args, file = file_of(def) }
+}
+
+/// The tables of a workspace from its rows.
+pub fn workspace(
+    modules: [ModuleRow], fns: [FnRow], calls: [CallRow], effects: [EffectRow] = [],
+    attrs: [AttrRow] = [],
+) -> Meta {
+    Meta { modules, fns, calls, effects, attrs }
+}
+
+/// The file part of a definition ID.
+pub fn file_of(id: str) -> str { id.split("::")[0] }
+
+/// The last name of a path such as `d::eval_js`.
+pub fn last_name(path: str) -> str {
+    let parts = path.split("::")
+    parts[parts.len() - 1]
+}
+
+fn glob_at(p: str, pi: int, s: str, si: int) -> bool {
+    if pi >= p.len() { return si == s.len() }
+    if p.slice(pi, pi + 2) == "**" {
+        let slash = p.slice(pi + 2, pi + 3) == "/"
+        let rest = if slash { pi + 3 } else { pi + 2 }
+        let k = si
+        while k <= s.len() {
+            let at_part = !slash || k == si || s.slice(k - 1, k) == "/"
+            if at_part && glob_at(p, rest, s, k) { return true }
+            k += 1
+        }
+        return false
+    }
+    if p.slice(pi, pi + 1) == "*" {
+        let k = si
+        while k <= s.len() {
+            if glob_at(p, pi + 1, s, k) { return true }
+            if k < s.len() && s.slice(k, k + 1) == "/" { return false }
+            k += 1
+        }
+        return false
+    }
+    si < s.len() && p.slice(pi, pi + 1) == s.slice(si, si + 1) && glob_at(p, pi + 1, s, si + 1)
+}
+
+/// True when `path` matches `pattern`. `*` matches inside one path part
+/// and `**` matches across parts.
+pub fn glob(pattern: str, path: str) -> bool { glob_at(pattern, 0, path, 0) }
+
+impl Meta {
+    /// The function with this ID.
+    pub fn find(self, id: str) -> FnRow? @scans {
+        for f in self.fns { if f.id == id { return f } }
+        null
+    }
+
+    /// The definitions that `id` calls.
+    pub fn callees(self, id: str) -> [str] @scans {
+        let out: [str] = []
+        for c in self.calls {
+            if c.caller == id && c.resolved && !out.contains(c.callee_id) { out.push(c.callee_id) }
+        }
+        out
+    }
+
+    /// The definitions that call `id`.
+    pub fn callers(self, id: str) -> [str] @scans {
+        let out: [str] = []
+        for c in self.calls {
+            if c.callee_id == id && c.resolved && !out.contains(c.caller) { out.push(c.caller) }
+        }
+        out
+    }
+
+    /// Each definition that `id` reaches through calls, `id` first.
+    pub fn reach(self, id: str) -> [str] {
+        let seen: [str] = [id]
+        let i = 0
+        while i < seen.len() {
+            for next in self.callees(seen[i]) {
+                if !seen.contains(next) { seen.push(next) }
+            }
+            i += 1
+        }
+        seen
+    }
+
+    /// Each definition that reaches `id` through calls, `id` first.
+    pub fn dependents(self, id: str) -> [str] {
+        let seen: [str] = [id]
+        let i = 0
+        while i < seen.len() {
+            for prev in self.callers(seen[i]) {
+                if !seen.contains(prev) { seen.push(prev) }
+            }
+            i += 1
+        }
+        seen
+    }
+
+    /// The checks and tests that must run again after an edit of `id`.
+    pub fn affected_checks(self, id: str) -> [str] {
+        let out: [str] = []
+        for d in self.dependents(id) {
+            if let f? = self.find(d) {
+                if f.kind == "check" || f.test { out.push(f.id) }
+            }
+        }
+        out
+    }
+
+    /// The effect names of `id` of one kind: `declared` or `inferred`.
+    pub fn effects_of(self, id: str, kind: str) -> [str] @scans {
+        let out: [str] = []
+        for e in self.effects { if e.def == id && e.kind == kind { out.push(e.effect) } }
+        out
+    }
+
+    /// The arguments of each tag `name` on `id`.
+    pub fn tags(self, id: str, name: str) -> [str] @scans {
+        let out: [str] = []
+        for a in self.attrs { if a.def == id && a.name == name { out.push(a.args) } }
+        out
+    }
+}
+
+// r[impl lina.meta.lint]
+
+/// One architecture rule. Build one with `deny_calls`, `declare_effects`,
+/// `require_spec` or `ban_js_strings`.
+pub struct Rule {
+    kind: str, name: str, scope: str = "**", target: str = "", names: [str] = [],
+    marker: str = "r.impl",
+}
+
+/// One place that breaks a rule.
+pub struct Finding { rule: str, kind: str, def: str, file: str, line: int, col: int, message: str }
+
+/// The calls that take JavaScript as text.
+pub fn js_calls() -> [str] {
+    [
+        "eval_js", "eval_js_timeout", "eval_str", "eval_int", "eval_float", "eval_json", "truthy",
+        "wait_for", "poll", "holds", "settle", "settle_pred", "click_query", "tap_query", "hit_test",
+    ]
+}
+
+/// A layer boundary: code in files that match `from` must not call or
+/// import code in files that match `to`.
+pub fn deny_calls(name: str, from: str, to: str) -> Rule {
+    Rule { kind = "layer", name, scope = from, target = to }
+}
+
+/// Each `pub fn` in `scope` must declare its effects in `needs`.
+pub fn declare_effects(name: str, scope: str = "**") -> Rule {
+    Rule { kind = "effects", name, scope }
+}
+
+/// Each `pub fn` in `scope` must have a spec link, `r[impl ID]` by default.
+pub fn require_spec(name: str, scope: str = "**", marker: str = "r.impl") -> Rule {
+    Rule { kind = "spec", name, scope, marker }
+}
+
+/// No JavaScript in a string in `scope`. `names` are the calls that take
+/// JavaScript, `js_calls()` when the list is empty.
+pub fn ban_js_strings(name: str, scope: str = "**", names: [str] = []) -> Rule {
+    Rule { kind = "raw-js", name, scope, names = if names.len() == 0 { js_calls() } else { names } }
+}
+
+/// The rules that `lina meta lint` applies when it gets no rules file.
+pub fn default_rules() -> [Rule] { [ban_js_strings("raw-js")] }
+
+fn covered(effect: str, declared: [str]) -> bool {
+    declared.contains(effect) || (effect != "unaudited" && declared.contains("any"))
+}
+
+fn lint_layer(m: Meta, rule: Rule, out: [Finding]) @scans {
+    for c in m.calls {
+        if c.resolved && glob(rule.scope, c.file) && glob(rule.target, file_of(c.callee_id)) {
+            out.push(Finding {
+                rule = rule.name, kind = rule.kind, def = c.caller, file = c.file,
+                line = c.line, col = c.col,
+                message = f"`{c.callee}` is in {file_of(c.callee_id)}, which {rule.scope} must not call",
+            })
+        }
+    }
+    for mod_row in m.modules {
+        if !glob(rule.scope, mod_row.file) || mod_row.imports == "" { continue }
+        for name in mod_row.imports.split(",") {
+            if glob(rule.target, name) {
+                out.push(Finding {
+                    rule = rule.name, kind = rule.kind, def = "", file = mod_row.file,
+                    line = 1, col = 1,
+                    message = f"import of {name}, which {rule.scope} must not import",
+                })
+            }
+        }
+    }
+}
+
+fn lint_effects(m: Meta, rule: Rule, out: [Finding]) @scans {
+    for f in m.fns {
+        if !f.public || f.kind == "check" || !glob(rule.scope, f.file) { continue }
+        let declared = m.effects_of(f.id, "declared")
+        let missing: [str] = []
+        for e in m.effects_of(f.id, "inferred") {
+            if !covered(e, declared) { missing.push(e) }
+        }
+        if missing.len() > 0 {
+            let list = missing.join(", ")
+            out.push(Finding {
+                rule = rule.name, kind = rule.kind, def = f.id, file = f.file,
+                line = f.line, col = f.col,
+                message = f"`{f.name}` has the effects [{list}], and its `needs` does not name them",
+            })
+        }
+    }
+}
+
+fn lint_spec(m: Meta, rule: Rule, out: [Finding]) @scans {
+    for f in m.fns {
+        if !f.public || f.test || f.kind == "check" || !glob(rule.scope, f.file) { continue }
+        if m.tags(f.id, rule.marker).len() == 0 {
+            out.push(Finding {
+                rule = rule.name, kind = rule.kind, def = f.id, file = f.file,
+                line = f.line, col = f.col,
+                message = f"`{f.name}` has no `{rule.marker}` spec link",
+            })
+        }
+    }
+}
+
+fn lint_js(m: Meta, rule: Rule, out: [Finding]) @scans {
+    for c in m.calls {
+        if c.str_args > 0 && glob(rule.scope, c.file) && rule.names.contains(last_name(c.callee)) {
+            out.push(Finding {
+                rule = rule.name, kind = rule.kind, def = c.caller, file = c.file,
+                line = c.line, col = c.col,
+                message = f"`{last_name(c.callee)}` takes JavaScript in a string",
+            })
+        }
+    }
+    for f in m.fns {
+        if f.js_strings > 0 && glob(rule.scope, f.file) {
+            out.push(Finding {
+                rule = rule.name, kind = rule.kind, def = f.id, file = f.file,
+                line = f.line, col = f.col,
+                message = f"`{f.name}` holds {f.js_strings} string(s) of JavaScript",
+            })
+        }
+    }
+    for mod_row in m.modules {
+        if mod_row.js_strings > 0 && glob(rule.scope, mod_row.file) {
+            out.push(Finding {
+                rule = rule.name, kind = rule.kind, def = "", file = mod_row.file,
+                line = 1, col = 1,
+                message = f"the top level holds {mod_row.js_strings} string(s) of JavaScript",
+            })
+        }
+    }
+}
+
+/// Apply each rule to the tables. The findings keep the order of the rules
+/// and, in one rule, the order of the rows.
+pub fn lint(m: Meta, rules: [Rule]) -> [Finding] {
+    let out: [Finding] = []
+    for rule in rules {
+        if rule.kind == "layer" { lint_layer(m, rule, out) }
+        if rule.kind == "effects" { lint_effects(m, rule, out) }
+        if rule.kind == "spec" { lint_spec(m, rule, out) }
+        if rule.kind == "raw-js" { lint_js(m, rule, out) }
+    }
+    out
+}
+
+/// The count of findings for each file, as `file<TAB>count` lines in file
+/// order. A ratchet keeps this text and fails when a count grows.
+pub fn baseline(findings: [Finding]) -> str {
+    let files: [str] = []
+    let counts: {str: int} = {:}
+    for f in findings {
+        if !files.contains(f.file) { files.push(f.file) }
+        counts[f.file] = (counts.get(f.file) ?? 0) + 1
+    }
+    let lines: [str] = []
+    for name in files.sorted() { lines.push(f"{name}\t{counts.get(name) ?? 0}") }
+    lines.join("\n")
+}
+
+/// The findings in files whose count is above the count in `kept`, the
+/// text that `baseline` wrote. A file that `kept` does not name has the
+/// count 0.
+pub fn above_baseline(findings: [Finding], kept: str) -> [Finding] {
+    let allowed: {str: int} = {:}
+    for line in kept.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() == 2 { allowed[parts[0]] = parts[1].to_int() ?? 0 }
+    }
+    let counts: {str: int} = {:}
+    for f in findings { counts[f.file] = (counts.get(f.file) ?? 0) + 1 }
+    let out: [Finding] = []
+    for f in findings {
+        if (counts.get(f.file) ?? 0) > (allowed.get(f.file) ?? 0) { out.push(f) }
+    }
+    out
+}

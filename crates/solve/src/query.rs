@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 mod alpha;
 mod checks;
 pub mod keys;
+pub mod meta;
 mod store;
 pub use keys::{CodegenKey, Tier};
 pub use store::{CacheState, DEFAULT_CACHE, SCHEMA};
@@ -100,6 +101,13 @@ pub struct QueryDb {
     // r[impl lina.capillary.affected-checks]
     // Check name -> fingerprint of its last pass.
     verdicts: Map<String, Fingerprint>,
+    // r[impl lina.meta.tables]
+    // The modules of the last revision: session ID and file name.
+    modules: Vec<(String, String)>,
+    // Session ID of a module -> the session IDs of the modules it imports.
+    imports: Map<String, Vec<String>>,
+    // The inferred effect set of each definition of the last passing solve.
+    fx: Map<String, shared::Fx>,
 }
 
 #[derive(Clone)]
@@ -301,6 +309,7 @@ impl QueryDb {
     fn run(&mut self, roots: &[String], pages: Option<&Map<String, String>>,
            lib: &api::Library<()>, workers: usize) -> Report {
         self.revision.0 += 1;
+        self.modules.clear();
         let mut report = Report::default();
         let mut pending: Set<_> = roots.iter().map(|n| (n.clone(), None::<String>)).collect();
         let mut edges = Map::<String, Vec<String>>::new();
@@ -363,6 +372,7 @@ impl QueryDb {
                 }
             }
         }
+        self.imports = edges.clone();
         let mut stack = Stack::default();
         for root in roots { stack.visit(root, &edges, "import-cycle", &mut report.diagnostics); }
         if !report.diagnostics.is_empty() { return report.finish(); }
@@ -397,6 +407,7 @@ impl QueryDb {
         for file in files.iter() {
             let id = key(&file.display_name, &file.alias);
             inputs.insert(Key::ParsedModule(id.clone()), self.parsed[&file.display_name].content);
+            self.modules.push((id.clone(), file.display_name.clone()));
             identities.push(id);
         }
         let environment = digest(format!("{}:{slice}:{identities:?}", prepared.fingerprint()));
@@ -510,6 +521,7 @@ impl QueryDb {
         }
         self.calls = calls;
         self.effects.retain(|name, _| items.contains_key(name));
+        self.fx.retain(|name, _| items.contains_key(name));
         for (dec, fx) in &loaded.solver.fn_effects {
             let Some(d) = loaded.solver.decs.get(*dec) else {
                 continue;
@@ -518,6 +530,7 @@ impl QueryDb {
                 && report.stats.checked.binary_search(name).is_ok()
             {
                 self.effects.insert(name.clone(), checks::volatile(*fx));
+                self.fx.insert(name.clone(), *fx);
             }
         }
         self.script_volatile = loaded

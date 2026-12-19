@@ -9,6 +9,7 @@ mod capillary;
 mod fmt;
 mod ice;
 mod input;
+mod meta;
 mod render;
 pub use input::*;
 
@@ -72,6 +73,48 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             input.time,
             None,
         ),
+        Some(Commands::Iface {
+            pages,
+            no_solve,
+            paths,
+        }) => meta::iface(&paths, meta::Gather { pages, no_solve }, json),
+        Some(Commands::Meta { command }) => match command {
+            MetaCommands::Tables {
+                pages,
+                no_solve,
+                paths,
+            } => meta::tables(&paths, meta::Gather { pages, no_solve }, json),
+            MetaCommands::Query {
+                table,
+                filters,
+                select,
+                pages,
+                no_solve,
+                paths,
+            } => meta::query(
+                &table,
+                &filters,
+                select.as_deref(),
+                &paths,
+                meta::Gather { pages, no_solve },
+                json,
+            ),
+            MetaCommands::Lint {
+                rules,
+                baseline,
+                write_baseline,
+                pages,
+                no_solve,
+                paths,
+            } => meta::lint(
+                &paths,
+                rules.as_deref(),
+                baseline.as_deref(),
+                write_baseline,
+                meta::Gather { pages, no_solve },
+                json,
+            ),
+        },
         Some(Commands::Fmt { check, paths }) => fmt::run(&paths, check, json),
         Some(Commands::Hash { path, scoped, deps }) => hash(path, scoped || deps, deps, json),
         Some(Commands::Link { addr, blobs }) => link(&addr, blobs, json),
@@ -736,8 +779,8 @@ fn build(
 // bare `mimas foo.mim` means `mimas run foo.mim`; inject `run` when the first
 // positional isn't already a subcommand. `mimas` alone still falls through to help.
 fn massage_args(mut args: Vec<String>) -> Vec<String> {
-    const SUBCOMMANDS: [&str; 8] = [
-        "check", "build", "hash", "run", "link", "cpp", "fmt", "help",
+    const SUBCOMMANDS: [&str; 10] = [
+        "check", "build", "hash", "run", "link", "cpp", "fmt", "help", "iface", "meta",
     ];
     let mut i = 1;
     let mut running = false;

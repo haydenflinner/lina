@@ -1,0 +1,107 @@
+use std::meta;
+
+// r[verify lina.meta.tables]
+// A small workspace: a page calls a kit, a script drives a browser.
+fn sample() -> meta::Meta {
+    meta::workspace(
+        [
+            meta::module_row("ui/page.lina", imports = "core/kit.lina"),
+            meta::module_row("core/kit.lina"),
+            meta::module_row("e2e/lab_try.lina", js_strings = 1),
+        ],
+        [
+            meta::fn_row("ui/page.lina", "price", public = true, line = 2, col = 5),
+            meta::check_row("ui/page.lina", "price() == 3", 4, col = 7),
+            meta::fn_row("core/kit.lina", "step", public = true, line = 1, col = 8),
+            meta::fn_row("core/kit.lina", "save", public = true, line = 3, col = 8),
+            meta::fn_row("core/kit.lina", "draw", line = 9, col = 4),
+            meta::fn_row("e2e/lab_try.lina", "lab", line = 5, col = 4, js_strings = 2),
+        ],
+        [
+            meta::call_row("ui/page.lina::price", "core/kit.lina::step", line = 2, col = 24),
+            meta::call_row("ui/page.lina::check@4:7", "ui/page.lina::price", line = 4, col = 7),
+            meta::call_row("core/kit.lina::draw", "ui/page.lina::price", line = 9, col = 20),
+            meta::outside_call_row("e2e/lab_try.lina::lab", "d::eval_js", str_args = 1, line = 6, col = 7),
+            meta::outside_call_row("e2e/lab_try.lina::lab", "click", str_args = 1, line = 7, col = 7),
+        ],
+        effects = [
+            meta::effect_row("core/kit.lina::save", "io"),
+            meta::effect_row("core/kit.lina::save", "time"),
+            meta::effect_row("core/kit.lina::save", "io", kind = "declared"),
+            meta::effect_row("core/kit.lina::step", "unaudited"),
+            meta::effect_row("core/kit.lina::step", "any", kind = "declared"),
+        ],
+        attrs = [
+            meta::attr_row("core/kit.lina::step", "r.impl", args = "kit.step"),
+            meta::attr_row("core/kit.lina::save", "needs", args = "io"),
+        ],
+    )
+}
+
+check meta::glob("core/**", "core/kit.lina")
+check meta::glob("**/*.lina", "core/deep/kit.lina")
+check meta::glob("**/kit.lina", "kit.lina")
+check !meta::glob("**/kit.lina", "core/toolkit.lina")
+check !meta::glob("core/*", "core/deep/kit.lina")
+check meta::glob("**", "anything/at/all")
+check !meta::glob("ui/**", "core/kit.lina")
+check meta::file_of("core/kit.lina::Type::method") == "core/kit.lina"
+check meta::last_name("d::eval_js") == "eval_js"
+
+check sample().callees("ui/page.lina::price") == ["core/kit.lina::step"]
+check sample().callers("ui/page.lina::price") == ["ui/page.lina::check@4:7", "core/kit.lina::draw"]
+check sample().reach("ui/page.lina::check@4:7") == ["ui/page.lina::check@4:7", "ui/page.lina::price", "core/kit.lina::step"]
+check sample().effects_of("core/kit.lina::save", "inferred") == ["io", "time"]
+check sample().tags("core/kit.lina::step", "r.impl") == ["kit.step"]
+
+// A mutant of `step` runs the one check that reaches it. A mutant of
+// `save` runs no check.
+check sample().affected_checks("core/kit.lina::step") == ["ui/page.lina::check@4:7"]
+check sample().affected_checks("core/kit.lina::save") == []
+
+// r[verify lina.meta.lint]
+fn messages(rules: [meta::Rule]) -> [str] {
+    meta::lint(sample(), rules).map(|f| f"{f.file}:{f.line}:{f.col} {f.rule}: {f.message}")
+}
+
+// The kit is the lower layer: it must not call the page.
+check messages([meta::deny_calls("core-below-ui", "core/**", "ui/**")]) == [
+    "core/kit.lina:9:20 core-below-ui: `price` is in ui/page.lina, which core/** must not call",
+]
+// The page can call the kit and import it.
+check messages([meta::deny_calls("ui-above-core", "ui/**", "e2e/**")]) == []
+check messages([meta::deny_calls("no-kit", "ui/**", "core/**")]).len() == 2
+
+// `save` names `io` and not `time`. `any` covers every bit but `unaudited`.
+check messages([meta::declare_effects("effects", "core/**")]) == [
+    "core/kit.lina:1:8 effects: `step` has the effects [unaudited], and its `needs` does not name them",
+    "core/kit.lina:3:8 effects: `save` has the effects [time], and its `needs` does not name them",
+]
+
+// `step` has a spec link. `save` has none. `draw` is not `pub`.
+check messages([meta::require_spec("spec", "core/**")]) == [
+    "core/kit.lina:3:8 spec: `save` has no `r.impl` spec link",
+]
+
+// `eval_js` takes JavaScript. `click` takes a CSS selector.
+check messages(meta::default_rules()) == [
+    "e2e/lab_try.lina:6:7 raw-js: `eval_js` takes JavaScript in a string",
+    "e2e/lab_try.lina:5:4 raw-js: `lab` holds 2 string(s) of JavaScript",
+    "e2e/lab_try.lina:1:1 raw-js: the top level holds 1 string(s) of JavaScript",
+]
+check messages([meta::ban_js_strings("raw-js", "ui/**")]) == []
+
+// A baseline keeps the count of each file. A file fails when it grows.
+let found = meta::lint(sample(), meta::default_rules())
+check meta::baseline(found) == "e2e/lab_try.lina\t3"
+check meta::above_baseline(found, "e2e/lab_try.lina\t3") == []
+check meta::above_baseline(found, "e2e/lab_try.lina\t2").len() == 3
+check meta::above_baseline(found, "").len() == 3
+
+// `lina meta query --json` writes every column of every row.
+let row = "{\"id\":\"a.lina::f\",\"file\":\"a.lina\",\"name\":\"f\",\"owner\":\"\",\"kind\":\"fn\",\"public\":true,\"sig\":\"fn f() -> int\",\"params\":\"\",\"ret\":\"int\",\"line\":3,\"col\":4,\"alpha\":\"\",\"sig_hash\":\"\",\"body_hash\":\"\",\"test\":false,\"js_strings\":0}"
+let text = "{\"schema\":\"lina.meta.v1\",\"solved\":true,\"modules\":[],\"fns\":[" + row + "],\"structs\":[],\"fields\":[],\"calls\":[],\"effects\":[],\"attrs\":[]}"
+let loaded = meta::load(text)!
+check loaded.fns.len() == 1 && loaded.fns[0].line == 3 && loaded.fns[0].ret == "int"
+check loaded.solved && loaded.modules.len() == 0
+check loaded.find("a.lina::f")?.name == "f"

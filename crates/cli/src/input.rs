@@ -101,6 +101,26 @@ pub enum Commands {
         #[clap(long)]
         deps: bool,
     },
+    /// Prints the contract of each module: definition IDs, structural hashes,
+    /// signatures, effects, fields, tags and call edges. Use --json for the
+    /// archive. The text is the same for the same sources.
+    Iface {
+        /// Read the `.memex` pages of a folder too.
+        #[clap(long)]
+        pages: bool,
+        /// Parse only: calls resolve by name and no effect is inferred.
+        #[clap(long)]
+        no_solve: bool,
+        /// Files or folders. Uses the current directory if not provided.
+        #[clap(parse(from_os_str))]
+        paths: Vec<PathBuf>,
+    },
+    /// Reads the compiler tables: modules, fns, structs, fields, calls,
+    /// effects and attrs.
+    Meta {
+        #[clap(subcommand)]
+        command: MetaCommands,
+    },
     /// Builds but does not run
     Build {
         /// The path to the project directory to run on. Uses the current directory if not
@@ -141,5 +161,70 @@ pub enum Commands {
         /// or a `blobs-scoped/` dir directly. Defaults to `./blobs-scoped`.
         #[clap(long, parse(from_os_str))]
         blobs: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MetaCommands {
+    /// Prints every table as one JSON object, for `std::meta::load`.
+    Tables {
+        /// Read the `.memex` pages of a folder too.
+        #[clap(long)]
+        pages: bool,
+        /// Parse only: calls resolve by name and no effect is inferred.
+        #[clap(long)]
+        no_solve: bool,
+        /// Files or folders. Uses the current directory if not provided.
+        #[clap(parse(from_os_str))]
+        paths: Vec<PathBuf>,
+    },
+    /// Prints the rows of one table.
+    Query {
+        /// modules, fns, structs, fields, calls, effects or attrs.
+        table: String,
+        /// Keep a row when col=value, col!=value or col~part holds. Repeat
+        /// the flag to add a clause.
+        #[clap(
+            long = "where",
+            multiple_occurrences = true,
+            number_of_values = 1,
+            value_name = "CLAUSE"
+        )]
+        filters: Vec<String>,
+        /// The columns to print, with commas between them.
+        #[clap(long, value_name = "COLUMNS")]
+        select: Option<String>,
+        /// Read the `.memex` pages of a folder too.
+        #[clap(long)]
+        pages: bool,
+        /// Parse only: calls resolve by name and no effect is inferred.
+        #[clap(long)]
+        no_solve: bool,
+        /// Files or folders. Uses the current directory if not provided.
+        #[clap(parse(from_os_str))]
+        paths: Vec<PathBuf>,
+    },
+    /// Applies architecture rules to the tables. Exits 1 on a finding that
+    /// the baseline does not allow.
+    Lint {
+        /// A Lina file with `pub fn rules() -> [meta::Rule]`. The default is
+        /// `std::meta::default_rules()`.
+        #[clap(long, parse(from_os_str))]
+        rules: Option<PathBuf>,
+        /// One `file<TAB>count` line per file: the findings each file may keep.
+        #[clap(long, parse(from_os_str))]
+        baseline: Option<PathBuf>,
+        /// Write the counts of this run to --baseline and exit 0.
+        #[clap(long, requires = "baseline")]
+        write_baseline: bool,
+        /// Read the `.memex` pages of a folder too.
+        #[clap(long)]
+        pages: bool,
+        /// Parse only: calls resolve by name and no effect is inferred.
+        #[clap(long)]
+        no_solve: bool,
+        /// Files or folders. Uses the current directory if not provided.
+        #[clap(parse(from_os_str))]
+        paths: Vec<PathBuf>,
     },
 }
