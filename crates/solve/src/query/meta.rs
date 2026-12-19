@@ -1323,7 +1323,10 @@ impl<'a> Reader<'a> {
                 let names: Vec<&str> = path.iter().map(|part| part.lexeme.as_str()).collect();
                 self.uses.push(names.join("::"));
             }
-            ItemKind::Use(Use::Host(_)) | ItemKind::TypeAlias(_) | ItemKind::Poison(_) => {}
+            ItemKind::Use(Use::Host(_))
+            | ItemKind::TypeAlias(_)
+            | ItemKind::Machine(_)
+            | ItemKind::Poison(_) => {}
         }
     }
 }

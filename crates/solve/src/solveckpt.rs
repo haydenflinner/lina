@@ -225,6 +225,7 @@ fn item_checkpoint_safe(item: &Item) -> bool {
         // parse. Implementations of foreign pacts are the hot case and stay
         // covered; declaring a new own pact refuses for now.
         ItemKind::Pact(_) => false,
+        ItemKind::Machine(_) => false,
         ItemKind::TypeAlias(a) => a.type_params.is_empty(),
         ItemKind::Use(_) | ItemKind::Tests(_) | ItemKind::Poison(_) => true,
     }

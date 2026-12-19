@@ -1,3 +1,4 @@
+use crate::Machine;
 use crate::{Ident, IntoStmt, NodeId, StmtKind, components::Poison};
 
 use super::*;
@@ -38,6 +39,7 @@ declare_item_kinds!(
         Use,
         Tests,
         TypeAlias,
+        Machine,
         Poison,
     }
 );

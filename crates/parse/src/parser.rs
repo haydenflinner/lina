@@ -1090,7 +1090,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Clone the per-file `NamedSource` for embedding in a diagnostic. Cheap (Arc + String).
-    fn src(&self) -> NamedSource<Arc<str>> {
+    pub(crate) fn src(&self) -> NamedSource<Arc<str>> {
         self.src.clone()
     }
 
@@ -1116,7 +1116,7 @@ impl<'s> Parser<'s> {
 
     /// Creates a [Location] from the given position up until our current position (empty at the
     /// cursor if nothing was consumed since `start`).
-    fn location(&self, start: usize) -> Location {
+    pub(crate) fn location(&self, start: usize) -> Location {
         let end = self.cursor();
         Location::new(self.file_id, Span::new(start.min(end), end))
     }
@@ -1359,6 +1359,12 @@ impl<'s> Parser<'s> {
                 self.end_item(&item);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
+            // `machine Name { ... }` — bounded state-machine model declaration.
+            TokKind::Ident("machine") if self.machine_intro() => {
+                let item = self.item();
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             // `multi fn f(a, b) { … }` declares a multiple-dispatch generic:
             // its own body is the fallback every unmatched call reaches.
             // Contextual like `notation`: only `multi fn` reads this way.
@@ -1535,6 +1541,9 @@ impl<'s> Parser<'s> {
                 TokKind::Const => parser.const_decl(attrs).into(),
                 TokKind::Use => parser.use_decl().map_or(Poison.into(), Into::into),
                 TokKind::Ident("embed") if parser.embed_intro() => parser.embed_decl().into(),
+                TokKind::Ident("machine") if parser.machine_intro() => {
+                    parser.machine_decl().into()
+                }
                 _ => {
                     parser.expected("item");
                     Poison.into()
@@ -4598,7 +4607,7 @@ impl<'s> Parser<'s> {
     }
 
     /// A parameter's name, optional `?` marker (`x?: T`), and maybe its type.
-    fn binding(&mut self) -> Binding {
+    pub(crate) fn binding(&mut self) -> Binding {
         let name = self.require_ident();
         let optional = self.eat(TokKind::Hook);
         let mut binding = Binding::new(self.hygiene_bind(name));
@@ -8479,7 +8488,7 @@ impl<'s> Parser<'s> {
         self.chain_accesses(expr)
     }
 
-    fn block(&mut self) -> Expr {
+    pub(crate) fn block(&mut self) -> Expr {
         let start = self.next_start();
         if !self.eat(TokKind::LeftBrace) {
             return self.ident();
@@ -8640,7 +8649,7 @@ impl<'s> Parser<'s> {
         self.peek().starts_expr().then(|| self.expr())
     }
 
-    fn annotation(&mut self) -> Annotation {
+    pub(crate) fn annotation(&mut self) -> Annotation {
         fn inner(parser: &mut Parser) -> Annotation {
             // `x: inout T` -- a parameter's call convention. Parsed anywhere a
             // type can appear; the checker owns rejecting it off a parameter.
@@ -9283,7 +9292,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Records an error, unless one was already reported at this token.
-    fn error(&mut self, err: impl Into<shared::Error>) {
+    pub(crate) fn error(&mut self, err: impl Into<shared::Error>) {
         let explained = self.cut_short && self.at(TokKind::Eof);
         if self.last_error != Some(self.next) && !explained {
             self.errors.push(err.into());
@@ -9505,7 +9514,7 @@ impl<'s> Parser<'s> {
 // Lexing tools
 impl<'s> Parser<'s> {
     /// Returns the next tok as an Identifier, or poison (after reporting) if it isn't one.
-    fn require_ident(&mut self) -> Ident {
+    pub(crate) fn require_ident(&mut self) -> Ident {
         let location = self.next_location();
         if let TokKind::Ident(lexeme) = self.peek() {
             let mark = self.meta_at(0).mark;
@@ -9566,7 +9575,7 @@ impl<'s> Parser<'s> {
     /// A grammar-mandated token the user must supply next (separator/opener/closer). If it's
     /// absent the span sits at the end of the last consumed token, where it belongs -- not on the
     /// stray one. Nothing is consumed when it's missing.
-    fn expect(&mut self, kind: TokKind<'s>) -> bool {
+    pub(crate) fn expect(&mut self, kind: TokKind<'s>) -> bool {
         let found = self.eat(kind);
         if !found {
             self.error_here(ExpectedToken {
@@ -9579,7 +9588,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Takes the next token if it's a `kind`, and returns whether it was.
-    fn eat(&mut self, kind: TokKind<'s>) -> bool {
+    pub(crate) fn eat(&mut self, kind: TokKind<'s>) -> bool {
         let found = self.at(kind);
         if found {
             self.advance();
@@ -9625,7 +9634,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Takes the next token. The `Eof` stays put.
-    fn advance(&mut self) -> Tok<TokKind<'s>> {
+    pub(crate) fn advance(&mut self) -> Tok<TokKind<'s>> {
         let tok = self.tokens[self.next];
         if tok.kind() != TokKind::Eof {
             self.next += 1;
@@ -9635,17 +9644,17 @@ impl<'s> Parser<'s> {
     }
 
     /// Returns if the next token is a `kind`.
-    fn at(&self, kind: TokKind<'s>) -> bool {
+    pub(crate) fn at(&self, kind: TokKind<'s>) -> bool {
         self.peek() == kind
     }
 
     /// Kind of the next token.
-    fn peek(&self) -> TokKind<'s> {
+    pub(crate) fn peek(&self) -> TokKind<'s> {
         self.nth(0)
     }
 
     /// Kind of the token `n` past the next one.
-    fn nth(&self, n: usize) -> TokKind<'s> {
+    pub(crate) fn nth(&self, n: usize) -> TokKind<'s> {
         let fuel = self.fuel.get();
         assert!(
             fuel > 0,
@@ -9658,12 +9667,12 @@ impl<'s> Parser<'s> {
     }
 
     /// Location of the next token.
-    fn next_location(&self) -> Location {
+    pub(crate) fn next_location(&self) -> Location {
         self.tokens[self.next].location().into()
     }
 
     /// Start byte of the next token.
-    fn next_start(&self) -> usize {
+    pub(crate) fn next_start(&self) -> usize {
         self.tokens[self.next].span().start()
     }
 

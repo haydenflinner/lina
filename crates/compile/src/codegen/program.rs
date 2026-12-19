@@ -145,6 +145,8 @@ pub struct Program {
     /// octagon / difference-logic analysis.
     // r[impl lina.blood3.octagon]
     pub proved_traps: Vec<shared::ProvedTrap>,
+    /// Compiled `machine` declarations for bounded BFS model checking.
+    pub machines: Vec<crate::MachineSpec>,
 }
 
 /// Everything a script declares, in declaration order: the fns, consts, types, and modules of

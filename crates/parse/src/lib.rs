@@ -149,6 +149,8 @@ mod ast;
 pub mod errors;
 mod laws;
 pub use laws::{LAW_FILE_BASE, LawExpansion, expand_laws, law_sources};
+mod machine;
+pub use machine::*;
 mod parser;
 pub mod visit;
 pub use ast::*;

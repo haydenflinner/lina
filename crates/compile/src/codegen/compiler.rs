@@ -1214,6 +1214,7 @@ impl Compiler {
             units: shared::units::snapshot(),
             pact_vtables,
             proved_traps: ir.resolutions.proved_traps.clone(),
+            machines: std::mem::take(&mut ir.machines),
         }
     }
 }

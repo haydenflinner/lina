@@ -334,6 +334,8 @@ pub struct Vm {
     /// table at every dispatch entry — another program's compile between
     /// this Vm's load and run must not make `.to("tile")` stop resolving.
     pub(crate) units: std::rc::Rc<shared::units::CustomUnits>,
+    /// Compiled `machine` specifications loaded from `Program::machines`.
+    pub(crate) machines: Vec<compile::MachineSpec>,
 }
 
 impl Vm {
@@ -371,6 +373,7 @@ impl Vm {
             script_segments: Vec::new(),
             field_hints: Vec::new(),
             units: Default::default(),
+            machines: Vec::new(),
         }
     }
 
@@ -795,7 +798,9 @@ impl Vm {
             units,
             pact_vtables,
             proved_traps,
+            machines,
         } = program;
+        self.machines = machines;
         self.value_adts = value_adts.into_values().collect();
         let unboxed_adts: Vec<bool> = unboxed_adts.into_values().collect();
         self.units = units;
@@ -4643,6 +4648,52 @@ impl Vm {
     /// [`Vm::call_fn_read`]).
     pub fn call_fn_inspect(&mut self, name: &str) -> Result<Inspect, Error> {
         Ok(self.call_fn_read(name, |_| ())?.0)
+    }
+
+    /// Call a compiled body by [`BodyId`] with [`Inspect`] arguments and return
+    /// its result as an [`Inspect`] tree. Keeps the VM reusable after faults.
+    pub fn call_body_inspect(
+        &mut self,
+        body: BodyId,
+        args: &[Inspect],
+    ) -> Result<Inspect, Error> {
+        shared::units::install(&self.units);
+        self.mem_boundary();
+        let Vm {
+            code,
+            chunks,
+            signatures,
+            c_strs: strs,
+            arena,
+            sources,
+            bc,
+            ..
+        } = self;
+        let out = arena.mutate(|mc, state| {
+            let ctx = state.ctx(mc);
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(
+                    crate::machine::inspect_to_val(ctx, arg)
+                        .map_err(|e| miette::miette!("{e}"))?,
+                );
+            }
+            let val = inject_call(
+                ctx,
+                code,
+                chunks,
+                signatures,
+                strs,
+                sources,
+                bc.as_deref(),
+                body,
+                &values,
+                &[],
+            )?;
+            Ok(ctx.inspect(val))
+        });
+        self.arena.collect_debt();
+        out
     }
 
     /// [`Vm::call_fn_inspect`], plus `read` applied to the raw [`Val`] while

@@ -172,6 +172,36 @@ pub fn walk_item(item: &Item, visitor: &mut impl Visitor) {
                 walk_expr(pred, visitor);
             }
         }
+        ItemKind::Machine(machine) => {
+            visitor.ident(&machine.name);
+            walk_annotation(&machine.state_ty, visitor);
+            for init in &machine.inits {
+                visitor.ident(&init.name);
+                walk_expr(&init.body, visitor);
+            }
+            for step in &machine.steps {
+                visitor.ident(&step.name);
+                walk_pat(&step.param.left, visitor);
+                if let Some(ann) = &step.param.annotation {
+                    walk_annotation(ann, visitor);
+                }
+                if let Some(ret) = &step.return_type {
+                    walk_annotation(ret, visitor);
+                }
+                walk_expr(&step.body, visitor);
+            }
+            for prop in &machine.properties {
+                visitor.ident(&prop.name);
+                walk_pat(&prop.param.left, visitor);
+                if let Some(ann) = &prop.param.annotation {
+                    walk_annotation(ann, visitor);
+                }
+                if let Some(ret) = &prop.return_type {
+                    walk_annotation(ret, visitor);
+                }
+                walk_expr(&prop.body, visitor);
+            }
+        }
         ItemKind::Poison(_) => {}
     }
 }

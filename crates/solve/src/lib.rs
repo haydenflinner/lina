@@ -57,6 +57,7 @@ pub mod file_uses;
 #[cfg(any(test, feature = "capillary"))]
 pub mod query;
 mod lens;
+pub mod machine;
 mod narrow_paths;
 mod load;
 pub mod packages;

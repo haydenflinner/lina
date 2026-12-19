@@ -88,6 +88,8 @@ pub struct Ir {
     /// `PactVtable`s at program link time (and in wasmgen).
     pub pact_slots: Vec<(Vec<solve::components::PactId>, String)>,
     pub(crate) pact_slot_map: HashMap<(Vec<solve::components::PactId>, String), u32>,
+    /// Compiled `machine` declarations for bounded BFS model checking.
+    pub machines: Vec<crate::MachineSpec>,
 }
 
 impl Ir {
@@ -132,6 +134,7 @@ impl Ir {
             std_body_end: None,
             pact_slots: Vec::new(),
             pact_slot_map: HashMap::new(),
+            machines: Vec::new(),
         }
     }
 

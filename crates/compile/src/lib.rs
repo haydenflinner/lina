@@ -54,6 +54,10 @@ pub use dataflow::*;
 // Mutants of a source text, for `lina test --mutate`.
 pub mod mutate;
 
+// Bounded state-machine model descriptors lowered from `machine` items.
+mod machine;
+pub use machine::{MachineEntry, MachineSpec};
+
 // r[impl lina.fx.mono]
 mod with_mono;
 pub use with_mono::{MonoReport, specialize_with};

@@ -76,6 +76,9 @@ impl Ir {
                     self.item_body_for(self.node_dec(case.id));
                 }
             }
+            parse::ItemKind::Machine(machine) => {
+                crate::machine::reserve_machine_bodies(self, machine);
+            }
             parse::ItemKind::Impl(imp) => {
                 for inner in &imp.items {
                     if matches!(inner.kind(), parse::ItemKind::Function(_)) {
@@ -172,6 +175,9 @@ impl Ir {
             StmtKind::Item(item) => {
                 match item.kind() {
                     parse::ItemKind::Poison(poison) => poison.escaped(),
+                    parse::ItemKind::Machine(machine) => {
+                        crate::machine::lower_machine(ir, machine);
+                    }
                     // solve refuses the alias's annotation before emission in this checkpoint
                     parse::ItemKind::TypeAlias(_) => {}
                     // function bodies need to be lowered into their own Body

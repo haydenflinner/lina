@@ -34,6 +34,8 @@ mod rebind;
 pub use rebind::*;
 mod graph;
 pub use graph::*;
+pub mod machine;
+pub use machine::*;
 mod math;
 #[cfg(feature = "tensor")]
 pub mod tensor;

@@ -1570,6 +1570,7 @@ impl Solver {
                 ItemKind::Impl(i) => i.hoist(ctx),
                 ItemKind::Function(f) => f.hoist(ctx),
                 ItemKind::Tests(tests) => tests.hoist(ctx),
+                ItemKind::Machine(m) => crate::machine::hoist_machine(ctx.solver, m, ctx.vis),
                 _ => Ok(()),
             }
         })
@@ -5737,6 +5738,7 @@ impl Solver {
                     }
                 }
                 ItemKind::Poison(poison) => poison.escaped(),
+                ItemKind::Machine(m) => crate::machine::solve_machine(self, m)?,
                 // a `space`'s fields must all be axes -- types implementing `Opp`
                 ItemKind::Struct(st) if item.attrs().iter().any(|a| a.name.lexeme == "space") => {
                     self.check_space_axes(st)?
