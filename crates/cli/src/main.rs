@@ -10,9 +10,11 @@ mod capillary;
 mod fmt;
 mod ice;
 mod input;
+mod machine;
 mod meta;
 mod mutate;
 mod only;
+mod refines;
 mod render;
 pub use input::*;
 
@@ -264,6 +266,10 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
             return ICE_EXIT_CODE;
         }
         let mut proved_traps_json: Vec<serde_json::Value> = Vec::new();
+        let mut machine_failures = 0usize;
+        let mut machine_diags: Vec<shared::AgentDiagnostic> = Vec::new();
+        let mut refines_failures = 0usize;
+        let mut refines_diags: Vec<shared::AgentDiagnostic> = Vec::new();
         if let Ok(program) = compiled {
             for trap in &program.proved_traps {
                 proved_traps_json.push(json!({
@@ -274,10 +280,19 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
                     "reason": trap.reason,
                 }));
             }
-            if program.tests.iter().any(|n| n.starts_with("ensures ")) {
+            let needs_run = program.tests.iter().any(|n| n.starts_with("ensures "))
+                || !program.machines.is_empty()
+                || !program.refines.is_empty();
+            if needs_run {
                 vm.load_program(program);
                 vm.set_sources(sources);
                 ensures_failures = vm.run_ensures_checks(500_000);
+                let (mf, md) = machine::run_all(&mut vm, None, json);
+                machine_failures = mf;
+                machine_diags = md;
+                let (rf, rd) = refines::run_all(&mut vm, None, json);
+                refines_failures = rf;
+                refines_diags = rd;
             }
         }
         if json {
@@ -288,10 +303,16 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
             for (_name, e) in &ensures_failures {
                 diagnostics.push(runtime_report_to_agent_diagnostic(e));
             }
+            diagnostics.extend(machine_diags);
+            diagnostics.extend(refines_diags);
             for w in &warnings_saved {
                 diagnostics.push(solve::report_to_agent_diagnostic(w));
             }
-            let error_count = errors_saved.len() + io_saved.len() + ensures_failures.len();
+            let error_count = errors_saved.len()
+                + io_saved.len()
+                + ensures_failures.len()
+                + machine_failures
+                + refines_failures;
             let report = shared::DiagnosticReport {
                 ok: error_count == 0,
                 error_count,
@@ -323,7 +344,7 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
         }
         let seperator = "-".repeat(50);
         println!("{seperator}");
-        let count = ensures_failures.len();
+        let count = ensures_failures.len() + machine_failures + refines_failures;
         println!(
             "  {}",
             format!(
@@ -765,6 +786,7 @@ fn build(
         // the program, then its `check` lines on the world it left: a
         // failing check fails the run (exit 1), as it goes red on a page
         // (r[impl check.run.fails])
+        let only_filter = only_fn.clone();
         let result = ice::catch("execution", move || {
             vm.load_program(program);
             if !skip.is_empty() {
@@ -778,7 +800,9 @@ fn build(
             // so the count falls out of `ops_left` (r[impl check.ops])
             vm.run().map(|()| {
                 let checks = vm.run_tests();
-                (u64::MAX - vm.ops_left(), checks)
+                let (mf, md) = machine::run_all(&mut vm, only_filter.as_deref(), json);
+                let (rf, rd) = refines::run_all(&mut vm, only_filter.as_deref(), json);
+                (u64::MAX - vm.ops_left(), checks, mf + rf, md, rd)
             })
         });
         match result {
@@ -795,9 +819,11 @@ fn build(
                 }
                 return 1;
             }
-            Ok(Ok((ops, checks))) => {
+            Ok(Ok((ops, checks, verify_failed, machine_diags, refines_diags))) => {
                 let capillary = affected.map(|plan| plan.finish(&checks));
                 let failed: Vec<_> = checks.iter().filter(|c| c.failed()).collect();
+                diagnostics.extend(machine_diags);
+                diagnostics.extend(refines_diags);
                 if json {
                     let unreached = checks.iter().filter(|c| c.not_reached).count();
                     for name in &reused {
@@ -832,11 +858,11 @@ fn build(
                         json!({
                             "kind":"result","ops":ops,"elapsed_ms":timer.elapsed().as_millis(),
                             "checks_passed":checks.len() - failed.len() - unreached,
-                            "checks_failed":failed.len(),"checks_unreached":unreached,
+                            "checks_failed":failed.len() + verify_failed,"checks_unreached":unreached,
                             "checks_reused":reused.len(),"capillary":capillary
                         }),
                     );
-                    return i32::from(!failed.is_empty());
+                    return i32::from(!failed.is_empty() || verify_failed > 0);
                 }
                 for c in &failed {
                     eprintln!(
@@ -854,8 +880,12 @@ fn build(
                 if !reused.is_empty() {
                     eprintln!("{} checks reused from the cache", reused.len());
                 }
-                if !failed.is_empty() {
-                    eprintln!("{} of {} checks failed", failed.len(), checks.len());
+                if !failed.is_empty() || verify_failed > 0 {
+                    eprintln!(
+                        "{} of {} checks failed",
+                        failed.len() + verify_failed,
+                        checks.len() + verify_failed
+                    );
                 }
                 // a run's report says what it cost in ops — deterministic,
                 // so cost reads as work, not wall time (check.ops); wall
@@ -866,7 +896,7 @@ fn build(
                     format!("{ops} ops")
                 };
                 eprintln!("{}", detail.italic().bright_black());
-                if !failed.is_empty() {
+                if !failed.is_empty() || verify_failed > 0 {
                     return 1;
                 }
             }

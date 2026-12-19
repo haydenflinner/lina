@@ -180,6 +180,7 @@ mod tests {
     mod parse_validity;
     mod zset_notation;
     mod query_papercuts;
+    mod machine_refines;
 }
 
 pub mod imports;
