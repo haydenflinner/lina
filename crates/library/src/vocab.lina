@@ -1,0 +1,436 @@
+module std::vocab;
+
+// Closed timeless vocabulary enums and the `Cyclic` pact.
+// Calendar/Time enums (`Month`, `Weekday`, `Quarter`, `Meridiem`, `Season`, `Hemisphere`)
+// and `Severity` are registered directly in `std` by `std_lib/vocab.rs` so Rust stdlib
+// modules (`std::moment`, `std::log`) share those exact types; their `Cyclic` and `.glyph()`
+// impls live in `vocab_impls.lina`.
+//
+// `Cadence` is intentionally omitted in favor of cron scheduling.
+// `Tri` is intentionally omitted in favor of `bool?`.
+// Lexer operators (`→ ← ↑ ↓ ↔ ↕ ⏪ ⏩`) appear only inside quoted glyph strings,
+// never as bare variant identifiers.
+
+/// A closed, ordered domain that wraps around at both ends.
+pub pact Cyclic {
+    /// The next value in the cycle, wrapping from the last back to the first.
+    fn next(self) -> Self
+    /// The previous value in the cycle, wrapping from the first back to the last.
+    fn prev(self) -> Self
+    /// Every value in canonical cycle order.
+    fn all() -> [Self]
+    /// Step forward (or backward when `n < 0`) around the cycle.
+    fn advance(self, n: int) -> Self {
+        let cur = self
+        if n >= 0 {
+            let i = 0
+            while i < n {
+                cur = cur.next()
+                i += 1
+            }
+        } else {
+            let i = 0
+            while i > n {
+                cur = cur.prev()
+                i -= 1
+            }
+        }
+        cur
+    }
+}
+
+// ── Algebra / Control ────────────────────────────────────────────────
+
+/// Total comparison outcome.
+pub enum Ordering { Less "<", Equal "=", Greater ">" }
+
+/// One-bit sign matching IEEE-754 signed zero (`Neg` = negative bit, `Pos` = positive bit).
+pub enum Sign { Neg "−", Pos "+" }
+
+/// Rounding strategy for numeric quantization.
+pub enum Rounding {
+    Floor "⌊⌋",
+    Ceil "⌈⌉",
+    Trunc "0",
+    HalfUp "↑",
+    HalfDown "↓",
+    HalfEven "≈",
+    HalfAway "±",
+}
+
+/// Disjoint sum of two values.
+pub enum Either<L, R> { Left(L), Right(R) }
+
+/// Early-exit or continue signal for traversals and loops.
+pub enum ControlFlow<B, C> { Break(B), Continue(C) }
+
+impl Either {
+    /// True when the value is `Left`.
+    pub fn is_left(self) -> bool {
+        match self { Either::Left(_) => true, Either::Right(_) => false }
+    }
+    /// True when the value is `Right`.
+    pub fn is_right(self) -> bool {
+        match self { Either::Left(_) => false, Either::Right(_) => true }
+    }
+    /// Swap `Left` and `Right`.
+    pub fn flip(self) -> Either<R, L> {
+        match self { Either::Left(v) => Either::Right(v), Either::Right(v) => Either::Left(v) }
+    }
+}
+
+impl ControlFlow {
+    /// True when the value is `Break`.
+    pub fn is_break(self) -> bool {
+        match self { ControlFlow::Break(_) => true, ControlFlow::Continue(_) => false }
+    }
+    /// True when the value is `Continue`.
+    pub fn is_continue(self) -> bool {
+        match self { ControlFlow::Break(_) => false, ControlFlow::Continue(_) => true }
+    }
+}
+
+// ── 2D / Layout ──────────────────────────────────────────────────────
+
+/// Edge of a 2D box in clockwise order.
+pub enum Side { Top "↑", Right "→", Bottom "↓", Left "←" }
+
+/// Corner of a 2D box in clockwise order.
+pub enum Corner { TopLeft "↖", TopRight "↗", BottomRight "↘", BottomLeft "↙" }
+
+/// Alignment along a single layout axis.
+pub enum Align { Start "⇤", Center "↔", End "⇥", Stretch "⇔" }
+
+/// Principal layout axis.
+pub enum Orientation { Horizontal "↔", Vertical "↕" }
+
+/// Four compass directions in clockwise order.
+pub enum Cardinal { N "↑", E "→", S "↓", W "←" }
+
+/// Eight compass directions in clockwise order.
+pub enum Compass {
+    N "↑",
+    NE "↗",
+    E "→",
+    SE "↘",
+    S "↓",
+    SW "↙",
+    W "←",
+    NW "↖",
+}
+
+/// Rotation sense using valid symbol identifiers (`↻` clockwise, `↺` counterclockwise).
+pub enum Turn { ↻ "↻", ↺ "↺" }
+
+/// Vector path interior fill rule.
+pub enum FillRule { NonZero "●", EvenOdd "◎" }
+
+// ── Query / Diff ─────────────────────────────────────────────────────
+
+/// Sort direction for queries and collections.
+pub enum SortDir { Asc "↗", Desc "↘" }
+
+/// Placement of `null` values relative to non-null keys.
+pub enum NullsOrder { First "⇤", Last "⇥" }
+
+/// Relational join semantics.
+pub enum JoinKind { Inner "⋈", Left "⟕", Right "⟖", Full "⟗", Cross "×", Semi "⋉", Anti "▷" }
+
+/// Range endpoint inclusivity.
+pub enum Bound { Included "[]", Excluded "()", Unbounded "∞" }
+
+/// Line or element edit operation in a diff.
+pub enum DiffOp { Equal "=", Insert "+", Delete "−", Replace "⇄" }
+
+// ── System / Web ─────────────────────────────────────────────────────
+
+/// Standard HTTP request method.
+pub enum HttpMethod {
+    Get "GET",
+    Head "HEAD",
+    Post "POST",
+    Put "PUT",
+    Patch "PATCH",
+    Delete "DELETE",
+    Options "OPTIONS",
+    Trace "TRACE",
+    Connect "CONNECT",
+}
+
+/// Multi-byte integer byte order.
+pub enum Endian { Little "LE", Big "BE" }
+
+/// Operating system family.
+pub enum Os { Linux "🐧", MacOs "🍎", Windows "🪟", FreeBsd "😈", Wasm "🕸", Other "?" }
+
+/// CPU instruction set architecture.
+pub enum Arch { X86_64 "x64", Aarch64 "arm64", X86 "x86", Arm "arm", Wasm32 "wasm32", Wasm64 "wasm64", Other "?" }
+
+/// Filesystem entry classification.
+pub enum FileKind { File "📄", Dir "📁", Symlink "🔗", Other "?" }
+
+// ── Domain ───────────────────────────────────────────────────────────
+
+/// Standard physical paper dimensions.
+pub enum PaperSize { Letter "Letter", Legal "Legal", Tabloid "Tabloid", A3 "A3", A4 "A4", A5 "A5" }
+
+/// Page orientation for print and layout.
+pub enum PageOrientation { Portrait "▯", Landscape "▭" }
+
+/// Twelve chromatic pitch classes in ascending semitone order.
+pub enum PitchClass {
+    C "C",
+    Cs "C♯",
+    D "D",
+    Ds "D♯",
+    E "E",
+    F "F",
+    Fs "F♯",
+    G "G",
+    Gs "G♯",
+    A "A",
+    As "A♯",
+    B "B",
+}
+
+/// Musical accidental using symbol identifiers (`♭`, `♮`, `♯`).
+pub enum Accidental { ♭ "♭", ♮ "♮", ♯ "♯" }
+
+/// Eight principal lunar phases in synodic order using emoji symbol identifiers.
+pub enum MoonPhase {
+    🌑 "🌑",
+    🌒 "🌒",
+    🌓 "🌓",
+    🌔 "🌔",
+    🌕 "🌕",
+    🌖 "🌖",
+    🌗 "🌗",
+    🌘 "🌘",
+}
+
+// ── Cyclic implementations ───────────────────────────────────────────
+
+impl Cyclic for Side {
+    pub fn next(self) -> Side {
+        match self {
+            Side::Top => Side::Right,
+            Side::Right => Side::Bottom,
+            Side::Bottom => Side::Left,
+            Side::Left => Side::Top,
+        }
+    }
+    pub fn prev(self) -> Side {
+        match self {
+            Side::Top => Side::Left,
+            Side::Right => Side::Top,
+            Side::Bottom => Side::Right,
+            Side::Left => Side::Bottom,
+        }
+    }
+    pub fn all() -> [Side] { [Side::Top, Side::Right, Side::Bottom, Side::Left] }
+    pub fn advance(self, n: int) -> Side {
+        let cur = self
+        let steps = n.wrap(4)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Cyclic for Corner {
+    pub fn next(self) -> Corner {
+        match self {
+            Corner::TopLeft => Corner::TopRight,
+            Corner::TopRight => Corner::BottomRight,
+            Corner::BottomRight => Corner::BottomLeft,
+            Corner::BottomLeft => Corner::TopLeft,
+        }
+    }
+    pub fn prev(self) -> Corner {
+        match self {
+            Corner::TopLeft => Corner::BottomLeft,
+            Corner::TopRight => Corner::TopLeft,
+            Corner::BottomRight => Corner::TopRight,
+            Corner::BottomLeft => Corner::BottomRight,
+        }
+    }
+    pub fn all() -> [Corner] {
+        [Corner::TopLeft, Corner::TopRight, Corner::BottomRight, Corner::BottomLeft]
+    }
+    pub fn advance(self, n: int) -> Corner {
+        let cur = self
+        let steps = n.wrap(4)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Cyclic for Cardinal {
+    pub fn next(self) -> Cardinal {
+        match self {
+            Cardinal::N => Cardinal::E,
+            Cardinal::E => Cardinal::S,
+            Cardinal::S => Cardinal::W,
+            Cardinal::W => Cardinal::N,
+        }
+    }
+    pub fn prev(self) -> Cardinal {
+        match self {
+            Cardinal::N => Cardinal::W,
+            Cardinal::E => Cardinal::N,
+            Cardinal::S => Cardinal::E,
+            Cardinal::W => Cardinal::S,
+        }
+    }
+    pub fn all() -> [Cardinal] { [Cardinal::N, Cardinal::E, Cardinal::S, Cardinal::W] }
+    pub fn advance(self, n: int) -> Cardinal {
+        let cur = self
+        let steps = n.wrap(4)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Cyclic for Compass {
+    pub fn next(self) -> Compass {
+        match self {
+            Compass::N => Compass::NE,
+            Compass::NE => Compass::E,
+            Compass::E => Compass::SE,
+            Compass::SE => Compass::S,
+            Compass::S => Compass::SW,
+            Compass::SW => Compass::W,
+            Compass::W => Compass::NW,
+            Compass::NW => Compass::N,
+        }
+    }
+    pub fn prev(self) -> Compass {
+        match self {
+            Compass::N => Compass::NW,
+            Compass::NE => Compass::N,
+            Compass::E => Compass::NE,
+            Compass::SE => Compass::E,
+            Compass::S => Compass::SE,
+            Compass::SW => Compass::S,
+            Compass::W => Compass::SW,
+            Compass::NW => Compass::W,
+        }
+    }
+    pub fn all() -> [Compass] {
+        [
+            Compass::N, Compass::NE, Compass::E, Compass::SE,
+            Compass::S, Compass::SW, Compass::W, Compass::NW,
+        ]
+    }
+    pub fn advance(self, n: int) -> Compass {
+        let cur = self
+        let steps = n.wrap(8)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Cyclic for Turn {
+    pub fn next(self) -> Turn {
+        match self { Turn::↻ => Turn::↺, Turn::↺ => Turn::↻ }
+    }
+    pub fn prev(self) -> Turn {
+        match self { Turn::↻ => Turn::↺, Turn::↺ => Turn::↻ }
+    }
+    pub fn all() -> [Turn] { [Turn::↻, Turn::↺] }
+    pub fn advance(self, n: int) -> Turn {
+        if n.wrap(2) == 0 { self } else { self.next() }
+    }
+}
+
+impl Cyclic for PitchClass {
+    pub fn next(self) -> PitchClass {
+        match self {
+            PitchClass::C => PitchClass::Cs,
+            PitchClass::Cs => PitchClass::D,
+            PitchClass::D => PitchClass::Ds,
+            PitchClass::Ds => PitchClass::E,
+            PitchClass::E => PitchClass::F,
+            PitchClass::F => PitchClass::Fs,
+            PitchClass::Fs => PitchClass::G,
+            PitchClass::G => PitchClass::Gs,
+            PitchClass::Gs => PitchClass::A,
+            PitchClass::A => PitchClass::As,
+            PitchClass::As => PitchClass::B,
+            PitchClass::B => PitchClass::C,
+        }
+    }
+    pub fn prev(self) -> PitchClass {
+        match self {
+            PitchClass::C => PitchClass::B,
+            PitchClass::Cs => PitchClass::C,
+            PitchClass::D => PitchClass::Cs,
+            PitchClass::Ds => PitchClass::D,
+            PitchClass::E => PitchClass::Ds,
+            PitchClass::F => PitchClass::E,
+            PitchClass::Fs => PitchClass::F,
+            PitchClass::G => PitchClass::Fs,
+            PitchClass::Gs => PitchClass::G,
+            PitchClass::A => PitchClass::Gs,
+            PitchClass::As => PitchClass::A,
+            PitchClass::B => PitchClass::As,
+        }
+    }
+    pub fn all() -> [PitchClass] {
+        [
+            PitchClass::C, PitchClass::Cs, PitchClass::D, PitchClass::Ds,
+            PitchClass::E, PitchClass::F, PitchClass::Fs, PitchClass::G,
+            PitchClass::Gs, PitchClass::A, PitchClass::As, PitchClass::B,
+        ]
+    }
+    pub fn advance(self, n: int) -> PitchClass {
+        let cur = self
+        let steps = n.wrap(12)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Cyclic for MoonPhase {
+    pub fn next(self) -> MoonPhase {
+        match self {
+            MoonPhase::🌑 => MoonPhase::🌒,
+            MoonPhase::🌒 => MoonPhase::🌓,
+            MoonPhase::🌓 => MoonPhase::🌔,
+            MoonPhase::🌔 => MoonPhase::🌕,
+            MoonPhase::🌕 => MoonPhase::🌖,
+            MoonPhase::🌖 => MoonPhase::🌗,
+            MoonPhase::🌗 => MoonPhase::🌘,
+            MoonPhase::🌘 => MoonPhase::🌑,
+        }
+    }
+    pub fn prev(self) -> MoonPhase {
+        match self {
+            MoonPhase::🌑 => MoonPhase::🌘,
+            MoonPhase::🌒 => MoonPhase::🌑,
+            MoonPhase::🌓 => MoonPhase::🌒,
+            MoonPhase::🌔 => MoonPhase::🌓,
+            MoonPhase::🌕 => MoonPhase::🌔,
+            MoonPhase::🌖 => MoonPhase::🌕,
+            MoonPhase::🌗 => MoonPhase::🌖,
+            MoonPhase::🌘 => MoonPhase::🌗,
+        }
+    }
+    pub fn all() -> [MoonPhase] {
+        [
+            MoonPhase::🌑, MoonPhase::🌒, MoonPhase::🌓, MoonPhase::🌔,
+            MoonPhase::🌕, MoonPhase::🌖, MoonPhase::🌗, MoonPhase::🌘,
+        ]
+    }
+    pub fn advance(self, n: int) -> MoonPhase {
+        let cur = self
+        let steps = n.wrap(8)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}

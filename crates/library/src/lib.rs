@@ -62,6 +62,7 @@ mod std_lib {
     pub(crate) mod time;
     pub(crate) mod moment;
     pub(crate) mod scalar;
+    pub(crate) mod vocab;
     #[cfg(feature = "http")]
     pub(crate) mod ws;
     #[cfg(feature = "xlsx")]
@@ -151,6 +152,12 @@ pub const UI_SRC: &str = include_str!("ui.lina");
 /// values (`arb.mim`), shipped with std.
 pub const ARB_SRC: &str = include_str!("arb.lina");
 
+/// Closed timeless vocabulary enums and the `Cyclic` pact (`std::vocab`).
+pub const VOCAB_SRC: &str = include_str!("vocab.lina");
+
+/// `Cyclic`, `.glyph()`, and `Show`/`Ord` impls for the Rust-defined enums in `std`.
+pub const VOCAB_IMPLS_SRC: &str = include_str!("vocab_impls.lina");
+
 /// The natives generated code can call into: `inout` arms defer
 /// cleanup through `__cleanup_*` and guard borrows with
 /// `__place_live`; value generators are `__generator` closures fed by
@@ -210,6 +217,9 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     api.library.add_source("<std::ecs>", include_str!("ecs.lina"));
     // The compiler tables as rows, and the lint rules over them.
     api.library.add_source("<std::meta>", include_str!("meta.lina"));
+    api.library.add_source("<std::vocab>", VOCAB_SRC);
+    api.library.add_source("<std::vocab_impls>", VOCAB_IMPLS_SRC);
+    std_lib::vocab::install(api);
     std_lib::ecs::install(api);
     std_lib::group::install(api);
     methods::dec::install(api);

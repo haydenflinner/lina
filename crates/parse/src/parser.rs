@@ -1514,7 +1514,7 @@ impl<'s> Parser<'s> {
     }
 
     fn item(&mut self) -> Item {
-        fn inner(parser: &mut Parser, attrs: &mut Vec<Attribute>) -> ItemKind {
+        fn inner(parser: &mut Parser, attrs: &mut Vec<Attribute>, public: bool) -> ItemKind {
             match parser.peek() {
                 TokKind::Fn => parser.tagged_function(None, attrs).into(),
                 TokKind::Struct => parser.struct_decl(attrs).into(),
@@ -1530,7 +1530,7 @@ impl<'s> Parser<'s> {
                 }
                 TokKind::Enum => {
                     let start = parser.next_start();
-                    parser.enum_decl(start, attrs).into()
+                    parser.enum_decl(start, attrs, public).into()
                 }
                 TokKind::Impl => parser.impl_decl(attrs).into(),
                 TokKind::Const => parser.const_decl(attrs).into(),
@@ -1591,7 +1591,8 @@ impl<'s> Parser<'s> {
             self.nested(|p| p.subscript_item(public, start))
                 .unwrap_or(Poison.into())
         } else {
-            self.nested(|p| inner(p, &mut attrs)).unwrap_or(Poison.into())
+            self.nested(|p| inner(p, &mut attrs, public))
+                .unwrap_or(Poison.into())
         };
 
         self.validate_attrs(&attrs, &kind, true);
@@ -3542,7 +3543,7 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn enum_decl(&mut self, start: usize, attrs: &mut Vec<Attribute>) -> Enum {
+    fn enum_decl(&mut self, start: usize, attrs: &mut Vec<Attribute>, public: bool) -> Enum {
         self.bump(TokKind::Enum);
         let head = self.require_ident();
         let type_params = self.type_params();
@@ -3583,7 +3584,7 @@ impl<'s> Parser<'s> {
                     .map(|((n, _), g)| (n.clone(), g.clone().unwrap()))
                     .collect();
                 let at = self.location(start);
-                let item = self.glyph_fn(&head, &arms, start);
+                let item = self.glyph_fn(&head, &arms, start, public);
                 let imp = Impl::new(Ident::new(head.lexeme.clone(), at), None, None, vec![item]);
                 self.pending
                     .push(self.new_stmt(Item::new(imp.into(), at, false), start));
@@ -3598,7 +3599,13 @@ impl<'s> Parser<'s> {
 
     /// `fn glyph(self) -> str { match self { T::A => "…", … } }` for the
     /// synthesized impl of an `opp` or `enum` whose variants carry glyphs.
-    fn glyph_fn(&self, head: &Ident, arms: &[(Ident, String)], start: usize) -> Item {
+    fn glyph_fn(
+        &self,
+        head: &Ident,
+        arms: &[(Ident, String)],
+        start: usize,
+        public: bool,
+    ) -> Item {
         let at = self.location(start);
         let id = |name: &str| Ident::new(name, at);
         let cases = arms
@@ -3635,7 +3642,7 @@ impl<'s> Parser<'s> {
             }
             .into(),
             at,
-            false,
+            public,
         )
     }
 
@@ -3991,7 +3998,7 @@ impl<'s> Parser<'s> {
         };
         let mut items = vec![Item::new(inv.into(), at, false)];
         if let Some((ga, gb)) = glyphs {
-            items.push(self.glyph_fn(head, &[(a.clone(), ga), (b.clone(), gb)], start));
+            items.push(self.glyph_fn(head, &[(a.clone(), ga), (b.clone(), gb)], start, false));
         }
         let imp = Impl::new(id(&head.lexeme), Some(id("Opp")), None, items);
         self.new_stmt(Item::new(imp.into(), at, false), start)

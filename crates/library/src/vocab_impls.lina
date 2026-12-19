@@ -1,0 +1,283 @@
+use std::Month;
+use std::Weekday;
+use std::Quarter;
+use std::Meridiem;
+use std::Season;
+use std::Hemisphere;
+use std::Severity;
+use std::vocab::Cyclic;
+
+// `Cyclic` and `.glyph()` implementations for the Rust-defined vocabulary enums
+// in `std` (`std_lib/vocab.rs`).
+
+impl Month {
+    fn glyph(self) -> str {
+        match self {
+            Month::Jan => "Jan",
+            Month::Feb => "Feb",
+            Month::Mar => "Mar",
+            Month::Apr => "Apr",
+            Month::May => "May",
+            Month::Jun => "Jun",
+            Month::Jul => "Jul",
+            Month::Aug => "Aug",
+            Month::Sep => "Sep",
+            Month::Oct => "Oct",
+            Month::Nov => "Nov",
+            Month::Dec => "Dec",
+        }
+    }
+}
+
+impl Cyclic for Month {
+    fn next(self) -> Month {
+        match self {
+            Month::Jan => Month::Feb,
+            Month::Feb => Month::Mar,
+            Month::Mar => Month::Apr,
+            Month::Apr => Month::May,
+            Month::May => Month::Jun,
+            Month::Jun => Month::Jul,
+            Month::Jul => Month::Aug,
+            Month::Aug => Month::Sep,
+            Month::Sep => Month::Oct,
+            Month::Oct => Month::Nov,
+            Month::Nov => Month::Dec,
+            Month::Dec => Month::Jan,
+        }
+    }
+    fn prev(self) -> Month {
+        match self {
+            Month::Jan => Month::Dec,
+            Month::Feb => Month::Jan,
+            Month::Mar => Month::Feb,
+            Month::Apr => Month::Mar,
+            Month::May => Month::Apr,
+            Month::Jun => Month::May,
+            Month::Jul => Month::Jun,
+            Month::Aug => Month::Jul,
+            Month::Sep => Month::Aug,
+            Month::Oct => Month::Sep,
+            Month::Nov => Month::Oct,
+            Month::Dec => Month::Nov,
+        }
+    }
+    fn all() -> [Month] {
+        [
+            Month::Jan, Month::Feb, Month::Mar, Month::Apr,
+            Month::May, Month::Jun, Month::Jul, Month::Aug,
+            Month::Sep, Month::Oct, Month::Nov, Month::Dec,
+        ]
+    }
+    fn advance(self, n: int) -> Month {
+        let cur = self
+        let steps = n.wrap(12)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Weekday {
+    fn glyph(self) -> str {
+        match self {
+            Weekday::Mon => "Mon",
+            Weekday::Tue => "Tue",
+            Weekday::Wed => "Wed",
+            Weekday::Thu => "Thu",
+            Weekday::Fri => "Fri",
+            Weekday::Sat => "Sat",
+            Weekday::Sun => "Sun",
+        }
+    }
+}
+
+impl Cyclic for Weekday {
+    fn next(self) -> Weekday {
+        match self {
+            Weekday::Mon => Weekday::Tue,
+            Weekday::Tue => Weekday::Wed,
+            Weekday::Wed => Weekday::Thu,
+            Weekday::Thu => Weekday::Fri,
+            Weekday::Fri => Weekday::Sat,
+            Weekday::Sat => Weekday::Sun,
+            Weekday::Sun => Weekday::Mon,
+        }
+    }
+    fn prev(self) -> Weekday {
+        match self {
+            Weekday::Mon => Weekday::Sun,
+            Weekday::Tue => Weekday::Mon,
+            Weekday::Wed => Weekday::Tue,
+            Weekday::Thu => Weekday::Wed,
+            Weekday::Fri => Weekday::Thu,
+            Weekday::Sat => Weekday::Fri,
+            Weekday::Sun => Weekday::Sat,
+        }
+    }
+    fn all() -> [Weekday] {
+        [
+            Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu,
+            Weekday::Fri, Weekday::Sat, Weekday::Sun,
+        ]
+    }
+    fn advance(self, n: int) -> Weekday {
+        let cur = self
+        let steps = n.wrap(7)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Quarter {
+    fn glyph(self) -> str {
+        match self {
+            Quarter::Q1 => "Q1",
+            Quarter::Q2 => "Q2",
+            Quarter::Q3 => "Q3",
+            Quarter::Q4 => "Q4",
+        }
+    }
+}
+
+impl Cyclic for Quarter {
+    fn next(self) -> Quarter {
+        match self {
+            Quarter::Q1 => Quarter::Q2,
+            Quarter::Q2 => Quarter::Q3,
+            Quarter::Q3 => Quarter::Q4,
+            Quarter::Q4 => Quarter::Q1,
+        }
+    }
+    fn prev(self) -> Quarter {
+        match self {
+            Quarter::Q1 => Quarter::Q4,
+            Quarter::Q2 => Quarter::Q1,
+            Quarter::Q3 => Quarter::Q2,
+            Quarter::Q4 => Quarter::Q3,
+        }
+    }
+    fn all() -> [Quarter] { [Quarter::Q1, Quarter::Q2, Quarter::Q3, Quarter::Q4] }
+    fn advance(self, n: int) -> Quarter {
+        let cur = self
+        let steps = n.wrap(4)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Meridiem {
+    fn glyph(self) -> str {
+        match self {
+            Meridiem::AM => "AM",
+            Meridiem::PM => "PM",
+        }
+    }
+}
+
+impl Cyclic for Meridiem {
+    fn next(self) -> Meridiem {
+        match self { Meridiem::AM => Meridiem::PM, Meridiem::PM => Meridiem::AM }
+    }
+    fn prev(self) -> Meridiem {
+        match self { Meridiem::AM => Meridiem::PM, Meridiem::PM => Meridiem::AM }
+    }
+    fn all() -> [Meridiem] { [Meridiem::AM, Meridiem::PM] }
+    fn advance(self, n: int) -> Meridiem {
+        if n.wrap(2) == 0 { self } else { self.next() }
+    }
+}
+
+impl Season {
+    fn glyph(self) -> str {
+        match self {
+            Season::Spring => "🌱",
+            Season::Summer => "☀️",
+            Season::Autumn => "🍂",
+            Season::Winter => "❄️",
+        }
+    }
+}
+
+impl Cyclic for Season {
+    fn next(self) -> Season {
+        match self {
+            Season::Spring => Season::Summer,
+            Season::Summer => Season::Autumn,
+            Season::Autumn => Season::Winter,
+            Season::Winter => Season::Spring,
+        }
+    }
+    fn prev(self) -> Season {
+        match self {
+            Season::Spring => Season::Winter,
+            Season::Summer => Season::Spring,
+            Season::Autumn => Season::Summer,
+            Season::Winter => Season::Autumn,
+        }
+    }
+    fn all() -> [Season] { [Season::Spring, Season::Summer, Season::Autumn, Season::Winter] }
+    fn advance(self, n: int) -> Season {
+        let cur = self
+        let steps = n.wrap(4)
+        let i = 0
+        while i < steps { cur = cur.next(); i += 1 }
+        cur
+    }
+}
+
+impl Hemisphere {
+    fn glyph(self) -> str {
+        match self {
+            Hemisphere::North => "N",
+            Hemisphere::South => "S",
+        }
+    }
+}
+
+impl Severity {
+    fn glyph(self) -> str {
+        match self {
+            Severity::Trace => "👣",
+            Severity::Debug => "🐛",
+            Severity::Info => "ℹ️",
+            Severity::Warn => "⚠️",
+            Severity::Error => "🧨",
+            Severity::Fatal => "💥",
+        }
+    }
+
+    fn rank(self) -> int {
+        match self {
+            Severity::Trace => 0,
+            Severity::Debug => 1,
+            Severity::Info => 2,
+            Severity::Warn => 3,
+            Severity::Error => 4,
+            Severity::Fatal => 5,
+        }
+    }
+
+    fn label(self) -> str {
+        match self {
+            Severity::Trace => "TRACE",
+            Severity::Debug => "DEBUG",
+            Severity::Info => "INFO",
+            Severity::Warn => "WARN",
+            Severity::Error => "ERROR",
+            Severity::Fatal => "FATAL",
+        }
+    }
+}
+
+impl Show for Severity {
+    fn show(self) -> str { self.label() }
+}
+
+impl Ord for Severity {
+    fn cmp(self, other: Severity) -> int {
+        self.rank().cmp(other.rank())
+    }
+}

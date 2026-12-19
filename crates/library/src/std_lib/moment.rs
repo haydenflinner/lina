@@ -1,7 +1,8 @@
 //! Instants and local clock readings share one bundled IANA database in the CLI and Wasm.
+use super::vocab::{Hemisphere, Meridiem, Month, Quarter, Season, Weekday};
 use jiff::{
     Span, Timestamp,
-    civil::DateTime,
+    civil::{DateTime, Weekday as JiffWeekday},
     tz::{TimeZone, TimeZoneDatabase},
 };
 use macros::{LinaEnum, LinaStruct, native};
@@ -48,6 +49,11 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("resolve", resolve);
     api.add_method_named("add_days", add_days);
     api.add_method_named("local_iso", local_iso);
+    api.add_method_named("month", wall_month);
+    api.add_method_named("weekday", wall_weekday);
+    api.add_method_named("quarter", wall_quarter);
+    api.add_method_named("meridiem", wall_meridiem);
+    api.add_method_named("season", wall_season);
 }
 
 const BILLION: i128 = 1_000_000_000;
@@ -197,6 +203,10 @@ fn local_iso(wall: WallTime) -> String {
     wall.0
 }
 
+pub(crate) fn now_iso_utc() -> String {
+    Timestamp::now().to_string()
+}
+
 /// Keep the local clock reading and change the calendar date.
 #[native]
 fn add_days(wall: WallTime, days: i64) -> Raisable<WallTime> {
@@ -223,6 +233,69 @@ fn resolve(wall: WallTime, name: &str, policy: Resolve) -> Raisable<Moment> {
             }
             .map(Moment::from)
             .map_err(|e| e.to_string())
+        })
+        .into()
+}
+
+/// Calendar month component of a `WallTime` (`Month::Jan` .. `Month::Dec`).
+#[native]
+fn wall_month(wall: WallTime) -> Raisable<Month> {
+    civil(&wall.0)
+        .and_then(|dt| {
+            Month::from_number(dt.month())
+                .ok_or_else(|| format!("Invalid month number: {}", dt.month()))
+        })
+        .into()
+}
+
+/// Day-of-week component of a `WallTime` (`Weekday::Mon` .. `Weekday::Sun`).
+#[native]
+fn wall_weekday(wall: WallTime) -> Raisable<Weekday> {
+    civil(&wall.0)
+        .map(|dt| match dt.weekday() {
+            JiffWeekday::Monday => Weekday::Mon,
+            JiffWeekday::Tuesday => Weekday::Tue,
+            JiffWeekday::Wednesday => Weekday::Wed,
+            JiffWeekday::Thursday => Weekday::Thu,
+            JiffWeekday::Friday => Weekday::Fri,
+            JiffWeekday::Saturday => Weekday::Sat,
+            JiffWeekday::Sunday => Weekday::Sun,
+        })
+        .into()
+}
+
+/// Calendar quarter component of a `WallTime` (`Quarter::Q1` .. `Quarter::Q4`).
+#[native]
+fn wall_quarter(wall: WallTime) -> Raisable<Quarter> {
+    civil(&wall.0)
+        .and_then(|dt| {
+            Quarter::from_month(dt.month())
+                .ok_or_else(|| format!("Invalid month number: {}", dt.month()))
+        })
+        .into()
+}
+
+/// 12-hour clock meridiem component of a `WallTime` (`Meridiem::AM` for `00..=11`, `Meridiem::PM` for `12..=23`).
+#[native]
+fn wall_meridiem(wall: WallTime) -> Raisable<Meridiem> {
+    civil(&wall.0)
+        .map(|dt| {
+            if dt.hour() < 12 {
+                Meridiem::AM
+            } else {
+                Meridiem::PM
+            }
+        })
+        .into()
+}
+
+/// Meteorological season of a `WallTime` in the given hemisphere.
+#[native]
+fn wall_season(wall: WallTime, hemi: Hemisphere) -> Raisable<Season> {
+    civil(&wall.0)
+        .and_then(|dt| {
+            Season::from_month(dt.month(), hemi)
+                .ok_or_else(|| format!("Invalid month number: {}", dt.month()))
         })
         .into()
 }
