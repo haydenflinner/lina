@@ -90,6 +90,8 @@ pub struct Ir {
     pub(crate) pact_slot_map: HashMap<(Vec<solve::components::PactId>, String), u32>,
     /// Compiled `machine` declarations for bounded BFS model checking.
     pub machines: Vec<crate::MachineSpec>,
+    /// Compiled `@refines` / `law refines` obligations for differential checks.
+    pub refines: Vec<crate::CompiledRefinesSpec>,
 }
 
 impl Ir {
@@ -135,6 +137,7 @@ impl Ir {
             pact_slots: Vec::new(),
             pact_slot_map: HashMap::new(),
             machines: Vec::new(),
+            refines: Vec::new(),
         }
     }
 
@@ -291,6 +294,7 @@ impl Ir {
         for stmt in stmts {
             self.stmt(stmt.borrow());
         }
+        crate::refines::collect(self, stmts);
         // the entry body implicitly returns null; emit it explicitly so its final block ends in a
         // terminator like every other body -- codegen no longer synthesizes one.
         if !self.is_terminated() {

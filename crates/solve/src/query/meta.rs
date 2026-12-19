@@ -1326,6 +1326,7 @@ impl<'a> Reader<'a> {
             ItemKind::Use(Use::Host(_))
             | ItemKind::TypeAlias(_)
             | ItemKind::Machine(_)
+            | ItemKind::Refines(_)
             | ItemKind::Poison(_) => {}
         }
     }

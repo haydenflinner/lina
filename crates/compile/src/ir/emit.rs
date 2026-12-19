@@ -178,6 +178,7 @@ impl Ir {
                     parse::ItemKind::Machine(machine) => {
                         crate::machine::lower_machine(ir, machine);
                     }
+                    parse::ItemKind::Refines(_) => {}
                     // solve refuses the alias's annotation before emission in this checkpoint
                     parse::ItemKind::TypeAlias(_) => {}
                     // function bodies need to be lowered into their own Body

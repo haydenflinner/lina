@@ -147,6 +147,8 @@ pub struct Program {
     pub proved_traps: Vec<shared::ProvedTrap>,
     /// Compiled `machine` declarations for bounded BFS model checking.
     pub machines: Vec<crate::MachineSpec>,
+    /// Compiled `@refines` / `law refines` obligations for differential checks.
+    pub refines: Vec<crate::CompiledRefinesSpec>,
 }
 
 /// Everything a script declares, in declaration order: the fns, consts, types, and modules of

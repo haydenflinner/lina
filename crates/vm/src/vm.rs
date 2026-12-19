@@ -336,6 +336,8 @@ pub struct Vm {
     pub(crate) units: std::rc::Rc<shared::units::CustomUnits>,
     /// Compiled `machine` specifications loaded from `Program::machines`.
     pub(crate) machines: Vec<compile::MachineSpec>,
+    /// Compiled `@refines` / `law refines` specs loaded from `Program::refines`.
+    pub(crate) refines: Vec<compile::CompiledRefinesSpec>,
 }
 
 impl Vm {
@@ -374,6 +376,7 @@ impl Vm {
             field_hints: Vec::new(),
             units: Default::default(),
             machines: Vec::new(),
+            refines: Vec::new(),
         }
     }
 
@@ -799,8 +802,10 @@ impl Vm {
             pact_vtables,
             proved_traps,
             machines,
+            refines,
         } = program;
         self.machines = machines;
+        self.refines = refines;
         self.value_adts = value_adts.into_values().collect();
         let unboxed_adts: Vec<bool> = unboxed_adts.into_values().collect();
         self.units = units;

@@ -1365,6 +1365,12 @@ impl<'s> Parser<'s> {
                 self.end_item(&item);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
+            // `law refines(fast_fn, ref_fn)` — differential equivalence law.
+            TokKind::Ident("law") if self.refines_intro() => {
+                let item = self.item();
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             // `multi fn f(a, b) { … }` declares a multiple-dispatch generic:
             // its own body is the fallback every unmatched call reaches.
             // Contextual like `notation`: only `multi fn` reads this way.
@@ -1543,6 +1549,9 @@ impl<'s> Parser<'s> {
                 TokKind::Ident("embed") if parser.embed_intro() => parser.embed_decl().into(),
                 TokKind::Ident("machine") if parser.machine_intro() => {
                     parser.machine_decl().into()
+                }
+                TokKind::Ident("law") if parser.refines_intro() => {
+                    parser.refines_decl().into()
                 }
                 _ => {
                     parser.expected("item");
@@ -2063,6 +2072,25 @@ impl<'s> Parser<'s> {
                 "card" if matches!(kind, ItemKind::Struct(_) | ItemKind::Impl(_)) && attr.args.len() <= 1 => {}
                 "with" | "without" | "changed" | "added"
                     if matches!(kind, ItemKind::Function(_)) && attr.args.len() == 1 => {}
+                // `@refines(ref_fn)` marks a function for differential
+                // equivalence checking against a reference implementation.
+                // r[impl lina.refines.law]
+                "refines" => {
+                    if !matches!(kind, ItemKind::Function(_)) {
+                        self.error(AttributeNotOnFunction {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    } else if attr.args.len() != 1 || attr.args[0].trim().is_empty() {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`@refines` takes exactly one reference function name".into(),
+                            label: "write `@refines(ref_fn)`".into(),
+                        });
+                    }
+                }
                 "alias" => {
                     if !matches!(
                         kind,
@@ -4735,6 +4763,9 @@ impl<'s> Parser<'s> {
             });
             self.poison_expr(self.cursor())
         };
+        while self.at(TokKind::At) && self.nth(1) == TokKind::Ident("refines") {
+            attrs.push(self.attribute());
+        }
 
         // r[impl lina.fn.pattern-param]
         let body = if prologue.is_empty() {

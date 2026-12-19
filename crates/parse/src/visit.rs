@@ -202,6 +202,10 @@ pub fn walk_item(item: &Item, visitor: &mut impl Visitor) {
                 walk_expr(&prop.body, visitor);
             }
         }
+        ItemKind::Refines(r) => {
+            visitor.ident(&r.fast_fn);
+            visitor.ident(&r.ref_fn);
+        }
         ItemKind::Poison(_) => {}
     }
 }

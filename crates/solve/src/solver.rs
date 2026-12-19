@@ -5739,6 +5739,7 @@ impl Solver {
                 }
                 ItemKind::Poison(poison) => poison.escaped(),
                 ItemKind::Machine(m) => crate::machine::solve_machine(self, m)?,
+                ItemKind::Refines(r) => crate::refines::solve_refines_item(self, r)?,
                 // a `space`'s fields must all be axes -- types implementing `Opp`
                 ItemKind::Struct(st) if item.attrs().iter().any(|a| a.name.lexeme == "space") => {
                     self.check_space_axes(st)?
@@ -5861,6 +5862,18 @@ impl Solver {
                         let vid = self.node_vid(item.id());
                         self.register_sub(vid, ty)
                             .map_err(|e| e.into_type_mismatch(self, item.location()))?;
+                        if let ItemKind::Function(f) = item.kind() {
+                            for attr in item.attrs() {
+                                if attr.name.lexeme == "refines" && attr.args.len() == 1 {
+                                    crate::refines::solve_refines_attr(
+                                        self,
+                                        &f.name,
+                                        &attr.args[0],
+                                        attr.name.location,
+                                    )?;
+                                }
+                            }
+                        }
                     }
                 }
             },

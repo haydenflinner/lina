@@ -58,6 +58,10 @@ pub mod mutate;
 mod machine;
 pub use machine::{MachineEntry, MachineSpec};
 
+// Differential equivalence descriptors lowered from `@refines` / `law refines`.
+mod refines;
+pub use refines::{CompiledRefinesSpec, RefinesParamKind};
+
 // r[impl lina.fx.mono]
 mod with_mono;
 pub use with_mono::{MonoReport, specialize_with};

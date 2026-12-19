@@ -341,6 +341,7 @@ fn analyze(src: &str) -> Option<Plan> {
                 ItemKind::Const(c) => (Kind::Def, pat_names(&c.left)),
                 ItemKind::Impl(_) => (Kind::Impl, Vec::new()),
                 ItemKind::Machine(m) => (Kind::Check, vec![m.name.lexeme.clone()]),
+                ItemKind::Refines(_) => (Kind::Check, Vec::new()),
                 ItemKind::Use(_) | ItemKind::Poison(_) => (Kind::Def, Vec::new()),
             },
             StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => (Kind::Def, Vec::new()),

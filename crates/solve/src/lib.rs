@@ -58,6 +58,7 @@ pub mod file_uses;
 pub mod query;
 mod lens;
 pub mod machine;
+pub mod refines;
 mod narrow_paths;
 mod load;
 pub mod packages;

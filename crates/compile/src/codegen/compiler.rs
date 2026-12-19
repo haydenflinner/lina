@@ -1215,6 +1215,7 @@ impl Compiler {
             pact_vtables,
             proved_traps: ir.resolutions.proved_traps.clone(),
             machines: std::mem::take(&mut ir.machines),
+            refines: std::mem::take(&mut ir.refines),
         }
     }
 }
