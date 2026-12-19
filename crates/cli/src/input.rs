@@ -195,6 +195,18 @@ pub enum Commands {
         #[clap(parse(from_os_str))]
         paths: Vec<PathBuf>,
     },
+    /// Audit transitive trust escape hatches (JsAny, unsafe, @external/FFI).
+    Audit {
+        /// Report direct and transitive escape hatches across the call graph.
+        #[clap(long)]
+        trust: bool,
+        /// Read `.memex` pages of a folder too.
+        #[clap(long)]
+        pages: bool,
+        /// Files or folders. Uses the current directory if not provided.
+        #[clap(parse(from_os_str))]
+        paths: Vec<PathBuf>,
+    },
     /// Assemble a fn by scoped content address from a blob dir: fetch the
     /// blob, follow its `@dep:` edges, rename markers, print the linked
     /// module source. The read half of `host::publish`'s blob store.

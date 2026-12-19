@@ -4,6 +4,7 @@ use num_format::{Locale, ToFormattedString};
 use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 
+mod audit;
 mod build;
 mod capillary;
 mod fmt;
@@ -136,6 +137,11 @@ fn dispatch(input: Cli, json: bool) -> i32 {
         },
         Some(Commands::Fmt { check, fix, paths }) => fmt::run(&paths, check, fix, json),
         Some(Commands::Hash { path, scoped, deps }) => hash(path, scoped || deps, deps, json),
+        Some(Commands::Audit {
+            trust,
+            pages,
+            paths,
+        }) => audit::run(trust, pages, &paths, json),
         Some(Commands::Link { addr, blobs }) => link(&addr, blobs, json),
         Some(Commands::Cpp { path }) => cpp_dump(&path, json),
         Some(Commands::Run {
@@ -257,12 +263,22 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
             report.emit(true);
             return ICE_EXIT_CODE;
         }
-        if let Ok(program) = compiled
-            && program.tests.iter().any(|n| n.starts_with("ensures "))
-        {
-            vm.load_program(program);
-            vm.set_sources(sources);
-            ensures_failures = vm.run_ensures_checks(500_000);
+        let mut proved_traps_json: Vec<serde_json::Value> = Vec::new();
+        if let Ok(program) = compiled {
+            for trap in &program.proved_traps {
+                proved_traps_json.push(json!({
+                    "file": trap.span.file_id,
+                    "start": trap.span.span.start,
+                    "end": trap.span.span.end,
+                    "kind": trap.kind.as_str(),
+                    "reason": trap.reason,
+                }));
+            }
+            if program.tests.iter().any(|n| n.starts_with("ensures ")) {
+                vm.load_program(program);
+                vm.set_sources(sources);
+                ensures_failures = vm.run_ensures_checks(500_000);
+            }
         }
         if json {
             let mut diagnostics: Vec<shared::AgentDiagnostic> = Vec::new();
@@ -283,7 +299,20 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
                 lines_parsed,
                 diagnostics,
             };
-            println!("{}", report.to_json());
+            let base_json = report.to_json();
+            if proved_traps_json.is_empty() {
+                println!("{base_json}");
+            } else {
+                let mut val: serde_json::Value =
+                    serde_json::from_str(&base_json).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("proved_traps".into(), json!(proved_traps_json));
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string(&val).unwrap_or(base_json)
+                );
+            }
             return i32::from(error_count > 0);
         }
         for w in &warnings_saved {
@@ -875,8 +904,9 @@ fn build(
 // bare `mimas foo.mim` means `mimas run foo.mim`; inject `run` when the first
 // positional isn't already a subcommand. `mimas` alone still falls through to help.
 fn massage_args(mut args: Vec<String>) -> Vec<String> {
-    const SUBCOMMANDS: [&str; 11] = [
+    const SUBCOMMANDS: [&str; 12] = [
         "check", "build", "hash", "run", "link", "cpp", "fmt", "help", "iface", "meta", "test",
+        "audit",
     ];
     let mut i = 1;
     let mut running = false;

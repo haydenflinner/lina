@@ -95,6 +95,7 @@ mod tests {
     mod solve_alias_glyph;
     mod solve_atoms;
     mod solve_audit;
+    mod solve_blood3;
     mod solve_contracts;
     mod solve_enums;
     mod solve_exprs;
