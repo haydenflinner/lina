@@ -10,6 +10,9 @@ pub struct Binding {
     pub optional: bool,
     /// `...xs: [T]` — a rest/variadic parameter.
     pub rest: bool,
+    /// Type-level `where` refinement predicates on a parameter (`p: int where 1 <= it <= 65535`).
+    /// r[impl lina.blood3.refinements]
+    pub wheres: Vec<Expr>,
 }
 impl Binding {
     pub(crate) fn new(left: impl Into<Pat>) -> Self {
@@ -19,6 +22,7 @@ impl Binding {
             annotation: None,
             optional: false,
             rest: false,
+            wheres: vec![],
         }
     }
 
@@ -53,12 +57,17 @@ impl std::fmt::Display for Binding {
         let prefix = if self.rest { "..." } else { "" };
         let opt = if self.optional { "?" } else { "" };
         let left = &self.left;
+        let where_str = if self.wheres.is_empty() {
+            String::new()
+        } else {
+            format!(" where {}", self.wheres.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(", "))
+        };
         match (&self.right, &self.annotation) {
-            (None, None) => f.pad(&format!("{prefix}{left}{opt}")),
-            (Some(right), None) => f.pad(&format!("{prefix}{left}{opt} = {right}")),
-            (None, Some(annotation)) => f.pad(&format!("{prefix}{left}{opt}: {annotation}")),
+            (None, None) => f.pad(&format!("{prefix}{left}{opt}{where_str}")),
+            (Some(right), None) => f.pad(&format!("{prefix}{left}{opt}{where_str} = {right}")),
+            (None, Some(annotation)) => f.pad(&format!("{prefix}{left}{opt}: {annotation}{where_str}")),
             (Some(right), Some(annotation)) => {
-                f.pad(&format!("{prefix}{left}{opt}: {annotation} = {right}"))
+                f.pad(&format!("{prefix}{left}{opt}: {annotation}{where_str} = {right}"))
             }
         }
     }

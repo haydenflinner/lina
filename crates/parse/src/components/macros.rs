@@ -72,6 +72,7 @@ macro_rules! struc {
                         annotation: $ty,
                         location: shared::Location::default(),
                         public: false,
+                    wheres: vec![],
                 }),*
             ];
             $crate::item::Struct::new(
@@ -93,6 +94,7 @@ macro_rules! struc {
                     annotation: $kw,
                     location: shared::Location::default(),
                     public: false,
+                    wheres: vec![],
                 };
                 #[allow(unused_assignments)]
                 {
@@ -144,6 +146,7 @@ macro_rules! enum_struct {
                     annotation: $ty,
                     location: shared::Location::default(),
                     public: false,
+                    wheres: vec![],
                 }),*
             ];
             (

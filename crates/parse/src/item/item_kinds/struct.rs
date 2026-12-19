@@ -63,6 +63,10 @@ pub struct FieldAttrs {
     pub len_field: String,
     pub when: String,
     pub magic: Option<FieldLiteral>,
+    /// Canonical text of any type-level `where` refinement predicate on this field,
+    /// exposed to `fields!(T)` reflection so ORM / UI consumers can read bounds
+    /// without reparsing the AST. r[impl lina.blood3.refinements]
+    pub refinement: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +84,9 @@ pub struct StructField {
     pub location: Location,
     pub annotation: Annotation,
     pub public: bool,
+    /// Type-level `where` refinement predicates on this field (`x: int where 0 <= it <= 255`).
+    /// r[impl lina.blood3.refinements]
+    pub wheres: Vec<crate::Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +130,9 @@ impl std::fmt::Display for Struct {
 
 impl PartialEq for StructField {
     fn eq(&self, other: &Self) -> bool {
-        self.attrs == other.attrs && self.name == other.name && self.annotation == other.annotation
+        self.attrs == other.attrs
+            && self.name == other.name
+            && self.annotation == other.annotation
+            && self.wheres == other.wheres
     }
 }

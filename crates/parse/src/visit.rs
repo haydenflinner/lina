@@ -168,6 +168,9 @@ pub fn walk_item(item: &Item, visitor: &mut impl Visitor) {
                 visitor.ident(&param.name);
             }
             walk_annotation(&alias.annotation, visitor);
+            for pred in &alias.wheres {
+                walk_expr(pred, visitor);
+            }
         }
         ItemKind::Poison(_) => {}
     }
@@ -179,6 +182,9 @@ fn walk_fields(fields: &[StructField], visitor: &mut impl Visitor) {
             visitor.ident(name);
         }
         walk_annotation(&field.annotation, visitor);
+        for pred in &field.wheres {
+            walk_expr(pred, visitor);
+        }
     }
 }
 

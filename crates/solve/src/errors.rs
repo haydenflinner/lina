@@ -2492,3 +2492,19 @@ pub struct InvalidValueStructField {
     pub field: String,
     pub ty: String,
 }
+
+/// Rattle/AnTT contract ladder violation (`@never_panics` / `@total`).
+// r[impl lina.contracts.ladder]
+#[derive(Error, Debug, Diagnostic)]
+#[error("{contract} contract violated in `{fn_name}`: {reason}")]
+pub struct ContractViolation {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("{reason}")]
+    pub at: SourceSpan,
+    pub contract: String,
+    pub fn_name: String,
+    pub reason: String,
+    #[help]
+    pub help: String,
+}

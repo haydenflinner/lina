@@ -982,6 +982,8 @@ impl Hoist for Function {
             } = &mut ctx.solver.decs[dec].kind
             {
                 *where_slot = self.wheres.clone();
+                // Lift parameter-level `x: T where ...` refinements (substituting `it` -> `x`).
+                where_slot.extend(crate::contracts::lift_param_wheres(&self.parameters));
                 *ensures_slot = self.ensures.clone();
                 *slot = defaults;
             }
@@ -1185,6 +1187,10 @@ fn record_user_fn_grades(
 ) {
     let consumes = attrs.iter().find(|a| a.name.lexeme == "consumes");
     let must_use = attrs.iter().any(|a| a.name.lexeme == "must_use");
+    let contract = crate::contracts::contract_of_attrs(attrs);
+    if !contract.is_empty() {
+        solver.fn_contracts.insert(dec, contract);
+    }
     if consumes.is_none() && !must_use {
         return;
     }

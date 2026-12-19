@@ -1,7 +1,7 @@
 use itertools::Itertools;
 
 use crate::{
-    Ident,
+    Expr, Ident,
     components::{Annotation, TypeParam},
     item::{IntoItem, ItemKind},
 };
@@ -9,11 +9,14 @@ use crate::{
 /// `type Vehicle = Car | Truck | Bike;` -- a second name for a type, declared at
 /// the top level. Visibility lives on the wrapping [Item]
 /// (r[impl lina.union.alias] r[impl lina.union.alias.generic]).
+/// Optional `where` refinement predicates constrain the aliased type using `it`
+/// (r[impl lina.blood3.refinements]).
 #[derive(Debug, PartialEq, Clone)]
 pub struct TypeAlias {
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub annotation: Annotation,
+    pub wheres: Vec<Expr>,
 }
 
 impl From<TypeAlias> for ItemKind {
@@ -31,6 +34,14 @@ impl std::fmt::Display for TypeAlias {
         } else {
             format!("<{}>", self.type_params.iter().join(", "))
         };
-        f.pad(&format!("type {}{params} = {};", self.name, self.annotation))
+        let where_str = if self.wheres.is_empty() {
+            String::new()
+        } else {
+            format!(" where {}", self.wheres.iter().join(", "))
+        };
+        f.pad(&format!(
+            "type {}{params} = {}{where_str};",
+            self.name, self.annotation
+        ))
     }
 }

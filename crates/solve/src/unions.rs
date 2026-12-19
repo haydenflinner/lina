@@ -26,6 +26,7 @@ pub(crate) struct TypeAlias {
     pub name: String,
     pub type_params: Vec<(String, shared::ParamId)>,
     pub annotation: Annotation,
+    pub wheres: Vec<parse::Expr>,
     pub expansion: Option<Ty>,
 }
 
@@ -35,6 +36,7 @@ pub(crate) fn hoist_alias(alias: &parse::item::TypeAlias, mut ctx: HoistCtx<'_>)
         name: alias.name.lexeme.clone(),
         type_params: params,
         annotation: alias.annotation.clone(),
+        wheres: alias.wheres.clone(),
         expansion: None,
     };
     let aid = ctx.solver.type_aliases.push(rec);

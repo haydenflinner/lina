@@ -733,6 +733,10 @@ pub struct Solver {
     /// User fns carrying `@consumes` / `@must_use`, callee dec → contract.
     /// Filled while signatures hoist; the grades pass enforces it at calls.
     pub(crate) user_fn_grades: FxHashMap<DecId, UserFnGrades>,
+    /// User fns carrying `@never_panics` / `@total`, callee dec → contract.
+    /// Kept opaque to callers during discharge (never reads callee body).
+    // r[impl lina.contracts.ladder]
+    pub(crate) fn_contracts: FxHashMap<DecId, crate::contracts::FnContract>,
     /// The grades pass's derived write sets: fn dec -> (param position,
     /// access path) pairs the body may write through, calls included.
     /// `[]` names the whole param's storage. Filled by `grades::check`.
@@ -947,6 +951,7 @@ impl Solver {
             guarded_calls: vec![],
             deferred_inout: vec![],
             user_fn_grades: FxHashMap::default(),
+            fn_contracts: FxHashMap::default(),
             fn_writes: FxHashMap::default(),
             fn_writes_asks: FxIndexMap::default(),
             ephemeral_elems: FxHashMap::default(),
@@ -1454,6 +1459,9 @@ impl Solver {
         // value structs and lexical region-escape checking
         crate::regions::check(self, &asts)?;
         lap("regions");
+        // Rattle/AnTT contract ladder (`@never_panics`, `@total`) with opaque callee checks
+        crate::contracts::check(self, &asts)?;
+        lap("contracts");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())

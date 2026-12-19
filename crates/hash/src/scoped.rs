@@ -625,6 +625,15 @@ impl<'s> Scoped<'s> {
         if let Some(annotation) = &binding.annotation {
             self.annotation(annotation);
         }
+        // Type-level parameter refinements (`p: int where ...`) scope `it` to the predicate.
+        if !binding.wheres.is_empty() {
+            self.push();
+            self.bind(&parse::Ident::synthetic("it"));
+            for pred in &binding.wheres {
+                self.expr(pred);
+            }
+            self.pop();
+        }
         if let Some(right) = &binding.right {
             self.expr(right);
         }

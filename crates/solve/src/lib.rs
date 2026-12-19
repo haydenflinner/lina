@@ -43,7 +43,9 @@ pub type FxHashMap<K, V> = rustc_hash::FxHashMap<K, V>;
 pub type FxHashSet<T> = rustc_hash::FxHashSet<T>;
 
 mod affine;
+mod contracts;
 mod deps;
+pub use contracts::FnContract;
 mod atoms;
 mod exhaustion;
 pub use exhaustion::missing_patterns;

@@ -275,6 +275,7 @@ impl Solver {
                             right: None,
                             optional: false,
                             rest: false,
+                            wheres: vec![],
                         }],
                         return_type: None,
                         body: expr(
@@ -1127,6 +1128,7 @@ impl Solver {
             right: None,
             optional: false,
             rest: false,
+            wheres: vec![],
         };
         let store = Stmt::new(
             Assignment {

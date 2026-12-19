@@ -2157,7 +2157,7 @@ fn lane_tree(root: &Call, result: &Ty, id: NodeId, at: Location, solver: &mut So
         let closure = Expr::new(ExprKind::Closure(Closure {
             parameters: vec![Binding {
                 left: Pat::new(PatKind::Ident(Ident::new(format!("{lane}_{axis}"),at)),at),
-                right: None, annotation: None, optional: false, rest: false,
+                right: None, annotation: None, optional: false, rest: false, wheres: vec![],
             }],
             body,
             return_type: None,
@@ -3370,6 +3370,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                         annotation: None,
                         optional: false,
                         rest: false,
+                        wheres: vec![],
                     }],
                     body,
                     return_type: None,
@@ -3460,6 +3461,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                                     annotation: None,
                                     optional: false,
                                     rest: false,
+                                    wheres: vec![],
                                 })
                                 .collect(),
                             body,

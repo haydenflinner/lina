@@ -970,6 +970,7 @@ stmt_test!(
                 annotation: Annotation::Kw(TyKw::Int),
                 location: shared::Location::default(),
                 public: false,
+                wheres: vec![],
             },
             StructField {
                 attrs: Default::default(),
@@ -977,6 +978,7 @@ stmt_test!(
                 annotation: Annotation::Kw(TyKw::Str),
                 location: shared::Location::default(),
                 public: false,
+                wheres: vec![],
             },
         ],
     )
@@ -1424,6 +1426,7 @@ stmt_test!(
                 annotation: Annotation::Ty(ident!("A")),
                 location: shared::Location::default(),
                 public: false,
+                wheres: vec![],
             },
             StructField {
                 attrs: Default::default(),
@@ -1431,6 +1434,7 @@ stmt_test!(
                 annotation: Annotation::Ty(ident!("B")),
                 location: shared::Location::default(),
                 public: false,
+                wheres: vec![],
             },
         ],
     }
@@ -1454,6 +1458,7 @@ stmt_test!(
                         annotation: Annotation::Ty(ident!("T")),
                         location: shared::Location::default(),
                         public: true,
+                        wheres: vec![],
                     },
                     StructField {
                         attrs: Default::default(),
@@ -1464,6 +1469,7 @@ stmt_test!(
                         ),
                         location: shared::Location::default(),
                         public: true,
+                        wheres: vec![],
                     },
                 ]),
             ),

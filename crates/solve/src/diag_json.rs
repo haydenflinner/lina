@@ -32,6 +32,21 @@ pub fn report_to_agent_diagnostic(report: &miette::Report) -> AgentDiagnostic {
     let message = diag.to_string();
 
     // ---- Parse diagnostics (E01xx) ----
+    if let Some(e) = report.downcast_ref::<se::ContractViolation>() {
+        return AgentDiagnostic {
+            code: "E0501".into(),
+            severity,
+            span: span.clone(),
+            message,
+            rationale: e.reason.clone(),
+            spec_ref: Some("lina.contracts.ladder".into()),
+            suggested_fix: Some(SuggestedFix {
+                description: e.help.clone(),
+                replacement: String::new(),
+                span,
+            }),
+        };
+    }
     if let Some(_e) = report.downcast_ref::<pe::MissingSemiColon>() {
         return AgentDiagnostic {
             code: "E0101".into(),

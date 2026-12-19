@@ -1686,6 +1686,8 @@ impl<'s> Parser<'s> {
         let mut seen_tests = false;
         let mut seen_consumes = false;
         let mut seen_must_use = false;
+        let mut seen_never_panics = false;
+        let mut seen_total = false;
         let mut seen_grade = false;
         let mut seen_tag = false;
         let mut seen_glyph = false;
@@ -1694,7 +1696,7 @@ impl<'s> Parser<'s> {
             if !attr.args.is_empty()
                 && matches!(
                     attr.name.lexeme.as_str(),
-                    "test" | "tests" | "scans" | "must_use" | "value"
+                    "test" | "tests" | "scans" | "must_use" | "never_panics" | "total" | "value"
                 )
             {
                 self.error(AttributeTakesNoArguments {
@@ -1884,6 +1886,42 @@ impl<'s> Parser<'s> {
                         });
                     }
                     seen_must_use = true;
+                    if !matches!(kind, ItemKind::Function(_)) {
+                        self.error(AttributeNotOnFunction {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    }
+                }
+                // `@never_panics` / `@total` contract ladder tags unified with `needs { ... }`.
+                // r[impl lina.contracts.ladder]
+                "never_panics" => {
+                    if seen_never_panics {
+                        self.error(DuplicateAttribute {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    }
+                    seen_never_panics = true;
+                    if !matches!(kind, ItemKind::Function(_)) {
+                        self.error(AttributeNotOnFunction {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    }
+                }
+                "total" => {
+                    if seen_total {
+                        self.error(DuplicateAttribute {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    }
+                    seen_total = true;
                     if !matches!(kind, ItemKind::Function(_)) {
                         self.error(AttributeNotOnFunction {
                             src: self.src(),
@@ -3088,6 +3126,7 @@ impl<'s> Parser<'s> {
                         annotation,
                         public,
                         location: p.location(start),
+                        wheres: vec![],
                     }
                 },
             );
@@ -3292,6 +3331,7 @@ impl<'s> Parser<'s> {
                     annotation,
                     public,
                     location: self.location(f_start),
+                    wheres: vec![],
                 });
                 if !self.eat(TokKind::Comma) && !self.at(TokKind::RightBrace) {
                     self.expect(TokKind::Comma);
@@ -3318,6 +3358,9 @@ impl<'s> Parser<'s> {
         self.expect(TokKind::Colon);
         let type_start = self.next;
         let annotation = self.annotation();
+        // Type-level field refinement: `port: int where 1 <= it <= 65535`
+        // r[impl lina.blood3.refinements]
+        let wheres = self.refinement_clause(false);
         let mut reference = None;
         // `x: int = 0` -- a default a literal may leave the field to
         // r[impl lina.struct.field-default]
@@ -3346,6 +3389,13 @@ impl<'s> Parser<'s> {
         }
         attrs.references = reference;
         attrs.default = default;
+        if !wheres.is_empty() {
+            attrs.refinement = wheres
+                .iter()
+                .map(|w| w.to_string())
+                .collect::<Vec<_>>()
+                .join(" && ");
+        }
         self.validate_field_attrs(&attrs, checked.as_deref(), &name, &annotation);
         StructField {
             attrs,
@@ -3353,6 +3403,7 @@ impl<'s> Parser<'s> {
             annotation,
             public,
             location: self.location(start),
+            wheres,
         }
     }
 
@@ -3931,11 +3982,15 @@ impl<'s> Parser<'s> {
         attrs.extend(self.tags());
         self.expect(TokKind::Equal);
         let annotation = self.annotation();
+        // Type-level alias refinement: `type Port = int where 1 <= it <= 65535`
+        // r[impl lina.blood3.refinements]
+        let wheres = self.refinement_clause(true);
         self.eat(TokKind::SemiColon);
         TypeAlias {
             name,
             type_params,
             annotation,
+            wheres,
         }
     }
 
@@ -4457,6 +4512,11 @@ impl<'s> Parser<'s> {
                     // `...rest: [T]` — rest parameter
                     if p.eat(TokKind::TripleDot) {
                         let mut binding = p.binding();
+                    // Type-level parameter refinement: `p: int where 1 <= it <= 65535`
+                    // r[impl lina.blood3.refinements]
+                    if binding.annotation.is_some() {
+                        binding.wheres = p.refinement_clause(false);
+                    }
                         binding.rest = true;
                         return binding;
                     }
@@ -4498,6 +4558,11 @@ impl<'s> Parser<'s> {
                         return binding;
                     }
                     let mut binding = p.binding();
+                    // Type-level parameter refinement: `p: int where 1 <= it <= 65535`
+                    // r[impl lina.blood3.refinements]
+                    if binding.annotation.is_some() {
+                        binding.wheres = p.refinement_clause(false);
+                    }
                     // a type that failed to parse (`f: fn(int) -> bool`) leaves its
                     // tail: skip it to the next `,` so a `(` there does not read
                     // as a pattern parameter
@@ -4746,6 +4811,55 @@ impl<'s> Parser<'s> {
         preds
     }
 
+    /// Parses a type-level `where` refinement clause (`where 1 <= it <= 65535`,
+    /// `where it.len > 0`). Desugars chained comparisons (`lo <= x <= hi`) into
+    /// `(lo <= x) && (x <= hi)`. Comma separation is disabled inside struct field
+    /// and parameter lists so `,` continues to delimit siblings.
+    // r[impl lina.blood3.refinements]
+    fn refinement_clause(&mut self, allow_commas: bool) -> Vec<Expr> {
+        if !self.at(TokKind::Ident("where")) {
+            return vec![];
+        }
+        self.advance();
+        let mut preds = vec![];
+        loop {
+            if self.at(TokKind::LeftBrace) || !self.peek().starts_expr() {
+                self.expected("refinement predicate");
+                break;
+            }
+            let expr = self.with_juxta(Juxta::Off, |p| p.struct_literals(false, Self::expr));
+            preds.push(Self::desugar_chained_cmp(expr));
+            if !allow_commas || !self.eat(TokKind::Comma) {
+                break;
+            }
+        }
+        preds
+    }
+
+    fn desugar_chained_cmp(expr: Expr) -> Expr {
+        let loc = expr.location();
+        match expr.kind().clone() {
+            ExprKind::Logical(l) => Expr::new(
+                ExprKind::Logical(Logical::new(
+                    Self::desugar_chained_cmp(l.left),
+                    l.op,
+                    Self::desugar_chained_cmp(l.right),
+                )),
+                loc,
+            ),
+            ExprKind::Equality(eq) => match eq.left.kind().clone() {
+                ExprKind::Equality(inner) => {
+                    let mid = inner.right.clone();
+                    let lhs = Self::desugar_chained_cmp(eq.left);
+                    let rhs = Expr::new(ExprKind::Equality(Equality::new(mid, eq.op, eq.right)), loc);
+                    Expr::new(ExprKind::Logical(Logical::new(lhs, LogicalOp::And, rhs)), loc)
+                }
+                _ => expr,
+            },
+            _ => expr,
+        }
+    }
+
     fn closure(&mut self) -> Expr {
         let generator = self.generator_type.take();
         let place = self.generator_place.take();
@@ -4809,7 +4923,7 @@ impl<'s> Parser<'s> {
         let mut prologue = vec![];
         for (i, (pat, annotation, right, optional, rest)) in params.into_iter().enumerate() {
             if pat.as_ident().is_some() {
-                parameters.push(Binding { left: pat, right, annotation, optional, rest });
+                parameters.push(Binding { left: pat, right, annotation, optional, rest, wheres: vec![] });
                 continue;
             }
             let tmp = self.ident_at(format!("__p{}", i + 1), start);
@@ -4819,6 +4933,7 @@ impl<'s> Parser<'s> {
                 annotation,
                 optional,
                 rest,
+                wheres: vec![],
             });
             let loc = pat.location();
             prologue.push(Stmt::new(
