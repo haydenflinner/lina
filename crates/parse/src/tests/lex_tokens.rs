@@ -335,3 +335,26 @@ fn prose_island_opener_alone_is_unterminated() {
     assert_eq!(toks, vec![ProseIsland("```")]);
     assert_eq!(lexer.take_errors().len(), 1);
 }
+
+#[test]
+fn wave1_zwj_and_vs16_tokens() {
+    let src = "🏃‍➡️ 🏃 🗜️ 🗜 👁️ 👁 ⏱️ ⏱ ⚠️ ⚠ ℹ️ ℹ ✍️ ✍ ✂️ ✂ 🗂️ 🗂 🗃️ 🗃 🖌️ 🖌 🎙️ 🎙 🛡️ 🛡 ▦ 🪟 μ σ π τ 🪵 ✅";
+    let mut lexer = crate::lex::Lexer::new(src, 0, "test".into());
+    let toks: Vec<_> = lexer.by_ref().map(|tok| tok.kind).collect();
+    assert!(lexer.take_errors().is_empty());
+    assert_eq!(toks[0], Ident("🏃‍➡️"));
+    assert_eq!(toks[1], Ident("🏃"));
+    assert_ne!(toks[0], toks[1]);
+    assert!(toks.iter().all(|t| matches!(t, Ident(_))), "{toks:?}");
+    assert_eq!(crate::lex::normalize_vs16("🏃‍➡️"), crate::lex::normalize_vs16("🏃‍➡"));
+    assert_ne!(crate::lex::normalize_vs16("🏃‍➡️"), crate::lex::normalize_vs16("🏃"));
+    assert_eq!(crate::lex::normalize_vs16("🗜️"), crate::lex::normalize_vs16("🗜"));
+    assert_eq!(crate::lex::normalize_vs16("ℹ️"), crate::lex::normalize_vs16("ℹ"));
+    assert_eq!(crate::lex::normalize_vs16("🛡️"), crate::lex::normalize_vs16("🛡"));
+    assert!(crate::lex::is_glyph_spelling("🏃‍➡️"));
+    assert!(crate::lex::is_glyph_spelling("μ"));
+    assert!(crate::lex::is_glyph_spelling("▦"));
+    assert!(!crate::lex::is_glyph_spelling("fold"));
+    assert!(!crate::lex::is_glyph_spelling(""));
+    assert!(!crate::lex::is_glyph_spelling("a b"));
+}

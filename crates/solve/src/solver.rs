@@ -226,6 +226,42 @@ pub(crate) struct UserFnGrades {
     pub(crate) must_use: bool,
 }
 
+/// Scope key for a compiler-native `@alias("...")` or `@glyph("...")` link.
+/// Contextual receiver/module scoping permits the same glyph (e.g. `🗜️`) on
+/// `[T].collapse`, `archive::compress`, and `Bytes.compress` simultaneously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkScope {
+    /// Free item in a module (`AdtId::DANGLING` = prelude / top-level).
+    Free(AdtId),
+    /// Method or associated item on a receiver type (`AdtId`).
+    Type(AdtId),
+}
+
+/// One resolved `@alias("...")` or `@glyph("...")` entry pointing directly at
+/// the canonical symbol (zero wrapper functions).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameAlias {
+    /// Declared spelling with optional VS-16 preserved for hover/display.
+    pub spelling: String,
+    /// Canonical item/method name this link resolves to.
+    pub canonical: String,
+    /// Canonical declaration id, or `None` for shipped `array_ops.lina` virtual methods.
+    pub target: Option<DecId>,
+    /// `true` for peer `@glyph("...")`; `false` for weak directional `@alias("...")`.
+    pub is_glyph: bool,
+    /// Declaration location (`Location::default()` for library entries).
+    pub location: Location,
+}
+
+/// Recorded reference through a weak `@alias("...")` (never `@glyph`).
+/// Consumed by LSP quick-fix and `lina fmt --fix`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasUse {
+    pub location: Location,
+    pub alias: String,
+    pub canonical: String,
+}
+
 #[derive(Clone)]
 pub struct Solver {
     // Check-only queries can reuse a validated body after hoisting its signature.
@@ -326,6 +362,14 @@ pub struct Solver {
     /// Where the instantiation under way is written, so `substitute_params` can record an
     /// obligation against it. `None` when the caller has no use site to blame.
     pub(crate) obligation_at: Option<Location>,
+    /// Weak `@alias("...")` and peer `@glyph("...")` entries keyed by `(scope, normalize_vs16(spelling))`.
+    pub name_links: FxHashMap<(LinkScope, String), NameAlias>,
+    /// Reverse map from canonical `DecId` to its single peer `@glyph` (for hover pairing).
+    pub dec_glyphs: FxHashMap<DecId, String>,
+    /// Reverse map from canonical `DecId` to its registered weak `@alias` names.
+    pub dec_aliases: FxHashMap<DecId, Vec<String>>,
+    /// Weak `@alias` use sites recorded during solving (empty for `@glyph` calls).
+    pub alias_uses: Vec<AliasUse>,
     pub(crate) closure_captures: FxIndexMap<NodeId, FxIndexSet<DecId>>,
     /// Closures the generator desugar builds (`__generator(|__generator_type| body)`):
     /// one call runs the whole body and the body that built it never reads its
@@ -941,6 +985,10 @@ impl Solver {
             pending_required: vec![],
             via_covered: FxHashSet::default(),
             obligation_at: None,
+            name_links: FxHashMap::default(),
+            dec_glyphs: FxHashMap::default(),
+            dec_aliases: FxHashMap::default(),
+            alias_uses: Vec::new(),
         };
         // root frame: [Import, Module, Script] -- see `Ribs::default` for why
         // the import rib sits beneath the module rib.
@@ -2190,6 +2238,220 @@ impl Solver {
         }
     }
 
+    /// Register a compiler-native `@alias("...")` or `@glyph("...")` link.
+    /// Enforces strict 1-glyph-per-item and rejects plain ASCII `@glyph` spellings
+    /// and ambiguous duplicate `@glyph`s within the same scope/receiver type.
+    pub(crate) fn register_name_link(
+        &mut self,
+        scope: LinkScope,
+        spelling: String,
+        canonical: String,
+        target: Option<DecId>,
+        is_glyph: bool,
+        location: Location,
+    ) -> Result<()> {
+        let norm = parse::lex::normalize_vs16(&spelling).into_owned();
+        if is_glyph {
+            if !parse::lex::is_glyph_spelling(&spelling) {
+                return Err(parse::errors::Misdirection {
+                    src: self.src(location),
+                    at: location.into(),
+                    msg: format!("`@glyph(\"{spelling}\")` rejects plain ASCII word spellings"),
+                    label: format!("use `@alias(\"{spelling}\")` for word spellings"),
+                }
+                .into());
+            }
+            if let Some(dec) = target
+                && let Some(prev) = self.dec_glyphs.get(&dec)
+                && parse::lex::normalize_vs16(prev) != norm
+            {
+                return Err(parse::errors::Misdirection {
+                    src: self.src(location),
+                    at: location.into(),
+                    msg: format!(
+                        "`{canonical}` already has glyph `{prev}`; strict 1-glyph-per-op rejects `{spelling}`"
+                    ),
+                    label: "keep a single `@glyph` per item".into(),
+                }
+                .into());
+            }
+            let key = (scope, norm.clone());
+            if let Some(existing) = self.name_links.get(&key)
+                && existing.is_glyph
+                && existing.canonical != canonical
+            {
+                return Err(parse::errors::Misdirection {
+                    src: self.src(location),
+                    at: location.into(),
+                    msg: format!(
+                        "ambiguous duplicate `@glyph(\"{spelling}\")` in this scope: already bound to `{}`",
+                        existing.canonical
+                    ),
+                    label: format!("remove or rename one of the `@glyph(\"{spelling}\")` tags"),
+                }
+                .into());
+            }
+            if let Some(dec) = target {
+                self.dec_glyphs.insert(dec, spelling.clone());
+            }
+            self.name_links.insert(
+                key,
+                NameAlias {
+                    spelling,
+                    canonical,
+                    target,
+                    is_glyph: true,
+                    location,
+                },
+            );
+            return Ok(());
+        }
+        let key = (scope, norm);
+        if self.name_links.get(&key).is_some_and(|e| e.is_glyph) {
+            return Ok(());
+        }
+        if let Some(dec) = target {
+            let list = self.dec_aliases.entry(dec).or_default();
+            if !list.contains(&spelling) {
+                list.push(spelling.clone());
+            }
+        }
+        self.name_links.insert(
+            key,
+            NameAlias {
+                spelling,
+                canonical,
+                target,
+                is_glyph: false,
+                location,
+            },
+        );
+        Ok(())
+    }
+
+    /// Record a weak `@alias` reference and emit a soft warning preferring the
+    /// canonical name. Never called for peer `@glyph` references.
+    pub(crate) fn note_alias_use(&mut self, location: Location, alias: &str, canonical: &str) {
+        if self
+            .alias_uses
+            .iter()
+            .any(|u| u.location == location && u.alias == alias)
+        {
+            return;
+        }
+        self.alias_uses.push(AliasUse {
+            location,
+            alias: alias.to_string(),
+            canonical: canonical.to_string(),
+        });
+        if !location.span().is_synthetic() {
+            self.warnings.push(std::rc::Rc::new(
+                crate::errors::AliasUsed {
+                    src: self.src(location),
+                    at: location.into(),
+                    alias: alias.to_string(),
+                    canonical: canonical.to_string(),
+                }
+                .into(),
+            ));
+        }
+    }
+
+    /// Look up a name link in `scope` using VS-16 normalization.
+    pub(crate) fn lookup_name_link(&self, scope: LinkScope, name: &str) -> Option<&NameAlias> {
+        let norm = parse::lex::normalize_vs16(name);
+        self.name_links.get(&(scope, norm.into_owned()))
+    }
+
+    /// Resolve a method/virtual-list spelling on `adt` through `@alias`/`@glyph`
+    /// links when no direct method matches. Records an `AliasUse` + soft warning
+    /// if resolved via `@alias`; zero warning for `@glyph`.
+    pub(crate) fn resolve_method_link(
+        &mut self,
+        adt: AdtId,
+        name: &str,
+        location: Location,
+    ) -> Option<(String, Option<DecId>)> {
+        let link = self.lookup_name_link(LinkScope::Type(adt), name)?.clone();
+        if !link.is_glyph {
+            self.note_alias_use(location, name, &link.canonical);
+        }
+        Some((link.canonical, link.target))
+    }
+
+    /// Return a `Field` from an ordered struct field map matching `name` up to VS-16.
+    pub(crate) fn field_vs16<'a>(
+        fields: &'a FxIndexMap<String, Field>,
+        name: &str,
+    ) -> Option<(&'a String, &'a Field)> {
+        if name.is_ascii() {
+            return None;
+        }
+        let target = parse::lex::normalize_vs16(name);
+        fields
+            .iter()
+            .find(|(k, _)| !k.is_ascii() && parse::lex::normalize_vs16(k) == target)
+    }
+
+    /// Return a `Field` from an `Adt::impls` map matching `name` up to VS-16.
+    pub(crate) fn impl_vs16<'a>(
+        impls: &'a FxHashMap<String, Field>,
+        name: &str,
+    ) -> Option<(&'a String, &'a Field)> {
+        if name.is_ascii() {
+            return None;
+        }
+        let target = parse::lex::normalize_vs16(name);
+        impls
+            .iter()
+            .find(|(k, _)| !k.is_ascii() && parse::lex::normalize_vs16(k) == target)
+    }
+
+    fn install_library_name_links<C>(&mut self, lib: &Library<C>) {
+        for link in lib.name_links() {
+            let (scope, target) = match &link.target {
+                api::NameLinkTarget::Free { module, name } => {
+                    if module.is_empty() {
+                        let dec = self.ribs.module().get(&Ident::synthetic(name.clone()));
+                        (LinkScope::Free(AdtId::DANGLING), dec)
+                    } else {
+                        let mod_id = self.ensure_module_path(module);
+                        let dec = self.adts[mod_id]
+                            .as_struct()
+                            .fields
+                            .0
+                            .get(name)
+                            .or_else(|| self.adts[mod_id].impls.get(name))
+                            .map(|f| f.dec);
+                        (LinkScope::Free(mod_id), dec)
+                    }
+                }
+                api::NameLinkTarget::Method { recv_ty, name } => {
+                    let adt = match recv_ty {
+                        Ty::Adt(id, _) => *id,
+                        other => match self.builtin_adt(other) {
+                            Some(id) => id,
+                            None => continue,
+                        },
+                    };
+                    let dec = self.adts[adt].impls.get(name).map(|f| f.dec);
+                    (LinkScope::Type(adt), dec)
+                }
+            };
+            let _ = self.register_name_link(
+                scope,
+                link.spelling.clone(),
+                match &link.target {
+                    api::NameLinkTarget::Free { name, .. }
+                    | api::NameLinkTarget::Method { name, .. } => name.clone(),
+                },
+                target,
+                link.is_glyph,
+                Location::default(),
+            );
+        }
+    }
+
     /// One `use` path segment off module `adt`: the member's type (for `note`)
     /// and its dec (the binding and the visibility check).
     fn module_field(&self, adt: AdtId, ident: &Ident) -> Result<(Ty, DecId)> {
@@ -2201,18 +2463,29 @@ impl Solver {
             })?
         }
 
-        let field = module
+        if let Some(field) = module
             .as_struct()
             .fields
             .get(&ident.lexeme)
             .or_else(|| module.impls.get(&ident.lexeme))
-            .ok_or_else(|| FieldNotFound {
-                src: self.src(ident.location),
-                at: ident.location.into(),
-                field_name: ident.lexeme.clone(),
-            })?;
-
-        Ok((field.ty.clone(), field.dec))
+            .or_else(|| Self::field_vs16(&module.as_struct().fields.0, &ident.lexeme).map(|(_, f)| f))
+            .or_else(|| Self::impl_vs16(&module.impls, &ident.lexeme).map(|(_, f)| f))
+        {
+            return Ok((field.ty.clone(), field.dec));
+        }
+        if let Some(link) = self
+            .lookup_name_link(LinkScope::Free(adt), &ident.lexeme)
+            .or_else(|| self.lookup_name_link(LinkScope::Type(adt), &ident.lexeme))
+            && let Some(dec) = link.target
+        {
+            return Ok((Ty::Vid(self.decs[dec].vid), dec));
+        }
+        Err(FieldNotFound {
+            src: self.src(ident.location),
+            at: ident.location.into(),
+            field_name: ident.lexeme.clone(),
+        }
+        .into())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2972,6 +3245,7 @@ impl Solver {
                 }
             }
         }
+        self.install_library_name_links(lib);
     }
 
     pub(crate) fn register_sub(
@@ -5691,7 +5965,11 @@ impl Solver {
             };
             (ty, dec)
         } else {
-            match self.ribs.resolve(ident) {
+            let direct = self
+                .ribs
+                .resolve(ident)
+                .or_else(|| self.ribs.resolve_vs16(ident));
+            match direct {
                 Some(dec_id) => {
                     self.check_vis(dec_id, read_location)?;
                     // natives carry a fresh `Ty::Fn` per use so each call gets its own type vars;
@@ -5731,6 +6009,34 @@ impl Solver {
                     // `deg / s` composes through ordinary quantity arithmetic. Everything
                     // declared -- bindings, natives, pacts -- wins before this fires.
                     // r[impl lina.unit.constant]
+                    } else if let Some(link) = self
+                        .lookup_name_link(LinkScope::Free(self.ribs.current_module()), &ident.lexeme)
+                        .or_else(|| {
+                            self.lookup_name_link(LinkScope::Free(AdtId::DANGLING), &ident.lexeme)
+                        })
+                        .cloned()
+                        && let Some(dec_id) = link.target
+                    {
+                        if !link.is_glyph {
+                            self.note_alias_use(read_location, &ident.lexeme, &link.canonical);
+                        }
+                        self.check_vis(dec_id, read_location)?;
+                        let ty = if let Some(binding) = self.dec_to_native.get(&dec_id) {
+                            let sig = binding.sig.clone();
+                            self.instantiate_native(&sig, None)?
+                        } else {
+                            let stored = Ty::Vid(self.decs[dec_id].vid).normalized(self);
+                            match self.decs[dec_id].kind {
+                                DecKind::Local | DecKind::Global | DecKind::LoopVar => stored,
+                                _ => {
+                                    let prev = self.obligation_at.replace(read_location);
+                                    let ty = self.instantiate_params(&stored);
+                                    self.obligation_at = prev;
+                                    ty
+                                }
+                            }
+                        };
+                        (ty, Some(dec_id))
                     } else if let Some((dim, scale)) = shared::units::parse(&ident.lexeme) {
                         self.unit_const(ident, dim, scale)
                     } else {

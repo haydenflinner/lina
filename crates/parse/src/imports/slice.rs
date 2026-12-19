@@ -547,7 +547,7 @@ pub fn slice(src: &str) -> String {
         // a statement a macro made has no text of its own here
         .filter(|(t, _)| match t.kind {
             Kind::Let => src[t.start..].starts_with("let"),
-            Kind::Check => src[t.start..].starts_with("check"),
+            Kind::Check => src[t.start..].starts_with("check") || src[t.start..].starts_with('✅'),
             _ => true,
         })
         .filter(|(t, _)| !kept.iter().any(|&(s, e)| s < t.end && t.start < e))

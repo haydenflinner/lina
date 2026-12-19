@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use shared::{AdtId, IdVec};
 
-use crate::{ApiAdt, ApiConstant, ApiEntry, ApiFunction, ApiMethod, Intrinsic, NativeId, Registry};
+use crate::{ApiAdt, ApiConstant, ApiEntry, ApiFunction, ApiMethod, Intrinsic, NameLink, NativeId, Registry};
 
 pub struct Library<C> {
     natives: IdVec<NativeId, ApiEntry<C>>,
@@ -13,6 +13,9 @@ pub struct Library<C> {
     /// library written in mimas itself, which every program that installs
     /// the library compiles alongside its own files.
     sources: Vec<(&'static str, &'static str)>,
+    /// Weak `@alias("...")` and peer `@glyph("...")` links targeting canonical
+    /// library functions, methods, and constants (zero wrapper functions).
+    name_links: Vec<NameLink>,
     /// Bounds of the caller's `install_fn` inside the install sequence:
     /// `install_into` wraps it in inventory-sweep phases whose contents
     /// depend on which crates the binary links, so a cross-binary
@@ -29,6 +32,7 @@ impl<C> Library<C> {
             adts: Vec::new(),
             registry: Registry::new(),
             sources: Vec::new(),
+            name_links: Vec::new(),
             install_span: None,
         }
     }
@@ -86,6 +90,11 @@ impl<C> Library<C> {
             src.hash(&mut h);
         }
         (self.intrinsics.len() as u64).hash(&mut h);
+        (self.name_links.len() as u64).hash(&mut h);
+        for link in &self.name_links {
+            link.spelling.hash(&mut h);
+            link.is_glyph.hash(&mut h);
+        }
         h.finish()
     }
 
@@ -238,6 +247,14 @@ impl<C> Library<C> {
 
     pub fn intrinsics(&self) -> &HashMap<NativeId, Intrinsic> {
         &self.intrinsics
+    }
+
+    pub fn add_name_link(&mut self, link: NameLink) {
+        self.name_links.push(link);
+    }
+
+    pub fn name_links(&self) -> &[NameLink] {
+        &self.name_links
     }
 }
 

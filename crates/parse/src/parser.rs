@@ -1268,14 +1268,13 @@ impl<'s> Parser<'s> {
             }
 
             TokKind::Module => BlockElement::Stmt(self.module_stmt()),
-            // `check <expr>` -- the literate spelling of a `@tests` case. The word stays
-            // contextual: it only opens a check when a same-line expr follows, so `check(x)`
-            // or `check = 5` still parse as ordinary expressions.
+            // `check <expr>` (or peer glyph `✅ <expr>`) -- the literate spelling of a `@tests`
+            // case. Contextual: only opens a check when a same-line expr follows.
             // r[impl check.line]
-            TokKind::Ident("check") if self.check_intro() && self.block_depth > 0 => {
+            TokKind::Ident("check" | "✅") if self.check_intro() && self.block_depth > 0 => {
                 BlockElement::Stmt(self.block_check(start))
             }
-            TokKind::Ident("check") if self.check_intro() => {
+            TokKind::Ident("check" | "✅") if self.check_intro() => {
                 let item = Item::new(self.check_block().into(), self.location(start), false);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
@@ -1689,6 +1688,8 @@ impl<'s> Parser<'s> {
         let mut seen_must_use = false;
         let mut seen_grade = false;
         let mut seen_tag = false;
+        let mut seen_glyph = false;
+        let mut seen_aliases: std::collections::HashSet<String> = std::collections::HashSet::new();
         for attr in attrs {
             if !attr.args.is_empty()
                 && matches!(
@@ -2015,6 +2016,81 @@ impl<'s> Parser<'s> {
                 "card" if matches!(kind, ItemKind::Struct(_) | ItemKind::Impl(_)) && attr.args.len() <= 1 => {}
                 "with" | "without" | "changed" | "added"
                     if matches!(kind, ItemKind::Function(_)) && attr.args.len() == 1 => {}
+                "alias" => {
+                    if !matches!(
+                        kind,
+                        ItemKind::Function(_)
+                            | ItemKind::Const(_)
+                            | ItemKind::Struct(_)
+                            | ItemKind::Enum(_)
+                            | ItemKind::Pact(_)
+                    ) {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`@alias` applies to declarations (`fn`, `const`, `struct`, `enum`, `pact`)".into(),
+                            label: "move `@alias(\"...\")` onto a declaration".into(),
+                        });
+                    } else if attr.args.len() != 1 || attr.args[0].trim().is_empty() {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`@alias` takes a single non-empty name string".into(),
+                            label: "write `@alias(\"old_name\")`".into(),
+                        });
+                    } else {
+                        let norm = crate::lex::normalize_vs16(&attr.args[0]).into_owned();
+                        if !seen_aliases.insert(norm) {
+                            self.error(DuplicateAttribute {
+                                src: self.src(),
+                                at: attr.name.location.into(),
+                                name: attr.name.lexeme.clone(),
+                            });
+                        }
+                    }
+                }
+                "glyph" => {
+                    if seen_glyph {
+                        self.error(DuplicateAttribute {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    }
+                    seen_glyph = true;
+                    if !matches!(
+                        kind,
+                        ItemKind::Function(_)
+                            | ItemKind::Const(_)
+                            | ItemKind::Struct(_)
+                            | ItemKind::Enum(_)
+                            | ItemKind::Pact(_)
+                    ) {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`@glyph` applies to declarations (`fn`, `const`, `struct`, `enum`, `pact`)".into(),
+                            label: "move `@glyph(\"...\")` onto a declaration".into(),
+                        });
+                    } else if attr.args.len() != 1 {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`@glyph` takes exactly one symbol or emoji string".into(),
+                            label: "write `@glyph(\"🏃\")`".into(),
+                        });
+                    } else if !crate::lex::is_glyph_spelling(&attr.args[0]) {
+                        let suggested = attr.args[0].clone();
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: format!(
+                                "`@glyph(\"{suggested}\")` rejects plain ASCII word spellings"
+                            ),
+                            label: format!("use `@alias(\"{suggested}\")` for word spellings"),
+                        });
+                    }
+                }
                 // `needs { … }` in a fn signature tail lands here: its
                 // names, for the solver's per-fn effect check
                 // (r[impl lina.fx.fn-needs])
@@ -3384,7 +3460,7 @@ impl<'s> Parser<'s> {
                     });
                 }
                 // r[impl lina.pact.law]
-                TokKind::Ident("check") if self.law_intro() => {
+                TokKind::Ident("check" | "✅") if self.law_intro() => {
                     self.advance();
                     let assoc: Vec<Ident> = items
                         .iter()

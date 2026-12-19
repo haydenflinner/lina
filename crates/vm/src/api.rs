@@ -2,7 +2,7 @@ use std::{any::TypeId, rc::Rc};
 
 use api::{
     AdtBinding, ApiAdt, ApiAdtKind, ApiConstant, ApiFunction, ApiMethod, ApiVariant, Intrinsic,
-    Library, NativeId, Registry,
+    Library, NameLink, NameLinkTarget, NativeId, Registry,
 };
 use compile::{BinOp, UnaryOp};
 use shared::{Fx, Literal, Ty, units::Dim};
@@ -136,6 +136,16 @@ pub struct NativeEffects {
 
 inventory::collect!(NativeEffects);
 
+/// Weak `@alias("...")` and peer `@glyph("...")` links submitted by `#[native]`/`#[lina]`
+/// items via [`inventory`], keyed by the item's full Rust path like [`NativeMeta`].
+pub struct NativeLinks {
+    pub path: &'static str,
+    pub aliases: &'static [&'static str],
+    pub glyph: Option<&'static str>,
+}
+
+inventory::collect!(NativeLinks);
+
 /// A native's field-constructor declaration, submitted via [`inventory`] and keyed by the
 /// item's full Rust path exactly like [`NativeMutates`]. Usually inferred, not written: the
 /// `#[native]`/`#[lina]` macro sees a body that is one struct literal over its params
@@ -215,6 +225,14 @@ static CTOR_BY_PATH: std::sync::LazyLock<
         .map(|c| (c.path, c))
         .collect()
 });
+static LINKS_BY_PATH: std::sync::LazyLock<
+    std::collections::HashMap<&'static str, &'static NativeLinks>,
+> = std::sync::LazyLock::new(|| {
+    inventory::iter::<NativeLinks>
+        .into_iter()
+        .map(|l| (l.path, l))
+        .collect()
+});
 
 /// Look up what `#[native]`/`#[lina]` submitted for the fn at `path` (`type_name_of_val(&f)`)
 /// and pair `arity` slots with their declared names, dropping the `skip` leading ones the arity
@@ -242,6 +260,35 @@ fn meta_for(path: &str, skip: usize, arity: usize) -> (String, Vec<String>) {
         .collect();
     let doc = meta.map(|m| m.doc.to_string()).unwrap_or_default();
     (doc, param_names)
+}
+
+fn links_entry(path: &str) -> Option<&'static NativeLinks> {
+    LINKS_BY_PATH.get(path).copied().or_else(|| {
+        let (rest, last) = path.rsplit_once("::")?;
+        let (head, _) = rest.rsplit_once("::")?;
+        let stripped = format!("{head}::{last}");
+        LINKS_BY_PATH.get(stripped.as_str()).copied()
+    })
+}
+
+fn push_native_links<C>(library: &mut Library<C>, path: &str, target: NameLinkTarget) {
+    let Some(links) = links_entry(path) else {
+        return;
+    };
+    for &alias in links.aliases {
+        library.add_name_link(NameLink {
+            spelling: alias.to_string(),
+            is_glyph: false,
+            target: target.clone(),
+        });
+    }
+    if let Some(glyph) = links.glyph {
+        library.add_name_link(NameLink {
+            spelling: glyph.to_string(),
+            is_glyph: true,
+            target,
+        });
+    }
 }
 
 /// The def-site `(file, manifest, line)` submitted for `path` -- see [`NativeSrc`].
@@ -627,6 +674,86 @@ impl<'a, 'gc> Api<'a, 'gc> {
         });
     }
 
+    /// Register a weak `@alias("...")` for a prelude/free function or constant in `module`.
+    pub fn add_alias_free(
+        &mut self,
+        module: impl Into<String>,
+        canonical: impl Into<String>,
+        alias: impl Into<String>,
+    ) {
+        let m = module.into();
+        let module = if m.is_empty() {
+            Vec::new()
+        } else {
+            m.split("::").map(String::from).collect()
+        };
+        self.library.add_name_link(NameLink {
+            spelling: alias.into(),
+            is_glyph: false,
+            target: NameLinkTarget::Free {
+                module,
+                name: canonical.into(),
+            },
+        });
+    }
+
+    /// Register a peer `@glyph("...")` for a prelude/free function or constant in `module`.
+    pub fn add_glyph_free(
+        &mut self,
+        module: impl Into<String>,
+        canonical: impl Into<String>,
+        glyph: impl Into<String>,
+    ) {
+        let m = module.into();
+        let module = if m.is_empty() {
+            Vec::new()
+        } else {
+            m.split("::").map(String::from).collect()
+        };
+        self.library.add_name_link(NameLink {
+            spelling: glyph.into(),
+            is_glyph: true,
+            target: NameLinkTarget::Free {
+                module,
+                name: canonical.into(),
+            },
+        });
+    }
+
+    /// Register a weak `@alias("...")` for a method or associated item on `recv_ty`.
+    pub fn add_alias_method(
+        &mut self,
+        recv_ty: Ty,
+        canonical: impl Into<String>,
+        alias: impl Into<String>,
+    ) {
+        self.library.add_name_link(NameLink {
+            spelling: alias.into(),
+            is_glyph: false,
+            target: NameLinkTarget::Method {
+                recv_ty,
+                name: canonical.into(),
+            },
+        });
+    }
+
+    /// Register a peer `@glyph("...")` for a method or associated item on `recv_ty`.
+    pub fn add_glyph_method(
+        &mut self,
+        recv_ty: Ty,
+        canonical: impl Into<String>,
+        glyph: impl Into<String>,
+    ) {
+        self.library.add_name_link(NameLink {
+            spelling: glyph.into(),
+            is_glyph: true,
+            target: NameLinkTarget::Method {
+                recv_ty,
+                name: canonical.into(),
+            },
+        });
+    }
+
     pub fn module<'b>(&'b mut self, path: impl Into<String>) -> ModuleApi<'b, 'a, 'gc> {
         let path: Vec<String> = path.into().split("::").map(String::from).collect();
         ModuleApi { parent: self, path }
@@ -730,6 +857,30 @@ impl<'b, 'a, 'gc> ModuleApi<'b, 'a, 'gc> {
             doc: doc.into(),
         });
     }
+
+    /// Register a weak `@alias("...")` for `canonical` in this module.
+    pub fn alias(&mut self, canonical: impl Into<String>, alias: impl Into<String>) {
+        self.parent.library.add_name_link(NameLink {
+            spelling: alias.into(),
+            is_glyph: false,
+            target: NameLinkTarget::Free {
+                module: self.path.clone(),
+                name: canonical.into(),
+            },
+        });
+    }
+
+    /// Register a peer `@glyph("...")` for `canonical` in this module.
+    pub fn glyph(&mut self, canonical: impl Into<String>, glyph: impl Into<String>) {
+        self.parent.library.add_name_link(NameLink {
+            spelling: glyph.into(),
+            is_glyph: true,
+            target: NameLinkTarget::Free {
+                module: self.path.clone(),
+                name: canonical.into(),
+            },
+        });
+    }
 }
 
 // `Marker` is a phantom tuple (e.g. `(A, B)`) that disambiguates which arity-impl matches
@@ -780,6 +931,10 @@ macro_rules! impl_into_fn {
                     ).map_err(RtErr::from)?;)*
                     self(ctx $(, $arg)*).into_native_result(ctx)
                 });
+                let link_target = NameLinkTarget::Free {
+                    module: module.clone(),
+                    name: name.clone(),
+                };
                 let id = api.library.function(ApiFunction {
                     name,
                     module,
@@ -796,6 +951,7 @@ macro_rules! impl_into_fn {
                     src,
                     call: (),
                 });
+                push_native_links(api.library, std::any::type_name_of_val(&self), link_target);
                 api.store_native(id, native);
                 id
             }
@@ -867,6 +1023,10 @@ macro_rules! impl_into_fn {
                         })
                         .collect()
                 });
+                let link_target = NameLinkTarget::Method {
+                    recv_ty: recv_ty.clone(),
+                    name: name.clone(),
+                };
                 let id = api.library.method(ApiMethod {
                     recv_ty,
                     name,
@@ -887,6 +1047,7 @@ macro_rules! impl_into_fn {
                     src,
                     call: (),
                 });
+                push_native_links(api.library, std::any::type_name_of_val(&self), link_target);
                 api.store_native(id, native);
                 id
             }
@@ -945,6 +1106,10 @@ macro_rules! impl_into_method {
                     ).map_err(RtErr::from)?;)*
                     self(ctx, recv $(, $arg)*).into_native_result(ctx)
                 });
+                let link_target = NameLinkTarget::Method {
+                    recv_ty: recv_ty.clone(),
+                    name: name.clone(),
+                };
                 let id = api.library.method(ApiMethod {
                     recv_ty,
                     name,
@@ -965,6 +1130,7 @@ macro_rules! impl_into_method {
                     src: src_for(std::any::type_name_of_val(&self)),
                     call: (),
                 });
+                push_native_links(api.library, std::any::type_name_of_val(&self), link_target);
                 api.store_native(id, native);
                 id
             }

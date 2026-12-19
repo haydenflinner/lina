@@ -6,8 +6,9 @@ use std::{
 use api::Library;
 use indexmap::IndexMap;
 use lsp_types::{
-    Contents, Diagnostic, DocumentHighlight, DocumentSymbol, Hover, InlayHint, InlayHintKind,
-    Label, Location, MarkupContent, MarkupKind, Position, Range, TextEdit, Uri, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionResponse, CompletionItem, CompletionResponse, Contents,
+    Diagnostic, DocumentHighlight, DocumentSymbol, Hover, InlayHint, InlayHintKind, Label,
+    Location, MarkupContent, MarkupKind, Position, Range, TextEdit, Uri, WorkspaceEdit,
 };
 use parse::{
     NodeId, Stmt, StmtKind, Visitor,
@@ -116,14 +117,35 @@ impl Project {
                 }
             }
         };
+        let twin_note = dec_id.and_then(|dec| {
+            let mut parts = Vec::new();
+            if let Some(glyph) = resolutions.dec_glyphs.get(&dec) {
+                parts.push(format!("{} ↔ {}", resolutions.decs[dec].name, glyph));
+            }
+            if let Some(aliases) = resolutions.dec_aliases.get(&dec)
+                && !aliases.is_empty()
+            {
+                let canon = &resolutions.decs[dec].name;
+                parts.push(
+                    aliases
+                        .iter()
+                        .map(|a| format!("{a} -> {canon}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        });
         let docs = dec_id.and_then(|dec| {
             let declared = resolutions.decs[dec].location;
             let (_, declaring) = self.files.get_index(declared.file_id)?;
             declaring.docs(declared.span)
         });
-        let value = match docs {
-            Some(docs) => format!("```mimas\n{text}\n```\n\n---\n\n{docs}"),
-            None => format!("```mimas\n{text}\n```"),
+        let value = match (docs, twin_note) {
+            (Some(docs), Some(twin)) => format!("```mimas\n{text}\n```\n\n*{twin}*\n\n---\n\n{docs}"),
+            (Some(docs), None) => format!("```mimas\n{text}\n```\n\n---\n\n{docs}"),
+            (None, Some(twin)) => format!("```mimas\n{text}\n```\n\n*{twin}*"),
+            (None, None) => format!("```mimas\n{text}\n```"),
         };
 
         Some(Hover {
@@ -133,6 +155,105 @@ impl Project {
             }),
             range: file.range(span),
         })
+    }
+
+    /// Quick-fixes for weak `@alias` references overlapping `range` (replaces
+    /// each alias with its canonical spelling). Peer `@glyph` references never
+    /// produce quick-fixes.
+    pub fn code_actions(&self, path: &Path, range: Range) -> Option<Vec<CodeActionResponse>> {
+        let resolutions = self.analysis.as_ref().ok()?;
+        let (file_idx, _, file) = self.files.get_full(path)?;
+        let req_start = file.offset(range.start)?;
+        let req_end = file.offset(range.end)?;
+        let uri = Uri::from_file_path(path).ok()?;
+        let mut actions = Vec::new();
+        for use_site in &resolutions.alias_uses {
+            if use_site.location.file_id() != file_idx || use_site.location.span().is_synthetic() {
+                continue;
+            }
+            let span = use_site.location.span();
+            if span.end() < req_start || span.start() > req_end {
+                continue;
+            }
+            let Some(edit_range) = file.range(span) else {
+                continue;
+            };
+            let mut changes = HashMap::new();
+            changes.insert(
+                uri.clone(),
+                vec![TextEdit {
+                    range: edit_range,
+                    new_text: use_site.canonical.clone(),
+                }],
+            );
+            actions.push(CodeActionResponse::CodeAction(CodeAction {
+                title: format!(
+                    "Replace alias `{}` with `{}`",
+                    use_site.alias, use_site.canonical
+                ),
+                kind: Some(CodeActionKind::QuickFix),
+                diagnostics: None,
+                is_preferred: Some(true),
+                disabled: None,
+                edit: Some(WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
+                }),
+                command: None,
+                data: None,
+                tags: None,
+            }));
+        }
+        Some(actions)
+    }
+
+    /// Completion items at `position`. Weak `@alias` names stay hidden unless
+    /// the typed prefix matches them (then rendered as `alias -> canonical`);
+    /// peer `@glyph` spellings are surfaced alongside canonical items.
+    pub fn completions(&self, path: &Path, position: Position) -> Option<CompletionResponse> {
+        let resolutions = self.analysis.as_ref().ok()?;
+        let file = self.files.get(path)?;
+        let offset = file.offset(position)?;
+        let prefix = file.text[..offset]
+            .rsplit(|c: char| !c.is_alphanumeric() && c != '_' && !parse::lex::is_symbol_ident(c))
+            .next()
+            .unwrap_or("");
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (_, dec) in resolutions.decs.iter() {
+            if matches!(dec.kind, ResolvedDeclKind::Item { .. } | ResolvedDeclKind::Constant(_))
+                && !dec.name.starts_with("__")
+                && seen.insert(dec.name.clone())
+                && (prefix.is_empty() || dec.name.starts_with(prefix))
+            {
+                items.push(CompletionItem {
+                    label: dec.name.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        for link in resolutions.name_links.values() {
+            if link.is_glyph {
+                let label = link.spelling.clone();
+                if seen.insert(label.clone()) && (prefix.is_empty() || label.starts_with(prefix)) {
+                    items.push(CompletionItem {
+                        label,
+                        detail: Some(format!("{} ↔ {}", link.canonical, link.spelling)),
+                        ..Default::default()
+                    });
+                }
+            } else if !prefix.is_empty() && link.spelling.starts_with(prefix) {
+                let label = link.spelling.clone();
+                if seen.insert(label.clone()) {
+                    items.push(CompletionItem {
+                        label,
+                        detail: Some(format!("{} -> {}", link.spelling, link.canonical)),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        Some(CompletionResponse::CompletionItemList(items))
     }
 
     /// Where the name at `position` was declared.

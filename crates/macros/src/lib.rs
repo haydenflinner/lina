@@ -49,6 +49,10 @@ pub fn native(_attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(ctor) => ctor,
         Err(e) => return e.to_compile_error().into(),
     };
+    let links = match links_submission(&input.sig.ident, &mut input.attrs) {
+        Ok(links) => links,
+        Err(e) => return e.to_compile_error().into(),
+    };
     match convert::expand_conversion(&mut input) {
         Ok((_, mutating)) => {
             // `submit!` expands to an unnamed const, which an `impl` block rejects -- the meta
@@ -66,6 +70,9 @@ pub fn native(_attr: TokenStream, item: TokenStream) -> TokenStream {
             );
             if let Some(meta) = meta {
                 input.block.stmts.insert(0, meta);
+            }
+            if let Some(links) = links {
+                input.block.stmts.insert(0, links);
             }
             let mutates = mutates_submissions(&input.sig.ident, &mutating);
             TokenStream::from(quote!(#input #src #mutates #effects #ctor))
@@ -141,6 +148,7 @@ fn expand_lina(attr: TokenStream, item: TokenStream) -> Result<TokenStream2, syn
                 &function.sig,
                 &function.block,
             )?;
+            let links = links_submission(&function.sig.ident, &mut function.attrs)?;
             let (_, mutating) = convert::expand_conversion(&mut function)?;
             let params = param_names(&function.sig);
             let grades = grades(&mut function.attrs, &params)?;
@@ -152,6 +160,9 @@ fn expand_lina(attr: TokenStream, item: TokenStream) -> Result<TokenStream2, syn
             );
             if let Some(meta) = meta {
                 function.block.stmts.insert(0, meta);
+            }
+            if let Some(links) = links {
+                function.block.stmts.insert(0, links);
             }
             let mutates = mutates_submissions(&function.sig.ident, &mutating);
             let registration = register::fn_registration(&function.sig.ident, module.as_deref());
@@ -282,6 +293,69 @@ pub(crate) fn grades(
     }
     *attrs = kept;
     Ok((consumes, must_use))
+}
+
+/// Drain `#[alias("...")]` and `#[glyph("...")]` helper attributes and emit
+/// a `vm::api::NativeLinks` submission statement suitable for insertion inside
+/// the fn body (works in both free fns and `impl` blocks).
+pub(crate) fn links_submission(
+    fn_ident: &Ident,
+    attrs: &mut Vec<syn::Attribute>,
+) -> Result<Option<syn::Stmt>, syn::Error> {
+    let mut aliases: Vec<String> = Vec::new();
+    let mut glyph: Option<String> = None;
+    let mut kept = Vec::with_capacity(attrs.len());
+    for attr in std::mem::take(attrs) {
+        if attr.path().is_ident("alias") {
+            let lit: syn::LitStr = attr.parse_args()?;
+            let val = lit.value();
+            if val.trim().is_empty() {
+                return Err(syn::Error::new_spanned(
+                    lit,
+                    "`#[alias]` takes a non-empty name string",
+                ));
+            }
+            aliases.push(val);
+        } else if attr.path().is_ident("glyph") {
+            let lit: syn::LitStr = attr.parse_args()?;
+            let val = lit.value();
+            if glyph.is_some() {
+                return Err(syn::Error::new_spanned(
+                    lit,
+                    "duplicate `#[glyph]` -- each item allows at most one peer glyph",
+                ));
+            }
+            let norm: String = val.chars().filter(|&c| c != '\u{FE0F}').collect();
+            if norm.is_empty() || norm.chars().any(char::is_whitespace) || norm.is_ascii() {
+                return Err(syn::Error::new_spanned(
+                    lit,
+                    "`#[glyph]` rejects plain ASCII spellings -- use `#[alias(\"...\")]` instead",
+                ));
+            }
+            glyph = Some(val);
+        } else {
+            kept.push(attr);
+        }
+    }
+    *attrs = kept;
+    if aliases.is_empty() && glyph.is_none() {
+        return Ok(None);
+    }
+    let vm = vm_path();
+    let name = fn_ident.to_string();
+    let glyph_tok = match glyph {
+        Some(g) => quote!(::std::option::Option::Some(#g)),
+        None => quote!(::std::option::Option::None),
+    };
+    Ok(Some(parse_quote! {
+        #vm::inventory::submit! {
+            #vm::api::NativeLinks {
+                path: ::std::concat!(::std::module_path!(), "::", #name),
+                aliases: &[#(#aliases),*],
+                glyph: #glyph_tok,
+            }
+        }
+    }))
 }
 
 fn meta_submission(

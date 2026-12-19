@@ -208,6 +208,14 @@ pub struct Resolutions {
     pub region_blocks: rustc_hash::FxHashSet<NodeId>,
     pub root: ResolvedModule,
     pub sources: FxHashMap<FileId, NamedSource<Arc<str>>>,
+    /// Compiler-native `@alias`/`@glyph` links resolved during solving.
+    pub name_links: FxHashMap<(crate::LinkScope, String), crate::NameAlias>,
+    /// Canonical `DecId` -> peer `@glyph` spelling (for LSP hover pairing).
+    pub dec_glyphs: FxHashMap<DecId, String>,
+    /// Canonical `DecId` -> weak `@alias` spellings.
+    pub dec_aliases: FxHashMap<DecId, Vec<String>>,
+    /// Recorded weak `@alias` use sites (for LSP quick-fix and `lina fmt --fix`).
+    pub alias_uses: Vec<crate::AliasUse>,
 }
 
 /// A solved `a <op> b` → method call: `dec` is the `fn` inside the operand's
@@ -966,6 +974,10 @@ impl From<Solver> for Resolutions {
                 .collect(),
             root,
             sources: solver.sources,
+            name_links: solver.name_links,
+            dec_glyphs: solver.dec_glyphs,
+            dec_aliases: solver.dec_aliases,
+            alias_uses: solver.alias_uses,
         }
     }
 }

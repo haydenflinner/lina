@@ -86,10 +86,12 @@ const MAX_ALIGN_COL: usize = 80;
 const MAX_ALIGN_PAD: usize = 32;
 
 /// `mimas fmt` entry point: files/dirs to rewrite, or `-`/nothing for
-/// stdin → stdout.
-pub fn run(paths: &[PathBuf], check: bool, json: bool) -> i32 {
+/// stdin → stdout. When `fix` is true, weak `@alias` spellings are rewritten
+/// to their canonical names before formatting; peer `@glyph` spellings are
+/// left untouched.
+pub fn run(paths: &[PathBuf], check: bool, fix: bool, json: bool) -> i32 {
     if paths.is_empty() || paths.iter().any(|p| p.as_os_str() == "-") {
-        return run_stdio(check, json);
+        return run_stdio(check, fix, json);
     }
     let mut files = vec![];
     let mut errors = Vec::new();
@@ -113,7 +115,13 @@ pub fn run(paths: &[PathBuf], check: bool, json: bool) -> i32 {
                 continue;
             }
         };
-        match format_source(&src, &file.to_string_lossy()) {
+        let file_name = file.to_string_lossy();
+        let fixed = if fix {
+            rewrite_aliases(&src, &file_name)
+        } else {
+            src.clone()
+        };
+        match format_source(&fixed, &file_name) {
             Err(_) => {
                 fail(format!("fmt: {}: skipped (doesn't parse)", file.display()));
             }
@@ -184,12 +192,19 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>, fail: &mut impl FnMut(String))
 }
 
 /// stdin → stdout, for editor integration.
-fn run_stdio(check: bool, json: bool) -> i32 {
+fn run_stdio(check: bool, fix: bool, json: bool) -> i32 {
     let mut src = String::new();
     let formatted = std::io::stdin()
         .read_to_string(&mut src)
         .map_err(|_| "fmt: could not read stdin")
-        .and_then(|_| format_source(&src, "<stdin>").map_err(|_| "fmt: stdin doesn't parse"));
+        .and_then(|_| {
+            let input = if fix {
+                rewrite_aliases(&src, "<stdin>")
+            } else {
+                src.clone()
+            };
+            format_source(&input, "<stdin>").map_err(|_| "fmt: stdin doesn't parse")
+        });
     if json {
         let changed = formatted.as_ref().is_ok_and(|out| out != &src);
         let errors: Vec<_> = formatted.as_ref().err().into_iter().collect();
@@ -218,6 +233,38 @@ fn run_stdio(check: bool, json: bool) -> i32 {
             2
         }
     }
+}
+
+/// Rewrite weak `@alias` references recorded by the solver to their canonical
+/// names. Peer `@glyph` uses are never recorded in `alias_uses` and are never
+/// rewritten.
+fn rewrite_aliases(src: &str, file_name: &str) -> String {
+    let lib = vm::Vm::new().install_library(library::std);
+    let loaded = solve::load_files([(file_name, src)], &lib);
+    if !loaded.errors.is_empty() || loaded.solver.alias_uses.is_empty() {
+        return src.to_string();
+    }
+    let mut edits: Vec<(usize, usize, &str)> = loaded
+        .solver
+        .alias_uses
+        .iter()
+        .filter(|u| !u.location.span().is_synthetic())
+        .map(|u| (u.location.span.start, u.location.span.end, u.canonical.as_str()))
+        .collect();
+    edits.sort_by_key(|(start, end, _)| std::cmp::Reverse((*start, *end)));
+    let mut out = src.to_string();
+    let mut last_start = usize::MAX;
+    for (start, end, canonical) in edits {
+        if end > last_start || end > out.len() || start > end {
+            continue;
+        }
+        if !out.is_char_boundary(start) || !out.is_char_boundary(end) {
+            continue;
+        }
+        out.replace_range(start..end, canonical);
+        last_start = start;
+    }
+    out
 }
 
 /// Format one source to canonical text. `Err(n)` when the source has `n`

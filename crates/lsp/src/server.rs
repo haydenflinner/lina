@@ -6,13 +6,14 @@ use std::{
 use api::Library;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::{
-    DefinitionParams, DefinitionRequest, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DocumentHighlight, DocumentHighlightParams,
-    DocumentHighlightRequest, DocumentSymbol, DocumentSymbolParams, DocumentSymbolRequest, Hover,
-    HoverParams, HoverRequest, InlayHint, InlayHintParams, InlayHintRequest, Location,
-    LspNotificationMethod, PrepareRenameParams, PrepareRenameRequest, PublishDiagnosticsParams,
-    Range, ReferenceParams, ReferencesRequest, RenameParams, RenameRequest,
-    TextDocumentContentChangeEvent, Uri, WorkspaceEdit,
+    CodeActionParams, CodeActionRequest, CodeActionResponse, CompletionParams, CompletionRequest,
+    CompletionResponse, DefinitionParams, DefinitionRequest, DidChangeTextDocumentParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentHighlight,
+    DocumentHighlightParams, DocumentHighlightRequest, DocumentSymbol, DocumentSymbolParams,
+    DocumentSymbolRequest, Hover, HoverParams, HoverRequest, InlayHint, InlayHintParams,
+    InlayHintRequest, Location, LspNotificationMethod, PrepareRenameParams, PrepareRenameRequest,
+    PublishDiagnosticsParams, Range, ReferenceParams, ReferencesRequest, RenameParams,
+    RenameRequest, TextDocumentContentChangeEvent, Uri, WorkspaceEdit,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -68,6 +69,8 @@ impl<'a> Server<'a> {
         self.on::<InlayHintRequest, _>(&mut req, Self::inlay_hints)?;
         self.on::<PrepareRenameRequest, _>(&mut req, Self::prepare_rename)?;
         self.on_fallible::<RenameRequest, _>(&mut req, Self::rename)?;
+        self.on::<CodeActionRequest, _>(&mut req, Self::code_actions)?;
+        self.on::<CompletionRequest, _>(&mut req, Self::completions)?;
 
         // anything still here is a method we never advertised
         if let Some(req) = req {
@@ -191,6 +194,17 @@ impl<'a> Server<'a> {
     fn inlay_hints(&self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
         let path = params.text_document.uri.to_file_path().ok()?;
         self.project(&path)?.inlay_hints(&path, params.range)
+    }
+
+    fn code_actions(&self, params: CodeActionParams) -> Option<Vec<CodeActionResponse>> {
+        let path = params.text_document.uri.to_file_path().ok()?;
+        self.project(&path)?.code_actions(&path, params.range)
+    }
+
+    fn completions(&self, params: CompletionParams) -> Option<CompletionResponse> {
+        let position = params.text_document_position_params;
+        let path = position.text_document.uri.to_file_path().ok()?;
+        self.project(&path)?.completions(&path, position.position)
     }
 
     fn highlights(&self, params: DocumentHighlightParams) -> Option<Vec<DocumentHighlight>> {

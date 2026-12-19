@@ -1193,7 +1193,7 @@ impl Solve for Access {
                         .unwrap_or(primary)
                 }
             });
-            let field = assoc_field
+            let direct_field = assoc_field
                 .or_else(|| {
                     if adt.flags.contains(AdtFlags::IS_MODULE) {
                         adt.as_struct().fields.get(&right.lexeme)
@@ -1201,14 +1201,43 @@ impl Solve for Access {
                         None
                     }
                 })
-                .cloned()
-                .ok_or_else(|| {
-                    Error::from(FieldNotFound {
-                        src: solver.src(right.location()),
-                        at: right.location().into(),
-                        field_name: right.lexeme.clone(),
-                    })
-                })?;
+                .or_else(|| Solver::impl_vs16(&adt.impls, &right.lexeme).map(|(_, f)| f))
+                .or_else(|| {
+                    if adt.flags.contains(AdtFlags::IS_MODULE) {
+                        Solver::field_vs16(&adt.as_struct().fields.0, &right.lexeme).map(|(_, f)| f)
+                    } else {
+                        None
+                    }
+                })
+                .cloned();
+            let field = match direct_field {
+                Some(f) => f,
+                None => {
+                    let link = solver
+                        .lookup_name_link(crate::LinkScope::Free(aid), &right.lexeme)
+                        .or_else(|| solver.lookup_name_link(crate::LinkScope::Type(aid), &right.lexeme))
+                        .cloned();
+                    if let Some(link) = link
+                        && let Some(dec) = link.target
+                    {
+                        if !link.is_glyph {
+                            solver.note_alias_use(right.location(), &right.lexeme, &link.canonical);
+                        }
+                        Field {
+                            ty: Ty::Vid(solver.decs[dec].vid),
+                            constant: true,
+                            declaration_location: link.location,
+                            dec,
+                        }
+                    } else {
+                        Err(Error::from(FieldNotFound {
+                            src: solver.src(right.location()),
+                            at: right.location().into(),
+                            field_name: right.lexeme.clone(),
+                        }))?
+                    }
+                }
+            };
 
             // a path that stops on a module hasn't named a value yet
             if solver.non_value != Some(id)
@@ -3052,9 +3081,24 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                     None => return Ok(None),
                 },
             };
-            let Some(field) =
-                pick_method_overload(solver, aid, &ident.lexeme, &lhs, ident.location)?
-            else {
+            let mut resolved_name = ident.lexeme.clone();
+            let mut field =
+                pick_method_overload(solver, aid, &resolved_name, &lhs, ident.location)?;
+            if field.is_none()
+                && let Some((matched, _)) =
+                    Solver::impl_vs16(&solver.adts[aid].impls, &ident.lexeme)
+            {
+                resolved_name = matched.clone();
+                field = pick_method_overload(solver, aid, &resolved_name, &lhs, ident.location)?;
+            }
+            if field.is_none()
+                && let Some((canonical, _)) =
+                    solver.resolve_method_link(aid, &ident.lexeme, ident.location)
+            {
+                resolved_name = canonical;
+                field = pick_method_overload(solver, aid, &resolved_name, &lhs, ident.location)?;
+            }
+            let Some(field) = field else {
                 return Ok(None);
             };
             let dec = field.dec;
@@ -3062,13 +3106,13 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             solver.node_decs.insert(call.left.id(), dec);
             // `push`/`pop`/`extend` on a `[T; n]` -- the type pins the length,
             // so length-changing methods are rejected outright
-            if crate::lens::LEN_MUTATING.contains(&ident.lexeme.as_str())
+            if crate::lens::LEN_MUTATING.contains(&resolved_name.as_str())
                 && let Ty::Array(_, Len::Const(n)) = lhs
             {
                 Err(crate::errors::SizedArrayMutation {
                     src: solver.src(ident.location),
                     at: ident.location.into(),
-                    method: ident.lexeme.clone(),
+                    method: resolved_name.clone(),
                     ty: format!("[_; {n}]"),
                 })?
             }
@@ -3089,7 +3133,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 // `v.mul(2.0)` beside `fn mul(this, o: V)` and `fn mul(this, k: float)`:
                 // the call picks the overload its one argument fits, the same
                 // choice `v * 2.0` makes (r[impl lina.op.overload])
-                pick_source_overload(solver, aid, &ident.lexeme, &recv_args, call, dec, Some(ty), None)?
+                pick_source_overload(solver, aid, &resolved_name, &recv_args, call, dec, Some(ty), None)?
             } else {
                 // a method stored on a generic adt holds `Ty::Param`s; defer specialization
                 // of the primary into `pick_source_overload` when overloads exist so a
@@ -3097,7 +3141,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 pick_source_overload(
                     solver,
                     aid,
-                    &ident.lexeme,
+                    &resolved_name,
                     &recv_args,
                     call,
                     dec,
@@ -5243,14 +5287,16 @@ impl Solve for Ident {
         }
         let ty = self.query(solver)?;
         let resolved = solver.ribs.resolve_with_closures(self);
-        // a unit constant (`kWh` reads as `1kWh`) resolved through `resolve_name`'s
-        // fallback, not the ribs -- it counts as bound so the use site links its dec
-        let resolved = resolved.or_else(|| {
-            solver
-                .unit_consts
-                .get(&self.lexeme)
-                .map(|&(dec, _)| (dec, Vec::new()))
-        });
+        // a unit constant (`kWh` reads as `1kWh`) or `@alias`/`@glyph` link resolved through
+        // `resolve_name`'s fallback, not the ribs -- it counts as bound so the use site links its dec
+        let resolved = resolved
+            .or_else(|| {
+                solver
+                    .unit_consts
+                    .get(&self.lexeme)
+                    .map(|&(dec, _)| (dec, Vec::new()))
+            })
+            .or_else(|| solver.node_decs.get(&self.id).map(|&dec| (dec, Vec::new())));
         let bound = resolved.is_some();
 
         let ty = if let Some((dec_id, ref crossed)) = resolved

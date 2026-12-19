@@ -132,8 +132,12 @@ impl<'a> HoistCtx<'a> {
 
         match &self.target {
             HoistTarget::Scope => {
+                let scope = crate::LinkScope::Free(self.solver.ribs.current_module());
                 self.solver
                     .declare_item(ident, ty.clone(), self.node_id, constant, self.vis)?;
+                if let Some(dec) = self.solver.ribs.module_lookup(ident) {
+                    record_attr_links(self.solver, scope, &ident.lexeme, dec, &self.attrs)?;
+                }
             }
             HoistTarget::Adt(adt) => {
                 let kind = if constant {
@@ -249,6 +253,13 @@ impl<'a> HoistCtx<'a> {
                 if let Some(p) = self.solver.hoisting_pact {
                     self.solver.member_pact.insert(dec, p);
                 }
+                record_attr_links(
+                    self.solver,
+                    crate::LinkScope::Type(*adt),
+                    &ident.lexeme,
+                    dec,
+                    &self.attrs,
+                )?;
                 let field = Field::new_constant(ty.clone(), self.location, dec);
                 if overload {
                     self.solver.adts[adt]
@@ -663,8 +674,8 @@ impl HoistPlain for Impl {
                     };
                     let ty = ctx.solver.graft_pact_fn(&header, &target_ty);
                     let dec = ctx.solver.pact_members[&(pid, name.clone())];
-                    // the name is taken (an inherent member or another pact's): the
-                    // default lands under `name@Pact` (C3) r[impl lina.pact.member-key]
+                    // the name is taken (an inherent member, an inherent `@alias`/`@glyph`,
+                    // or another pact's): the default lands under `name@Pact` (C3) r[impl lina.pact.member-key]
                     let key = match ctx.solver.adts[adt].impls.get(&name) {
                         Some(existing) => {
                             if let Some(&t) = ctx.solver.member_pact.get(&existing.dec) {
@@ -675,6 +686,13 @@ impl HoistPlain for Impl {
                                     }
                                 }
                             }
+                            format!("{name}@{}", ctx.solver.pacts[pid].name)
+                        }
+                        None if ctx
+                            .solver
+                            .lookup_name_link(crate::LinkScope::Type(adt), &name)
+                            .is_some() =>
+                        {
                             format!("{name}@{}", ctx.solver.pacts[pid].name)
                         }
                         None => name,
@@ -1114,6 +1132,43 @@ impl Hoist for Const {
         }
         Ok(())
     }
+}
+
+/// Register trailing `@alias("...")` and `@glyph("...")` attributes from a
+/// hoisted declaration directly against its canonical `DecId` (zero wrappers).
+fn record_attr_links(
+    solver: &mut Solver,
+    scope: crate::LinkScope,
+    canonical: &str,
+    dec: crate::components::DecId,
+    attrs: &[Attribute],
+) -> Result<()> {
+    for attr in attrs {
+        match attr.name.lexeme.as_str() {
+            "alias" if attr.args.len() == 1 && !attr.args[0].trim().is_empty() => {
+                solver.register_name_link(
+                    scope,
+                    attr.args[0].clone(),
+                    canonical.to_string(),
+                    Some(dec),
+                    false,
+                    attr.name.location,
+                )?;
+            }
+            "glyph" if attr.args.len() == 1 => {
+                solver.register_name_link(
+                    scope,
+                    attr.args[0].clone(),
+                    canonical.to_string(),
+                    Some(dec),
+                    true,
+                    attr.name.location,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// One hoisted user function's consumption contract, read from its item's

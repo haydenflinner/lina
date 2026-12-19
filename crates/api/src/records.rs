@@ -173,6 +173,27 @@ pub struct ApiConstant {
     pub doc: String,
 }
 
+/// Target of a compiler-native `@alias("...")` or `@glyph("...")` link.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NameLinkTarget {
+    /// Free function or constant inside `module` (empty = prelude/top-level).
+    Free { module: Vec<String>, name: String },
+    /// Method or associated item on `recv_ty`.
+    Method { recv_ty: Ty, name: String },
+}
+
+/// One registered weak `@alias("...")` or peer `@glyph("...")` pointing
+/// directly at a canonical library declaration (zero wrapper functions).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NameLink {
+    /// Alternate spelling (VS-16 preserved for display; normalized on lookup).
+    pub spelling: String,
+    /// `true` for peer `@glyph("...")`; `false` for weak directional `@alias("...")`.
+    pub is_glyph: bool,
+    /// Canonical target in the library.
+    pub target: NameLinkTarget,
+}
+
 pub enum ApiEntry<C> {
     Function(ApiFunction<C>),
     Method(ApiMethod<C>),

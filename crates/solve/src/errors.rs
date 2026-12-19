@@ -1788,6 +1788,21 @@ pub struct UnusedBinding {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("`{alias}` is a weak alias for `{canonical}`")]
+#[diagnostic(
+    severity(Warning),
+    help("replace `{alias}` with `{canonical}` (run `lina fmt --fix` or apply the quick-fix)")
+)]
+pub struct AliasUsed {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("prefer `{canonical}` over alias `{alias}`")]
+    pub at: SourceSpan,
+    pub alias: String,
+    pub canonical: String,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("`{n}` is past 2^53, so as a `float` it loses its last digits")]
 #[diagnostic(severity(Warning), help("write it as a float (`{n}.0`) if the rounding is fine, or keep it in an `int` slot"))]
 pub struct LossyFloatLiteral {

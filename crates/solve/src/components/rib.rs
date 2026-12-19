@@ -156,6 +156,28 @@ impl Ribs {
         None
     }
 
+    /// VS-16-normalized fallback resolution so `let 🗜 = 1; 🗜️` and
+    /// `let 🗜️ = 1; 🗜` resolve to the same local/module binding and shadow
+    /// any `@glyph` or `@alias`. Zero cost on ASCII identifiers.
+    pub(crate) fn resolve_vs16(&self, ident: &Ident) -> Option<DecId> {
+        if ident.lexeme.is_ascii() {
+            return None;
+        }
+        let target = parse::lex::normalize_vs16(&ident.lexeme);
+        let mut crossed_fn = false;
+        for rib in self.inner.iter().rev() {
+            if (rib.kind.visible_across_functions() || !crossed_fn)
+                && let Some(binding) = rib.get_vs16(&target)
+            {
+                return Some(binding);
+            }
+            if matches!(rib.kind, RibKind::Function) {
+                crossed_fn = true;
+            }
+        }
+        None
+    }
+
     /// Like [`resolve`], but passes over every binding `skip` refuses: a `::`
     /// path's head looks past `let`s to modules and types.
     pub(crate) fn resolve_skipping(&self, ident: &Ident, skip: impl Fn(DecId) -> bool) -> Option<DecId> {
@@ -398,7 +420,7 @@ impl Rib {
             .copied()
     }
 
-    fn get(&self, ident: &Ident) -> Option<DecId> {
+    pub(crate) fn get(&self, ident: &Ident) -> Option<DecId> {
         // `kit_a::rect`: a region-qualified name reaches that region's item
         // r[impl lina.region.qualified]
         if matches!(self.kind, RibKind::Module(_))
@@ -455,6 +477,15 @@ impl Rib {
             return Self::reading_order(&all, ident.location);
         }
         self.table.get(&ident.lexeme).copied()
+    }
+
+    fn get_vs16(&self, target: &str) -> Option<DecId> {
+        for (name, &dec) in &self.table {
+            if !name.is_ascii() && parse::lex::normalize_vs16(name) == target {
+                return Some(dec);
+            }
+        }
+        None
     }
 }
 

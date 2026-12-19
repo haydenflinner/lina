@@ -1307,18 +1307,38 @@ pub fn is_symbol_ident(c: char) -> bool {
     }
     matches!(
         c as u32,
-        0x2190..=0x21FF        // arrows: ↑ ↗ ⇤ ⇥
+        0x2139                 // information source: ℹ / ℹ️
+            | 0x2190..=0x21FF  // arrows: ↑ ↗ ⇤ ⇥
             | 0x2300..=0x236F  // misc technical: ⌂ ⏮ ⏭ (below the APL run)
             | 0x2380..=0x23FF  // misc technical, above it
             | 0x25A0..=0x25FF  // geometric shapes: ● ◆ ▲
-            | 0x2600..=0x27BF  // misc symbols + dingbats: ☀ ☾ ★ ➕ ➖
+            | 0x2600..=0x27BF  // misc symbols + dingbats: ☀ ☾ ★ ➕ ➖ ✅
             | 0x27F0..=0x27FF  // supplemental arrows-A: ⟲ ⟳
             | 0x2900..=0x297F  // supplemental arrows-B: ⤡ ⤢ (the moves' transpose)
             | 0x2B00..=0x2BFF  // misc symbols and arrows: ⬤ ⬆ ⬇
-            | 0x1F000..=0x1FAFF // emoji: 🌞 🌙 😀
+            | 0x1F000..=0x1FAFF // emoji: 🌞 🌙 😀 🏃‍➡️
             | 0xFE0F           // variation selector-16
             | 0x200D           // zero-width joiner
     )
+}
+
+/// Strip optional Unicode variation selector-16 (`U+FE0F`) so emoji spellings
+/// with and without presentation selector match identically (e.g. `🗜`/`🗜️`,
+/// `👁`/`👁️`, `ℹ`/`ℹ️`, `🏃‍➡`/`🏃‍➡️`). Preserves ZWJ (`U+200D`) so `🏃‍➡️`
+/// remains strictly distinct from `🏃`.
+pub fn normalize_vs16(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('\u{FE0F}') {
+        std::borrow::Cow::Owned(s.chars().filter(|&c| c != '\u{FE0F}').collect())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+/// Return `true` when `s` is a valid `@glyph("...")` spelling: non-empty,
+/// without whitespace, and not pure ASCII (emoji, Greek, or math symbol).
+pub fn is_glyph_spelling(s: &str) -> bool {
+    let norm = normalize_vs16(s);
+    !norm.is_empty() && !norm.chars().any(char::is_whitespace) && !norm.is_ascii()
 }
 
 /// The comment family a `//` or `/*` opener belongs to. `///` and

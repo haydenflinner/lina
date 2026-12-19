@@ -134,7 +134,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
                 json,
             ),
         },
-        Some(Commands::Fmt { check, paths }) => fmt::run(&paths, check, json),
+        Some(Commands::Fmt { check, fix, paths }) => fmt::run(&paths, check, fix, json),
         Some(Commands::Hash { path, scoped, deps }) => hash(path, scoped || deps, deps, json),
         Some(Commands::Link { addr, blobs }) => link(&addr, blobs, json),
         Some(Commands::Cpp { path }) => cpp_dump(&path, json),

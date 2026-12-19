@@ -5,9 +5,9 @@ mod source_file;
 
 use lsp_server::Connection;
 use lsp_types::{
-    DefinitionProvider, DocumentHighlightProvider, DocumentSymbolProvider, HoverProvider,
-    InlayHintProvider, ReferencesProvider, RenameOptions, RenameProvider, ServerCapabilities,
-    TextDocumentSync, TextDocumentSyncKind,
+    CodeActionProvider, CompletionOptions, DefinitionProvider, DocumentHighlightProvider,
+    DocumentSymbolProvider, HoverProvider, InlayHintProvider, ReferencesProvider, RenameOptions,
+    RenameProvider, ServerCapabilities, TextDocumentSync, TextDocumentSyncKind,
 };
 use server::Server;
 
@@ -21,6 +21,8 @@ fn main() -> anyhow::Result<()> {
         references_provider: Some(ReferencesProvider::Bool(true)),
         document_highlight_provider: Some(DocumentHighlightProvider::Bool(true)),
         inlay_hint_provider: Some(InlayHintProvider::Bool(true)),
+        code_action_provider: Some(CodeActionProvider::Bool(true)),
+        completion_provider: Some(CompletionOptions::default()),
         rename_provider: Some(RenameProvider::RenameOptions(RenameOptions {
             prepare_provider: Some(true),
             ..Default::default()

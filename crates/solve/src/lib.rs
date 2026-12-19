@@ -88,6 +88,7 @@ mod tests {
     mod capillary_persist;
 
     mod reduce_exprs;
+    mod solve_alias_glyph;
     mod solve_atoms;
     mod solve_audit;
     mod solve_contracts;

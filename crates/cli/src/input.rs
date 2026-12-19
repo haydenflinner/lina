@@ -185,6 +185,11 @@ pub enum Commands {
         #[clap(long)]
         check: bool,
 
+        /// Rewrite weak `@alias` spellings to their canonical names.
+        /// Peer `@glyph` spellings are never rewritten.
+        #[clap(long)]
+        fix: bool,
+
         /// Files or directories to format. Directories walk recursively
         /// for `.lina`. No paths (or `-`) reads stdin.
         #[clap(parse(from_os_str))]

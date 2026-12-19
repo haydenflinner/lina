@@ -833,10 +833,23 @@ fn mentions(source: &str, name: &str) -> bool {
 /// renaming a recursive fn still changes its hash (a known limit until
 /// scope-aware renaming lands; see the content-addressing roadmap).
 pub fn canonical(source: &str) -> Option<String> {
+    canonical_with_links(source, &|_| None)
+}
+
+/// Like [`canonical`], additionally normalizing `@glyph` (and optional `@alias`)
+/// spellings via `canonical_of` so word vs glyph calls produce identical
+/// Capillary hashes. Always normalizes VS-16 (`U+FE0F`) and statement-leading
+/// `✅` to `check`.
+pub fn canonical_with_links<'a>(
+    source: &str,
+    canonical_of: &dyn Fn(&str) -> Option<&'a str>,
+) -> Option<String> {
     let mut out = String::new();
     let mut lexer = parse::lex::Lexer::new(source, 0, "canonical".into());
     let mut name_erased = false;
     let mut after_fn = false;
+    let mut prev_end: usize = 0;
+    let mut at_stmt_start = true;
     for tok in &mut lexer {
         if matches!(tok.kind, parse::lex::TokKind::Invalid(_)) {
             return None;
@@ -844,6 +857,12 @@ pub fn canonical(source: &str) -> Option<String> {
         if tok.kind.is_comment() {
             continue;
         }
+        let tok_start = tok.location.span().start().min(source.len());
+        let tok_end = tok.location.span().end().min(source.len());
+        if tok_start > prev_end && source[prev_end..tok_start].contains('\n') {
+            at_stmt_start = true;
+        }
+        prev_end = tok_end;
         if !out.is_empty() {
             out.push(' ');
         }
@@ -856,15 +875,42 @@ pub fn canonical(source: &str) -> Option<String> {
                 out.push('_');
                 name_erased = true;
             }
+            parse::lex::TokKind::Ident("✅") if at_stmt_start => {
+                out.push_str("check");
+            }
+            parse::lex::TokKind::Ident(s) => {
+                let norm = parse::lex::normalize_vs16(s);
+                if let Some(canon) = canonical_of(norm.as_ref()).or_else(|| canonical_of(s)) {
+                    out.push_str(canon);
+                } else {
+                    out.push_str(norm.as_ref());
+                }
+            }
             kind => out.push_str(&kind.to_string()),
         }
         after_fn = matches!(tok.kind, parse::lex::TokKind::Fn);
+        at_stmt_start = matches!(
+            tok.kind,
+            parse::lex::TokKind::SemiColon
+                | parse::lex::TokKind::LeftBrace
+                | parse::lex::TokKind::RightBrace
+        );
     }
     // an unterminated string/comment lexes as a token but records an error
     if !lexer.take_errors().is_empty() {
         return None;
     }
     Some(out)
+}
+
+/// Content hash of an item with `@glyph`/`@alias` spellings mapped to canonical
+/// names via `canonical_of`.
+pub fn hash_item_with_links<'a>(
+    source: &str,
+    canonical_of: &dyn Fn(&str) -> Option<&'a str>,
+) -> String {
+    let canonical = canonical_with_links(source, canonical_of).unwrap_or_else(|| source.to_string());
+    blake3::hash(canonical.as_bytes()).to_hex().to_string()
 }
 
 /// Canonical text of a float token: `Float(1.0)` Displays as `1`, colliding
@@ -1159,6 +1205,29 @@ fn calls_it() -> int { square(3) }
         assert_eq!(
             hash_item("fn f() { 1.0 }\n"),
             hash_item("fn f() { 1.00 }\n")
+        );
+    }
+
+    #[test]
+    fn canonical_hash_vs16_check_and_glyph_links() {
+        assert_eq!(hash_item("check 1 + 1 == 2\n"), hash_item("✅ 1 + 1 == 2\n"));
+        assert_eq!(
+            hash_item("fn f(xs: [int]) { xs.🗜️(0, +) }\n"),
+            hash_item("fn f(xs: [int]) { xs.🗜(0, +) }\n")
+        );
+        let map = |s: &str| match s {
+            "🏃‍➡" => Some("running"),
+            "🏃" => Some("running_back"),
+            "🗜" => Some("collapse"),
+            _ => None,
+        };
+        assert_eq!(
+            hash_item_with_links("fn f(xs: [int]) { xs.running(+) }\n", &map),
+            hash_item_with_links("fn f(xs: [int]) { xs.🏃‍➡️(+) }\n", &map)
+        );
+        assert_ne!(
+            hash_item_with_links("fn f(xs: [int]) { xs.🏃‍➡️(+) }\n", &map),
+            hash_item_with_links("fn f(xs: [int]) { xs.🏃(+) }\n", &map)
         );
     }
 }
