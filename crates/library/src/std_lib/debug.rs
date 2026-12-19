@@ -18,7 +18,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// stack mirror the `CallNative` arm refreshes instead: the top entry's ip sits just past
 /// this call op, and each suspended parent's ip is its frozen return-site save, so one byte
 /// back lands inside the call op itself and the loc table resolves to that op's source span.
-fn caller_loc(ctx: Ctx<'_>, skip: i64) -> Option<(FileId, usize)> {
+pub(crate) fn caller_loc(ctx: Ctx<'_>, skip: i64) -> Option<(FileId, usize)> {
     let skip = usize::try_from(skip).ok()?;
     let dbg = ctx.fixture::<DebugInfo>();
     let stack = dbg.stack.borrow();
@@ -34,13 +34,7 @@ fn caller_loc(ctx: Ctx<'_>, skip: i64) -> Option<(FileId, usize)> {
     Some((loc.file_id, loc.span.start))
 }
 
-/// The 1-based source line of the call site `skip` frames up: `dbg::caller_line(0)` inside a
-/// plain fn is that fn's own call of the native; a wrapper like `emit` passes 1 to report the
-/// line that called *it*. Null when nothing is loaded, the frame doesn't exist, or the Vm has
-/// no source text to count lines against.
-#[native]
-#[effects()]
-fn caller_line<'gc>(ctx: Ctx<'gc>, skip: i64) -> Option<i64> {
+pub(crate) fn caller_line_at(ctx: Ctx<'_>, skip: i64) -> Option<i64> {
     let (file_id, offset) = caller_loc(ctx, skip)?;
     let sources = ctx.fixture::<DebugInfo>().sources.borrow();
     let text = sources.get(&file_id)?;
@@ -48,15 +42,29 @@ fn caller_line<'gc>(ctx: Ctx<'gc>, skip: i64) -> Option<i64> {
     Some(text[..upto].bytes().filter(|&b| b == b'\n').count() as i64 + 1)
 }
 
-/// The whole source text of the file the call site `skip` frames up lives in -- a debugger
-/// page grabs it once at init and slices its own context window around `caller_line`'s hits.
-#[native]
-#[effects()]
-fn srcfile<'gc>(ctx: Ctx<'gc>, skip: i64) -> Option<String> {
+pub(crate) fn caller_source_at(ctx: Ctx<'_>, skip: i64) -> Option<String> {
     let (file_id, _) = caller_loc(ctx, skip)?;
     ctx.fixture::<DebugInfo>()
         .sources
         .borrow()
         .get(&file_id)
         .map(|text| text.to_string())
+}
+
+/// The 1-based source line of the call site `skip` frames up: `dbg::caller_line(0)` inside a
+/// plain fn is that fn's own call of the native; a wrapper like `emit` passes 1 to report the
+/// line that called *it*. Null when nothing is loaded, the frame doesn't exist, or the Vm has
+/// no source text to count lines against.
+#[native]
+#[effects()]
+fn caller_line<'gc>(ctx: Ctx<'gc>, skip: i64) -> Option<i64> {
+    caller_line_at(ctx, skip)
+}
+
+/// The whole source text of the file the call site `skip` frames up lives in -- a debugger
+/// page grabs it once at init and slices its own context window around `caller_line`'s hits.
+#[native]
+#[effects()]
+fn srcfile<'gc>(ctx: Ctx<'gc>, skip: i64) -> Option<String> {
+    caller_source_at(ctx, skip)
 }

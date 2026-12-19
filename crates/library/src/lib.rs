@@ -42,6 +42,7 @@ mod std_lib {
     pub(crate) mod interval;
     pub(crate) mod iso;
     pub(crate) mod json;
+    pub(crate) mod log;
     pub(crate) mod cli;
     pub(crate) mod math;
     pub(crate) mod net;
@@ -158,6 +159,9 @@ pub const VOCAB_SRC: &str = include_str!("vocab.lina");
 /// `Cyclic`, `.glyph()`, and `Show`/`Ord` impls for the Rust-defined enums in `std`.
 pub const VOCAB_IMPLS_SRC: &str = include_str!("vocab_impls.lina");
 
+/// Typed `Log` pact effect, `LogRecord`, `MemLog`, and `HostLog` (`log.lina`).
+pub const LOG_SRC: &str = include_str!("log.lina");
+
 /// The natives generated code can call into: `inout` arms defer
 /// cleanup through `__cleanup_*` and guard borrows with
 /// `__place_live`; value generators are `__generator` closures fed by
@@ -205,6 +209,7 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     if !child {
         api.library.add_source("<std::path>", PATH_SRC);
         api.library.add_source("<std::moment>", include_str!("moment.lina"));
+        api.library.add_source("<std::log>", LOG_SRC);
         #[cfg(feature = "sqlite")]
         api.library.add_source("<std::sqlite>", SQLITE_SRC);
     }
@@ -277,6 +282,7 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     std_lib::template::install(api);
     std_lib::iso::install(api);
     std_lib::json::install(api);
+    std_lib::log::install(api);
     std_lib::cli::install(api);
     std_lib::math::install(api);
     std_lib::net::install(api);

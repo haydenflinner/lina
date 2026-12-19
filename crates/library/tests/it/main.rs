@@ -51,6 +51,7 @@ mod laws;
 mod let_else;
 mod lists;
 mod literals;
+mod log;
 mod macros;
 mod math;
 mod mem_budget;

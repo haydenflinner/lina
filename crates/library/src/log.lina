@@ -1,0 +1,48 @@
+use std::Severity;
+use std::log;
+
+/// One captured structured log entry.
+struct LogRecord {
+    level: Severity,
+    msg: str,
+    fields: {str: str},
+}
+
+/// Typed effect pact for injectable structured logging (`needs { Log }`).
+/// Capture records in tests with `with Log = MemLog::new() { ... }` or forward
+/// them to the default host logger with `with Log = (HostLog {}) { ... }`.
+pact Log {
+    fn emit(self, level: Severity, msg: str, fields: {str: str})
+}
+
+/// In-memory `Log` handler for deterministic tests.
+struct MemLog {
+    records: [LogRecord],
+}
+
+impl MemLog {
+    /// Create an empty in-memory log sink.
+    fn new() -> MemLog {
+        MemLog { records = [] }
+    }
+
+    /// Return the number of captured records.
+    fn len(self) -> int {
+        self.records.len()
+    }
+}
+
+impl Log for MemLog {
+    fn emit(self, level: Severity, msg: str, fields: {str: str}) {
+        self.records.push(LogRecord { level, msg, fields })
+    }
+}
+
+/// Default `Log` handler forwarding records to `std::log::log`.
+struct HostLog {}
+
+impl Log for HostLog {
+    fn emit(self, level: Severity, msg: str, fields: {str: str}) {
+        log::log(level, msg, fields)
+    }
+}

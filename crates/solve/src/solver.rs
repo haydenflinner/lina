@@ -1425,6 +1425,15 @@ impl Solver {
 
     fn hoist_pacts(&mut self, ast: &Ast) -> Result<()> {
         Self::for_each_item(ast, |item| {
+            if let ItemKind::Use(_) = item.kind() {
+                // Best effort: an imported type (e.g. `use std::Severity;`)
+                // must land before pact signatures below hoist so a pact
+                // method can name it. Unresolved uses retry at `hoist_uses`.
+                let _ = self.process_use(item);
+            }
+            Ok(())
+        })?;
+        Self::for_each_item(ast, |item| {
             let ItemKind::Pact(p) = item.kind() else {
                 return Ok(());
             };

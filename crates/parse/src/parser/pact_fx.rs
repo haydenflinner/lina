@@ -430,7 +430,11 @@ impl Parser<'_> {
                 None => Shape::Other,
             },
             ExprKind::Access(Access::DoubleColon { left: head, right }) => match head.as_ident() {
-                Some(p) if self.pact_fx.pacts.contains(&p.lexeme) && self.pact_fx.effectful() => {
+                Some(p)
+                    if (self.pact_fx.pacts.contains(&p.lexeme)
+                        || self.pact_fx.in_scope(&p.lexeme))
+                        && self.pact_fx.effectful() =>
+                {
                     Shape::Effect(p.lexeme.clone(), right.clone())
                 }
                 _ => Shape::Other,
