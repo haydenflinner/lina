@@ -99,7 +99,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.mark_intrinsic(id, Intrinsic::Filter);
     let id = api.add_method_named("where", array_where);
     api.mark_intrinsic(id, Intrinsic::Filter);
-    let id = api.add_method(fold);
+    let id = api.add_method_named("collapse", fold);
     api.mark_intrinsic(id, Intrinsic::Fold);
     let id = api.add_method(find);
     api.mark_intrinsic(id, Intrinsic::Find);
@@ -113,6 +113,25 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.mark_intrinsic(id, Intrinsic::MapI);
     let id = api.add_method(foldi);
     api.mark_intrinsic(id, Intrinsic::FoldI);
+
+    // Locked Wave 1 `@alias` / `@glyph` wiring for `[T]`.
+    let arr_ty = Ty::array(Ty::Anon(0));
+    api.add_alias_method(arr_ty.clone(), "collapse", "fold");
+    api.add_alias_method(arr_ty.clone(), "collapse", "reduce");
+    api.add_glyph_method(arr_ty.clone(), "collapse", "🗜️");
+    api.add_alias_method(arr_ty.clone(), "push", "append");
+    api.add_alias_method(arr_ty.clone(), "table", "outer");
+    api.add_glyph_method(arr_ty.clone(), "table", "▦");
+    api.add_glyph_method(arr_ty.clone(), "running", "🏃‍➡️");
+    api.add_glyph_method(arr_ty.clone(), "running_back", "🏃");
+    api.add_glyph_method(arr_ty.clone(), "zip", "🤐");
+    api.add_glyph_method(arr_ty.clone(), "windows", "🪟");
+    api.add_glyph_method(arr_ty.clone(), "choose", "🎲");
+    api.add_glyph_method(arr_ty.clone(), "filter", "🔎");
+    api.add_glyph_method(arr_ty.clone(), "shuffle", "🔀");
+    api.add_glyph_method(arr_ty.clone(), "reverse", "🔄");
+    api.add_glyph_method(arr_ty.clone(), "enumerate", "🔢");
+    api.add_glyph_method(arr_ty, "join", "🧵");
 }
 
 #[native]

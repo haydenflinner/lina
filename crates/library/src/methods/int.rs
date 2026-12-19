@@ -15,6 +15,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let id = api.add_method(to_float);
     api.mark_intrinsic(id, Intrinsic::ToFloat);
     api.add_assoc(Ty::Int, random);
+    api.add_glyph_method(Ty::Int, "random", "🎲");
     api.assoc_constant(
         Ty::Int,
         "MAX",

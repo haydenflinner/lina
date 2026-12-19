@@ -2315,7 +2315,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         && let Some(helper) = match name.as_str() {
             "map" | "each" => Some("__pull_map"),
             "filter" | "where" => Some("__pull_filter"),
-            "fold" => Some("__pull_fold"),
+            "fold" | "collapse" => Some("__pull_fold"),
             "find" => Some("__pull_find"),
             "any" => Some("__pull_any"),
             "all" => Some("__pull_all"),
@@ -2546,6 +2546,114 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             return Ok(ty);
         }
     }
+    // `xs.running(f)`, `xs.running(from = init, f)`, `xs.running_back(f)`,
+    // `xs.table(ys, f)`, `xs.zip(ys, f)`, `xs.collapse(f)` (and their `@glyph`
+    // and weak `@alias` spellings). User-defined methods on the receiver win.
+    // Check candidate name/arity BEFORE querying `recv` so subscript `.remove()`
+    // on write-only/remove-only subscripts never triggers a `get` check.
+    if let ExprKind::Access(Access::Dot {
+        left: recv, right, kind: AccessKind::Direct,
+    }) = this.left.kind()
+        && let Some(ident) = right.as_ident()
+        && matches!(this.arguments.len(), 1 | 2)
+    {
+        let raw_name = ident.lexeme.clone();
+        let arr_aid = solver.builtin_adt(&Ty::array(Ty::Unit));
+        let arr_native_has = arr_aid.is_some_and(|a| {
+            solver.adts[a].impls.contains_key(&raw_name)
+                || Solver::impl_vs16(&solver.adts[a].impls, &raw_name).is_some()
+        });
+        let (canon, linked) = if arr_native_has {
+            (raw_name.clone(), None)
+        } else if let Some(a) = arr_aid
+            && let Some(link) = solver
+                .lookup_name_link(crate::LinkScope::Type(a), &raw_name)
+                .cloned()
+        {
+            (link.canonical.clone(), Some((link.is_glyph, link.canonical)))
+        } else {
+            (raw_name.clone(), None)
+        };
+        let is_combinator_candidate = matches!(
+            (canon.as_str(), this.arguments.len()),
+            ("running", 1 | 2)
+                | ("running_back" | "collapse", 1)
+                | ("table" | "zip", 2)
+        );
+        if is_combinator_candidate {
+            let recv_ty = recv.query(solver)?.normalized(solver);
+            if matches!(&recv_ty, Ty::Array(..)) {
+                let rewrite_target: Option<(&'static str, Vec<Argument>)> = match (
+                    canon.as_str(),
+                    this.arguments.as_slice(),
+                ) {
+                    ("running", [f]) if f.name.is_none() => Some((
+                        "__list_running",
+                        vec![Argument { name: None, value: recv.clone() }, f.clone()],
+                    )),
+                    ("running", [a, b]) => {
+                        let seed_and_fn = match (&a.name, &b.name) {
+                            (None, None) => Some((a, b)),
+                            (Some(n), None) if n.lexeme == "from" => Some((a, b)),
+                            (None, Some(n)) if n.lexeme == "from" => Some((b, a)),
+                            _ => None,
+                        };
+                        seed_and_fn.map(|(seed, f)| {
+                            (
+                                "__list_running_from",
+                                vec![
+                                    Argument { name: None, value: recv.clone() },
+                                    Argument { name: None, value: seed.value.clone() },
+                                    Argument { name: None, value: f.value.clone() },
+                                ],
+                            )
+                        })
+                    }
+                    ("running_back", [f]) if f.name.is_none() => Some((
+                        "__list_running_back",
+                        vec![Argument { name: None, value: recv.clone() }, f.clone()],
+                    )),
+                    ("table", [ys, f]) if ys.name.is_none() && f.name.is_none() => Some((
+                        "__list_table",
+                        vec![
+                            Argument { name: None, value: recv.clone() },
+                            ys.clone(),
+                            f.clone(),
+                        ],
+                    )),
+                    ("zip", [ys, f]) if ys.name.is_none() && f.name.is_none() => Some((
+                        "__list_zip_with",
+                        vec![
+                            Argument { name: None, value: recv.clone() },
+                            ys.clone(),
+                            f.clone(),
+                        ],
+                    )),
+                    ("collapse", [f]) if f.name.is_none() => Some((
+                        "__list_collapse_1",
+                        vec![Argument { name: None, value: recv.clone() }, f.clone()],
+                    )),
+                    _ => None,
+                };
+                if let Some((helper, arguments)) = rewrite_target {
+                    if let Some((false, canonical)) = linked {
+                        solver.note_alias_use(ident.location, &raw_name, &canonical);
+                    }
+                    let at = location;
+                    let rewritten = Expr::new(
+                        ExprKind::Call(Call {
+                            left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                            arguments,
+                        }),
+                        at,
+                    );
+                    let ty = rewritten.query(solver)?;
+                    solver.rewrites.insert(id, rewritten);
+                    return Ok(ty);
+                }
+            }
+        }
+    }
     // `xs.last()`, `xs.take(n)`, `d.copy()`, …: the everyday list and dict helpers live
     // in shipped Lina (`array_ops.lina`), so the method call becomes a helper call.
     // A native of the same name on the receiver's type wins.
@@ -2553,9 +2661,11 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
     if let ExprKind::Access(Access::Dot {
         left: recv, right, kind: AccessKind::Direct,
     }) = this.left.kind()
-        && let Some(name) = right.as_ident().map(|i| i.lexeme.clone())
+        && let Some(raw_ident) = right.as_ident()
         && this.arguments.iter().all(|a| a.name.is_none())
-        && let Some(arity) = match name.as_str() {
+    {
+        let raw_name = raw_ident.lexeme.clone();
+        let helper_arity = |n: &str| match n {
             "first" | "last" | "unique" | "copy" | "columns" | "where" | "key" | "ok" => Some(0),
             "segmented_scan" | "segmented_reduce" => Some(2),
             "index_of" | "membership" | "searchsorted" | "find_index" => Some(1),
@@ -2563,46 +2673,73 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             "count" | "take" | "drop" | "group_by" | "count_by" | "position" | "windows"
             | "chunks" | "sort_by_cmp" => Some(1),
             _ => None,
-        }
-        && this.arguments.len() == arity
-    {
-        let recv_ty = recv.query(solver)?.normalized(solver);
-        let native_has = |solver: &Solver, ty: &Ty| {
+        };
+        let arr_aid = solver.builtin_adt(&Ty::array(Ty::Unit));
+        let arr_link = arr_aid.and_then(|a| {
             solver
-                .builtin_adt(ty)
-                .is_some_and(|a| solver.adts[a].impls.contains_key(&name))
-        };
-        let helper = match &recv_ty {
-            Ty::Array(elem, _) if name == "columns" && let Ty::Adt(aid, _) = elem.as_ref() => {
-                let derived = format!("__columns_{}", solver.adts[*aid].name);
-                Some(if solver.ribs.resolve(&Ident::new(derived.clone(), location)).is_some() {
-                    derived
-                } else {
-                    "__list_columns".into()
+                .lookup_name_link(crate::LinkScope::Type(a), &raw_name)
+                .cloned()
+        });
+        let could_match = helper_arity(&raw_name) == Some(this.arguments.len())
+            || arr_link
+                .as_ref()
+                .is_some_and(|l| helper_arity(&l.canonical) == Some(this.arguments.len()));
+        if could_match {
+            let recv_ty = recv.query(solver)?.normalized(solver);
+            let aid = solver.builtin_adt(&recv_ty);
+            let native_has = |solver: &Solver, ty: &Ty| {
+                solver.builtin_adt(ty).is_some_and(|a| {
+                    solver.adts[a].impls.contains_key(&raw_name)
+                        || Solver::impl_vs16(&solver.adts[a].impls, &raw_name).is_some()
                 })
+            };
+            let (name, linked) = if !native_has(solver, &recv_ty)
+                && let Some(a) = aid
+                && let Some(link) = solver
+                    .lookup_name_link(crate::LinkScope::Type(a), &raw_name)
+                    .cloned()
+            {
+                (link.canonical.clone(), Some((link.is_glyph, link.canonical)))
+            } else {
+                (raw_name.clone(), None)
+            };
+            if helper_arity(&name) == Some(this.arguments.len()) {
+                let helper = match &recv_ty {
+                    Ty::Array(elem, _) if name == "columns" && let Ty::Adt(aid, _) = elem.as_ref() => {
+                        let derived = format!("__columns_{}", solver.adts[*aid].name);
+                        Some(if solver.ribs.resolve(&Ident::new(derived.clone(), location)).is_some() {
+                            derived
+                        } else {
+                            "__list_columns".into()
+                        })
+                    }
+                    Ty::Array(..) if matches!(name.as_str(),"where" | "slice") || !native_has(solver, &recv_ty) => Some(format!("__list_{name}")),
+                    Ty::Dict(..) if name == "copy" && !native_has(solver, &recv_ty) => {
+                        Some("__dict_copy".to_string())
+                    }
+                    // `r.ok()`: a result's value, or `null` for its raise (r[impl lina.result.ok])
+                    Ty::Result(_) if name == "ok" => Some("__result_ok".to_string()),
+                    _ => None,
+                };
+                if let Some(helper) = helper {
+                    if let Some((false, canonical)) = linked {
+                        solver.note_alias_use(raw_ident.location, &raw_name, &canonical);
+                    }
+                    let at = location;
+                    let mut arguments = vec![Argument { name: None, value: recv.clone() }];
+                    arguments.extend(this.arguments.iter().cloned());
+                    let rewritten = Expr::new(
+                        ExprKind::Call(Call {
+                            left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                            arguments,
+                        }),
+                        at,
+                    );
+                    let ty = rewritten.query(solver)?;
+                    solver.rewrites.insert(id, rewritten);
+                    return Ok(ty);
+                }
             }
-            Ty::Array(..) if matches!(name.as_str(),"where" | "slice") || !native_has(solver, &recv_ty) => Some(format!("__list_{name}")),
-            Ty::Dict(..) if name == "copy" && !native_has(solver, &recv_ty) => {
-                Some("__dict_copy".to_string())
-            }
-            // `r.ok()`: a result's value, or `null` for its raise (r[impl lina.result.ok])
-            Ty::Result(_) if name == "ok" => Some("__result_ok".to_string()),
-            _ => None,
-        };
-        if let Some(helper) = helper {
-            let at = location;
-            let mut arguments = vec![Argument { name: None, value: recv.clone() }];
-            arguments.extend(this.arguments.iter().cloned());
-            let rewritten = Expr::new(
-                ExprKind::Call(Call {
-                    left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
-                    arguments,
-                }),
-                at,
-            );
-            let ty = rewritten.query(solver)?;
-            solver.rewrites.insert(id, rewritten);
-            return Ok(ty);
         }
     }
     // `print(v)` on a type that implements `Show` prints `v.show()`

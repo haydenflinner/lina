@@ -2284,7 +2284,7 @@ impl<'a> Pass<'a> {
                         | "sort_by" | "min_by" | "max_by" | "sorted_by" | "count_by" => {
                             Some(vec![item])
                         }
-                        "fold" => args.first().map(|init| vec![init.clone(), item]),
+                        "fold" | "collapse" | "🗜️" | "🗜" => args.first().map(|init| vec![init.clone(), item]),
                         "mapi" => Some(vec![PLAIN, item]),
                         "foldi" => args.first().map(|init| vec![PLAIN, init.clone(), item]),
                         _ => None,
@@ -2739,9 +2739,9 @@ impl<'a> Pass<'a> {
         };
         let _ = (e, c);
         Some(match self.solver.decs[dec].name.as_str() {
-            "sum" | "avg" => item(args.first()),
+            "sum" | "avg" | "mean" => item(args.first()),
             "count" => PLAIN,
-            "sum_by" | "avg_by" => D::Arr(Box::new(item(args.first()))),
+            "sum_by" | "avg_by" | "mean_by" => D::Arr(Box::new(item(args.first()))),
             "count_by" => D::Arr(Box::new(PLAIN)),
             _ => return None,
         })
@@ -3027,7 +3027,7 @@ impl<'a> Pass<'a> {
                 _ => D::Any,
             },
             // `xs.fold(init, f)`: `f` returns the accumulator's unit
-            (D::Arr(_), "fold" | "foldi") => match (args.first(), args.get(1)) {
+            (D::Arr(_), "fold" | "collapse" | "foldi") => match (args.first(), args.get(1)) {
                 (Some(init), Some(D::Fn(_, ret))) => {
                     if let Some(a) = c.arguments.get(1) {
                         self.expect_conv(init, ret, &a.value, "`fold`'s step returns the wrong dimension");

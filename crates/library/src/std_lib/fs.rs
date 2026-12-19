@@ -31,6 +31,11 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(try_lock_exclusive);
     m.add(sha256);
     m.add(sha256_manifest);
+    m.glyph("read", "📂");
+    m.glyph("write", "💾");
+    m.glyph("list_dir", "🗂️");
+    m.glyph("remove", "🚮");
+    m.glyph("lock_exclusive", "🔒");
 }
 
 /// Returns the contents of the file at `path` as a string. Raises if the file can't be read, such

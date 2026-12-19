@@ -25,6 +25,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(zstd_compress);
     m.add(gzip_compress);
     m.add(gzip_decompress);
+    m.glyph("zstd_compress", "🗜️");
+    m.glyph("zip_write", "📦");
 }
 
 fn extract_path<'gc>(ctx: Ctx<'gc>, v: Val<'gc>, fn_name: &str) -> Result<String, String> {

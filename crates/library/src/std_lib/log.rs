@@ -56,6 +56,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(level);
     m.add(set_default_level);
     m.add(default_level);
+    m.glyph("log", "🪵");
+    m.glyph("trace", "👣");
+    m.glyph("debug", "🐛");
+    m.glyph("info", "ℹ️");
+    m.glyph("warn", "⚠️");
+    m.glyph("error", "🧨");
+    m.glyph("fatal", "💥");
 }
 
 fn env_filter_spec() -> Option<String> {

@@ -29,6 +29,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         m.add(poll_events);
         m.add(kill_pid);
         m.add(pid_alive);
+        m.glyph("spawn", "🐣");
+        m.glyph("kill_pid", "🛑");
     }
 
     // SpawnOpts builder methods

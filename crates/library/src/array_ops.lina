@@ -22,13 +22,97 @@ fn scan<T, S>(xs: [T], init: S, f: (S, T) -> S) -> [S] {
     out
 }
 
+// r[impl lina.apl.combinators]
 /// Reduce a non-empty list using `xs[0]` as the initial accumulator.
-fn reduce<T>(xs: [T], f: (T, T) -> T) -> T {
+fn collapse<T>(xs: [T], f: (T, T) -> T) -> T @alias("reduce") @glyph("🗜️") {
     let acc = xs[0];
     for i in 1 .. xs.len() {
         acc = f(acc, xs[i]);
     }
     acc
+}
+
+/// The smaller of `a` and `b`, usable as a 2-arg function value (`xs.zip(ys, min)`).
+fn min<T>(a: T, b: T) -> T {
+    if __val_cmp(a, b) <= 0 { a } else { b }
+}
+
+/// The larger of `a` and `b`, usable as a 2-arg function value (`xs.running(max)`).
+fn max<T>(a: T, b: T) -> T {
+    if __val_cmp(a, b) >= 0 { a } else { b }
+}
+
+/// Unseeded 1-arg `[T].collapse(f)` reduction over a non-empty list.
+fn __list_collapse_1<T>(xs: [T], f: (T, T) -> T) -> T {
+    let acc = xs[0];
+    for i in 1 .. xs.len() {
+        acc = f(acc, xs[i]);
+    }
+    acc
+}
+
+/// Left-to-right inclusive prefix scan (`[1, 2, 3, 4].running(+) == [1, 3, 6, 10]`).
+fn __list_running<T>(xs: [T], f: (T, T) -> T) -> [T] {
+    let out: [T] = [];
+    if xs.len() == 0 { return out; }
+    let acc = xs[0];
+    out.push(acc);
+    for i in 1 .. xs.len() {
+        acc = f(acc, xs[i]);
+        out.push(acc);
+    }
+    out
+}
+
+/// Seeded left-to-right prefix scan (`xs.running(from = init, f)`).
+fn __list_running_from<T, S>(xs: [T], from: S, f: (S, T) -> S) -> [S] {
+    let out: [S] = [];
+    let acc = from;
+    for x in xs {
+        acc = f(acc, x);
+        out.push(acc);
+    }
+    out
+}
+
+/// Index-aligned right-to-left suffix scan (`[1, 2, 3, 4].running_back(+) == [10, 9, 7, 4]`).
+fn __list_running_back<T>(xs: [T], f: (T, T) -> T) -> [T] {
+    let n = xs.len();
+    let out: [T] = [];
+    if n == 0 { return out; }
+    let acc = xs[n - 1];
+    out.push(acc);
+    let i = n - 2;
+    while i >= 0 {
+        acc = f(acc, xs[i]);
+        out.push(acc);
+        i -= 1;
+    }
+    out.reverse();
+    out
+}
+
+/// 2D all-pairs outer product grid (`xs.table(ys, f)` -> `[[C]]`).
+fn __list_table<A, B, C>(xs: [A], ys: [B], f: (A, B) -> C) -> [[C]] {
+    let out: [[C]] = [];
+    for x in xs {
+        let row: [C] = [];
+        for y in ys {
+            row.push(f(x, y));
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// Combining 3-arg zip (`xs.zip(ys, f)`), truncated to the shorter list.
+fn __list_zip_with<A, B, C>(xs: [A], ys: [B], f: (A, B) -> C) -> [C] {
+    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() };
+    let out: [C] = [];
+    for i in 0 .. n {
+        out.push(f(xs[i], ys[i]));
+    }
+    out
 }
 
 // Everyday list and dict helpers (Item 59). `xs.last()`, `xs.take(n)`,

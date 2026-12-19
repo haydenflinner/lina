@@ -1,4 +1,4 @@
-use heck::ToSnakeCase;
+use heck::{ToLowerCamelCase, ToSnakeCase};
 use macros::native;
 use vm::{Ctx, RtErr, api::Api, conversion::Raisable};
 
@@ -25,7 +25,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(to_lower);
     api.add_method(trim);
     api.add_method(to_snake);
+    api.add_method(to_camel);
     api.add_method(split);
+    api.add_glyph_method(shared::Ty::Str, "trim", "🧹");
+    api.add_glyph_method(shared::Ty::Str, "split", "✂️");
+    api.add_glyph_method(shared::Ty::Str, "to_snake", "🐍");
+    api.add_glyph_method(shared::Ty::Str, "to_camel", "🐪");
+    api.add_glyph_method(shared::Ty::Str, "reversed", "🔄");
     api.add_method(chars);
     api.add_method(find);
     api.add_method(find_all);
@@ -178,6 +184,13 @@ fn trim(s: &str) -> String {
 /// ```
 fn to_snake(s: &str) -> String {
     s.to_snake_case()
+}
+
+#[native]
+#[effects()]
+/// Returns the string in lower camel case (`"player_health".to_camel() == "playerHealth"`).
+fn to_camel(s: &str) -> String {
+    s.to_lower_camel_case()
 }
 
 #[native]

@@ -28,6 +28,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(send);
     m.add(finish);
     m.add(unlisten);
+    m.glyph("listen", "👂");
+    m.glyph("send", "📨");
+    m.glyph("stop", "🛑");
 }
 
 /// The address to bind: `host` or loopback. `"0.0.0.0"` (or `"::"`) takes connections from the

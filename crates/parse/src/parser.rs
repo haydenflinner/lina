@@ -7768,6 +7768,63 @@ impl<'s> Parser<'s> {
         false
     }
 
+    // r[impl lina.apl.op-as-fn]
+    /// Binary operators accepted in operator-as-fn position (`(+)`,
+    /// `xs.running(+)`, `xs.zip(ys, -)`).
+    fn op_as_fn_tok(kind: TokKind<'_>) -> bool {
+        matches!(
+            kind,
+            TokKind::Plus
+                | TokKind::Minus
+                | TokKind::Star
+                | TokKind::Slash
+                | TokKind::Percent
+                | TokKind::DoubleAmpersand
+                | TokKind::DoublePipe
+                | TokKind::DoubleEqual
+                | TokKind::BangEqual
+                | TokKind::Less
+                | TokKind::LessEqual
+                | TokKind::Greater
+                | TokKind::GreaterEqual
+        )
+    }
+
+    /// Desugar an operator-as-fn token into a synthetic 2-arg closure
+    /// `|__op_a, __op_b| __op_a <op> __op_b`. Zero new IR opcodes or backend
+    /// changes required.
+    fn make_op_closure(&mut self, tok: TokKind<'s>, start: usize) -> Expr {
+        let a_ident = self.ident_at("__op_a", start);
+        let b_ident = self.ident_at("__op_b", start);
+        let left = self.new_expr(a_ident.clone(), start);
+        let right = self.new_expr(b_ident.clone(), start);
+        let op = match tok {
+            TokKind::Plus => BinaryOp::Eval(EvaluationOp::Plus),
+            TokKind::Minus => BinaryOp::Eval(EvaluationOp::Minus),
+            TokKind::Star => BinaryOp::Eval(EvaluationOp::Multiply),
+            TokKind::Slash => BinaryOp::Eval(EvaluationOp::Divide),
+            TokKind::Percent => BinaryOp::Eval(EvaluationOp::Modulo),
+            TokKind::DoubleAmpersand => BinaryOp::Logical(LogicalOp::And),
+            TokKind::DoublePipe => BinaryOp::Logical(LogicalOp::Or),
+            TokKind::DoubleEqual => BinaryOp::Equality(EqualityOp::Equal),
+            TokKind::BangEqual => BinaryOp::Equality(EqualityOp::NotEqual),
+            TokKind::Less => BinaryOp::Equality(EqualityOp::Less),
+            TokKind::LessEqual => BinaryOp::Equality(EqualityOp::LessOrEqual),
+            TokKind::Greater => BinaryOp::Equality(EqualityOp::Greater),
+            TokKind::GreaterEqual => BinaryOp::Equality(EqualityOp::GreaterOrEqual),
+            _ => unreachable!("guarded by op_as_fn_tok"),
+        };
+        let body = self.op_expr(op, left, right, start);
+        self.new_expr(
+            Closure {
+                parameters: vec![Binding::new(a_ident), Binding::new(b_ident)],
+                body,
+                return_type: None,
+            },
+            start,
+        )
+    }
+
     fn call(&mut self, left: Expr) -> Expr {
         let start = left.span().start();
         // `f_(x)` isn't a call anyone means to write -- `name_(…)` only
@@ -7803,7 +7860,7 @@ impl<'s> Parser<'s> {
             p.with_juxta(Juxta::Comma, |p| {
                 p.list(
                     TokKind::RightParenthesis,
-                    |k| k.starts_expr() || k == TokKind::TripleDot,
+                    |k| k.starts_expr() || k == TokKind::TripleDot || Self::op_as_fn_tok(k),
                     |p| {
                         if p.eat(TokKind::TripleDot) {
                             let sp_start = p.next_start();
@@ -7811,6 +7868,17 @@ impl<'s> Parser<'s> {
                             return Argument {
                                 name: None,
                                 value: p.generator_call("__spread", vec![inner], sp_start),
+                            };
+                        }
+                        if Self::op_as_fn_tok(p.peek())
+                            && matches!(p.nth(1), TokKind::Comma | TokKind::RightParenthesis)
+                        {
+                            let op_start = p.next_start();
+                            let op = p.peek();
+                            p.advance();
+                            return Argument {
+                                name: None,
+                                value: p.make_op_closure(op, op_start),
                             };
                         }
                         let value = p.struct_literals(true, Self::expr);
@@ -7833,7 +7901,16 @@ impl<'s> Parser<'s> {
                         }
                     };
                     p.bump(TokKind::Equal);
-                    let value = p.expr();
+                    let value = if Self::op_as_fn_tok(p.peek())
+                        && matches!(p.nth(1), TokKind::Comma | TokKind::RightParenthesis)
+                    {
+                        let op_start = p.next_start();
+                        let op = p.peek();
+                        p.advance();
+                        p.make_op_closure(op, op_start)
+                    } else {
+                        p.expr()
+                    };
                     Argument { name, value }
                 })
             })
@@ -8034,6 +8111,13 @@ impl<'s> Parser<'s> {
             p.with_juxta(Juxta::Apply, |p| {
                 if p.eat(TokKind::RightParenthesis) {
                     return p.new_expr(Literal::Unit, start);
+                }
+                if Self::op_as_fn_tok(p.peek()) && p.nth(1) == TokKind::RightParenthesis {
+                    let op_start = p.next_start();
+                    let op = p.peek();
+                    p.advance();
+                    p.expect(TokKind::RightParenthesis);
+                    return p.make_op_closure(op, op_start);
                 }
                 let first = p.struct_literals(true, Self::expr);
                 if !p.eat(TokKind::Comma) {

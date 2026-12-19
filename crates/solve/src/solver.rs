@@ -2238,6 +2238,8 @@ impl Solver {
         }
     }
 
+    // r[impl lina.tags.alias]
+    // r[impl lina.tags.glyph]
     /// Register a compiler-native `@alias("...")` or `@glyph("...")` link.
     /// Enforces strict 1-glyph-per-item and rejects plain ASCII `@glyph` spellings
     /// and ambiguous duplicate `@glyph`s within the same scope/receiver type.

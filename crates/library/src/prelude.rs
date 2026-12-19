@@ -31,10 +31,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(print);
     api.add(warn);
     api.add(panic);
+    api.add_glyph_free("", "panic", "💥");
     api.add(todo);
+    api.add_glyph_free("", "todo", "🚧");
     api.add(unimplemented);
     api.add(dbg);
     api.add(echo);
+    api.add_glyph_free("", "echo", "👁️");
     api.add(__in_unit);
     api.add(__shown);
     api.add(__shown_as);
@@ -47,10 +50,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add(__check_hit);
     api.add(__check_verdict);
     api.add(sum);
-    api.add(avg);
+    api.add_named("mean", avg);
+    api.add_alias_free("", "mean", "avg");
+    api.add_glyph_free("", "mean", "μ");
     api.add(count);
     api.add(sum_by);
-    api.add(avg_by);
+    api.add_named("mean_by", avg_by);
+    api.add_alias_free("", "mean_by", "avg_by");
     api.add(count_by);
     api.add(filled);
 }

@@ -8,6 +8,9 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(now_ms);
     m.add(sleep_ms);
     m.add(utc_iso);
+    m.alias("sleep_ms", "sleep");
+    m.glyph("sleep_ms", "💤");
+    m.glyph("now_ms", "⏱️");
 }
 
 fn current_epoch_ms() -> i64 {

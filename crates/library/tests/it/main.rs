@@ -8,6 +8,7 @@
 mod test_runner;
 
 mod any_type;
+mod apl_combinators;
 mod approx;
 mod array;
 mod assert;

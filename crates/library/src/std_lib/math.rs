@@ -25,6 +25,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         Some(shared::units::ANGLE),
         "A full turn in radians, equal to `2.0 * PI` (about `6.28319`).",
     );
+    m.glyph("PI", "π");
+    m.glyph("TAU", "τ");
     m.constant(
         "E",
         Ty::Float,

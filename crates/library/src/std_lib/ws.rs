@@ -36,6 +36,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(send_text);
     m.add(send_binary);
     m.add(recv);
+    m.glyph("listen", "👂");
+    m.glyph("recv", "📪");
     m.add(close);
     m.add(is_open);
     m.add_adt::<WsListener>();
