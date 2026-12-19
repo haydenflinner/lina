@@ -1040,24 +1040,121 @@ fn kill_pid(pid: i64, sig: Option<&str>) -> Raisable<bool> {
     send_os_signal_raw(pid, sig.unwrap_or("SIGTERM")).into()
 }
 
-/// Returns `true` if an OS process with `pid` currently exists (`kill(pid, 0)`).
-#[native]
-#[effects(io)]
-fn pid_alive(pid: i64) -> bool {
+#[cfg(windows)]
+mod win_pid {
+    use std::ffi::c_void;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
+        fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    pub(super) fn alive(pid: i64) -> bool {
+        let Ok(pid_u32) = u32::try_from(pid) else {
+            return false;
+        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_u32) };
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+        }
+        let mut exit_code: u32 = 0;
+        let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+        let _ = unsafe { CloseHandle(handle) };
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
+fn pid_alive_raw(pid: i64) -> bool {
     if pid <= 0 {
         return false;
     }
     #[cfg(unix)]
     {
-        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        let Ok(p) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        let rc = unsafe { libc::kill(p, 0) };
         if rc == 0 {
             return true;
         }
         let err = std::io::Error::last_os_error();
         err.raw_os_error() == Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        win_pid::alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         false
+    }
+}
+
+/// Returns `true` if an OS process with `pid` currently exists
+/// (`kill(pid, 0)` on Unix; `OpenProcess` + `GetExitCodeProcess` on Windows).
+#[native]
+#[effects(io)]
+fn pid_alive(pid: i64) -> bool {
+    pid_alive_raw(pid)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::pid_alive_raw;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn pid_alive_current_and_invalid() {
+        assert!(pid_alive_raw(std::process::id() as i64));
+        assert!(!pid_alive_raw(0));
+        assert!(!pid_alive_raw(-1));
+        assert!(!pid_alive_raw(i64::MAX));
+        assert!(!pid_alive_raw(999_999_997));
+    }
+
+    #[test]
+    fn pid_alive_spawned_child_lifecycle() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child process");
+        let child_pid = child.id() as i64;
+        assert!(
+            pid_alive_raw(child_pid),
+            "spawned child {child_pid} should be alive while running"
+        );
+
+        child.kill().expect("kill child process");
+        let _ = child.wait().expect("reap child process");
+
+        assert!(
+            !pid_alive_raw(child_pid),
+            "reaped child {child_pid} should no longer be alive"
+        );
     }
 }

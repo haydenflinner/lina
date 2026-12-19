@@ -461,3 +461,35 @@ test_run!(
             && has_env
     }"# => "true"
 );
+
+test_run!(
+    process_pid_alive_child_lifecycle,
+    r#"{
+        use std::process;
+        use std::process::SpawnOpts;
+        use std::sys;
+
+        let self_ok = process::pid_alive(sys::pid());
+        let zero_ok = !process::pid_alive(0);
+        let neg_ok = !process::pid_alive(-1);
+        let bogus_ok = !process::pid_alive(999999997);
+
+        let opts = SpawnOpts::new().stdin("ignore").stdout("ignore").stderr("ignore");
+        let ch = if sys::os() == "windows" {
+            process::spawn("ping", ["-n", "30", "127.0.0.1"], opts)!
+        } else {
+            process::spawn("sleep", ["30"], opts)!
+        };
+        let cpid = ch.pid();
+        let while_running = process::pid_alive(cpid);
+        if sys::os() == "windows" {
+            let _ = process::output("taskkill", ["/F", "/PID", f"{cpid}"]);
+        } else {
+            let _ = ch.kill("SIGKILL");
+        }
+        let _ = ch.wait();
+        let after_reap = process::pid_alive(cpid);
+
+        self_ok && zero_ok && neg_ok && bogus_ok && while_running && !after_reap
+    }"# => "true"
+);
