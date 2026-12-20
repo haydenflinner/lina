@@ -1080,3 +1080,42 @@ fn host_use_named_default_and_namespace_imports_parse_cleanly() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(ast.own_stmts().len(), 6);
 }
+
+// r[verify lina.attr.kebab-case]
+#[test]
+fn attribute_kebab_case_strings_negative_numbers_and_key_val_args() {
+    let (ast, errs) = crate::tests::utils::parse(
+        r#"
+        struct StateSpaceDesk @card(state-space-desk) { n: int }
+        struct ClassicMacDesk @card("classic-mac-desk") { n: int }
+        struct Win98Desk @card(win-98-desk) { n: int }
+        fn my_face() @kind(my-kind, face:tree) {}
+        fn on_click() @on(click, -42, -1.5, true, flow:column) {}
+        let _k = fns!(kind);
+        let _o = fns!(on);
+        "#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let stmts = ast.own_stmts();
+    let item_attr_args = |idx: usize| -> Vec<String> {
+        let crate::StmtKind::Item(item) = stmts[idx].kind() else {
+            panic!("expected item at {idx}");
+        };
+        item.attrs()[0].args.clone()
+    };
+    assert_eq!(item_attr_args(0), vec!["state-space-desk"]);
+    assert_eq!(item_attr_args(1), vec!["classic-mac-desk"]);
+    assert_eq!(item_attr_args(2), vec!["win-98-desk"]);
+    assert_eq!(item_attr_args(3), vec!["my-kind", "face:tree"]);
+    assert_eq!(
+        item_attr_args(4),
+        vec!["click", "-42", "-1.5", "true", "flow:column"]
+    );
+}
+
+test_fail!(
+    attribute_kebab_case_rejects_malformed_hyphens,
+    "struct Bad1 @card(-leading) { n: int }",
+    "struct Bad2 @card(trailing-) { n: int }",
+    "struct Bad3 @card(spaced - hyphen) { n: int }"
+);

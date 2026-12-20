@@ -1666,9 +1666,11 @@ impl<'s> Parser<'s> {
 
 
     /// `@name`, or `@name(arg, …)` with arguments a mark carries to
-    /// `FnSig.marks`. An argument is an identifier, a string, a number
-    /// (`-` allowed) or `true`/`false`.
+    /// `FnSig.marks`. An argument is an identifier (including hyphenated
+    /// `kebab-case` names such as `state-space-desk`), a `key:val` pair,
+    /// a string, a number (`-` allowed) or `true`/`false`.
     // r[impl lina.reflect.mark-args]
+    // r[impl lina.attr.kebab-case]
     fn attribute(&mut self) -> Attribute {
         self.bump(TokKind::At);
         let name = self.require_ident();
@@ -1692,29 +1694,16 @@ impl<'s> Parser<'s> {
             self.expect(TokKind::RightParenthesis);
         } else if self.eat(TokKind::LeftParenthesis) {
             while !self.at(TokKind::RightParenthesis) && !self.at(TokKind::Eof) {
-                let neg = self.eat(TokKind::Minus);
-                let arg = match self.peek() {
-                    TokKind::Int(n) if neg => format!("-{n}"),
-                    TokKind::Float(x) if neg => format!("-{x}"),
-                    _ if neg => {
-                        self.error(self.unexpected_token());
-                        break;
-                    }
-                    TokKind::Ident(id) => id.to_string(),
-                    // `@consumes(self)`: the receiver is a valid contract
-                    // name even though it is a keyword in expression position.
-                    TokKind::SelfKeyword => "self".to_string(),
-                    TokKind::String(s) => crate::lex::unescape_str(s, &['"']),
-                    TokKind::Int(n) => n.to_string(),
-                    TokKind::Float(x) => x.to_string(),
-                    TokKind::True => "true".to_string(),
-                    TokKind::False => "false".to_string(),
-                    _ => {
-                        self.error(self.unexpected_token());
-                        break;
-                    }
+                let Some(mut arg) = self.attribute_atom() else {
+                    break;
                 };
-                self.advance();
+                if self.eat(TokKind::Colon) {
+                    let Some(val) = self.attribute_atom() else {
+                        break;
+                    };
+                    arg.push(':');
+                    arg.push_str(&val);
+                }
                 args.push(arg);
                 if !self.eat(TokKind::Comma) {
                     break;
@@ -1723,6 +1712,66 @@ impl<'s> Parser<'s> {
             self.expect(TokKind::RightParenthesis);
         }
         Attribute { name, args }
+    }
+
+    fn attribute_atom(&mut self) -> Option<String> {
+        let neg = self.eat(TokKind::Minus);
+        let mut can_kebab = false;
+        let mut arg = match self.peek() {
+            TokKind::Int(n) if neg => format!("-{n}"),
+            TokKind::Float(x) if neg => format!("-{x}"),
+            _ if neg => {
+                self.error(self.unexpected_token());
+                return None;
+            }
+            TokKind::Ident(id) => {
+                can_kebab = true;
+                id.to_string()
+            }
+            // `@consumes(self)`: the receiver is a valid contract
+            // name even though it is a keyword in expression position.
+            TokKind::SelfKeyword => {
+                can_kebab = true;
+                "self".to_string()
+            }
+            TokKind::String(s) => crate::lex::unescape_str(s, &['"']),
+            TokKind::Int(n) => n.to_string(),
+            TokKind::Float(x) => x.to_string(),
+            TokKind::True => {
+                can_kebab = true;
+                "true".to_string()
+            }
+            TokKind::False => {
+                can_kebab = true;
+                "false".to_string()
+            }
+            _ => {
+                self.error(self.unexpected_token());
+                return None;
+            }
+        };
+        self.advance();
+        if can_kebab {
+            while self.at(TokKind::Minus)
+                && self.glued()
+                && self.next + 1 < self.tokens.len()
+                && self.meta_at(1).glued
+            {
+                let seg = match self.nth(1) {
+                    TokKind::Ident(id) => id.to_string(),
+                    TokKind::Int(n) => n.to_string(),
+                    tok => match tok.keyword_ident() {
+                        Some(kw) => kw.to_string(),
+                        None => break,
+                    },
+                };
+                self.bump(TokKind::Minus);
+                self.advance();
+                arg.push('-');
+                arg.push_str(&seg);
+            }
+        }
+        Some(arg)
     }
 
     fn selectors(&mut self) -> String {
