@@ -33,6 +33,8 @@ pub use actor::{
     TeardownReceipt, TimerId, VirtualClock, actor_backend_parity, run_vm_slice,
 };
 pub mod supervisor;
+pub mod dbg_trace;
+pub mod observer;
 mod native;
 pub use native::*;
 pub mod fixtures;
