@@ -81,3 +81,93 @@ impl BitPlan {
         }
     }
 }
+
+/// Static parity status for one compiler backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendSupport {
+    /// Supported directly via desugared `CallNative` + existing IR ops.
+    SupportedViaNative,
+    /// Skips non-runtime items or delegates to host library bindings.
+    SupportedViaRuntime,
+}
+
+/// One row of the exhaustive static backend parity table for bit-syntax,
+/// zero-copy `Bytes` sub-slices, `BytesTree`, and `StringTree`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendParityRow {
+    pub backend: &'static str,
+    pub bit_syntax: BackendSupport,
+    pub zero_copy_bytes: BackendSupport,
+    pub bytes_tree: BackendSupport,
+    pub string_tree: BackendSupport,
+    pub checked_op_proved: bool,
+    pub new_opcodes: usize,
+}
+
+/// Exhaustive static parity table across every backend crate in `lina`.
+/// Zero new IR opcodes and zero unimplemented stubs are added anywhere.
+pub const BACKEND_PARITY: &[BackendParityRow] = &[
+    BackendParityRow {
+        backend: "vm",
+        bit_syntax: BackendSupport::SupportedViaNative,
+        zero_copy_bytes: BackendSupport::SupportedViaRuntime,
+        bytes_tree: BackendSupport::SupportedViaNative,
+        string_tree: BackendSupport::SupportedViaNative,
+        checked_op_proved: true,
+        new_opcodes: 0,
+    },
+    BackendParityRow {
+        backend: "bcgen",
+        bit_syntax: BackendSupport::SupportedViaNative,
+        zero_copy_bytes: BackendSupport::SupportedViaNative,
+        bytes_tree: BackendSupport::SupportedViaNative,
+        string_tree: BackendSupport::SupportedViaNative,
+        checked_op_proved: true,
+        new_opcodes: 0,
+    },
+    BackendParityRow {
+        backend: "jit",
+        bit_syntax: BackendSupport::SupportedViaNative,
+        zero_copy_bytes: BackendSupport::SupportedViaNative,
+        bytes_tree: BackendSupport::SupportedViaNative,
+        string_tree: BackendSupport::SupportedViaNative,
+        checked_op_proved: true,
+        new_opcodes: 0,
+    },
+    BackendParityRow {
+        backend: "plgen",
+        bit_syntax: BackendSupport::SupportedViaNative,
+        zero_copy_bytes: BackendSupport::SupportedViaNative,
+        bytes_tree: BackendSupport::SupportedViaNative,
+        string_tree: BackendSupport::SupportedViaNative,
+        checked_op_proved: true,
+        new_opcodes: 0,
+    },
+    BackendParityRow {
+        backend: "wasmgen",
+        bit_syntax: BackendSupport::SupportedViaNative,
+        zero_copy_bytes: BackendSupport::SupportedViaNative,
+        bytes_tree: BackendSupport::SupportedViaNative,
+        string_tree: BackendSupport::SupportedViaNative,
+        checked_op_proved: true,
+        new_opcodes: 0,
+    },
+    BackendParityRow {
+        backend: "cpp",
+        bit_syntax: BackendSupport::SupportedViaNative,
+        zero_copy_bytes: BackendSupport::SupportedViaNative,
+        bytes_tree: BackendSupport::SupportedViaNative,
+        string_tree: BackendSupport::SupportedViaNative,
+        checked_op_proved: false,
+        new_opcodes: 0,
+    },
+    BackendParityRow {
+        backend: "rsgen",
+        bit_syntax: BackendSupport::SupportedViaNative,
+        zero_copy_bytes: BackendSupport::SupportedViaNative,
+        bytes_tree: BackendSupport::SupportedViaNative,
+        string_tree: BackendSupport::SupportedViaNative,
+        checked_op_proved: false,
+        new_opcodes: 0,
+    },
+];

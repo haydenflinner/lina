@@ -27,6 +27,7 @@ mod std_lib {
     pub(crate) mod archive;
     pub(crate) mod bits;
     pub(crate) mod bytes;
+    pub(crate) mod bytes_tree;
     pub(crate) mod colrow;
     pub(crate) mod crypto;
     #[cfg(feature = "darkly")]
@@ -245,6 +246,7 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
         // never implicitly make it available to untrusted source.
         std_lib::bits::install(api);
         std_lib::bytes::install(api);
+        std_lib::bytes_tree::install(api);
         std_lib::fmt::install(api);
         std_lib::interval::install(api);
         std_lib::percent::install(api);
@@ -272,6 +274,7 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     // `bytes` installs the `Bytes` type that crypto, fs, http, process and archive take.
     std_lib::bits::install(api);
     std_lib::bytes::install(api);
+    std_lib::bytes_tree::install(api);
     std_lib::crypto::install(api);
     std_lib::debug::install(api);
     std_lib::actor::install(api);
