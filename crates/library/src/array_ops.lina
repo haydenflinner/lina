@@ -105,12 +105,31 @@ fn __list_table<A, B, C>(xs: [A], ys: [B], f: (A, B) -> C) -> [[C]] {
     out
 }
 
-/// Combining 3-arg zip (`xs.zip(ys, f)`), truncated to the shorter list.
+/// Combining 3-arg zip (`xs.zip(ys, f)`). Requires equal length; silent truncation is forbidden.
+// r[impl lina.zip.no-silent-truncation]
 fn __list_zip_with<A, B, C>(xs: [A], ys: [B], f: (A, B) -> C) -> [C] {
-    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() };
+    if xs.len() != ys.len() {
+        panic(f"zip: lists have {xs.len()} and {ys.len()} elements; prove equal length or pass ZipPolicy::Strict / ZipPolicy::Truncate / ZipPolicy::Pad(a, b)");
+    }
     let out: [C] = [];
-    for i in 0 .. n {
+    for i in 0 .. xs.len() {
         out.push(f(xs[i], ys[i]));
+    }
+    out
+}
+
+/// Combining list zip with an explicit `ZipPolicy` (`Strict`, `Truncate`, or `Pad(a, b)`).
+// r[impl lina.zip.policy]
+fn __list_zip_with_policy<A, B, C>(
+    xs: [A],
+    ys: [B],
+    f: (A, B) -> C,
+    policy: ZipPolicy<A, B>,
+) -> [C] {
+    let pairs = __list_zip_policy(xs, ys, policy);
+    let out: [C] = [];
+    for p in pairs {
+        out.push(f(p.0, p.1));
     }
     out
 }

@@ -85,6 +85,10 @@ pub mod paths_literals;
 // Static backend parity table for Gleam #4 (`with <-/←`, `opaque`, pipeline `echo`, `@external`).
 pub mod gleam4;
 
+// Static backend parity table for unified checked `.zip()` and `ZipPolicy`.
+pub mod zip_policy;
+pub use zip_policy::{ZIP_BACKEND_PARITY, ZipBackendParityRow, zip_parity_complete};
+
 #[cfg(test)]
 mod tests {
     #[macro_use]

@@ -3768,6 +3768,7 @@ fn peel_stream_chain<'a>(
                 expr = left;
             }
             None if right.as_ident().is_some_and(|i| i.lexeme == "zip")
+                && call.arguments.len() == 1
                 && matches!(
                     ir.resolutions.node_ty(&left.id()),
                     Some(Ty::Array(_, _))
@@ -3803,31 +3804,29 @@ fn emit_zip_walk(
     let latch = ir.push_block("zip_latch");
     let empty = ir.push_block("zip_empty");
     let exit = ir.push_block("zip_exit");
-    let use_b = ir.push_block("zip_use_b");
-    let check_enter = ir.push_block("zip_enter");
+    let len_ok = ir.push_block("zip_len_ok");
+    let len_fail = ir.push_block("zip_len_fail");
 
-    let bound_loc = ir.synthetic_local("$zip_bound");
+    // Equal-length invariant enforced even if reached past static proof; never silently truncate.
+    // r[impl lina.zip.no-silent-truncation]
     let len_a = ir.current().len(a);
     let len_b = ir.current().len(b);
-    ir.current().set_local(bound_loc, len_a);
-    let b_lt_a = ir
+    let eq_lens = ir
         .current()
-        .bin(BinOp::LessThan, len_b, len_a, OperandKind::Int);
-    ir.current().jump_if_false(b_lt_a, check_enter);
-    ir.current().jump(use_b);
+        .bin(BinOp::Identity, len_a, len_b, OperandKind::Int);
+    ir.current().jump_if_false(eq_lens, len_fail);
+    ir.current().jump(len_ok);
 
-    ir.target(use_b);
-    ir.current().set_local(bound_loc, len_b);
-    ir.current().jump(check_enter);
+    ir.target(len_fail);
+    ir.current().panic();
 
-    ir.target(check_enter);
+    ir.target(len_ok);
     let idx = ir.synthetic_local("$zip_idx");
     let zero = ir.current().constant(0);
     ir.current().set_local(idx, zero);
-    let bound = ir.current().get_local(bound_loc);
     let entered = ir
         .current()
-        .bin(BinOp::LessThan, zero, bound, OperandKind::Int);
+        .bin(BinOp::LessThan, zero, len_a, OperandKind::Int);
     ir.current().jump_if_false(entered, empty);
     ir.current().jump(header);
 
@@ -3855,7 +3854,7 @@ fn emit_zip_walk(
 
     ir.target(latch);
     let i = ir.current().get_local(idx);
-    ir.current().for_next(i, bound, header);
+    ir.current().for_next(i, len_a, header);
     ir.current().jump(exit);
 
     exit

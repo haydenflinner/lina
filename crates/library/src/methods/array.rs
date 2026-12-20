@@ -696,10 +696,24 @@ fn foldi<'gc>(
     unreachable!("intrinsics cannot be reached")
 }
 
-/// `xs.zip(ys)` -> `[(T, U)]` -- index-paired elements, truncated to the shorter array.
+/// `xs.zip(ys)` -> `[(T, U)]` -- index-paired elements; requires equal lengths (proved statically
+/// or checked at runtime). Use `ZipPolicy::Truncate` or `ZipPolicy::Pad(a, b)` for mismatched
+/// inputs.
+// r[impl lina.zip.no-silent-truncation]
 #[native]
-fn zip<'gc>(a: &[anon::T<'gc>], b: &[anon::U<'gc>]) -> Vec<(anon::T<'gc>, anon::U<'gc>)> {
-    a.iter().copied().zip(b.iter().copied()).collect()
+fn zip<'gc>(
+    a: &[anon::T<'gc>],
+    b: &[anon::U<'gc>],
+) -> Result<Vec<(anon::T<'gc>, anon::U<'gc>)>, RtErr> {
+    if a.len() != b.len() {
+        return Err(RtErr::Custom(format!(
+            "zip: lists have {} and {} elements; prove equal length or pass \
+             ZipPolicy::Strict / ZipPolicy::Truncate / ZipPolicy::Pad(a, b)",
+            a.len(),
+            b.len()
+        )));
+    }
+    Ok(a.iter().copied().zip(b.iter().copied()).collect())
 }
 
 #[native]

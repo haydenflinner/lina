@@ -300,8 +300,7 @@ impl Stream {
     }
 
     /// `s.zip(o)`: the steps of two streams in pairs. Two streams of
-    /// different lengths are an error, not a quiet cut to the shorter:
-    /// `zip` on lists keeps that cut.
+    /// different lengths are an error, never a quiet cut to the shorter.
     fn zip<U: AbelianGroup>(self, o: Stream<U>) -> [(T, U)] {
         if self.items.len() != o.items.len() { panic(__misaligned(self.items.len(), o.items.len())); }
         self.items.zip(o.items)
@@ -311,6 +310,38 @@ impl Stream {
     fn zip<U: AbelianGroup>(self, o: Posts<U>) -> [(T, Post<U>)] {
         if self.items.len() != o.at.len() { panic(__misaligned(self.items.len(), o.at.len())); }
         self.items.zip(o.list())
+    }
+}
+
+/// `s.zip(o, policy)`: pair two streams under an explicit `ZipPolicy`.
+// r[impl lina.zip.policy]
+fn __stream_zip_stream_policy<T: AbelianGroup, U: AbelianGroup>(
+    s: Stream<T>,
+    o: Stream<U>,
+    policy: ZipPolicy<T, U>,
+) -> [(T, U)] {
+    match policy {
+        ZipPolicy::Strict => {
+            if s.items.len() != o.items.len() { panic(__misaligned(s.items.len(), o.items.len())); }
+            s.items.zip(o.items)
+        }
+        _ => __list_zip_policy(s.items, o.items, policy),
+    }
+}
+
+/// `s.zip(ps, policy)`: pair a stream with posts under an explicit `ZipPolicy`.
+// r[impl lina.zip.policy]
+fn __stream_zip_posts_policy<T: AbelianGroup, U: AbelianGroup>(
+    s: Stream<T>,
+    o: Posts<U>,
+    policy: ZipPolicy<T, Post<U>>,
+) -> [(T, Post<U>)] {
+    match policy {
+        ZipPolicy::Strict => {
+            if s.items.len() != o.at.len() { panic(__misaligned(s.items.len(), o.at.len())); }
+            s.items.zip(o.list())
+        }
+        _ => __list_zip_policy(s.items, o.list(), policy),
     }
 }
 
@@ -488,6 +519,38 @@ impl Posts {
     fn zip<U: AbelianGroup>(self, o: Posts<U>) -> [(Post<T>, Post<U>)] {
         if self.at.len() != o.at.len() { panic(__misaligned(self.at.len(), o.at.len())); }
         self.list().zip(o.list())
+    }
+}
+
+/// `ps.zip(c, policy)`: pair posts with panels under an explicit `ZipPolicy`.
+// r[impl lina.zip.policy]
+fn __posts_zip_stream_policy<T: AbelianGroup, U: AbelianGroup>(
+    p: Posts<T>,
+    c: Stream<U>,
+    policy: ZipPolicy<Post<T>, U>,
+) -> [(Post<T>, U)] {
+    match policy {
+        ZipPolicy::Strict => {
+            if p.at.len() != c.items.len() { panic(__misaligned(p.at.len(), c.items.len())); }
+            p.list().zip(c.items)
+        }
+        _ => __list_zip_policy(p.list(), c.items, policy),
+    }
+}
+
+/// `ps.zip(qs, policy)`: pair two post streams under an explicit `ZipPolicy`.
+// r[impl lina.zip.policy]
+fn __posts_zip_posts_policy<T: AbelianGroup, U: AbelianGroup>(
+    p: Posts<T>,
+    o: Posts<U>,
+    policy: ZipPolicy<Post<T>, Post<U>>,
+) -> [(Post<T>, Post<U>)] {
+    match policy {
+        ZipPolicy::Strict => {
+            if p.at.len() != o.at.len() { panic(__misaligned(p.at.len(), o.at.len())); }
+            p.list().zip(o.list())
+        }
+        _ => __list_zip_policy(p.list(), o.list(), policy),
     }
 }
 

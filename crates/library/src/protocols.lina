@@ -12,6 +12,16 @@ pact Show {
     fn show(self) -> str;
 }
 
+/// Explicit mismatch handling for `.zip()` when equal length is not statically proved.
+/// Pass `ZipPolicy::Strict` to panic on mismatch, `ZipPolicy::Truncate` to stop at the
+/// shorter sequence, or `ZipPolicy::Pad(left, right)` to pad the shorter side with defaults.
+/// r[impl lina.zip.policy]
+enum ZipPolicy<A, B> {
+    Strict,
+    Truncate,
+    Pad(A, B),
+}
+
 /// A walk over a value, one step at a time. `iter` answers a pull: each
 /// call gives the next item, then `null` when the walk is done. `for x in
 /// v` walks any `Iter`, and so do `map`, `filter` and the other
@@ -43,8 +53,17 @@ pact Iter {
     fn all(self, p: (Item) -> bool) -> bool { __pull_all(self.iter(), p) }
     /// A pull over `(i, x)`, counting from 0.
     fn enumerate(self) -> () -> (int, Item)? { __pull_enumerate(self.iter()) }
-    /// A pull over pairs, one from each walk, until either ends.
+    /// A pull over pairs, one from each walk. Requires equal length unless an explicit
+    /// `ZipPolicy` is supplied via `zip_with_policy`.
     fn zip<O: Iter>(self, o: O) -> () -> (Item, O::Item)? { __pull_zip(self.iter(), o.iter()) }
+    /// A pull over pairs with an explicit mismatch policy (`Strict`, `Truncate`, or `Pad`).
+    fn zip_with_policy<O: Iter>(
+        self,
+        o: O,
+        policy: ZipPolicy<Item, O::Item>,
+    ) -> () -> (Item, O::Item)? {
+        __pull_zip_policy(self.iter(), o.iter(), policy)
+    }
     /// A pull over every item of each `f(x)`.
     fn flat_map<U>(self, f: (Item) -> [U]) -> () -> U? { __pull_flat_map(self.iter(), f) }
     /// The items as a list.
@@ -260,16 +279,70 @@ fn __pull_enumerate<T>(g: () -> T?) -> () -> (int, T)? {
     }
 }
 
+// r[impl lina.zip.no-silent-truncation]
 fn __pull_zip<T, U>(g: () -> T?, h: () -> U?) -> () -> (T, U)? {
     || -> (T, U)? {
         let a = g();
         let b = h();
         if a == null {
-            null
+            if b == null {
+                null
+            } else {
+                panic("zip: iterators have different lengths; prove equal length or pass ZipPolicy::Strict / ZipPolicy::Truncate / ZipPolicy::Pad(a, b)")
+            }
         } else if b == null {
-            null
+            panic("zip: iterators have different lengths; prove equal length or pass ZipPolicy::Strict / ZipPolicy::Truncate / ZipPolicy::Pad(a, b)")
         } else {
             (a, b)
+        }
+    }
+}
+
+// r[impl lina.zip.policy]
+fn __pull_zip_policy<T, U>(
+    g: () -> T?,
+    h: () -> U?,
+    policy: ZipPolicy<T, U>,
+) -> () -> (T, U)? {
+    || -> (T, U)? {
+        let a = g();
+        let b = h();
+        match policy {
+            ZipPolicy::Strict => {
+                if a == null {
+                    if b == null {
+                        null
+                    } else {
+                        panic("zip: iterators have different lengths under ZipPolicy::Strict")
+                    }
+                } else if b == null {
+                    panic("zip: iterators have different lengths under ZipPolicy::Strict")
+                } else {
+                    (a, b)
+                }
+            }
+            ZipPolicy::Truncate => {
+                if a == null {
+                    null
+                } else if b == null {
+                    null
+                } else {
+                    (a, b)
+                }
+            }
+            ZipPolicy::Pad(pad_a, pad_b) => {
+                if a == null {
+                    if b == null {
+                        null
+                    } else {
+                        (pad_a, b)
+                    }
+                } else if b == null {
+                    (a, pad_b)
+                } else {
+                    (a, b)
+                }
+            }
         }
     }
 }
@@ -290,6 +363,39 @@ fn __pull_flat_map<T, U>(g: () -> T?, f: (T) -> [U]) -> () -> U? {
             at[0] = 0;
         }
     }
+}
+
+/// Pairwise list zip with an explicit `ZipPolicy` (`Strict`, `Truncate`, or `Pad(a, b)`).
+// r[impl lina.zip.policy]
+fn __list_zip_policy<A, B>(xs: [A], ys: [B], policy: ZipPolicy<A, B>) -> [(A, B)] {
+    let nx = xs.len();
+    let ny = ys.len();
+    let out: [(A, B)] = [];
+    match policy {
+        ZipPolicy::Strict => {
+            if nx != ny {
+                panic(f"zip: lists have {nx} and {ny} elements under ZipPolicy::Strict");
+            }
+            for i in 0 .. nx {
+                out.push((xs[i], ys[i]));
+            }
+        }
+        ZipPolicy::Truncate => {
+            let n = if nx < ny { nx } else { ny };
+            for i in 0 .. n {
+                out.push((xs[i], ys[i]));
+            }
+        }
+        ZipPolicy::Pad(pad_a, pad_b) => {
+            let n = if nx > ny { nx } else { ny };
+            for i in 0 .. n {
+                let a = if i < nx { xs[i] } else { pad_a };
+                let b = if i < ny { ys[i] } else { pad_b };
+                out.push((a, b));
+            }
+        }
+    }
+    out
 }
 
 /// The items left in a pull, as a list.
