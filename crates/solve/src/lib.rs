@@ -48,6 +48,8 @@ mod deps;
 pub use contracts::FnContract;
 mod octagon;
 pub use octagon::Octagon;
+pub mod zip_check;
+pub use zip_check::{ZipLengthError, ZipLengthProof, ZipPolicyKind, ZipReceiverKind};
 mod atoms;
 mod exhaustion;
 pub use exhaustion::missing_patterns;

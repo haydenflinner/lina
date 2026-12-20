@@ -2371,16 +2371,44 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 .builtin_adt(other)
                 .is_some_and(|aid| solver.adts[aid].impls.contains_key(&name)),
         };
+        let zip_is_policy = name == "zip"
+            && this.arguments.len() == 2
+            && {
+                let last = &this.arguments[1].value;
+                crate::zip_check::policy_kind_from_expr(last).is_some()
+                    || (!matches!(last.kind(), ExprKind::Closure(_))
+                        && last.query(solver).ok().is_some_and(|t| {
+                            let norm = t.normalized(solver);
+                            crate::zip_check::is_zip_policy_ty(solver, &norm)
+                        }))
+            };
+        let is_stream_or_posts = match &recv_ty {
+            Ty::Adt(aid, _) | Ty::Identity(aid, _) => {
+                matches!(solver.adts[*aid].name.as_str(), "Stream" | "Posts")
+            }
+            _ => false,
+        };
         let source = if is_pull(&recv_ty) {
             Some(recv.clone())
+        } else if zip_is_policy
+            && !matches!(&recv_ty, Ty::Array(..))
+            && !is_stream_or_posts
+            && has_iter(solver, &recv_ty)
+        {
+            Some(iter_of(recv))
         } else if !own && has_iter(solver, &recv_ty) {
             Some(iter_of(recv))
         } else {
             None
         };
+        let pull_helper = if zip_is_policy {
+            "__pull_zip_policy"
+        } else {
+            helper
+        };
         let helper = match (&recv_ty, name.as_str()) {
             (Ty::Array(..), "to_list") => Some(("__list_to_list", recv.clone())),
-            _ => source.map(|s| (helper, s)),
+            _ => source.map(|s| (pull_helper, s)),
         };
         if let Some((helper, source)) = helper {
             let mut arguments = vec![Argument {
@@ -2560,7 +2588,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
         left: recv, right, kind: AccessKind::Direct,
     }) = this.left.kind()
         && let Some(ident) = right.as_ident()
-        && matches!(this.arguments.len(), 1 | 2)
+        && matches!(this.arguments.len(), 1 | 2 | 3)
     {
         let raw_name = ident.lexeme.clone();
         let arr_aid = solver.builtin_adt(&Ty::array(Ty::Unit));
@@ -2583,7 +2611,8 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             (canon.as_str(), this.arguments.len()),
             ("running", 1 | 2)
                 | ("running_back" | "collapse", 1)
-                | ("table" | "zip", 2)
+                | ("table", 2)
+                | ("zip", 2 | 3)
         );
         if is_combinator_candidate {
             let recv_ty = recv.query(solver)?.normalized(solver);
@@ -2626,14 +2655,47 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                             f.clone(),
                         ],
                     )),
-                    ("zip", [ys, f]) if ys.name.is_none() && f.name.is_none() => Some((
-                        "__list_zip_with",
-                        vec![
-                            Argument { name: None, value: recv.clone() },
-                            ys.clone(),
-                            f.clone(),
-                        ],
-                    )),
+                    ("zip", [ys, second]) if ys.name.is_none() && second.name.is_none() => {
+                        let is_policy =
+                            crate::zip_check::policy_kind_from_expr(&second.value).is_some()
+                                || (!matches!(second.value.kind(), ExprKind::Closure(_))
+                                    && second.value.query(solver).ok().is_some_and(|t| {
+                                        let norm = t.normalized(solver);
+                                        crate::zip_check::is_zip_policy_ty(solver, &norm)
+                                    }));
+                        let helper = if is_policy {
+                            "__list_zip_policy"
+                        } else {
+                            "__list_zip_with"
+                        };
+                        Some((
+                            helper,
+                            vec![
+                                Argument {
+                                    name: None,
+                                    value: recv.clone(),
+                                },
+                                ys.clone(),
+                                second.clone(),
+                            ],
+                        ))
+                    }
+                    ("zip", [ys, f, policy])
+                        if ys.name.is_none() && f.name.is_none() && policy.name.is_none() =>
+                    {
+                        Some((
+                            "__list_zip_with_policy",
+                            vec![
+                                Argument {
+                                    name: None,
+                                    value: recv.clone(),
+                                },
+                                ys.clone(),
+                                f.clone(),
+                                policy.clone(),
+                            ],
+                        ))
+                    }
                     ("collapse", [f]) if f.name.is_none() => Some((
                         "__list_collapse_1",
                         vec![Argument { name: None, value: recv.clone() }, f.clone()],
@@ -2655,6 +2717,46 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                     let ty = rewritten.query(solver)?;
                     solver.rewrites.insert(id, rewritten);
                     return Ok(ty);
+                }
+            } else if canon == "zip"
+                && let [other, policy] = this.arguments.as_slice()
+                && other.name.is_none()
+                && policy.name.is_none()
+                && let Ty::Adt(recv_aid, _) | Ty::Identity(recv_aid, _) = &recv_ty
+            {
+                let recv_name = solver.adts[*recv_aid].name.clone();
+                if matches!(recv_name.as_str(), "Stream" | "Posts") {
+                    let other_ty = other.value.query(solver)?.normalized(solver);
+                    if let Ty::Adt(other_aid, _) | Ty::Identity(other_aid, _) = &other_ty {
+                        let other_name = solver.adts[*other_aid].name.as_str();
+                        let helper = match (recv_name.as_str(), other_name) {
+                            ("Stream", "Stream") => Some("__stream_zip_stream_policy"),
+                            ("Stream", "Posts") => Some("__stream_zip_posts_policy"),
+                            ("Posts", "Stream") => Some("__posts_zip_stream_policy"),
+                            ("Posts", "Posts") => Some("__posts_zip_posts_policy"),
+                            _ => None,
+                        };
+                        if let Some(helper) = helper {
+                            let at = location;
+                            let rewritten = Expr::new(
+                                ExprKind::Call(Call {
+                                    left: Expr::new(ExprKind::Ident(Ident::new(helper, at)), at),
+                                    arguments: vec![
+                                        Argument {
+                                            name: None,
+                                            value: recv.clone(),
+                                        },
+                                        other.clone(),
+                                        policy.clone(),
+                                    ],
+                                }),
+                                at,
+                            );
+                            let ty = rewritten.query(solver)?;
+                            solver.rewrites.insert(id, rewritten);
+                            return Ok(ty);
+                        }
+                    }
                 }
             }
         }
