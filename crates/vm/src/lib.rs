@@ -32,6 +32,7 @@ pub use actor::{
     MonitorRef, RealClock, ReductionBudget, SchedulerSummary, Selector, Subject, SubjectId,
     TeardownReceipt, TimerId, VirtualClock, actor_backend_parity, run_vm_slice,
 };
+pub mod supervisor;
 mod native;
 pub use native::*;
 pub mod fixtures;
