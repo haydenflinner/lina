@@ -9,7 +9,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use macros::{LinaEnum, LinaStruct, native};
-use rusqlite::{Connection, MAIN_DB, OpenFlags, ToSql, types::Value as RusqliteValue, types::ValueRef};
+use rusqlite::{
+    Connection, MAIN_DB, OpenFlags, ToSql, types::Value as RusqliteValue, types::ValueRef,
+};
 use vm::conversion::{LinaType, Raisable};
 use vm::{Ctx, Val, api::Api};
 
@@ -117,6 +119,18 @@ impl SqliteTable {
         let map = self.conns.borrow();
         let entry = map
             .get(&id)
+            .ok_or_else(|| format!("sqlite: handle {id} is closed"))?;
+        f(entry)
+    }
+
+    fn with_conn_mut<R>(
+        &self,
+        id: i64,
+        f: impl FnOnce(&mut SqliteEntry) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let mut map = self.conns.borrow_mut();
+        let entry = map
+            .get_mut(&id)
             .ok_or_else(|| format!("sqlite: handle {id} is closed"))?;
         f(entry)
     }
@@ -297,7 +311,11 @@ fn run_query_rows(
     let mut stmt = conn
         .prepare(sql)
         .map_err(|e| format!("sqlite prepare error: {e}"))?;
-    let col_names: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let col_names: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<HashMap<String, SqlValue>> {
         let mut rec = HashMap::with_capacity(col_names.len());
         for (i, name) in col_names.iter().enumerate() {
@@ -415,8 +433,7 @@ fn sqlite_open_rw<'gc>(ctx: Ctx<'gc>, path: Val<'gc>) -> Raisable<Sqlite> {
 #[native]
 fn sqlite_memory<'gc>(ctx: Ctx<'gc>) -> Raisable<Sqlite> {
     let inner = || -> Result<Sqlite, String> {
-        let conn =
-            Connection::open_in_memory().map_err(|e| format!("Sqlite::memory(): {e}"))?;
+        let conn = Connection::open_in_memory().map_err(|e| format!("Sqlite::memory(): {e}"))?;
         conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")
             .map_err(|e| format!("Sqlite::memory() pragma setup: {e}"))?;
         Ok(ctx
@@ -440,8 +457,10 @@ fn sqlite_from_bytes<'gc>(ctx: Ctx<'gc>, b64: &str) -> Raisable<Sqlite> {
             .map_err(|e| format!("Sqlite::from_bytes: open_in_memory: {e}"))?;
         conn.deserialize_read_exact(MAIN_DB, &bytes[..], bytes.len(), true)
             .map_err(|e| format!("Sqlite::from_bytes: deserialize failed: {e}"))?;
-        conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")
-            .map_err(|e| format!("Sqlite::from_bytes: pragma setup: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;",
+        )
+        .map_err(|e| format!("Sqlite::from_bytes: pragma setup: {e}"))?;
         Ok(ctx
             .fixture::<SqliteTable>()
             .insert(conn, true, ":bytes:".into()))
@@ -725,7 +744,7 @@ fn sqlite_exec_batch<'gc>(ctx: Ctx<'gc>, db: Sqlite, sql: &str) -> Raisable<()> 
 #[native]
 fn sqlite_to_bytes<'gc>(ctx: Ctx<'gc>, db: Sqlite) -> Raisable<String> {
     ctx.fixture::<SqliteTable>()
-        .with_conn(db.id, |entry| {
+        .with_conn_mut(db.id, |entry| {
             let data = entry
                 .conn
                 .serialize(MAIN_DB)
