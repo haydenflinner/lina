@@ -80,6 +80,7 @@ mod exact_grades;
 mod grades;
 mod linear;
 mod regions;
+pub mod actor;
 mod unions;
 pub mod upgrade;
 pub use grades::{Use, UseInfo};

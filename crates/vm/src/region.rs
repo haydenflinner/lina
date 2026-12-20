@@ -28,7 +28,7 @@ const TAG_DEC: u8 = 4;
 /// - `meta`: bits `0..32` = `struct_id: u32`, bits `32..36` = `len: u8`,
 ///   bits `36..52` = four 4-bit scalar field tags.
 /// - `fields`: raw 64-bit scalar payload per slot.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct InlineStruct {
     meta: u64,
     fields: [u64; INLINE_VALUE_FIELDS],

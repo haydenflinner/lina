@@ -65,6 +65,10 @@ pub use machine::{MachineEntry, MachineSpec};
 mod refines;
 pub use refines::{CompiledRefinesSpec, RefinesParamKind};
 
+// Isolated actor runtime descriptors lowered with zero new VM opcodes.
+pub mod actor;
+pub use actor::{ActorBudgetConfig, ActorSpec};
+
 // r[impl lina.fx.mono]
 mod with_mono;
 pub use with_mono::{MonoReport, specialize_with};

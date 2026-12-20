@@ -23,6 +23,13 @@ pub use heap::*;
 pub mod mem;
 pub mod region;
 pub use region::{INLINE_VALUE_FIELDS, InlineStruct, RegionRef, RegionStack};
+pub mod actor;
+pub use actor::{
+    ActorClock, ActorEnvelope, ActorError, ActorId, ActorPayload, ActorRecord, ActorRegionHeap,
+    ActorRegionSlot, ActorRuntime, ActorRuntimeFixture, ActorSliceOutcome, ActorState,
+    BudgetCheck, DEFAULT_ACTOR_HEAP_LIMIT_BYTES, DEFAULT_REDUCTION_BUDGET, ExitReason, RealClock,
+    ReductionBudget, SchedulerSummary, TeardownReceipt, VirtualClock, run_vm_slice,
+};
 mod native;
 pub use native::*;
 pub mod fixtures;
