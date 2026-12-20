@@ -165,10 +165,10 @@ fn sevens<T: Iter>(xs: T) -> [int] {{ xs.map(|_x| 7).to_list() }}"
     );
     let run = |src: &str| test_runner::render(&pre, src);
     assert_eq!(run("d.fold(0, |a, c| a + c.len())"), "11");
-    // `zip`'s other side is any `Iter`, each call its own
-    assert_eq!(run("d.zip([1, 2]).to_list().len()"), "2");
-    assert_eq!(run("d.zip([1, 2]).to_list()[1].0.len() + d.zip([1, 2]).to_list()[1].1"), "5");
-    assert_eq!(run("d.zip(0..10).to_list().len()"), "3");
+    // `zip`'s other side is any `Iter`, each call its own; truncation is explicit
+    assert_eq!(run("d.zip([1, 2], ZipPolicy::Truncate).to_list().len()"), "2");
+    assert_eq!(run("d.zip([1, 2], ZipPolicy::Truncate).to_list()[1].0.len() + d.zip([1, 2], ZipPolicy::Truncate).to_list()[1].1"), "5");
+    assert_eq!(run("d.zip(0..10, ZipPolicy::Truncate).to_list().len()"), "3");
     assert_eq!(run("d.enumerate().to_list()[2].0"), "2");
     // an impl's own member answers, directly and through a bound
     assert_eq!(run("Echo { xs: [1, 2] }.map(|x| x + 1).to_list()"), "[1]");

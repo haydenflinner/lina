@@ -88,6 +88,7 @@ mod sort_ord;
 mod iter_combinators;
 mod range_value;
 mod callables;
+mod zip_policy;
 mod failure_names;
 mod glyphs;
 mod impl_bound;

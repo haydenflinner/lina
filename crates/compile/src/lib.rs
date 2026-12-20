@@ -101,4 +101,5 @@ mod tests {
     mod opt_tests;
     mod paths_literals_tests;
     mod with_mono_tests;
+    mod zip_policy_tests;
 }

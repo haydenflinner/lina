@@ -45,7 +45,7 @@ fn fused_filter_map_fold_allocates_zero_intermediate_arrays() {
 fn fused_zip_map_filter_any_allocates_zero_intermediate_stream_arrays() {
     let base = count_new_arrays("fn f(xs: [int], ys: [int]) -> bool { false }");
     let fused = count_new_arrays(
-        "fn f(xs: [int], ys: [int]) -> bool {
+        "fn f(xs: [int], ys: [int]) -> bool where xs.len() == ys.len() {
             xs.zip(ys)
               .map(|p| p.0 + p.1)
               .filter(|s| s > 5)
@@ -98,9 +98,9 @@ test_run!(
     // foldi after filter
     "xs.filter(|x| x mod 2 == 1).foldi(0, |i, a, x| a + i * 10 + x)" => "39",
     // zip into map -> filter -> fold
-    "xs.zip(ys).map(|p| p.0 * p.1).filter(|x| x >= 40).fold(0, |a, x| a + x)" => "290",
-    // zip with empty
-    "xs.zip(empty).map(|p| p.0 + p.1).fold(7, |a, x| a + x)" => "7",
+    "xs.zip(ys, ZipPolicy::Truncate).map(|p| p.0 * p.1).filter(|x| x >= 40).fold(0, |a, x| a + x)" => "290",
+    // zip with empty (explicit ZipPolicy::Truncate)
+    "xs.zip(empty, ZipPolicy::Truncate).map(|p| p.0 + p.1).fold(7, |a, x| a + x)" => "7",
     // find / any / all over fused pipelines
     "xs.map(|x| x * x).filter(|x| x > 10).find(|x| x mod 2 == 1)" => "25",
     "xs.map(|x| x * x).filter(|x| x > 100).find(|x| x > 0)" => "null",

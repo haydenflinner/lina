@@ -130,6 +130,7 @@ mod tests {
     mod solve_vera;
     mod solve_cinch5;
     mod solve_gleam4;
+    mod solve_zip_check;
 }
 
 mod subscripts;

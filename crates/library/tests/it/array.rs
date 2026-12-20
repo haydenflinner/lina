@@ -790,9 +790,9 @@ test_run!(
 test_run!(
     zip_pairs,
     "[1, 2, 3].zip([10, 20, 30])" => "[[1, 10], [2, 20], [3, 30]]",
-    // truncates to the shorter side
-    "[1, 2, 3].zip([10, 20])" => "[[1, 10], [2, 20]]",
-    "[] .zip([1])" => "[]",
+    // explicit truncation via ZipPolicy::Truncate
+    "[1, 2, 3].zip([10, 20], ZipPolicy::Truncate)" => "[[1, 10], [2, 20]]",
+    "[] .zip([1], ZipPolicy::Truncate)" => "[]",
 );
 
 test_run!(

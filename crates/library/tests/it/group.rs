@@ -296,8 +296,8 @@ test_run!(
     "ps.after().zip(∇ ps)[0].0.at" => "1.0",
     "v.zip(v).len()" => "3",
     "(Δ ps).zip(ps.before())[2].1.at" => "3.0",
-    // lists keep their quiet cut to the shorter
-    "[1, 2, 3].zip([4, 5]).len()" => "2",
+    // lists require explicit ZipPolicy::Truncate to cut to the shorter
+    "[1, 2, 3].zip([4, 5], ZipPolicy::Truncate).len()" => "2",
 );
 
 fn compile_err(src: &str) -> String {
@@ -385,7 +385,7 @@ fn zipping_misaligned_streams_is_refused() {
     assert!(e.contains("n + 1"), "{e}");
     // lengths known only at run time fault with the same advice
     let err = match test_runner::try_execute(
-        "fn pair(a: Posts<float>, b: Stream<float>) -> int { a.zip(b).len() }
+        "fn pair(a: Posts<float>, b: Stream<float>) -> int { a.zip(b, ZipPolicy::Strict).len() }
          let _n = pair(posts([0.0, 1.0, 3.0]), stream([1.0, 2.0]));",
     ) {
         Ok(_) => panic!("expected a misaligned zip to fault"),
