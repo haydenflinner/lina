@@ -80,6 +80,7 @@ mod grades;
 mod linear;
 mod regions;
 mod unions;
+pub mod upgrade;
 pub use grades::{Use, UseInfo};
 pub mod diag_json;
 pub use diag_json::{report_to_agent_diagnostic, reports_to_json};

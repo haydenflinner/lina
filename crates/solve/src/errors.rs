@@ -2576,3 +2576,49 @@ pub struct LinearLoopMove {
     pub name: String,
     pub context: &'static str,
 }
+
+/// Invalid `Upgrade<From>` implementation (self-upgrade or wrong signature).
+// r[impl lina.cinch5.upgrade]
+#[derive(Error, Debug, Diagnostic)]
+#[error("invalid `Upgrade` implementation on `{target}`: {reason}")]
+pub struct InvalidUpgrade {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("{reason}")]
+    pub at: SourceSpan,
+    pub target: String,
+    pub reason: String,
+    #[help]
+    pub help: String,
+}
+
+/// Cycle detected in `Upgrade<From>` migration graph (for example `V1 -> V2 -> V1`).
+// r[impl lina.cinch5.upgrade]
+#[derive(Error, Debug, Diagnostic)]
+#[error("cyclic `Upgrade` migration chain: {chain}")]
+#[diagnostic(help(
+    "keep `Upgrade<From>` edges acyclic so versioned schemas have a unique forward path"
+))]
+pub struct UpgradeCycle {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("cycle closes here")]
+    pub at: SourceSpan,
+    pub chain: String,
+}
+
+/// Struct-to-struct `Upgrade<From>` omits a field from `From` without reading it.
+// r[impl lina.cinch5.upgrade]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`Upgrade<{from_name}>` for `{target_name}` silently drops field `{field}`")]
+pub struct UpgradeDroppedField {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("field `{field}` from `{from_name}` is absent from `{target_name}` and never read")]
+    pub at: SourceSpan,
+    pub from_name: String,
+    pub target_name: String,
+    pub field: String,
+    #[help]
+    pub help: String,
+}

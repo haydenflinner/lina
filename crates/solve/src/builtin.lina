@@ -110,3 +110,11 @@ impl RowColumn {
         get { for key in keys collect self.values[key.position] }
     }
 }
+
+/// A typed schema-evolution migration from `From` to `Self`.
+/// Implement `Upgrade<Old>` on the new version of a struct or enum so
+/// migrations reject self-loops, cycles, and silent field drops.
+/// r[impl lina.cinch5.upgrade]
+pact Upgrade<From> {
+    fn upgrade(old: From) -> Self;
+}

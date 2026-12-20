@@ -1476,6 +1476,9 @@ impl Solver {
         // Microsecond octagon / difference-logic prover for trap elimination
         crate::octagon::check(self, &asts)?;
         lap("octagon");
+        // Typed schema-evolution checks for `Upgrade<From>` migrations
+        crate::upgrade::check(self, &asts)?;
+        lap("upgrade");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())
