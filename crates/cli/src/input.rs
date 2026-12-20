@@ -228,6 +228,12 @@ pub enum Commands {
         /// Optional script or file to evaluate before entering the REPL loop.
         #[clap(parse(from_os_str))]
         load: Option<PathBuf>,
+        /// Path to load and save REPL input history.
+        #[clap(long, parse(from_os_str))]
+        history: Option<PathBuf>,
+        /// Disable loading and saving REPL history.
+        #[clap(long)]
+        no_history: bool,
     },
 }
 

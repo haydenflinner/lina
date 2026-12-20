@@ -9,12 +9,13 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     io::{self, BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
 
 use parse::{ItemKind, Stmt, StmtKind};
+use serde_json::json;
 use shared::Located;
 
 use crate::{build, ice};
@@ -22,6 +23,15 @@ use crate::{build, ice};
 const SESSION_FILE_NAME: &str = "<repl>.lina";
 const PROMPT_PRIMARY: &str = "lina> ";
 const PROMPT_CONT: &str = "....> ";
+const DEFAULT_HISTORY_LIMIT: usize = 1000;
+const HELP_TEXT: &str = "\
+Meta-commands:
+  :type <expr>   Infer and print the static type of an expression
+  :load <path>   Load and evaluate a .lina or .memex file into the session
+  :reset         Clear committed bindings, functions, types, and Capillary state
+  :history       Print recorded input entries for this session
+  :help          Show this help text
+  :quit          Exit the REPL";
 
 /// Result of inspecting an accumulated REPL input buffer.
 // r[impl lina.repl.multiline]
@@ -297,14 +307,23 @@ fn plan_turn(raw: &str, stmts: &[Stmt]) -> TurnPlan {
     }
 }
 
+fn ensure_trailing_newline(src: &str) -> String {
+    if src.is_empty() || src.ends_with('\n') {
+        src.to_owned()
+    } else {
+        format!("{src}\n")
+    }
+}
+
 fn join_source(prefix: &str, addition: &str) -> String {
-    if prefix.trim().is_empty() {
+    let joined = if prefix.trim().is_empty() {
         addition.to_owned()
     } else if addition.trim().is_empty() {
         prefix.to_owned()
     } else {
         format!("{prefix}\n{addition}")
-    }
+    };
+    ensure_trailing_newline(&joined)
 }
 
 fn format_ty_with_dim(
@@ -398,12 +417,203 @@ impl TurnOutcome {
             lines.push(format!("error ({}): {msg}", self.kind));
             return lines.join("\n");
         }
+        if self.kind == "type" {
+            if let Some(ty) = &self.ty {
+                lines.push(ty.clone());
+            }
+            return lines.join("\n");
+        }
+        if self.kind == "meta" || self.kind == "help" || self.kind == "history" {
+            if let Some(value) = &self.value {
+                lines.push(value.clone());
+            }
+            return lines.join("\n");
+        }
         if let (Some(value), Some(ty)) = (&self.value, &self.ty) {
             lines.push(format!("{value} : {ty}"));
         } else if let Some(value) = &self.value {
             lines.push(value.clone());
         }
         lines.join("\n")
+    }
+
+    /// Render this turn outcome as one deterministic JSON object line.
+    // r[impl lina.repl.json-stream]
+    pub fn to_json(&self) -> String {
+        json!({
+            "ok": self.ok,
+            "kind": self.kind,
+            "turn": self.turn,
+            "value": self.value,
+            "type": self.ty,
+            "prints": self.prints,
+            "ops": self.ops,
+            "revision": self.revision,
+            "artifact": self.artifact,
+            "warnings": self.warnings,
+            "error": self.error,
+        })
+        .to_string()
+    }
+}
+
+/// Parsed REPL meta-command starting with `:`.
+// r[impl lina.repl.meta-commands]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaCommand {
+    Type(String),
+    Load(PathBuf),
+    Reset,
+    History,
+    Help,
+    Quit,
+}
+
+/// Parse a leading-colon meta-command line.
+///
+/// Returns `Ok(Some(cmd))` for valid commands, `Ok(None)` for ordinary Lina
+/// input, and `Err(msg)` for unknown commands or missing required arguments.
+// r[impl lina.repl.meta-commands]
+pub fn parse_meta(input: &str) -> Result<Option<MetaCommand>, String> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with(':') {
+        return Ok(None);
+    }
+    // Leave `::` paths alone if a future expression ever starts with one.
+    if trimmed.starts_with("::") {
+        return Ok(None);
+    }
+    let (name, rest) = match trimmed.find(char::is_whitespace) {
+        Some(pos) => (&trimmed[..pos], trimmed[pos..].trim()),
+        None => (trimmed, ""),
+    };
+    match name {
+        ":type" => {
+            if rest.is_empty() {
+                Err("usage: :type <expr>".to_owned())
+            } else {
+                Ok(Some(MetaCommand::Type(rest.to_owned())))
+            }
+        }
+        ":load" => {
+            if rest.is_empty() {
+                Err("usage: :load <path>".to_owned())
+            } else {
+                let unquoted = rest
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(rest);
+                if unquoted.is_empty() {
+                    Err("usage: :load <path>".to_owned())
+                } else {
+                    Ok(Some(MetaCommand::Load(PathBuf::from(unquoted))))
+                }
+            }
+        }
+        ":reset" => {
+            if !rest.is_empty() {
+                Err("usage: :reset".to_owned())
+            } else {
+                Ok(Some(MetaCommand::Reset))
+            }
+        }
+        ":history" => {
+            if !rest.is_empty() {
+                Err("usage: :history".to_owned())
+            } else {
+                Ok(Some(MetaCommand::History))
+            }
+        }
+        ":help" => {
+            if !rest.is_empty() {
+                Err("usage: :help".to_owned())
+            } else {
+                Ok(Some(MetaCommand::Help))
+            }
+        }
+        ":quit" => {
+            if !rest.is_empty() {
+                Err("usage: :quit".to_owned())
+            } else {
+                Ok(Some(MetaCommand::Quit))
+            }
+        }
+        other => Err(format!("unknown meta-command '{other}'; try :help")),
+    }
+}
+
+/// Pure-Rust line history backed by an optional flat text file.
+#[derive(Debug, Clone)]
+pub struct History {
+    entries: Vec<String>,
+    limit: usize,
+    path: Option<PathBuf>,
+}
+
+impl History {
+    pub fn new(path: Option<PathBuf>, limit: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            limit: limit.max(1),
+            path,
+        }
+    }
+
+    pub fn default_path() -> Option<PathBuf> {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|home| PathBuf::from(home).join(".lina_history"))
+    }
+
+    pub fn load(&mut self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return;
+        };
+        self.entries.clear();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                self.push(trimmed.to_owned());
+            }
+        }
+    }
+
+    pub fn push(&mut self, entry: String) {
+        let normalized = entry.trim().replace('\n', " ");
+        if normalized.is_empty() {
+            return;
+        }
+        if self.entries.last().map(String::as_str) == Some(normalized.as_str()) {
+            return;
+        }
+        self.entries.push(normalized);
+        if self.entries.len() > self.limit {
+            let overflow = self.entries.len() - self.limit;
+            self.entries.drain(..overflow);
+        }
+    }
+
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = self.entries.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        std::fs::write(path, out)
     }
 }
 
@@ -418,13 +628,23 @@ pub struct Session {
     turn: usize,
     last_artifact: Option<String>,
     last_stats: Option<solve::query::Stats>,
+    history: History,
 }
 
 impl Session {
     /// Create a fresh session rooted at `base_dir` for relative imports.
+    #[allow(dead_code)]
     pub fn new(base_dir: PathBuf) -> Self {
+        Self::with_history(base_dir, None)
+    }
+
+    /// Create a fresh session with an optional persistent history file.
+    pub fn with_history(base_dir: PathBuf, history_path: Option<PathBuf>) -> Self {
+        let base_dir = std::fs::canonicalize(&base_dir).unwrap_or(base_dir);
         let lib = vm::Vm::new().install_library(library::std);
         let session_path = base_dir.join(SESSION_FILE_NAME);
+        let mut history = History::new(history_path, DEFAULT_HISTORY_LIMIT);
+        history.load();
         Self {
             db: solve::query::QueryDb::default(),
             lib,
@@ -434,6 +654,7 @@ impl Session {
             turn: 0,
             last_artifact: None,
             last_stats: None,
+            history,
         }
     }
 
@@ -443,17 +664,265 @@ impl Session {
     }
 
     /// Latest committed Capillary artifact hash, if any.
+    #[allow(dead_code)]
     pub fn artifact(&self) -> Option<&str> {
         self.last_artifact.as_deref()
     }
 
     /// Latest Capillary query stats recorded on commit, if any.
+    #[allow(dead_code)]
     pub fn last_stats(&self) -> Option<&solve::query::Stats> {
         self.last_stats.as_ref()
     }
 
+    /// Recorded session history entries.
+    #[allow(dead_code)]
+    pub fn history(&self) -> &[String] {
+        self.history.entries()
+    }
+
+    /// Persist history to disk when a history path is configured.
+    pub fn save_history(&self) -> io::Result<()> {
+        self.history.save()
+    }
+
+    /// Clear all committed declarations and reset Capillary query state.
+    pub fn reset(&mut self) {
+        self.db = solve::query::QueryDb::default();
+        self.committed_source.clear();
+        self.last_artifact = None;
+        self.last_stats = None;
+    }
+
     fn entry_name(&self) -> String {
         self.session_path.to_string_lossy().into_owned()
+    }
+
+    /// Infer the static type of `expr_src` against committed session state
+    /// without executing side effects or mutating committed state.
+    // r[impl lina.repl.meta-commands]
+    // r[impl lina.repl.error-isolation]
+    pub fn type_of(&mut self, expr_src: &str) -> TurnOutcome {
+        self.turn += 1;
+        let turn = self.turn;
+        let rev_before = self.revision();
+
+        let type_src = ensure_trailing_newline(expr_src);
+        let (turn_ast, parse_errors) = parse::inspect_module("<repl-type>", &type_src);
+        if !parse_errors.is_empty() {
+            return TurnOutcome::error(
+                turn,
+                "parse",
+                format_parse_errors(&parse_errors),
+                rev_before,
+            );
+        }
+
+        let stmts = turn_ast.own_stmts();
+        if stmts.len() != 1 || !matches!(stmts[0].kind(), StmtKind::Expr(_)) {
+            return TurnOutcome::error(
+                turn,
+                "meta",
+                ":type expects a single expression".to_owned(),
+                rev_before,
+            );
+        }
+
+        let candidate = join_source(&self.committed_source, expr_src);
+        let (_, summary) = match ice::catch("repl-type", || {
+            build::solve_input(&self.session_path, Some(Ok(candidate)), false, false)
+        }) {
+            Ok(pair) => pair,
+            Err(report) => {
+                return TurnOutcome::error(turn, "ice", format_ice(&report), rev_before);
+            }
+        };
+
+        if summary.had_errors() {
+            return TurnOutcome::error(turn, "solve", format_solve_errors(&summary), rev_before);
+        }
+
+        let expr_node = summary.stmts.iter().rev().find_map(|s| match s.kind() {
+            StmtKind::Expr(expr) => Some(expr.id()),
+            _ => None,
+        });
+        let warnings: Vec<String> = summary.warnings.iter().map(|w| w.to_string()).collect();
+        let (_, solver, _, _) = summary.into_compilation();
+        let resolutions = solve::Resolutions::from(solver);
+        let ty = expr_node.and_then(|id| {
+            resolutions
+                .node_ty(&id)
+                .map(|t| format_ty_with_dim(t, resolutions.node_dims.get(&id), &resolutions))
+        });
+
+        match ty {
+            Some(ty_str) => TurnOutcome {
+                ok: true,
+                kind: "type",
+                turn,
+                value: None,
+                ty: Some(ty_str),
+                prints: Vec::new(),
+                ops: None,
+                revision: rev_before,
+                artifact: self.last_artifact.clone(),
+                warnings,
+                error: None,
+            },
+            None => TurnOutcome::error(
+                turn,
+                "solve",
+                "could not determine expression type".to_owned(),
+                rev_before,
+            ),
+        }
+    }
+
+    /// Execute a parsed meta-command. Returns `(outcome, should_quit)`.
+    // r[impl lina.repl.meta-commands]
+    pub fn run_meta(&mut self, cmd: MetaCommand) -> (TurnOutcome, bool) {
+        match cmd {
+            MetaCommand::Type(expr) => (self.type_of(&expr), false),
+            MetaCommand::Load(path) => {
+                let resolved = if path.is_relative() {
+                    self.base_dir.join(&path)
+                } else {
+                    path
+                };
+                match std::fs::read_to_string(&resolved) {
+                    Ok(src) => (self.eval_turn(&src), false),
+                    Err(err) => {
+                        self.turn += 1;
+                        let out = TurnOutcome::error(
+                            self.turn,
+                            "io",
+                            format!("{}: {err}", resolved.display()),
+                            self.revision(),
+                        );
+                        (out, false)
+                    }
+                }
+            }
+            MetaCommand::Reset => {
+                self.turn += 1;
+                self.reset();
+                let out = TurnOutcome {
+                    ok: true,
+                    kind: "meta",
+                    turn: self.turn,
+                    value: Some("session reset".to_owned()),
+                    ty: None,
+                    prints: Vec::new(),
+                    ops: None,
+                    revision: self.revision(),
+                    artifact: None,
+                    warnings: Vec::new(),
+                    error: None,
+                };
+                (out, false)
+            }
+            MetaCommand::History => {
+                self.turn += 1;
+                let text = self
+                    .history
+                    .entries()
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, line)| format!("{}: {line}", idx + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let out = TurnOutcome {
+                    ok: true,
+                    kind: "history",
+                    turn: self.turn,
+                    value: Some(text),
+                    ty: None,
+                    prints: Vec::new(),
+                    ops: None,
+                    revision: self.revision(),
+                    artifact: self.last_artifact.clone(),
+                    warnings: Vec::new(),
+                    error: None,
+                };
+                (out, false)
+            }
+            MetaCommand::Help => {
+                self.turn += 1;
+                let out = TurnOutcome {
+                    ok: true,
+                    kind: "help",
+                    turn: self.turn,
+                    value: Some(HELP_TEXT.to_owned()),
+                    ty: None,
+                    prints: Vec::new(),
+                    ops: None,
+                    revision: self.revision(),
+                    artifact: self.last_artifact.clone(),
+                    warnings: Vec::new(),
+                    error: None,
+                };
+                (out, false)
+            }
+            MetaCommand::Quit => {
+                self.turn += 1;
+                let out = TurnOutcome {
+                    ok: true,
+                    kind: "quit",
+                    turn: self.turn,
+                    value: None,
+                    ty: None,
+                    prints: Vec::new(),
+                    ops: None,
+                    revision: self.revision(),
+                    artifact: self.last_artifact.clone(),
+                    warnings: Vec::new(),
+                    error: None,
+                };
+                (out, true)
+            }
+        }
+    }
+
+    /// Evaluate a raw turn line or multi-line buffer, dispatching meta-commands first.
+    /// Returns `(outcome, should_quit)`.
+    pub fn handle_input(&mut self, raw: &str) -> (TurnOutcome, bool) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return (
+                TurnOutcome {
+                    ok: true,
+                    kind: "empty",
+                    turn: self.turn,
+                    value: None,
+                    ty: None,
+                    prints: Vec::new(),
+                    ops: None,
+                    revision: self.revision(),
+                    artifact: self.last_artifact.clone(),
+                    warnings: Vec::new(),
+                    error: None,
+                },
+                false,
+            );
+        }
+
+        if trimmed.starts_with(':') && !trimmed.starts_with("::") {
+            self.history.push(trimmed.to_owned());
+            return match parse_meta(trimmed) {
+                Ok(Some(cmd)) => self.run_meta(cmd),
+                Ok(None) => (self.eval_turn(raw), false),
+                Err(msg) => {
+                    self.turn += 1;
+                    (
+                        TurnOutcome::error(self.turn, "meta", msg, self.revision()),
+                        false,
+                    )
+                }
+            };
+        }
+
+        self.history.push(raw.to_owned());
+        (self.eval_turn(raw), false)
     }
 
     /// Evaluate one balanced REPL turn.
@@ -483,7 +952,8 @@ impl Session {
         let turn = self.turn;
         let rev_before = self.revision();
 
-        let (turn_ast, parse_errors) = parse::inspect_module("<repl-turn>", raw);
+        let turn_src = ensure_trailing_newline(raw);
+        let (turn_ast, parse_errors) = parse::inspect_module("<repl-turn>", &turn_src);
         if !parse_errors.is_empty() {
             return TurnOutcome::error(
                 turn,
@@ -634,12 +1104,13 @@ impl Session {
     fn refresh_capillary(&mut self, committed: &str) -> Result<(), String> {
         let entry = self.entry_name();
         let mut pages = BTreeMap::new();
-        pages.insert(entry.clone(), committed.to_owned());
+        let committed_src = ensure_trailing_newline(committed);
+        pages.insert(entry.clone(), committed_src.clone());
 
         let requests = parse::imports::requests(committed);
         if !requests.is_empty()
             && let Ok(included) =
-                solve::file_uses::include_virtual(&self.session_path, committed.to_owned())
+                solve::file_uses::include_virtual(&self.session_path, committed_src)
         {
             for file in &included {
                 if file.path == self.session_path {
@@ -680,26 +1151,44 @@ impl Session {
     }
 }
 
+fn emit_outcome(outcome: &TurnOutcome, json: bool) {
+    if outcome.kind == "empty" {
+        return;
+    }
+    if json {
+        println!("{}", outcome.to_json());
+        return;
+    }
+    if outcome.kind == "quit" {
+        return;
+    }
+    let rendered = outcome.render_text();
+    if !rendered.is_empty() {
+        println!("{rendered}");
+    }
+}
+
 /// CLI entrypoint for `lina repl`.
-pub fn run(load: Option<PathBuf>) -> i32 {
+pub fn run(load: Option<PathBuf>, history: Option<PathBuf>, no_history: bool, json: bool) -> i32 {
     let base_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut session = Session::new(base_dir);
-    let interactive = io::stdin().is_terminal();
+    let interactive = io::stdin().is_terminal() && !json;
+    let history_path = if no_history {
+        None
+    } else if history.is_some() {
+        history
+    } else if interactive {
+        History::default_path()
+    } else {
+        None
+    };
+
+    let mut session = Session::with_history(base_dir, history_path);
 
     if let Some(path) = load {
-        let src = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(err) => {
-                eprintln!("{}: {err}", path.display());
-                return 1;
-            }
-        };
-        let outcome = session.eval_turn(&src);
-        let rendered = outcome.render_text();
-        if !rendered.is_empty() {
-            println!("{rendered}");
-        }
+        let (outcome, _) = session.run_meta(MetaCommand::Load(path));
+        emit_outcome(&outcome, json);
         if !outcome.ok {
+            let _ = session.save_history();
             return 1;
         }
     }
@@ -725,21 +1214,44 @@ pub fn run(load: Option<PathBuf>) -> i32 {
         let bytes_read = match reader.read_line(&mut line) {
             Ok(n) => n,
             Err(err) => {
-                eprintln!("error: failed to read input: {err}");
+                if json {
+                    session.turn += 1;
+                    let outcome = TurnOutcome::error(
+                        session.turn,
+                        "io",
+                        format!("failed to read input: {err}"),
+                        session.revision(),
+                    );
+                    emit_outcome(&outcome, true);
+                } else {
+                    eprintln!("error: failed to read input: {err}");
+                }
+                let _ = session.save_history();
                 return 1;
             }
         };
 
         if bytes_read == 0 {
             if !buffer.trim().is_empty() {
-                let outcome = session.eval_turn(&buffer);
-                let rendered = outcome.render_text();
-                if !rendered.is_empty() {
-                    println!("{rendered}");
-                }
+                let (outcome, _) = session.handle_input(&buffer);
+                emit_outcome(&outcome, json);
                 buffer.clear();
             }
             break;
+        }
+
+        // Meta-commands are single-line and execute immediately when the buffer
+        // is empty so `:quit` or `:reset` works without balancing prior input.
+        if buffer.is_empty() {
+            let trimmed = line.trim();
+            if trimmed.starts_with(':') && !trimmed.starts_with("::") {
+                let (outcome, should_quit) = session.handle_input(&line);
+                emit_outcome(&outcome, json);
+                if should_quit {
+                    break;
+                }
+                continue;
+            }
         }
 
         buffer.push_str(&line);
@@ -750,14 +1262,15 @@ pub fn run(load: Option<PathBuf>) -> i32 {
             BufferState::Incomplete => {}
             BufferState::Complete => {
                 let turn_src = std::mem::take(&mut buffer);
-                let outcome = session.eval_turn(&turn_src);
-                let rendered = outcome.render_text();
-                if !rendered.is_empty() {
-                    println!("{rendered}");
+                let (outcome, should_quit) = session.handle_input(&turn_src);
+                emit_outcome(&outcome, json);
+                if should_quit {
+                    break;
                 }
             }
         }
     }
 
+    let _ = session.save_history();
     0
 }

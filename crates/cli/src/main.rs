@@ -160,7 +160,11 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             paths,
         }) => audit::run(trust, pages, &paths, json),
         Some(Commands::Link { addr, blobs }) => link(&addr, blobs, json),
-        Some(Commands::Repl { load }) => repl::run(load),
+        Some(Commands::Repl {
+            load,
+            history,
+            no_history,
+        }) => repl::run(load, history, no_history, json),
         Some(Commands::Cpp { path }) => cpp_dump(&path, json),
         Some(Commands::Run {
             path,
