@@ -87,6 +87,7 @@ mod tests {
     #[macro_use]
     mod compile_test_utils;
 
+    mod bitsyntax_tests;
     mod bytecode;
     mod ir_tests;
     mod opt_tests;

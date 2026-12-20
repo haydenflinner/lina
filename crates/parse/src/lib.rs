@@ -183,6 +183,7 @@ mod tests {
     mod parse_validity;
     mod zset_notation;
     mod query_papercuts;
+    mod bitsyntax;
     mod machine_refines;
     mod linear;
     mod paths_literals;
