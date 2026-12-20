@@ -8,6 +8,8 @@ pub struct Props {
     cls: str = "", options: [str]? = null, min: float? = null, max: float? = null,
     head: [str] = [], rows: [[str]]? = null, area: bool = false,
     href: str = "", summary: str = "", aria: str? = null,
+    placeholder: str = "", theme: str = "", attrs: {str}? = null,
+    html: str = "",
 }
 
 pub struct View<T> {
@@ -62,11 +64,11 @@ pub fn button<T>(label: str, on_click: (T) -> T, disabled: bool = false, variant
 pub fn item<T>(label: str, payload: int, on_click: (T, int) -> T, selected: bool = false) -> View<T> {
     button(label, |s| on_click(s, payload), false, if selected { "selected" } else { "" })
 }
-pub fn input<T>(value: str, on_input: (T, str) -> T, disabled: bool = false, label: str = "") -> View<T> {
-    View { props = Props { el = "input", value, disabled, aria = label }, kids = [], act = on_input }
+pub fn input<T>(value: str, on_input: (T, str) -> T, disabled: bool = false, label: str = "", placeholder: str = "") -> View<T> {
+    View { props = Props { el = "input", value, disabled, aria = label, placeholder }, kids = [], act = on_input }
 }
-pub fn textarea<T>(value: str, on_input: (T, str) -> T) -> View<T> {
-    View { props = Props { el = "input", value, area = true }, kids = [], act = on_input }
+pub fn textarea<T>(value: str, on_input: (T, str) -> T, placeholder: str = "") -> View<T> {
+    View { props = Props { el = "input", value, area = true, placeholder }, kids = [], act = on_input }
 }
 pub fn select<T>(value: str, options: [str], on_change: (T, str) -> T) -> View<T> {
     View { props = Props { el = "input", value, options }, kids = [], act = on_change }
@@ -91,3 +93,32 @@ pub fn timer<T>(seconds: float, epoch: int) -> View<T> {
 
 /// Insert the registered host controls for this fence. The host keeps its own capabilities.
 pub fn host<T>() -> View<T> { group("host", []) }
+
+/// Card-scoped CSS stylesheet mounted with this face and unmounted when the card leaves.
+// r[impl ui.face.scoped-css]
+pub fn css<T>(stylesheet: str) -> View<T> {
+    leaf(Props { el = "style", text = stylesheet })
+}
+
+/// Inline SVG markup with optional delegated click handler for `[data-action]` / `[data-hit]` elements.
+// r[impl ui.face.svg-delegation]
+pub fn svg<T>(markup: str, on_hit: ((T, str) -> T)? = null, cls: str = "", aria: str? = null) -> View<T> {
+    View { props = Props { el = "svg", html = markup, cls, aria }, kids = [], act = on_hit }
+}
+
+/// Attach a `data-theme` token to a view node.
+// r[impl ui.face.props-attrs]
+pub fn with_theme<T>(view: View<T>, theme: str) -> View<T> {
+    View { props = Props { theme, ..view.props }, ..view }
+}
+
+/// Attach a `data-*` attribute entry to a view node.
+// r[impl ui.face.props-attrs]
+pub fn with_attr<T>(view: View<T>, key: str, value: str) -> View<T> {
+    let next: {str} = {:};
+    if let existing? = view.props.attrs {
+        for (k, v) in existing { next[k] = v; }
+    }
+    next[key] = value;
+    View { props = Props { attrs = next, ..view.props }, ..view }
+}

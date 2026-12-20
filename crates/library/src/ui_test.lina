@@ -3,22 +3,30 @@ fn initial_count() -> int { 4 }
 //# page:
 use ui;
 
-struct BoxModel @card(boxmodel) { n: int = 0 }
+struct BoxModel @card(boxmodel) { n: int = 0, note: str = "", last_hit: str = "" }
 
 impl BoxModel {
-    fn plus(self) -> BoxModel { BoxModel { n = self.n + 1 } }
+    fn plus(self) -> BoxModel { BoxModel { n = self.n + 1, ..self } }
     fn set(self, n: int) -> BoxModel { BoxModel { n, ..self } }
     fn scale(self, v: float) -> BoxModel { self.set(v.to_int()) }
+    fn set_note(self, s: str) -> BoxModel { BoxModel { note = s, ..self } }
+    fn hit(self, payload: str) -> BoxModel { BoxModel { last_hit = payload, ..self } }
 }
 
 impl ui::Face for BoxModel {
     fn view(self) -> ui::View<BoxModel> {
-        ui::card([
+        let root = ui::card([
             ui::row([ui::text(f"{self.n}"), ui::button("Add", on_click = BoxModel::plus)]),
             ui::button("Off", BoxModel::plus, disabled = true),
             ui::item("Pick", 9, BoxModel::set),
             ui::slider(0.0, 0.0, 30.0, BoxModel::scale),
-        ])
+            ui::css(".demo { color: red; }"),
+            ui::svg("<svg><g data-action=\"node:1\"/></svg>", BoxModel::hit, "stage", "Interactive stage"),
+            ui::svg("<svg/>"),
+            ui::input(self.note, BoxModel::set_note, placeholder = "Enter title"),
+            ui::textarea(self.note, BoxModel::set_note, placeholder = "Write details"),
+        ]);
+        ui::with_attr(ui::with_attr(ui::with_theme(root, "dark"), "data-mode", "shaped"), "data-desk", "box")
     }
 }
 
@@ -29,5 +37,21 @@ check ui::apply(tree, model, "/1", "").n == 0
 check ui::apply(tree, model, "/2", "").n == 9
 check ui::apply(tree, model, "/3", "80").n == 30
 check ui::apply(tree, model, "/4", "").n == 0
+check ui::apply(tree, model, "/5", "node:1").last_hit == "node:1"
+check ui::apply(tree, model, "/6", "noop").last_hit == ""
+check ui::apply(tree, model, "/7", "hello").note == "hello"
+check ui::apply(tree, model, "/8", "world").note == "world"
 check ui::apply(tree, model, "/-1", "").n == 0
+check tree.props.theme == "dark"
+check {
+    if let a? = tree.props.attrs { a["data-mode"] == "shaped" && a["data-desk"] == "box" } else { false }
+}
+check tree.kids[4].props.el == "style"
+check tree.kids[4].props.text == ".demo { color: red; }"
+check tree.kids[5].props.el == "svg"
+check tree.kids[5].props.html == "<svg><g data-action=\"node:1\"/></svg>"
+check tree.kids[5].props.cls == "stage"
+check tree.kids[5].props.aria == "Interactive stage"
+check tree.kids[7].props.placeholder == "Enter title"
+check tree.kids[8].props.placeholder == "Write details"
 check model.set(counter_kit::initial_count()).plus().n == 5
