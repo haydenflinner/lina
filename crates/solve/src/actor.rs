@@ -68,3 +68,91 @@ pub fn validate_heap_limit(limit_bytes: usize) -> Result<(), ActorConfigError> {
     }
     Ok(())
 }
+
+// r[impl lina.actor.subject-selector]
+/// Kind of arm registered on a typed `Selector<T>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectorArmKind {
+    Subject {
+        subject_name: String,
+        msg_type: String,
+    },
+    Timer {
+        timer_name: String,
+    },
+    MonitorDown {
+        monitor_name: String,
+    },
+    AnyDown,
+}
+
+/// Static error raised while validating `Subject<Msg>` or `Selector<T>` rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectorCheckError {
+    EmptySelector,
+    SubjectTypeMismatch {
+        subject: String,
+        expected: String,
+        actual: String,
+    },
+    DuplicateSubjectArm {
+        subject: String,
+    },
+}
+
+impl std::fmt::Display for SelectorCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptySelector => f.write_str("selector must register at least one wait arm"),
+            Self::SubjectTypeMismatch {
+                subject,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "subject `{subject}` expects message type `{expected}`, got `{actual}`"
+            ),
+            Self::DuplicateSubjectArm { subject } => {
+                write!(f, "selector registers subject `{subject}` more than once")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SelectorCheckError {}
+
+/// Verify that a message sent on `subject` matches its declared payload type.
+pub fn validate_subject_msg_type(
+    subject: &str,
+    expected: &str,
+    actual: &str,
+) -> Result<(), SelectorCheckError> {
+    if expected != actual {
+        return Err(SelectorCheckError::SubjectTypeMismatch {
+            subject: subject.into(),
+            expected: expected.into(),
+            actual: actual.into(),
+        });
+    }
+    Ok(())
+}
+
+/// Validate that a `Selector<T>` has at least one arm and no duplicate subject
+/// registrations.
+pub fn validate_selector_arms(arms: &[SelectorArmKind]) -> Result<(), SelectorCheckError> {
+    if arms.is_empty() {
+        return Err(SelectorCheckError::EmptySelector);
+    }
+    let mut seen_subjects: Vec<&str> = Vec::new();
+    for arm in arms {
+        if let SelectorArmKind::Subject { subject_name, .. } = arm {
+            if seen_subjects.contains(&subject_name.as_str()) {
+                return Err(SelectorCheckError::DuplicateSubjectArm {
+                    subject: subject_name.clone(),
+                });
+            }
+            seen_subjects.push(subject_name.as_str());
+        }
+    }
+    Ok(())
+}

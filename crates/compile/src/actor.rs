@@ -41,3 +41,27 @@ impl ActorSpec {
         }
     }
 }
+
+// r[impl lina.actor.subject-selector]
+/// Lowered metadata for a typed `Subject<Msg>` mailbox channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledSubjectSpec {
+    pub name: String,
+    pub msg_type: String,
+}
+
+/// Wait-arm discriminant recorded in a [`CompiledSelectorSpec`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CompiledSelectorArmKind {
+    Subject,
+    Timer,
+    MonitorDown,
+    AnyDown,
+}
+
+/// Lowered metadata for a typed `Selector<T>` multi-wait expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledSelectorSpec {
+    pub return_type: String,
+    pub arms: Vec<CompiledSelectorArmKind>,
+}

@@ -25,10 +25,12 @@ pub mod region;
 pub use region::{INLINE_VALUE_FIELDS, InlineStruct, RegionRef, RegionStack};
 pub mod actor;
 pub use actor::{
-    ActorClock, ActorEnvelope, ActorError, ActorId, ActorPayload, ActorRecord, ActorRegionHeap,
-    ActorRegionSlot, ActorRuntime, ActorRuntimeFixture, ActorSliceOutcome, ActorState,
-    BudgetCheck, DEFAULT_ACTOR_HEAP_LIMIT_BYTES, DEFAULT_REDUCTION_BUDGET, ExitReason, RealClock,
-    ReductionBudget, SchedulerSummary, TeardownReceipt, VirtualClock, run_vm_slice,
+    ACTOR_BACKEND_PARITY_TABLE, ActorBackend, ActorBackendParity, ActorClock, ActorEnvelope,
+    ActorError, ActorId, ActorPayload, ActorRecord, ActorRegionHeap, ActorRegionSlot, ActorRuntime,
+    ActorRuntimeFixture, ActorSliceOutcome, ActorState, BudgetCheck,
+    DEFAULT_ACTOR_HEAP_LIMIT_BYTES, DEFAULT_REDUCTION_BUDGET, DownEvent, ExitReason, MessageCodec,
+    MonitorRef, RealClock, ReductionBudget, SchedulerSummary, Selector, Subject, SubjectId,
+    TeardownReceipt, TimerId, VirtualClock, actor_backend_parity, run_vm_slice,
 };
 mod native;
 pub use native::*;

@@ -67,7 +67,10 @@ pub use refines::{CompiledRefinesSpec, RefinesParamKind};
 
 // Isolated actor runtime descriptors lowered with zero new VM opcodes.
 pub mod actor;
-pub use actor::{ActorBudgetConfig, ActorSpec};
+pub use actor::{
+    ActorBudgetConfig, ActorSpec, CompiledSelectorArmKind, CompiledSelectorSpec,
+    CompiledSubjectSpec,
+};
 
 // r[impl lina.fx.mono]
 mod with_mono;

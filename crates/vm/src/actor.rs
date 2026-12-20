@@ -10,7 +10,12 @@
 //! yields at its reduction quantum or terminates cleanly when its hard limit is
 //! exceeded.
 
-use std::{cell::RefCell, collections::VecDeque};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    hash::{Hash, Hasher},
+    marker::PhantomData,
+};
 
 use web_time::Instant;
 
@@ -664,14 +669,462 @@ pub struct SchedulerSummary {
     pub remaining_ready: usize,
 }
 
+// r[impl lina.actor.subject-selector]
+/// Typed Gleam-style mailbox identifier inside an [`ActorRuntime`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SubjectId(pub u64);
+
+/// Unique identifier for a `Down` monitor subscription.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MonitorRef(pub u64);
+
+/// Unique identifier for a virtual or real-clock timer registered on a selector.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TimerId(pub u64);
+
+/// Conversion trait between typed Rust messages and owned, GC-free
+/// [`ActorPayload`] envelopes crossing isolated actor boundaries.
+pub trait MessageCodec: Sized {
+    /// Stable runtime type tag used to guard against mismatched subject casts.
+    const TYPE_TAG: &'static str;
+
+    /// Encode this typed message into an owned GC-free payload.
+    fn encode(&self) -> ActorPayload;
+
+    /// Decode an owned payload back into `Self`, or `None` on mismatch.
+    fn decode(payload: &ActorPayload) -> Option<Self>;
+}
+
+impl MessageCodec for ActorPayload {
+    const TYPE_TAG: &'static str = "ActorPayload";
+
+    fn encode(&self) -> ActorPayload {
+        self.clone()
+    }
+
+    fn decode(payload: &ActorPayload) -> Option<Self> {
+        Some(payload.clone())
+    }
+}
+
+impl MessageCodec for i64 {
+    const TYPE_TAG: &'static str = "int";
+
+    fn encode(&self) -> ActorPayload {
+        ActorPayload::Int(*self)
+    }
+
+    fn decode(payload: &ActorPayload) -> Option<Self> {
+        match payload {
+            ActorPayload::Int(v) => Some(*v),
+            _ => None,
+        }
+    }
+}
+
+impl MessageCodec for f64 {
+    const TYPE_TAG: &'static str = "float";
+
+    fn encode(&self) -> ActorPayload {
+        ActorPayload::Float(*self)
+    }
+
+    fn decode(payload: &ActorPayload) -> Option<Self> {
+        match payload {
+            ActorPayload::Float(v) => Some(*v),
+            _ => None,
+        }
+    }
+}
+
+impl MessageCodec for bool {
+    const TYPE_TAG: &'static str = "bool";
+
+    fn encode(&self) -> ActorPayload {
+        ActorPayload::Bool(*self)
+    }
+
+    fn decode(payload: &ActorPayload) -> Option<Self> {
+        match payload {
+            ActorPayload::Bool(v) => Some(*v),
+            _ => None,
+        }
+    }
+}
+
+impl MessageCodec for String {
+    const TYPE_TAG: &'static str = "str";
+
+    fn encode(&self) -> ActorPayload {
+        ActorPayload::Str(self.clone())
+    }
+
+    fn decode(payload: &ActorPayload) -> Option<Self> {
+        match payload {
+            ActorPayload::Str(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl MessageCodec for Vec<u8> {
+    const TYPE_TAG: &'static str = "bytes";
+
+    fn encode(&self) -> ActorPayload {
+        ActorPayload::Bytes(self.clone())
+    }
+
+    fn decode(payload: &ActorPayload) -> Option<Self> {
+        match payload {
+            ActorPayload::Bytes(b) => Some(b.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// Gleam-style typed mailbox handle bound to an owning [`ActorId`].
+///
+/// Cloning a `Subject<Msg>` duplicates only the handle `(id, owner)`, never
+/// the underlying mailbox buffer or any actor heap pointers.
+pub struct Subject<Msg> {
+    id: SubjectId,
+    owner: ActorId,
+    _marker: PhantomData<fn(Msg)>,
+}
+
+impl<Msg> Clone for Subject<Msg> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Msg> Copy for Subject<Msg> {}
+
+impl<Msg> std::fmt::Debug for Subject<Msg> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subject")
+            .field("id", &self.id)
+            .field("owner", &self.owner)
+            .finish()
+    }
+}
+
+impl<Msg> PartialEq for Subject<Msg> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.owner == other.owner
+    }
+}
+
+impl<Msg> Eq for Subject<Msg> {}
+
+impl<Msg> Hash for Subject<Msg> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+        self.owner.hash(state);
+    }
+}
+
+impl<Msg> Subject<Msg> {
+    /// Underlying channel identifier.
+    pub fn id(&self) -> SubjectId {
+        self.id
+    }
+
+    /// Owning actor whose isolated lifetime bounds this mailbox.
+    pub fn owner(&self) -> ActorId {
+        self.owner
+    }
+}
+
+/// Notification delivered to watchers when a monitored actor exits or crashes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownEvent {
+    pub monitor: MonitorRef,
+    pub target: ActorId,
+    pub reason: ExitReason,
+    pub at_ms: u64,
+}
+
+#[derive(Debug)]
+struct SubjectMailbox {
+    owner: ActorId,
+    type_tag: &'static str,
+    closed: bool,
+    queue: VecDeque<ActorPayload>,
+}
+
+#[derive(Clone, Debug)]
+struct MonitorRecord {
+    watcher: ActorId,
+    target: ActorId,
+}
+
+#[derive(Clone, Debug)]
+struct TimerEntry {
+    id: TimerId,
+    owner: ActorId,
+    due_ms: u64,
+    fired: bool,
+}
+
+enum SelectorArm<T> {
+    Subject {
+        id: SubjectId,
+        expected_tag: &'static str,
+        mapper: Box<dyn Fn(&ActorPayload) -> Option<T>>,
+    },
+    Timer {
+        id: TimerId,
+        mapper: Box<dyn Fn(TimerId, u64) -> T>,
+    },
+    MonitorDown {
+        monitor: MonitorRef,
+        mapper: Box<dyn Fn(DownEvent) -> T>,
+    },
+    AnyDown {
+        mapper: Box<dyn Fn(DownEvent) -> T>,
+    },
+}
+
+/// Gleam-style typed multi-wait selector combining typed [`Subject<Msg>`]
+/// mailboxes, virtual/real-clock timers, and actor `Down` monitor events into
+/// one unified result type `T`.
+pub struct Selector<T> {
+    arms: Vec<SelectorArm<T>>,
+}
+
+impl<T> Default for Selector<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Selector<T> {
+    /// Create an empty selector.
+    pub fn new() -> Self {
+        Self { arms: Vec::new() }
+    }
+
+    /// Number of registered wait arms.
+    pub fn len(&self) -> usize {
+        self.arms.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.arms.is_empty()
+    }
+
+    /// Register a typed [`Subject<Msg>`] arm mapping `Msg` into `T`.
+    pub fn selecting<Msg: MessageCodec + 'static>(
+        mut self,
+        subject: &Subject<Msg>,
+        handler: impl Fn(Msg) -> T + 'static,
+    ) -> Self {
+        self.arms.push(SelectorArm::Subject {
+            id: subject.id(),
+            expected_tag: Msg::TYPE_TAG,
+            mapper: Box::new(move |payload| Msg::decode(payload).map(&handler)),
+        });
+        self
+    }
+
+    /// Register a virtual- or real-clock timer arm firing when `now_ms >= due_ms`.
+    pub fn selecting_timer(
+        mut self,
+        timer: TimerId,
+        handler: impl Fn(TimerId, u64) -> T + 'static,
+    ) -> Self {
+        self.arms.push(SelectorArm::Timer {
+            id: timer,
+            mapper: Box::new(handler),
+        });
+        self
+    }
+
+    /// Register a `Down` monitor arm for one specific [`MonitorRef`].
+    pub fn selecting_down(
+        mut self,
+        monitor: MonitorRef,
+        handler: impl Fn(DownEvent) -> T + 'static,
+    ) -> Self {
+        self.arms.push(SelectorArm::MonitorDown {
+            monitor: monitor,
+            mapper: Box::new(handler),
+        });
+        self
+    }
+
+    /// Register a catch-all `Down` monitor arm for any monitored peer of the
+    /// watching actor.
+    pub fn selecting_any_down(mut self, handler: impl Fn(DownEvent) -> T + 'static) -> Self {
+        self.arms.push(SelectorArm::AnyDown {
+            mapper: Box::new(handler),
+        });
+        self
+    }
+}
+
+// r[impl lina.actor.backend-parity]
+/// Every Lina compiler/runtime backend audited for `std::actor` parity.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ActorBackend {
+    Solve,
+    Compile,
+    Vm,
+    Jit,
+    Plgen,
+    Plwasm,
+    Wasmgen,
+    Bcgen,
+    Rsgen,
+    Cpp,
+}
+
+impl ActorBackend {
+    /// Complete ordered list of all audited backends.
+    pub const ALL: &'static [Self] = &[
+        Self::Solve,
+        Self::Compile,
+        Self::Vm,
+        Self::Jit,
+        Self::Plgen,
+        Self::Plwasm,
+        Self::Wasmgen,
+        Self::Bcgen,
+        Self::Rsgen,
+        Self::Cpp,
+    ];
+}
+
+/// Static exhaustive backend parity record for `std::actor`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ActorBackendParity {
+    pub backend: ActorBackend,
+    pub name: &'static str,
+    pub region_heap: &'static str,
+    pub reduction_budget: &'static str,
+    pub subject_selector: &'static str,
+    pub notes: &'static str,
+}
+
+/// Exhaustive parity lookup with zero wildcard arms, zero `todo!()`, and zero
+/// `unimplemented!()`. Adding a new [`ActorBackend`] variant fails to compile
+/// until its parity status is declared here.
+pub const fn actor_backend_parity(backend: ActorBackend) -> ActorBackendParity {
+    match backend {
+        ActorBackend::Solve => ActorBackendParity {
+            backend: ActorBackend::Solve,
+            name: "solve",
+            region_heap: "validated",
+            reduction_budget: "validated",
+            subject_selector: "typed metadata",
+            notes: "solve/src/actor.rs validates heap bounds, reduction quanta, subject tags, and selector arms.",
+        },
+        ActorBackend::Compile => ActorBackendParity {
+            backend: ActorBackend::Compile,
+            name: "compile",
+            region_heap: "lowered metadata",
+            reduction_budget: "lowered metadata",
+            subject_selector: "lowered descriptors",
+            notes: "compile/src/actor.rs emits descriptors with zero new VM opcodes.",
+        },
+        ActorBackend::Vm => ActorBackendParity {
+            backend: ActorBackend::Vm,
+            name: "vm",
+            region_heap: "full (ActorRegionHeap)",
+            reduction_budget: "full (run_vm_slice)",
+            subject_selector: "full (Subject/Selector/Down)",
+            notes: "Primary runtime with O(1) crash teardown, VirtualClock/RealClock, and ActorRuntimeFixture.",
+        },
+        ActorBackend::Jit => ActorBackendParity {
+            backend: ActorBackend::Jit,
+            name: "jit",
+            region_heap: "host-isolated",
+            reduction_budget: "via VM op_budget boundary",
+            subject_selector: "via std::actor natives",
+            notes: "Executes lowered actor bodies cleanly; calls std::actor through host native ABI.",
+        },
+        ActorBackend::Plgen => ActorBackendParity {
+            backend: ActorBackend::Plgen,
+            name: "plgen",
+            region_heap: "host-isolated",
+            reduction_budget: "via VM op_budget boundary",
+            subject_selector: "via std::actor natives",
+            notes: "Consumes ordinary IR bodies with zero new opcodes.",
+        },
+        ActorBackend::Plwasm => ActorBackendParity {
+            backend: ActorBackend::Plwasm,
+            name: "plwasm",
+            region_heap: "host-isolated",
+            reduction_budget: "via VM op_budget boundary",
+            subject_selector: "via std::actor natives",
+            notes: "Uses wasm32-safe web_time::Instant RealClock and deterministic VirtualClock.",
+        },
+        ActorBackend::Wasmgen => ActorBackendParity {
+            backend: ActorBackend::Wasmgen,
+            name: "wasmgen",
+            region_heap: "host-isolated",
+            reduction_budget: "via VM op_budget boundary",
+            subject_selector: "via std::actor natives",
+            notes: "Consumes ordinary IR bodies; RealClock avoids std::time::Instant panics on wasm32.",
+        },
+        ActorBackend::Bcgen => ActorBackendParity {
+            backend: ActorBackend::Bcgen,
+            name: "bcgen",
+            region_heap: "host-isolated",
+            reduction_budget: "via BodyFn op_budget",
+            subject_selector: "via std::actor natives",
+            notes: "Specializes ordinary bytecode chunks; zero new opcodes.",
+        },
+        ActorBackend::Rsgen => ActorBackendParity {
+            backend: ActorBackend::Rsgen,
+            name: "rsgen",
+            region_heap: "not lowered (non-fn)",
+            reduction_budget: "not lowered (non-fn)",
+            subject_selector: "not lowered (non-fn)",
+            notes: "Function-subset generator skips actor descriptors cleanly with zero panics.",
+        },
+        ActorBackend::Cpp => ActorBackendParity {
+            backend: ActorBackend::Cpp,
+            name: "cpp",
+            region_heap: "not lowered (non-fn)",
+            reduction_budget: "not lowered (non-fn)",
+            subject_selector: "not lowered (non-fn)",
+            notes: "C++ emitter consumes ordinary functions only; zero new opcodes or panics.",
+        },
+    }
+}
+
+/// Complete static parity table across all 10 Lina backends.
+pub const ACTOR_BACKEND_PARITY_TABLE: &[ActorBackendParity] = &[
+    actor_backend_parity(ActorBackend::Solve),
+    actor_backend_parity(ActorBackend::Compile),
+    actor_backend_parity(ActorBackend::Vm),
+    actor_backend_parity(ActorBackend::Jit),
+    actor_backend_parity(ActorBackend::Plgen),
+    actor_backend_parity(ActorBackend::Plwasm),
+    actor_backend_parity(ActorBackend::Wasmgen),
+    actor_backend_parity(ActorBackend::Bcgen),
+    actor_backend_parity(ActorBackend::Rsgen),
+    actor_backend_parity(ActorBackend::Cpp),
+];
+
 /// Cooperative, reduction-preempted actor runtime with per-actor isolated
-/// region heaps and deterministic scheduling.
+/// region heaps, typed [`Subject<Msg>`] mailboxes, [`Selector<T>`] multi-wait,
+/// monitors, timers, and deterministic scheduling.
 #[derive(Debug)]
 pub struct ActorRuntime {
     slots: Vec<Option<ActorRecord>>,
     next_gen: u32,
     next_seq: u64,
+    next_subject: u64,
+    next_monitor: u64,
+    next_timer: u64,
     ready_queue: VecDeque<ActorId>,
+    subjects: HashMap<SubjectId, SubjectMailbox>,
+    monitors: HashMap<MonitorRef, MonitorRecord>,
+    down_queues: HashMap<ActorId, VecDeque<DownEvent>>,
+    timers: Vec<TimerEntry>,
     virtual_clock: VirtualClock,
     real_clock: Option<RealClock>,
     pub total_spawns: u64,
@@ -692,7 +1145,14 @@ impl ActorRuntime {
             slots: Vec::new(),
             next_gen: 1,
             next_seq: 1,
+            next_subject: 1,
+            next_monitor: 1,
+            next_timer: 1,
             ready_queue: VecDeque::new(),
+            subjects: HashMap::new(),
+            monitors: HashMap::new(),
+            down_queues: HashMap::new(),
+            timers: Vec::new(),
             virtual_clock: VirtualClock::new(start_ms),
             real_clock: None,
             total_spawns: 0,
@@ -707,7 +1167,14 @@ impl ActorRuntime {
             slots: Vec::new(),
             next_gen: 1,
             next_seq: 1,
+            next_subject: 1,
+            next_monitor: 1,
+            next_timer: 1,
             ready_queue: VecDeque::new(),
+            subjects: HashMap::new(),
+            monitors: HashMap::new(),
+            down_queues: HashMap::new(),
+            timers: Vec::new(),
             virtual_clock: VirtualClock::new(0),
             real_clock: Some(RealClock::default()),
             total_spawns: 0,
@@ -864,22 +1331,29 @@ impl ActorRuntime {
     }
 
     /// Crash `id` and reclaim ONLY `id`'s isolated region heap in O(1).
-    /// Parent and peer actor heaps remain untouched.
+    /// Parent and peer actor heaps remain untouched. Any active monitors on
+    /// `id` receive a [`DownEvent`].
     pub fn crash_actor(
         &mut self,
         id: ActorId,
         reason: impl Into<String>,
     ) -> Option<TeardownReceipt> {
         let reason_str = reason.into();
-        let record = self.actor_mut(id)?;
-        if matches!(record.state, ActorState::Exited(_)) {
-            return record.last_teardown;
-        }
-        let receipt = record.heap.crash_teardown_o1();
-        record.mailbox.clear();
-        record.state = ActorState::Exited(ExitReason::Crashed(reason_str));
-        record.last_teardown = Some(receipt);
+        let exit_reason = ExitReason::Crashed(reason_str);
+        let receipt = {
+            let record = self.actor_mut(id)?;
+            if matches!(record.state, ActorState::Exited(_)) {
+                return record.last_teardown;
+            }
+            let receipt = record.heap.crash_teardown_o1();
+            record.mailbox.clear();
+            record.state = ActorState::Exited(exit_reason.clone());
+            record.last_teardown = Some(receipt);
+            receipt
+        };
         self.ready_queue.retain(|&queued| queued != id);
+        self.close_actor_subjects(id);
+        self.notify_monitors(id, exit_reason);
         self.total_crashes = self.total_crashes.saturating_add(1);
         Some(receipt)
     }
@@ -892,16 +1366,17 @@ impl ActorRuntime {
         id: ActorId,
         work_units: u64,
     ) -> Result<BudgetCheck, ActorError> {
-        let outcome = {
+        let (outcome, terminated_reason) = {
             let record = self.actor_mut(id).ok_or(ActorError::DeadActor(id))?;
             if let ActorState::Exited(reason) = &record.state {
                 return Err(ActorError::ExitedActor(id, reason.clone()));
             }
             let check = record.budget.charge(work_units);
-            match check {
-                BudgetCheck::Continue { .. } => {}
+            let reason = match check {
+                BudgetCheck::Continue { .. } => None,
                 BudgetCheck::Yielded { .. } => {
                     record.state = ActorState::Yielded;
+                    None
                 }
                 BudgetCheck::Terminated {
                     total_consumed,
@@ -910,13 +1385,15 @@ impl ActorRuntime {
                     let receipt = record.heap.crash_teardown_o1();
                     record.mailbox.clear();
                     record.last_teardown = Some(receipt);
-                    record.state = ActorState::Exited(ExitReason::ReductionLimitExceeded {
+                    let exit = ExitReason::ReductionLimitExceeded {
                         consumed: total_consumed,
                         limit: hard_limit,
-                    });
+                    };
+                    record.state = ActorState::Exited(exit.clone());
+                    Some(exit)
                 }
-            }
-            check
+            };
+            (check, reason)
         };
         match outcome {
             BudgetCheck::Continue { .. } => {}
@@ -929,10 +1406,285 @@ impl ActorRuntime {
             }
             BudgetCheck::Terminated { .. } => {
                 self.ready_queue.retain(|&queued| queued != id);
+                self.close_actor_subjects(id);
+                if let Some(reason) = terminated_reason {
+                    self.notify_monitors(id, reason);
+                }
                 self.total_crashes = self.total_crashes.saturating_add(1);
             }
         }
         Ok(outcome)
+    }
+
+    fn close_actor_subjects(&mut self, owner: ActorId) {
+        for mailbox in self.subjects.values_mut() {
+            if mailbox.owner == owner {
+                mailbox.closed = true;
+                mailbox.queue.clear();
+            }
+        }
+    }
+
+    fn notify_monitors(&mut self, target: ActorId, reason: ExitReason) {
+        let at_ms = self.now_ms();
+        let fired: Vec<(MonitorRef, ActorId)> = self
+            .monitors
+            .iter()
+            .filter(|(_, rec)| rec.target == target)
+            .map(|(&mref, rec)| (mref, rec.watcher))
+            .collect();
+        for (mref, watcher) in fired {
+            self.monitors.remove(&mref);
+            if self.is_alive(watcher) {
+                self.down_queues
+                    .entry(watcher)
+                    .or_default()
+                    .push_back(DownEvent {
+                        monitor: mref,
+                        target: target,
+                        reason: reason.clone(),
+                        at_ms: at_ms,
+                    });
+                self.wake_if_waiting(watcher);
+            }
+        }
+    }
+
+    fn wake_if_waiting(&mut self, id: ActorId) {
+        let wake = match self.actor_mut(id) {
+            Some(record) if matches!(record.state, ActorState::Waiting) => {
+                record.state = ActorState::Ready;
+                true
+            }
+            _ => false,
+        };
+        if wake {
+            self.ready_queue.push_back(id);
+        }
+    }
+
+    /// Create a typed Gleam-style [`Subject<Msg>`] mailbox owned by `owner`.
+    pub fn new_subject<Msg: MessageCodec + 'static>(
+        &mut self,
+        owner: ActorId,
+    ) -> Result<Subject<Msg>, ActorError> {
+        let record = self.actor(owner).ok_or(ActorError::DeadActor(owner))?;
+        if let ActorState::Exited(reason) = &record.state {
+            return Err(ActorError::ExitedActor(owner, reason.clone()));
+        }
+        let id = SubjectId(self.next_subject);
+        self.next_subject = self.next_subject.saturating_add(1);
+        self.subjects.insert(
+            id,
+            SubjectMailbox {
+                owner: owner,
+                type_tag: Msg::TYPE_TAG,
+                closed: false,
+                queue: VecDeque::new(),
+            },
+        );
+        Ok(Subject {
+            id: id,
+            owner: owner,
+            _marker: PhantomData,
+        })
+    }
+
+    /// Send a typed message to `subject`. Enforces live ownership and runtime
+    /// type-tag parity across isolated actor boundaries.
+    pub fn send_subject<Msg: MessageCodec + 'static>(
+        &mut self,
+        subject: &Subject<Msg>,
+        msg: Msg,
+    ) -> Result<(), ActorError> {
+        let owner = {
+            let mailbox = self
+                .subjects
+                .get_mut(&subject.id())
+                .ok_or_else(|| ActorError::InvalidOperation("unknown subject".into()))?;
+            if mailbox.closed {
+                return Err(ActorError::DeadActor(mailbox.owner));
+            }
+            if mailbox.type_tag != Msg::TYPE_TAG {
+                return Err(ActorError::InvalidOperation(format!(
+                    "subject type mismatch: expected {}, got {}",
+                    mailbox.type_tag,
+                    Msg::TYPE_TAG
+                )));
+            }
+            mailbox.queue.push_back(msg.encode());
+            mailbox.owner
+        };
+        self.total_messages = self.total_messages.saturating_add(1);
+        self.wake_if_waiting(owner);
+        Ok(())
+    }
+
+    /// Receive the next typed message from `subject`, if available.
+    pub fn recv_subject<Msg: MessageCodec + 'static>(
+        &mut self,
+        subject: &Subject<Msg>,
+    ) -> Result<Option<Msg>, ActorError> {
+        let mailbox = self
+            .subjects
+            .get_mut(&subject.id())
+            .ok_or_else(|| ActorError::InvalidOperation("unknown subject".into()))?;
+        if mailbox.type_tag != Msg::TYPE_TAG {
+            return Err(ActorError::InvalidOperation(format!(
+                "subject type mismatch: expected {}, got {}",
+                mailbox.type_tag,
+                Msg::TYPE_TAG
+            )));
+        }
+        let Some(payload) = mailbox.queue.pop_front() else {
+            return Ok(None);
+        };
+        Msg::decode(&payload).map(Some).ok_or_else(|| {
+            ActorError::InvalidOperation(format!(
+                "failed to decode message for subject type {}",
+                Msg::TYPE_TAG
+            ))
+        })
+    }
+
+    /// Register a `Down` monitor so `watcher` receives a [`DownEvent`] when
+    /// `target` exits or crashes. If `target` has already exited, the `Down`
+    /// event is queued immediately.
+    pub fn monitor(&mut self, watcher: ActorId, target: ActorId) -> Result<MonitorRef, ActorError> {
+        if !self.is_alive(watcher) {
+            return Err(ActorError::DeadActor(watcher));
+        }
+        let mref = MonitorRef(self.next_monitor);
+        self.next_monitor = self.next_monitor.saturating_add(1);
+        let exited_reason = self.actor(target).and_then(|record| match &record.state {
+            ActorState::Exited(reason) => Some(reason.clone()),
+            _ => None,
+        });
+        if let Some(reason) = exited_reason {
+            let at_ms = self.now_ms();
+            self.down_queues
+                .entry(watcher)
+                .or_default()
+                .push_back(DownEvent {
+                    monitor: mref,
+                    target,
+                    reason,
+                    at_ms,
+                });
+            return Ok(mref);
+        }
+        if self.actor(target).is_none() {
+            let at_ms = self.now_ms();
+            self.down_queues
+                .entry(watcher)
+                .or_default()
+                .push_back(DownEvent {
+                    monitor: mref,
+                    target: target,
+                    reason: ExitReason::Killed("actor not found".into()),
+                    at_ms: at_ms,
+                });
+            return Ok(mref);
+        }
+        self.monitors.insert(
+            mref,
+            MonitorRecord {
+                watcher: watcher,
+                target: target,
+            },
+        );
+        Ok(mref)
+    }
+
+    /// Cancel an active monitor subscription.
+    pub fn demonitor(&mut self, mref: MonitorRef) -> bool {
+        self.monitors.remove(&mref).is_some()
+    }
+
+    /// Schedule a virtual- or real-clock timer firing `delay_ms` from now.
+    pub fn after_ms(&mut self, owner: ActorId, delay_ms: u64) -> Result<TimerId, ActorError> {
+        if !self.is_alive(owner) {
+            return Err(ActorError::DeadActor(owner));
+        }
+        let id = TimerId(self.next_timer);
+        self.next_timer = self.next_timer.saturating_add(1);
+        let due_ms = self.now_ms().saturating_add(delay_ms);
+        self.timers.push(TimerEntry {
+            id: id,
+            owner: owner,
+            due_ms: due_ms,
+            fired: false,
+        });
+        Ok(id)
+    }
+
+    /// Earliest pending timer deadline in milliseconds, for deterministic clock
+    /// jumps in simulation harnesses.
+    pub fn next_due_timer_ms(&self) -> Option<u64> {
+        self.timers
+            .iter()
+            .filter(|t| !t.fired)
+            .map(|t| t.due_ms)
+            .min()
+    }
+
+    /// Poll a typed [`Selector<T>`] for `watcher` against registered subjects,
+    /// due timers, and `Down` monitor events in deterministic arm order.
+    pub fn select<T>(
+        &mut self,
+        watcher: ActorId,
+        selector: &Selector<T>,
+    ) -> Result<Option<T>, ActorError> {
+        if !self.is_alive(watcher) {
+            return Err(ActorError::DeadActor(watcher));
+        }
+        let now = self.now_ms();
+        for arm in &selector.arms {
+            match arm {
+                SelectorArm::Subject {
+                    id,
+                    expected_tag,
+                    mapper,
+                } => {
+                    if let Some(mailbox) = self.subjects.get_mut(id)
+                        && mailbox.owner == watcher
+                        && mailbox.type_tag == *expected_tag
+                        && let Some(payload) = mailbox.queue.front()
+                        && let Some(value) = mapper(payload)
+                    {
+                        mailbox.queue.pop_front();
+                        return Ok(Some(value));
+                    }
+                }
+                SelectorArm::Timer { id, mapper } => {
+                    if let Some(timer) = self
+                        .timers
+                        .iter_mut()
+                        .find(|t| t.id == *id && t.owner == watcher && !t.fired && t.due_ms <= now)
+                    {
+                        timer.fired = true;
+                        let due = timer.due_ms;
+                        return Ok(Some(mapper(*id, due)));
+                    }
+                }
+                SelectorArm::MonitorDown { monitor, mapper } => {
+                    if let Some(queue) = self.down_queues.get_mut(&watcher)
+                        && let Some(pos) = queue.iter().position(|ev| ev.monitor == *monitor)
+                        && let Some(ev) = queue.remove(pos)
+                    {
+                        return Ok(Some(mapper(ev)));
+                    }
+                }
+                SelectorArm::AnyDown { mapper } => {
+                    if let Some(queue) = self.down_queues.get_mut(&watcher)
+                        && let Some(ev) = queue.pop_front()
+                    {
+                        return Ok(Some(mapper(ev)));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Run a deterministic round-robin scheduler over ready actors, charging
