@@ -1237,6 +1237,34 @@ pub struct PrivateDeclaredHere {
     pub name: String,
 }
 
+/// Access to an `opaque` type's constructor, variant, field, or pattern outside its defining module.
+// r[impl lina.gleam4.opaque-types]
+#[derive(Error, Debug, Diagnostic)]
+#[error("cannot access {what} of opaque type `{name}` outside its defining module")]
+#[diagnostic(help("use public methods or constructors exported by `{name}`'s module"))]
+pub struct OpaqueAccess {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("{what} of `{name}` is private to its defining module")]
+    pub access_at: SourceSpan,
+    pub what: String,
+    pub name: String,
+    #[related]
+    pub declaration: Vec<OpaqueDeclaredHere>,
+}
+
+// r[impl lina.gleam4.opaque-types]
+#[derive(Error, Debug, Diagnostic)]
+#[error("opaque type `{name}` declared here")]
+#[diagnostic(severity(Advice))]
+pub struct OpaqueDeclaredHere {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("declared `opaque` here")]
+    pub at: SourceSpan,
+    pub name: String,
+}
+
 #[derive(Error, Debug, Diagnostic)]
 #[error("nested `fn` declaration")]
 #[diagnostic(help(

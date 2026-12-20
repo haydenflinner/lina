@@ -14,6 +14,7 @@ mod html;
 mod field_attrs;
 pub(crate) mod macros;
 pub mod pact_fx;
+mod gleam4;
 mod paths_literals;
 mod reflect;
 mod style;
@@ -1372,6 +1373,14 @@ impl<'s> Parser<'s> {
                 self.end_item(&item);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
+            // `opaque struct Name { … }` / `opaque enum Name { … }` —
+            // contextual module-enforced opaque declarations.
+            // r[impl lina.gleam4.opaque-types]
+            TokKind::Ident("opaque") if matches!(self.nth(1), TokKind::Struct | TokKind::Enum) => {
+                let item = self.item();
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             // `machine Name { ... }` — bounded state-machine model declaration.
             TokKind::Ident("machine") if self.machine_intro() => {
                 let item = self.item();
@@ -1603,6 +1612,17 @@ impl<'s> Parser<'s> {
             self.advance();
             attrs.push(Attribute {
                 name: Ident::new(crate::linear::LINEAR_ATTR, linear_loc),
+                args: vec![],
+            });
+        }
+        // r[impl lina.gleam4.opaque-types]
+        if self.at(TokKind::Ident("opaque"))
+            && matches!(self.nth(1), TokKind::Struct | TokKind::Enum)
+        {
+            let opaque_loc = self.next_location();
+            self.advance();
+            attrs.push(Attribute {
+                name: Ident::new(crate::gleam4::OPAQUE_ATTR, opaque_loc),
                 args: vec![],
             });
         }
@@ -1990,6 +2010,17 @@ impl<'s> Parser<'s> {
                             at: attr.name.location.into(),
                             msg: "`@linear` only applies to `struct` or `enum` declarations".into(),
                             label: "write `linear struct Name { ... }` or `linear enum Name { ... }`".into(),
+                        });
+                    }
+                }
+                // r[impl lina.gleam4.opaque-types]
+                "opaque" => {
+                    if !matches!(kind, ItemKind::Struct(_) | ItemKind::Enum(_)) {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`@opaque` only applies to `struct` or `enum` declarations".into(),
+                            label: "write `opaque struct Name { ... }` or `opaque enum Name { ... }`".into(),
                         });
                     }
                 }
@@ -8629,6 +8660,12 @@ impl<'s> Parser<'s> {
                     continue;
                 }
                 let node_start = p.next_start();
+                if p.is_with_continuation_stmt() {
+                    break Some(p.parse_with_continuation_tail(node_start));
+                }
+                if p.is_with_flat_scope_stmt() {
+                    break Some(p.parse_with_flat_scope_tail(node_start));
+                }
                 match p.node() {
                     BlockElement::Stmt(stmt) => body.push(stmt),
                     // last node in the block -- this is the yield, not a new stmt

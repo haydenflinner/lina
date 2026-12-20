@@ -80,6 +80,7 @@ mod dims;
 mod exact_grades;
 mod grades;
 mod linear;
+mod opaque;
 mod regions;
 pub mod actor;
 mod unions;

@@ -427,5 +427,10 @@ bitflags! {
         /// that must be consumed exactly once on every control-flow path.
         // r[impl lina.blood4.linear-types]
         const IS_LINEAR = 1 << 5;
+        /// `opaque struct` / `opaque enum` (`@opaque`): public type name and
+        /// methods with constructors, variants, fields, and patterns private to
+        /// the defining module.
+        // r[impl lina.gleam4.opaque-types]
+        const IS_OPAQUE = 1 << 6;
     }
 }

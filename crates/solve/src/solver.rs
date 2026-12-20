@@ -1467,6 +1467,10 @@ impl Solver {
         // r[impl lina.blood4.linear-types] r[impl lina.blood4.consumption]
         crate::linear::check(self, &asts)?;
         lap("linear");
+        // Gleam #4 module-enforced `opaque struct` / `opaque enum` privacy.
+        // r[impl lina.gleam4.opaque-types]
+        crate::opaque::check(self, &asts)?;
+        lap("opaque");
         // value structs and lexical region-escape checking
         crate::regions::check(self, &asts)?;
         lap("regions");
