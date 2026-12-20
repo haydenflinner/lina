@@ -1274,3 +1274,206 @@ pub fn run(load: Option<PathBuf>, history: Option<PathBuf>, no_history: bool, js
     let _ = session.save_history();
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lina-repl-unit-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // r[verify lina.repl.multiline]
+    #[test]
+    fn frame_status_handles_delimiters_strings_and_comments() {
+        assert_eq!(frame_status(""), BufferState::Empty);
+        assert_eq!(frame_status("   \n\t  "), BufferState::Empty);
+        assert_eq!(frame_status("// just a comment\n"), BufferState::Empty);
+        assert_eq!(frame_status("1 + 2"), BufferState::Complete);
+        assert_eq!(
+            frame_status("fn f(x: int) -> int {"),
+            BufferState::Incomplete
+        );
+        assert_eq!(
+            frame_status("fn f(x: int) -> int {\n  x + 1\n}"),
+            BufferState::Complete
+        );
+        assert_eq!(frame_status("let xs = [1, 2,"), BufferState::Incomplete);
+        assert_eq!(frame_status("let xs = [1, 2, 3]"), BufferState::Complete);
+        assert_eq!(frame_status("call(1,"), BufferState::Incomplete);
+        assert_eq!(frame_status("call(1, 2)"), BufferState::Complete);
+        assert_eq!(
+            frame_status("let s = \"unterminated"),
+            BufferState::Incomplete
+        );
+        assert_eq!(
+            frame_status("let s = \"hello \\\"world\\\"\""),
+            BufferState::Complete
+        );
+        assert_eq!(
+            frame_status("let s = f\"value {m[\"k\"]}"),
+            BufferState::Incomplete
+        );
+        assert_eq!(
+            frame_status("let s = f\"value {m[\"k\"]}\""),
+            BufferState::Complete
+        );
+        assert_eq!(
+            frame_status("/* unclosed /* nested */"),
+            BufferState::Incomplete
+        );
+        assert_eq!(
+            frame_status("/* closed /* nested */ */ 42"),
+            BufferState::Complete
+        );
+        assert_eq!(frame_status("1 + \\"), BufferState::Incomplete);
+        assert_eq!(frame_status("1 + 2)"), BufferState::Complete);
+    }
+
+    // r[verify lina.repl.meta-commands]
+    #[test]
+    fn parse_meta_covers_valid_and_invalid_commands() {
+        assert_eq!(parse_meta("let x = 1"), Ok(None));
+        assert_eq!(parse_meta("::foo"), Ok(None));
+        assert_eq!(
+            parse_meta(":type 1 + 2"),
+            Ok(Some(MetaCommand::Type("1 + 2".to_owned())))
+        );
+        assert_eq!(
+            parse_meta(":load foo.lina"),
+            Ok(Some(MetaCommand::Load(PathBuf::from("foo.lina"))))
+        );
+        assert_eq!(
+            parse_meta(":load \"dir/my file.lina\""),
+            Ok(Some(MetaCommand::Load(PathBuf::from("dir/my file.lina"))))
+        );
+        assert_eq!(parse_meta(":reset"), Ok(Some(MetaCommand::Reset)));
+        assert_eq!(parse_meta(":history"), Ok(Some(MetaCommand::History)));
+        assert_eq!(parse_meta(":help"), Ok(Some(MetaCommand::Help)));
+        assert_eq!(parse_meta(":quit"), Ok(Some(MetaCommand::Quit)));
+        assert!(parse_meta(":type").is_err());
+        assert!(parse_meta(":load").is_err());
+        assert!(parse_meta(":reset extra").is_err());
+        assert!(
+            parse_meta(":unknown")
+                .unwrap_err()
+                .contains("unknown meta-command")
+        );
+    }
+
+    #[test]
+    fn history_deduplicates_truncates_and_persists() {
+        let dir = temp_dir("history");
+        let path = dir.join("history.txt");
+
+        let mut hist = History::new(Some(path.clone()), 2);
+        hist.push("let x = 1".to_owned());
+        hist.push("let x = 1".to_owned());
+        hist.push("fn f(n: int) -> int {\n  n + 1\n}".to_owned());
+        hist.push("x + 2".to_owned());
+        assert_eq!(
+            hist.entries(),
+            &["fn f(n: int) -> int {   n + 1 }", "x + 2"]
+        );
+        hist.save().unwrap();
+
+        let mut loaded = History::new(Some(path), 10);
+        loaded.load();
+        assert_eq!(loaded.entries(), hist.entries());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // r[verify lina.repl.json-stream]
+    #[test]
+    fn turn_outcome_json_has_deterministic_fields() {
+        let out = TurnOutcome {
+            ok: true,
+            kind: "value",
+            turn: 2,
+            value: Some("42".to_owned()),
+            ty: Some("int".to_owned()),
+            prints: vec!["hi".to_owned()],
+            ops: Some(7),
+            revision: 1,
+            artifact: Some("abc".to_owned()),
+            warnings: Vec::new(),
+            error: None,
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&out.to_json()).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["kind"], "value");
+        assert_eq!(parsed["turn"], 2);
+        assert_eq!(parsed["value"], "42");
+        assert_eq!(parsed["type"], "int");
+        assert_eq!(parsed["prints"], json!(["hi"]));
+        assert_eq!(parsed["ops"], 7);
+        assert_eq!(parsed["revision"], 1);
+        assert_eq!(parsed["artifact"], "abc");
+        assert_eq!(parsed["warnings"], json!([]));
+        assert!(parsed["error"].is_null());
+    }
+
+    // r[verify lina.repl.session-state]
+    // r[verify lina.repl.error-isolation]
+    #[test]
+    fn session_persists_state_and_isolates_errors() {
+        let dir = temp_dir("session");
+        let mut session = Session::new(dir.clone());
+
+        assert!(session.eval_turn("let x = 10").ok);
+        let rev1 = session.revision();
+        assert!(rev1 >= 1);
+
+        assert!(session.eval_turn("fn add_x(n: int) -> int { n + x }").ok);
+        let rev2 = session.revision();
+        assert!(rev2 > rev1);
+
+        let expr = session.eval_turn("add_x(5)");
+        assert!(expr.ok, "{:?}", expr.error);
+        assert_eq!(expr.value.as_deref(), Some("15"));
+        assert_eq!(expr.ty.as_deref(), Some("int"));
+        assert_eq!(session.revision(), rev2);
+
+        let ty = session.type_of("add_x(5)");
+        assert!(ty.ok, "{:?}", ty.error);
+        assert_eq!(ty.kind, "type");
+        assert_eq!(ty.ty.as_deref(), Some("int"));
+        assert_eq!(session.revision(), rev2);
+
+        let parse_err = session.eval_turn("let broken = ");
+        assert!(!parse_err.ok);
+        assert_eq!(parse_err.kind, "parse");
+        assert_eq!(session.revision(), rev2);
+
+        let solve_err = session.eval_turn("let bad = x + \"nope\"");
+        assert!(!solve_err.ok);
+        assert_eq!(solve_err.kind, "solve");
+        assert_eq!(session.revision(), rev2);
+
+        let rt_err = session.eval_turn("panic(\"boom\")");
+        assert!(!rt_err.ok);
+        assert_eq!(rt_err.kind, "runtime");
+        assert_eq!(session.revision(), rev2);
+
+        let check_err = session.eval_turn("check 1 == 2");
+        assert!(!check_err.ok);
+        assert_eq!(check_err.kind, "check");
+        assert_eq!(session.revision(), rev2);
+
+        let still_ok = session.eval_turn("add_x(1)");
+        assert!(still_ok.ok);
+        assert_eq!(still_ok.value.as_deref(), Some("11"));
+
+        let (reset, _) = session.run_meta(MetaCommand::Reset);
+        assert!(reset.ok);
+        assert_eq!(session.revision(), 0);
+        let after_reset = session.eval_turn("x");
+        assert!(!after_reset.ok);
+        assert_eq!(after_reset.kind, "solve");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
