@@ -29,6 +29,7 @@ mod modules;
 mod natives;
 mod opt_semantics;
 mod optionals;
+mod otp_supervision;
 mod pacts;
 mod regions_unboxed;
 mod scene;
