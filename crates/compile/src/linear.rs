@@ -96,3 +96,16 @@ pub fn parity_table_complete() -> bool {
         .iter()
         .all(|stage| BACKEND_PARITY.iter().any(|row| row.stage == *stage))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // r[verify lina.blood4.linear-types]
+    // r[verify lina.blood4.consumption]
+    #[test]
+    fn backend_parity_table_covers_every_stage() {
+        assert!(parity_table_complete());
+        assert_eq!(BACKEND_PARITY.len(), 8);
+    }
+}

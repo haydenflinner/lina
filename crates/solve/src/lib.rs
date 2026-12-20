@@ -107,6 +107,7 @@ mod tests {
     mod solve_grades;
     mod solve_pact_fx;
     mod solve_inferred;
+    mod solve_linear;
     mod solve_match;
     mod solve_modules;
     mod solve_options;

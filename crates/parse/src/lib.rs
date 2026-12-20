@@ -182,6 +182,7 @@ mod tests {
     mod zset_notation;
     mod query_papercuts;
     mod machine_refines;
+    mod linear;
 }
 
 pub mod imports;
