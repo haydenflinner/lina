@@ -156,3 +156,72 @@ pub fn validate_selector_arms(arms: &[SelectorArmKind]) -> Result<(), SelectorCh
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_budget_and_heap_bounds() {
+        assert_eq!(
+            validate_reduction_budget(0, None),
+            Err(ActorConfigError::ZeroQuantum)
+        );
+        assert_eq!(
+            validate_reduction_budget(100, Some(50)),
+            Err(ActorConfigError::HardLimitBelowQuantum {
+                quantum: 100,
+                hard_limit: 50,
+            })
+        );
+        assert!(validate_reduction_budget(100, Some(100)).is_ok());
+        assert_eq!(
+            validate_heap_limit(128),
+            Err(ActorConfigError::HeapLimitTooSmall {
+                limit: 128,
+                min: MIN_ACTOR_HEAP_LIMIT_BYTES,
+            })
+        );
+        assert!(validate_heap_limit(4096).is_ok());
+    }
+
+    #[test]
+    fn validates_subjects_and_selectors() {
+        assert!(validate_subject_msg_type("inbox", "int", "int").is_ok());
+        assert!(matches!(
+            validate_subject_msg_type("inbox", "int", "str"),
+            Err(SelectorCheckError::SubjectTypeMismatch { .. })
+        ));
+        assert_eq!(
+            validate_selector_arms(&[]),
+            Err(SelectorCheckError::EmptySelector)
+        );
+        let dup = vec![
+            SelectorArmKind::Subject {
+                subject_name: "a".into(),
+                msg_type: "int".into(),
+            },
+            SelectorArmKind::Subject {
+                subject_name: "a".into(),
+                msg_type: "int".into(),
+            },
+        ];
+        assert_eq!(
+            validate_selector_arms(&dup),
+            Err(SelectorCheckError::DuplicateSubjectArm {
+                subject: "a".into()
+            })
+        );
+        let ok = vec![
+            SelectorArmKind::Subject {
+                subject_name: "a".into(),
+                msg_type: "int".into(),
+            },
+            SelectorArmKind::Timer {
+                timer_name: "deadline".into(),
+            },
+            SelectorArmKind::AnyDown,
+        ];
+        assert!(validate_selector_arms(&ok).is_ok());
+    }
+}

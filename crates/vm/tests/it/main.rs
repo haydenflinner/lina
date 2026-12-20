@@ -7,6 +7,7 @@
 #[macro_use]
 mod vm_test_utils;
 
+mod actor;
 mod asi;
 mod bodycache;
 mod budget;
