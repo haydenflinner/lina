@@ -223,6 +223,12 @@ pub enum Commands {
         #[clap(long, parse(from_os_str))]
         blobs: Option<PathBuf>,
     },
+    /// Start an interactive REPL session backed by Capillary incremental state.
+    Repl {
+        /// Optional script or file to evaluate before entering the REPL loop.
+        #[clap(parse(from_os_str))]
+        load: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

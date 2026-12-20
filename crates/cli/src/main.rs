@@ -17,6 +17,7 @@ mod mutate;
 mod only;
 mod refines;
 mod render;
+mod repl;
 pub use input::*;
 
 const ICE_EXIT_CODE: i32 = 101;
@@ -159,6 +160,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             paths,
         }) => audit::run(trust, pages, &paths, json),
         Some(Commands::Link { addr, blobs }) => link(&addr, blobs, json),
+        Some(Commands::Repl { load }) => repl::run(load),
         Some(Commands::Cpp { path }) => cpp_dump(&path, json),
         Some(Commands::Run {
             path,
@@ -948,9 +950,9 @@ fn build(
 // bare `mimas foo.mim` means `mimas run foo.mim`; inject `run` when the first
 // positional isn't already a subcommand. `mimas` alone still falls through to help.
 fn massage_args(mut args: Vec<String>) -> Vec<String> {
-    const SUBCOMMANDS: [&str; 12] = [
+    const SUBCOMMANDS: [&str; 13] = [
         "check", "build", "hash", "run", "link", "cpp", "fmt", "help", "iface", "meta", "test",
-        "audit",
+        "audit", "repl",
     ];
     let mut i = 1;
     let mut running = false;
