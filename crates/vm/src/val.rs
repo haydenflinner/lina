@@ -1551,6 +1551,31 @@ impl<'gc> Bytes<'gc> {
     pub fn as_slice(&self) -> &[u8] {
         &self.0.data.0[self.0.start..self.0.end]
     }
+
+    #[inline]
+    pub fn offset(&self) -> usize {
+        self.0.start
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.end - self.0.start
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0.start == self.0.end
+    }
+
+    #[inline]
+    pub fn backing_len(&self) -> usize {
+        self.0.data.0.len()
+    }
+
+    #[inline]
+    pub fn shares_backing(&self, other: Self) -> bool {
+        Gc::ptr_eq(self.0.data, other.0.data)
+    }
 }
 
 /// Decoded pixel bytes from a `.darkly` raster/mask layer -- `width * height * channels` bytes,

@@ -61,11 +61,42 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         m.add(i64_le);
         m.add(f32_le);
         m.add(f64_le);
+        m.add(view_offset);
+        m.add(view_len);
+        m.add(backing_len);
+        m.add(shares_backing);
+        m.add(bit_has_bits);
+        m.add(bit_eq_int);
+        m.add(bit_eq_utf8);
+        m.add(bit_is_utf8);
+        m.add(bit_is_utf8_rest);
+        m.add(bit_extract_int);
+        m.add(bit_extract_float);
+        m.add(bit_extract_utf8);
+        m.add(bit_extract_utf8_rest);
+        m.add(bit_extract_bytes);
+        m.add(bit_extract_rest);
+        m.add(bit_read_int);
+        m.add(bit_read_float);
+        m.add(bit_read_utf8);
+        m.add(bit_pack_int);
+        m.add(bit_pack_int_checked);
+        m.add(bit_pack_float);
+        m.add(bit_pack_float_checked);
+        m.add(bit_pack_utf8);
+        m.add(bit_pack_bytes);
+        m.add(bit_build);
+        m.add(bit_append_int);
+        m.add(bit_append_bytes);
     }
     api.add_method(to_utf8);
     api.add_method(to_utf8_lossy);
     api.add_method(to_list);
     api.add_method(len);
+    api.add_method(view_offset);
+    api.add_method(view_len);
+    api.add_method(backing_len);
+    api.add_method(shares_backing);
     api.add_method(get);
     api.add_method(index);
     api.add_method(slice);
@@ -540,5 +571,508 @@ fn f32_le<'gc>(ctx: Ctx<'gc>, v: f64) -> Bytes<'gc> {
 #[native]
 fn f64_le<'gc>(ctx: Ctx<'gc>, v: f64) -> Bytes<'gc> {
     new(ctx, v.to_le_bytes().as_slice())
+}
+
+// --- Zero-copy sub-slice inspection (r[impl lina.bitsyntax.slice]) ---------
+
+/// Byte offset of this `Bytes` view within its backing allocation.
+#[native]
+fn view_offset<'gc>(b: Bytes<'gc>) -> i64 {
+    b.offset() as i64
+}
+
+/// Byte length of this `Bytes` view (alias for `len`).
+#[native]
+fn view_len<'gc>(b: Bytes<'gc>) -> i64 {
+    b.len() as i64
+}
+
+/// Total byte length of the backing immutable allocation shared by sub-slices.
+#[native]
+fn backing_len<'gc>(b: Bytes<'gc>) -> i64 {
+    b.backing_len() as i64
+}
+
+/// `true` when `a` and `b` are zero-copy views over the exact same backing buffer.
+#[native]
+fn shares_backing<'gc>(a: Bytes<'gc>, b: Bytes<'gc>) -> bool {
+    a.shares_backing(b)
+}
+
+// --- Bit-syntax helpers (r[impl lina.bitsyntax.match]) ---------------------
+
+fn has_bits_slice(s: &[u8], bit_off: i64, need_bits: i64) -> bool {
+    if bit_off < 0 || need_bits < 0 {
+        return false;
+    }
+    let total = (s.len() as u128) * 8;
+    (bit_off as u128) + (need_bits as u128) <= total
+}
+
+fn read_bits_raw(
+    s: &[u8],
+    bit_off: i64,
+    width: i64,
+    big_endian: bool,
+    signed: bool,
+) -> Option<i64> {
+    if !(1..=64).contains(&width) || !has_bits_slice(s, bit_off, width) {
+        return None;
+    }
+    let off = bit_off as usize;
+    let w = width as usize;
+    let mut raw: u64 = 0;
+    if off % 8 == 0 && w % 8 == 0 {
+        let byte_off = off / 8;
+        let nbytes = w / 8;
+        if big_endian {
+            for i in 0..nbytes {
+                raw = (raw << 8) | u64::from(s[byte_off + i]);
+            }
+        } else {
+            for i in 0..nbytes {
+                raw |= u64::from(s[byte_off + i]) << (i * 8);
+            }
+        }
+    } else if big_endian {
+        for i in 0..w {
+            let pos = off + i;
+            let bit = (s[pos / 8] >> (7 - (pos % 8))) & 1;
+            raw = (raw << 1) | u64::from(bit);
+        }
+    } else {
+        for i in 0..w {
+            let pos = off + i;
+            let bit = (s[pos / 8] >> (pos % 8)) & 1;
+            raw |= u64::from(bit) << i;
+        }
+    }
+    if signed && w < 64 {
+        let sh = 64 - (w as u32);
+        Some(((raw << sh) as i64) >> sh)
+    } else {
+        Some(raw as i64)
+    }
+}
+
+fn write_bits_into(buf: &mut Vec<u8>, bit_off: usize, val: i64, width: usize, big_endian: bool) {
+    let need_bytes = (bit_off + width).div_ceil(8);
+    if buf.len() < need_bytes {
+        buf.resize(need_bytes, 0);
+    }
+    let raw = val as u64;
+    if bit_off % 8 == 0 && width % 8 == 0 {
+        let byte_off = bit_off / 8;
+        let nbytes = width / 8;
+        if big_endian {
+            for i in 0..nbytes {
+                buf[byte_off + i] = ((raw >> ((nbytes - 1 - i) * 8)) & 0xFF) as u8;
+            }
+        } else {
+            for i in 0..nbytes {
+                buf[byte_off + i] = ((raw >> (i * 8)) & 0xFF) as u8;
+            }
+        }
+        return;
+    }
+    if big_endian {
+        for i in 0..width {
+            let bit = ((raw >> (width - 1 - i)) & 1) as u8;
+            let pos = bit_off + i;
+            let mask = 1u8 << (7 - (pos % 8));
+            if bit != 0 {
+                buf[pos / 8] |= mask;
+            } else {
+                buf[pos / 8] &= !mask;
+            }
+        }
+    } else {
+        for i in 0..width {
+            let bit = ((raw >> i) & 1) as u8;
+            let pos = bit_off + i;
+            let mask = 1u8 << (pos % 8);
+            if bit != 0 {
+                buf[pos / 8] |= mask;
+            } else {
+                buf[pos / 8] &= !mask;
+            }
+        }
+    }
+}
+
+fn read_float_raw(s: &[u8], bit_off: i64, width: i64, big_endian: bool) -> Option<f64> {
+    if width == 32 {
+        let bits = read_bits_raw(s, bit_off, 32, big_endian, false)? as u32;
+        Some(f64::from(f32::from_bits(bits)))
+    } else if width == 64 {
+        let bits = read_bits_raw(s, bit_off, 64, big_endian, false)? as u64;
+        Some(f64::from_bits(bits))
+    } else {
+        None
+    }
+}
+
+/// `true` when `b` holds at least `need_bits` bits starting at `bit_off`.
+#[native]
+fn bit_has_bits<'gc>(b: Bytes<'gc>, bit_off: i64, need_bits: i64) -> bool {
+    has_bits_slice(b.as_slice(), bit_off, need_bits)
+}
+
+/// `true` when the `width`-bit integer at `bit_off` equals `expected`.
+#[native]
+fn bit_eq_int<'gc>(
+    b: Bytes<'gc>,
+    bit_off: i64,
+    width: i64,
+    big_endian: bool,
+    signed: bool,
+    expected: i64,
+) -> bool {
+    read_bits_raw(b.as_slice(), bit_off, width, big_endian, signed) == Some(expected)
+}
+
+/// `true` when `b` matches the UTF-8 bytes of `expected` at byte-aligned `bit_off`.
+#[native]
+fn bit_eq_utf8<'gc>(b: Bytes<'gc>, bit_off: i64, expected: &str) -> bool {
+    if bit_off < 0 || bit_off % 8 != 0 {
+        return false;
+    }
+    let off = (bit_off / 8) as usize;
+    let needle = expected.as_bytes();
+    let s = b.as_slice();
+    off.checked_add(needle.len())
+        .is_some_and(|end| end <= s.len() && &s[off..end] == needle)
+}
+
+/// `true` when `byte_len` bytes at byte-aligned `bit_off` are valid UTF-8.
+#[native]
+fn bit_is_utf8<'gc>(b: Bytes<'gc>, bit_off: i64, byte_len: i64) -> bool {
+    if bit_off < 0 || byte_len < 0 || bit_off % 8 != 0 {
+        return false;
+    }
+    let off = (bit_off / 8) as usize;
+    let s = b.as_slice();
+    off.checked_add(byte_len as usize)
+        .is_some_and(|end| end <= s.len() && std::str::from_utf8(&s[off..end]).is_ok())
+}
+
+/// `true` when the remaining tail at byte-aligned `bit_off` is valid UTF-8.
+#[native]
+fn bit_is_utf8_rest<'gc>(b: Bytes<'gc>, bit_off: i64) -> bool {
+    if bit_off < 0 || bit_off % 8 != 0 {
+        return false;
+    }
+    let off = (bit_off / 8) as usize;
+    let s = b.as_slice();
+    off <= s.len() && std::str::from_utf8(&s[off..]).is_ok()
+}
+
+/// Extract an integer segment (guarded callers check `bit_has_bits` first).
+#[native]
+fn bit_extract_int<'gc>(
+    b: Bytes<'gc>,
+    bit_off: i64,
+    width: i64,
+    big_endian: bool,
+    signed: bool,
+) -> i64 {
+    read_bits_raw(b.as_slice(), bit_off, width, big_endian, signed).unwrap_or(0)
+}
+
+/// Extract a 32-bit or 64-bit IEEE float segment (guarded callers check `bit_has_bits` first).
+#[native]
+fn bit_extract_float<'gc>(b: Bytes<'gc>, bit_off: i64, width: i64, big_endian: bool) -> f64 {
+    read_float_raw(b.as_slice(), bit_off, width, big_endian).unwrap_or(0.0)
+}
+
+/// Extract a fixed-length UTF-8 segment (guarded callers check `bit_is_utf8` first).
+#[native]
+fn bit_extract_utf8<'gc>(b: Bytes<'gc>, bit_off: i64, byte_len: i64) -> String {
+    if bit_off < 0 || byte_len < 0 || bit_off % 8 != 0 {
+        return String::new();
+    }
+    let off = (bit_off / 8) as usize;
+    let s = b.as_slice();
+    off.checked_add(byte_len as usize)
+        .filter(|&end| end <= s.len())
+        .and_then(|end| std::str::from_utf8(&s[off..end]).ok())
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+/// Extract the trailing UTF-8 segment (guarded callers check `bit_is_utf8_rest` first).
+#[native]
+fn bit_extract_utf8_rest<'gc>(b: Bytes<'gc>, bit_off: i64) -> String {
+    if bit_off < 0 || bit_off % 8 != 0 {
+        return String::new();
+    }
+    let off = (bit_off / 8) as usize;
+    let s = b.as_slice();
+    if off > s.len() {
+        return String::new();
+    }
+    std::str::from_utf8(&s[off..])
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+/// Extract a zero-copy `Bytes` sub-slice of `byte_len` bytes at `bit_off`.
+#[native]
+fn bit_extract_bytes<'gc>(ctx: Ctx<'gc>, b: Bytes<'gc>, bit_off: i64, byte_len: i64) -> Bytes<'gc> {
+    if bit_off < 0 || byte_len < 0 || bit_off % 8 != 0 {
+        return new(ctx, Vec::new());
+    }
+    let lo = (bit_off / 8) as usize;
+    let Some(hi) = lo.checked_add(byte_len as usize) else {
+        return new(ctx, Vec::new());
+    };
+    if hi > b.len() {
+        return new(ctx, Vec::new());
+    }
+    b.view(ctx, lo, hi)
+}
+
+/// Extract the remaining trailing bytes as a zero-copy `Bytes` sub-slice.
+#[native]
+fn bit_extract_rest<'gc>(ctx: Ctx<'gc>, b: Bytes<'gc>, bit_off: i64) -> Bytes<'gc> {
+    if bit_off < 0 || bit_off % 8 != 0 {
+        return new(ctx, Vec::new());
+    }
+    let lo = (bit_off / 8) as usize;
+    let total = b.len();
+    if lo >= total {
+        return new(ctx, Vec::new());
+    }
+    b.view(ctx, lo, total)
+}
+
+/// Checked raising reader for an arbitrary `1..=64`-bit integer segment.
+#[native]
+fn bit_read_int<'gc>(
+    b: Bytes<'gc>,
+    bit_off: i64,
+    width: i64,
+    big_endian: bool,
+    signed: bool,
+) -> Raisable<i64> {
+    if !(1..=64).contains(&width) {
+        return Raisable::Raised(format!(
+            "bytes::bit_read_int: invalid width {width} (expected 1..=64)"
+        ));
+    }
+    read_bits_raw(b.as_slice(), bit_off, width, big_endian, signed)
+        .ok_or_else(|| {
+            format!(
+                "bytes::bit_read_int: {width} bits at offset {bit_off} exceed buffer of {} bytes",
+                b.len()
+            )
+        })
+        .into()
+}
+
+/// Checked raising reader for a 32-bit or 64-bit IEEE float segment.
+#[native]
+fn bit_read_float<'gc>(b: Bytes<'gc>, bit_off: i64, width: i64, big_endian: bool) -> Raisable<f64> {
+    if width != 32 && width != 64 {
+        return Raisable::Raised(format!(
+            "bytes::bit_read_float: invalid width {width} (expected 32 or 64)"
+        ));
+    }
+    read_float_raw(b.as_slice(), bit_off, width, big_endian)
+        .ok_or_else(|| {
+            format!(
+                "bytes::bit_read_float: {width} bits at offset {bit_off} exceed buffer of {} bytes",
+                b.len()
+            )
+        })
+        .into()
+}
+
+/// Checked raising reader for a UTF-8 segment at byte-aligned `bit_off`.
+#[native]
+fn bit_read_utf8<'gc>(b: Bytes<'gc>, bit_off: i64, byte_len: i64) -> Raisable<String> {
+    if bit_off < 0 || byte_len < 0 || bit_off % 8 != 0 {
+        return Raisable::Raised(format!(
+            "bytes::bit_read_utf8: unaligned or negative range (bit_off={bit_off}, len={byte_len})"
+        ));
+    }
+    let off = (bit_off / 8) as usize;
+    let s = b.as_slice();
+    let Some(end) = off.checked_add(byte_len as usize) else {
+        return Raisable::Raised("bytes::bit_read_utf8: range overflow".into());
+    };
+    if end > s.len() {
+        return Raisable::Raised(format!(
+            "bytes::bit_read_utf8: {byte_len} bytes at offset {off} exceed buffer of {} bytes",
+            s.len()
+        ));
+    }
+    std::str::from_utf8(&s[off..end])
+        .map(str::to_string)
+        .map_err(|e| format!("bytes::bit_read_utf8: invalid UTF-8: {e}"))
+        .into()
+}
+
+/// Pack a byte-aligned `8..=64`-bit integer into `Bytes` (runtime error on invalid width).
+#[native]
+fn bit_pack_int<'gc>(
+    ctx: Ctx<'gc>,
+    val: i64,
+    width: i64,
+    big_endian: bool,
+    _signed: bool,
+) -> Result<Bytes<'gc>, RtErr> {
+    if !(1..=64).contains(&width) {
+        return Err(RtErr::InvalidArgument(format!(
+            "bit_pack_int: invalid width {width} (expected 1..=64)"
+        )));
+    }
+    let mut out = Vec::new();
+    write_bits_into(&mut out, 0, val, width as usize, big_endian);
+    Ok(new(ctx, out))
+}
+
+/// Checked raising packer for an arbitrary `1..=64`-bit integer segment.
+#[native]
+fn bit_pack_int_checked<'gc>(
+    ctx: Ctx<'gc>,
+    val: i64,
+    width: i64,
+    big_endian: bool,
+    _signed: bool,
+) -> Raisable<Bytes<'gc>> {
+    if !(1..=64).contains(&width) {
+        return Raisable::Raised(format!(
+            "bytes::bit_pack_int_checked: invalid width {width} (expected 1..=64)"
+        ));
+    }
+    let mut out = Vec::new();
+    write_bits_into(&mut out, 0, val, width as usize, big_endian);
+    Raisable::Ok(new(ctx, out))
+}
+
+/// Pack a 32-bit or 64-bit IEEE float into `Bytes` (runtime error on invalid width).
+#[native]
+fn bit_pack_float<'gc>(
+    ctx: Ctx<'gc>,
+    val: f64,
+    width: i64,
+    big_endian: bool,
+) -> Result<Bytes<'gc>, RtErr> {
+    let mut out = Vec::new();
+    match width {
+        32 => write_bits_into(&mut out, 0, i64::from((val as f32).to_bits()), 32, big_endian),
+        64 => write_bits_into(&mut out, 0, val.to_bits() as i64, 64, big_endian),
+        _ => {
+            return Err(RtErr::InvalidArgument(format!(
+                "bit_pack_float: invalid width {width} (expected 32 or 64)"
+            )));
+        }
+    }
+    Ok(new(ctx, out))
+}
+
+/// Checked raising packer for a 32-bit or 64-bit IEEE float segment.
+#[native]
+fn bit_pack_float_checked<'gc>(
+    ctx: Ctx<'gc>,
+    val: f64,
+    width: i64,
+    big_endian: bool,
+) -> Raisable<Bytes<'gc>> {
+    let mut out = Vec::new();
+    match width {
+        32 => write_bits_into(&mut out, 0, i64::from((val as f32).to_bits()), 32, big_endian),
+        64 => write_bits_into(&mut out, 0, val.to_bits() as i64, 64, big_endian),
+        _ => {
+            return Raisable::Raised(format!(
+                "bytes::bit_pack_float_checked: invalid width {width} (expected 32 or 64)"
+            ));
+        }
+    }
+    Raisable::Ok(new(ctx, out))
+}
+
+/// Pack UTF-8 text bytes for bit-syntax construction.
+#[native]
+fn bit_pack_utf8<'gc>(ctx: Ctx<'gc>, text: &str) -> Bytes<'gc> {
+    new(ctx, text.as_bytes())
+}
+
+/// Pack a `Bytes` segment; `expected_len >= 0` enforces exact byte length.
+#[native]
+fn bit_pack_bytes<'gc>(
+    ctx: Ctx<'gc>,
+    b: Bytes<'gc>,
+    expected_len: i64,
+) -> Result<Bytes<'gc>, RtErr> {
+    if expected_len >= 0 && b.len() != expected_len as usize {
+        return Err(RtErr::InvalidArgument(format!(
+            "bit_pack_bytes: expected {expected_len} bytes, got {}",
+            b.len()
+        )));
+    }
+    let _ = ctx;
+    Ok(b)
+}
+
+/// Concatenate pre-packed byte-aligned segments in one allocation.
+#[native]
+fn bit_build<'gc>(ctx: Ctx<'gc>, parts: Vec<Bytes<'gc>>) -> Bytes<'gc> {
+    let total = parts.iter().map(Bytes::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for p in &parts {
+        out.extend_from_slice(p.as_slice());
+    }
+    new(ctx, out)
+}
+
+/// Append `width` bits of `val` onto `acc` at `bit_off` (supports sub-byte construction).
+#[native]
+fn bit_append_int<'gc>(
+    ctx: Ctx<'gc>,
+    acc: Bytes<'gc>,
+    bit_off: i64,
+    val: i64,
+    width: i64,
+    big_endian: bool,
+) -> Result<Bytes<'gc>, RtErr> {
+    if bit_off < 0 || !(1..=64).contains(&width) {
+        return Err(RtErr::InvalidArgument(format!(
+            "bit_append_int: invalid bit_off={bit_off} or width={width} (expected width 1..=64)"
+        )));
+    }
+    let mut out = acc.as_slice().to_vec();
+    write_bits_into(&mut out, bit_off as usize, val, width as usize, big_endian);
+    Ok(new(ctx, out))
+}
+
+/// Append raw bytes of `chunk` onto `acc` starting at `bit_off`.
+#[native]
+fn bit_append_bytes<'gc>(
+    ctx: Ctx<'gc>,
+    acc: Bytes<'gc>,
+    bit_off: i64,
+    chunk: Bytes<'gc>,
+) -> Result<Bytes<'gc>, RtErr> {
+    if bit_off < 0 {
+        return Err(RtErr::InvalidArgument(format!(
+            "bit_append_bytes: negative bit offset {bit_off}"
+        )));
+    }
+    let off = bit_off as usize;
+    let src = acc.as_slice();
+    let add = chunk.as_slice();
+    if off % 8 == 0 && off / 8 == src.len() {
+        let mut out = Vec::with_capacity(src.len() + add.len());
+        out.extend_from_slice(src);
+        out.extend_from_slice(add);
+        return Ok(new(ctx, out));
+    }
+    let mut out = src.to_vec();
+    for (i, &byte) in add.iter().enumerate() {
+        write_bits_into(&mut out, off + i * 8, i64::from(byte), 8, true);
+    }
+    Ok(new(ctx, out))
 }
 

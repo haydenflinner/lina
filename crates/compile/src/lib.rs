@@ -56,6 +56,9 @@ pub mod mutate;
 
 // Blood #4 grade = 1 linear resource backend parity record.
 pub mod linear;
+// Bit-syntax lowering descriptors and static backend parity table.
+mod bitsyntax;
+pub use bitsyntax::*;
 
 // Bounded state-machine model descriptors lowered from `machine` items.
 mod machine;

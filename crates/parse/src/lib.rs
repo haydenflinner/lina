@@ -150,6 +150,8 @@ pub mod errors;
 mod laws;
 pub use laws::{LAW_FILE_BASE, LawExpansion, expand_laws, law_sources};
 pub mod linear;
+mod bitsyntax;
+pub use bitsyntax::*;
 mod machine;
 pub use machine::*;
 mod refines;

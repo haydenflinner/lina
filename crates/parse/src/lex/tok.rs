@@ -521,6 +521,7 @@ impl TokKind<'_> {
                     // Leading `.a.b` field-path selector lambda (`.user.name`).
                     // r[impl lina.cinch5.field-paths]
                     | TokKind::Dot
+                    | TokKind::DoubleLeftCaret
                     | TokKind::Dollar
                     // `#1.10`, an exact literal; the parser checks a number follows
                     | TokKind::Hash
@@ -562,6 +563,8 @@ impl TokKind<'_> {
                 self,
                 // `#` opens an atom arm (`#EmptyList =>`)
                 TokKind::Ident(_) | TokKind::LeftParenthesis | TokKind::Minus | TokKind::Hash
+                    // `<<...>>` opens a bit-syntax match arm
+                    | TokKind::DoubleLeftCaret
                     // `str =>`, a member arm on a union (r[impl lina.union.match])
                     | TokKind::TyKw(_)
             )

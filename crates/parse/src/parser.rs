@@ -451,7 +451,7 @@ pub struct Parser<'s> {
     /// Each doc comment, keyed by the index of the token after it.
     docs: HashMap<usize, &'s str>,
     /// Index of the next token in `tokens`.
-    next: usize,
+    pub(crate) next: usize,
     /// Spent by looking at the next token and refilled by taking it. Running out means the
     /// parser is stuck.
     fuel: Cell<u32>,
@@ -508,7 +508,7 @@ pub struct Parser<'s> {
     check_names: std::collections::HashSet<String>,
     /// Guards a match arm's range patterns (`0..3 =>`) owe it: each range
     /// binds a fresh name, and its bounds check joins the arm's guard.
-    range_guards: Vec<Expr>,
+    pub(crate) range_guards: Vec<Expr>,
     /// On while a match arm's pattern parses, the one place a range
     /// pattern may stand.
     range_pats: bool,
@@ -5366,6 +5366,10 @@ impl<'s> Parser<'s> {
                         }
                         return None;
                     }
+                    if p.at(TokKind::DoubleLeftCaret) {
+                        let arm_start = p.next_start();
+                        return Some(p.bit_match_arm(arm_start));
+                    }
                     p.range_guards.clear();
                     p.range_pats = true;
                     let pattern = p.pattern();
@@ -7145,7 +7149,7 @@ impl<'s> Parser<'s> {
     }
 
     /// An expression with no postfix on it yet. [Self::chain_accesses] adds those.
-    fn primary(&mut self) -> Expr {
+    pub(crate) fn primary(&mut self) -> Expr {
         let start = self.next_start();
         // `int::random` etc. -- synthesize an Ident at the expr head so the regular library map
         // lookup handles it. TyKw is only legal here in `TyKw ::` shape.
@@ -7225,6 +7229,9 @@ impl<'s> Parser<'s> {
             let inner = self.new_expr(Grouping::new(inner), start);
             return self.method_call(inner, "size", start);
         }
+        if self.at(TokKind::DoubleLeftCaret) {
+            return self.bit_construct_expr();
+        }
         self.parentheticals()
     }
 
@@ -7251,7 +7258,7 @@ impl<'s> Parser<'s> {
 
     /// Chains any trailing access expressions (`.field`, `[key]`, `::member`,
     /// `()` calls, `!` unwraps, bare `?` postfix) onto an already-parsed expression.
-    fn chain_accesses(&mut self, expr: Expr) -> Expr {
+    pub(crate) fn chain_accesses(&mut self, expr: Expr) -> Expr {
         // postfix on a failed expression only ever earns a second error for the same mistake
         if matches!(expr.kind(), ExprKind::Poison(_)) {
             return expr;
