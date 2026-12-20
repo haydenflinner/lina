@@ -54,6 +54,9 @@ pub use dataflow::*;
 // Mutants of a source text, for `lina test --mutate`.
 pub mod mutate;
 
+// Blood #4 grade = 1 linear resource backend parity record.
+pub mod linear;
+
 // Bounded state-machine model descriptors lowered from `machine` items.
 mod machine;
 pub use machine::{MachineEntry, MachineSpec};
