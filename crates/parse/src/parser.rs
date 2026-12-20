@@ -537,6 +537,8 @@ pub struct Parser<'s> {
     region_blocks: HashMap<NodeId, String>,
     /// Blood #4 explicit `move` and `match move` markers.
     linear_meta: crate::linear::LinearMeta,
+    /// Gleam #4 transparent pipeline `echo` sites.
+    echo_meta: crate::gleam4::EchoMeta,
     /// The source's per-page shadow table (`Lexer::shadow_table`) — an
     /// f-string interpolation sublexer takes its page's set.
     shadow: Vec<(usize, [bool; 3])>,
@@ -847,6 +849,7 @@ impl<'s> Parser<'s> {
             directions: HashMap::new(),
             region_blocks: HashMap::new(),
             linear_meta: crate::linear::LinearMeta::new(),
+            echo_meta: crate::gleam4::EchoMeta::new(),
             quantity_units: HashMap::new(),
             meta,
             hygiene: macros::Hygiene::default(),
@@ -973,7 +976,8 @@ impl<'s> Parser<'s> {
                 self.directions,
                 self.region_blocks,
             )
-            .with_linear_meta(self.linear_meta),
+            .with_linear_meta(self.linear_meta)
+            .with_echo_meta(self.echo_meta),
             self.errors,
             self.check_names,
         )
@@ -2021,6 +2025,23 @@ impl<'s> Parser<'s> {
                             at: attr.name.location.into(),
                             msg: "`@opaque` only applies to `struct` or `enum` declarations".into(),
                             label: "write `opaque struct Name { ... }` or `opaque enum Name { ... }`".into(),
+                        });
+                    }
+                }
+                // r[impl lina.gleam4.external-targets]
+                "external" => {
+                    if !matches!(kind, ItemKind::Function(_)) {
+                        self.error(AttributeNotOnFunction {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            name: attr.name.lexeme.clone(),
+                        });
+                    } else if let Err((msg, label)) = crate::gleam4::parse_external_attr(attr) {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg,
+                            label,
                         });
                     }
                 }
@@ -3075,8 +3096,8 @@ impl<'s> Parser<'s> {
     /// Parses one expression. Anything that fails to parse comes back as [Poison], with its
     /// error in [Self::errors]. See [Self::into_ast] for what that means for the caller.
     pub fn expr(&mut self) -> Expr {
-        let expr = self.block_body();
-        let expr = self.chain_after_block(expr);
+        let mut expr = self.block_body();
+        expr = self.chain_after_block(expr);
         // `a..b` / `a..=b` is a range value wherever an expression goes; a
         // slice's brackets read their own `..` (r[impl lina.range.value])
         if self.range_values
@@ -3089,9 +3110,9 @@ impl<'s> Parser<'s> {
             let start = expr.span().start();
             let end = self.block_body();
             let end = self.chain_after_block(end);
-            return self.new_expr(Range::new(expr, end, inclusive), start);
+            expr = self.new_expr(Range::new(expr, end, inclusive), start);
         }
-        expr
+        self.parse_pipeline(expr)
     }
 
     /// The expression dispatch without chaining a trailing block. Control-flow *bodies* parse
@@ -5539,6 +5560,11 @@ impl<'s> Parser<'s> {
                 let ty = self.annotation();
                 left = self.new_expr(Is::new(left, ty), start);
                 continue;
+            }
+            // Gleam #4 glued `|>` pipeline operator belongs to `parse_pipeline`,
+            // never bitwise OR (`|`).
+            if self.is_pipeline_op() {
+                break;
             }
             let Some((op, power)) = BinaryOp::of(self.peek()) else {
                 break;

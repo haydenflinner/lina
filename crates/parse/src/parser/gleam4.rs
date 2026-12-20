@@ -367,4 +367,123 @@ impl<'s> Parser<'s> {
         }
         out
     }
+
+    /// True when the cursor is at a glued `|>` pipeline operator (works on
+    /// the same line or leading the next line; never collides with `|x|`
+    /// closures or `||` logical OR).
+    // r[impl lina.gleam4.pipeline-echo]
+    pub(crate) fn is_pipeline_op(&self) -> bool {
+        self.peek_raw(0) == TokKind::Pipe
+            && self.peek_raw(1) == TokKind::Greater
+            && self.meta_at(1).glued
+            && !self.meta_at(1).newline
+    }
+
+    /// Chains left-associative `lhs |> rhs` pipelines, supporting both
+    /// transparent `echo` trace taps and ordinary function/call stages.
+    ///
+    /// - `x |> echo` lowers with zero new opcodes to:
+    ///   `{ let __echo_N = x; echo(__echo_N); print(f"{file}:{line}: {expr} = {__echo_N}"); __echo_N }`
+    /// - `x |> f(a, b)` lowers to `f(x, a, b)`.
+    /// - `x |> f` lowers to `f(x)`.
+    // r[impl lina.gleam4.pipeline-echo]
+    pub(crate) fn parse_pipeline(&mut self, mut lhs: Expr) -> Expr {
+        while self.is_pipeline_op() {
+            let lhs_start = lhs.span().start();
+            let lhs_end = lhs.span().end();
+            self.advance(); // `|`
+            self.advance(); // `>`
+
+            if self.peek_raw(0) == TokKind::Ident("echo")
+                && self.peek_raw(1) != TokKind::LeftParenthesis
+            {
+                let echo_start = self.next_start();
+                self.advance(); // `echo`
+                let raw_src = self.src.inner();
+                let (line, col) = crate::gleam4::line_col_of(raw_src, echo_start);
+                let expr_text = raw_src
+                    .get(lhs_start..lhs_end)
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| lhs.to_string());
+                let file = self.file_name.clone();
+
+                self.with_id += 1;
+                let temp = self.ident_at(format!("__echo_{}", self.with_id), echo_start);
+                let bind = self.synthetic_let(temp.clone(), lhs, echo_start);
+
+                let echo_callee = self.new_expr(self.ident_at("echo", echo_start), echo_start);
+                let echo_val = self.new_expr(temp.clone(), echo_start);
+                let echo_call = self.new_expr(
+                    Call::new(
+                        echo_callee,
+                        vec![Argument {
+                            name: None,
+                            value: echo_val,
+                        }],
+                    ),
+                    echo_start,
+                );
+                let echo_stmt = self.new_stmt(StmtKind::Expr(echo_call), echo_start);
+
+                let header = format!("{file}:{line}: {expr_text} = ");
+                let print_val = self.new_expr(temp.clone(), echo_start);
+                let formatted = self.new_expr(
+                    FString::new(vec![
+                        FStringPart::Literal(header),
+                        FStringPart::Expr(print_val),
+                    ]),
+                    echo_start,
+                );
+                let print_callee = self.new_expr(self.ident_at("print", echo_start), echo_start);
+                let print_call = self.new_expr(
+                    Call::new(
+                        print_callee,
+                        vec![Argument {
+                            name: None,
+                            value: formatted,
+                        }],
+                    ),
+                    echo_start,
+                );
+                let print_stmt = self.new_stmt(StmtKind::Expr(print_call), echo_start);
+
+                let yielded = self.new_expr(temp, echo_start);
+                let block_expr = self.new_expr(
+                    Block {
+                        body: vec![bind, echo_stmt, print_stmt],
+                        yielded_expr: Some(yielded),
+                    },
+                    lhs_start,
+                );
+                self.echo_meta.record(crate::gleam4::EchoSite {
+                    id: block_expr.id(),
+                    file,
+                    line,
+                    col,
+                    expr_text,
+                });
+                lhs = block_expr;
+                continue;
+            }
+
+            let rhs = self.block_body();
+            let rhs = self.chain_after_block(rhs);
+            let piped_arg = Argument {
+                name: None,
+                value: lhs,
+            };
+            lhs = match rhs.into_kind() {
+                ExprKind::Call(mut call) => {
+                    call.arguments.insert(0, piped_arg);
+                    self.new_expr(call, lhs_start)
+                }
+                other => {
+                    let callee = self.new_expr(other, lhs_start);
+                    self.new_expr(Call::new(callee, vec![piped_arg]), lhs_start)
+                }
+            };
+        }
+        lhs
+    }
 }

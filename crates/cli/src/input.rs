@@ -59,6 +59,9 @@ pub enum Commands {
         /// Refuse a call of todo() or unimplemented().
         #[clap(long)]
         deny_todo: bool,
+        /// Refuse leftover pipeline `|> echo` trace expressions.
+        #[clap(long)]
+        deny_echo: bool,
         /// The path to the project directory to run on. Uses the current directory if not
         /// provided.
         #[clap(parse(from_os_str))]

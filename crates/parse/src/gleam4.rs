@@ -5,7 +5,71 @@
 //! Lowering keeps `Struct`, `Enum`, and `Function` AST shapes stable so all
 //! downstream passes and backends remain unchanged.
 
-use crate::Attribute;
+use crate::{Attribute, NodeId};
+
+/// Source site of a transparent pipeline `echo` expression (`x |> echo |> f`).
+// r[impl lina.gleam4.pipeline-echo]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EchoSite {
+    pub id: NodeId,
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub expr_text: String,
+}
+
+/// Side table of transparent pipeline `echo` sites recorded during parsing.
+// r[impl lina.gleam4.pipeline-echo]
+// r[impl lina.gleam4.deny-echo]
+#[derive(Debug, Clone, Default)]
+pub struct EchoMeta {
+    sites: Vec<EchoSite>,
+}
+
+impl EchoMeta {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record(&mut self, site: EchoSite) {
+        self.sites.push(site);
+    }
+
+    pub fn sites(&self) -> &[EchoSite] {
+        &self.sites
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sites.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.sites.len()
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.sites.extend(other.sites);
+    }
+}
+
+/// Computes 1-based `(line, col)` for a byte offset inside `src`.
+pub fn line_col_of(src: &str, byte_offset: usize) -> (usize, usize) {
+    let clamped = byte_offset.min(src.len());
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (idx, ch) in src.char_indices() {
+        if idx >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
 
 /// Item attribute synthesized for `opaque struct` and `opaque enum`.
 // r[impl lina.gleam4.opaque-types]

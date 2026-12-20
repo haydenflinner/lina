@@ -38,6 +38,8 @@ pub struct Ast {
     region_blocks: HashMap<NodeId, String>,
     /// Blood #4 explicit `move` and `match move` node markers.
     linear_meta: crate::linear::LinearMeta,
+    /// Gleam #4 transparent pipeline `echo` sites.
+    echo_meta: crate::gleam4::EchoMeta,
 }
 impl Ast {
     /// Creates a new Ast with the given statements.
@@ -66,6 +68,7 @@ impl Ast {
             directions,
             region_blocks,
             linear_meta: crate::linear::LinearMeta::new(),
+            echo_meta: crate::gleam4::EchoMeta::new(),
         }
     }
 
@@ -74,10 +77,22 @@ impl Ast {
         self
     }
 
+    pub(crate) fn with_echo_meta(mut self, echo_meta: crate::gleam4::EchoMeta) -> Self {
+        self.echo_meta = echo_meta;
+        self
+    }
+
     /// Explicit `move` / `match move` markers recorded during parsing.
     // r[impl lina.blood4.consumption]
     pub fn linear_meta(&self) -> &crate::linear::LinearMeta {
         &self.linear_meta
+    }
+
+    /// Transparent pipeline `echo` sites recorded during parsing.
+    // r[impl lina.gleam4.pipeline-echo]
+    // r[impl lina.gleam4.deny-echo]
+    pub fn echo_meta(&self) -> &crate::gleam4::EchoMeta {
+        &self.echo_meta
     }
 
     /// Scoped region blocks (`region r { ... }`) declared in this file.
@@ -141,6 +156,8 @@ impl Ast {
         region_blocks.extend(right.region_blocks);
         let mut linear_meta = left.linear_meta;
         linear_meta.extend(right.linear_meta);
+        let mut echo_meta = left.echo_meta;
+        echo_meta.extend(right.echo_meta);
         Self {
             name,
             src,
@@ -153,6 +170,7 @@ impl Ast {
             directions,
             region_blocks,
             linear_meta,
+            echo_meta,
         }
     }
 
@@ -350,6 +368,7 @@ impl Ast {
             directions: self.directions.clone(),
             region_blocks: self.region_blocks.clone(),
             linear_meta: self.linear_meta.clone(),
+            echo_meta: self.echo_meta.clone(),
         }
     }
 

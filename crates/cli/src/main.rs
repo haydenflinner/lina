@@ -7,6 +7,7 @@ use std::{path::PathBuf, time::Duration};
 mod audit;
 mod build;
 mod capillary;
+mod echo;
 mod fmt;
 mod ice;
 mod input;
@@ -59,6 +60,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             no_cache,
             only: only_fn,
             deny_todo,
+            deny_echo,
         }) => {
             if deny_todo {
                 let targets = if files.is_empty() {
@@ -68,6 +70,18 @@ fn dispatch(input: Cli, json: bool) -> i32 {
                 };
                 for target in &targets {
                     if let Some(code) = only::deny_todo(&only::Input::Path(target), json) {
+                        return code;
+                    }
+                }
+            }
+            if deny_echo {
+                let targets = if files.is_empty() {
+                    vec![resolve_path(path.clone())]
+                } else {
+                    files.clone()
+                };
+                for target in &targets {
+                    if let Some(code) = echo::deny_echo(target, json) {
                         return code;
                     }
                 }
