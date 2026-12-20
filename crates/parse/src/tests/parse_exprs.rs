@@ -2093,17 +2093,13 @@ fn other_ident_bang_call_is_still_unwrap() {
     );
 }
 
-// — `|>` is gone: `x |> f` lexes `|` then `>`, and `|` as an infix
-// poisons on the `>` — a stale pipe is a hard error, never a silent
-// `f(x)`. At a line start `|` can't bind at all, so `x\n  |> f` ends at `x`.
-
+// Gleam #4: `|>` pipelines desugar left-associatively (r[verify lina.gleam4.pipeline-echo]).
 #[test]
-fn pipe_is_rejected() {
-    for src in ["x |> f", "x |> f(1, 2)", "a + b |> f"] {
-        let got = parse_expr(src);
-        assert!(got.contains("<poison>"), "pipe must not desugar: {src:?} gave {got}");
-    }
-    assert_eq!(parse_expr("x\n  |> f"), "x");
+fn pipeline_desugars_left_associatively() {
+    assert_eq!(parse_expr("x |> f"), "f(x)");
+    assert_eq!(parse_expr("x |> f(1, 2)"), "f(x, 1, 2)");
+    assert_eq!(parse_expr("a + b |> f"), "f(a + b)");
+    assert_eq!(parse_expr("x\n  |> f"), "f(x)");
 }
 
 // `x ± y` desugars uniformly to `Interval::tol(x, y)`: whether `y` is relative

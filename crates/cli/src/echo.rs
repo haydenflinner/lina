@@ -159,3 +159,28 @@ pub fn deny_echo(path: &Path, json: bool) -> Option<i32> {
     }
     Some(1)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // r[verify lina.gleam4.deny-echo]
+    #[test]
+    fn deny_echo_flags_pipeline_echo_and_ignores_clean_code() {
+        let dirty = vec![(
+            "demo.lina".to_string(),
+            "let y = 1 + 2 |> echo |> double;\n".to_string(),
+        )];
+        let findings = scan_sources(&dirty);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].file, "demo.lina");
+        assert_eq!(findings[0].line, 1);
+        assert!(findings[0].expr_text.contains("1 + 2"));
+
+        let clean = vec![(
+            "clean.lina".to_string(),
+            "let y = double(1 + 2);\necho(y);\n".to_string(),
+        )];
+        assert!(scan_sources(&clean).is_empty());
+    }
+}

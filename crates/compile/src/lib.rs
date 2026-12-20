@@ -92,6 +92,7 @@ mod tests {
 
     mod bitsyntax_tests;
     mod bytecode;
+    mod gleam4_tests;
     mod ir_tests;
     mod opt_tests;
     mod paths_literals_tests;

@@ -186,6 +186,7 @@ mod tests {
     mod query_papercuts;
     mod bitsyntax;
     mod machine_refines;
+    mod gleam4;
     mod linear;
     mod paths_literals;
 }
