@@ -1938,6 +1938,11 @@ impl Solve for Call {
             solver.rewrites.insert(id, rewritten);
             return Ok(ty);
         }
+        // `s with { a.b.c = v }` deep functional record updates.
+        // r[impl lina.cinch5.deep-update]
+        if let Some(ty) = crate::paths_literals::solve_deep_update_call(self, id, location, solver)? {
+            return Ok(ty);
+        }
         // a failed call whose argument is a comma-grouped number written with
         // no space (`clamp(x,100,200)`) says so: grouping applies in a call
         // too, so `100,200` was one number (r[impl lina.num.group-hint])
@@ -6312,6 +6317,13 @@ impl Solve for Literal {
             // literals stay growable `[T]` in the type; their exact length is a
             // `lens` fact consulted where a sized slot wants it
             Literal::Array(exprs) => {
+                // `T: FromList<U>` literal overloading (`let s: IntSet = [1, 2]`).
+                // r[impl lina.cinch5.from-literals]
+                if let Some(ty) =
+                    crate::paths_literals::solve_from_list(_id, exprs, location, solver)?
+                {
+                    return Ok(ty);
+                }
                 // a list literal in a list-typed slot takes each entry into
                 // the element type — `[u]` of `u: T::New` fills `[T]` by
                 // injecting `u` at its own position, the way a tuple literal
@@ -6522,6 +6534,13 @@ impl Solve for Literal {
             }
             // r[impl lina.record.context]
             Literal::Record(fields) => {
+                // `T: FromMap<K, V>` literal overloading (`let m: OrdMap = { a: 1 }`).
+                // r[impl lina.cinch5.from-literals]
+                if let Some(ty) =
+                    crate::paths_literals::solve_from_map(_id, fields, location, solver)?
+                {
+                    return Ok(ty);
+                }
                 // the struct the slot expects, when it expects one
                 let hint = solver
                     .record_hints

@@ -69,6 +69,9 @@ pub use refines::{CompiledRefinesSpec, RefinesParamKind};
 mod with_mono;
 pub use with_mono::{MonoReport, specialize_with};
 
+// Static backend parity table for Upgrade<From>, .a.b paths, deep updates, and FromList/FromMap.
+pub mod paths_literals;
+
 #[cfg(test)]
 mod tests {
     #[macro_use]

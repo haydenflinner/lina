@@ -2622,3 +2622,17 @@ pub struct UpgradeDroppedField {
     #[help]
     pub help: String,
 }
+
+/// Invalid target for deep functional record update (`s with { a.b = v }`).
+// r[impl lina.cinch5.deep-update]
+#[derive(Error, Debug, Diagnostic)]
+#[error("cannot apply `with {{ ... }}` record update to `{ty}`")]
+#[diagnostic(help("`with {{ a.b = v }}` updates struct values without mutating them"))]
+pub struct InvalidDeepUpdate {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("{reason}")]
+    pub at: SourceSpan,
+    pub ty: String,
+    pub reason: String,
+}

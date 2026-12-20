@@ -64,6 +64,7 @@ mod load;
 pub mod packages;
 mod pact_fx;
 mod pact_params;
+pub(crate) mod paths_literals;
 mod resolutions;
 mod solver;
 mod solveckpt;

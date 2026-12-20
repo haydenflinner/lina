@@ -518,6 +518,9 @@ impl TokKind<'_> {
                     | TokKind::LeftParenthesis
                     | TokKind::LeftSquare
                     | TokKind::LeftBrace
+                    // Leading `.a.b` field-path selector lambda (`.user.name`).
+                    // r[impl lina.cinch5.field-paths]
+                    | TokKind::Dot
                     | TokKind::Dollar
                     // `#1.10`, an exact literal; the parser checks a number follows
                     | TokKind::Hash

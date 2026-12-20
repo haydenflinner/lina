@@ -118,3 +118,17 @@ impl RowColumn {
 pact Upgrade<From> {
     fn upgrade(old: From) -> Self;
 }
+
+/// Build a custom collection from a list literal `[a, b, c]` when the
+/// target slot expects a type implementing `FromList<T>`.
+/// r[impl lina.cinch5.from-literals]
+pact FromList<T> {
+    fn from_list(items: [T]) -> Self;
+}
+
+/// Build a custom map collection from a record or dict literal `{ k: v }`
+/// when the target slot expects a type implementing `FromMap<K, V>`.
+/// r[impl lina.cinch5.from-literals]
+pact FromMap<K, V> {
+    fn from_map(entries: [(K, V)]) -> Self;
+}

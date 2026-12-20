@@ -6328,6 +6328,18 @@ impl Solver {
                     .or_insert_with(|| ty.clone());
             }
             ExprKind::Literal(Literal::Array(items)) => {
+                // Custom collection literal slot (`T: FromList<U>`): forward
+                // the expected type so `Literal::Array` lowers to `T::from_list`.
+                // r[impl lina.cinch5.from-literals]
+                if let Some((_, elem_ty)) = crate::paths_literals::from_list_hint(self, ty) {
+                    self.record_hints
+                        .entry(expr.id())
+                        .or_insert_with(|| ty.clone());
+                    for item in items {
+                        self.hint_records(item, &elem_ty);
+                    }
+                    return;
+                }
                 let inner = match ty.clone().normalized(self) {
                     Ty::Array(inner, _) => *inner,
                     Ty::Option(o) => match *o {

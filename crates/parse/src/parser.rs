@@ -14,6 +14,7 @@ mod html;
 mod field_attrs;
 pub(crate) mod macros;
 pub mod pact_fx;
+mod paths_literals;
 mod reflect;
 mod style;
 mod subscripts;
@@ -7204,6 +7205,11 @@ impl<'s> Parser<'s> {
             TokKind::Continue => return self.continue_expr(),
             _ => {}
         }
+        // Leading `.a.b` field-path selector lambda: `.user.name` -> `|__fp_N| __fp_N.user.name`
+        // r[impl lina.cinch5.field-paths]
+        if self.starts_field_path() {
+            return self.parse_field_path();
+        }
         // `@owner/page` — a page path value, `@` glued to its owner and
         // each `/` glued both sides (`x @ a / b` with the slash spaced
         // stays direction-suffix plus a divide).
@@ -7308,6 +7314,11 @@ impl<'s> Parser<'s> {
                 TokKind::LeftSquare | TokKind::HookLeftSquare => self.square_access(expr),
                 TokKind::DoubleColon => self.colon_access(expr),
                 TokKind::Dot | TokKind::HookDot => self.dot_access(expr),
+                // `s with { a.b.c = v }` — deep functional record update.
+                // r[impl lina.cinch5.deep-update]
+                TokKind::Ident("with") if self.is_deep_update_start() => {
+                    self.parse_deep_update(expr)
+                }
                 // postfix `!` hugs its operand like `x%` — a spaced `!`
                 // is *not* an unwrap, it's the next thing: `[!a !b]` is
                 // `[!a, !b]` (the `!` starts a fresh element), and
