@@ -80,5 +80,6 @@ mod tests {
     mod bytecode;
     mod ir_tests;
     mod opt_tests;
+    mod paths_literals_tests;
     mod with_mono_tests;
 }

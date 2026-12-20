@@ -122,6 +122,7 @@ mod tests {
     mod solve_unions;
     mod solve_variables;
     mod solve_vera;
+    mod solve_cinch5;
 }
 
 mod subscripts;

@@ -183,6 +183,7 @@ mod tests {
     mod query_papercuts;
     mod machine_refines;
     mod linear;
+    mod paths_literals;
 }
 
 pub mod imports;
