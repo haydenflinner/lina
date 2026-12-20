@@ -1463,6 +1463,10 @@ impl Solver {
         // lint-oriented grades pass. r[impl grade.phase1]
         crate::exact_grades::check(self, &asts)?;
         lap("exact grades");
+        // Blood #4 grade = 1 linear resource types (`linear struct` / `linear enum`).
+        // r[impl lina.blood4.linear-types] r[impl lina.blood4.consumption]
+        crate::linear::check(self, &asts)?;
+        lap("linear");
         // value structs and lexical region-escape checking
         crate::regions::check(self, &asts)?;
         lap("regions");

@@ -36,6 +36,8 @@ pub struct Ast {
     directions: HashMap<NodeId, Dim>,
     /// Scoped arena blocks (`region r { ... }`), keyed by the block `Expr`'s `NodeId`.
     region_blocks: HashMap<NodeId, String>,
+    /// Blood #4 explicit `move` and `match move` node markers.
+    linear_meta: crate::linear::LinearMeta,
 }
 impl Ast {
     /// Creates a new Ast with the given statements.
@@ -63,7 +65,19 @@ impl Ast {
             exact_literals,
             directions,
             region_blocks,
+            linear_meta: crate::linear::LinearMeta::new(),
         }
+    }
+
+    pub(crate) fn with_linear_meta(mut self, linear_meta: crate::linear::LinearMeta) -> Self {
+        self.linear_meta = linear_meta;
+        self
+    }
+
+    /// Explicit `move` / `match move` markers recorded during parsing.
+    // r[impl lina.blood4.consumption]
+    pub fn linear_meta(&self) -> &crate::linear::LinearMeta {
+        &self.linear_meta
     }
 
     /// Scoped region blocks (`region r { ... }`) declared in this file.
@@ -125,6 +139,8 @@ impl Ast {
         directions.extend(right.directions);
         let mut region_blocks = left.region_blocks;
         region_blocks.extend(right.region_blocks);
+        let mut linear_meta = left.linear_meta;
+        linear_meta.extend(right.linear_meta);
         Self {
             name,
             src,
@@ -136,6 +152,7 @@ impl Ast {
             exact_literals,
             directions,
             region_blocks,
+            linear_meta,
         }
     }
 
@@ -332,6 +349,7 @@ impl Ast {
             exact_literals: self.exact_literals.clone(),
             directions: self.directions.clone(),
             region_blocks: self.region_blocks.clone(),
+            linear_meta: self.linear_meta.clone(),
         }
     }
 

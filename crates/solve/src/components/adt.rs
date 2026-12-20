@@ -423,5 +423,9 @@ bitflags! {
         const HAS_OPS = 1 << 3;
         /// `value struct` / `struct S @value`: inline unboxed scalar aggregate.
         const IS_VALUE = 1 << 4;
+        /// `linear struct` / `linear enum` (`@linear`): grade = 1 resource type
+        /// that must be consumed exactly once on every control-flow path.
+        // r[impl lina.blood4.linear-types]
+        const IS_LINEAR = 1 << 5;
     }
 }

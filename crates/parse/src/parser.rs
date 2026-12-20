@@ -533,6 +533,8 @@ pub struct Parser<'s> {
     directions: HashMap<NodeId, shared::units::Dim>,
     /// Scoped arena blocks (`region r { ... }`), keyed by the block `Expr`'s `NodeId`.
     region_blocks: HashMap<NodeId, String>,
+    /// Blood #4 explicit `move` and `match move` markers.
+    linear_meta: crate::linear::LinearMeta,
     /// The source's per-page shadow table (`Lexer::shadow_table`) — an
     /// f-string interpolation sublexer takes its page's set.
     shadow: Vec<(usize, [bool; 3])>,
@@ -842,6 +844,7 @@ impl<'s> Parser<'s> {
             exact_literals: Default::default(),
             directions: HashMap::new(),
             region_blocks: HashMap::new(),
+            linear_meta: crate::linear::LinearMeta::new(),
             quantity_units: HashMap::new(),
             meta,
             hygiene: macros::Hygiene::default(),
@@ -967,7 +970,8 @@ impl<'s> Parser<'s> {
                 self.exact_literals,
                 self.directions,
                 self.region_blocks,
-            ),
+            )
+            .with_linear_meta(self.linear_meta),
             self.errors,
             self.check_names,
         )
@@ -1359,6 +1363,14 @@ impl<'s> Parser<'s> {
                 self.end_item(&item);
                 BlockElement::Stmt(self.new_stmt(item, start))
             }
+            // `linear struct Name { … }` / `linear enum Name { … }` —
+            // contextual grade = 1 linear resource declarations.
+            // r[impl lina.blood4.linear-types]
+            TokKind::Ident("linear") if matches!(self.nth(1), TokKind::Struct | TokKind::Enum) => {
+                let item = self.item();
+                self.end_item(&item);
+                BlockElement::Stmt(self.new_stmt(item, start))
+            }
             // `machine Name { ... }` — bounded state-machine model declaration.
             TokKind::Ident("machine") if self.machine_intro() => {
                 let item = self.item();
@@ -1579,6 +1591,17 @@ impl<'s> Parser<'s> {
             self.advance();
             attrs.push(Attribute {
                 name: Ident::new("value", value_loc),
+                args: vec![],
+            });
+        }
+        // r[impl lina.blood4.linear-types]
+        if self.at(TokKind::Ident("linear"))
+            && matches!(self.nth(1), TokKind::Struct | TokKind::Enum)
+        {
+            let linear_loc = self.next_location();
+            self.advance();
+            attrs.push(Attribute {
+                name: Ident::new(crate::linear::LINEAR_ATTR, linear_loc),
                 args: vec![],
             });
         }
@@ -1955,6 +1978,17 @@ impl<'s> Parser<'s> {
                             at: attr.name.location.into(),
                             msg: "`@value` only applies to `struct` declarations".into(),
                             label: "write `value struct Name { ... }` or `struct Name @value { ... }`".into(),
+                        });
+                    }
+                }
+                // r[impl lina.blood4.linear-types]
+                "linear" => {
+                    if !matches!(kind, ItemKind::Struct(_) | ItemKind::Enum(_)) {
+                        self.error(Misdirection {
+                            src: self.src(),
+                            at: attr.name.location.into(),
+                            msg: "`@linear` only applies to `struct` or `enum` declarations".into(),
+                            label: "write `linear struct Name { ... }` or `linear enum Name { ... }`".into(),
                         });
                     }
                 }
@@ -5304,6 +5338,16 @@ impl<'s> Parser<'s> {
     fn match_inner(&mut self) -> Expr {
         let start = self.next_start();
         self.bump(TokKind::Match);
+        // `match move expr { ... }`: contextual consuming match for linear values.
+        // Guard against `match move { ... }` where `move` is a local binding name.
+        // r[impl lina.blood4.consumption]
+        let is_match_move = self.peek() == TokKind::Ident("move")
+            && self.nth(1).starts_expr()
+            && !matches!(self.nth(1), TokKind::LeftBrace)
+            && !self.meta_at(1).newline;
+        if is_match_move {
+            self.advance();
+        }
         let expr = self.struct_literals(false, Self::expr);
         self.head_struct_literal_hint(Some(start));
         let mut panic_terminator = false;
@@ -5348,7 +5392,11 @@ impl<'s> Parser<'s> {
             vec![]
         };
         let members = members.into_iter().flatten().collect();
-        self.new_expr(Match::new(expr, members, panic_terminator), start)
+        let match_expr = self.new_expr(Match::new(expr, members, panic_terminator), start);
+        if is_match_move {
+            self.linear_meta.insert_match_move(match_expr.id());
+        }
+        match_expr
     }
 
     fn null_coalecence(&mut self) -> Expr {
@@ -5545,6 +5593,22 @@ impl<'s> Parser<'s> {
         if self.eat(TokKind::Ampersand) {
             let place = self.unary();
             return self.generator_call("__borrow_place", vec![place], start);
+        }
+        // `move expr` — contextual prefix explicit move for linear values.
+        // Guarded against `move(args)` so existing bare function calls named
+        // `move` keep parsing unchanged.
+        // r[impl lina.blood4.consumption]
+        if self.peek() == TokKind::Ident("move")
+            && self.nth(1).starts_expr()
+            && !self.meta_at(1).newline
+            && self.nth(1) != TokKind::LeftParenthesis
+        {
+            self.advance();
+            let operand = self
+                .nested(Self::unary)
+                .unwrap_or_else(|| self.poison_expr(self.cursor()));
+            self.linear_meta.insert_move(operand.id());
+            return operand;
         }
         // `await expr` — contextual prefix await, binding like unary minus so
         // `await foo.bar()` awaits the call and `(await foo()).bar()` chains.

@@ -2508,3 +2508,71 @@ pub struct ContractViolation {
     #[help]
     pub help: String,
 }
+
+/// Blood #4: reusing or moving a `linear` value after it was already moved.
+// r[impl lina.blood4.consumption]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`linear` value `{name}` was already moved")]
+#[diagnostic(help(
+    "a `linear` value (grade = 1) must be consumed exactly once; borrow it with `&{name}` (`inout`) for non-consuming operations before moving it once"
+))]
+pub struct LinearDoubleUse {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("used or moved again here")]
+    pub at: SourceSpan,
+    #[label("previously moved here")]
+    pub prior_move: Option<SourceSpan>,
+    pub name: String,
+}
+
+/// Blood #4: dropping a `linear` value without consuming it.
+// r[impl lina.blood4.consumption]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`linear` value `{name}` is not consumed before {context}")]
+#[diagnostic(help(
+    "consume `{name}` exactly once with `move {name}`, `match move {name} {{ ... }}`, or a consuming call before leaving this scope"
+))]
+pub struct LinearUnconsumed {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("linear binding `{name}` declared here is never consumed")]
+    pub at: SourceSpan,
+    pub name: String,
+    pub context: String,
+}
+
+/// Blood #4: consuming a `linear` value on some branches but not others.
+// r[impl lina.blood4.consumption]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`linear` value `{name}` is consumed on some branches but not others")]
+#[diagnostic(help(
+    "every control-flow path must agree on consuming `{name}` (grade = 1): consume it in every branch or in none"
+))]
+pub struct LinearBranchMismatch {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("linear binding `{name}` must be consumed on every path")]
+    pub at: SourceSpan,
+    #[label("consumed on this branch")]
+    pub consumed_at: Option<SourceSpan>,
+    pub name: String,
+}
+
+/// Blood #4: moving an outer `linear` binding inside a loop or closure.
+// r[impl lina.blood4.consumption]
+#[derive(Error, Debug, Diagnostic)]
+#[error("cannot move outer `linear` value `{name}` {context}")]
+#[diagnostic(help(
+    "this scope may run zero or many times, so moving outer `{name}` breaks grade = 1 linearity; pass `&{name}` (`inout`) or bind and consume `{name}` locally"
+))]
+pub struct LinearLoopMove {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("outer linear binding `{name}` moved {context}")]
+    pub at: SourceSpan,
+    #[label("declared outside here")]
+    pub declared_at: Option<SourceSpan>,
+    pub name: String,
+    pub context: &'static str,
+}

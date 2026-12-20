@@ -77,6 +77,7 @@ use unify::*;
 mod dims;
 mod exact_grades;
 mod grades;
+mod linear;
 mod regions;
 mod unions;
 pub use grades::{Use, UseInfo};

@@ -1177,6 +1177,17 @@ impl<'a> Reader<'a> {
             ItemKind::Struct(s) => {
                 let params: Vec<_> = s.type_params.iter().map(|p| p.to_string()).collect();
                 self.declared(item, &s.name, "struct", params.join(", "), out);
+                if parse::linear::has_linear_attr(item.attrs()) {
+                    let (line, _) = self.at(s.name.location.span.start);
+                    out.attrs.push(AttrRow {
+                        file: self.file.to_owned(),
+                        def: s.name.lexeme.clone(),
+                        index: 0,
+                        name: parse::linear::LINEAR_ATTR.to_owned(),
+                        args: String::new(),
+                        line,
+                    });
+                }
                 for (index, field) in s.fields.iter().enumerate() {
                     let name = field.name.to_string();
                     let def = format!("{}.{name}", s.name.lexeme);
@@ -1222,6 +1233,17 @@ impl<'a> Reader<'a> {
             ItemKind::Enum(e) => {
                 let params: Vec<_> = e.type_params.iter().map(|p| p.to_string()).collect();
                 self.declared(item, &e.head, "enum", params.join(", "), out);
+                if parse::linear::has_linear_attr(item.attrs()) {
+                    let (line, _) = self.at(e.head.location.span.start);
+                    out.attrs.push(AttrRow {
+                        file: self.file.to_owned(),
+                        def: e.head.lexeme.clone(),
+                        index: 0,
+                        name: parse::linear::LINEAR_ATTR.to_owned(),
+                        args: String::new(),
+                        line,
+                    });
+                }
                 for (index, (name, member)) in e.members.iter().enumerate() {
                     let ty = match member {
                         Member::Tuple(types) => {
