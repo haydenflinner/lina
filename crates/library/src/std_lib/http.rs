@@ -738,9 +738,11 @@ pub struct HttpListener {
 
 /// One request that [`accept`] took off a [`listen`] server. `path` has no query; `query` is
 /// the text after `?` ("" when none). `headers` are keyed by lower-case name. `body` is the
-/// request body as text (invalid UTF-8 is replaced). `read_ms` is how long the body took to
-/// arrive after the headers (`0` with no body): a slow uplink shows here. Answer it once with
-/// [`reply`] or [`stream`].
+/// request body as text (invalid UTF-8 is replaced). `body_bytes` holds the exact raw request
+/// body bytes as [`Bytes`](std::bytes), with no UTF-8 decoding or lossy replacement. `read_ms`
+/// is how long the body took to arrive after the headers (`0` with no body): a slow uplink shows
+/// here. Answer it once with [`reply`] or [`stream`].
+// r[impl http.binary.request-body]
 #[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct HttpRequest {
     pub id: i64,
@@ -750,6 +752,7 @@ pub struct HttpRequest {
     pub query: String,
     pub headers: HashMap<String, String>,
     pub body: String,
+    pub body_bytes: ByteBuf,
     pub read_ms: i64,
 }
 
@@ -811,7 +814,10 @@ impl Drop for ListenerHubInner {
 #[derive(Default)]
 pub(crate) struct ListenerHub(std::cell::RefCell<ListenerHubInner>);
 
-/// Reads one request (line, headers, a body of `Content-Length` bytes up to 16 MiB).
+/// Maximum incoming request body size for [`listen`] / [`accept`] (64 MiB).
+const MAX_REQUEST_BODY_BYTES: usize = 64 << 20;
+
+/// Reads one request (line, headers, a body of `Content-Length` bytes up to 64 MiB).
 fn read_request(stream: std::net::TcpStream) -> Option<Incoming> {
     use std::io::{BufRead, BufReader, Read};
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -837,8 +843,14 @@ fn read_request(stream: std::net::TcpStream) -> Option<Incoming> {
             Err(_) => return None,
         }
     }
-    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut body = vec![0u8; len.min(16 << 20)];
+    let len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if len > MAX_REQUEST_BODY_BYTES {
+        return None;
+    }
+    let mut body = vec![0u8; len];
     let started = std::time::Instant::now();
     if !body.is_empty() && reader.read_exact(&mut body).is_err() {
         return None;
@@ -932,6 +944,8 @@ fn accept<'gc>(ctx: Ctx<'gc>, server: HttpListener, timeout_ms: Option<i64>) -> 
         None => (inc.target.clone(), String::new()),
     };
     entry.pending.insert(id, (inc.method.clone(), inc.stream));
+    let body = String::from_utf8_lossy(&inc.body).into_owned();
+    let body_bytes = ByteBuf(inc.body);
     Some(HttpRequest {
         id,
         server: server.id,
@@ -939,7 +953,8 @@ fn accept<'gc>(ctx: Ctx<'gc>, server: HttpListener, timeout_ms: Option<i64>) -> 
         path: percent_decode(&path),
         query,
         headers: inc.headers,
-        body: String::from_utf8_lossy(&inc.body).into_owned(),
+        body,
+        body_bytes,
         read_ms: inc.read_ms,
     })
 }
@@ -961,6 +976,7 @@ fn reason_phrase(status: i64) -> &'static str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         502 => "Bad Gateway",

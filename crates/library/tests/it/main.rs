@@ -102,6 +102,7 @@ mod std_actor;
 mod std_bytes;
 mod std_dogfood;
 mod std_fs;
+mod std_http_binary;
 mod std_nabla;
 mod std_pipelines;
 mod std_sqlite;
