@@ -32,8 +32,24 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("source", re_source);
 }
 
+/// The compiled form of `pattern`, from the per-thread cache. The free functions
+/// (`regex::is_match(pattern, text)` and the rest) and the `Regex` methods share it, so a
+/// pattern compiles once per thread however often a loop calls it. A clone shares the
+/// compiled program. A bad pattern is not cached: each call raises again.
 fn compile(pattern: &str) -> Result<RustRegex, String> {
-    RustRegex::new(pattern).map_err(|e| format!("invalid regex {pattern:?}: {e}"))
+    CACHE.with(|c| {
+        if let Some(hit) = c.borrow().get(pattern) {
+            return Ok(hit.clone());
+        }
+        let compiled =
+            RustRegex::new(pattern).map_err(|e| format!("invalid regex {pattern:?}: {e}"))?;
+        let mut c = c.borrow_mut();
+        if c.len() > CACHE_CAP {
+            c.clear();
+        }
+        c.insert(pattern.to_string(), compiled.clone());
+        Ok(compiled)
+    })
 }
 
 /// A compiled regular expression: what `re"^v(\d+)$"` and `regex::new(s)` build.
@@ -48,6 +64,9 @@ pub struct Regex {
     pub pattern: String,
 }
 
+/// Patterns kept compiled per thread. Past this count the cache starts again empty.
+const CACHE_CAP: usize = 512;
+
 thread_local! {
     static CACHE: RefCell<HashMap<String, RustRegex>> = RefCell::new(HashMap::new());
 }
@@ -55,19 +74,10 @@ thread_local! {
 /// Run `f` on the compiled form of `re`. A `Regex` built by hand with a bad pattern (the only
 /// way to reach one) matches nothing.
 fn with_re<R>(re: &Regex, none: R, f: impl FnOnce(&RustRegex) -> R) -> R {
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if !c.contains_key(&re.pattern) {
-            let Ok(compiled) = RustRegex::new(&re.pattern) else {
-                return none;
-            };
-            if c.len() > 512 {
-                c.clear();
-            }
-            c.insert(re.pattern.clone(), compiled);
-        }
-        f(&c[&re.pattern])
-    })
+    match compile(&re.pattern) {
+        Ok(r) => f(&r),
+        Err(_) => none,
+    }
 }
 
 /// The Rust-syntax pattern a `re"…"` body stands for. A body in the JavaScript form
@@ -270,5 +280,35 @@ vm::inventory::submit! {
     vm::api::NativeValidator {
         path: concat!(module_path!(), "::new"),
         validate: valid_pattern,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cached(pattern: &str) -> bool {
+        CACHE.with(|c| c.borrow().contains_key(pattern))
+    }
+
+    // A free-function pattern compiles once: the second call reads the cache.
+    #[test]
+    fn free_function_patterns_compile_once() {
+        let pat = r"(?i)\bfree-fn-cache-probe-(\d+)\b";
+        assert!(!cached(pat));
+        let first = compile(pat).expect("valid pattern");
+        assert!(cached(pat));
+        let again = compile(pat).expect("cached pattern");
+        assert_eq!(first.as_str(), again.as_str());
+        assert!(again.is_match("a FREE-FN-CACHE-PROBE-7 here"));
+    }
+
+    // A bad pattern raises every time and never enters the cache.
+    #[test]
+    fn bad_patterns_raise_and_stay_out_of_the_cache() {
+        let pat = "free-fn-bad-(";
+        assert!(compile(pat).is_err());
+        assert!(!cached(pat));
+        assert!(compile(pat).is_err());
     }
 }
