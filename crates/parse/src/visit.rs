@@ -229,6 +229,13 @@ pub fn walk_expr(expr: &Expr, visitor: &mut impl Visitor) {
             walk_expr(&absolve.left, visitor);
             walk_expr(&absolve.handler, visitor);
         }
+        ExprKind::Catch(catch) => {
+            walk_expr(&catch.body, visitor);
+            if let Some(binding) = &catch.binding {
+                visitor.ident(binding);
+            }
+            walk_expr(&catch.handler, visitor);
+        }
         ExprKind::Access(access) => match access {
             Access::Identity { right } => visitor.ident(right),
             Access::Dot { left, right, .. } => {

@@ -809,6 +809,10 @@ fn expr_refs(expr: &parse::Expr, out: &mut RefSet) {
             expr_refs(&a.left, out);
             expr_refs(&a.handler, out);
         }
+        ExprKind::Catch(c) => {
+            expr_refs(&c.body, out);
+            expr_refs(&c.handler, out);
+        }
         ExprKind::Poison(_) => {}
     }
 }

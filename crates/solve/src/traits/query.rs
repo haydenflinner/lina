@@ -78,6 +78,7 @@ impl Query for Expr {
         fn inner(expr: &Expr) -> &dyn Solve {
             match expr.kind() {
                 ExprKind::Absolve(v) => v,
+                ExprKind::Catch(v) => v,
                 ExprKind::Access(v) => v,
                 ExprKind::Atom(v) => v,
                 ExprKind::Block(v) => v,

@@ -464,6 +464,7 @@ struct Sets<'a> {
     lets: FxHashMap<DecId, &'a Expr>,
     assigned: FxHashSet<DecId>,
     handlers: FxHashMap<DecId, &'a Expr>,
+    try_handlers: FxHashMap<DecId, &'a Expr>,
     matches: Vec<&'a Expr>,
     returns: FxHashMap<DecId, Option<Set>>,
     raises: FxHashMap<DecId, Option<Set>>,
@@ -512,6 +513,16 @@ fn own_nodes<'a>(body: &'a Expr, want: fn(&ExprKind) -> bool) -> Vec<&'a Expr> {
                 self.hits.push(e.id());
             }
             if let ExprKind::Closure(c) = e.kind() {
+                struct Inner<'s>(&'s mut FxHashSet<NodeId>);
+                impl Visitor for Inner<'_> {
+                    fn expr(&mut self, e: &Expr) {
+                        self.0.insert(e.id());
+                    }
+                }
+                parse::walk_expr(&c.body, &mut Inner(&mut self.closed));
+            } else if let ExprKind::Catch(c) = e.kind()
+                && c.is_try
+            {
                 struct Inner<'s>(&'s mut FxHashSet<NodeId>);
                 impl Visitor for Inner<'_> {
                     fn expr(&mut self, e: &Expr) {
@@ -570,6 +581,7 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     let mut out = vec![];
     match e.kind() {
         ExprKind::Absolve(a) => out.extend([&a.left, &a.handler]),
+        ExprKind::Catch(c) => out.extend([&c.body, &c.handler]),
         ExprKind::Atom(a) => out.extend(a.payload.values()),
         ExprKind::Block(b) => {
             for s in &b.body {
@@ -652,6 +664,7 @@ impl<'a> Sets<'a> {
             lets: FxHashMap::default(),
             assigned: FxHashSet::default(),
             handlers: FxHashMap::default(),
+            try_handlers: FxHashMap::default(),
             matches: vec![],
             returns: FxHashMap::default(),
             raises: FxHashMap::default(),
@@ -730,6 +743,17 @@ impl<'a> Sets<'a> {
                     self.handlers.insert(dec, &a.left);
                 }
             }
+            ExprKind::Catch(c) => {
+                if let Some(binding) = &c.binding
+                    && let Some(&dec) = self.solver.node_decs.get(&binding.id)
+                {
+                    if c.is_try {
+                        self.try_handlers.insert(dec, &c.body);
+                    } else {
+                        self.handlers.insert(dec, &c.body);
+                    }
+                }
+            }
             ExprKind::Match(_) if self.solver.atoms.matches.contains(&e.id()) => {
                 self.matches.push(e);
             }
@@ -796,6 +820,9 @@ impl<'a> Sets<'a> {
                 if let Some(left) = self.handlers.get(&dec).copied() {
                     return self.raised(left);
                 }
+                if let Some(body) = self.try_handlers.get(&dec).copied() {
+                    return self.raised_in_try(body);
+                }
                 if self.assigned.contains(&dec) {
                     return None;
                 }
@@ -815,6 +842,7 @@ impl<'a> Sets<'a> {
                 };
                 union(left, self.value(&c.body))
             }
+            ExprKind::Catch(c) => union(self.value(&c.body), self.value(&c.handler)),
             _ => None,
         }
     }
@@ -891,7 +919,9 @@ impl<'a> Sets<'a> {
                         self.ty(&r.value),
                         Some(Ty::Adt(a, _)) if self.solver.is_atom_adt(a)
                     ) || matches!(r.value.kind(), ExprKind::Ident(i)
-                        if self.solver.node_decs.get(&i.id).is_some_and(|d| self.handlers.contains_key(d)));
+                        if self.solver.node_decs.get(&i.id).is_some_and(|d| {
+                            self.handlers.contains_key(d) || self.try_handlers.contains_key(d)
+                        }));
                     if atomish { self.value(&r.value) } else { None }
                 }
                 ExprKind::Propagate(p) => match self.solver.propagates.get(&exit.id()) {
@@ -924,6 +954,43 @@ impl<'a> Sets<'a> {
         }
         self.busy.remove(&dec);
         self.raises.insert(dec, set.clone());
+        set
+    }
+
+    /// The atoms a `try { ... }` body can send to its `catch` handler: its
+    /// uncaught `raise`s, its uncaught `?`s, and a yielded `T!` value.
+    fn raised_in_try(&mut self, body: &'a Expr) -> Option<Set> {
+        let mut set = Some(Set::new());
+        let exits = own_nodes(body, |k| {
+            matches!(k, ExprKind::Raise(_) | ExprKind::Propagate(_)) || chain_left(k).is_some()
+        });
+        for exit in exits {
+            let more = match exit.kind() {
+                ExprKind::Raise(r) => {
+                    let atomish = matches!(
+                        self.ty(&r.value),
+                        Some(Ty::Adt(a, _)) if self.solver.is_atom_adt(a)
+                    ) || matches!(r.value.kind(), ExprKind::Ident(i)
+                        if self.solver.node_decs.get(&i.id).is_some_and(|d| {
+                            self.handlers.contains_key(d) || self.try_handlers.contains_key(d)
+                        }));
+                    if atomish { self.value(&r.value) } else { None }
+                }
+                ExprKind::Propagate(p) => match self.solver.propagates.get(&exit.id()) {
+                    Some(crate::Propagation::Reraise) => self.raised(&p.expr),
+                    Some(crate::Propagation::RaiseNull(_)) => None,
+                    _ => Some(Set::new()),
+                },
+                k => match chain_left(k) {
+                    Some(left) if self.solver.rewrites.contains_key(&exit.id()) => {
+                        self.raised(left)
+                    }
+                    _ => Some(Set::new()),
+                },
+            };
+            set = union(set, more);
+        }
+        set = union(set, self.raised(body));
         set
     }
 }

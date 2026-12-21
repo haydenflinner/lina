@@ -901,6 +901,8 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 "return" => TokKind::Return,
                 "raise" => TokKind::Raise,
                 "absolve" => TokKind::Absolve,
+                "catch" => TokKind::Catch,
+                "try" => TokKind::Try,
                 "if" => TokKind::If,
                 "else" => TokKind::Else,
                 "null" => TokKind::Null,

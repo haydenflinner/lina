@@ -3176,6 +3176,7 @@ impl<'s> Parser<'s> {
                 TokKind::For => parser.for_in(),
                 TokKind::If => parser.if_expr(),
                 TokKind::Match => parser.match_expr(),
+                TokKind::Try => parser.try_expr(),
                 TokKind::LeftBrace if parser.record_start() => parser.record_literal(),
                 TokKind::LeftBrace if parser.keyed_dict_start() => parser.keyed_dict_literal(),
                 TokKind::LeftBrace => parser.block(),
@@ -5520,6 +5521,9 @@ impl<'s> Parser<'s> {
             } else if self.eat(TokKind::Absolve) {
                 let handler = self.expr();
                 self.new_expr(Absolve::new(expr, handler), start)
+            } else if self.eat(TokKind::Catch) {
+                let (binding, handler) = self.parse_catch_handler();
+                self.new_expr(Catch::new(false, expr, binding, handler), start)
             } else {
                 return expr;
             };
@@ -5528,6 +5532,34 @@ impl<'s> Parser<'s> {
             // `f() absolve |e| { d } == v` is `(f() absolve |e| { d }) == v`.
             expr = self.binary_ops(expr, 0, start);
         }
+    }
+
+    /// `try { ... } catch [|e|] handler` — inline error boundary where `?` and
+    /// `raise` inside the block jump straight to `handler` in the enclosing frame.
+    fn try_expr(&mut self) -> Expr {
+        let start = self.next_start();
+        self.bump(TokKind::Try);
+        let body = self.block();
+        self.expect(TokKind::Catch);
+        let (binding, handler) = self.parse_catch_handler();
+        self.new_expr(Catch::new(true, body, binding, handler), start)
+    }
+
+    /// Parse `[|e|] handler` after a `catch` token (`|_|` discards the error).
+    fn parse_catch_handler(&mut self) -> (Option<Ident>, Expr) {
+        let binding = if self.eat(TokKind::Pipe) {
+            let ident = if self.eat(TokKind::Ident("_")) {
+                None
+            } else {
+                Some(self.require_ident())
+            };
+            self.expect(TokKind::Pipe);
+            ident
+        } else {
+            None
+        };
+        let handler = self.expr();
+        (binding, handler)
     }
 
     /// Precedence climbing over the binary operators. `min_power` is the loosest operator this
@@ -5755,7 +5787,13 @@ impl<'s> Parser<'s> {
             // operand; anything else binds like a unary minus does
             let operand = if matches!(
                 self.peek(),
-                TokKind::For | TokKind::If | TokKind::Match | TokKind::Loop | TokKind::While | TokKind::LeftBrace
+                TokKind::For
+                    | TokKind::If
+                    | TokKind::Match
+                    | TokKind::Try
+                    | TokKind::Loop
+                    | TokKind::While
+                    | TokKind::LeftBrace
             ) {
                 self.expr()
             } else {
@@ -7308,6 +7346,7 @@ impl<'s> Parser<'s> {
             TokKind::For => return self.for_in(),
             TokKind::If => return self.if_expr(),
             TokKind::Match => return self.match_expr(),
+            TokKind::Try => return self.try_expr(),
             TokKind::Return => return self.return_expr(),
             TokKind::Raise => return self.raise_expr(),
             TokKind::Break => return self.break_stmt(),
@@ -8795,6 +8834,19 @@ impl<'s> Parser<'s> {
                 | ExprKind::Collect(_)
                 | ExprKind::Return(_)
                 | ExprKind::Raise(_),
+        ) || matches!(
+            expr.kind(),
+            ExprKind::Catch(c)
+                if matches!(
+                    c.handler.kind(),
+                    ExprKind::Block(_)
+                        | ExprKind::If(_)
+                        | ExprKind::Match(_)
+                        | ExprKind::For(_)
+                        | ExprKind::While(_)
+                        | ExprKind::Loop(_)
+                        | ExprKind::Catch(_)
+                )
         );
 
         // a keyword from another language (the `elif` in `if a {} elif b {}`) parses as a
@@ -9457,7 +9509,14 @@ impl<'s> Parser<'s> {
     fn stray_stmt_token(&self) -> shared::Error {
         let kind = self.peek();
         let infix = BinaryOp::of(kind).is_some()
-            || matches!(kind, TokKind::Percent | TokKind::DoubleHook | TokKind::Absolve | TokKind::Caret);
+            || matches!(
+                kind,
+                TokKind::Percent
+                    | TokKind::DoubleHook
+                    | TokKind::Absolve
+                    | TokKind::Catch
+                    | TokKind::Caret
+            );
         if infix && self.at_line_start() {
             return Misdirection {
                 src: self.src(),
@@ -10770,6 +10829,7 @@ fn with_expr_escape(expr: &Expr, in_loop: bool, in_fn: bool) -> Option<(Location
             })
         }),
         ExprKind::Absolve(a) => scan(&a.left).or_else(|| scan(&a.handler)),
+        ExprKind::Catch(c) => scan(&c.body).or_else(|| scan(&c.handler)),
         ExprKind::Call(c) => scan(&c.left).or_else(|| {
             c.arguments.iter().find_map(|a| scan(&a.value))
         }),

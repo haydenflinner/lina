@@ -778,6 +778,10 @@ impl<'a, 'b> BodyScope<'a, 'b> {
                 self.expr(&a.left);
                 self.expr(&a.handler);
             }
+            Catch(c) => {
+                self.expr(&c.body);
+                self.expr(&c.handler);
+            }
         }
     }
 }
@@ -1211,6 +1215,11 @@ impl<'a> RegionChecker<'a> {
             Absolve(a) => {
                 let ld = self.expr(&a.left);
                 let hd = self.expr(&a.handler);
+                ld.max(hd)
+            }
+            Catch(c) => {
+                let ld = self.expr(&c.body);
+                let hd = self.expr(&c.handler);
                 ld.max(hd)
             }
         };

@@ -35,6 +35,7 @@ declare_expr_kinds!(
         Block,
         Break,
         Call,
+        Catch,
         Closure,
         Collect,
         Continue,

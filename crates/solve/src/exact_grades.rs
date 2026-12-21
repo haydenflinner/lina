@@ -831,6 +831,19 @@ impl<'a> Analyzer<'a> {
                     diverges: false,
                 }
             }
+            Catch(catch) => {
+                let main = self.expr(&catch.body);
+                let handler = self.expr(&catch.handler);
+                let mut uses = main.uses;
+                let mut h_opt = Uses::empty();
+                h_opt.join_with(&handler.uses);
+                uses.add(h_opt);
+                ExprResult {
+                    uses,
+                    result_grade: main.result_grade.or(handler.result_grade),
+                    diverges: main.diverges && handler.diverges,
+                }
+            }
             Poison(_) => ExprResult::empty(),
         }
     }

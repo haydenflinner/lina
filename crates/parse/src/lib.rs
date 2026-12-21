@@ -41,6 +41,7 @@ pub mod expr {
         mod block;
         mod r#break;
         mod call;
+        mod catch;
         mod closure;
         mod coalescence;
         mod collect;
@@ -71,6 +72,7 @@ pub mod expr {
         pub use block::*;
         pub use r#break::*;
         pub use call::*;
+        pub use catch::*;
         pub use closure::*;
         pub use coalescence::*;
         pub use collect::*;

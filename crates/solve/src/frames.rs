@@ -350,6 +350,7 @@ impl Solver {
             ExprKind::Unwrap(u) => self.frame_schema_of(&u.expr),
             ExprKind::Propagate(d) => self.frame_schema_of(&d.expr),
             ExprKind::Absolve(a) => self.frame_schema_of(&a.left),
+            ExprKind::Catch(c) => self.frame_schema_of(&c.body),
             ExprKind::Ident(ident) => self
                 .node_decs
                 .get(&e.id())
@@ -367,6 +368,7 @@ impl Solver {
             ExprKind::Unwrap(u) => self.group_schema_of(&u.expr),
             ExprKind::Propagate(d) => self.group_schema_of(&d.expr),
             ExprKind::Absolve(a) => self.group_schema_of(&a.left),
+            ExprKind::Catch(c) => self.group_schema_of(&c.body),
             ExprKind::Ident(ident) => self
                 .node_decs
                 .get(&e.id())
@@ -572,6 +574,7 @@ impl Solver {
             ExprKind::Unwrap(u) => self.col_expr(&u.expr, input),
             ExprKind::Propagate(d) => self.col_expr(&d.expr, input),
             ExprKind::Absolve(a) => self.col_expr(&a.left, input),
+            ExprKind::Catch(c) => self.col_expr(&c.body, input),
             ExprKind::Literal(Literal::Int(_)) => Ok((FrameCol::known(Ty::Int), CDim::Plain)),
             ExprKind::Literal(Literal::Float(_)) => {
                 let d = self

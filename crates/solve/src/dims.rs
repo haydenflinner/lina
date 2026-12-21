@@ -1602,6 +1602,11 @@ impl<'a> Pass<'a> {
                 self.expr(&a.handler);
                 l
             }
+            ExprKind::Catch(c) => {
+                let l = self.expr(&c.body);
+                self.expr(&c.handler);
+                l
+            }
             ExprKind::Block(b) => {
                 for stmt in &b.body { self.stmt(stmt); }
                 b.yielded_expr.as_ref().map_or(D::Any, |y| self.expr(y))

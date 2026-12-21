@@ -6668,6 +6668,27 @@ impl Solve for Literal {
                         .map(|(k, v)| (FieldKey::Ident(k.clone()), v))
                         .collect();
                     struct_fields(solver, adt, &variant, adt, &keyed, None, location)?
+                } else if let Some(Ty::Dict(key_ty, val_ty)) = hint {
+                    let key_ty = (*key_ty).normalized(solver);
+                    let val_ty = (*val_ty).normalized(solver);
+                    if matches!(val_ty, Ty::Any) {
+                        for (_, v) in fields {
+                            solver.hint_records(v, &Ty::Any);
+                            v.query(solver)?;
+                        }
+                        Ty::dict_of(key_ty, Ty::Any)
+                    } else {
+                        let values: Vec<&Expr> = fields.iter().map(|(_, v)| v).collect();
+                        let empty = values.is_empty();
+                        match assemble(values, solver) {
+                            Ok(t) if empty => Ty::dict_of(Ty::Vid(solver.vid()), t),
+                            Ok(t) => Ty::dict(t),
+                            Err(_) => Err(UntypedRecord {
+                                src: solver.src(location),
+                                at: location.into(),
+                            })?,
+                        }
+                    }
                 } else {
                     let values: Vec<&Expr> = fields.iter().map(|(_, v)| v).collect();
                     let empty = values.is_empty();
@@ -7282,37 +7303,47 @@ impl Solve for parse::Propagate {
                 ty: ty.to_string(),
             })?,
         };
-        let Some(ret) = solver.fn_stack.last().map(|run| run.expected_ty.clone()) else {
-            Err(PropagateOutsideFallible {
-                src: solver.src(location),
-                at: location.into(),
-                why: "there's no function here to return from".into(),
-                help:
-                    "at the top level, `x!` stops with an error and `x ?? fallback` picks a value"
-                        .into(),
-            })?
-        };
-        let mut ret = ret.normalized(solver);
-        // a closure with no return annotation: `?` makes it return an option
-        if let Ty::Vid(v) = ret {
-            let opt = Ty::Option(Box::new(Ty::Vid(solver.vid())));
-            solver
-                .register_sub(v, opt.clone())
-                .map_err(|e| e.into_type_mismatch(solver, location))?;
-            ret = opt;
-        }
-        let how = match ret {
-            Ty::Option(_) => crate::Propagation::ReturnNull,
-            Ty::Result(_) if raised => crate::Propagation::Reraise,
-            Ty::Result(_) => crate::Propagation::RaiseNull(format!("`{}` was null", self.expr)),
-            ret => Err(PropagateOutsideFallible {
-                src: solver.src(location),
-                at: location.into(),
-                why: format!("this function returns `{ret}`, which can't carry a null or a raise"),
-                help: format!(
-                    "return `{ret}?` to pass the null on, or `{ret}!` to pass the raise on"
-                ),
-            })?,
+        let how = if solver.in_try() {
+            if raised {
+                crate::Propagation::Reraise
+            } else {
+                crate::Propagation::RaiseNull(format!("`{}` was null", self.expr))
+            }
+        } else {
+            let Some(ret) = solver.fn_stack.last().map(|run| run.expected_ty.clone()) else {
+                Err(PropagateOutsideFallible {
+                    src: solver.src(location),
+                    at: location.into(),
+                    why: "there's no function here to return from".into(),
+                    help:
+                        "at the top level, `x!` stops with an error and `x ?? fallback` picks a value"
+                            .into(),
+                })?
+            };
+            let mut ret = ret.normalized(solver);
+            // a closure with no return annotation: `?` makes it return an option
+            if let Ty::Vid(v) = ret {
+                let opt = Ty::Option(Box::new(Ty::Vid(solver.vid())));
+                solver
+                    .register_sub(v, opt.clone())
+                    .map_err(|e| e.into_type_mismatch(solver, location))?;
+                ret = opt;
+            }
+            match ret {
+                Ty::Option(_) => crate::Propagation::ReturnNull,
+                Ty::Result(_) if raised => crate::Propagation::Reraise,
+                Ty::Result(_) => crate::Propagation::RaiseNull(format!("`{}` was null", self.expr)),
+                ret => Err(PropagateOutsideFallible {
+                    src: solver.src(location),
+                    at: location.into(),
+                    why: format!(
+                        "this function returns `{ret}`, which can't carry a null or a raise"
+                    ),
+                    help: format!(
+                        "return `{ret}?` to pass the null on, or `{ret}!` to pass the raise on"
+                    ),
+                })?,
+            }
         };
         solver.propagates.insert(id, how);
         Ok(inner)
@@ -7321,28 +7352,33 @@ impl Solve for parse::Propagate {
 
 impl Solve for parse::Raise {
     fn solve(&self, _id: NodeId, location: Location, solver: &mut Solver) -> Result<Ty> {
-        let expected_ty = solver
-            .fn_stack
-            .last()
-            .ok_or_else(|| RaiseOutsideResult {
-                src: solver.src(location),
-                at: location.into(),
-            })?
-            .expected_ty
-            .clone();
+        let in_try = solver.in_try();
+        if !in_try {
+            let expected_ty = solver
+                .fn_stack
+                .last()
+                .ok_or_else(|| RaiseOutsideResult {
+                    src: solver.src(location),
+                    at: location.into(),
+                })?
+                .expected_ty
+                .clone();
 
-        if !matches!(expected_ty.normalized(solver), Ty::Result(_)) {
-            Err(RaiseOutsideResult {
-                src: solver.src(location),
-                at: location.into(),
-            })?
+            if !matches!(expected_ty.normalized(solver), Ty::Result(_)) {
+                Err(RaiseOutsideResult {
+                    src: solver.src(location),
+                    at: location.into(),
+                })?
+            }
         }
 
         // `raise` carries any value — the payload stays structured until a
-        // boundary stringifies it (`!` faults) or an `absolve` handler
+        // boundary stringifies it (`!` faults) or a `catch`/`absolve` handler
         // narrows it by `match`.
         self.value.query(solver)?;
-        solver.control_flow.push(Flow::Return);
+        if !in_try {
+            solver.control_flow.push(Flow::Return);
+        }
         Ok(Ty::Never)
     }
 }
@@ -7420,6 +7456,73 @@ impl Solve for parse::Absolve {
         }
         self.handler.fulfill_ty(handler_ty, solver)?;
         Ok(inner)
+    }
+}
+
+impl Solve for parse::Catch {
+    fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
+        let ok_ty = if self.is_try {
+            let fn_depth = solver.fn_stack.len();
+            solver.try_fn_depths.push(fn_depth);
+            solver.control_flow.enter();
+            let res = self.body.query(solver);
+            let _ = solver.control_flow.exit();
+            solver.try_fn_depths.pop();
+            let body_ty = res?.normalized(solver);
+            match body_ty {
+                Ty::Result(inner) => *inner,
+                other => other,
+            }
+        } else {
+            let lhs = self.body.query(solver)?.normalized(solver);
+            let Ty::Result(inner) = lhs else {
+                Err(AbsolveNonResult {
+                    src: solver.src(self.body.location()),
+                    at: self.body.location().into(),
+                    ty: lhs.to_string(),
+                })?
+            };
+            *inner
+        };
+
+        let ok_ty = ok_ty.normalized(solver);
+        solver.ribs.push_block();
+        solver.control_flow.enter();
+        if let Some(binding) = &self.binding {
+            // Bound as `any`, narrowed by `match` or closed inferred atom sets (`atoms.rs`).
+            if let Err(err) = solver.declare(binding, binding.id, Ty::Any) {
+                let _ = solver.control_flow.exit();
+                solver.ribs.pop();
+                return Err(err);
+            }
+        }
+        solver.hint_records(&self.handler, &ok_ty);
+        let handler_res = self.handler.query(solver);
+        let _ = solver.control_flow.exit();
+        solver.ribs.pop();
+        let handler_ty = handler_res?.normalized(solver);
+
+        if matches!(ok_ty, Ty::Never) {
+            Ok(handler_ty)
+        } else if matches!(handler_ty, Ty::Never) {
+            Ok(ok_ty)
+        } else if let Err(e) = self.handler.fulfill_ty(ok_ty.clone(), solver) {
+            if ok_ty
+                .clone()
+                .fulfill_ty(&mut handler_ty.clone(), solver)
+                .is_ok()
+            {
+                Ok(handler_ty)
+            } else if let Some(ty) = solver.variant_join(&handler_ty, &ok_ty) {
+                Ok(ty)
+            } else if let Some(ty) = Ty::coerce_option(handler_ty, ok_ty, solver) {
+                Ok(ty)
+            } else {
+                Err(e)?
+            }
+        } else {
+            Ok(ok_ty.normalized(solver))
+        }
     }
 }
 

@@ -2604,6 +2604,14 @@ impl<'a> Pass<'a> {
                 let h_end = std::mem::replace(&mut self.flow, pre.clone());
                 self.flow = Flow::merge([h_end, pre]);
             }
+            ExprKind::Catch(c) => {
+                self.expr(&c.body);
+                let pre = self.flow.clone();
+                self.flow = pre.fork();
+                self.expr(&c.handler);
+                let h_end = std::mem::replace(&mut self.flow, pre.clone());
+                self.flow = Flow::merge([h_end, pre]);
+            }
             ExprKind::Block(b) => {
                 self.lint_aliases(&b.body, b.yielded_expr.as_ref());
                 self.push_scope();

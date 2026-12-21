@@ -917,6 +917,10 @@ impl<'s> Scoped<'s> {
                 self.expr(&a.left);
                 self.expr(&a.handler);
             }
+            ExprKind::Catch(c) => {
+                self.expr(&c.body);
+                self.expr(&c.handler);
+            }
             ExprKind::Equality(e) => {
                 self.expr(&e.left);
                 self.expr(&e.right);

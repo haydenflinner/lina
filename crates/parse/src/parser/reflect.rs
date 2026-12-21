@@ -986,6 +986,7 @@ fn out_names(ret: &str) -> Vec<String> {
 fn kind_word(kind: &ExprKind) -> &'static str {
     match kind {
         ExprKind::Absolve(_) => "absolve",
+        ExprKind::Catch(_) => "catch",
         ExprKind::Access(_) => "access",
         ExprKind::Atom(_) => "atom",
         ExprKind::Block(_) => "block",

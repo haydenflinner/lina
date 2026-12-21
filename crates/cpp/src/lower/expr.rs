@@ -16,7 +16,8 @@ use crate::ty::{CTy, SeqKind};
 /// mimas keywords — a C++ identifier colliding with one gets `_` appended.
 const RESERVED: &[&str] = &[
     "if", "else", "for", "while", "loop", "match", "break", "continue", "return", "raise",
-    "absolve", "collect", "in", "let", "const", "fn", "struct", "enum", "impl", "pact", "pub",
+    "absolve", "catch", "try", "collect", "in", "let", "const", "fn", "struct", "enum", "impl",
+    "pact", "pub",
     "module", "use", "self", "true", "false", "null", "and", "or", "not", "is", "as", "type",
     "trait", "where", "yield",
 ];

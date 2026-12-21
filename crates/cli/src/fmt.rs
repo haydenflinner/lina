@@ -465,6 +465,7 @@ fn is_continuation(k: TokKind) -> bool {
             | TokKind::Hook
             | TokKind::HookLeftSquare
             | TokKind::Absolve
+            | TokKind::Catch
             | TokKind::Dollar
     )
 }

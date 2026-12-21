@@ -936,6 +936,10 @@ impl<'a> LinearChecker<'a> {
                 self.check_expr(&a.left, must_consume, scope_depth, state)
                     || self.check_expr(&a.handler, false, scope_depth, state)
             }
+            ExprKind::Catch(c) => {
+                self.check_expr(&c.body, must_consume, scope_depth, state)
+                    || self.check_expr(&c.handler, must_consume, scope_depth, state)
+            }
             ExprKind::Propagate(p) => self.check_expr(&p.expr, must_consume, scope_depth, state),
             ExprKind::Unwrap(u) => self.check_expr(&u.expr, must_consume, scope_depth, state),
             ExprKind::Collect(c) => self.check_expr(&c.value, true, scope_depth, state),

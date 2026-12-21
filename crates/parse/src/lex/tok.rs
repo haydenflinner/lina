@@ -11,6 +11,8 @@ pub enum TokKind<'s> {
     Return,
     Raise,
     Absolve,
+    Catch,
+    Try,
     Struct,
     Impl,
     Pact,
@@ -226,6 +228,8 @@ impl Display for TokKind<'_> {
             TokKind::Return => "return",
             TokKind::Raise => "raise",
             TokKind::Absolve => "absolve",
+            TokKind::Catch => "catch",
+            TokKind::Try => "try",
             TokKind::Struct => "struct",
             TokKind::Pact => "pact",
             TokKind::Impl => "impl",
@@ -435,6 +439,8 @@ impl TokKind<'_> {
             TokKind::Return => Some("return"),
             TokKind::Raise => Some("raise"),
             TokKind::Absolve => Some("absolve"),
+            TokKind::Catch => Some("catch"),
+            TokKind::Try => Some("try"),
             TokKind::Struct => Some("struct"),
             TokKind::Impl => Some("impl"),
             TokKind::Pact => Some("pact"),
@@ -534,6 +540,7 @@ impl TokKind<'_> {
                     | TokKind::Match
                     | TokKind::Return
                     | TokKind::Raise
+                    | TokKind::Try
                     | TokKind::Break
                     | TokKind::Collect
                     | TokKind::Continue

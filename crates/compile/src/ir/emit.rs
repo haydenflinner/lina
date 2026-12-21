@@ -7,10 +7,10 @@ use crate::{
 };
 use api::NativeId;
 use parse::{
-    Absolve, Access, AccessKind, Block, Break, Call, Closure, Coalescence, Collect, Continue,
-    Equality, Evaluation, Expr, ExprKind, FString, FStringPart, For, Grouping, Ident, If, In,
-    Literal, Logical, Loop, Match, MatchCase, NodeId, Propagate, Raise, Range, Return, Stmt,
-    StmtKind, Unary, Unwrap, While,
+    Absolve, Access, AccessKind, Block, Break, Call, Catch, Closure, Coalescence, Collect,
+    Continue, Equality, Evaluation, Expr, ExprKind, FString, FStringPart, For, Grouping, Ident,
+    If, In, Literal, Logical, Loop, Match, MatchCase, NodeId, Propagate, Raise, Range, Return,
+    Stmt, StmtKind, Unary, Unwrap, While,
     components::{Binding, Pat, PatKind},
 };
 use shared::{Located, PactId, ParamId};
@@ -1869,6 +1869,7 @@ impl Lower for Expr {
         let out = ir.with_loc(self.location(), |ir| match self.kind() {
             ExprKind::Poison(poison) => poison.escaped(),
             ExprKind::Absolve(absolve) => absolve.emit(id, ir),
+            ExprKind::Catch(catch) => catch.emit(id, ir),
             ExprKind::Propagate(propagate) => propagate.emit(id, ir),
             ExprKind::Access(access) => access.emit(id, ir),
             ExprKind::Block(block) => block.emit(id, ir),
@@ -3006,6 +3007,24 @@ impl Emit for Unwrap {
 impl Emit for Raise {
     fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let value = self.value.lower(ir)?;
+        if let Some((catch_block, floor, rfloor)) = ir
+            .current_body()
+            .try_stack
+            .last()
+            .map(|t| (t.catch_block, t.cleanup_depth, t.region_depth))
+        {
+            ir.finish_cleanup_scopes(floor);
+            ir.exit_regions_to(rfloor);
+            let from = ir.current_block_id();
+            ir.current_body_mut()
+                .try_stack
+                .last_mut()
+                .unwrap()
+                .errs
+                .push((from, value));
+            ir.current().jump(catch_block);
+            return None;
+        }
         ir.current().raise(value);
         None
     }
@@ -3047,20 +3066,43 @@ impl Emit for Propagate {
             _ => None,
         };
         ir.target(fail_block);
-        ir.finish_cleanup_scopes(0);
-        ir.exit_regions_to(0);
-        match how {
-            Propagation::ReturnNull => {
-                let null = ir.current().constant(Constant::Null);
-                ir.current().ret(null);
-            }
-            Propagation::Reraise => {
-                let payload = ir.current().unwrap_raised(value);
-                ir.current().raise(payload);
-            }
-            Propagation::RaiseNull(_) => {
-                let m = ir.current().constant(Constant::Str(msg.unwrap()));
-                ir.current().raise(m);
+        if let Some((catch_block, floor, rfloor)) = ir
+            .current_body()
+            .try_stack
+            .last()
+            .map(|t| (t.catch_block, t.cleanup_depth, t.region_depth))
+        {
+            ir.finish_cleanup_scopes(floor);
+            ir.exit_regions_to(rfloor);
+            let payload = match how {
+                Propagation::Reraise => ir.current().unwrap_raised(value),
+                Propagation::RaiseNull(_) => ir.current().constant(Constant::Str(msg.unwrap())),
+                Propagation::ReturnNull => unreachable!("in_try never records ReturnNull"),
+            };
+            let from = ir.current_block_id();
+            ir.current_body_mut()
+                .try_stack
+                .last_mut()
+                .unwrap()
+                .errs
+                .push((from, payload));
+            ir.current().jump(catch_block);
+        } else {
+            ir.finish_cleanup_scopes(0);
+            ir.exit_regions_to(0);
+            match how {
+                Propagation::ReturnNull => {
+                    let null = ir.current().constant(Constant::Null);
+                    ir.current().ret(null);
+                }
+                Propagation::Reraise => {
+                    let payload = ir.current().unwrap_raised(value);
+                    ir.current().raise(payload);
+                }
+                Propagation::RaiseNull(_) => {
+                    let m = ir.current().constant(Constant::Str(msg.unwrap()));
+                    ir.current().raise(m);
+                }
             }
         }
 
@@ -3104,6 +3146,101 @@ impl Emit for Absolve {
 
         ir.target(merge);
         Some(ir.current().phi(vec![err_branch, (ok_end, value)]))
+    }
+}
+
+impl Emit for Catch {
+    fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
+        let merge = ir.push_block("catch_merge");
+        let mut branches: Vec<(BlockId, InstId)> = Vec::new();
+
+        if self.is_try {
+            let catch_block = ir.push_block("catch");
+            let cleanup_depth = ir.current_body().cleanup_scopes.len();
+            let region_depth = ir.current_body().region_depth;
+            ir.current_body_mut().try_stack.push(crate::ir::TryCtx {
+                catch_block,
+                cleanup_depth,
+                region_depth,
+                errs: Vec::new(),
+            });
+            let body_val = self.body.lower(ir);
+            let mut try_ctx = ir.current_body_mut().try_stack.pop().unwrap();
+
+            if let Some(val) = body_val {
+                let body_is_result = matches!(
+                    ir.resolutions.node_ty(&self.body.id()),
+                    Some(Ty::Result(_))
+                );
+                if body_is_result {
+                    let ok_block = ir.push_block("try_ok");
+                    let err_block = ir.push_block("try_err");
+                    let is_raised = ir.current().is_raised(val);
+                    ir.in_current(|b| {
+                        b.jump_if_false(is_raised, ok_block);
+                        b.jump(err_block);
+                    });
+
+                    ir.target(err_block);
+                    let err = ir.current().unwrap_raised(val);
+                    let from = ir.current_block_id();
+                    try_ctx.errs.push((from, err));
+                    ir.current().jump(catch_block);
+
+                    ir.target(ok_block);
+                    let ok_end = ir.current_block_id();
+                    ir.current().jump(merge);
+                    branches.push((ok_end, val));
+                } else {
+                    let ok_end = ir.current_block_id();
+                    ir.current().jump(merge);
+                    branches.push((ok_end, val));
+                }
+            }
+
+            if !try_ctx.errs.is_empty() {
+                ir.target(catch_block);
+                let err = ir.current().phi(try_ctx.errs);
+                if let Some(binding) = &self.binding {
+                    let dec = ir.node_dec(binding.id);
+                    ir.bind_binding(dec, err);
+                }
+                if let Some(hval) = self.handler.lower(ir) {
+                    let end = ir.current_block_id();
+                    ir.current().jump(merge);
+                    branches.push((end, hval));
+                }
+            }
+        } else {
+            let value = self.body.lower(ir)?;
+            let err_block = ir.push_block("catch_err");
+            let ok_block = ir.push_block("catch_ok");
+
+            let is_raised = ir.current().is_raised(value);
+            ir.in_current(|b| {
+                b.jump_if_false(is_raised, ok_block);
+                b.jump(err_block);
+            });
+
+            ir.target(err_block);
+            if let Some(binding) = &self.binding {
+                let err = ir.current().unwrap_raised(value);
+                let dec = ir.node_dec(binding.id);
+                ir.bind_binding(dec, err);
+            }
+            if let Some(hval) = self.handler.lower(ir) {
+                let end = ir.current_block_id();
+                ir.current().jump(merge);
+                branches.push((end, hval));
+            }
+
+            ir.target(ok_block);
+            let ok_end = ir.current_block_id();
+            ir.current().jump(merge);
+            branches.push((ok_end, value));
+        }
+
+        merge_branches(ir, merge, branches)
     }
 }
 

@@ -5,6 +5,15 @@ use solve::components::{AdtId, DecId};
 
 use crate::{BlockId, Inst, InstId, Local, OperandKind, ir::LoopCtx};
 
+/// Inline handler context for a `try { ... } catch` expression.
+#[derive(Debug, Clone)]
+pub(crate) struct TryCtx {
+    pub(crate) catch_block: BlockId,
+    pub(crate) cleanup_depth: usize,
+    pub(crate) region_depth: usize,
+    pub(crate) errs: Vec<(BlockId, InstId)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Body {
     pub blocks: IdVec<BlockId, Block>,
@@ -30,6 +39,7 @@ pub struct Body {
 
     pub(crate) current_block: BlockId,
     pub(crate) loop_stack: Vec<LoopCtx>,
+    pub(crate) try_stack: Vec<TryCtx>,
     pub(crate) cleanup_scopes: Vec<InstId>,
     pub(crate) region_depth: usize,
 
@@ -51,6 +61,7 @@ impl Body {
             captures: Vec::new(),
             current_block: BlockId::ZERO,
             loop_stack: vec![],
+            try_stack: vec![],
             cleanup_scopes: vec![],
             region_depth: 0,
             artifacts: HashMap::new(),

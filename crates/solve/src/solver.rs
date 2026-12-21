@@ -721,6 +721,10 @@ pub struct Solver {
     pub(crate) ribs: Ribs,
     pub(crate) loop_stack: Vec<LoopRun>,
     pub(crate) fn_stack: Vec<FnRun>,
+    /// `fn_stack.len()` at each enclosing `try { ... } catch` boundary so `?`
+    /// and `raise` stay scoped to the innermost `try` in the same function
+    /// without leaking across nested closures or functions.
+    pub(crate) try_fn_depths: Vec<usize>,
     pub(crate) non_value: Option<NodeId>,
     /// Collections a `for` loop is iterating, pushed for the duration of each body's solve.
     pub(crate) iter_guards: Vec<IterGuard>,
@@ -883,6 +887,7 @@ impl Solver {
             ribs: Ribs::default(),
             loop_stack: vec![],
             fn_stack: vec![],
+            try_fn_depths: vec![],
             library: Shared::default(),
             root_modules: Shared::default(),
             module_items: Shared::default(),
@@ -7490,6 +7495,12 @@ impl Solver {
         ))
     }
 
+    /// True when the current expression sits inside a `try { ... } catch` body
+    /// in the current function (not separated by a nested `fn` or closure).
+    pub(crate) fn in_try(&self) -> bool {
+        self.try_fn_depths.last() == Some(&self.fn_stack.len())
+    }
+
     /// Binds a local into the current scope.
     pub(crate) fn declare(&mut self, ident: &Ident, node_id: NodeId, ty: Ty) -> Result<Ty> {
         self.declare_internal(ident, Some(node_id), ty)
@@ -7925,6 +7936,7 @@ pub(crate) fn root_and_path(expr: &Expr) -> Option<(&Ident, Vec<GuardSeg>)> {
             ExprKind::Unwrap(u) => cur = &u.expr,
             ExprKind::Propagate(d) => cur = &d.expr,
             ExprKind::Absolve(a) => cur = &a.left,
+            ExprKind::Catch(c) => cur = &c.body,
             _ => return None,
         }
     }
