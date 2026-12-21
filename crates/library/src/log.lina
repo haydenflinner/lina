@@ -5,14 +5,14 @@ use std::log;
 struct LogRecord {
     level: Severity,
     msg: str,
-    fields: {str: str},
+    fields: {any},
 }
 
 /// Typed effect pact for injectable structured logging (`needs { Log }`).
 /// Capture records in tests with `with Log = MemLog::new() { ... }` or forward
 /// them to the default host logger with `with Log = (HostLog {}) { ... }`.
 pact Log {
-    fn emit(self, level: Severity, msg: str, fields: {str: str})
+    fn emit(self, level: Severity, msg: str, fields: {any})
 }
 
 /// In-memory `Log` handler for deterministic tests.
@@ -33,7 +33,7 @@ impl MemLog {
 }
 
 impl Log for MemLog {
-    fn emit(self, level: Severity, msg: str, fields: {str: str}) {
+    fn emit(self, level: Severity, msg: str, fields: {any}) {
         self.records.push(LogRecord { level, msg, fields })
     }
 }
@@ -42,7 +42,15 @@ impl Log for MemLog {
 struct HostLog {}
 
 impl Log for HostLog {
-    fn emit(self, level: Severity, msg: str, fields: {str: str}) {
+    fn emit(self, level: Severity, msg: str, fields: {any}) {
         log::log(level, msg, fields)
     }
+}
+
+/// Log a `Severity::Warn` record containing `err` and `fallback: default`
+/// through the `Log` pact, then return `default`. Captures cleanly under
+/// `with Log = MemLog::new() { ... }`.
+fn log_fallback<T>(default: T, msg: str, err: any) -> T needs { Log } {
+    Log::emit(Severity::Warn, msg, { err, fallback: default });
+    default
 }

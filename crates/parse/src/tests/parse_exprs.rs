@@ -2467,3 +2467,89 @@ fn bare_capital_in_an_arm_is_a_variant() {
     assert!(matches!(m.cases[0].pat().kind(), crate::components::PatKind::Variant(_)));
     assert!(matches!(m.cases[1].pat().kind(), crate::components::PatKind::Ident(_)));
 }
+
+expr_test!(
+    catch_bare_fallback,
+    "foo() catch 8080",
+    Catch::new(
+        false,
+        Call::new(ident_expr!("foo"), vec![]).into_expr(),
+        None,
+        int!(8080),
+    )
+);
+
+expr_test!(
+    catch_with_binding_block,
+    "foo() catch |e| { 0 }",
+    Catch::new(
+        false,
+        Call::new(ident_expr!("foo"), vec![]).into_expr(),
+        Some(ident!("e")),
+        Block::new_with_yield(vec![], int!(0)).into_expr(),
+    )
+);
+
+expr_test!(
+    catch_wildcard_discards_binding,
+    "foo() catch |_| 0",
+    Catch::new(
+        false,
+        Call::new(ident_expr!("foo"), vec![]).into_expr(),
+        None,
+        int!(0),
+    )
+);
+
+expr_test!(
+    catch_then_equality,
+    "foo() catch |e| { 0 } == 1",
+    Equality::new(
+        Catch::new(
+            false,
+            Call::new(ident_expr!("foo"), vec![]).into_expr(),
+            Some(ident!("e")),
+            Block::new_with_yield(vec![], int!(0)).into_expr(),
+        )
+        .into_expr(),
+        EqualityOp::Equal,
+        int!(1),
+    )
+);
+
+expr_test!(
+    try_catch_with_binding,
+    "try { 1 } catch |e| { 0 }",
+    Catch::new(
+        true,
+        Block::new_with_yield(vec![], int!(1)).into_expr(),
+        Some(ident!("e")),
+        Block::new_with_yield(vec![], int!(0)).into_expr(),
+    )
+);
+
+expr_test!(
+    try_catch_bare_fallback,
+    "try { 1 } catch 0",
+    Catch::new(
+        true,
+        Block::new_with_yield(vec![], int!(1)).into_expr(),
+        None,
+        int!(0),
+    )
+);
+
+expr_test!(
+    record_shorthand_multi_and_single,
+    "{ path, e }",
+    Literal::Record(vec![
+        (ident!("path"), ident_expr!("path")),
+        (ident!("e"), ident_expr!("e")),
+    ])
+);
+
+expr_test!(
+    record_shorthand_single_trailing_comma,
+    "{ e, }",
+    Literal::Record(vec![(ident!("e"), ident_expr!("e"))])
+);

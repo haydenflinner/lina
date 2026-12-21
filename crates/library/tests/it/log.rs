@@ -179,3 +179,103 @@ let def = log::default_level() == Severity::Info;
     assert_eq!(vm.resolve_name_to_string("w").unwrap().unwrap(), "true");
     assert_eq!(vm.resolve_name_to_string("def").unwrap().unwrap(), "true");
 }
+
+// r[verify lina.log.any-dict]
+#[test]
+fn log_any_dict_shorthand_auto_stringifies_and_preserves_json_types() {
+    let src = r#"
+use std::log;
+use std::Severity;
+fn parse_port(s: str) -> int! { raise "bad port value" }
+log::set_level(Severity::Info);
+let path = "/etc/foo";
+let port = parse_port("abc") catch |e| {
+    log::warn("skipping unreadable file", { path, e, fallback: 8080 });
+    8080
+};
+let direct = parse_port("xyz") catch |e| log::fallback(8080, "bad port", e);
+"#;
+    let human = Rc::new(RefCell::new(Vec::new()));
+    let hsink = human.clone();
+    let mut vm = Vm::compile(src, library::std).expect("log any-dict compiled");
+    vm.fixture::<Out>().set(move |line| {
+        hsink.borrow_mut().push(line.to_owned());
+    });
+    vm.run().expect("log any-dict ran");
+    assert_eq!(vm.resolve_name_to_string("port").unwrap().unwrap(), "8080");
+    assert_eq!(vm.resolve_name_to_string("direct").unwrap().unwrap(), "8080");
+    let lines = human.borrow();
+    assert_eq!(lines.len(), 2, "{lines:#?}");
+    assert!(
+        lines[0].contains("e=\"bad port value\"")
+            && lines[0].contains("fallback=8080")
+            && lines[0].contains("path=/etc/foo"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("WARN")
+            && lines[1].contains("bad port")
+            && lines[1].contains("err=\"bad port value\"")
+            && lines[1].contains("fallback=8080"),
+        "{}",
+        lines[1]
+    );
+
+    let json = Rc::new(RefCell::new(Vec::new()));
+    let jsink = json.clone();
+    let mut jvm = Vm::compile(src, library::std).expect("log any-dict json compiled");
+    jvm.fixture::<JsonOut>().set(move |line| {
+        jsink.borrow_mut().push(line.to_owned());
+    });
+    jvm.run().expect("log any-dict json ran");
+    let jlines = json.borrow();
+    assert_eq!(jlines.len(), 2, "{jlines:#?}");
+    assert!(
+        jlines[0].contains(r#""e":"bad port value""#)
+            && jlines[0].contains(r#""fallback":8080"#)
+            && jlines[0].contains(r#""path":"/etc/foo""#),
+        "{}",
+        jlines[0]
+    );
+    assert!(
+        jlines[1].contains(r#""err":"bad port value""#)
+            && jlines[1].contains(r#""fallback":8080"#),
+        "{}",
+        jlines[1]
+    );
+}
+
+// r[verify lina.log.fallback]
+#[test]
+fn memlog_captures_log_fallback_with_heterogeneous_fields() {
+    let src = r#"
+use std::Severity;
+use std::log;
+fn parse_port(s: str) -> int! { raise "not a number" }
+fn load_port(raw: str) -> int needs { Log } {
+    parse_port(raw) catch |e| log_fallback(8080, "bad port", e)
+}
+let mem = MemLog::new();
+let port = with Log = mem {
+    load_port("abc")
+};
+let count = mem.len();
+let msg = mem.records[0].msg;
+let err = mem.records[0].fields["err"];
+let fb = mem.records[0].fields["fallback"];
+"#;
+    let mut vm = Vm::compile(src, library::std).expect("memlog fallback compiled");
+    vm.run().expect("memlog fallback ran");
+    assert_eq!(vm.resolve_name_to_string("port").unwrap().unwrap(), "8080");
+    assert_eq!(vm.resolve_name_to_string("count").unwrap().unwrap(), "1");
+    assert_eq!(
+        vm.resolve_name_to_string("msg").unwrap().unwrap(),
+        "bad port"
+    );
+    assert_eq!(
+        vm.resolve_name_to_string("err").unwrap().unwrap(),
+        "not a number"
+    );
+    assert_eq!(vm.resolve_name_to_string("fb").unwrap().unwrap(), "8080");
+}

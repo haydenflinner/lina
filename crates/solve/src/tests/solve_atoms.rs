@@ -120,6 +120,35 @@ test_ty!(
     let x = area(#Circle(r: 2.0)) + area(#Sq(3.0));",
 );
 
+// r[verify lina.error.catch]
+test_ty!(
+    try_catch_closed_atom_exhaustive_match,
+    "fn load(n: int) -> int! {
+         if n == 0 { raise #NotFound(path: \"a\") }
+         if n == 1 { raise #BadSyntax(line: 3, msg: \"eof\") }
+         n
+     }
+     let x = try { load(0)? } catch |e| match e {
+         #NotFound { path } => 1,
+         #BadSyntax { line, msg } => line,
+     };",
+);
+
+// r[verify lina.error.try]
+#[test]
+fn try_catch_missing_atom_reports_error() {
+    let msg = rejects(
+        "fn load(n: int) -> int! {
+             if n == 0 { raise #NotFound(path: \"a\") }
+             raise #BadSyntax(line: 3, msg: \"eof\")
+         }
+         let x = try { load(0)? } catch |e| match e {
+             #NotFound { path } => 1,
+         };",
+    );
+    assert!(msg.contains("missing atom `#BadSyntax`"), "{msg}");
+}
+
 // r[verify lina.atom.enum.missing]
 #[test]
 fn atom_outside_the_enum_names_its_variants() {

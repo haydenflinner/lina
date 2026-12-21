@@ -333,3 +333,108 @@ let TEST_VALUE = 0;
         Some(Raised(Box::new(array!(Int(1), Int(2))))),
     );
 }
+
+// r[verify lina.error.catch]
+test_vm!(
+    catch_bare_fallback_ok_and_err,
+    "fn parse_port(ok: bool) -> int! { if ok { 80 } else { raise \"bad\" } }",
+    "parse_port(true) catch 8080" => Int(80),
+    "parse_port(false) catch 8080" => Int(8080),
+);
+
+// r[verify lina.error.catch]
+test_vm!(
+    catch_binding_reads_error_payload,
+    "fn fail() -> str! { raise \"oops\" }",
+    "fail() catch |e| f\"saw: {e}\"" => str!("saw: oops"),
+);
+
+// r[verify lina.error.catch]
+test_vm!(
+    catch_early_return_from_enclosing_fn,
+    "fn start(ok: bool) -> int! { if ok { 0 } else { raise \"enoent\" } }
+     fn run(ok: bool) -> int {
+         let code = start(ok) catch |why| {
+             return 127;
+         };
+         code + 1
+     }",
+    "run(true)" => Int(1),
+    "run(false)" => Int(127),
+);
+
+// r[verify lina.error.catch]
+test_vm!(
+    catch_loop_continue_and_break,
+    "fn parse(i: int) -> int! {
+         if i == 1 { raise \"skip\" }
+         if i == 3 { raise \"stop\" }
+         i * 10
+     }
+     fn sum_until_stop() -> int {
+         let total = 0;
+         for i in 0..5 {
+             let v = parse(i) catch |e| {
+                 if e == \"skip\" { continue; }
+                 break;
+             };
+             total = total + v;
+         }
+         total
+     }",
+    "sum_until_stop()" => Int(20),
+);
+
+// r[verify lina.error.try]
+test_vm!(
+    try_catch_scopes_propagate_and_raise,
+    "fn step(n: int) -> int! {
+         if n < 0 { raise \"neg\" }
+         n + 1
+     }
+     fn run(n: int) -> int {
+         try {
+             let a = step(n)?;
+             if a == 5 { raise \"five\"; }
+             step(a)?
+         } catch |e| {
+             if e == \"neg\" { -1 } else { -2 }
+         }
+     }",
+    "run(1)" => Int(3),
+    "run(-1)" => Int(-1),
+    "run(4)" => Int(-2),
+);
+
+// r[verify lina.error.null-else]
+test_vm!(
+    let_else_nullable_alongside_catch,
+    "fn opt(flag: bool) -> int? { if flag { 10 } else { null } }
+     fn res(flag: bool) -> int! { if flag { 5 } else { raise \"boom\" } }
+     fn combine(a: bool, b: bool) -> int {
+         let x? = opt(a) else { return -1 };
+         let y = res(b) catch 0;
+         x + y
+     }",
+    "combine(true, true)" => Int(15),
+    "combine(true, false)" => Int(10),
+    "combine(false, true)" => Int(-1),
+);
+
+// r[verify lina.error.try]
+test_vm!(
+    try_catch_mixed_error_phi_atom_str_and_null,
+    "fn maybe(flag: bool) -> int? { if flag { 1 } else { null } }
+     fn run(mode: int) -> str {
+         try {
+             if mode == 0 { raise #NotFound; }
+             if mode == 1 { raise \"boom\"; }
+             let _v = maybe(mode == 3)?;
+             \"ok\"
+         } catch |e| f\"{e}\"
+     }",
+    "run(0)" => str!("#NotFound"),
+    "run(1)" => str!("boom"),
+    "run(2)" => str!("`maybe(mode == 3)` was null"),
+    "run(3)" => str!("ok"),
+);

@@ -6669,6 +6669,7 @@ impl Solve for Literal {
                         .collect();
                     struct_fields(solver, adt, &variant, adt, &keyed, None, location)?
                 } else if let Some(Ty::Dict(key_ty, val_ty)) = hint {
+                    // r[impl lina.log.any-dict]
                     let key_ty = (*key_ty).normalized(solver);
                     let val_ty = (*val_ty).normalized(solver);
                     if matches!(val_ty, Ty::Any) {
@@ -7459,6 +7460,8 @@ impl Solve for parse::Absolve {
     }
 }
 
+// r[impl lina.error.catch]
+// r[impl lina.error.try]
 impl Solve for parse::Catch {
     fn solve(&self, _id: NodeId, _location: Location, solver: &mut Solver) -> Result<Ty> {
         let ok_ty = if self.is_try {

@@ -86,6 +86,11 @@ impl PactFx {
     /// token list.
     pub(super) fn scan(tokens: &[Tok<TokKind<'_>>]) -> Self {
         let mut out = Self::default();
+        // `<std::log>` (`log.lina`) is parsed separately from user files, so
+        // pre-seed `log_fallback`'s `needs { Log }` contract here unless this
+        // source defines its own `fn log_fallback` without `needs`.
+        out.fns
+            .insert("log_fallback".to_string(), vec!["Log".to_string()]);
         let kind = |i: usize| tokens.get(i).map(|t| t.kind());
         let mut depth: i32 = 0;
         let mut impl_bodies: Vec<i32> = vec![];
@@ -114,7 +119,6 @@ impl PactFx {
                 TokKind::Fn => {
                     if let Some(TokKind::Ident(name)) = kind(i + 1)
                         && let Some(pacts) = sig_needs(tokens, i + 2)
-                        && !pacts.is_empty()
                     {
                         let in_impl = impl_bodies.last() == Some(&depth);
                         let table = if in_impl {
@@ -122,7 +126,13 @@ impl PactFx {
                         } else {
                             &mut out.fns
                         };
-                        table.insert(name.to_string(), pacts);
+                        if pacts.is_empty() {
+                            if !in_impl && name == "log_fallback" {
+                                table.remove(name);
+                            }
+                        } else {
+                            table.insert(name.to_string(), pacts);
+                        }
                     }
                 }
                 _ => {}

@@ -17,10 +17,27 @@ use std::collections::HashMap;
 use macros::native;
 use shared::json_string as quote;
 use vm::{
-    Ctx, RtErr, Val,
+    Ctx, Registry, RtErr, Ty, Val, anon,
     api::Api,
+    conversion::{LinaType, TypeError},
     fixtures::{JsonOut, Out},
 };
+
+/// Raw VM value whose Lina signature type is `any` (unlike `Val<'gc>`, whose
+/// `lina_ty` is `None` for unchecked internal hooks).
+pub(crate) struct AnyVal<'gc>(pub(crate) Val<'gc>);
+
+impl<'gc> LinaType<'gc> for AnyVal<'gc> {
+    fn lina_ty(_: &Registry) -> Option<Ty> {
+        Some(Ty::Any)
+    }
+    fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
+        Ok(AnyVal(v))
+    }
+    fn into_value(self, _ctx: Ctx<'gc>) -> Val<'gc> {
+        self.0
+    }
+}
 
 use super::vocab::Severity;
 
@@ -50,6 +67,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(warn);
     m.add(error);
     m.add(fatal);
+    m.add(fallback);
     m.add(emit_default);
     m.add(enabled);
     m.add(set_level);
@@ -150,24 +168,26 @@ fn is_level_enabled(ctx: Ctx<'_>, target: &str, lvl: Severity) -> bool {
     should_emit(spec.as_deref(), target, lvl)
 }
 
-fn format_fields_human(fields: &[(String, String)]) -> String {
-    fields
-        .iter()
-        .map(|(k, v)| {
-            if v.chars().any(|c| c.is_whitespace() || c == '=' || c == '"') {
-                format!("{k}={}", quote(v))
-            } else {
-                format!("{k}={v}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+fn format_fields_human<'gc>(
+    ctx: Ctx<'gc>,
+    fields: &[(String, Val<'gc>)],
+) -> Result<String, RtErr> {
+    let mut parts = Vec::with_capacity(fields.len());
+    for (k, v) in fields {
+        let s = ctx.to_string(*v)?;
+        if s.chars().any(|c| c.is_whitespace() || c == '=' || c == '"') {
+            parts.push(format!("{k}={}", quote(&s)));
+        } else {
+            parts.push(format!("{k}={s}"));
+        }
+    }
+    Ok(parts.join(" "))
 }
 
-fn format_fields_json(fields: &[(String, String)]) -> String {
+fn format_fields_json<'gc>(ctx: Ctx<'gc>, fields: &[(String, Val<'gc>)]) -> String {
     let inner = fields
         .iter()
-        .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
+        .map(|(k, v)| format!("{}:{}", quote(k), super::json::output_value(ctx, *v)))
         .collect::<Vec<_>>()
         .join(",");
     format!("{{{inner}}}")
@@ -177,7 +197,7 @@ fn emit_record<'gc>(
     ctx: Ctx<'gc>,
     lvl: Severity,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
     skip: i64,
 ) -> Result<(), RtErr> {
     let module = infer_module_name(ctx, skip);
@@ -187,7 +207,11 @@ fn emit_record<'gc>(
     let ts = super::moment::now_iso_utc();
     let line_no = super::debug::caller_line_at(ctx, skip);
     let text = ctx.to_string(msg)?;
-    let mut pairs: Vec<(String, String)> = fields.unwrap_or_default().into_iter().collect();
+    let mut pairs: Vec<(String, Val<'gc>)> = fields
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| (k, v.0))
+        .collect();
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
 
     let parts = super::template::output_parts(ctx, msg);
@@ -206,7 +230,7 @@ fn emit_record<'gc>(
         let extra = if pairs.is_empty() {
             String::new()
         } else {
-            format!(" {}", format_fields_human(&pairs))
+            format!(" {}", format_fields_human(ctx, &pairs)?)
         };
         let rendered = format!("{ts} {:<5}{loc} {text}{extra}", lvl.as_str());
         ctx.fixture::<Out>().write(&rendered);
@@ -239,7 +263,7 @@ fn emit_record<'gc>(
     let fields_json = if pairs.is_empty() {
         String::new()
     } else {
-        format!(r#","fields":{}"#, format_fields_json(&pairs))
+        format!(r#","fields":{}"#, format_fields_json(ctx, &pairs))
     };
     let record = format!(
         r#"{{"kind":"log","level":{},"ts":{}{mod_json}{line_json},{msg_json}{fields_json},"text":{}}}"#,
@@ -261,7 +285,7 @@ fn log<'gc>(
     ctx: Ctx<'gc>,
     lvl: Severity,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     emit_record(ctx, lvl, msg, fields, 0)
 }
@@ -272,7 +296,7 @@ fn log<'gc>(
 fn trace<'gc>(
     ctx: Ctx<'gc>,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     emit_record(ctx, Severity::Trace, msg, fields, 0)
 }
@@ -283,7 +307,7 @@ fn trace<'gc>(
 fn debug<'gc>(
     ctx: Ctx<'gc>,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     emit_record(ctx, Severity::Debug, msg, fields, 0)
 }
@@ -294,7 +318,7 @@ fn debug<'gc>(
 fn info<'gc>(
     ctx: Ctx<'gc>,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     emit_record(ctx, Severity::Info, msg, fields, 0)
 }
@@ -305,7 +329,7 @@ fn info<'gc>(
 fn warn<'gc>(
     ctx: Ctx<'gc>,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     emit_record(ctx, Severity::Warn, msg, fields, 0)
 }
@@ -316,7 +340,7 @@ fn warn<'gc>(
 fn error<'gc>(
     ctx: Ctx<'gc>,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     emit_record(ctx, Severity::Error, msg, fields, 0)
 }
@@ -327,9 +351,27 @@ fn error<'gc>(
 fn fatal<'gc>(
     ctx: Ctx<'gc>,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     emit_record(ctx, Severity::Fatal, msg, fields, 0)
+}
+
+// r[impl lina.log.fallback]
+/// Emit a `Severity::Warn` record capturing caller file/line, `err`, and
+/// `fallback: default`, then return `default`.
+#[native]
+#[effects(io)]
+fn fallback<'gc>(
+    ctx: Ctx<'gc>,
+    default: anon::T<'gc>,
+    msg: Val<'gc>,
+    err: AnyVal<'gc>,
+) -> Result<anon::T<'gc>, RtErr> {
+    let mut fields = HashMap::with_capacity(2);
+    fields.insert("err".to_owned(), AnyVal(err.0));
+    fields.insert("fallback".to_owned(), AnyVal(default.0));
+    emit_record(ctx, Severity::Warn, msg, Some(fields), 0)?;
+    Ok(default)
 }
 
 /// Emit a record using the VM's configured default level (used by the default log glyph).
@@ -338,7 +380,7 @@ fn fatal<'gc>(
 fn emit_default<'gc>(
     ctx: Ctx<'gc>,
     msg: Val<'gc>,
-    fields: Option<HashMap<String, String>>,
+    fields: Option<HashMap<String, AnyVal<'gc>>>,
 ) -> Result<(), RtErr> {
     let lvl = ctx.fixture::<LogConfig>().default_level.get();
     emit_record(ctx, lvl, msg, fields, 0)

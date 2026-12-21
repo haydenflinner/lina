@@ -5673,6 +5673,7 @@ impl Solver {
                     })?;
                 }
 
+                // r[impl lina.error.null-else]
                 match else_branch {
                     // no `else` -> the pattern must be irrefutable (ident / tuple destructure)
                     None => self.solve_pat(left, ty)?,
