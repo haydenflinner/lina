@@ -2293,7 +2293,9 @@ fn run_dispatch_inner<'gc>(
                 // below. The pointer is the only live reference into the window.
                 let regs = unsafe { std::slice::from_raw_parts_mut(regs_ptr, regs_len) };
                 if code.bytes[op_ip] == OpCode::CallNative as u8 {
-                    ctx.fixture::<crate::DispatchLimits>().remaining.set(thread.ops_left);
+                    ctx.fixture::<crate::DispatchLimits>()
+                        .remaining
+                        .set(thread.ops_left);
                 }
                 // r[impl lina.show.runtime] in this lane an op that displays a
                 // `Show` value may stop, have its `show`s run, and run again
@@ -2904,7 +2906,7 @@ pub(crate) fn step_one<'gc>(
             let needle = Reg::decode(code);
             let haystack = Reg::decode(code);
             let condition = bool::decode(code);
-            let v = contains(rd!(regs, needle), rd!(regs, haystack), condition);
+            let v = contains(rd!(regs, needle), rd!(regs, haystack), condition)?;
             wr!(regs, dst, v);
         }
         OpCode::LoadBody => {
@@ -3070,7 +3072,15 @@ pub(crate) fn step_one<'gc>(
             };
             wr!(regs, dst, Val::Bool(l != r));
         }
-        OpCode::AddInt => int_arith!(regs, code, ctx, op_ip, checked_add, wrapping_add, BinOp::Add),
+        OpCode::AddInt => int_arith!(
+            regs,
+            code,
+            ctx,
+            op_ip,
+            checked_add,
+            wrapping_add,
+            BinOp::Add
+        ),
         OpCode::ModInt => {
             let dst = Reg::decode(code);
             let left = Reg::decode(code);
@@ -3085,8 +3095,24 @@ pub(crate) fn step_one<'gc>(
                 _ => return bin_cold(regs, dst, left, right, ctx, BinOp::Mod),
             }
         }
-        OpCode::SubInt => int_arith!(regs, code, ctx, op_ip, checked_sub, wrapping_sub, BinOp::Sub),
-        OpCode::MultInt => int_arith!(regs, code, ctx, op_ip, checked_mul, wrapping_mul, BinOp::Mult),
+        OpCode::SubInt => int_arith!(
+            regs,
+            code,
+            ctx,
+            op_ip,
+            checked_sub,
+            wrapping_sub,
+            BinOp::Sub
+        ),
+        OpCode::MultInt => int_arith!(
+            regs,
+            code,
+            ctx,
+            op_ip,
+            checked_mul,
+            wrapping_mul,
+            BinOp::Mult
+        ),
         OpCode::IntLt => int_eval!(regs, code, ctx, <, BinOp::LessThan),
         OpCode::IntLe => int_eval!(regs, code, ctx, <=, BinOp::LessEqual),
         OpCode::IntGt => int_eval!(regs, code, ctx, >, BinOp::GreaterThan),
@@ -3111,9 +3137,33 @@ pub(crate) fn step_one<'gc>(
         OpCode::BIntGe => branch_int!(regs, code, ctx, >=, BinOp::GreaterEqual),
         OpCode::BIntEq => branch_int!(regs, code, ctx, ==, BinOp::Identity),
         OpCode::BIntNe => branch_int!(regs, code, ctx, !=, BinOp::NotEqual),
-        OpCode::AddIntImm => int_arith_imm!(regs, code, ctx, op_ip, checked_add, wrapping_add, BinOp::Add),
-        OpCode::SubIntImm => int_arith_imm!(regs, code, ctx, op_ip, checked_sub, wrapping_sub, BinOp::Sub),
-        OpCode::MultIntImm => int_arith_imm!(regs, code, ctx, op_ip, checked_mul, wrapping_mul, BinOp::Mult),
+        OpCode::AddIntImm => int_arith_imm!(
+            regs,
+            code,
+            ctx,
+            op_ip,
+            checked_add,
+            wrapping_add,
+            BinOp::Add
+        ),
+        OpCode::SubIntImm => int_arith_imm!(
+            regs,
+            code,
+            ctx,
+            op_ip,
+            checked_sub,
+            wrapping_sub,
+            BinOp::Sub
+        ),
+        OpCode::MultIntImm => int_arith_imm!(
+            regs,
+            code,
+            ctx,
+            op_ip,
+            checked_mul,
+            wrapping_mul,
+            BinOp::Mult
+        ),
         OpCode::ModIntImm => {
             let dst = Reg::decode(code);
             let left = Reg::decode(code);
@@ -3552,11 +3602,7 @@ fn lookup_pact_target<'gc>(
             .get(i.0.borrow().struct_id as usize)
             .copied()
             .flatten(),
-        Val::InlineStruct(s) => vt
-            .adts
-            .get(s.struct_id() as usize)
-            .copied()
-            .flatten(),
+        Val::InlineStruct(s) => vt.adts.get(s.struct_id() as usize).copied().flatten(),
         Val::RegionInstance(r) => ctx
             .region_struct_id(*r)
             .and_then(|sid| vt.adts.get(sid as usize).copied().flatten()),
@@ -3637,13 +3683,7 @@ fn locate(
             } else {
                 // Caller frames saved `code.ip` after decoding their call op; stepping back
                 // one byte lands inside the call instruction's loc entry.
-                u32::try_from(
-                    frame
-                        .ip
-                        .saturating_sub(fchunk.offset)
-                        .saturating_sub(1),
-                )
-                .unwrap_or(0)
+                u32::try_from(frame.ip.saturating_sub(fchunk.offset).saturating_sub(1)).unwrap_or(0)
             };
             let floc = fchunk.loc_at(frel);
             let function = chunk_names
@@ -3742,7 +3782,7 @@ pub fn get_index<'gc>(
         // `xs[idxs]` gathers: one read per index, nested lists nesting the result
         (set, idx) if set.is_seq() && idx.is_seq() => {
             if !idx.seq_get(0).is_some_and(|x| x.is_seq()) {
-                return crate::gather(ctx,set,idx);
+                return crate::gather(ctx, set, idx);
             }
             let n = idx.seq_len().unwrap();
             let mut out = Vec::with_capacity(n);
@@ -3772,7 +3812,9 @@ pub fn set_index<'gc>(
         Ok(u)
     }
     match (set, index) {
-        (xs, idx) if xs.is_seq() && idx.is_seq() => return crate::scatter(ctx,xs,idx,value,false),
+        (xs, idx) if xs.is_seq() && idx.is_seq() => {
+            return crate::scatter(ctx, xs, idx, value, false);
+        }
         (Val::Array(a), Val::Int(i)) => {
             let mut v = a.0.try_borrow_mut(&ctx).map_err(|_| RtErr::const_write())?;
             let p = pos(i, v.len())?;
@@ -3832,19 +3874,29 @@ pub fn seq_push<'gc>(ctx: Ctx<'gc>, arr: Val<'gc>, value: Val<'gc>) {
 }
 
 #[doc(hidden)]
-pub fn contains<'gc>(needle: Val<'gc>, haystack: Val<'gc>, condition: bool) -> Val<'gc> {
+pub fn contains<'gc>(needle: Val<'gc>, haystack: Val<'gc>, condition: bool) -> RtResult<Val<'gc>> {
     let c = match haystack {
         Val::Array(a) => a.0.borrow().contains(&needle),
         Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow().contains(needle),
         // r[impl lina.dict.key.in]
         Val::Dict(d) => d.0.borrow().contains(needle),
-        Val::Str(s) => {
-            let Val::Str(n) = needle else { todo!() };
-            s.as_str().contains(n.as_str())
+        Val::Str(s) => match needle {
+            Val::Str(n) => s.as_str().contains(n.as_str()),
+            other => {
+                return Err(RtErr::InvalidArgument(format!(
+                    "`in` on str expects a str needle, got {:?}",
+                    other.capture()
+                )));
+            }
+        },
+        other => {
+            return Err(RtErr::InvalidArgument(format!(
+                "`in` does not support haystack {:?}",
+                other.capture()
+            )));
         }
-        _ => todo!(),
     };
-    Val::Bool(c == condition)
+    Ok(Val::Bool(c == condition))
 }
 
 // Each of these absorbs everything the arm would otherwise do inline on the slow path: the generic
@@ -4631,7 +4683,9 @@ impl Vm {
 
     /// First source line of an item, including a desugared check.
     pub fn item_line(&self, name: &str) -> Option<usize> {
-        let (_, loc) = self.chunks[*self.items.get(name)?].locs.iter()
+        let (_, loc) = self.chunks[*self.items.get(name)?]
+            .locs
+            .iter()
             .find(|(_, loc)| !loc.is_synthetic())?;
         let source = self.sources.get(&loc.file_id)?;
         Some(byte_offset_to_line_col(source.inner(), loc.span().start()).0)
@@ -4657,11 +4711,7 @@ impl Vm {
 
     /// Call a compiled body by [`BodyId`] with [`Inspect`] arguments and return
     /// its result as an [`Inspect`] tree. Keeps the VM reusable after faults.
-    pub fn call_body_inspect(
-        &mut self,
-        body: BodyId,
-        args: &[Inspect],
-    ) -> Result<Inspect, Error> {
+    pub fn call_body_inspect(&mut self, body: BodyId, args: &[Inspect]) -> Result<Inspect, Error> {
         shared::units::install(&self.units);
         self.mem_boundary();
         let Vm {
@@ -4679,8 +4729,7 @@ impl Vm {
             let mut values = Vec::with_capacity(args.len());
             for arg in args {
                 values.push(
-                    crate::machine::inspect_to_val(ctx, arg)
-                        .map_err(|e| miette::miette!("{e}"))?,
+                    crate::machine::inspect_to_val(ctx, arg).map_err(|e| miette::miette!("{e}"))?,
                 );
             }
             let val = inject_call(
@@ -5756,7 +5805,16 @@ impl Vm {
     where
         F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
     {
-        Self::compile_with_inventory(files, |api| { install_lib(api); None }, allowed, debug, true)
+        Self::compile_with_inventory(
+            files,
+            |api| {
+                install_lib(api);
+                None
+            },
+            allowed,
+            debug,
+            true,
+        )
     }
 
     /// Install only the explicit library. Linked host natives must never
@@ -5769,8 +5827,11 @@ impl Vm {
     }
 
     fn compile_with_inventory<F>(
-        files: &[(&str, &str)], install_lib: F, allowed: Option<shared::Fx>,
-        debug: bool, inventory: bool,
+        files: &[(&str, &str)],
+        install_lib: F,
+        allowed: Option<shared::Fx>,
+        debug: bool,
+        inventory: bool,
     ) -> Result<Self, ExecuteError>
     where
         F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>) -> Option<::api::NativeId>,
@@ -5785,7 +5846,10 @@ impl Vm {
         } else {
             vm.arena.mutate(|mc, state| {
                 let mut library = ::api::Library::new();
-                output = install_lib(&mut crate::api::Api { ctx: state.ctx(mc), library: &mut library });
+                output = install_lib(&mut crate::api::Api {
+                    ctx: state.ctx(mc),
+                    library: &mut library,
+                });
                 library.mark_install_span(0, 0);
                 library
             })
@@ -5858,7 +5922,9 @@ impl Vm {
 
     /// What `compile_files_opts` does with a built program, from a kept copy.
     fn load_kept(&mut self, kept: &Kept) {
-        self.fixture::<crate::DispatchLimits>().allowed.set(kept.allowed);
+        self.fixture::<crate::DispatchLimits>()
+            .allowed
+            .set(kept.allowed);
         self.warnings = kept.warnings.clone();
         self.script_fx = kept.script_fx.clone();
         self.script_segments = kept.script_segments.clone();
@@ -6026,7 +6092,13 @@ impl Vm {
             library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
         );
         ir.structured_output = output.map(|native| {
-            (native, sources.iter().map(|(&id, src)| (id, src.inner().clone())).collect())
+            (
+                native,
+                sources
+                    .iter()
+                    .map(|(&id, src)| (id, src.inner().clone()))
+                    .collect(),
+            )
         });
         // Reserve the shipped prefix's unconditional item bodies before any
         // user body can allocate: std body ids are then stable across edits,
@@ -6187,12 +6259,26 @@ pub use crate::val::Captured;
 /// since the last one, to stderr. A no-op when the variable is unset, and
 /// it never reads the clock then (`Instant::now` panics on wasm32).
 pub(crate) fn compile_lap() -> impl FnMut(&str) {
-    let mut last = std::env::var_os("LINA_COMPILE_TIMING").or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING")).map(|_| std::time::Instant::now());
+    let mut last = std::env::var_os("LINA_COMPILE_TIMING")
+        .or_else(|| std::env::var_os("MIMAS_COMPILE_TIMING"))
+        .map(|_| std::time::Instant::now());
     move |step: &str| {
         if let Some(prev) = last {
             let now = std::time::Instant::now();
             eprintln!("COMPILE {step}: {:?}", now - prev);
             last = Some(now);
         }
+    }
+}
+
+#[cfg(test)]
+mod contains_tests {
+    use super::*;
+
+    #[test]
+    fn contains_rejects_unsupported_haystack_without_panicking() {
+        let err = contains(Val::Int(1), Val::Int(2), true)
+            .expect_err("non-collection haystack must return RtErr::InvalidArgument");
+        assert!(matches!(err, RtErr::InvalidArgument(_)));
     }
 }

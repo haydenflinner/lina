@@ -178,7 +178,7 @@ pub(crate) static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec!("mj_set_field", jit::set_field, [P, P, P, P, Ctx, P], U8),
         spec!("mj_push", jit::push, [P, P, P, Ctx, P], U8),
         spec!("mj_insert", jit::insert, [P, P, I32, P, Ctx, P], Void),
-        spec!("mj_contains", jit::contains_op, [P, P, P, P, I8], Void),
+        spec!("mj_contains", jit::contains_op, [P, P, P, P, I8, P], U8),
         spec!("mj_is_instance", jit::is_instance, [P, P, P, I32], Void),
         spec!("mj_new_array", jit::new_array, [P, P, Ctx], Void),
         spec!("mj_new_dict", jit::new_dict, [P, P, Ctx], Void),
@@ -218,6 +218,12 @@ pub(crate) static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             "mj_load_const_str",
             jit::load_const_str,
             [P, P, I32, Ctx, P],
+            Void
+        ),
+        spec!(
+            "mj_load_const_op",
+            jit::load_const_op,
+            [P, P, P, Ctx, P],
             Void
         ),
         spec!("mj_flush", jit::flush, [P, P, P], Void),
@@ -286,6 +292,7 @@ pub(crate) enum H {
     PopReturn,
     BinStr,
     LoadConstStr,
+    LoadConstOp,
     Flush,
     CallBody,
     CallDyn,

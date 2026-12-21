@@ -90,7 +90,7 @@ mod net {
     }
 
     #[test]
-    fn ws_connect_refuses_wss_and_a_dead_port() {
+    fn ws_connect_dials_wss_and_refuses_a_dead_port() {
         let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         // The listener is dropped here, so the port refuses connections.
         let preamble = r#"
@@ -103,7 +103,8 @@ mod net {
             }
         "#;
         let src = format!(
-            r#"connect_err("wss://example.invalid/").contains("wss:// is not supported")
+            r#"connect_err("wss://{dead}/").contains("tcp")
+                && !connect_err("wss://{dead}/").contains("not supported")
                 && connect_err("ws://{dead}/").contains("tcp")
                 && connect_err("http://x/").contains("must start with ws://")"#
         );

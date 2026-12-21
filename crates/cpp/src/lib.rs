@@ -13,9 +13,10 @@
 //! `std::vector`/`string`/`map`/`set`/`stack`/`queue`/`priority_queue`,
 //! `std::pair`/`tuple`, loops (including range-for), `switch`, references
 //! (mutable scalar `T&` params become mimas tuple out-returns), lambdas,
-//! `std::cout`, and the usual `<algorithm>`/`<cmath>` calls. Unsupported
-//! constructs emit a diagnostic and a `// cpp:` comment in the output instead
-//! of failing, so partial programs still run.
+//! `std::cout`, and the usual `<algorithm>`/`<cmath>` calls. [`transpile`]
+//! records unsupported constructs as [`DiagKind::Unsupported`] diagnostics and
+//! `// cpp:` comments for best-effort inspection; [`transpile_strict`] fails
+//! closed with [`Error::Unsupported`] if any unsupported construct is present.
 //!
 //! ```
 //! let out = cpp::transpile("int main() { std::cout << 1 + 2; }").unwrap();
@@ -74,7 +75,25 @@ pub struct Output {
     pub line_map: Vec<(u32, u32)>,
 }
 
-/// Hard failure: the input didn't parse at all.
+impl Output {
+    /// Returns `true` if any [`DiagKind::Unsupported`] diagnostic was recorded.
+    pub fn has_unsupported(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.kind == DiagKind::Unsupported)
+    }
+
+    /// Returns all [`DiagKind::Unsupported`] diagnostics recorded during lowering.
+    pub fn unsupported_diagnostics(&self) -> Vec<&Diag> {
+        self.diagnostics
+            .iter()
+            .filter(|d| d.kind == DiagKind::Unsupported)
+            .collect()
+    }
+}
+
+/// Hard failure: the input didn't parse, or (in [`transpile_strict`]) contained
+/// unsupported C++ constructs.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("C++ parse error at {line}:{col}")]
@@ -84,6 +103,37 @@ pub enum Error {
         /// 1-based column of the first error node.
         col: u32,
     },
+    #[error("unsupported C++ construct(s): {}", format_diags(.diagnostics))]
+    Unsupported {
+        /// Every `DiagKind::Unsupported` diagnostic found in the translation unit.
+        diagnostics: Vec<Diag>,
+    },
+}
+
+fn format_diags(diags: &[Diag]) -> String {
+    diags
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Transpile a C++ source file strictly, failing closed with [`Error::Unsupported`]
+/// if any unsupported C++ construct was encountered instead of returning partial code.
+pub fn transpile_strict(source: &str) -> Result<Output, Error> {
+    let out = transpile(source)?;
+    let unsupported: Vec<Diag> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.kind == DiagKind::Unsupported)
+        .cloned()
+        .collect();
+    if !unsupported.is_empty() {
+        return Err(Error::Unsupported {
+            diagnostics: unsupported,
+        });
+    }
+    Ok(out)
 }
 
 /// Transpile a C++ source file to mimas.
@@ -140,6 +190,29 @@ impl Diag {
             col: p.column as u32 + 1,
             kind,
             message,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transpile_strict_accepts_supported_subset_and_rejects_unsupported() {
+        let ok = transpile_strict("int add(int a, int b) { return a + b; }")
+            .expect("supported subset transpiles cleanly");
+        assert!(!ok.has_unsupported());
+        assert!(ok.source.contains("fn add"));
+
+        let err = transpile_strict("int f(int x) { if (int y = x) { return y; } return 0; }")
+            .expect_err("declaration-in-condition C++ must fail closed in strict mode");
+        match err {
+            Error::Unsupported { diagnostics } => {
+                assert!(!diagnostics.is_empty());
+                assert!(diagnostics.iter().all(|d| d.kind == DiagKind::Unsupported));
+            }
+            other => panic!("expected Error::Unsupported, got {other:?}"),
         }
     }
 }

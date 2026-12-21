@@ -75,6 +75,7 @@ fn build_agent(timeout_ms: Option<i64>) -> Agent {
     Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
+        .allow_non_standard_methods(true)
         .build()
         .into()
 }
@@ -111,38 +112,49 @@ fn exec_request_bytes(
     timeout_ms: Option<i64>,
 ) -> Result<(i64, HashMap<String, String>, Vec<u8>), String> {
     let agent = build_agent(timeout_ms);
-    let upper = method.to_ascii_uppercase();
+    let upper = method.trim().to_ascii_uppercase();
+    if upper.is_empty() {
+        return Err("unsupported HTTP method \"\"".into());
+    }
+    let http_method = ureq::http::Method::from_bytes(upper.as_bytes())
+        .map_err(|_| format!("invalid HTTP method {method:?}"))?;
     let mut parsed_headers = Vec::with_capacity(headers.len());
     for h in headers {
         parsed_headers.push(parse_header(h)?);
     }
-    macro_rules! no_body {
-        ($req:expr, $name:literal) => {{
-            let mut req = $req;
-            for (k, v) in &parsed_headers {
-                req = req.header(*k, *v);
-            }
-            req.call().map_err(|e| format!("http {} {url}: {e}", $name))?
-        }};
+    let mut builder = ureq::http::Request::builder().method(http_method).uri(url);
+    for (k, v) in &parsed_headers {
+        builder = builder.header(*k, *v);
     }
-    macro_rules! with_body {
-        ($req:expr, $name:literal) => {{
-            let mut req = $req;
-            for (k, v) in &parsed_headers {
-                req = req.header(*k, *v);
-            }
-            req.send(body.unwrap_or(b""))
-                .map_err(|e| format!("http {} {url}: {e}", $name))?
-        }};
-    }
-    let mut resp = match upper.as_str() {
-        "GET" => no_body!(agent.get(url), "GET"),
-        "HEAD" => no_body!(agent.head(url), "HEAD"),
-        "DELETE" => no_body!(agent.delete(url), "DELETE"),
-        "POST" => with_body!(agent.post(url), "POST"),
-        "PUT" => with_body!(agent.put(url), "PUT"),
-        "PATCH" => with_body!(agent.patch(url), "PATCH"),
-        other => return Err(format!("unsupported HTTP method {other:?}")),
+    let effective_body = match body {
+        Some(b)
+            if b.is_empty()
+                && matches!(
+                    upper.as_str(),
+                    "GET" | "HEAD" | "DELETE" | "OPTIONS" | "TRACE"
+                ) =>
+        {
+            None
+        }
+        other => other,
+    };
+    let mut resp = match effective_body {
+        Some(b) => {
+            let req = builder
+                .body(b)
+                .map_err(|e| format!("http {upper} {url}: {e}"))?;
+            agent
+                .run(req)
+                .map_err(|e| format!("http {upper} {url}: {e}"))?
+        }
+        None => {
+            let req = builder
+                .body(())
+                .map_err(|e| format!("http {upper} {url}: {e}"))?;
+            agent
+                .run(req)
+                .map_err(|e| format!("http {upper} {url}: {e}"))?
+        }
     };
 
     let status = resp.status().as_u16() as i64;
@@ -180,7 +192,11 @@ pub struct HttpResponse {
 }
 
 fn response(r: (i64, HashMap<String, String>, Vec<u8>)) -> HttpResponse {
-    HttpResponse { status: r.0, headers: r.1, body: ByteBuf(r.2) }
+    HttpResponse {
+        status: r.0,
+        headers: r.1,
+        body: ByteBuf(r.2),
+    }
 }
 
 /// Performs an HTTP GET request and returns the [`HttpResponse`] with the body as raw
@@ -209,7 +225,8 @@ fn get_bytes<'gc>(
         .into()
 }
 
-/// Performs an HTTP request with `method` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`) and
+/// Performs an HTTP request with any valid RFC 9110 / WebDAV `method` (`GET`, `HEAD`,
+/// `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `PROPFIND`, `REPORT`, `MKCOL`, etc.) and
 /// an optional raw `body` (`null` for none), and returns the [`HttpResponse`] with the body as
 /// raw bytes. `headers` and `timeout_ms` (default 30000 ms) are optional. A `HEAD` response has
 /// an empty body; read its `content-length` and `accept-ranges` headers.
@@ -265,9 +282,9 @@ fn post<'gc>(
     exec_request("POST", url, Some(body), headers, timeout_ms).into()
 }
 
-/// Performs an HTTP request with `method` (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`),
-/// `url`, `body`, `"Name: Value"` headers, and optional `timeout_ms` (default 30000 ms),
-/// returning `(status, body)`.
+/// Performs an HTTP request with any valid RFC 9110 / WebDAV `method` (`GET`, `POST`, `PUT`,
+/// `PATCH`, `DELETE`, `HEAD`, `PROPFIND`, `REPORT`, etc.), `url`, `body`, `"Name: Value"`
+/// headers, and optional `timeout_ms` (default 30000 ms), returning `(status, body)`.
 #[native]
 #[effects(net)]
 fn request<'gc>(
@@ -288,7 +305,9 @@ fn get_text<'gc>(url: &str, headers: Vec<&str>, timeout_ms: Option<i64>) -> Rais
         let (status, body) = exec_request("GET", url, None, headers, timeout_ms)?;
         if !(200..300).contains(&status) {
             let preview: String = body.chars().take(160).collect();
-            return Err(format!("http GET {url} returned status {status}: {preview}"));
+            return Err(format!(
+                "http GET {url} returned status {status}: {preview}"
+            ));
         }
         Ok(body)
     };
@@ -344,7 +363,8 @@ impl ServerEntry {
     fn shutdown(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         // Wake the blocking accept so the loop sees the flag.
-        let _ = std::net::TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(500));
+        let _ =
+            std::net::TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(500));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -369,7 +389,12 @@ impl Drop for ServerHubInner {
 pub(crate) struct ServerHub(std::cell::RefCell<ServerHubInner>);
 
 fn content_type(path: &std::path::Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("html" | "htm") => "text/html; charset=utf-8",
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
@@ -399,7 +424,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+            if let (Some(h), Some(l)) = (
+                (b[i + 1] as char).to_digit(16),
+                (b[i + 2] as char).to_digit(16),
+            ) {
                 out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
@@ -449,7 +477,9 @@ fn serve_one(
 ) {
     use std::io::{BufRead, BufReader, Write};
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let Ok(clone) = stream.try_clone() else { return };
+    let Ok(clone) = stream.try_clone() else {
+        return;
+    };
     let mut reader = BufReader::new(clone);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
@@ -478,7 +508,10 @@ fn serve_one(
     }
     if body_len > 0 {
         use std::io::Read;
-        let _ = std::io::copy(&mut reader.by_ref().take(body_len.min(16 << 20) as u64), &mut std::io::sink());
+        let _ = std::io::copy(
+            &mut reader.by_ref().take(body_len.min(16 << 20) as u64),
+            &mut std::io::sink(),
+        );
     }
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -494,7 +527,11 @@ fn serve_one(
         _ => f,
     });
     let (status, ctype, body): (&str, &str, Vec<u8>) = if method != "GET" && !head {
-        ("405 Method Not Allowed", plain, b"method not allowed\n".to_vec())
+        (
+            "405 Method Not Allowed",
+            plain,
+            b"method not allowed\n".to_vec(),
+        )
     } else {
         match chosen.clone() {
             None => ("403 Forbidden", plain, b"forbidden\n".to_vec()),
@@ -505,7 +542,9 @@ fn serve_one(
                     match range.as_deref().map(|r| parse_range(r, total)) {
                         Some(Some(Ok((lo, hi)))) => match read_span(&file, lo, hi - lo + 1, head) {
                             Ok(bytes) => {
-                                extra.push_str(&format!("Content-Range: bytes {lo}-{hi}/{total}\r\n"));
+                                extra.push_str(&format!(
+                                    "Content-Range: bytes {lo}-{hi}/{total}\r\n"
+                                ));
                                 sent_range = Some(format!("bytes={lo}-{hi}"));
                                 ("206 Partial Content", content_type(&file), bytes)
                             }
@@ -540,7 +579,11 @@ fn serve_one(
             method: method.to_string(),
             path,
             range: sent_range,
-            status: status.split(' ').next().and_then(|c| c.parse().ok()).unwrap_or(0),
+            status: status
+                .split(' ')
+                .next()
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0),
             bytes: if head { 0 } else { body.len() as i64 },
         });
     }
@@ -572,7 +615,11 @@ fn parse_range(h: &str, total: u64) -> Option<Result<(u64, u64), ()>> {
         (total.saturating_sub(n), total - 1)
     } else {
         let lo: u64 = a.parse().ok()?;
-        let hi: u64 = if b.is_empty() { u64::MAX } else { b.parse().ok()? };
+        let hi: u64 = if b.is_empty() {
+            u64::MAX
+        } else {
+            b.parse().ok()?
+        };
         if hi < lo {
             return None;
         }
@@ -635,7 +682,8 @@ fn serve_dir<'gc>(
             extra.push_str(&format!("{k}: {v}\r\n"));
         }
         let extra = std::sync::Arc::new(extra);
-        let root = std::fs::canonicalize(dir).map_err(|e| format!("http::serve_dir {dir:?}: {e}"))?;
+        let root =
+            std::fs::canonicalize(dir).map_err(|e| format!("http::serve_dir {dir:?}: {e}"))?;
         if !root.is_dir() {
             return Err(format!("http::serve_dir {dir:?}: not a directory"));
         }
@@ -644,7 +692,9 @@ fn serve_dir<'gc>(
             Some(f) => {
                 let fb = resolve_target(&root, f)
                     .filter(|p| p.is_file())
-                    .ok_or_else(|| format!("http::serve_dir: fallback {f:?} is not a file under {dir:?}"))?;
+                    .ok_or_else(|| {
+                        format!("http::serve_dir: fallback {f:?} is not a file under {dir:?}")
+                    })?;
                 Some(fb)
             }
         };
@@ -653,7 +703,9 @@ fn serve_dir<'gc>(
         let bind = bind_host(&host);
         let listener = std::net::TcpListener::bind((bind.as_str(), want))
             .map_err(|e| format!("http::serve_dir: bind {bind}:{want}: {e}"))?;
-        let addr = listener.local_addr().map_err(|e| format!("http::serve_dir: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("http::serve_dir: {e}"))?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_bg = stop.clone();
         let log: ServedLog = Default::default();
@@ -668,7 +720,9 @@ fn serve_dir<'gc>(
                     let log = log_bg.clone();
                     let extra = extra.clone();
                     let fallback = fallback.clone();
-                    std::thread::spawn(move || serve_one(&root, fallback.as_deref(), stream, log, &extra));
+                    std::thread::spawn(move || {
+                        serve_one(&root, fallback.as_deref(), stream, log, &extra)
+                    });
                 }
             }
         });
@@ -676,8 +730,20 @@ fn serve_dir<'gc>(
         let mut h = hub.0.borrow_mut();
         h.next_id += 1;
         let id = h.next_id;
-        h.servers.insert(id, ServerEntry { log, stop, addr, thread: Some(thread) });
-        Ok(HttpServer { id, port: i64::from(addr.port()), url: local_url(&bind, addr.port()) })
+        h.servers.insert(
+            id,
+            ServerEntry {
+                log,
+                stop,
+                addr,
+                thread: Some(thread),
+            },
+        );
+        Ok(HttpServer {
+            id,
+            port: i64::from(addr.port()),
+            url: local_url(&bind, addr.port()),
+        })
     };
     inner().into()
 }
@@ -718,7 +784,12 @@ fn served<'gc>(ctx: Ctx<'gc>, server: HttpServer, clear: Option<bool>) -> Vec<Se
 #[native]
 #[effects(net)]
 fn stop<'gc>(ctx: Ctx<'gc>, server: HttpServer) -> Raisable<()> {
-    let entry = ctx.fixture::<ServerHub>().0.borrow_mut().servers.remove(&server.id);
+    let entry = ctx
+        .fixture::<ServerHub>()
+        .0
+        .borrow_mut()
+        .servers
+        .remove(&server.id);
     if let Some(mut e) = entry {
         e.shutdown();
     }
@@ -788,7 +859,8 @@ struct ListenerEntry {
 impl ListenerEntry {
     fn shutdown(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = std::net::TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(500));
+        let _ =
+            std::net::TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(500));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -856,7 +928,14 @@ fn read_request(stream: std::net::TcpStream) -> Option<Incoming> {
         return None;
     }
     let read_ms = started.elapsed().as_millis() as i64;
-    Some(Incoming { method, target, headers, body, read_ms, stream })
+    Some(Incoming {
+        method,
+        target,
+        headers,
+        body,
+        read_ms,
+        stream,
+    })
 }
 
 /// Listens for HTTP requests on `host:port` and returns the [`HttpListener`] at once. `port`
@@ -887,7 +966,9 @@ fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>, host: Option<String>) -> Raisab
         let bind = bind_host(&host);
         let listener = std::net::TcpListener::bind((bind.as_str(), want))
             .map_err(|e| format!("http::listen: bind {bind}:{want}: {e}"))?;
-        let addr = listener.local_addr().map_err(|e| format!("http::listen: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("http::listen: {e}"))?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_bg = stop.clone();
         let (tx, rx) = std::sync::mpsc::channel::<Incoming>();
@@ -922,7 +1003,11 @@ fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>, host: Option<String>) -> Raisab
                 thread: Some(thread),
             },
         );
-        Ok(HttpListener { id, port: i64::from(addr.port()), url: local_url(&bind, addr.port()) })
+        Ok(HttpListener {
+            id,
+            port: i64::from(addr.port()),
+            url: local_url(&bind, addr.port()),
+        })
     };
     inner().into()
 }
@@ -931,7 +1016,11 @@ fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>, host: Option<String>) -> Raisab
 /// returns it, or `null` when none came in time or the server is stopped.
 #[native]
 #[effects(net)]
-fn accept<'gc>(ctx: Ctx<'gc>, server: HttpListener, timeout_ms: Option<i64>) -> Option<HttpRequest> {
+fn accept<'gc>(
+    ctx: Ctx<'gc>,
+    server: HttpListener,
+    timeout_ms: Option<i64>,
+) -> Option<HttpRequest> {
     let hub = ctx.fixture::<ListenerHub>();
     let mut h = hub.0.borrow_mut();
     let entry = h.listeners.get_mut(&server.id)?;
@@ -989,7 +1078,12 @@ fn reason_phrase(status: i64) -> &'static str {
 /// when the connection closes. A header in `extra` replaces the default of the same name
 /// (`Cache-Control: no-store`, `Content-Type`); `Content-Length`, `Connection` and
 /// `Transfer-Encoding` stay this server's own.
-fn reply_head(status: i64, ctype: &str, length: Option<usize>, extra: &[(String, String)]) -> String {
+fn reply_head(
+    status: i64,
+    ctype: &str,
+    length: Option<usize>,
+    extra: &[(String, String)],
+) -> String {
     let has = |name: &str| extra.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
     if !has("content-type") {
@@ -1024,11 +1118,21 @@ fn body_bytes<'gc>(body: Val<'gc>, who: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Takes the open connection of an accepted request off its server, with the request's method.
-fn take_pending<'gc>(ctx: Ctx<'gc>, req: &HttpRequest, who: &str) -> Result<(String, std::net::TcpStream), String> {
+fn take_pending<'gc>(
+    ctx: Ctx<'gc>,
+    req: &HttpRequest,
+    who: &str,
+) -> Result<(String, std::net::TcpStream), String> {
     let hub = ctx.fixture::<ListenerHub>();
     let mut h = hub.0.borrow_mut();
-    let entry = h.listeners.get_mut(&req.server).ok_or(format!("{who}: the server is stopped"))?;
-    entry.pending.remove(&req.id).ok_or(format!("{who}: the request was answered already"))
+    let entry = h
+        .listeners
+        .get_mut(&req.server)
+        .ok_or(format!("{who}: the server is stopped"))?;
+    entry
+        .pending
+        .remove(&req.id)
+        .ok_or(format!("{who}: the request was answered already"))
 }
 
 /// Answers a request from [`accept`] with `status` and `body`, then closes the connection.
@@ -1069,9 +1173,13 @@ fn reply<'gc>(
         let (method, mut stream) = take_pending(ctx, &req, "http::reply")?;
         let ctype = content_type.unwrap_or_else(|| "application/json".into());
         let head = reply_head(status, &ctype, Some(bytes.len()), &extra);
-        stream.write_all(head.as_bytes()).map_err(|e| format!("http::reply: {e}"))?;
+        stream
+            .write_all(head.as_bytes())
+            .map_err(|e| format!("http::reply: {e}"))?;
         if method != "HEAD" && status != 204 && status != 304 {
-            stream.write_all(&bytes).map_err(|e| format!("http::reply: {e}"))?;
+            stream
+                .write_all(&bytes)
+                .map_err(|e| format!("http::reply: {e}"))?;
         }
         let _ = stream.flush();
         Ok(())
@@ -1117,7 +1225,8 @@ fn stream<'gc>(
         let (_, mut conn) = take_pending(ctx, &req, "http::stream")?;
         let ctype = content_type.unwrap_or_else(|| "text/event-stream".into());
         let head = reply_head(status, &ctype, None, &extra);
-        conn.write_all(head.as_bytes()).map_err(|e| format!("http::stream: {e}"))?;
+        conn.write_all(head.as_bytes())
+            .map_err(|e| format!("http::stream: {e}"))?;
         let _ = conn.flush();
         // A client that stops reading fails the writer after this long, which ends its thread.
         let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
@@ -1132,7 +1241,10 @@ fn stream<'gc>(
         });
         let hub = ctx.fixture::<ListenerHub>();
         let mut h = hub.0.borrow_mut();
-        let entry = h.listeners.get_mut(&req.server).ok_or("http::stream: the server is stopped")?;
+        let entry = h
+            .listeners
+            .get_mut(&req.server)
+            .ok_or("http::stream: the server is stopped")?;
         entry.streams.insert(req.id, StreamOut { tx });
         Ok(())
     };
@@ -1147,11 +1259,17 @@ fn stream<'gc>(
 #[native]
 #[effects(net)]
 fn send<'gc>(ctx: Ctx<'gc>, req: HttpRequest, chunk: Val<'gc>) -> bool {
-    let Ok(bytes) = body_bytes(chunk, "http::send") else { return false };
+    let Ok(bytes) = body_bytes(chunk, "http::send") else {
+        return false;
+    };
     let hub = ctx.fixture::<ListenerHub>();
     let mut h = hub.0.borrow_mut();
-    let Some(entry) = h.listeners.get_mut(&req.server) else { return false };
-    let Some(out) = entry.streams.get(&req.id) else { return false };
+    let Some(entry) = h.listeners.get_mut(&req.server) else {
+        return false;
+    };
+    let Some(out) = entry.streams.get(&req.id) else {
+        return false;
+    };
     match out.tx.try_send(bytes) {
         Ok(()) => true,
         Err(std::sync::mpsc::TrySendError::Full(_)) => false,
@@ -1179,9 +1297,60 @@ fn finish<'gc>(ctx: Ctx<'gc>, req: HttpRequest) {
 #[native]
 #[effects(net)]
 fn unlisten<'gc>(ctx: Ctx<'gc>, server: HttpListener) -> Raisable<()> {
-    let entry = ctx.fixture::<ListenerHub>().0.borrow_mut().listeners.remove(&server.id);
+    let entry = ctx
+        .fixture::<ListenerHub>()
+        .0
+        .borrow_mut()
+        .listeners
+        .remove(&server.id);
     if let Some(mut e) = entry {
         e.shutdown();
     }
     Raisable::Ok(())
+}
+
+#[cfg(test)]
+mod webdav_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn request_bytes_supports_webdav_propfind_and_report_and_rejects_bad_verb() {
+        assert!(exec_request_bytes("", "http://127.0.0.1:1/", None, &[], Some(500)).is_err());
+        assert!(
+            exec_request_bytes("BAD VERB", "http://127.0.0.1:1/", None, &[], Some(500)).is_err()
+        );
+
+        for verb in ["PROPFIND", "REPORT"] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().unwrap();
+            let expected_verb = verb.to_string();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).expect("read request");
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = raw.lines().next().unwrap_or("");
+                assert!(
+                    first_line.starts_with(&format!("{expected_verb} /cal/")),
+                    "unexpected request line: {first_line:?}"
+                );
+                let resp = "HTTP/1.1 207 Multi-Status\r\nContent-Length: 7\r\nConnection: close\r\n\r\n<ok />\n";
+                stream.write_all(resp.as_bytes()).expect("write response");
+            });
+
+            let url = format!("http://{addr}/cal/");
+            let hdrs = vec![
+                "Depth: 1".to_string(),
+                "Content-Type: application/xml".to_string(),
+            ];
+            let (status, _resp_headers, body) =
+                exec_request_bytes(verb, &url, Some(b"<propfind/>"), &hdrs, Some(5000))
+                    .expect("webdav request succeeds");
+            handle.join().expect("server thread");
+            assert_eq!(status, 207);
+            assert_eq!(body, b"<ok />\n");
+        }
+    }
 }

@@ -349,10 +349,7 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("proved_traps".into(), json!(proved_traps_json));
                 }
-                println!(
-                    "{}",
-                    serde_json::to_string(&val).unwrap_or(base_json)
-                );
+                println!("{}", serde_json::to_string(&val).unwrap_or(base_json));
             }
             return i32::from(error_count > 0);
         }
@@ -602,19 +599,27 @@ fn cpp_dump(path: &std::path::Path, json: bool) -> i32 {
     };
     match cpp::transpile(&source) {
         Ok(out) => {
+            let unsupported_count = out.unsupported_diagnostics().len();
             if json {
                 let diagnostics: Vec<_> = out.diagnostics.iter().map(ToString::to_string).collect();
                 println!(
                     "{}",
-                    json!({"ok":true,"file":file,"source":out.source,"diagnostics":diagnostics})
+                    json!({
+                        "ok": unsupported_count == 0,
+                        "file": file,
+                        "source": out.source,
+                        "diagnostics": diagnostics,
+                        "has_unsupported": unsupported_count > 0,
+                        "unsupported_count": unsupported_count
+                    })
                 );
-                return 0;
+                return if unsupported_count == 0 { 0 } else { 1 };
             }
             for diag in &out.diagnostics {
                 eprintln!("{diag}");
             }
             print!("{}", out.source);
-            0
+            if unsupported_count == 0 { 0 } else { 1 }
         }
         Err(e) => {
             if json {

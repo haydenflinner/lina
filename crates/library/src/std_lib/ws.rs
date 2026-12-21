@@ -1,5 +1,5 @@
-//! `std::ws` — a blocking WebSocket client and server (plain `ws://` only), built on
-//! `tungstenite`.
+//! `std::ws` — a blocking WebSocket client (`ws://` and `wss://` over `rustls`) and
+//! `ws://` server, built on `tungstenite`.
 //!
 //! [`listen`] and [`accept`] are the server half: a background thread takes connections and
 //! runs each opening handshake, and the script takes the finished connections one at a time. An
@@ -18,13 +18,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use macros::{LinaStruct, native};
+use rustls_pki_types::ServerName;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 use vm::{Ctx, api::Api, conversion::Raisable};
@@ -53,10 +54,80 @@ pub struct WsConn {
     pub id: i64,
 }
 
+/// Plain TCP or rustls-wrapped TLS stream backing one [`WsConn`].
+enum WsStream {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl WsStream {
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            WsStream::Plain(s) => s,
+            WsStream::Tls(s) => s.get_ref(),
+        }
+    }
+}
+
+impl Read for WsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            WsStream::Plain(s) => s.read(buf),
+            WsStream::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for WsStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            WsStream::Plain(s) => s.write(buf),
+            WsStream::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.flush(),
+            WsStream::Tls(s) => s.flush(),
+        }
+    }
+}
+
+pub(crate) fn tls_client_config() -> Result<Arc<rustls::ClientConfig>, String> {
+    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let roots =
+                rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("tls protocol config failed: {e}"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            Ok(Arc::new(cfg))
+        })
+        .clone()
+}
+
+pub(crate) fn wrap_tls(
+    host: &str,
+    stream: TcpStream,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
+    let cfg = tls_client_config()?;
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|_| format!("invalid TLS server name {host:?}"))?;
+    let conn = rustls::ClientConnection::new(cfg, server_name)
+        .map_err(|e| format!("tls client init for {host:?}: {e}"))?;
+    Ok(rustls::StreamOwned::new(conn, stream))
+}
+
 #[derive(Default)]
 struct WsHubInner {
     next_id: i64,
-    conns: HashMap<i64, WebSocket<TcpStream>>,
+    conns: HashMap<i64, WebSocket<WsStream>>,
     listeners: HashMap<i64, ListenerEntry>,
 }
 
@@ -71,14 +142,16 @@ impl Drop for WsHubInner {
 #[derive(Default)]
 pub(crate) struct WsHub(RefCell<WsHubInner>);
 
-/// `ws://host:port/path` → (`host`, `port`). `wss://` is refused: this client has no TLS.
-fn host_port(url: &str) -> Result<(String, u16), String> {
-    let rest = if let Some(r) = url.strip_prefix("ws://") {
-        r
-    } else if url.starts_with("wss://") {
-        return Err(format!("ws::connect {url:?}: wss:// is not supported (no TLS)"));
+/// `ws://host:port/path` or `wss://host:port/path` → (`host`, `port`, `use_tls`).
+fn host_port(url: &str) -> Result<(String, u16, bool), String> {
+    let (rest, default_port, use_tls) = if let Some(r) = url.strip_prefix("ws://") {
+        (r, 80u16, false)
+    } else if let Some(r) = url.strip_prefix("wss://") {
+        (r, 443u16, true)
     } else {
-        return Err(format!("ws::connect {url:?}: the url must start with ws://"));
+        return Err(format!(
+            "ws::connect {url:?}: the url must start with ws:// or wss://"
+        ));
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let (host, port) = match authority.rsplit_once(':') {
@@ -86,14 +159,23 @@ fn host_port(url: &str) -> Result<(String, u16), String> {
             let port = p
                 .parse::<u16>()
                 .map_err(|_| format!("ws::connect {url:?}: bad port {p:?}"))?;
-            (h.trim_start_matches('[').trim_end_matches(']').to_string(), port)
+            (
+                h.trim_start_matches('[').trim_end_matches(']').to_string(),
+                port,
+            )
         }
-        _ => (authority.to_string(), 80),
+        _ => (
+            authority
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string(),
+            default_port,
+        ),
     };
     if host.is_empty() {
         return Err(format!("ws::connect {url:?}: no host"));
     }
-    Ok((host, port))
+    Ok((host, port, use_tls))
 }
 
 fn config() -> WebSocketConfig {
@@ -104,9 +186,10 @@ fn config() -> WebSocketConfig {
     c
 }
 
-/// Opens a WebSocket connection to `url` (`ws://host:port/path`) and returns its handle. The TCP
-/// connect and the opening handshake each wait at most `timeout_ms` (default `5000` ms). Raises
-/// if the peer cannot be reached or refuses the handshake.
+/// Opens a WebSocket connection to `url` (`ws://host:port/path` or `wss://host:port/path`)
+/// and returns its handle. The TCP connect, TLS handshake (for `wss://`), and WebSocket
+/// opening handshake each wait at most `timeout_ms` (default `5000` ms). Raises if the peer
+/// cannot be reached, fails TLS verification, or refuses the handshake.
 ///
 /// ```lina
 /// use std::ws;
@@ -121,7 +204,7 @@ fn config() -> WebSocketConfig {
 fn connect<'gc>(ctx: Ctx<'gc>, url: &str, timeout_ms: Option<i64>) -> Raisable<WsConn> {
     let inner = || -> Result<WsConn, String> {
         let timeout = Duration::from_millis(timeout_ms.unwrap_or(5000).max(1) as u64);
-        let (host, port) = host_port(url)?;
+        let (host, port, use_tls) = host_port(url)?;
         let addrs = (host.as_str(), port)
             .to_socket_addrs()
             .map_err(|e| format!("ws::connect {url:?}: resolve {host}: {e}"))?;
@@ -142,10 +225,18 @@ fn connect<'gc>(ctx: Ctx<'gc>, url: &str, timeout_ms: Option<i64>) -> Raisable<W
             .set_read_timeout(Some(timeout))
             .and_then(|_| stream.set_write_timeout(Some(timeout)))
             .map_err(|e| format!("ws::connect {url:?}: set timeout: {e}"))?;
-        let (socket, _resp) = tungstenite::client::client_with_config(url, stream, Some(config()))
-            .map_err(|e| format!("ws::connect {url:?}: handshake: {e}"))?;
+        let ws_stream = if use_tls {
+            WsStream::Tls(Box::new(
+                wrap_tls(&host, stream).map_err(|e| format!("ws::connect {url:?}: {e}"))?,
+            ))
+        } else {
+            WsStream::Plain(stream)
+        };
+        let (socket, _resp) =
+            tungstenite::client::client_with_config(url, ws_stream, Some(config()))
+                .map_err(|e| format!("ws::connect {url:?}: handshake: {e}"))?;
         // Writes block until done; reads get a per-call deadline in `recv`.
-        let _ = socket.get_ref().set_write_timeout(None);
+        let _ = socket.get_ref().tcp().set_write_timeout(None);
         let hub = ctx.fixture::<WsHub>();
         let mut h = hub.0.borrow_mut();
         h.next_id += 1;
@@ -159,7 +250,7 @@ fn connect<'gc>(ctx: Ctx<'gc>, url: &str, timeout_ms: Option<i64>) -> Raisable<W
 fn with_conn<'gc, T>(
     ctx: Ctx<'gc>,
     conn: WsConn,
-    f: impl FnOnce(&mut WebSocket<TcpStream>) -> Result<T, String>,
+    f: impl FnOnce(&mut WebSocket<WsStream>) -> Result<T, String>,
 ) -> Result<T, String> {
     let hub = ctx.fixture::<WsHub>();
     let mut h = hub.0.borrow_mut();
@@ -172,7 +263,8 @@ fn with_conn<'gc, T>(
 
 fn send_message<'gc>(ctx: Ctx<'gc>, conn: WsConn, msg: Message) -> Result<(), String> {
     with_conn(ctx, conn, |s| {
-        s.send(msg).map_err(|e| format!("ws::send on connection {}: {e}", conn.id))
+        s.send(msg)
+            .map_err(|e| format!("ws::send on connection {}: {e}", conn.id))
     })
 }
 
@@ -203,7 +295,8 @@ fn send_binary<'gc>(ctx: Ctx<'gc>, conn: WsConn, b64: &str) -> Raisable<()> {
 #[effects(net)]
 fn recv<'gc>(ctx: Ctx<'gc>, conn: WsConn, timeout_ms: Option<i64>) -> Raisable<Option<String>> {
     let inner = || -> Result<Option<String>, String> {
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms.unwrap_or(30000).max(0) as u64);
+        let deadline =
+            Instant::now() + Duration::from_millis(timeout_ms.unwrap_or(30000).max(0) as u64);
         let hub = ctx.fixture::<WsHub>();
         let mut h = hub.0.borrow_mut();
         let socket = h
@@ -217,6 +310,7 @@ fn recv<'gc>(ctx: Ctx<'gc>, conn: WsConn, timeout_ms: Option<i64>) -> Raisable<O
             }
             socket
                 .get_ref()
+                .tcp()
                 .set_read_timeout(Some(left.max(Duration::from_millis(1))))
                 .map_err(|e| format!("ws::recv: set timeout: {e}"))?;
             match socket.read() {
@@ -229,8 +323,13 @@ fn recv<'gc>(ctx: Ctx<'gc>, conn: WsConn, timeout_ms: Option<i64>) -> Raisable<O
                     // Flush the close reply, then release the handle.
                     let _ = socket.flush();
                     h.conns.remove(&conn.id);
-                    let why = frame.map(|f| format!(" ({} {})", f.code, f.reason)).unwrap_or_default();
-                    return Err(format!("ws::recv: connection {} closed by peer{why}", conn.id));
+                    let why = frame
+                        .map(|f| format!(" ({} {})", f.code, f.reason))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "ws::recv: connection {} closed by peer{why}",
+                        conn.id
+                    ));
                 }
                 Err(tungstenite::Error::Io(e))
                     if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
@@ -255,7 +354,10 @@ fn close<'gc>(ctx: Ctx<'gc>, conn: WsConn) -> Raisable<()> {
     let hub = ctx.fixture::<WsHub>();
     let mut h = hub.0.borrow_mut();
     if let Some(mut socket) = h.conns.remove(&conn.id) {
-        let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(200)));
+        let _ = socket
+            .get_ref()
+            .tcp()
+            .set_read_timeout(Some(Duration::from_millis(200)));
         let _ = socket.close(None);
         // Read until the peer echoes the close (or the short timeout ends it).
         for _ in 0..16 {
@@ -272,7 +374,11 @@ fn close<'gc>(ctx: Ctx<'gc>, conn: WsConn) -> Raisable<()> {
 #[native]
 #[effects(net)]
 fn is_open<'gc>(ctx: Ctx<'gc>, conn: WsConn) -> bool {
-    ctx.fixture::<WsHub>().0.borrow().conns.contains_key(&conn.id)
+    ctx.fixture::<WsHub>()
+        .0
+        .borrow()
+        .conns
+        .contains_key(&conn.id)
 }
 
 // ── listen / accept: the server half ─────────────────────────────────────────
@@ -300,7 +406,7 @@ pub struct WsPeer {
 }
 
 struct Handshaken {
-    socket: WebSocket<TcpStream>,
+    socket: WebSocket<WsStream>,
     target: String,
     headers: HashMap<String, String>,
 }
@@ -335,14 +441,23 @@ fn handshake(stream: TcpStream) -> Option<Handshaken> {
                     resp: tungstenite::handshake::server::Response| {
         target = req.uri().to_string();
         for (k, v) in req.headers() {
-            headers.insert(k.as_str().to_ascii_lowercase(), String::from_utf8_lossy(v.as_bytes()).into_owned());
+            headers.insert(
+                k.as_str().to_ascii_lowercase(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            );
         }
         Ok(resp)
     };
-    let socket = tungstenite::accept_hdr_with_config(stream, callback, Some(config())).ok()?;
+    let socket =
+        tungstenite::accept_hdr_with_config(WsStream::Plain(stream), callback, Some(config()))
+            .ok()?;
     // Writes block until done; reads get a per-call deadline in `recv`.
-    let _ = socket.get_ref().set_write_timeout(None);
-    Some(Handshaken { socket, target, headers })
+    let _ = socket.get_ref().tcp().set_write_timeout(None);
+    Some(Handshaken {
+        socket,
+        target,
+        headers,
+    })
 }
 
 fn ws_url(host: &str, port: u16) -> String {
@@ -386,7 +501,9 @@ fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>, host: Option<String>) -> Raisab
         };
         let listener = std::net::TcpListener::bind((bind.as_str(), want))
             .map_err(|e| format!("ws::listen: bind {bind}:{want}: {e}"))?;
-        let addr = listener.local_addr().map_err(|e| format!("ws::listen: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("ws::listen: {e}"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
         let (tx, rx) = mpsc::channel::<Handshaken>();
@@ -409,8 +526,20 @@ fn listen<'gc>(ctx: Ctx<'gc>, port: Option<i64>, host: Option<String>) -> Raisab
         let mut h = hub.0.borrow_mut();
         h.next_id += 1;
         let id = h.next_id;
-        h.listeners.insert(id, ListenerEntry { rx, stop, addr, thread: Some(thread) });
-        Ok(WsListener { id, port: i64::from(addr.port()), url: ws_url(&bind, addr.port()) })
+        h.listeners.insert(
+            id,
+            ListenerEntry {
+                rx,
+                stop,
+                addr,
+                thread: Some(thread),
+            },
+        );
+        Ok(WsListener {
+            id,
+            port: i64::from(addr.port()),
+            url: ws_url(&bind, addr.port()),
+        })
     };
     inner().into()
 }
@@ -434,7 +563,12 @@ fn accept<'gc>(ctx: Ctx<'gc>, server: WsListener, timeout_ms: Option<i64>) -> Op
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (got.target, String::new()),
     };
-    Some(WsPeer { conn: WsConn { id }, path, query, headers: got.headers })
+    Some(WsPeer {
+        conn: WsConn { id },
+        path,
+        query,
+        headers: got.headers,
+    })
 }
 
 /// Stops a [`listen`] server: it stops taking connections and drops the handshaken ones not yet
@@ -442,9 +576,43 @@ fn accept<'gc>(ctx: Ctx<'gc>, server: WsListener, timeout_ms: Option<i64>) -> Op
 #[native]
 #[effects(net)]
 fn unlisten<'gc>(ctx: Ctx<'gc>, server: WsListener) -> Raisable<()> {
-    let entry = ctx.fixture::<WsHub>().0.borrow_mut().listeners.remove(&server.id);
+    let entry = ctx
+        .fixture::<WsHub>()
+        .0
+        .borrow_mut()
+        .listeners
+        .remove(&server.id);
     if let Some(mut e) = entry {
         e.shutdown();
     }
     Raisable::Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_port_parses_ws_and_wss_with_default_and_explicit_ports() {
+        assert_eq!(
+            host_port("ws://example.com/feed").unwrap(),
+            ("example.com".to_string(), 80, false)
+        );
+        assert_eq!(
+            host_port("wss://example.com/feed").unwrap(),
+            ("example.com".to_string(), 443, true)
+        );
+        assert_eq!(
+            host_port("wss://[::1]:8443/chat?room=1").unwrap(),
+            ("::1".to_string(), 8443, true)
+        );
+        assert!(host_port("https://example.com").is_err());
+        assert!(host_port("wss:///no-host").is_err());
+    }
+
+    #[test]
+    fn tls_client_config_initializes_with_webpki_roots() {
+        let cfg = tls_client_config().expect("rustls ClientConfig builds cleanly");
+        assert!(Arc::strong_count(&cfg) >= 1);
+    }
 }

@@ -8,9 +8,9 @@ use crate::{
 use api::NativeId;
 use parse::{
     Absolve, Access, AccessKind, Block, Break, Call, Catch, Closure, Coalescence, Collect,
-    Continue, Equality, Evaluation, Expr, ExprKind, FString, FStringPart, For, Grouping, Ident,
-    If, In, Literal, Logical, Loop, Match, MatchCase, NodeId, Propagate, Raise, Range, Return,
-    Stmt, StmtKind, Unary, Unwrap, While,
+    Continue, Equality, Evaluation, Expr, ExprKind, FString, FStringPart, For, Grouping, Ident, If,
+    In, Literal, Logical, Loop, Match, MatchCase, NodeId, Propagate, Raise, Range, Return, Stmt,
+    StmtKind, Unary, Unwrap, While,
     components::{Binding, Pat, PatKind},
 };
 use shared::{Located, PactId, ParamId};
@@ -188,8 +188,10 @@ impl Ir {
                     // (`__law_impl_…`), so nothing calls it and it needs no body
                     parse::ItemKind::Function(f) if is_generic_law(&f.name.lexeme) => {}
                     parse::ItemKind::Function(f) => {
-                        if item.attrs().is_empty() && f.ensures.is_empty()
-                            && f.role == parse::FnRole::Fn && fresh_result(&f.body)
+                        if item.attrs().is_empty()
+                            && f.ensures.is_empty()
+                            && f.role == parse::FnRole::Fn
+                            && fresh_result(&f.body)
                         {
                             let dec = ir.node_dec(item.id());
                             ir.fresh_results.insert(dec);
@@ -556,7 +558,17 @@ impl Ir {
                 }
                 Some(())
             }
-            _ => todo!(),
+            PatKind::NullBind(inner) => ir.pattern(inner, value),
+            PatKind::TupleVariant(_, _)
+            | PatKind::Variant(_)
+            | PatKind::Or(_)
+            | PatKind::Literal(_)
+            | PatKind::Poison(_) => {
+                unreachable!(
+                    "refutable or poison pattern {:?} cannot reach irrefutable binding lowering; rejected by solver",
+                    pat.kind()
+                )
+            }
         })
     }
 
@@ -624,7 +636,9 @@ fn emit_union_field_access(
 impl Emit for Access {
     fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         match self {
-            Access::Identity { right: _ } => todo!(),
+            Access::Identity { right: _ } => {
+                unreachable!("Access::Identity is never produced by the parser")
+            }
             Access::Dot { left, right, kind } => {
                 // associated-const access: solver resolved this to a Constant dec.
                 // emit the receiver for side effects, then load the folded value.
@@ -747,8 +761,9 @@ fn allocates_array(expr: &Expr) -> bool {
         ExprKind::Literal(Literal::Array(_)) => true,
         ExprKind::For(f) => loop_collects(&f.body),
         ExprKind::Block(b) => b.yielded_expr.as_ref().is_some_and(allocates_array),
-        ExprKind::If(i) => allocates_array(&i.main_body)
-            && i.else_expr.as_ref().is_some_and(allocates_array),
+        ExprKind::If(i) => {
+            allocates_array(&i.main_body) && i.else_expr.as_ref().is_some_and(allocates_array)
+        }
         _ => false,
     }
 }
@@ -756,8 +771,12 @@ fn allocates_array(expr: &Expr) -> bool {
 // A producer can certify ownership only if every successful exit returns
 // the allocation itself. An early return can hand a caller its own input.
 fn fresh_result(body: &Expr) -> bool {
-    let ExprKind::Block(block) = body.kind() else { return false };
-    if !block.yielded_expr.as_ref().is_some_and(allocates_array) { return false }
+    let ExprKind::Block(block) = body.kind() else {
+        return false;
+    };
+    if !block.yielded_expr.as_ref().is_some_and(allocates_array) {
+        return false;
+    }
     struct EarlyExit(bool);
     impl parse::Visitor for EarlyExit {
         fn expr(&mut self, e: &Expr) {
@@ -775,12 +794,17 @@ fn fresh_result(body: &Expr) -> bool {
 // writes, including in the callback. Never move an outer allocation
 // across a control-flow edge or into a delayed computation.
 fn final_arrays(block: &Block, ir: &mut Ir) {
-    if ir.test_bodies.contains(&ir.current_body) || ir.active_ensures.is_some() { return }
+    if ir.test_bodies.contains(&ir.current_body) || ir.active_ensures.is_some() {
+        return;
+    }
     for (i, stmt) in block.body.iter().enumerate() {
-        let StmtKind::Let(binding) = stmt.kind() else { continue };
+        let StmtKind::Let(binding) = stmt.kind() else {
+            continue;
+        };
         let (_, pipeline) = peel_stream_chain(ir, &binding.right);
         let fresh = allocates_array(&binding.right)
-            || (!pipeline.is_empty() && pipeline.iter().all(|s| matches!(s, StreamStageAst::Map(_))))
+            || (!pipeline.is_empty()
+                && pipeline.iter().all(|s| matches!(s, StreamStageAst::Map(_))))
             || matches!(ir.resolutions.rewrites.get(&binding.right.id()).map(Expr::kind),
                 Some(ExprKind::Call(c)) if c.left.as_ident().is_some_and(|n|
                     matches!(n.lexeme.as_str(), "__axis_into" | "__axis_collect")))
@@ -788,19 +812,33 @@ fn final_arrays(block: &Block, ir: &mut Ir) {
                 if c.left.as_ident().is_some() && !ir.resolutions.rewrites.contains_key(&binding.right.id())
                 && ir.try_node_dec(c.left.id()).is_some_and(|d| ir.fresh_results.contains(&d)));
         if !fresh
-            || binding.else_branch.is_some() || !matches!(binding.left.kind(), PatKind::Ident(_)) { continue }
-        let Some(dec) = ir.try_node_dec(binding.left.id()) else { continue };
+            || binding.else_branch.is_some()
+            || !matches!(binding.left.kind(), PatKind::Ident(_))
+        {
+            continue;
+        }
+        let Some(dec) = ir.try_node_dec(binding.left.id()) else {
+            continue;
+        };
         // Search for the first reference by declaration, including references
         // in closures. A reference inside a branch or loop ends the proof.
-        let j = block.body[i+1..].iter()
+        let j = block.body[i + 1..]
+            .iter()
             .position(|s| dec_used_in_tail(ir, dec, std::slice::from_ref(s), None))
             .map_or(block.body.len(), |offset| i + 1 + offset);
         let next = match block.body.get(j).map(|s| s.kind()) {
             Some(StmtKind::Let(next)) if next.else_branch.is_none() => &next.right,
-            None => match &block.yielded_expr { Some(v) => v, None => continue },
+            None => match &block.yielded_expr {
+                Some(v) => v,
+                None => continue,
+            },
             _ => continue,
         };
-        if j < block.body.len() && dec_used_in_tail(ir, dec, &block.body[j+1..], block.yielded_expr.as_ref()) { continue }
+        if j < block.body.len()
+            && dec_used_in_tail(ir, dec, &block.body[j + 1..], block.yielded_expr.as_ref())
+        {
+            continue;
+        }
         if let Some(rewrite) = ir.resolutions.rewrites.get(&next.id())
             && let ExprKind::Call(c) = rewrite.kind()
             && c.left.as_ident().is_some_and(|n| n.lexeme == "__axis_into")
@@ -812,18 +850,34 @@ fn final_arrays(block: &Block, ir: &mut Ir) {
             struct Count<'a>(&'a Ir, DecId, usize);
             impl parse::Visitor for Count<'_> {
                 fn expr(&mut self, e: &Expr) {
-                    if self.0.try_node_dec(e.id()) == Some(self.1) { self.2 += 1 }
+                    if self.0.try_node_dec(e.id()) == Some(self.1) {
+                        self.2 += 1
+                    }
                 }
             }
-            let mut count = Count(ir,dec,0);
-            parse::walk_expr(next,&mut count);
-            if count.2 == 1 { ir.final_arrays.insert(flag.value.id()); }
+            let mut count = Count(ir, dec, 0);
+            parse::walk_expr(next, &mut count);
+            if count.2 == 1 {
+                ir.final_arrays.insert(flag.value.id());
+            }
             continue;
         }
-        let (StreamSource::Array(source), stages) = peel_stream_chain(ir, next) else { continue };
-        if stages.is_empty() || !stages.iter().all(|s| matches!(s, StreamStageAst::Map(_)))
-            || source.as_ident().is_none() || ir.try_node_dec(source.id()) != Some(dec) { continue }
-        if stages.iter().any(|s| matches!(s, StreamStageAst::Map(f) if dec_used_in_tail(ir, dec, &[], Some(f)))) { continue }
+        let (StreamSource::Array(source), stages) = peel_stream_chain(ir, next) else {
+            continue;
+        };
+        if stages.is_empty()
+            || !stages.iter().all(|s| matches!(s, StreamStageAst::Map(_)))
+            || source.as_ident().is_none()
+            || ir.try_node_dec(source.id()) != Some(dec)
+        {
+            continue;
+        }
+        if stages
+            .iter()
+            .any(|s| matches!(s, StreamStageAst::Map(f) if dec_used_in_tail(ir, dec, &[], Some(f))))
+        {
+            continue;
+        }
         ir.final_arrays.insert(source.id());
     }
 }
@@ -1051,7 +1105,9 @@ impl Emit for Call {
                         ir.current().call_native(nid, vec![])
                     }
                 }
-                api::Intrinsic::CliParse(_) | api::Intrinsic::CliArgs | api::Intrinsic::CliDescribe => {
+                api::Intrinsic::CliParse(_)
+                | api::Intrinsic::CliArgs
+                | api::Intrinsic::CliDescribe => {
                     crate::ir::cli_shape::emit(ir, intrinsic, nid, args, call, call_id)
                 }
                 api::Intrinsic::JsonDecode => {
@@ -1446,17 +1502,14 @@ impl Emit for Call {
             // `self` inside a default body counts too: one implementer, decided at runtime
             // a bounded type param (`x: T` under `<T: Draw>`) dispatches the same way:
             // its bounds are the pacts to search r[impl lina.generic.bound]
-            let pact_pids = ir
-                .resolutions
-                .node_ty(&left.id())
-                .and_then(|ty| match ty {
+            let pact_pids = ir.resolutions.node_ty(&left.id()).and_then(|ty| match ty {
+                Ty::Param(pid) => ir.resolutions.param_bounds.get(pid).cloned(),
+                Ty::App(head, _) => match head.as_ref() {
                     Ty::Param(pid) => ir.resolutions.param_bounds.get(pid).cloned(),
-                    Ty::App(head, _) => match head.as_ref() {
-                        Ty::Param(pid) => ir.resolutions.param_bounds.get(pid).cloned(),
-                        other => other.as_pacts(),
-                    },
                     other => other.as_pacts(),
-                });
+                },
+                other => other.as_pacts(),
+            });
             if let Some(pids) = pact_pids {
                 let ident = right.as_ident().expect("method name is an ident");
                 // the solver noted the member it chose — an overload's key
@@ -1507,7 +1560,8 @@ impl Emit for Call {
 
                 let do_call = |ir: &mut Ir, receiver: InstId| -> Option<InstId> {
                     let receiver = takes_self.then_some(receiver);
-                    let mut args = fill_call_args(ir, &fn_ty, &defaults, &self.arguments, receiver)?;
+                    let mut args =
+                        fill_call_args(ir, &fn_ty, &defaults, &self.arguments, receiver)?;
                     super::ecs_shape::attach(ir, dec, self, &mut args);
                     Some(match (native_id, body) {
                         (Some(nid), _) => match ir.intrinsics.get(&nid) {
@@ -1580,8 +1634,7 @@ impl Emit for Call {
 
         if let Some(StaticCallee::Body(_)) = static_callee
             && let Some(dec) = callee_dec
-            && let Some(fused) =
-                try_emit_fused_rec_combinator(ir, id, dec, &fn_ty, &self.arguments)
+            && let Some(fused) = try_emit_fused_rec_combinator(ir, id, dec, &fn_ty, &self.arguments)
         {
             return fused;
         }
@@ -1863,7 +1916,8 @@ impl Lower for Expr {
         if let Some(rewritten) = ir.resolutions.rewrites.get(&id).cloned() {
             return rewritten.lower(ir);
         }
-        if matches!(self.kind(), ExprKind::Literal(Literal::False)) && ir.final_arrays.contains(&id) {
+        if matches!(self.kind(), ExprKind::Literal(Literal::False)) && ir.final_arrays.contains(&id)
+        {
             return Some(ir.current().constant(Constant::Bool(true)));
         }
         let out = ir.with_loc(self.location(), |ir| match self.kind() {
@@ -2030,10 +2084,7 @@ impl Emit for For {
     fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let collection = loop_collects(&self.body).then(|| ir.current().new_array());
         // r[impl lina.generator.for]
-        if matches!(
-            ir.resolutions.node_ty(&self.iterator.id()),
-            Some(Ty::Fn(_))
-        ) {
+        if matches!(ir.resolutions.node_ty(&self.iterator.id()), Some(Ty::Fn(_))) {
             let generator = self.iterator.lower(ir)?;
             let header = ir.push_block("generator_next");
             let body = ir.push_block("generator_body");
@@ -2167,8 +2218,7 @@ impl Emit for For {
         let cleanup_depth = ir.current_body().cleanup_scopes.len();
         let region_depth = ir.current_body().region_depth;
         ir.loop_stack_mut().push(
-            LoopCtx::new(latch, exit, collection, cleanup_depth)
-                .with_region_depth(region_depth),
+            LoopCtx::new(latch, exit, collection, cleanup_depth).with_region_depth(region_depth),
         );
         self.body.lower(ir).map(|_| ir.current().jump(latch));
         let LoopCtx {
@@ -2870,11 +2920,13 @@ fn emit_match_dispatch(
             && let Some(Ty::Adt(adt, _)) = ir.resolutions.node_ty(&m.identity.id())
         {
             let tags = &ir.resolutions.adts[*adt].dispatch_ids;
-            exhaustive = !tags.is_empty() && tags.iter().all(|tag| {
-                (tag.index() as u32).checked_sub(base)
-                    .and_then(|i| table.get(i as usize))
-                    .is_some_and(|&target| target != fallthrough)
-            });
+            exhaustive = !tags.is_empty()
+                && tags.iter().all(|tag| {
+                    (tag.index() as u32)
+                        .checked_sub(base)
+                        .and_then(|i| table.get(i as usize))
+                        .is_some_and(|&target| target != fallthrough)
+                });
         }
         ir.current().switch(scrut_val, base, table, default);
     } else {
@@ -2890,7 +2942,11 @@ fn emit_match_dispatch(
             // the switch already proved the tag -- just bind the variant's fields.
             ir.current().bind_pattern(case.pat(), scrut_val);
             true
-        } else if ir.current().test_pattern(case.pat(), scrut_val, next_block).is_some() {
+        } else if ir
+            .current()
+            .test_pattern(case.pat(), scrut_val, next_block)
+            .is_some()
+        {
             if let Some(guard) = case.guard() {
                 if let Some(guard_val) = guard.lower(ir) {
                     ir.current().jump_if_false(guard_val, next_block);
@@ -3040,10 +3096,7 @@ impl Emit for Propagate {
             .get(&id)
             .cloned()
             .expect("the checker decides every `?`");
-        let raised = matches!(
-            ir.resolutions.node_ty(&self.expr.id()),
-            Some(Ty::Result(_))
-        );
+        let raised = matches!(ir.resolutions.node_ty(&self.expr.id()), Some(Ty::Result(_)));
 
         let fail_block = ir.push_block("propagate_fail");
         let ok_block = ir.push_block("propagate_ok");
@@ -3168,10 +3221,8 @@ impl Emit for Catch {
             let mut try_ctx = ir.current_body_mut().try_stack.pop().unwrap();
 
             if let Some(val) = body_val {
-                let body_is_result = matches!(
-                    ir.resolutions.node_ty(&self.body.id()),
-                    Some(Ty::Result(_))
-                );
+                let body_is_result =
+                    matches!(ir.resolutions.node_ty(&self.body.id()), Some(Ty::Result(_)));
                 if body_is_result {
                     let ok_block = ir.push_block("try_ok");
                     let err_block = ir.push_block("try_err");
@@ -3596,7 +3647,9 @@ fn emit_array_walk(
 
 /// `MIMAS_FUSE=0` disables array pipeline and `tail_recurse` IR fusion for A/B benchmarking.
 fn fusion_enabled() -> bool {
-    std::env::var("LINA_FUSE").or_else(|_| std::env::var("MIMAS_FUSE")).map_or(true, |v| v != "0")
+    std::env::var("LINA_FUSE")
+        .or_else(|_| std::env::var("MIMAS_FUSE"))
+        .map_or(true, |v| v != "0")
 }
 
 /// True when `cl` can be inlined directly into the enclosing `Body` without
@@ -3906,10 +3959,7 @@ fn peel_stream_chain<'a>(
             }
             None if right.as_ident().is_some_and(|i| i.lexeme == "zip")
                 && call.arguments.len() == 1
-                && matches!(
-                    ir.resolutions.node_ty(&left.id()),
-                    Some(Ty::Array(_, _))
-                )
+                && matches!(ir.resolutions.node_ty(&left.id()), Some(Ty::Array(_, _)))
                 && matches!(
                     ir.resolutions.node_ty(&call.arguments[0].value.id()),
                     Some(Ty::Array(_, _))
@@ -4278,12 +4328,9 @@ fn try_emit_fused_pipeline(
         };
         arg_exprs[slot] = Some(&arg.value);
     }
-    let consumer_inlinable = arg_exprs
-        .get(cb_abs_slot)
-        .and_then(|o| *o)
-        .is_some_and(|e| {
-            matches!(e.kind(), ExprKind::Closure(cl) if can_inline_closure(ir, cl, cb_arity))
-        });
+    let consumer_inlinable = arg_exprs.get(cb_abs_slot).and_then(|o| *o).is_some_and(
+        |e| matches!(e.kind(), ExprKind::Closure(cl) if can_inline_closure(ir, cl, cb_arity)),
+    );
 
     if ast_stages.is_empty() && matches!(source, StreamSource::Array(_)) && !consumer_inlinable {
         return None;
@@ -4293,7 +4340,9 @@ fn try_emit_fused_pipeline(
     // A literal creates a fresh buffer that cannot escape before the map.
     // Only a chain of one-to-one stages can overwrite its input lane.
     let reuse = matches!(consumer, api::Intrinsic::Map)
-        && ast_stages.iter().all(|s| matches!(s, StreamStageAst::Map(_)))
+        && ast_stages
+            .iter()
+            .all(|s| matches!(s, StreamStageAst::Map(_)))
         && matches!(&source, StreamSource::Array(e)
             if (matches!(e.kind(), ExprKind::Literal(Literal::Array(_))) || ir.final_arrays.contains(&e.id()))
             && matches!(ir.resolutions.node_ty(&e.id()), Some(Ty::Array(t, _))
@@ -4416,15 +4465,19 @@ fn try_emit_fused_pipeline(
             LoweredSource::Zip(a, b) => emit_zip_walk(ir, a, b, |ir, pair, latch| {
                 emit_stream_stages(&stages, ir, pair, latch, consume);
             }),
-            LoweredSource::Unfold(seed, step) => emit_unfold_walk(ir, seed, step, |ir, elem, latch| {
-                emit_stream_stages(&stages, ir, elem, latch, consume);
-            }),
+            LoweredSource::Unfold(seed, step) => {
+                emit_unfold_walk(ir, seed, step, |ir, elem, latch| {
+                    emit_stream_stages(&stages, ir, elem, latch, consume);
+                })
+            }
         }
     };
 
     let result = match consumer {
         api::Intrinsic::Map if reuse => {
-            let LoweredSource::Array(out) = lowered_source else { unreachable!() };
+            let LoweredSource::Array(out) = lowered_source else {
+                unreachable!()
+            };
             let exit = emit_array_walk(ir, out, |ir, elem, i, latch| {
                 emit_stream_stages(&stages, ir, elem, latch, &mut |ir, lane, _| {
                     if let Some(mapped) = call_stream_fn(ir, cb, &[lane]) {
@@ -4547,8 +4600,7 @@ fn try_emit_fused_pipeline(
             let end = ir.current_block_id();
             ir.current().jump(merge);
             branches.push((end, null));
-            merge_branches(ir, merge, branches)
-                .expect("find always emits hit and exhausted edges")
+            merge_branches(ir, merge, branches).expect("find always emits hit and exhausted edges")
         }
         api::Intrinsic::Any => {
             let merge = ir.push_block("any_merge");
@@ -4571,8 +4623,7 @@ fn try_emit_fused_pipeline(
             let end = ir.current_block_id();
             ir.current().jump(merge);
             branches.push((end, no));
-            merge_branches(ir, merge, branches)
-                .expect("any always emits hit and exhausted edges")
+            merge_branches(ir, merge, branches).expect("any always emits hit and exhausted edges")
         }
         api::Intrinsic::All => {
             let miss = ir.push_block("all_miss");
@@ -4594,8 +4645,7 @@ fn try_emit_fused_pipeline(
             let end = ir.current_block_id();
             ir.current().jump(merge);
             branches.push((end, yes));
-            merge_branches(ir, merge, branches)
-                .expect("all always emits miss and exhausted edges")
+            merge_branches(ir, merge, branches).expect("all always emits miss and exhausted edges")
         }
         _ => unreachable!("is_fusible_consumer checked above"),
     };

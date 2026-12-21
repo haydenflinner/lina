@@ -320,11 +320,11 @@ pub fn wr<'gc>(regs: &mut [Val<'gc>], r: Reg, v: Val<'gc>) {
 // interpreter would (after pointing `code.ip` past the op, which the
 // interpreter's decode had already done).
 pub use crate::{
-    CallTarget, Closure, Ctx, DebugInfo, DispatchLimits, DictMap, Fields, Flow, Frame, INLINE_FIELDS,
-    INLINE_VALUE_FIELDS, InlineStruct, Native,
-    RtErr, RtResult, ThreadState, Val, bin, bin_cold, bin_cold_imm_float, bin_cold_imm_int,
-    branch_cold, branch_cold_imm_float, branch_cold_imm_int, constant_to_val, contains, enter_call,
-    enter_call_regs, get_index, not_callable, seq_push, set_index, unary, val_is_instance,
+    CallTarget, Closure, Ctx, DebugInfo, DictMap, DispatchLimits, Fields, Flow, Frame,
+    INLINE_FIELDS, INLINE_VALUE_FIELDS, InlineStruct, Native, RtErr, RtResult, ThreadState, Val,
+    bin, bin_cold, bin_cold_imm_float, bin_cold_imm_int, branch_cold, branch_cold_imm_float,
+    branch_cold_imm_int, constant_to_val, contains, enter_call, enter_call_regs, get_index,
+    not_callable, seq_push, set_index, unary, val_is_instance,
 };
 pub use api::NativeId;
 pub use compile::{
@@ -1813,8 +1813,11 @@ pub mod jit {
         unsafe {
             let t = &mut *thread;
             let depth = t.frames.len();
-            static DBG: std::sync::LazyLock<bool> =
-                std::sync::LazyLock::new(|| std::env::var_os("LINA_STEPDBG").or_else(|| std::env::var_os("MIMAS_STEPDBG")).is_some());
+            static DBG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var_os("LINA_STEPDBG")
+                    .or_else(|| std::env::var_os("MIMAS_STEPDBG"))
+                    .is_some()
+            });
             let dbg = *DBG;
             let ip0 = (*code).ip;
             let window = std::slice::from_raw_parts_mut(regs, nregs);
@@ -2302,10 +2305,19 @@ pub mod jit {
         needle: usize,
         haystack: usize,
         condition: u8,
-    ) {
+        out: *mut RtResult<Flow<'gc>>,
+    ) -> u8 {
         unsafe {
-            let v = contains(*regs.add(needle), *regs.add(haystack), condition != 0);
-            *regs.add(d) = v;
+            match contains(*regs.add(needle), *regs.add(haystack), condition != 0) {
+                Ok(v) => {
+                    *regs.add(d) = v;
+                    0
+                }
+                Err(e) => {
+                    *out = Err(e);
+                    1
+                }
+            }
         }
     }
 
@@ -2332,7 +2344,6 @@ pub mod jit {
     }
 
     /// `Op::LoadConst` for `Constant::Str` — `regs[d] = intern(strs[id])`.
-    /// (Array constants stay on `step`: a `Vec<Constant>` isn't C-shaped.)
     pub unsafe extern "C" fn load_const_str<'gc>(
         regs: *mut Val<'gc>,
         d: usize,
@@ -2345,6 +2356,31 @@ pub mod jit {
         let ctx = unsafe { Ctx::from_parts(mc, st) };
         unsafe {
             *regs.add(d) = Val::Str(ctx.intern((&*strs).get(StrId::from(id))));
+        }
+    }
+
+    /// `Op::LoadConst` for `Constant::Dec` and `Constant::Array` — decodes the
+    /// constant at `off` in `code` and writes the constructed value into `regs[dst]`.
+    pub unsafe extern "C" fn load_const_op<'gc>(
+        regs: *mut Val<'gc>,
+        code: *mut Decoder,
+        off: usize,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
+        strs: *const StrInterner,
+    ) {
+        // SAFETY: `mc`/`st` are the two words of a live `Ctx`, passed verbatim.
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
+        unsafe {
+            let code = &mut *code;
+            let saved = code.ip;
+            code.ip = off;
+            let _op = OpCode::decode(code);
+            debug_assert!(matches!(_op, OpCode::LoadConst));
+            let dst = Reg::decode(code);
+            let con = Constant::decode(code);
+            code.ip = saved;
+            *regs.add(dst.index()) = constant_to_val(con, ctx, &*strs);
         }
     }
 
@@ -2503,7 +2539,9 @@ pub mod jit {
                     top.1 = (*code).ip as u32;
                 }
             }
-            ctx.fixture::<crate::DispatchLimits>().remaining.set(t.ops_left);
+            ctx.fixture::<crate::DispatchLimits>()
+                .remaining
+                .set(t.ops_left);
             match native.call(ctx, &args) {
                 Ok(v) => {
                     *regs.add(d) = v;
@@ -2865,9 +2903,10 @@ pub mod nat {
         mj_set_field = set_field(regs: *mut Val<'gc>, receiver: usize, slot: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_insert = insert(regs: *mut Val<'gc>, dict: usize, key: u32, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, strs: *const StrInterner);
-        mj_contains = contains_op(regs: *mut Val<'gc>, d: usize, needle: usize, haystack: usize, condition: u8);
+        mj_contains = contains_op(regs: *mut Val<'gc>, d: usize, needle: usize, haystack: usize, condition: u8, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_bin_str = bin_str(regs: *mut Val<'gc>, d: usize, l: usize, r: usize, eq: u8) -> u8;
         mj_load_const_str = load_const_str(regs: *mut Val<'gc>, d: usize, id: u32, mc: *const Mutation<'gc>, st: *const State<'gc>, strs: *const StrInterner);
+        mj_load_const_op = load_const_op(regs: *mut Val<'gc>, code: *mut Decoder, off: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, strs: *const StrInterner);
         mj_is_instance = is_instance(regs: *mut Val<'gc>, d: usize, s: usize, adt: u32);
         mj_new_array = new_array(regs: *mut Val<'gc>, d: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);
         mj_new_dict = new_dict(regs: *mut Val<'gc>, d: usize, mc: *const Mutation<'gc>, st: *const State<'gc>);

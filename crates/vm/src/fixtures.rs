@@ -198,7 +198,11 @@ impl Path {
     const LIMIT: usize = 1 << 24;
 
     pub fn reset(&mut self, next: Vec<u32>) {
-        *self = Path { next, prev: Self::NONE, ..Path::default() };
+        *self = Path {
+            next,
+            prev: Self::NONE,
+            ..Path::default()
+        };
     }
 
     #[inline]
@@ -272,7 +276,9 @@ impl Path {
     /// A taken path back to every op's ip in run order: the inverse of
     /// the recording, for tests and offline tools. `f` gets each ip.
     pub fn expand(&self, path: &[u32], mut f: impl FnMut(u32)) {
-        let [start, end, records @ ..] = path else { return };
+        let [start, end, records @ ..] = path else {
+            return;
+        };
         // markers unrolled to plain jumps first; `at[i]` is where
         // record `i`'s jumps begin
         let mut jumps: Vec<[u32; 2]> = Vec::new();
@@ -336,9 +342,7 @@ impl Trace {
             .borrow_mut()
             .push((caller, callee, self.ops_total.get()));
         if self.spans_on.get() && self.span_epoch.borrow().is_some() {
-            self.span_stack
-                .borrow_mut()
-                .push((callee, self.span_now()));
+            self.span_stack.borrow_mut().push((callee, self.span_now()));
         }
     }
 
@@ -843,12 +847,7 @@ impl Witnesses {
     /// operand's own static type; a single `[…]` argument list would
     /// force heterogeneous operands (a predicate's mixed arguments) to
     /// share one element type and not compile.
-    pub fn push(
-        &self,
-        loc: Option<Location>,
-        operand: crate::Inspect,
-        val: crate::Stashed,
-    ) {
+    pub fn push(&self, loc: Option<Location>, operand: crate::Inspect, val: crate::Stashed) {
         let mut last = self.last.borrow_mut();
         let w = last.get_or_insert_with(|| CheckWitness {
             loc,
@@ -888,7 +887,9 @@ impl BlockChecks {
     /// A failure of the block check `name`. The first message for a name
     /// stays; a loop that fails ten times reports its first.
     pub fn miss(&self, name: &str, message: String) {
-        self.fresh.borrow_mut().get_or_insert_with(|| message.clone());
+        self.fresh
+            .borrow_mut()
+            .get_or_insert_with(|| message.clone());
         self.failed
             .borrow_mut()
             .entry(name.to_string())
@@ -1011,11 +1012,15 @@ impl DisplayShapes {
 
     /// How a quantity of `dim` shows: the page's unit, else the coherent one.
     pub fn unit(&self, dim: shared::units::Dim) -> shared::units::Shown {
-        self.units.borrow().get(&dim).cloned().unwrap_or_else(|| shared::units::Shown {
-            name: dim.name(),
-            scale: 1.0,
-            list: false,
-        })
+        self.units
+            .borrow()
+            .get(&dim)
+            .cloned()
+            .unwrap_or_else(|| shared::units::Shown {
+                name: dim.name(),
+                scale: 1.0,
+                list: false,
+            })
     }
 }
 
@@ -1086,6 +1091,11 @@ impl InferenceHost {
     /// Clear any live host hook.
     pub fn clear_host_hook(&self) {
         *self.hook.borrow_mut() = None;
+    }
+
+    /// Returns `true` when a live host inference hook is installed.
+    pub fn has_host_hook(&self) -> bool {
+        self.hook.borrow().is_some()
     }
 
     /// Replace the active deterministic response queue (FIFO).

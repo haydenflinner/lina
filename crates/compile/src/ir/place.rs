@@ -131,7 +131,9 @@ fn union_field_store(
 impl Place for Access {
     fn place(&self, ir: &mut Ir) -> Option<PlaceTarget> {
         match self {
-            Access::Identity { right: _ } => todo!(),
+            Access::Identity { right: _ } => {
+                unreachable!("Access::Identity is never produced by the parser")
+            }
             Access::Dot {
                 left,
                 right,
@@ -149,7 +151,11 @@ impl Place for Access {
 
                 Some(PlaceTarget::Field { receiver, slot })
             }
-            Access::DoubleColon { left: _, right: _ } => todo!(),
+            Access::DoubleColon { left: _, right: _ } => {
+                unreachable!(
+                    "module-qualified Access::DoubleColon is not an assignable place; rejected by solver"
+                )
+            }
             Access::Square { left, key, kind: _ } => {
                 let array = left.lower(ir)?;
                 let index = key.lower(ir)?;

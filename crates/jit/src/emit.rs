@@ -472,9 +472,7 @@ fn syncs_on_every_continuation(op: &Op) -> bool {
             constant,
             Constant::Str(_) | Constant::Array(_) | Constant::Dec(_)
         ),
-        Op::GetIndex { kind, .. } | Op::GetField { kind, .. } => {
-            *kind != AccessKind::Direct
-        }
+        Op::GetIndex { kind, .. } | Op::GetField { kind, .. } => *kind != AccessKind::Direct,
         _ => false,
     }
 }
@@ -495,7 +493,10 @@ fn falls_through(op: &Op) -> bool {
 fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh) -> Vec<Dirty> {
     let n = ops.len();
     let writes: Vec<Dirty> = ops.iter().map(|(_, op)| dirty_writes(op, sh)).collect();
-    let sync: Vec<bool> = ops.iter().map(|(_, op)| syncs_on_every_continuation(op)).collect();
+    let sync: Vec<bool> = ops
+        .iter()
+        .map(|(_, op)| syncs_on_every_continuation(op))
+        .collect();
     let off2idx: HashMap<usize, usize> =
         ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
     let mut succs: Vec<Vec<usize>> = Vec::with_capacity(n);
@@ -522,11 +523,7 @@ fn dirty_analysis(ops: &[(usize, Op)], sh: &Sh) -> Vec<Dirty> {
     let mut queued = vec![true; n];
     while let Some(i) = queue.pop_front() {
         queued[i] = false;
-        let mut out = if sync[i] {
-            writes[i]
-        } else {
-            input[i].clone()
-        };
+        let mut out = if sync[i] { writes[i] } else { input[i].clone() };
         if !sync[i] {
             out.union_with(&writes[i]);
         }
@@ -1238,26 +1235,20 @@ impl Em<'_> {
     }
 }
 
-/// Ops that end a straight-line quota run: branches, terminators, foreign/callee
-/// ops (`may_pause`), and interpreter-delegated ops (`estep`).
+/// Ops that end a straight-line quota run: branches, terminators, and foreign/callee
+/// ops (`may_pause`).
 fn ends_quota_run(op: &Op) -> bool {
-    !falls_through(op)
-        || !op.targets().is_empty()
-        || may_pause(op)
-        || matches!(
-            op,
-            Op::LoadConst {
-                constant: Constant::Array(_) | Constant::Dec(_),
-                ..
-            }
-        )
+    !falls_through(op) || !op.targets().is_empty() || may_pause(op)
 }
 
 /// Partition `ops` into straight-line quota runs. Returns a vector parallel to
 /// `ops`: `run_len[i] > 0` marks a run head covering `i..i + run_len[i]`, and
 /// `run_len[j] == 0` marks an interior op whose quota was already proven by its
 /// run head.
-pub(crate) fn compute_quota_runs(ops: &[(usize, Op)], off2idx: &HashMap<usize, usize>) -> Vec<usize> {
+pub(crate) fn compute_quota_runs(
+    ops: &[(usize, Op)],
+    off2idx: &HashMap<usize, usize>,
+) -> Vec<usize> {
     let n = ops.len();
     if n == 0 {
         return Vec::new();
@@ -1992,7 +1983,23 @@ impl Em<'_> {
                         &[regs, d, id, self.env.ctx0, self.env.ctx1, self.env.strs],
                     );
                 }
-                Constant::Array(_) | Constant::Dec(_) => self.estep(),
+                Constant::Array(_) | Constant::Dec(_) => {
+                    let (regs, o) = (self.regs(), self.iconst(off as i64));
+                    self.helper_op_v(
+                        i,
+                        off,
+                        next,
+                        H::LoadConstOp,
+                        &[
+                            regs,
+                            self.env.code,
+                            o,
+                            self.env.ctx0,
+                            self.env.ctx1,
+                            self.env.strs,
+                        ],
+                    );
+                }
             },
             Op::LoadBody { dst, body } => {
                 let regs = self.regs();
@@ -2702,7 +2709,13 @@ impl Em<'_> {
                     self.iconst(haystack.index() as i64),
                     self.iconst8(*condition as i64),
                 );
-                self.helper_op_v(i, off, next, H::ContainsOp, &[regs, d, n, h, c]);
+                self.helper_op(
+                    i,
+                    off,
+                    next,
+                    H::ContainsOp,
+                    &[regs, d, n, h, c, self.env.out],
+                );
             }
             Op::IsInstance { dst, src, adt } => {
                 let (regs, d, s, a) = (
@@ -3399,7 +3412,15 @@ impl Em<'_> {
     /// `Floats` or a `Val::Int` into `Ints` is a raw 8-byte store (no Gc
     /// pointer, so no write barrier). Every other case, a store that would
     /// demote among them, goes to `slow`.
-    fn write_seq_elem(&mut self, i: usize, st: Value, sa: Value, iv: Value, va: Value, slow: Block) {
+    fn write_seq_elem(
+        &mut self,
+        i: usize,
+        st: Value,
+        sa: Value,
+        iv: Value,
+        va: Value,
+        slow: Block,
+    ) {
         let store = self.seq_store(st, sa, true, slow);
         let (_tag, isi, isf) = self.seq_kind(store);
         let vt = self.ld_tag(va);
@@ -3649,7 +3670,16 @@ impl Em<'_> {
                 off,
                 next,
                 H::GetField,
-                &[regs, d, s, sl, kk, self.env.ctx0, self.env.ctx1, self.env.out],
+                &[
+                    regs,
+                    d,
+                    s,
+                    sl,
+                    kk,
+                    self.env.ctx0,
+                    self.env.ctx1,
+                    self.env.out,
+                ],
                 dst,
             );
         }
@@ -3710,7 +3740,16 @@ impl Em<'_> {
             off,
             next,
             H::GetField,
-            &[regs, d, s, sl, kk, self.env.ctx0, self.env.ctx1, self.env.out],
+            &[
+                regs,
+                d,
+                s,
+                sl,
+                kk,
+                self.env.ctx0,
+                self.env.ctx1,
+                self.env.out,
+            ],
             dst,
         );
     }

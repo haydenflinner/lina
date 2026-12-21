@@ -5,9 +5,9 @@
 //! after linking and feeds to `Vm::install_bc`. The emitted code is a text
 //! port of the Cranelift JIT tier (`jit/src/emit.rs`): scalar register
 //! shadows, the batched `bcn` quota, the shared exit blocks and the
-//! `step_at` op fallback all mirror it 1:1. `Switch` and `Constant::Array`/
-//! `Dec` still go through `step` — everything else either lowers inline or
-//! delegates to the same `mj_*` extern-C shims.
+//! `step_at` op fallback all mirror it 1:1. Every bytecode op — including
+//! `Switch` and `Constant::Array`/`Dec` — lowers inline or delegates to the
+//! same `mj_*` extern-C shims.
 //!
 //! Helper calls come out as direct `llvm.call @mj_*` against bodiless
 //! declarations, so the object links by name against any companion runtime
@@ -216,6 +216,7 @@ enum H {
     CallNative,
     Raise,
     LoadConstStr,
+    LoadConstOp,
     BinStr,
     CallBody,
     CallDyn,
@@ -255,7 +256,12 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
         &[Pt::P, Pt::P, Pt::I32, Pt::P, Pt::P, Ctx],
         Hr::Void,
     ),
-    (H::Push, "mj_push", &[Pt::P, Pt::P, Pt::P, Ctx, Pt::P], Hr::U8),
+    (
+        H::Push,
+        "mj_push",
+        &[Pt::P, Pt::P, Pt::P, Ctx, Pt::P],
+        Hr::U8,
+    ),
     (
         H::Insert,
         "mj_insert",
@@ -295,8 +301,8 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
     (
         H::ContainsOp,
         "mj_contains",
-        &[Pt::P, Pt::P, Pt::P, Pt::P, Pt::I8],
-        Hr::Void,
+        &[Pt::P, Pt::P, Pt::P, Pt::P, Pt::I8, Pt::P],
+        Hr::U8,
     ),
     (
         H::IsInstance,
@@ -365,6 +371,12 @@ static SPECS: &[(H, &str, &[Pt], Hr)] = &[
         H::LoadConstStr,
         "mj_load_const_str",
         &[Pt::P, Pt::P, Pt::I32, Ctx, Pt::P],
+        Hr::Void,
+    ),
+    (
+        H::LoadConstOp,
+        "mj_load_const_op",
+        &[Pt::P, Pt::P, Pt::P, Ctx, Pt::P],
         Hr::Void,
     ),
     (
@@ -2996,10 +3008,7 @@ impl<'a> Em<'a> {
             }
             // jit bodies bypass call tracing like bcgen ones; no debugger
             // reads a jit frame: the shadow copy is dropped.
-            Op::TraceEdge { .. }
-            | Op::Shadow { .. }
-            | Op::EnterRegion {}
-            | Op::ExitRegion {} => {
+            Op::TraceEdge { .. } | Op::Shadow { .. } | Op::EnterRegion {} | Op::ExitRegion {} => {
                 let nb = self.next_blk(i);
                 self.br(&nb);
             }
@@ -3068,7 +3077,24 @@ impl<'a> Em<'a> {
                         ],
                     );
                 }
-                Constant::Array(_) | Constant::Dec(_) => self.estep(),
+                Constant::Array(_) | Constant::Dec(_) => {
+                    let regs = self.regs();
+                    let o = self.goff(off);
+                    self.helper_op_v(
+                        i,
+                        off,
+                        next,
+                        H::LoadConstOp,
+                        &[
+                            A::P(regs),
+                            A::P(self.env.code.clone()),
+                            A::V(o),
+                            A::P(self.env.ctx0.clone()),
+                            A::P(self.env.ctx1.clone()),
+                            A::P(self.env.strs.clone()),
+                        ],
+                    );
+                }
             },
             Op::LoadBody { dst, body } => {
                 let regs = self.regs();
@@ -3591,12 +3617,19 @@ impl<'a> Em<'a> {
                 let n = self.iconst(needle.index() as i64);
                 let h = self.iconst(haystack.index() as i64);
                 let c = self.iconst8(*condition as i64);
-                self.helper_op_v(
+                self.helper_op(
                     i,
                     off,
                     next,
                     H::ContainsOp,
-                    &[A::P(regs), A::V(d), A::V(n), A::V(h), A::I8(c)],
+                    &[
+                        A::P(regs),
+                        A::V(d),
+                        A::V(n),
+                        A::V(h),
+                        A::I8(c),
+                        A::P(self.env.out.clone()),
+                    ],
                 );
             }
             Op::IsInstance { dst, src, adt } => {

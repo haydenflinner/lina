@@ -653,10 +653,7 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
     let is_call = |op: &Op| {
         matches!(
             op,
-            Op::Call { .. }
-                | Op::CallDirect { .. }
-                | Op::CallNative { .. }
-                | Op::CallPact { .. }
+            Op::Call { .. } | Op::CallDirect { .. } | Op::CallNative { .. } | Op::CallPact { .. }
         )
     };
     // A "leader" is an arm whose fallthrough chain gets inlined into it —
@@ -1525,12 +1522,21 @@ fn emit_op(
                 .map(|f| format!("rd(regs, {})", reg(*f)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            wln!("let v = if ctx.is_unboxed_adt({}u32) && {nfields} <= INLINE_VALUE_FIELDS {{", adt.index());
+            wln!(
+                "let v = if ctx.is_unboxed_adt({}u32) && {nfields} <= INLINE_VALUE_FIELDS {{",
+                adt.index()
+            );
             wln!("    let vals = [{field_exprs}];");
-            wln!("    if let Some(inline) = InlineStruct::try_new({}u32, &vals) {{", adt.index());
+            wln!(
+                "    if let Some(inline) = InlineStruct::try_new({}u32, &vals) {{",
+                adt.index()
+            );
             wln!("        Val::InlineStruct(inline)");
             wln!("    }} else {{");
-            wln!("        Val::Instance(ctx.new_instance({}u32, Fields::new(vals.to_vec())))", adt.index());
+            wln!(
+                "        Val::Instance(ctx.new_instance({}u32, Fields::new(vals.to_vec())))",
+                adt.index()
+            );
             wln!("    }}");
             wln!("}} else {{");
             wln!("    let fields = if {nfields} <= INLINE_FIELDS {{");
@@ -1543,9 +1549,15 @@ fn emit_op(
             wln!("        Fields::Spilled(vec![{field_exprs}])");
             wln!("    }};");
             wln!("    if ctx.in_region() {{");
-            wln!("        Val::RegionInstance(ctx.new_region_instance({}u32, fields))", adt.index());
+            wln!(
+                "        Val::RegionInstance(ctx.new_region_instance({}u32, fields))",
+                adt.index()
+            );
             wln!("    }} else {{");
-            wln!("        Val::Instance(ctx.new_instance({}u32, fields))", adt.index());
+            wln!(
+                "        Val::Instance(ctx.new_instance({}u32, fields))",
+                adt.index()
+            );
             wln!("    }}");
             wln!("}};");
             wln!("wr(regs, {}, v); code.ip = {next};", reg(*dst));
@@ -1648,7 +1660,9 @@ fn emit_op(
             wln!("    let v = match receiver {{");
             wln!("        Val::Instance(i) => i.0.borrow().fields[{slot}],");
             wln!("        Val::InlineStruct(s) => s.get_field({slot}),");
-            wln!("        Val::RegionInstance(r) => match ctx.region_get_field(r, {slot}) {{ Ok(v) => v, Err(e) => {{ *io.op_ip = {offset}; return Err(e); }} }},");
+            wln!(
+                "        Val::RegionInstance(r) => match ctx.region_get_field(r, {slot}) {{ Ok(v) => v, Err(e) => {{ *io.op_ip = {offset}; return Err(e); }} }},"
+            );
             wln!("        Val::Array(a) => a.0.borrow()[{slot}],");
             wln!(
                 "        Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}"
@@ -1670,10 +1684,17 @@ fn emit_op(
             wln!("match receiver {{");
             wln!("    Val::Instance(i) => i.0.borrow_mut(&ctx).fields[{slot}] = value,");
             wln!("    Val::InlineStruct(mut s) => {{");
-            wln!("        if !s.try_set_field({slot}, value) {{ *io.op_ip = {offset}; return Err(RtErr::Custom(\"non-scalar write to unboxed value struct\".into())); }}");
-            wln!("        wr(regs, {}, Val::InlineStruct(s));", reg(*receiver));
+            wln!(
+                "        if !s.try_set_field({slot}, value) {{ *io.op_ip = {offset}; return Err(RtErr::Custom(\"non-scalar write to unboxed value struct\".into())); }}"
+            );
+            wln!(
+                "        wr(regs, {}, Val::InlineStruct(s));",
+                reg(*receiver)
+            );
             wln!("    }}");
-            wln!("    Val::RegionInstance(r) => if let Err(e) = ctx.region_set_field(r, {slot}, value) {{ *io.op_ip = {offset}; return Err(e); }},");
+            wln!(
+                "    Val::RegionInstance(r) => if let Err(e) = ctx.region_set_field(r, {slot}, value) {{ *io.op_ip = {offset}; return Err(e); }},"
+            );
             wln!("    Val::Array(a) => a.0.borrow_mut(&ctx)[{slot}] = value,");
             wln!("    Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}");
             wln!(
@@ -1877,7 +1898,9 @@ fn emit_op(
         }
         Op::CallPact { .. } => {
             // O(1) vtable dispatch via the interpreter's step fallback.
-            wln!("*io.op_ip = {offset}; code.ip = {offset}; return step(regs, code, ctx, strs, &thread.frames);");
+            wln!(
+                "*io.op_ip = {offset}; code.ip = {offset}; return step(regs, code, ctx, strs, &thread.frames);"
+            );
         }
         Op::CallNative { dst, id, args } => {
             wln!("let mut args = SmallVec::<[Val; 8]>::new();");
@@ -2041,7 +2064,7 @@ fn emit_op(
             condition,
         } => {
             wln!(
-                "let v = contains(rd(regs, {}), rd(regs, {}), {condition});",
+                "let v = match contains(rd(regs, {}), rd(regs, {}), {condition}) {{ Ok(v) => v, Err(e) => {{ *io.op_ip = {offset}; return Err(e); }} }};",
                 reg(*needle),
                 reg(*haystack)
             );
@@ -2130,7 +2153,11 @@ fn emit_op(
             *left,
             *right,
             next,
-            if proved { "wrapping_add" } else { "checked_add" },
+            if proved {
+                "wrapping_add"
+            } else {
+                "checked_add"
+            },
             "Add",
             proved,
         ),
@@ -2142,7 +2169,11 @@ fn emit_op(
             *left,
             *right,
             next,
-            if proved { "wrapping_sub" } else { "checked_sub" },
+            if proved {
+                "wrapping_sub"
+            } else {
+                "checked_sub"
+            },
             "Sub",
             proved,
         ),
@@ -2154,7 +2185,11 @@ fn emit_op(
             *left,
             *right,
             next,
-            if proved { "wrapping_mul" } else { "checked_mul" },
+            if proved {
+                "wrapping_mul"
+            } else {
+                "checked_mul"
+            },
             "Mult",
             proved,
         ),
@@ -2293,7 +2328,11 @@ fn emit_op(
             *left,
             *val,
             next,
-            if proved { "wrapping_add" } else { "checked_add" },
+            if proved {
+                "wrapping_add"
+            } else {
+                "checked_add"
+            },
             "Add",
             proved,
         ),
@@ -2305,7 +2344,11 @@ fn emit_op(
             *left,
             *val,
             next,
-            if proved { "wrapping_sub" } else { "checked_sub" },
+            if proved {
+                "wrapping_sub"
+            } else {
+                "checked_sub"
+            },
             "Sub",
             proved,
         ),
@@ -2317,7 +2360,11 @@ fn emit_op(
             *left,
             *val,
             next,
-            if proved { "wrapping_mul" } else { "checked_mul" },
+            if proved {
+                "wrapping_mul"
+            } else {
+                "checked_mul"
+            },
             "Mult",
             proved,
         ),
