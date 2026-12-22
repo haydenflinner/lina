@@ -14,6 +14,14 @@ test_run!(
         => r#"["fallback"]"#
 );
 
+// Listed paths join with `/` on every platform, so a caller that splits on
+// `/` works on Windows too.
+test_run!(
+    fs_list_dir_and_walk_join_with_slash,
+    r#"std::fs::list_dir("src/std_lib")!.contains("src/std_lib/fs.rs") && std::fs::list_dir("src/std_lib/")!.contains("src/std_lib/fs.rs") && std::fs::walk("src/std_lib")!.contains("src/std_lib/fs.rs") && std::fs::walk("src/std_lib")![0] == "src/std_lib""#
+        => "true"
+);
+
 test_run!(
     fs_write_missing_dir_is_raised,
     // `fs::write` answers `()!` (L8), so the handler answers `()` too

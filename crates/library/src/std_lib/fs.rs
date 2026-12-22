@@ -1,4 +1,4 @@
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use itertools::Itertools;
 use macros::native;
 use sha2::{Digest, Sha256};
@@ -266,15 +266,26 @@ fn make_dir<'gc>(path: &str) -> Raisable<()> {
 #[native]
 #[effects(io)]
 fn list_dir<'gc>(_ctx: Ctx<'gc>, path: &str) -> Raisable<Vec<String>> {
-    let path = Utf8PathBuf::from(path);
-    let read_dir = match path.read_dir_utf8() {
+    let read_dir = match Utf8PathBuf::from(path).read_dir_utf8() {
         Ok(it) => it,
         Err(e) => return Raisable::Raised(e.to_string()),
     };
     read_dir
-        .map_ok(|v| v.path().to_string())
+        .map_ok(|v| join_slash(path, v.file_name()))
         .collect::<Result<Vec<_>, _>>()
         .into()
+}
+
+/// `dir` and `rel` joined with `/`, on every platform. Windows accepts `/`,
+/// and a caller that splits a listed path on `/` then works there too
+/// (Rust's own join puts `\` after a `/`-style `dir`).
+fn join_slash(dir: &str, rel: &str) -> String {
+    let head = dir.trim_end_matches(['/', '\\']);
+    if head.is_empty() && dir.starts_with(['/', '\\']) {
+        format!("/{rel}")
+    } else {
+        format!("{head}/{rel}")
+    }
 }
 
 /// Returns the path of every file and directory under `path` at any depth, starting with `path`
@@ -296,7 +307,18 @@ fn list_dir<'gc>(_ctx: Ctx<'gc>, path: &str) -> Raisable<Vec<String>> {
 fn walk<'gc>(_ctx: Ctx<'gc>, path: &str) -> Raisable<Vec<String>> {
     walkdir::WalkDir::new(path)
         .into_iter()
-        .filter_map_ok(|v| Utf8Path::from_path(v.path()).map(|s| s.to_string()))
+        .filter_map_ok(|v| {
+            let rel = v.path().strip_prefix(path).ok()?;
+            let parts = rel
+                .components()
+                .map(|c| c.as_os_str().to_str())
+                .collect::<Option<Vec<_>>>()?;
+            if parts.is_empty() {
+                Some(path.to_string())
+            } else {
+                Some(join_slash(path, &parts.join("/")))
+            }
+        })
         .collect::<Result<Vec<String>, _>>()
         .into()
 }
