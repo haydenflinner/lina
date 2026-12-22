@@ -80,15 +80,17 @@ test_run!(
         let canon_f = f.resolve()!;
         let entries = sub.list_dir()!;
 
-        // Exclusive flock: second open on same file contends and raises "busy" / returns null from try_lock_exclusive.
+        // Exclusive flock: a second open of the same file contends. `try_lock_exclusive`
+        // gives null for that (`!` would also stop at null, so a raise is caught apart).
         let lf = dir / "devnet.lock";
         let l1 = lf.lock_exclusive()!;
-        let l2 = lf.try_lock_exclusive()!;
+        let lock_err = [""];
+        let l2 = lf.try_lock_exclusive() catch |why| { lock_err[0] = f"{why}"; null };
         let l2_busy = lf.lock_exclusive() absolve |err| {
             let _ = err;
             FileLock { id = -1 }
         };
-        let contended = l2 == null && l2_busy.id == -1;
+        let contended = l2 == null && lock_err[0] == "" && l2_busy.id == -1;
         l1.unlock();
         let l3 = lf.lock_exclusive()!;
         let reacquired = l3.id > 0;
@@ -115,8 +117,9 @@ test_run!(
         let d = fs::mkdtemp("mimas-fs-it-")!;
         let r = fs::realpath(d)!;
         let l1 = fs::lock_exclusive(d + "/k.lock")!;
-        let l2 = fs::try_lock_exclusive(d + "/k.lock")!;
-        let ok = fs::is_dir(r) && l1.id > 0 && l2 == null;
+        let lock_err = [""];
+        let l2 = fs::try_lock_exclusive(d + "/k.lock") catch |why| { lock_err[0] = f"{why}"; null };
+        let ok = fs::is_dir(r) && l1.id > 0 && l2 == null && lock_err[0] == "";
         l1.unlock();
         fs::remove_dir(d)!;
         ok
@@ -129,16 +132,18 @@ test_run!(
         use std::fs;
         let d = fs::mkdtemp("mimas-fs-it-")!;
         let k = d + "/k.lock";
-        let s1 = fs::try_lock_shared(k)!;
-        let s2 = fs::try_lock_shared(k)!;
-        let ex_while_shared = fs::try_lock_exclusive(k)!;
+        // null means another holder has the lock; a raise is an error and fails the test.
+        let errs = [""];
+        let s1 = fs::try_lock_shared(k) catch |why| { errs[0] = errs[0] + f"{why} "; null };
+        let s2 = fs::try_lock_shared(k) catch |why| { errs[0] = errs[0] + f"{why} "; null };
+        let ex_while_shared = fs::try_lock_exclusive(k) catch |why| { errs[0] = errs[0] + f"{why} "; null };
         let both_shared = s1 != null && s2 != null && ex_while_shared == null;
         s1!.unlock();
-        let ex_while_one_shared = fs::try_lock_exclusive(k)!;
+        let ex_while_one_shared = fs::try_lock_exclusive(k) catch |why| { errs[0] = errs[0] + f"{why} "; null };
         s2!.unlock();
-        let ex = fs::try_lock_exclusive(k)!;
-        let sh_while_ex = fs::try_lock_shared(k)!;
-        let ok = both_shared && ex_while_one_shared == null && ex != null && sh_while_ex == null;
+        let ex = fs::try_lock_exclusive(k) catch |why| { errs[0] = errs[0] + f"{why} "; null };
+        let sh_while_ex = fs::try_lock_shared(k) catch |why| { errs[0] = errs[0] + f"{why} "; null };
+        let ok = both_shared && ex_while_one_shared == null && ex != null && sh_while_ex == null && errs[0] == "";
         ex!.unlock();
         fs::remove(k)!;
         fs::remove_dir(d)!;
