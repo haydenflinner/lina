@@ -104,7 +104,8 @@ test_run!(
 #[test]
 fn fs_binary_read_write_range_append() {
     let dir = tmp_dir("fs");
-    let d = dir.display();
+    // A Lina string literal: `\` would start an escape, and `/` works on Windows too.
+    let d = dir.display().to_string().replace('\\', "/");
     let src = format!(
         r#"{{
             use std::bytes;
@@ -144,7 +145,7 @@ fn blake3_bytes_file_and_group_cvs() {
     let data: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
     std::fs::write(dir.join("data.bin"), &data).unwrap();
     let want = blake3::hash(&data).to_hex().to_string();
-    let d = dir.display();
+    let d = dir.display().to_string().replace('\\', "/");
     let src = format!(
         r#"{{
             use std::bytes;
@@ -204,7 +205,7 @@ test_run!(
 #[test]
 fn zip_entries_are_bytes() {
     let dir = tmp_dir("zip");
-    let d = dir.display();
+    let d = dir.display().to_string().replace('\\', "/");
     let src = format!(
         r#"{{
             use std::archive;
@@ -281,7 +282,7 @@ mod net {
         let dir = super::tmp_dir("http");
         let blob: Vec<u8> = (0..=255u8).chain(0..=255u8).collect();
         std::fs::write(dir.join("blob.bin"), &blob).unwrap();
-        let d = dir.display();
+        let d = dir.display().to_string().replace('\\', "/");
         let src = format!(
             r#"{{
                 use std::bytes;
