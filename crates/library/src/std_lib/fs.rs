@@ -365,12 +365,31 @@ fn is_file<'gc>(path: &str) -> bool {
 }
 
 /// Resolves symlinks and relative segments in `path`, returning its canonical path.
+/// On Windows the path has `/` separators and no `\\?\` prefix (`D:/work/x`), the
+/// same form `list_dir` gives.
 #[native]
 #[effects(io)]
 fn realpath<'gc>(path: &str) -> Raisable<String> {
     std::fs::canonicalize(path)
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| plain_path(p.to_string_lossy().into_owned()))
         .into()
+}
+
+/// A canonical path in the form a script can compare and split on `/`. On
+/// Windows, `canonicalize` gives the verbatim form (`\\?\D:\x`, `\\?\UNC\h\s`).
+fn plain_path(p: String) -> String {
+    if cfg!(windows) {
+        let p = if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            p
+        };
+        p.replace('\\', "/")
+    } else {
+        p
+    }
 }
 
 /// Creates a unique temporary directory under the OS temp dir starting with `prefix`.

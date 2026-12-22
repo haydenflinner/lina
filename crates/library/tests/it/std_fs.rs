@@ -22,6 +22,13 @@ test_run!(
         => "true"
 );
 
+// A canonical path splits on `/` on every platform (no `\\?\` form on Windows).
+test_run!(
+    fs_realpath_uses_slashes,
+    r#"std::fs::realpath("src/std_lib")!.ends_with("/src/std_lib") && !std::fs::realpath("src")!.contains("\\")"#
+        => "true"
+);
+
 test_run!(
     fs_write_missing_dir_is_raised,
     // `fs::write` answers `()!` (L8), so the handler answers `()` too
