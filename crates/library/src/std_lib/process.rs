@@ -331,10 +331,29 @@ fn send_os_signal_raw(pid: i64, sig: &str) -> Result<bool, String> {
         }
         Err(format!("kill({pid}, {sig}): {err}"))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Windows has no signals for another process: every stop signal
+        // ends it with TerminateProcess and the exit code a shell gives
+        // for that signal (TERM 143, KILL 137, ...). "0" asks if it lives.
+        let code: u32 = match sig.to_ascii_uppercase().as_str() {
+            "0" => return Ok(win_pid::alive(pid)),
+            "SIGTERM" | "TERM" => 143,
+            "SIGKILL" | "KILL" => 137,
+            "SIGINT" | "INT" => 130,
+            "SIGHUP" | "HUP" => 129,
+            "SIGQUIT" | "QUIT" => 131,
+            _ => return Err(format!("unsupported signal {sig:?} on Windows")),
+        };
+        if pid <= 0 {
+            return Err(format!("kill({pid}, {sig}): Windows has no process groups; stop each process"));
+        }
+        win_pid::terminate(pid, code).map_err(|e| format!("kill({pid}, {sig}): {e}"))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (pid, sig);
-        Err("process signals are only supported on Unix targets".into())
+        Err("process signals are only supported on Unix and Windows targets".into())
     }
 }
 
@@ -1033,7 +1052,9 @@ fn child_read_stderr_bytes<'gc>(
 
 /// Sends a POSIX signal (default `"SIGTERM"`) to an arbitrary OS `pid` (negative `pid`
 /// signals a process group `-pid`). Returns `true` if delivered, `false` if the process
-/// does not exist (`ESRCH`), or raises on invalid signal / permission error.
+/// does not exist (`ESRCH`), or raises on invalid signal / permission error. On Windows a
+/// stop signal (TERM, KILL, INT, HUP, QUIT) ends the process with `TerminateProcess` and the
+/// shell's exit code for that signal (143 for TERM); a negative `pid` raises there.
 #[native]
 #[effects(io)]
 fn kill_pid(pid: i64, sig: Option<&str>) -> Raisable<bool> {
@@ -1045,8 +1066,10 @@ mod win_pid {
     use std::ffi::c_void;
 
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_TERMINATE: u32 = 0x0001;
     const STILL_ACTIVE: u32 = 259;
     const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -1056,7 +1079,35 @@ mod win_pid {
             dw_process_id: u32,
         ) -> *mut c_void;
         fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+        fn TerminateProcess(h_process: *mut c_void, u_exit_code: u32) -> i32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    /// Ends the process `pid` with `code`: true when it was running, false
+    /// when no such process runs, an error when it cannot be ended.
+    pub(super) fn terminate(pid: i64, code: u32) -> Result<bool, String> {
+        let Ok(pid_u32) = u32::try_from(pid) else {
+            return Ok(false);
+        };
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_u32) };
+        if handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER) {
+                return Ok(false);
+            }
+            return Err(err.to_string());
+        }
+        let mut exit_code: u32 = 0;
+        let running = unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0 && exit_code == STILL_ACTIVE;
+        let result = if !running {
+            Ok(false)
+        } else if unsafe { TerminateProcess(handle, code) } != 0 {
+            Ok(true)
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
+        };
+        let _ = unsafe { CloseHandle(handle) };
+        result
     }
 
     pub(super) fn alive(pid: i64) -> bool {
@@ -1110,7 +1161,7 @@ fn pid_alive(pid: i64) -> bool {
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
-    use super::pid_alive_raw;
+    use super::{pid_alive_raw, send_os_signal_raw};
     use std::process::{Command, Stdio};
 
     #[test]
@@ -1156,5 +1207,37 @@ mod tests {
             !pid_alive_raw(child_pid),
             "reaped child {child_pid} should no longer be alive"
         );
+    }
+
+    /// kill_pid ends a running process on Unix and on Windows, and says
+    /// false for one that is gone.
+    #[test]
+    fn kill_pid_stops_a_child_and_reports_a_gone_one() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child process");
+        let pid = child.id() as i64;
+        assert_eq!(send_os_signal_raw(pid, "SIGTERM"), Ok(true));
+        let status = child.wait().expect("reap child process");
+        assert!(!status.success());
+        #[cfg(windows)]
+        assert_eq!(status.code(), Some(143));
+        assert_eq!(send_os_signal_raw(pid, "SIGKILL"), Ok(false));
+        assert!(send_os_signal_raw(pid, "NOPE").is_err());
     }
 }

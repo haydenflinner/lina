@@ -14,6 +14,7 @@ Notable changes to mimas. The format follows [Keep a Changelog](https://keepacha
 
 ### Changed
 
+- `std::process::kill_pid` works on Windows: a stop signal (TERM, KILL, INT, HUP, QUIT) ends the process with `TerminateProcess` and the shell's exit code for it (143 for TERM). Before, it raised on every call there, so a caller could not stop a process at all. A negative `pid` (a process group) raises on Windows.
 - `std::fs::realpath` gives `D:/work/x` on Windows, with `/` separators and no `\\?\` prefix.
 - `std::fs::list_dir` and `std::fs::walk` join the listed paths with `/` on every platform. On Windows they put a `\` after a `/`-style directory before, so code that split a listed path on `/` found no file name there.
 - File locks work on Windows (`LockFileEx`) as well as Unix (`flock(2)`), through `std::fs::File::try_lock`. `std::fs::try_lock_exclusive` and `Path.try_lock_exclusive()` now return `FileLock?!`: `null` only when another holder has the lock, and a raised error when the lock cannot be taken at all (the file cannot be opened, or the platform has no file locks). Before, every error read as `null`, so a caller that waited for a free lock could wait forever.
