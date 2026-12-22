@@ -4,7 +4,7 @@ use macros::native;
 use sha2::{Digest, Sha256};
 use vm::{Bytes, Ctx, api::Api, conversion::Raisable};
 
-use super::path::{FileLock, acquire_lock_exclusive, create_mkdtemp};
+use super::path::{FileLock, LockMode, acquire_lock, acquire_lock_exclusive, create_mkdtemp, try_lock_result};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     let mut m = api.module("std::fs");
@@ -19,6 +19,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(list_dir);
     m.add(walk);
     m.add(remove);
+    m.add(rename);
     m.add(remove_dir);
     m.add(make_dir);
     m.add(cwd);
@@ -29,6 +30,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(mkdtemp);
     m.add(lock_exclusive);
     m.add(try_lock_exclusive);
+    m.add(try_lock_shared);
     m.add(sha256);
     m.add(sha256_manifest);
     m.glyph("read", "📂");
@@ -199,6 +201,25 @@ fn remove<'gc>(path: &str) -> Raisable<()> {
     std::fs::remove_file(path).into()
 }
 
+/// Moves the file or directory at `from` to `to` in one step, and replaces a file at `to`. On
+/// one filesystem a reader sees the old `to` or the new one, never a part of it, so a file written
+/// to a temporary name and renamed into place is never read half written. Raises if it can't,
+/// such as when `from` doesn't exist or `to` is on another filesystem.
+///
+/// ```lina
+/// use std::fs;
+///
+/// fs::write("scores.txt.tmp", "1,234")!;
+/// fs::rename("scores.txt.tmp", "scores.txt")!;
+/// ```
+#[native]
+#[effects(io)]
+fn rename<'gc>(from: &str, to: &str) -> Raisable<()> {
+    std::fs::rename(from, to)
+        .map_err(|e| format!("rename {from:?} to {to:?}: {e}"))
+        .into()
+}
+
 /// Deletes the directory at `path` and everything inside it, then returns `true`. Raises if it
 /// can't, such as when the directory doesn't exist.
 ///
@@ -337,7 +358,8 @@ fn mkdtemp<'gc>(prefix: &str) -> Raisable<String> {
     create_mkdtemp(prefix).into()
 }
 
-/// Acquires a non-blocking exclusive advisory lock (`flock(2)`) on `path`.
+/// Acquires a non-blocking exclusive advisory lock on `path` (`flock(2)` on Unix, `LockFileEx`
+/// on Windows).
 /// Returns `FileLock` on success, or raises `"busy: ..."` if currently held by another process.
 #[native]
 #[effects(io)]
@@ -349,11 +371,22 @@ fn lock_exclusive<'gc>(ctx: Ctx<'gc>, path: &str) -> Raisable<FileLock> {
     }
 }
 
-/// Non-blocking exclusive advisory lock (`flock(2)`) returning `FileLock` or `null` if busy.
+/// Non-blocking exclusive advisory lock on `path` (`flock(2)` on Unix, `LockFileEx` on
+/// Windows). Returns the `FileLock`, `null` when another holder has the lock, or raises when the
+/// lock cannot be taken at all: the file cannot be opened, or the platform has no file locks.
 #[native]
 #[effects(io)]
-fn try_lock_exclusive<'gc>(ctx: Ctx<'gc>, path: &str) -> Option<FileLock> {
-    acquire_lock_exclusive(ctx, path).ok().flatten()
+fn try_lock_exclusive<'gc>(ctx: Ctx<'gc>, path: &str) -> Raisable<Option<FileLock>> {
+    try_lock_result(acquire_lock(ctx, path, LockMode::Exclusive))
+}
+
+/// Non-blocking shared advisory lock on `path`. Many shared holders can have it at once; an
+/// exclusive holder excludes them all. Returns the `FileLock`, `null` while an exclusive holder
+/// has the lock, or raises when the lock cannot be taken at all.
+#[native]
+#[effects(io)]
+fn try_lock_shared<'gc>(ctx: Ctx<'gc>, path: &str) -> Raisable<Option<FileLock>> {
+    try_lock_result(acquire_lock(ctx, path, LockMode::Shared))
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

@@ -83,7 +83,7 @@ test_run!(
         // Exclusive flock: second open on same file contends and raises "busy" / returns null from try_lock_exclusive.
         let lf = dir / "devnet.lock";
         let l1 = lf.lock_exclusive()!;
-        let l2 = lf.try_lock_exclusive();
+        let l2 = lf.try_lock_exclusive()!;
         let l2_busy = lf.lock_exclusive() absolve |err| {
             let _ = err;
             FileLock { id = -1 }
@@ -115,11 +115,49 @@ test_run!(
         let d = fs::mkdtemp("mimas-fs-it-")!;
         let r = fs::realpath(d)!;
         let l1 = fs::lock_exclusive(d + "/k.lock")!;
-        let l2 = fs::try_lock_exclusive(d + "/k.lock");
+        let l2 = fs::try_lock_exclusive(d + "/k.lock")!;
         let ok = fs::is_dir(r) && l1.id > 0 && l2 == null;
         l1.unlock();
         fs::remove_dir(d)!;
         ok
+    }"# => "true"
+);
+
+test_run!(
+    fs_try_lock_shared_and_exclusive_exclude_each_other,
+    r#"{
+        use std::fs;
+        let d = fs::mkdtemp("mimas-fs-it-")!;
+        let k = d + "/k.lock";
+        let s1 = fs::try_lock_shared(k)!;
+        let s2 = fs::try_lock_shared(k)!;
+        let ex_while_shared = fs::try_lock_exclusive(k)!;
+        let both_shared = s1 != null && s2 != null && ex_while_shared == null;
+        s1!.unlock();
+        let ex_while_one_shared = fs::try_lock_exclusive(k)!;
+        s2!.unlock();
+        let ex = fs::try_lock_exclusive(k)!;
+        let sh_while_ex = fs::try_lock_shared(k)!;
+        let ok = both_shared && ex_while_one_shared == null && ex != null && sh_while_ex == null;
+        ex!.unlock();
+        fs::remove(k)!;
+        fs::remove_dir(d)!;
+        ok
+    }"# => "true"
+);
+
+test_run!(
+    fs_try_lock_raises_when_the_lock_cannot_be_taken,
+    r#"{
+        use std::fs;
+        let d = fs::mkdtemp("mimas-fs-it-")!;
+        let missing = d + "/no-such-dir/k.lock";
+        let ex_err = "";
+        let sh_err = "";
+        let ex = fs::try_lock_exclusive(missing) catch |why| { ex_err = f"{why}"; null };
+        let sh = fs::try_lock_shared(missing) catch |why| { sh_err = f"{why}"; null };
+        fs::remove_dir(d)!;
+        ex == null && sh == null && ex_err.contains("open lock file") && sh_err.contains("open lock file")
     }"# => "true"
 );
 

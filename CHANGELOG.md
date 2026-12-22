@@ -9,9 +9,12 @@ Notable changes to mimas. The format follows [Keep a Changelog](https://keepacha
 - mimas now has a language server, `mimas-lsp`, installed with `cargo install mimas-lsp`. It offers diagnostics, hover (with `///` doc comments), go to definition, find references, rename, outlines, and inlay hints. The VS Code extension in `tools/vscode` uses it when it's installed. It only knows the standard library for now, so scripts that use a Rust host's types or functions will report errors that aren't real. See [Language Server](https://mim.as/introduction/lsp.html). ([#37](https://github.com/imlazyeye/mimas/pull/37))
 - `std::sys::file()`: Returns the absolute path to the file this function is written within, similar to Rust's `file!()` and Python's `__file__`.
 - `std::process::run_attached(cmd, args)`: Runs a command without capturing its output and returns its exit code. Unlike `std::process::run`, a non-zero exit isn't raised.
+- `std::fs::rename(from, to)`: moves a file or directory in one step, replacing a file at `to`.
+- `std::fs::try_lock_shared(path)` and `Path.try_lock_shared()`: a shared advisory lock. Many shared holders can have it at once, and an exclusive holder excludes them all.
 
 ### Changed
 
+- File locks work on Windows (`LockFileEx`) as well as Unix (`flock(2)`), through `std::fs::File::try_lock`. `std::fs::try_lock_exclusive` and `Path.try_lock_exclusive()` now return `FileLock?!`: `null` only when another holder has the lock, and a raised error when the lock cannot be taken at all (the file cannot be opened, or the platform has no file locks). Before, every error read as `null`, so a caller that waited for a free lock could wait forever.
 - The parser now recovers from syntax errors, so the `mimas` CLI reports every syntax error in a file instead of stopping at the first. Embedding through the `mimas` crate still returns only the first.
 - Using a module, a library namespace, or a method without calling it as a value (i.e.: `let a = std::fs;`, `1.max;`) is now a type error with a hint.
 

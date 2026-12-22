@@ -1,4 +1,5 @@
-//! Flat `std::Path` (Python `pathlib`-style) and RAII `FileLock` (`flock(2)`).
+//! Flat `std::Path` (Python `pathlib`-style) and RAII `FileLock` (`flock(2)` on Unix,
+//! `LockFileEx` on Windows).
 //!
 //! All path constructors live on `std::Path` (`Path(s)`, `Path::here()`, `Path::cwd()`,
 //! `Path::home()`, `Path::temp()`, `Path::mkdtemp(prefix)`), paths join with `/`
@@ -24,7 +25,7 @@ use super::crypto::{encode_base64_bytes, sha256_bytes_hex};
 #[derive(Debug, Clone, PartialEq, Eq, LinaStruct)]
 pub struct Path(pub String);
 
-/// An exclusive advisory OS file lock (`flock(2)`).
+/// An advisory OS file lock (`flock(2)` on Unix, `LockFileEx` on Windows), exclusive or shared.
 ///
 /// Held open by the VM until `.unlock()` is called or the process exits
 /// (including `SIGKILL`), so a crashed process can never leave a stale lock.
@@ -109,6 +110,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("sed_first", path_sed_first);
     api.add_method_named("lock_exclusive", path_lock_exclusive);
     api.add_method_named("try_lock_exclusive", path_try_lock_exclusive);
+    api.add_method_named("try_lock_shared", path_try_lock_shared);
 
     // FileLock methods
     api.add_method_named("unlock", lock_unlock);
@@ -149,37 +151,63 @@ pub(crate) fn create_mkdtemp(prefix: &str) -> Result<String, String> {
     Err(format!("mkdtemp {prefix:?}: exhausted unique attempts"))
 }
 
+/// The mode of an advisory file lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockMode {
+    /// One holder; it excludes every other holder.
+    Exclusive,
+    /// Many holders at once; they exclude an exclusive holder.
+    Shared,
+}
+
+/// Takes an advisory lock on `path` without waiting. `Ok(Some)` holds the lock, `Ok(None)`
+/// means another holder has it, and `Err` is every other failure, with the reason.
+///
+/// The lock is `flock(2)` on Unix and `LockFileEx` on Windows (`std::fs::File::try_lock`). A
+/// platform with no file locks returns `Err`: it never looks like a busy lock, so a caller that
+/// waits for a free lock cannot wait forever.
+pub(crate) fn acquire_lock<'gc>(
+    ctx: Ctx<'gc>,
+    path: &str,
+    mode: LockMode,
+) -> Result<Option<FileLock>, String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("open lock file {path:?}: {e}"))?;
+    let taken = match mode {
+        LockMode::Exclusive => file.try_lock(),
+        LockMode::Shared => file.try_lock_shared(),
+    };
+    match taken {
+        Ok(()) => Ok(Some(ctx.fixture::<FileLockTable>().insert(file))),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+            Err(format!(
+                "lock {path:?}: file locks are not supported on {}: {e}",
+                std::env::consts::OS
+            ))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {path:?}: {e}")),
+    }
+}
+
+/// [`acquire_lock`] in exclusive mode.
 pub(crate) fn acquire_lock_exclusive<'gc>(
     ctx: Ctx<'gc>,
     path: &str,
 ) -> Result<Option<FileLock>, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .map_err(|e| format!("open lock file {path:?}: {e}"))?;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            let lock = ctx.fixture::<FileLockTable>().insert(file);
-            return Ok(Some(lock));
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EWOULDBLOCK)
-            || err.kind() == std::io::ErrorKind::WouldBlock
-        {
-            return Ok(None);
-        }
-        Err(format!("flock {path:?}: {err}"))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (ctx, path);
-        Err("lock_exclusive is only supported on Unix targets".into())
+    acquire_lock(ctx, path, LockMode::Exclusive)
+}
+
+/// The `try_lock_*` result: the lock, `null` when another holder has it, or a raised error.
+pub(crate) fn try_lock_result(taken: Result<Option<FileLock>, String>) -> Raisable<Option<FileLock>> {
+    match taken {
+        Ok(lock) => Raisable::Ok(lock),
+        Err(e) => Raisable::Raised(e),
     }
 }
 
@@ -960,7 +988,7 @@ fn run_single_glob(
     Ok(())
 }
 
-/// Acquires a non-blocking exclusive advisory lock (`flock(2)`) on this file path.
+/// Acquires a non-blocking exclusive advisory lock on this file path.
 /// Returns a [`FileLock`] on success, or raises `"busy: ..."` if another process holds the lock
 /// (or an I/O error if the file cannot be opened).
 #[native]
@@ -973,11 +1001,22 @@ fn path_lock_exclusive<'gc>(ctx: Ctx<'gc>, p: Path) -> Raisable<FileLock> {
     }
 }
 
-/// Non-blocking exclusive lock (`flock(2)`) returning `FileLock` on success or `null` if busy.
+/// Non-blocking exclusive lock on this file path. Returns the `FileLock`, `null` when another
+/// holder has the lock, or raises when the lock cannot be taken at all (the file cannot be
+/// opened, or the platform has no file locks).
 #[native]
 #[effects(io)]
-fn path_try_lock_exclusive<'gc>(ctx: Ctx<'gc>, p: Path) -> Option<FileLock> {
-    acquire_lock_exclusive(ctx, &p.0).ok().flatten()
+fn path_try_lock_exclusive<'gc>(ctx: Ctx<'gc>, p: Path) -> Raisable<Option<FileLock>> {
+    try_lock_result(acquire_lock(ctx, &p.0, LockMode::Exclusive))
+}
+
+/// Non-blocking shared lock on this file path. Many shared holders can have it at once; an
+/// exclusive holder excludes them all. Returns the `FileLock`, `null` while an exclusive holder
+/// has the lock, or raises when the lock cannot be taken at all.
+#[native]
+#[effects(io)]
+fn path_try_lock_shared<'gc>(ctx: Ctx<'gc>, p: Path) -> Raisable<Option<FileLock>> {
+    try_lock_result(acquire_lock(ctx, &p.0, LockMode::Shared))
 }
 
 /// Releases the OS file lock immediately.
