@@ -371,25 +371,8 @@ fn is_file<'gc>(path: &str) -> bool {
 #[effects(io)]
 fn realpath<'gc>(path: &str) -> Raisable<String> {
     std::fs::canonicalize(path)
-        .map(|p| plain_path(p.to_string_lossy().into_owned()))
+        .map(|p| shared::plain_path(&p))
         .into()
-}
-
-/// A canonical path in the form a script can compare and split on `/`. On
-/// Windows, `canonicalize` gives the verbatim form (`\\?\D:\x`, `\\?\UNC\h\s`).
-fn plain_path(p: String) -> String {
-    if cfg!(windows) {
-        let p = if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{rest}")
-        } else if let Some(rest) = p.strip_prefix(r"\\?\") {
-            rest.to_string()
-        } else {
-            p
-        };
-        p.replace('\\', "/")
-    } else {
-        p
-    }
 }
 
 /// Creates a unique temporary directory under the OS temp dir starting with `prefix`.

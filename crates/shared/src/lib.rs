@@ -7,6 +7,7 @@ mod interner;
 mod literal;
 mod location;
 mod num;
+mod plain_path;
 pub mod proof;
 pub mod schema;
 mod ty;
@@ -29,3 +30,4 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 id!(pub AdtId);
 id!(pub BodyId);
+pub use plain_path::plain_path;

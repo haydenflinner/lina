@@ -421,7 +421,7 @@ fn path_to_string(p: Path) -> String {
 #[effects(io)]
 fn path_resolve(p: Path) -> Raisable<Path> {
     std::fs::canonicalize(&p.0)
-        .map(|canon| Path(trim_trailing_sep(canon.to_string_lossy().into_owned())))
+        .map(|canon| Path(trim_trailing_sep(shared::plain_path(&canon))))
         .into()
 }
 

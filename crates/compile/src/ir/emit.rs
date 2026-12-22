@@ -1072,7 +1072,7 @@ impl Emit for Call {
                         .name()
                         .to_string();
                     let path = std::fs::canonicalize(&name)
-                        .map_or(name, |path| path.to_string_lossy().into_owned());
+                        .map_or(name, |path| shared::plain_path(&path));
                     let path = ir.intern_str(&path);
                     ir.current().constant(Constant::Str(path))
                 }
@@ -1098,7 +1098,7 @@ impl Emit for Call {
                         && let Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) =
                             ir.resolutions.node_ty(&call_id).cloned()
                     {
-                        let dir_str = ir.intern_str(&dir.to_string_lossy());
+                        let dir_str = ir.intern_str(&shared::plain_path(&dir));
                         let inst = ir.current().constant(Constant::Str(dir_str));
                         ir.current().new_instance(adt, vec![inst])
                     } else {

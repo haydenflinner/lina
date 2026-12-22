@@ -166,7 +166,8 @@ fn trap_signals<'gc>(ctx: Ctx<'gc>, names: Vec<&str>) -> Raisable<()> {
 }
 
 /// Returns the absolute path of the source file that contains the call. For a script compiled
-/// from a string instead of a file, it's the name the host gave that source.
+/// from a string instead of a file, it's the name the host gave that source. On Windows the
+/// path has `/` separators and no `\\?\` prefix (`D:/game/main.mim`).
 ///
 /// Use it to find files stored next to the script (relative paths in `std::fs` start from the
 /// working directory instead).
