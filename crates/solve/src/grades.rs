@@ -1009,6 +1009,31 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     for (caller, fx) in fn_fx {
         solver.fn_effects.insert(caller, fx);
     }
+    // r[impl lina.use.page.grant-check] the files of this solve, for a
+    // `use "./kit" granting { … }` of a file the CLI loaded as a source of
+    // its own (`file_uses`): no page mark splices it into the includer, so
+    // the grant reads the kit file's own set, its top level and its fns
+    let files: Vec<IncludeFile> = asts
+        .iter()
+        .zip(&script_fx)
+        .map(|(ast, (name, segments))| {
+            let id = ast.stmts().first().map(|s| s.location().file_id());
+            let mut fx = segments.iter().fold(Fx::empty(), |acc, (_, own, calls)| {
+                acc | *own
+                    | calls.iter().fold(Fx::empty(), |acc, d| {
+                        acc | solver.fn_effects.get(d).copied().unwrap_or(Fx::empty())
+                    })
+            });
+            let mut fns = vec![];
+            for (dec, f) in &solved_fns {
+                if Some(solver.decs[*dec].location.file_id()) == id && !f.is_empty() {
+                    fx |= *f;
+                    fns.push((solver.decs[*dec].name.clone(), *f));
+                }
+            }
+            IncludeFile { name: name.clone(), fx, fns }
+        })
+        .collect();
     for (i, (name, segments)) in script_fx.into_iter().enumerate() {
         let mut file_fx = Fx::empty();
         let mut page_fx: FxHashMap<&str, Fx> = FxHashMap::default();
@@ -1067,6 +1092,16 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         let (needs, grants) = &decl_fx[i];
         // r[impl lina.fx.grant-pact]
         crate::pact_fx::check_pact_grants(solver, &pact_decls[i], &page_of, &mut errors);
+        for (site, spelled, granted) in &pact_decls[i].grants {
+            if let Some(j) = include_file(&files, spelled, i) {
+                crate::pact_fx::check_file_pact_grant(
+                    solver,
+                    (*site, spelled, granted),
+                    &pact_decls[j],
+                    &mut errors,
+                );
+            }
+        }
         let mut authority: FxHashMap<&str, (Location, Fx)> = FxHashMap::default();
         for (site, declared) in needs {
             let page = page_of(site.span.start);
@@ -1120,18 +1155,24 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
                 parse::UseTarget::Live(page) | parse::UseTarget::Follow(page) => page,
                 parse::UseTarget::Pinned { page, .. } => page,
             };
-            let required = [spelled.as_str(), page_part].into_iter().find_map(|want| {
-                region_fx
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(want))
-                    .map(|(name, fx)| (*name, *fx))
-            });
-            if let Some((page, required)) = required
+            let required = [spelled.as_str(), page_part]
+                .into_iter()
+                .find_map(|want| {
+                    region_fx
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(want))
+                        .map(|(name, fx)| (*fx, page_fns.get(name).map(Vec::as_slice)))
+                })
+                // a kit loaded as a file of its own (`lina run`)
+                .or_else(|| {
+                    include_file(&files, spelled, i)
+                        .map(|j| (files[j].fx, Some(files[j].fns.as_slice())))
+                });
+            if let Some((required, fns)) = required
                 && !required.fits(*granted)
             {
                 // the first fn of the include whose own set escapes the grant
-                let culprit = page_fns
-                    .get(page)
+                let culprit = fns
                     .and_then(|fns| fns.iter().find(|(_, fx)| !fx.fits(*granted)))
                     .map(|(f, fx)| (f.clone(), fx.difference(*granted).to_string()));
                 match culprit {
@@ -1166,6 +1207,41 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
         return Err(err);
     }
     Ok(())
+}
+
+/// One file of a solve, as a `granting` clause on a file include reads it:
+/// its name, its whole inferred set and each fn that does something.
+struct IncludeFile {
+    name: String,
+    fx: Fx,
+    fns: Vec<(String, Fx)>,
+}
+
+/// The file a `use "…"` written in file `from` loaded, when the CLI loaded
+/// it as a source of its own: the name without `./`, `../` and extension
+/// ends the file's path (`lib/json` is `…/lib/json.lina`).
+// r[impl lina.use.page.grant-check]
+fn include_file(files: &[IncludeFile], spelled: &str, from: usize) -> Option<usize> {
+    let target = match parse::use_target(spelled) {
+        parse::UseTarget::Live(page) | parse::UseTarget::Follow(page) => page,
+        parse::UseTarget::Pinned { page, .. } => page,
+    };
+    let mut want = target.trim_start_matches("./");
+    while let Some(rest) = want.strip_prefix("../") {
+        want = rest;
+    }
+    let want = want
+        .strip_suffix(".lina")
+        .or_else(|| want.strip_suffix(".memex"))
+        .unwrap_or(want);
+    if want.is_empty() {
+        return None;
+    }
+    files.iter().enumerate().position(|(j, f)| {
+        let path = std::path::Path::new(&f.name).with_extension("");
+        let path = path.to_string_lossy();
+        j != from && (path == want || path.ends_with(&format!("/{want}")))
+    })
 }
 
 /// What a `needs` decl's page is called on `page_needs`: the mark's own

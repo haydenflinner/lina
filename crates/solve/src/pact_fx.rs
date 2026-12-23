@@ -278,3 +278,35 @@ mod tests {
         assert_eq!(last_segment("std::io::Fs"), "Fs");
     }
 }
+
+/// `use "./kit" granting { … }` of a kit the CLI loaded as a file of its
+/// own: every fn of the kit must need only granted pacts. The page form of
+/// this check is [`check_pact_grants`].
+// r[impl lina.fx.grant-pact]
+pub(crate) fn check_file_pact_grant(
+    solver: &Solver,
+    (site, name, granted): (Location, &String, &[String]),
+    kit: &PactDecls,
+    errors: &mut Vec<Report>,
+) {
+    for (dec, _, _, pacts) in &kit.fn_needs {
+        let Some(missing) = pacts
+            .iter()
+            .find(|p| !granted.iter().any(|g| last_segment(g) == last_segment(p)))
+        else {
+            continue;
+        };
+        errors.push(
+            crate::errors::PactGrantDenied {
+                src: solver.src(site),
+                at: site.into(),
+                name: name.clone(),
+                fn_name: solver.decs[*dec].name.clone(),
+                pact: missing.clone(),
+                granted: format!("{{{}}}", granted.join(", ")),
+            }
+            .into(),
+        );
+        return;
+    }
+}

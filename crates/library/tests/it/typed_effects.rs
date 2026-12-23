@@ -245,3 +245,60 @@ let ys = with Clock = (FixedClock { t = 5 }) { [1, 2].map(|i| i + stamp()) };
         Captured::Array(vec![Captured::Int(6), Captured::Int(7)])
     );
 }
+
+/// The #510 kits: an outside author's `Clock` kit and a `Net` kit, each a
+/// file of its own, as `lina run` loads a `use "./…"` include.
+const CLOCK_KIT: &str = r#"pact Clock { fn now(self) -> int }
+fn stamp(note: str) -> str needs { Clock } { f"{Clock::now()}: {note}" }
+"#;
+const NET_KIT: &str = r#"pact Net { fn get(self, url: str) -> str }
+fn fetch_title(url: str) -> str needs { Net } { Net::get(url) }
+"#;
+
+// r[verify lina.fx.grant-pact] r[verify lina.use.page.grant-check]
+#[test]
+fn a_file_include_grant_holds_its_kit_to_the_pacts() {
+    let mut vm = run_files(&[
+        ("clock-kit", CLOCK_KIT),
+        (
+            "grant",
+            r#"use "./clock-kit" granting { Clock };
+struct Fixed { t: int }
+impl Clock for Fixed { fn now(self) -> int { self.t } }
+fn note_now(n: str) -> str needs { Clock } { stamp(n) }
+let s = with Clock = (Fixed { t = 9 }) { note_now("granted") };
+"#,
+        ),
+    ]);
+    assert_eq!(get(&mut vm, "s"), Captured::Str("9: granted".into()));
+    // the kit needs `Net`; the page grants only `Clock`
+    let e = refusal_files(&[
+        ("net-kit", NET_KIT),
+        ("deny", "use \"./net-kit\" granting { Clock };\npact Clock { fn now(self) -> int }"),
+    ]);
+    assert!(e.contains("needs pact `Net` in `fetch_title`"), "{e}");
+    // a call from a fn that holds only `Clock` is refused at the call first
+    let e = refusal_files(&[
+        ("net-kit", NET_KIT),
+        (
+            "deny",
+            "use \"./net-kit\" granting { Clock };\npact Clock { fn now(self) -> int }\n\
+             fn read_title(u: str) -> str needs { Clock } { fetch_title(u) }",
+        ),
+    ]);
+    assert!(e.contains("`Net` not in needs: `fetch_title`"), "{e}");
+}
+
+// r[verify lina.use.page.grant-check]
+#[test]
+fn a_file_include_grant_holds_its_kit_to_the_bits() {
+    let e = refusal_files(&[
+        ("iokit", "fn loud() { print(\"x\") }"),
+        ("main", "use \"./iokit\" granting {};"),
+    ]);
+    assert!(e.contains("`fn loud` needs {io}"), "{e}");
+    let _ok = run_files(&[
+        ("iokit", "fn loud() { print(\"x\") }"),
+        ("main", "use \"./iokit\" granting { io };"),
+    ]);
+}
