@@ -1,0 +1,413 @@
+/// tools/readme_check.lina — Check that a README says only what this repository shows.
+///
+///   lina run tools/readme_check.lina                    README.md and spec/README.md
+///   lina run tools/readme_check.lina -- FILE.md ...     The files you name
+///   lina run tools/readme_check.lina -- --root DIR
+///
+/// Run it from the root of the repository. It needs only the `lina` program.
+/// For each file it checks these things:
+///
+///   ```lina   The block is a complete program. It runs in a child VM with no
+///             host access, and each of its `check` lines must pass. A copy
+///             with its first `check` turned around must fail.
+///   ```text   The block is the output of the `lina` block before it.
+///   ```rust   The line before the block is `<!-- excerpt: PATH -->`, and each
+///             line of the block is a line of that file. The tool does not
+///             compile Rust. A block of another kind under such a comment
+///             is an excerpt too. The tool does not run a `lina` excerpt,
+///             because it needs a host.
+///   ```sh     Each path in a command is a file or a folder here.
+///   links     Each relative link and each local image is a file or a folder.
+///   images    An image from the network is refused. Nothing here can check
+///             what a badge says.
+
+use std::fs;
+use std::sys;
+use std::vm;
+
+/// One fenced block. `line` is the line of its opening fence. `excerpt` is
+/// the path that an `<!-- excerpt: PATH -->` comment before the block names.
+struct Block {
+    lang: str,
+    line: int,
+    text: str,
+    excerpt: str?,
+}
+
+/// The fenced blocks of a Markdown text and the lines outside all blocks.
+struct Parts {
+    blocks: [Block],
+    prose: [(int, str)],
+}
+
+const FENCE = "```";
+const EXCERPT_OPEN = "<!-- excerpt: ";
+
+fn excerpt_of(line: str) -> str? {
+    let t = line.trim();
+    if t.starts_with(EXCERPT_OPEN) && t.ends_with("-->") {
+        return t.slice(EXCERPT_OPEN.len(), t.len() - "-->".len()).trim();
+    }
+    null
+}
+
+fn parts_of(text: str) -> Parts {
+    let blocks: [Block] = [];
+    let prose: [(int, str)] = [];
+    let lines = text.split("\n");
+    let inside = false;
+    let lang = "";
+    let start = 0;
+    let body: [str] = [];
+    let excerpt: str? = null;
+    let pending: str? = null;
+    let i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if !inside && line.starts_with(FENCE) {
+            inside = true;
+            lang = line.slice(FENCE.len(), line.len()).trim();
+            start = i + 1;
+            body = [];
+            excerpt = pending;
+            pending = null;
+        } else if inside && line.trim() == FENCE {
+            inside = false;
+            blocks.push(Block { lang, line = start, text = body.join("\n"), excerpt });
+        } else if inside {
+            body.push(line);
+        } else {
+            prose.push((i + 1, line));
+            if line.trim() != "" {
+                pending = excerpt_of(line);
+            }
+        }
+        i += 1;
+    }
+    Parts { blocks, prose }
+}
+
+// --------------------------------------------------------------- lina blocks
+
+/// The text with its first one-line `check` turned into its opposite, or
+/// `null` when it has none.
+fn break_first_check(src: str) -> str? {
+    let lines = src.split("\n");
+    let i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let whole = !line.ends_with("{") && line.split("\"").len() mod 2 == 1;
+        if line.starts_with("check ") && whole {
+            lines[i] = "check !(" + line.slice("check ".len(), line.len()) + ")";
+            return lines.join("\n");
+        }
+        i += 1;
+    }
+    null
+}
+
+/// The problems of one `lina` block, and what it printed.
+fn run_block(b: Block) -> ([str], str) {
+    let out = vm::run_source(b.text);
+    let problems: [str] = [];
+    for d in out.diagnostics {
+        problems.push(f"line {b.line + d.line}: {d.stage} error: {d.message}");
+    }
+    for c in out.checks {
+        if !c.passed {
+            problems.push(f"line {b.line + c.line}: the check `{c.label}` fails: {c.message ?? "false"}");
+        }
+    }
+    if problems.len() == 0 && !out.ok {
+        problems.push(f"line {b.line}: the block does not run: {out.stderr.trim()}");
+    }
+    if problems.len() == 0 {
+        match break_first_check(b.text) {
+            null => {}
+            broken => {
+                let control = vm::run_source(broken!);
+                if control.ok || control.checks_failed == 0 {
+                    problems.push(f"line {b.line}: a copy with its first check turned around still passes");
+                }
+            }
+        }
+    }
+    (problems, out.stdout)
+}
+
+// ------------------------------------------------------- rust and sh blocks
+
+fn trimmed_lines(text: str) -> [str] {
+    text.split("\n").map(|l| l.trim()).filter(|l| l != "")
+}
+
+/// The lines of a `rust` block that the source file does not hold.
+fn lines_not_in(block: str, source: str) -> [str] {
+    let have = trimmed_lines(source);
+    trimmed_lines(block).filter(|l| !have.contains(l))
+}
+
+/// The words of a shell block that name a path of this repository.
+fn sh_paths(text: str) -> [str] {
+    let out: [str] = [];
+    for line in text.split("\n") {
+        let code = line.split("#")[0];
+        for word in code.split(" ") {
+            let w = word.trim();
+            if w.contains("/") && !w.starts_with("-") && !w.contains(":") && !w.contains("'") {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
+// -------------------------------------------------------------------- links
+
+/// A link or an image in the prose.
+struct Link {
+    line: int,
+    target: str,
+    image: bool,
+}
+
+fn links_of(prose: [(int, str)]) -> [Link] {
+    let out: [Link] = [];
+    for (n, line) in prose {
+        // An image can sit in the text of a link, `[![alt](image)](target)`,
+        // so the images are read first and each `](target)` after them.
+        let images: [str] = [];
+        for cap in re"!\[[^\]]*\]\(([^)\s]+)\)".captures_all(line) {
+            images.push(cap[1]);
+            out.push(Link { line = n, target = cap[1], image = true });
+        }
+        for cap in re"\]\(([^)\s]+)\)".captures_all(line) {
+            if !images.contains(cap[1]) {
+                out.push(Link { line = n, target = cap[1], image = false });
+            }
+        }
+        for cap in re"<img[^>]*\ssrc=\"([^\"]+)\"".captures_all(line) {
+            out.push(Link { line = n, target = cap[1], image = true });
+        }
+        for cap in re"<a[^>]*\shref=\"([^\"]+)\"".captures_all(line) {
+            out.push(Link { line = n, target = cap[1], image = false });
+        }
+    }
+    out
+}
+
+fn is_remote(target: str) -> bool {
+    target.starts_with("http://") || target.starts_with("https://") || target.starts_with("//")
+}
+
+/// The folder of a path, or `.` for a bare file name.
+fn folder_of(path: str) -> str {
+    let parts = path.split("/");
+    if parts.len() <= 1 {
+        return ".";
+    }
+    parts.slice(0, parts.len() - 1).join("/")
+}
+
+/// The file that a relative link names, from the root of the repository.
+/// It is `null` for a link that leaves the file system: a remote link, a
+/// link inside the page, or a mail address.
+fn local_path(file: str, target: str) -> str? {
+    if is_remote(target) || target.starts_with("#") || target.starts_with("mailto:") {
+        return null;
+    }
+    folder_of(file) + "/" + target.split("#")[0]
+}
+
+// --------------------------------------------------------------- one file
+
+struct Report {
+    file: str,
+    problems: [str],
+    lina_blocks: int,
+    checks: int,
+    excerpts: int,
+    local_links: int,
+    remote_links: int,
+}
+
+fn check_file(root: str, file: str, text: str) -> Report {
+    let parts = parts_of(text);
+    let problems: [str] = [];
+    let lina_blocks = 0;
+    let checks = 0;
+    let excerpts = 0;
+    let last_out: str? = null;
+    for b in parts.blocks {
+        if b.excerpt != null && b.lang != "sh" && b.lang != "text" {
+            let path = b.excerpt!;
+            excerpts += 1;
+            match fs::read(root + "/" + path) catch |_e| null {
+                null => problems.push(f"line {b.line}: cannot read the source `{path}` of this excerpt"),
+                src => {
+                    for l in lines_not_in(b.text, src!) {
+                        problems.push(f"line {b.line}: `{path}` has no line `{l}`");
+                    }
+                }
+            }
+        } else if b.lang == "rust" {
+            problems.push(f"line {b.line}: a `rust` block needs `<!-- excerpt: PATH -->` on the line before it");
+        } else if b.lang == "lina" {
+            let (found, printed) = run_block(b);
+            lina_blocks += 1;
+            checks += b.text.split("\n").filter(|l| l.starts_with("check ")).len();
+            last_out = printed;
+            for p in found {
+                problems.push(p);
+            }
+        } else if b.lang == "text" {
+            match last_out {
+                null => problems.push(f"line {b.line}: a `text` block is the output of a `lina` block, and no `lina` block comes before it"),
+                printed => {
+                    if printed!.trim() != b.text.trim() {
+                        problems.push(f"line {b.line}: the block before this one prints `{printed!.trim()}`, not this text");
+                    }
+                }
+            }
+        } else if b.lang == "sh" {
+            for p in sh_paths(b.text) {
+                if !fs::exists(root + "/" + p) {
+                    problems.push(f"line {b.line}: the command names `{p}`, which is not in the repository");
+                }
+            }
+        } else {
+            problems.push(f"line {b.line}: a block of kind `{b.lang}` has no check. Use lina, text or sh, or make it an excerpt of a file.");
+        }
+    }
+    let local_links = 0;
+    let remote_links = 0;
+    for l in links_of(parts.prose) {
+        if l.image && is_remote(l.target) {
+            problems.push(f"line {l.line}: the image `{l.target}` comes from the network. A badge cannot be checked here.");
+            continue;
+        }
+        match local_path(file, l.target) {
+            null => {
+                if is_remote(l.target) {
+                    remote_links += 1;
+                }
+            }
+            path => {
+                local_links += 1;
+                if !fs::exists(root + "/" + path!) {
+                    problems.push(f"line {l.line}: the link `{l.target}` names no file");
+                }
+            }
+        }
+    }
+    Report { file, problems, lina_blocks, checks, excerpts, local_links, remote_links }
+}
+
+// ------------------------------------------------------------------ checks
+
+const PAGE = "# T\n\n[a](LICENSE-MIT) and [b](https://example.org) and [c](#t)\n\n```lina\nlet x = 2;\nprint(x * 3);\ncheck x == 2\n```\n\n```text\n6\n```\n";
+
+fn problems_of(text: str) -> [str] {
+    check_file(".", "README.md", text).problems
+}
+
+check {
+    let r = check_file(".", "README.md", PAGE);
+    r.problems == [] && r.lina_blocks == 1 && r.checks == 1 && r.local_links == 1 && r.remote_links == 1
+}
+check parts_of(PAGE).blocks.map(|b| (b.lang, b.line)) == [("lina", 5), ("text", 11)]
+// Control: a false check in a block is a problem, and the report gives its line.
+check problems_of("```lina\nlet x = 2;\ncheck x == 3\n```\n")[0].starts_with("line 3: the check `x == 3` fails")
+// Control: a block that does not compile is a problem.
+check problems_of("```lina\nlet x: int = \"two\";\n```\n")[0].starts_with("line 2: compile error")
+// Control: a block that stops with an error is a problem.
+check problems_of("```lina\nlet xs = [1];\nprint(xs[4]);\n```\n").len() == 1
+// Control: output that the block does not print is a problem.
+check problems_of("```lina\nprint(6);\n```\n\n```text\n7\n```\n") == ["line 5: the block before this one prints `6`, not this text"]
+// Control: a link to a file that is absent is a problem. A link from a
+// file in a folder is read from that folder.
+check problems_of("[a](no/such/file.md)\n") == ["line 1: the link `no/such/file.md` names no file"]
+check check_file(".", "spec/README.md", "[a](../LICENSE-MIT) [b](language.memex#rules)\n").problems == []
+check check_file(".", "spec/README.md", "[a](LICENSE-MIT)\n").problems.len() == 1
+// Control: a badge is refused in both forms, and a local image is not.
+check problems_of("![tests](https://img.shields.io/badge/tests-passing-green)\n").len() == 1
+check problems_of("<img src=\"https://img.shields.io/badge/x-y-blue\" alt=\"x\" />\n").len() == 1
+check problems_of("[![tests](https://img.shields.io/badge/tests-passing-green)](https://example.org)\n").len() == 1
+check links_of([(1, "[![i](a.png)](b.md) [c](d.md)")]).map(|l| (l.target, l.image)) == [("a.png", true), ("b.md", false), ("d.md", false)]
+check problems_of("<img src=\"book/src/brand/icon-color.svg\" alt=\"Lina\" />\n") == []
+// A link inside a code block is not a link of the page.
+check problems_of("```sh\necho '[a](no/such/file.md)'\n```\n") == []
+// Control: a Rust block must be an excerpt of a file here, line for line.
+check problems_of("```rust\nfn main() {}\n```\n")[0].starts_with("line 1: a `rust` block needs")
+check problems_of("<!-- excerpt: examples/extension/src/main.rs -->\n```rust\n#[lina]\nfn greet(name: String) -> String {\n```\n") == []
+check problems_of("<!-- excerpt: examples/extension/src/main.rs -->\n```rust\nfn greet(name: &str) -> String {\n```\n") == ["line 2: `examples/extension/src/main.rs` has no line `fn greet(name: &str) -> String {`"]
+// A `lina` block under an excerpt comment is compared, not run: it calls a host.
+check problems_of("<!-- excerpt: examples/extension/scripts/extension.lina -->\n```lina\nplayer.damage(30);\n```\n") == []
+check problems_of("<!-- excerpt: examples/extension/scripts/extension.lina -->\n```lina\nplayer.damage(31);\n```\n").len() == 1
+check problems_of("<!-- excerpt: spec/language.memex -->\n```typst\n== Numbers\n```\n") == []
+check problems_of("<!-- excerpt: no/such.rs -->\n```rust\nfn main() {}\n```\n") == ["line 2: cannot read the source `no/such.rs` of this excerpt"]
+// Control: a command that names an absent path is a problem.
+check problems_of("```sh\nlina run spec/check.lina   # a comment with a/path\ncargo install --path crates/cli\n```\n") == []
+check problems_of("```sh\nlina run spec/no-such.lina\n```\n").len() == 1
+// Control: a block of an unknown kind has no check, so it is refused.
+check problems_of("```python\nprint(1)\n```\n").len() == 1
+
+// -------------------------------------------------------------------- main
+
+fn arg_after(args: [str], flag: str) -> str? {
+    let i = 0;
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            return args[i + 1];
+        }
+        i += 1;
+    }
+    null
+}
+
+fn files_named(args: [str]) -> [str] {
+    let out: [str] = [];
+    let i = 0;
+    while i < args.len() {
+        if args[i] == "--root" {
+            i += 2;
+            continue;
+        }
+        if args[i].ends_with(".md") {
+            out.push(args[i]);
+        }
+        i += 1;
+    }
+    out
+}
+
+check files_named(["--root", "x.md", "README.md", "spec/README.md"]) == ["README.md", "spec/README.md"]
+
+fn main() {
+    let args = sys::args();
+    let root = arg_after(args, "--root") ?? fs::cwd()!;
+    let named = files_named(args);
+    let files = if named.len() == 0 { ["README.md", "spec/README.md"] } else { named };
+    let bad = 0;
+    for file in files {
+        let text = fs::read(root + "/" + file) catch |err| {
+            print(f"readme_check: cannot read {file}: {err}. Run it from the root of the repository, or pass --root DIR.");
+            sys::exit(2);
+        };
+        let r = check_file(root, file, text);
+        if r.problems.len() == 0 {
+            print(f"ok    {file}: {r.lina_blocks} lina blocks run with {r.checks} checks, {r.excerpts} excerpts match, {r.local_links} relative links point at files, {r.remote_links} remote links not opened");
+            continue;
+        }
+        bad += 1;
+        print(f"FAIL  {file}: {r.problems.len()} problems");
+        for p in r.problems {
+            print(f"      {p}");
+        }
+    }
+    if bad > 0 {
+        sys::exit(1);
+    }
+}
+
+main();
