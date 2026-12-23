@@ -63,6 +63,21 @@ pub fn emit(program: &Program, vm: &str) -> String {
          fn gbail<'gc>(io: &mut GenIo<'_, 'gc>, v: RtResult<Flow<'gc>>) -> u8 {{\n\
          \x20   io.out.write(v);\n\
          \x20   1u8\n\
+         }}\n\
+         // The cold exits' shadow writeback, out of line: each exit hands\n\
+         // the shadows over by value, so the body's frame holds one small\n\
+         // array per exit and not a copy of every write.\n\
+         #[cold]\n\
+         #[inline(never)]\n\
+         fn gflush<'gc>(\n\
+         \x20   regs: &mut [Val<'gc>],\n\
+         \x20   ints: &[(u32, bool, i64)],\n\
+         \x20   floats: &[(u32, bool, f64)],\n\
+         \x20   bools: &[(u32, bool, bool)],\n\
+         ) {{\n\
+         \x20   for &(r, ok, v) in ints {{ if ok {{ wr(regs, Reg::from(r), Val::Int(v)); }} }}\n\
+         \x20   for &(r, ok, v) in floats {{ if ok {{ wr(regs, Reg::from(r), Val::Float(v)); }} }}\n\
+         \x20   for &(r, ok, v) in bools {{ if ok {{ wr(regs, Reg::from(r), Val::Bool(v)); }} }}\n\
          }}\n"
     );
     for (body, _) in program.chunks.iter() {
@@ -219,7 +234,27 @@ impl Sh {
         }
     }
 
-    /// The `flush!()` macro body: write every live shadow back to `regs`, the
+    /// The `flush!()` macro body: one `gflush` call that writes every live
+    /// shadow back to `regs` (see [`Sh::flush`]).
+    fn flush_cold(&self, s: &mut String) {
+        let list = |rs: &HashSet<u32>, suffix: char| {
+            let mut rs: Vec<u32> = rs.iter().copied().collect();
+            rs.sort_unstable();
+            rs.iter()
+                .map(|r| format!("({r}u32, r{r}ok, r{r}{suffix})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(
+            s,
+            "gflush(regs, &[{}], &[{}], &[{}]);",
+            list(&self.int, 'i'),
+            list(&self.float, 'f'),
+            list(&self.bools, 'b')
+        );
+    }
+
+    /// The `wflush!()` macro body: write every live shadow back to `regs`, the
     /// authoritative frame any observer (interpreter fallback, callee frames'
     /// snapshots, the host between batches) can read.
     fn flush(&self, s: &mut String) {
@@ -530,6 +565,15 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
 fn emit_body(w: &mut String, program: &Program, body: usize) {
     let body_id = compile::BodyId::from(body as u32);
     let ops = program.ops(body_id);
+    // where this body's bytes end, as `Program::ops` finds it: the last
+    // op's `next`
+    let chunk_end = program
+        .chunks
+        .iter()
+        .map(|(_, c)| c.offset)
+        .filter(|o| *o > program.chunks[body_id].offset)
+        .min()
+        .unwrap_or(program.bytes.len());
     let sh = analyze(&ops, program.chunks[body_id].regs as u32);
     let _ = writeln!(
         w,
@@ -595,7 +639,17 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
     // anything else can observe the frame — body exits (pause/fuel/error/
     // interpreter fallback/`Flow::Call`), and just before an inlined
     // `enter_call`. `return`s inside op arms get the flush from `defer`.
+    // `flush!()` serves the cold exits through `gflush`; `wflush!()` writes
+    // inline, for the warm writeback before an inlined call. Expanding the
+    // inline writes at every exit gave a body one stack slot per write per
+    // exit: in a debug build a long body's frame passed the 2 MiB of a
+    // test thread.
     let _ = writeln!(w, "    macro_rules! flush {{ () => {{");
+    let mut flush_body = String::new();
+    sh.flush_cold(&mut flush_body);
+    w.push_str(&flush_body);
+    let _ = writeln!(w, "    }}}}");
+    let _ = writeln!(w, "    macro_rules! wflush {{ () => {{");
     let mut flush_body = String::new();
     sh.flush(&mut flush_body);
     w.push_str(&flush_body);
@@ -635,19 +689,29 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
          \x20       if thread.ops_left == 0 {{ *io.op_ip = code.ip; flush!(); return gbail(io, Err(RtErr::OutOfFuel)); }}\n\
          \x20       bcn = (*io.fuel as u64).min(thread.ops_left); bcn0 = bcn;\n\
          \x20   }}}}}}\n\
-         \x20   macro_rules! gateq {{ () => {{{{\n\
-         \x20       if bcn == 0 {{ gexit!(); }}\n\
-         \x20       bcn -= 1;\n\
-         \x20   }}}}}}\n\
-         \x20   macro_rules! gatep {{ () => {{{{\n\
-         \x20       if ctx.state().paused.get() | (bcn == 0) {{ gexit!(); }}\n\
-         \x20       bcn -= 1;\n\
-         \x20   }}}}}}\n\
          \x20   macro_rules! pchk {{ () => {{{{\n\
          \x20       if ctx.state().paused.get() {{ settle!(); flush!(); return gbail(io, Ok(Flow::Next)); }}\n\
          \x20   }}}}}}"
     );
-    let _ = writeln!(w, "    loop {{");
+    // A gate that needs `gexit!()` goes back to the top of the dispatch
+    // loop and runs the one copy there: `code.ip` holds the gated op, so
+    // the op's own arm runs it next, as a resume would. The gate macros
+    // are defined inside the loop, where the `'disp` label is in scope
+    // (a `macro_rules!` label resolves where the macro is defined).
+    let _ = writeln!(w, "    let mut gx = false;");
+    let _ = writeln!(w, "    'disp: loop {{");
+    let _ = writeln!(
+        w,
+        "        macro_rules! gateq {{ () => {{{{\n\
+         \x20           if bcn == 0 {{ gx = true; continue 'disp; }}\n\
+         \x20           bcn -= 1;\n\
+         \x20       }}}}}}\n\
+         \x20       macro_rules! gatep {{ () => {{{{\n\
+         \x20           if ctx.state().paused.get() | (bcn == 0) {{ gx = true; continue 'disp; }}\n\
+         \x20           bcn -= 1;\n\
+         \x20       }}}}}}"
+    );
+    let _ = writeln!(w, "        if gx {{ gx = false; gexit!(); }}");
     let _ = writeln!(w, "        match code.ip {{");
     let n_ops = ops.len();
     let off_idx: HashMap<usize, usize> =
@@ -797,7 +861,7 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
                 // been decoded — bookkeeping for bails, NOT a fallthrough
                 // check. `enext` is the next op *emitted* in this run; in a
                 // sparse loop region the two differ.
-                let next = ops.get(j + 1).map(|(o, _)| *o).unwrap_or(usize::MAX);
+                let next = ops.get(j + 1).map(|(o, _)| *o).unwrap_or(chunk_end);
                 let enext = idxs.get(k + 1).map(|&m| ops[m].0).unwrap_or(usize::MAX);
                 if gates {
                     w.push_str(if j > 0 && may_pause(&ops[j - 1].1) {
@@ -813,6 +877,7 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
                     &arm,
                     &sh,
                     if gates { 0 } else { (restock - 1 - k) as u64 },
+                    next,
                 ));
             }
         };
@@ -1083,7 +1148,7 @@ fn grow_region(
 ///   observes it next (the driver, an inlined callee's snapshot, the interpreter's cold dispatch);
 /// - every `rd(regs, Reg::from(Nu32))` on a shadowed register becomes a shadow-aware read — with
 ///   write-through gone, `regs` there can be stale.
-fn defer(arm: &str, sh: &Sh, restock: u64) -> String {
+fn defer(arm: &str, sh: &Sh, restock: u64, next: usize) -> String {
     // `restock` > 0 means the op ran under a pre-paid fast path (`bcn -= len`
     // covered the whole region): exits hand back the ops that never ran so
     // `settle!()` charges exactly the ones that did.
@@ -1144,6 +1209,13 @@ fn defer(arm: &str, sh: &Sh, restock: u64) -> String {
             }
             let _ = write!(out, "return {expr};");
         } else {
+            // A fault or a return leaves `code.ip` past the op, where the
+            // interpreter's decode left it: the frame keeps that ip (a
+            // host's next call saves it, a root return stores it), so the
+            // two lanes leave the same frames.
+            if expr.starts_with("Err(") || expr.starts_with("Ok(Flow::Return") {
+                let _ = write!(out, "code.ip = {next}; ");
+            }
             let _ = write!(
                 out,
                 "bcn += {restock}u64; settle!(); flush!(); return gbail(io, {expr});"
@@ -1256,7 +1328,7 @@ fn emit_call_fast(
         "if thread.frames.len() < INLINE_CALL_DEPTH {{
             io.qp = [bcn0, bcn];
             io.inl = true;
-            flush!();"
+            wflush!();"
     );
     // The frame push is verbatim `enter_call_regs`; when the callee is known
     // at codegen (`CallDirect`) and the op's arity matches its signature, the
@@ -1954,10 +2026,13 @@ fn emit_op(
         }
         Op::Panic {} => wln!("*io.op_ip = {offset}; return Err(RtErr::MatchPanicReached);"),
         // bcgen bodies bypass call tracing (see `fixtures::Trace`); the
-        // inlined call's footprint is dropped with it
-        Op::TraceEdge { .. } => {}
-        // no debugger reads a bcgen frame: the shadow copy is dropped
-        Op::Shadow { .. } => {}
+        // inlined call's footprint is dropped with it. The op still moves
+        // `code.ip` on: a body resumed at this op (a fuel exit lands on
+        // its gate) would otherwise run the arm again forever.
+        Op::TraceEdge { .. } => wln!("code.ip = {next};"),
+        // no debugger reads a bcgen frame: the shadow copy is dropped, and
+        // `code.ip` moves on as above
+        Op::Shadow { .. } => wln!("code.ip = {next};"),
         Op::EnterRegion {} => {
             wln!("ctx.enter_region(); code.ip = {next};");
         }

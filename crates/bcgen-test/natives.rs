@@ -27,21 +27,24 @@ pub struct Kept(pub std::cell::RefCell<Vec<vm::Captured>>);
 /// (`jit-test/fixtures/lanes/raise_through.lina`).
 pub const RAISE: &str = include_str!("../jit-test/fixtures/lanes/raise_through.lina");
 
-/// The raise fixture's `run_caught`, then its uncaught raise. `keep`
-/// holds what `run_caught` returns. The other entries run on the
-/// interpreter, the JIT and wasm: in one program with these, bcgen's
-/// bodies overflow the stack (a todo row).
-pub const RAISE_ENTRIES: &str = "keep(run_caught());\nlet TEST_VALUE = run_uncaught()!;\n";
+/// The raise fixture's entries that return, at the top level, then its
+/// uncaught raise. `keep` holds what each entry returns. The test that
+/// calls all ten entries by name loads this same program.
+pub const RAISE_ENTRIES: &str = "keep(run_caught());\nkeep(run_dropped());\nkeep(message());\n\
+keep(run_stored());\nkeep(run_nested());\nlet TEST_VALUE = run_uncaught()!;\n";
 
-/// A raise caught out of a `with` region, 200 times. The interpreter
-/// keeps -200.0 and 200.0; bcgen's bodies overflow the stack (a todo
-/// row).
+/// A raise caught out of a `with` region 200 times, then a raise caught
+/// out of a plain call 200 times. The interpreter keeps -200.0, 200.0
+/// and -200.0. bcgen's bodies did not finish the first loop: a fuel
+/// exit at an op that emitted no code resumed on that op forever.
 pub const CAUGHT_MANY: &str = "pact P { fn put(self, c: float) -> float }\nstruct T { n: float }\n\
 impl P for T {\n    fn put(self, c: float) -> float {\n        self.n += 1.0;\n        self.n\n    }\n}\n\
 fn mid(x: float) -> float! needs { P } {\n    P::put(x);\n    if x > 1.0 {\n        raise \"big\"\n    }\n    x\n}\n\
 fn once(t: T) -> float {\n    with P = t { mid(3.0) } catch |e| { -1.0 }\n}\n\
 fn many() -> float {\n    let t = T { n = 0.0 };\n    let s = 0.0;\n    for i in 0..200 {\n        s = s + once(t);\n    }\n    keep(s);\n    t.n\n}\n\
-keep(many());\nlet TEST_VALUE = 1;\n";
+fn bare(x: float) -> float! {\n    if x > 1.0 {\n        raise \"big\"\n    }\n    x\n}\n\
+fn many_bare() -> float {\n    let s = 0.0;\n    for i in 0..200 {\n        s = s + (bare(3.0) catch |e| { -1.0 });\n    }\n    s\n}\n\
+keep(many());\nkeep(many_bare());\nlet TEST_VALUE = 1;\n";
 
 /// The source of one raise program.
 pub fn raise_program(entries: &str) -> String {

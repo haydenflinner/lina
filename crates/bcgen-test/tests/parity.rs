@@ -222,32 +222,36 @@ fn typed_effects_bodies_of_the_other_mono_mode_are_refused() {
     assert_eq!(matched, 1, "the bodies must match exactly one mode");
 }
 
+/// The raise fixture's program, compiled in one `with_mono` mode and
+/// loaded on a new VM, with or without the bodies bcgen built for it.
+fn raise_vm(on: bool, bodies: Option<Generated>) -> Vm {
+    let source = natives::raise_program(natives::RAISE_ENTRIES);
+    let (program, sources) = vm::with_mono_mode(on, || {
+        Vm::compile_parts(&[("main", source.as_str())], natives::install).expect("fixture compiles")
+    });
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program, sources, natives::install);
+    if let Some((fingerprint, bodies)) = bodies {
+        vm.install_bc_for(fingerprint, bodies)
+            .unwrap_or_else(|e| panic!("mode {on}: {e}"));
+    }
+    vm
+}
+
 /// The raise fixture of the other lanes, on the bodies bcgen built, in
-/// both `with_mono` modes (`natives::RAISE_ENTRIES`): `run_caught` (a
-/// caught raise, then calls that see no stale raise) and the uncaught
-/// raise of `run_uncaught()!`. The bodies must give the interpreter's
-/// `keep` log and error. With more of the fixture's entries in one
-/// program the bodies overflow the stack (see
-/// `many_caught_raises_finish_on_bcgen_bodies`).
+/// both `with_mono` modes (`natives::RAISE_ENTRIES`): the entries that
+/// return, at the top level, then the uncaught raise of
+/// `run_uncaught()!`. The bodies must give the interpreter's `keep` log
+/// and error.
 // r[verify lina.fx.mono]
 #[test]
 fn the_raise_fixture_matches_on_bcgen_bodies() {
-    let source = natives::raise_program(natives::RAISE_ENTRIES);
     for (on, built) in [
         (true, generated!(raise_mono)),
         (false, generated!(raise_plain)),
     ] {
         let go = |bodies: Option<Generated>| {
-            let (program, sources) = vm::with_mono_mode(on, || {
-                Vm::compile_parts(&[("main", source.as_str())], natives::install)
-                    .expect("fixture compiles")
-            });
-            let mut vm = Vm::new();
-            vm.load_prebuilt(program, sources, natives::install);
-            if let Some((fingerprint, bodies)) = bodies {
-                vm.install_bc_for(fingerprint, bodies)
-                    .unwrap_or_else(|e| panic!("mode {on}: {e}"));
-            }
+            let mut vm = raise_vm(on, bodies);
             let err = vm
                 .run()
                 .err()
@@ -263,28 +267,178 @@ fn the_raise_fixture_matches_on_bcgen_bodies() {
                 .is_some_and(|e| e.contains("raised error: big")),
             "mode {on}: {plain:?}"
         );
-        for v in [Captured::Float(2.5)] {
+        // the returns of run_caught, run_dropped, message and run_nested
+        for v in [
+            Captured::Float(2.5),
+            Captured::Float(7.0),
+            Captured::Str("big".into()),
+            Captured::Float(18.0),
+        ] {
             assert!(plain.1.contains(&v), "mode {on}: {v:?} in {:?}", plain.1);
         }
         assert_eq!(plain, go(Some(built)), "mode {on}");
     }
 }
 
-/// A raise caught out of a `with` region, 200 times in a loop
-/// (`natives::CAUGHT_MANY`). The interpreter keeps -200.0 and 200.0 at
-/// once. bcgen's bodies did not finish in 60 s, and the full raise
-/// fixture overflowed their stack by its third entry (a todo row). Run
-/// it alone, with a time limit.
+/// The raise fixture's ten entries, in its order. `run_uncaught` and
+/// `run_code` return a raise; `run_trap`, `run_stored_trap` and
+/// `run_deep_trap` stop on a fault.
+const RAISE_CALLS: [&str; 10] = [
+    "run_caught",
+    "run_uncaught",
+    "run_dropped",
+    "message",
+    "run_trap",
+    "run_stored",
+    "run_stored_trap",
+    "run_nested",
+    "run_code",
+    "run_deep_trap",
+];
+
+/// What one call of an entry by name left: its return or the first line
+/// of its fault, the `keep` log it added, every live frame (chunk, ip,
+/// base and registers), and the live GC objects and bytes after a full
+/// collection.
+type CallTrace = (
+    Result<Captured, String>,
+    Vec<Captured>,
+    Vec<String>,
+    (usize, usize),
+);
+
+/// Runs the top level, then calls all ten raise entries by name in three
+/// rounds on that one VM, with no reset between calls.
+fn raise_calls(mut vm: Vm) -> Vec<CallTrace> {
+    let top = vm.run().err().map(|e| e.to_string());
+    assert!(
+        top.as_deref()
+            .is_some_and(|e| e.contains("raised error: big")),
+        "{top:?}"
+    );
+    let mut seen = vm.fixture::<natives::Kept>().0.borrow().len();
+    let mut out = Vec::new();
+    for _round in 0..3 {
+        for name in RAISE_CALLS {
+            let ret = vm
+                .call_fn_result(name)
+                .map_err(|e| e.to_string().lines().next().unwrap_or("").to_string());
+            let kept = vm.fixture::<natives::Kept>().0.borrow().clone();
+            let frames = vm
+                .frames()
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{:?} ip={} base={} {:?}",
+                        f.chunk, f.ip, f.base, f.registers
+                    )
+                })
+                .collect();
+            let live = vm.mem_settle();
+            out.push((ret, kept[seen..].to_vec(), frames, (vm.gc_count(), live)));
+            seen = kept.len();
+        }
+    }
+    out
+}
+
+/// All ten raise entries, called by name in turn on one VM in three
+/// rounds, in both `with_mono` modes: the bodies bcgen built must give
+/// the interpreter's return or fault, `keep` log, frames and live GC
+/// object count after every call. A call leaves only the entry frame,
+/// and a round leaves no more live objects than the round before it, so
+/// no caught raise, fault or `with` region leaves a frame, a handler or
+/// a value behind.
+// r[verify lina.fx.mono]
 #[test]
-#[ignore = "bcgen bodies do not finish many raises caught out of a with region"]
+fn every_raise_entry_matches_on_one_bcgen_instance() {
+    for (on, built) in [
+        (true, generated!(raise_mono)),
+        (false, generated!(raise_plain)),
+    ] {
+        let plain = raise_calls(raise_vm(on, None));
+        let n = RAISE_CALLS.len();
+        for (i, (ret, _, frames, _)) in plain.iter().enumerate() {
+            let name = RAISE_CALLS[i % n];
+            assert_eq!(frames.len(), 1, "mode {on}: {name} left frames {frames:?}");
+            let fault = matches!(name, "run_trap" | "run_stored_trap" | "run_deep_trap");
+            assert_eq!(ret.is_err(), fault, "mode {on}: {name} gave {ret:?}");
+            if matches!(name, "run_uncaught" | "run_code") {
+                assert!(
+                    matches!(ret, Ok(Captured::Raised(_))),
+                    "mode {on}: {name} gave {ret:?}"
+                );
+            }
+        }
+        // the rounds are the same, the live heap included: no entry sees
+        // or keeps what an earlier call left
+        assert_eq!(plain[n..2 * n], plain[2 * n..], "mode {on}");
+        let bodies = raise_calls(raise_vm(on, Some(built)));
+        for (i, (p, b)) in plain.iter().zip(&bodies).enumerate() {
+            assert_eq!(p, b, "mode {on}: call {i} ({})", RAISE_CALLS[i % n]);
+        }
+    }
+}
+
+/// A raise caught out of a `with` region 200 times, then one caught out
+/// of a plain call 200 times (`natives::CAUGHT_MANY`). The bodies did not
+/// finish the first loop: an op that emitted no code (`Shadow`,
+/// `TraceEdge`) left `code.ip` on itself, so a fuel exit at its gate
+/// resumed on the same arm forever.
+#[test]
 fn many_caught_raises_finish_on_bcgen_bodies() {
     let plain = run(natives::CAUGHT_MANY, None);
     assert_eq!(
         plain.1,
-        vec![Captured::Float(-200.0), Captured::Float(200.0)]
+        vec![
+            Captured::Float(-200.0),
+            Captured::Float(200.0),
+            Captured::Float(-200.0)
+        ]
     );
     assert_eq!(
         plain,
         run(natives::CAUGHT_MANY, Some(generated!(caught_many)))
     );
+}
+
+/// Every op arm moves `code.ip` on or leaves the body: an arm that is
+/// only its gate runs again on each resume at that op, and never ends
+/// (`many_caught_raises_finish_on_bcgen_bodies`).
+#[test]
+fn no_arm_is_only_a_gate() {
+    for (name, src) in [
+        ("basic", include_str!(concat!(env!("OUT_DIR"), "/basic.rs"))),
+        (
+            "effects",
+            include_str!(concat!(env!("OUT_DIR"), "/effects.rs")),
+        ),
+        (
+            "raise_mono",
+            include_str!(concat!(env!("OUT_DIR"), "/raise_mono.rs")),
+        ),
+        (
+            "raise_plain",
+            include_str!(concat!(env!("OUT_DIR"), "/raise_plain.rs")),
+        ),
+        (
+            "caught_many",
+            include_str!(concat!(env!("OUT_DIR"), "/caught_many.rs")),
+        ),
+    ] {
+        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        for w in lines.windows(3) {
+            let arm = w[0].ends_with("=> {")
+                && w[0]
+                    .split(' ')
+                    .next()
+                    .is_some_and(|ip| ip.parse::<usize>().is_ok());
+            let gate = w[1] == "gateq!();" || w[1] == "gatep!();";
+            assert!(
+                !(arm && gate && w[2] == "}"),
+                "{name}: arm {} is only a gate",
+                w[0]
+            );
+        }
+    }
 }
