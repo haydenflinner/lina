@@ -42,7 +42,7 @@ fn a_static_with_leaves_no_pact_dispatch() {
         before >= 1,
         "the generic `stamp` dispatches through `Clock`"
     );
-    let report = crate::specialize_with(&mut ir);
+    let report = crate::with_mono::specialize(&mut ir);
     // `twice` and `stamp`, once per handler type
     assert_eq!(report.clones.len(), 4, "{report:?}");
     assert_eq!(report.direct, 2, "{report:?}");
@@ -71,7 +71,7 @@ fn via<C: Clock>(c: C) -> int { with Clock = c { stamp() } }
 let a = via(Fixed { t = 1 });
 ",
     );
-    let report = crate::specialize_with(&mut ir);
+    let report = crate::with_mono::specialize(&mut ir);
     assert!(report.clones.is_empty(), "{report:?}");
     assert_eq!(report.direct, 0, "{report:?}");
 }
@@ -80,9 +80,9 @@ let a = via(Fixed { t = 1 });
 #[test]
 fn a_second_run_makes_no_new_clones() {
     let mut ir = lowered(SRC);
-    let first = crate::specialize_with(&mut ir);
+    let first = crate::with_mono::specialize(&mut ir);
     let bodies = ir.bodies.len();
-    let second = crate::specialize_with(&mut ir);
+    let second = crate::with_mono::specialize(&mut ir);
     assert_eq!(second, first);
     assert_eq!(ir.bodies.len(), bodies, "a second run cloned again");
 }

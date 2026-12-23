@@ -585,8 +585,14 @@ fn typed_effects_match_the_interpreter() {
     // the module holds each specialized clone as a body of its own
     let (program, ir, _s) =
         Vm::compile_parts_ir(&[("<t>", echoed.as_str())], lina::library::std).expect("compile");
-    let mono = ir.mono.clone().expect("specialize_with ran on the IR");
-    assert!(!mono.clones.is_empty() && mono.direct > 0, "{mono:?}");
+    // `LINA_WITH_MONO=0` turns the pass off: no clones, the same values
+    let on = std::env::var("LINA_WITH_MONO").map_or(true, |v| v != "0");
+    let mono = ir.mono.clone().unwrap_or_default();
+    if on {
+        assert!(!mono.clones.is_empty() && mono.direct > 0, "{mono:?}");
+    } else {
+        assert!(mono.clones.is_empty(), "{mono:?}");
+    }
     let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0).expect("emit");
     for (_, clone) in &mono.clones {
         let index: u32 = (*clone).into();

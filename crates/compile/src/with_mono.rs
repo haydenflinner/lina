@@ -98,13 +98,19 @@ fn target(ir: &Ir, vtables: &[PactVtable], table: u32, adt: AdtId) -> Option<Bod
 /// the calls already point at them, so a second compile of the same `Ir`
 /// gets the first report back and adds nothing.
 pub fn specialize_with(ir: &mut Ir) -> MonoReport {
+    if ir.mono.is_none() && !enabled() {
+        return MonoReport::default();
+    }
+    specialize(ir)
+}
+
+/// [`specialize_with`] whatever `LINA_WITH_MONO` says: the pass's own
+/// tests run it this way, so they hold in both modes of the lanes.
+pub(crate) fn specialize(ir: &mut Ir) -> MonoReport {
     if let Some(done) = &ir.mono {
         return done.clone();
     }
     let mut report = MonoReport::default();
-    if !enabled() {
-        return report;
-    }
     let vtables = ir.build_pact_vtables();
     let mut memo: HashMap<Key, BodyId> = HashMap::new();
     let mut queue: Vec<(BodyId, Fixed)> =
