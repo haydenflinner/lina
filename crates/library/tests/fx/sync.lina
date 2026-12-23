@@ -1,0 +1,75 @@
+// Checks for sync-kit: grants, deterministic handlers, cancellation and
+// replay. The kit is a file of its own, and the grant names every pact it
+// may need. A granted pact carries the effects of its handlers, so the
+// `io` of `HostClock` comes with `Clock`.
+use "./sync-kit" granting { Clock, Store, Net, Cancel };
+
+let WEB = TableNet { pages = { "a": "alpha", "b": "beta", "c": "gamma" } }
+
+// a static install: each handler is one known struct
+let store = mem_store()
+let done = with Net = WEB, Store = store, Clock = step_clock(1000, 10), Cancel = (Never {}) {
+    sync(["a", "b", "c"])!
+}
+check done == Synced::Done { n = 3 }
+check store.files["a"] == "1000|alpha"
+check store.files["c"] == "1020|gamma"
+check with Store = store { stored("b") } == "beta"
+check with Store = store { stored("zz") } == null
+
+// cancellation stops before the next request, keeping what was written
+let partial = mem_store()
+let rec = recorder(WEB)
+let cut = with Net = rec, Store = partial, Clock = step_clock(0, 1), Cancel = cancel_after(2) {
+    sync(["a", "b", "c"])!
+}
+check cut == Synced::Cancelled { n = 2 }
+check partial.files.len() == 2
+check rec.log.len() == 2
+
+// a failed fetch raises through the region; earlier writes stay
+let broken = mem_store()
+let failed = with Net = WEB, Store = broken, Clock = step_clock(0, 1), Cancel = (Never {}) {
+    sync(["a", "nope", "c"])
+}
+check f"{failed}".contains("404 nope")
+check broken.files.len() == 1
+
+// record against the table, then replay with no network at all
+let live = recorder(WEB)
+let first = mem_store()
+let ran = with Net = live, Store = first, Clock = step_clock(500, 5), Cancel = (Never {}) {
+    sync(["c", "a", "b"])!
+}
+check ran == Synced::Done { n = 3 }
+let second = mem_store()
+let again = with Net = replayer(live.log), Store = second, Clock = step_clock(500, 5), Cancel = (Never {}) {
+    sync(["c", "a", "b"])!
+}
+check again == ran
+check second.files == first.files
+
+// a replay that asks for something else refuses, at the first difference
+let drift = with Net = replayer(live.log), Store = mem_store(), Clock = step_clock(0, 1), Cancel = (Never {}) {
+    sync(["c", "b"])
+}
+check f"{drift}".contains("replay diverged at 1: wanted a, got b")
+
+// a recorded failure replays as the same failure
+let flaky = recorder(WEB)
+let _x = with Net = flaky, Store = mem_store(), Clock = step_clock(0, 1), Cancel = (Never {}) { sync(["a", "x"]) }
+let replayed = with Net = replayer(flaky.log), Store = mem_store(), Clock = step_clock(0, 1), Cancel = (Never {}) {
+    sync(["a", "x"])
+}
+check f"{replayed}".contains("404 x")
+
+// a dynamic install: the same job through a pact-bounded handler
+fn sync_via<N: Net>(net: N, urls: [str]) -> Synced! {
+    with Net = net, Store = mem_store(), Clock = step_clock(0, 1), Cancel = (Never {}) { sync(urls) }
+}
+check sync_via(WEB, ["a", "b"])! == Synced::Done { n = 2 }
+check sync_via(replayer(live.log), ["c"])! == Synced::Done { n = 1 }
+
+// the wall clock is a handler like the others
+let t0 = with Clock = (HostClock {}) { Clock::now_ms() }
+check t0 > 0

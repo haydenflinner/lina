@@ -302,3 +302,33 @@ fn a_file_include_grant_holds_its_kit_to_the_bits() {
         ("main", "use \"./iokit\" granting { io };"),
     ]);
 }
+
+/// The dogfood job: a sync over `Clock`, `Store`, `Net` and `Cancel`, its
+/// kit a file of its own under a grant. The checks are Lina
+/// (`tests/fx/sync.lina`): deterministic handlers, cancellation, a raise
+/// through the region, record and replay, and a dynamic install.
+const SYNC_KIT: &str = include_str!("../fx/sync-kit.lina");
+const SYNC_CHECKS: &str = include_str!("../fx/sync.lina");
+
+// r[verify lina.fx.with-discharge] r[verify lina.fx.grant-pact]
+#[test]
+fn the_sync_dogfood_checks_pass() {
+    let mut vm = Vm::compile_files(&[("sync-kit", SYNC_KIT), ("sync", SYNC_CHECKS)], library::std)
+        .unwrap_or_else(|e| panic!("tests/fx did not compile: {e}"));
+    let results = vm.run_tests();
+    assert!(results.len() >= 18, "only {} checks ran", results.len());
+    let failed: Vec<_> = results.iter().filter(|r| !r.passed()).collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+// r[verify lina.fx.grant-pact]
+#[test]
+fn the_sync_kit_is_refused_without_net() {
+    let narrowed = SYNC_CHECKS.replace(
+        "granting { Clock, Store, Net, Cancel }",
+        "granting { Clock, Store, Cancel }",
+    );
+    assert_ne!(narrowed, SYNC_CHECKS);
+    let e = refusal_files(&[("sync-kit", SYNC_KIT), ("sync", &narrowed)]);
+    assert!(e.contains("needs pact `Net` in `sync`"), "{e}");
+}

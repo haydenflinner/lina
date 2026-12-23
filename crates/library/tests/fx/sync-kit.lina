@@ -1,0 +1,126 @@
+// A small sync job written against four typed pact effects. It never names
+// a real clock, disk or network: the caller installs a handler for each
+// with `with Clock = …, Store = …, Net = …, Cancel = … { … }`.
+//
+// The handlers below are the deterministic ones a test wants: a clock that
+// steps on each read, a store in a dict, a network that answers from a
+// table, a recorder that wraps any network, and a replayer that answers
+// from a recording and refuses a request it did not record.
+
+use std::time;
+
+pact Clock { fn now_ms(self) -> int }
+pact Store {
+    fn read(self, key: str) -> str?
+    fn write(self, key: str, body: str)
+}
+pact Net { fn get(self, url: str) -> str! }
+pact Cancel { fn cancelled(self) -> bool }
+
+/// The wall clock: `time::now_ms`.
+struct HostClock {}
+impl Clock for HostClock { fn now_ms(self) -> int { time::now_ms() } }
+
+/// A clock that starts at `at` and moves `step` ms on each read.
+struct StepClock { at: [int], step: int }
+fn step_clock(start: int, step: int) -> StepClock { StepClock { at = [start], step } }
+impl Clock for StepClock {
+    fn now_ms(self) -> int {
+        let t = self.at[0];
+        self.at[0] = t + self.step;
+        t
+    }
+}
+
+/// Keys and bodies in a dict.
+struct MemStore { files: {str: str} }
+fn mem_store() -> MemStore { MemStore { files = {:} } }
+impl Store for MemStore {
+    fn read(self, key: str) -> str? { self.files.get(key) }
+    fn write(self, key: str, body: str) { self.files[key] = body; }
+}
+
+/// A network that answers from a table and raises for any other url.
+struct TableNet { pages: {str: str} }
+impl Net for TableNet {
+    fn get(self, url: str) -> str! {
+        match self.pages.get(url) {
+            null => raise f"404 {url}",
+            body? => body,
+        }
+    }
+}
+
+/// One request and what came back: a body or the raise's text.
+struct Exchange { url: str, body: str?, error: str? }
+
+/// Wraps a network and logs every exchange in order.
+struct RecordNet<N: Net> { inner: N, log: [Exchange] }
+fn recorder<N: Net>(inner: N) -> RecordNet<N> { RecordNet { inner, log = [] } }
+impl Net for RecordNet {
+    fn get(self, url: str) -> str! {
+        let got = self.inner.get(url) catch |e| {
+            self.log.push(Exchange { url, body = null, error = f"{e}" });
+            raise f"{e}"
+        };
+        self.log.push(Exchange { url, body = got, error = null });
+        got
+    }
+}
+
+/// Answers from a recording, in order. A request the recording does not
+/// hold next raises `replay diverged`, so a replay never reaches the wire.
+struct ReplayNet { log: [Exchange], at: [int] }
+fn replayer(log: [Exchange]) -> ReplayNet { ReplayNet { log, at = [0] } }
+impl Net for ReplayNet {
+    fn get(self, url: str) -> str! {
+        let i = self.at[0];
+        if i >= self.log.len() { raise f"replay diverged at {i}: {url} was not recorded" }
+        let x = self.log[i];
+        if x.url != url { raise f"replay diverged at {i}: wanted {x.url}, got {url}" }
+        self.at[0] = i + 1;
+        match x.error {
+            null => x.body ?? "",
+            why? => raise why,
+        }
+    }
+}
+
+/// Never cancels.
+struct Never {}
+impl Cancel for Never { fn cancelled(self) -> bool { false } }
+
+/// Cancels once it has been asked `after` times.
+struct CancelAfter { after: int, asked: [int] }
+fn cancel_after(n: int) -> CancelAfter { CancelAfter { after = n, asked = [0] } }
+impl Cancel for CancelAfter {
+    fn cancelled(self) -> bool {
+        self.asked[0] = self.asked[0] + 1;
+        self.asked[0] > self.after
+    }
+}
+
+/// How one sync run ended.
+enum Synced { Done { n: int }, Cancelled { n: int } }
+
+/// Fetches each url and stores `"{ms}|{body}"` under it. Checks for a
+/// cancel before each request and stops there, with what it stored so far.
+/// A failed fetch raises and leaves the earlier writes in place.
+fn sync(urls: [str]) -> Synced! needs { Net, Store, Clock, Cancel } {
+    let n = 0;
+    for url in urls {
+        if Cancel::cancelled() { return Synced::Cancelled { n } }
+        let body = Net::get(url)?;
+        Store::write(url, f"{Clock::now_ms()}|{body}");
+        n += 1;
+    }
+    Synced::Done { n }
+}
+
+/// The body stored for `url`, without its time stamp.
+fn stored(url: str) -> str? needs { Store } {
+    match Store::read(url) {
+        null => null,
+        line? => line.split_once("|")?.1,
+    }
+}
