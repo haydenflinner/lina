@@ -19,3 +19,6 @@ rustc-hash = "2"
 
 [dev-dependencies]
 library = { package = "lina-library", path = "../library", default-features = false }
+# Stand-in bodies for the install tests: a JIT table installs through the
+# same `plgen::install` check a linked pliron object's table does.
+jit = { package = "lina-jit", path = "../jit" }

@@ -15,7 +15,7 @@ fn emits_func_per_chunk_and_body_table() {
     )
     .expect("compiles");
     let (hashes, text) =
-        lina_plgen::emit_module(&program, &vm::bc::jit::layout(), false, 0);
+        lina_plgen::emit_module(&program, &vm::bc::jit::layout(), false, lina_plgen::Stamp::new(0, &program));
     assert!(text.starts_with("builtin.module @mimas_pliron {"));
     // one llvm.func per distinct chunk content plus the exported globals
     for (i, _) in program.chunks.iter() {

@@ -54,6 +54,67 @@ pub const INIT_FN: &str = "mimas_pliron_init";
 /// whose own install fingerprints differently must refuse to run — the
 /// baked ids would index a shifted native table.
 pub const NSIG_FN: &str = "mimas_pliron_nsig";
+/// Exported `() -> i64`: the `compile::layout_fingerprint` of the program
+/// the bodies were emitted from. They bake in its registers, chunk
+/// offsets, string ids and proved checks, so a host installs them only on
+/// a program with the same layout ([`install`], `Vm::install_bc_for`).
+pub const LAYOUT_FN: &str = "mimas_pliron_layout";
+
+/// What an emitted module is stamped with, and what a host reads back
+/// from the linked object before it trusts a body: the native-table
+/// fingerprint ([`NSIG_FN`]) and the program layout ([`LAYOUT_FN`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub nsig: u64,
+    pub layout: u64,
+}
+
+impl Stamp {
+    /// The stamp of `prog` emitted against the install `nsig`.
+    pub fn new(nsig: u64, prog: &Program) -> Self {
+        Stamp { nsig, layout: prog.layout_fingerprint() }
+    }
+}
+
+/// Why [`install`] refused the bodies of a linked object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallRefusal {
+    /// The object's `NativeId`s were numbered against another install.
+    NativeTable { object: u64, install: u64 },
+    /// The object was emitted from another program, or for a body table
+    /// of another size.
+    Layout(vm::BcMismatch),
+}
+
+impl std::fmt::Display for InstallRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InstallRefusal::NativeTable { object, install } => {
+                write!(f, "native-table drift: object nsig {object:#x} != install {install:#x}")
+            }
+            InstallRefusal::Layout(m) => write!(f, "pliron {m}"),
+        }
+    }
+}
+
+impl std::error::Error for InstallRefusal {}
+
+/// Install a linked object's body table on `vm`, which holds the loaded
+/// program. `object` is the stamp read back from the object's
+/// [`NSIG_FN`] and [`LAYOUT_FN`]; `install_nsig` is the host's own native
+/// table fingerprint. Nothing is installed when either differs.
+/// r[impl lina.bc.layout]
+pub fn install(
+    vm: &mut vm::Vm,
+    object: Stamp,
+    install_nsig: u64,
+    bodies: Vec<Option<vm::bc::BodyFn>>,
+) -> Result<(), InstallRefusal> {
+    if object.nsig != install_nsig {
+        return Err(InstallRefusal::NativeTable { object: object.nsig, install: install_nsig });
+    }
+    vm.install_bc_for(object.layout, bodies).map_err(InstallRefusal::Layout)
+}
 /// `mimas_pliron_init`'s single entry block.
 const INIT_ENTRY: &str = "init_entry";
 /// `mimas_body_{index}` — the per-index entry trampoline. Raw emitted
@@ -1034,7 +1095,7 @@ pub fn chunk_spans(prog: &Program) -> Vec<(usize, usize)> {
 /// against a runtime that exports them (`mimas-natrt`'s `staticlib`/
 /// `cdylib`, or any artifact providing `vm::bc::nat`). Returns the body
 /// content hashes alongside — the host resolves `mimas_body_{h}`.
-pub fn emit_module(prog: &Program, lyt: &Layout, wasm: bool, nsig: u64) -> (Vec<u64>, String) {
+pub fn emit_module(prog: &Program, lyt: &Layout, wasm: bool, nsig: Stamp) -> (Vec<u64>, String) {
     emit_module_t(prog, lyt, wasm, nsig, &|_| Tier::Thick, 0)
 }
 
@@ -1044,7 +1105,7 @@ pub fn emit_module_t(
     prog: &Program,
     lyt: &Layout,
     wasm: bool,
-    nsig: u64,
+    nsig: Stamp,
     tier: &dyn Fn(usize) -> Tier,
     seg_ops: usize,
 ) -> (Vec<u64>, String) {
@@ -1069,7 +1130,7 @@ pub fn assemble_module(
     wasm: bool,
     bodies: &[(usize, String)],
     hashes: &[u64],
-    nsig: u64,
+    nsig: Stamp,
 ) -> String {
     assemble_module_ex(spans, lyt, wasm, bodies, true, hashes, None, nsig)
 }
@@ -1090,7 +1151,7 @@ pub fn assemble_module_ex(
     tail: bool,
     hashes: &[u64],
     init_fill: Option<&[usize]>,
-    nsig: u64,
+    nsig: Stamp,
 ) -> String {
     let nbodies = spans.len();
     let mut present = vec![false; nbodies];
@@ -1226,7 +1287,13 @@ pub fn assemble_module_ex(
         // a different install must refuse rather than misdispatch.
         members.push(format!(
             "llvm.func @{NSIG_FN}: llvm.func <{I64} () variadic = false>\n    [llvm_function_linkage: llvm.linkage ExternalLinkage]\n  {{\n^nsig_entry():\n    v_sig = llvm.constant <builtin.integer <{nsig}: i64>> : {I64};\n    llvm.return v_sig\n  }}",
-            nsig = nsig as i64
+            nsig = nsig.nsig as i64
+        ));
+        // The program layout the bodies bake in: a host refuses them on
+        // another program, also one of the same size (r[impl lina.bc.layout]).
+        members.push(format!(
+            "llvm.func @{LAYOUT_FN}: llvm.func <{I64} () variadic = false>\n    [llvm_function_linkage: llvm.linkage ExternalLinkage]\n  {{\n^layout_entry():\n    v_lay = llvm.constant <builtin.integer <{layout}: i64>> : {I64};\n    llvm.return v_lay\n  }}",
+            layout = nsig.layout as i64
         ));
 
         // Per-index entry trampolines: `tbl[i]` and `bc[frame.chunk]`
@@ -1303,7 +1370,7 @@ pub fn assemble_init_module(
     lyt: &Layout,
     wasm: bool,
     hashes: &[u64],
-    nsig: u64,
+    nsig: Stamp,
 ) -> String {
     let all: Vec<usize> = (0..spans.len()).collect();
     assemble_module_ex(spans, lyt, wasm, &[], true, hashes, Some(&all), nsig)

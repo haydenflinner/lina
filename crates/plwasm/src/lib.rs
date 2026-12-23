@@ -42,6 +42,11 @@ unsafe extern "C" {
     /// `install_bc` so a shim/driver install drift fails loudly instead
     /// of misdispatching every typed-arg native.
     fn mimas_pliron_nsig() -> i64;
+    /// The `compile::layout_fingerprint` of the program the module's
+    /// bodies were emitted from — checked by `install_bc_for`, so a stale
+    /// module of another program (also one of the same size, or of the
+    /// other `with_mono` mode) is refused instead of run.
+    fn mimas_pliron_layout() -> i64;
     /// First element of the `[usize]` body table — `&` gives the table
     /// base in linear memory. Elements step at `size_of::<usize>()`
     /// (4 on wasm32, matching plgen's `i32` entries); `BodyFn` on wasm
@@ -105,9 +110,13 @@ pub unsafe extern "C" fn mimas_wasm_run(src: *const u8, src_len: usize) -> i32 {
             Some(unsafe { std::mem::transmute::<usize, vm::bc::BodyFn>(tbl.add(i).read() as usize) })
         })
         .collect();
+    let layout = unsafe { mimas_pliron_layout() } as u64;
     let mut vm = Vm::new();
     vm.load_prebuilt(program, sources, install);
-    vm.install_bc(bodies);
+    if let Err(refused) = vm.install_bc_for(layout, bodies) {
+        set_result(format!("ERR pliron {refused}"));
+        return 1;
+    }
     let err = vm.run().err().map(|e| e.to_string());
     let test = vm.resolve_name("TEST_VALUE").map(|c: Captured| format!("{c}"));
     let text = match (test, &err) {

@@ -5573,6 +5573,7 @@ name = "lina-plgen"
 version = "0.2.0"
 dependencies = [
  "lina-compile",
+ "lina-jit",
  "lina-library",
  "lina-vm",
  "rustc-hash 2.1.2",
