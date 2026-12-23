@@ -1,0 +1,206 @@
+/// spec/conformance/run.lina — Run every conformance file and the controls of the runner.
+///
+/// A conformance file is `spec/conformance/NAME.test.lina`. It holds `check`
+/// lines for rules of spec/language.memex, each under a `// r[verify ID]`
+/// comment, and it runs on its own with `lina run`. This runner runs each
+/// file in a child VM with no host access: it puts the text of `kit.lina`
+/// in place of the file's `use "./kit";` line.
+///
+///   lina run spec/conformance/run.lina          from the root of the repository
+///   lina run spec/conformance/run.lina -- --root DIR
+///
+/// The runner must be able to fail. Before it reports, it changes one
+/// expected value in a copy of each file's text and runs the copy. A copy
+/// that still passes is an error: the file's checks do not reach the runner.
+
+use std::fs;
+use std::sys;
+use std::vm;
+use std::vm::RunOutcome;
+
+/// The result of one conformance file.
+struct FileResult {
+    name: str,
+    rules: int,
+    passed: int,
+    failed: [str],
+    error: str,
+    control_caught: bool,
+}
+
+const KIT_USE = "use \"./kit\";";
+
+/// The kit's text without its own checks, as lines.
+fn kit_lines(kit: str) -> [str] {
+    kit.split("\n").filter(|l| !l.starts_with("check ") && l.trim() != "")
+}
+
+/// The file's text with the kit in place of its `use "./kit";` line, and
+/// the count of lines this adds before the rest of the file.
+fn with_kit(src: str, kit: str) -> (str, int) @scans {
+    let body = kit_lines(kit);
+    let out: [str] = [];
+    let added = 0;
+    for line in src.split("\n") {
+        if line == KIT_USE {
+            for k in body {
+                out.push(k);
+            }
+            added = body.len() - 1;
+        } else {
+            out.push(line);
+        }
+    }
+    (out.join("\n"), added)
+}
+
+/// How many `// r[verify ID]` comments the text holds.
+fn count_rules(src: str) -> int {
+    src.split("\n").filter(|l| l.starts_with("// r[verify ")).len()
+}
+
+/// The text with its first top-level `check` line turned into its opposite.
+/// It skips a check that opens a block or a string that ends on a later
+/// line. It returns `null` when the text has no such line.
+fn break_first_check(src: str) -> str? {
+    let lines = src.split("\n");
+    let i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let whole = !line.ends_with("{") && line.split("\"").len() mod 2 == 1;
+        if line.starts_with("check ") && whole {
+            lines[i] = "check !(" + line.slice("check ".len(), line.len()) + ")";
+            return lines.join("\n");
+        }
+        i += 1;
+    }
+    null
+}
+
+fn first_error(out: RunOutcome, added: int) -> str {
+    for d in out.diagnostics {
+        return f"{d.stage} error at line {d.line - added}: {d.message}";
+    }
+    ""
+}
+
+/// Judge one file. `added` is the count of kit lines before the file's own
+/// lines, so a reported line is a line of the file.
+fn result_of(name: str, src: str, out: RunOutcome, control: RunOutcome?, added: int) -> FileResult {
+    let failed: [str] = [];
+    for c in out.checks {
+        if !c.passed {
+            failed.push(f"line {c.line - added}: {c.label}: {c.message ?? "failed"}");
+        }
+    }
+    FileResult {
+        name,
+        rules = count_rules(src),
+        passed = out.checks_passed,
+        failed,
+        error = first_error(out, added),
+        control_caught = match control {
+            null => false,
+            c => { let o = c!; !o.ok && o.checks_failed >= 1 }
+        },
+    }
+}
+
+fn is_sound(r: FileResult) -> bool {
+    r.failed.len() == 0 && r.error == "" && r.passed > 0 && r.control_caught
+}
+
+// The runner sees a pass, a failed check and an error, and its control
+// catches a file whose check was changed.
+const GOOD = "// r[verify a.one]\ncheck 1 + 1 == 2\n// r[verify a.two]\ncheck 2 * 2 == 4\n";
+
+fn judge(src: str) -> FileResult {
+    let broken = break_first_check(src);
+    result_of("t", src, vm::run_source(src), if broken == null { null } else { vm::run_source(broken!) }, 0)
+}
+
+check is_sound(judge(GOOD)) && judge(GOOD).rules == 2 && judge(GOOD).passed == 2
+check break_first_check(GOOD) == "// r[verify a.one]\ncheck !(1 + 1 == 2)\n// r[verify a.two]\ncheck 2 * 2 == 4\n"
+check break_first_check("check \"a\nb\" == \"a\\nb\"\ncheck {\n    true\n}\ncheck 1 == 1\n") == "check \"a\nb\" == \"a\\nb\"\ncheck {\n    true\n}\ncheck !(1 == 1)\n"
+check break_first_check("print(1);\n") == null
+// Control: a file with a false check is not sound, and the report names the line.
+check {
+    let r = judge("// r[verify a.one]\ncheck 1 + 1 == 3\n");
+    !is_sound(r) && r.failed.len() == 1 && r.failed[0].starts_with("line 2: 1 + 1 == 3")
+}
+// Control: a file that does not compile is not sound.
+check {
+    let r = judge("// r[verify a.one]\ncheck 1 + == 2\n");
+    !is_sound(r) && r.error.starts_with("compile error")
+}
+// The kit stands in for the `use` line, and a reported line stays a line of the file.
+check with_kit("// top\nuse \"./kit\";\ncheck two() == 2\n", "/// doc\nfn two() -> int { 2 }\n\ncheck two() == 2\n") == ("// top\n/// doc\nfn two() -> int { 2 }\ncheck two() == 2\n", 1)
+check {
+    let (text, added) = with_kit("use \"./kit\";\n\ncheck two() == 3\n", "fn two() -> int {\n    2\n}\n");
+    let r = result_of("t", text, vm::run_source(text), null, added);
+    r.failed.len() == 1 && r.failed[0].starts_with("line 3: two() == 3")
+}
+// Control: a file with no check proves nothing.
+check !is_sound(judge("// r[verify a.one]\nprint(1);\n"))
+
+fn arg_after(args: [str], flag: str) -> str? {
+    let i = 0;
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            return args[i + 1];
+        }
+        i += 1;
+    }
+    null
+}
+
+fn main() {
+    let args = sys::args();
+    let root = arg_after(args, "--root") ?? fs::cwd()!;
+    let dir = root + "/spec/conformance";
+    let names: [str] = [];
+    for entry in (fs::list_dir(dir) catch []).sorted() {
+        let name = entry.split("/")[entry.split("/").len() - 1];
+        if name.ends_with(".test.lina") {
+            names.push(name);
+        }
+    }
+    if names.len() == 0 {
+        print(f"conformance: no *.test.lina in {dir}. Run it from the root of the Lina repository, or pass --root DIR.");
+        sys::exit(2);
+    }
+    let kit = fs::read(dir + "/kit.lina")!;
+    let bad = 0;
+    let rules = 0;
+    let passed = 0;
+    for name in names {
+        let src = fs::read(dir + "/" + name)!;
+        let (text, added) = with_kit(src, kit);
+        let broken = break_first_check(src);
+        let control = if broken == null { null } else { vm::run_source(with_kit(broken!, kit).0) };
+        let r = result_of(name, src, vm::run_source(text), control, added);
+        rules += r.rules;
+        passed += r.passed;
+        if is_sound(r) {
+            print(f"ok    {name}: {r.rules} rules, {r.passed} checks pass, the changed copy fails");
+            continue;
+        }
+        bad += 1;
+        print(f"FAIL  {name}: {r.rules} rules, {r.passed} checks pass, {r.failed.len()} fail");
+        if r.error != "" {
+            print(f"      {r.error}");
+        }
+        for f in r.failed {
+            print(f"      {f}");
+        }
+        if !r.control_caught {
+            print("      the copy with one check changed did not fail");
+        }
+    }
+    print(f"conformance: {names.len()} files, {rules} rules, {passed} checks pass, {bad} files fail");
+    if bad > 0 {
+        sys::exit(1);
+    }
+}
+
+main();

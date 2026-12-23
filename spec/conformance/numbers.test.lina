@@ -1,0 +1,89 @@
+/// spec/conformance/numbers.test.lina — The rules of "Numbers" in spec/language.memex.
+///
+/// Each rule has `check` lines for what it asks, then a control: a program
+/// that an implementation without the rule would accept. The control must
+/// fail, and the check says how.
+///
+///   lina run spec/conformance/numbers.test.lina
+
+use "./kit";
+
+// r[verify lina.int.range]
+check 0xff == 255
+check 1_000_000 == 1000000
+check 9223372036854775807 == 0x7fffffffffffffff
+// Control: one past the largest int is not an int literal.
+check compile_error("print(9223372036854775808);") == "this number doesn't fit in an int"
+
+// r[verify lina.int.checked]
+check runtime_error("let big = 9223372036854775807;\nprint(big + 1);") == "integer arithmetic overflowed"
+check runtime_error("let big = 9223372036854775807;\nprint(big * 2);") == "integer arithmetic overflowed"
+check runtime_error("let low = -9223372036854775807;\nprint(low - 2);") == "integer arithmetic overflowed"
+check runtime_error("let big = 9223372036854775806;\nprint(big + 1);") == null
+// Control: a wrapping implementation passes this check. Here it cannot pass.
+check !runs_clean("let big = 9223372036854775807;\ncheck big + 1 < 0")
+
+// r[verify lina.num.promotion]
+check 1 + 2.5 == 3.5
+check 2 * 0.5 == 1.0
+check runs_clean("let f: float = 1 + 2.5;")
+// Control: a float does not become an int without a call.
+check compile_error("let n: int = 1 + 2.5;") == "mismatched types"
+
+// r[verify lina.num.exponent]
+check 2e3 == 2000.0
+check 1.5e-3 == 0.0015
+check 1e-6 * 1e6 ≈ 1.0
+check 1_0e1_0 == 100000000000.0
+check prints("print(2e3);") == "2000.0\n"
+// Control: an exponent on a whole mantissa is a float, so an int slot refuses it.
+check compile_error("let n: int = 2e3;") == "mismatched types"
+
+// r[verify lina.num.literal]
+check runs_clean("let x: float = 1;\ncheck x == 1.0")
+check runs_clean("struct P { x: float, y: float }\nlet p = P { x = 0, y = -1 };\ncheck p.x == 0.0 && p.y == -1.0")
+check runs_clean("fn half(x: float) -> float { x / 2 }\ncheck half(3) == 1.5")
+check prints("let x: float = 1;\nprint(x);") == "1.0\n"
+
+// r[verify lina.num.widen]
+check prints("let n = 3;\nlet f: float = n;\nprint(f);") == "3.0\n"
+check prints("print([1, 2.5]);") == "[1.0, 2.5]\n"
+check (16).sqrt() == 4.0
+// Control: the other direction is closed. A float does not narrow to an int.
+check compile_error("let f = 2.5;\nlet n: int = f;") == "mismatched types"
+
+// r[verify lina.num.text]
+check f"{2.0}" == "2.0"
+check (2.0).to_str() == "2.0"
+check f"{1e21}" == "1e21"
+check f"{0.1 + 0.2}" == "0.30000000000000004"
+check f"{float::INF}" == "float::INF" && f"{float::NEG_INF}" == "float::NEG_INF" && f"{float::NAN}" == "float::NAN"
+// Control: a whole float keeps its `.0`, so its text is not the int's text.
+check failed_checks("check f\"{2.0}\" == \"2\"") == 1
+
+// r[verify lina.num.div]
+check 7 / 2 == 3.5
+check 6 / 2 == 3.0
+check 7 ÷ 2 == 3
+check 7 div 2 == 3
+check -7 ÷ 2 == -3
+check quot_rem(7, 2) == (3, 1)
+// Control: `/` between two ints is a float, so an int slot refuses it.
+check compile_error("let n: int = 7 / 2;") == "mismatched types: `/` always produces a `float`"
+check runtime_error("print(1 ÷ 0);") == "divided by zero"
+
+// r[verify lina.num.percent]
+check 7 % 2 == 1
+check 7%2 == 1
+check (50%).ratio() == 0.5
+check f"{50%}" == "50%"
+check prints("let x = 7;\nx %= 4;\nprint(x);") == "3\n"
+// Control: a percent is not a bare number. Adding one to an int does not compile.
+check compile_error("print(50% + 1);") == "cannot use `+` with `Percent` and `int`"
+
+// r[verify lina.num.convert]
+check (7).to_float() == 7.0
+check (2.9).to_int() == 2
+check (-2.9).to_int() == -2
+// Control: the language has no cast operator.
+check compile_error("let x = 2.9 as int;") != null

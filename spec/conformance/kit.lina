@@ -1,0 +1,56 @@
+/// spec/conformance/kit.lina — Run a program and say how it ended.
+///
+/// A conformance file states a rule in two ways. A `check` line shows what
+/// the rule asks for. A control is a program that an implementation without
+/// the rule would accept; the control must fail here, and the file says how:
+/// a compile error, a runtime error or a failed check.
+///
+/// Each function runs the program text in a new VM with no host access.
+
+use std::vm;
+
+/// The message of the program's compile error, or `null` when it compiles.
+fn compile_error(src: str) -> str? {
+    for d in vm::run_source(src).diagnostics {
+        if d.stage == "compile" {
+            return d.message;
+        }
+    }
+    null
+}
+
+/// The message of the program's runtime error, or `null` when it has none.
+fn runtime_error(src: str) -> str? {
+    for d in vm::run_source(src).diagnostics {
+        if d.stage == "runtime" {
+            return d.message;
+        }
+    }
+    null
+}
+
+/// How many checks of the program failed. A program that does not compile
+/// or that stops on an error before its checks has no failed check.
+fn failed_checks(src: str) -> int {
+    vm::run_source(src).checks_failed
+}
+
+/// True when the program compiles, runs to its end and every check passes.
+fn runs_clean(src: str) -> bool {
+    let out = vm::run_source(src);
+    out.ok && out.checks_failed == 0 && out.diagnostics.len() == 0
+}
+
+/// What the program printed.
+fn prints(src: str) -> str {
+    vm::run_source(src).stdout
+}
+
+// The kit tells the four ends apart. A clean program is not a failure, and
+// each kind of failure shows as its own kind.
+check runs_clean("check 1 + 1 == 2")
+check failed_checks("check 1 + 1 == 2") == 0 && compile_error("check 1 + 1 == 2") == null && runtime_error("check 1 + 1 == 2") == null
+check failed_checks("check 1 + 1 == 3") == 1 && !runs_clean("check 1 + 1 == 3")
+check compile_error("let n: int = \"text\";") != null && !runs_clean("let n: int = \"text\";")
+check runtime_error("let xs = [1];\nprint(xs[5]);") != null && compile_error("let xs = [1];\nprint(xs[5]);") == null
+check prints("print(\"a\"); print(1 + 1);") == "a\n2\n"

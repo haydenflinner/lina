@@ -1,0 +1,70 @@
+/// spec/conformance/strings.test.lina — Rules of "Strings and bindings" in spec/language.memex.
+///
+///   lina run spec/conformance/strings.test.lina
+
+use "./kit";
+
+// r[verify lina.str.literal]
+check "a
+b" == "a\nb"
+check "a
+b".len() == 3
+check "é".len() == 1
+// Control: single quotes do not make a string.
+check compile_error("let s = 'a';") != null
+
+// r[verify lina.str.index]
+check "héllo"[1] == "é"
+check "héllo"[1].len() == 1
+check "héllo".len() == 5
+check runtime_error("let s = \"abc\";\nprint(s[9]);") == "index out of bounds"
+// Control: a string is immutable. A write to an index does not compile.
+check compile_error("let s = \"abc\";\ns[0] = \"x\";") == "strings can't be assigned into"
+
+// r[verify lina.str.fstring]
+check {
+    let n = 2;
+    f"{n + 1} and {n * n}" == "3 and 4"
+}
+check f"{{x}}" == "{x}"
+// Control: a hole holds an expression of the program, so an unknown name does not compile.
+check compile_error("print(f\"{nope}\");") == "undefined variable"
+
+// r[verify lina.ident.symbols]
+check runs_clean("let ☀ = 1;\ncheck ☀ + 1 == 2")
+check runs_clean("opp Sky { ☀, ☾ }\ncheck Sky::☀ == Sky::☀")
+// Control: `^` is an operator, never part of a name. `x^2` is `x ^ 2`.
+check prints("let x = 3;\nprint(x^2);") == "9\n"
+check compile_error("let x^2 = 9;") != null
+
+// r[verify lina.op.pow]
+check 2^3^2 == 512
+check -2^2 == -4
+check 2 * 3^2 == 18
+check (2).pow(3) == 2^3
+check 2^-1 == 0.5
+// Control: a power that grouped to the left would give 64.
+check failed_checks("check 2^3^2 == 64") == 1
+
+// r[verify lina.op.pow.types]
+check prints("print(2^3);") == "8\n"
+check prints("print(2.0^2);") == "4.0\n"
+check prints("print(2^-1);") == "0.5\n"
+// Control: an int power with a negative exponent that is not a literal is a runtime error.
+check (runtime_error("let e = -1;\nprint(2^e);") ?? "").contains("a negative power is a float")
+
+// r[verify lina.let.type-fixed]
+check prints("let x = 1;\nx = 2;\nprint(x);") == "2\n"
+check prints("let x = 1;\nlet x = \"s\";\nprint(x);") == "s\n"
+// Control: an assignment cannot change the type of a binding.
+check compile_error("let x = 1;\nx = \"s\";") == "mismatched types"
+
+// r[verify lina.const.compile-time]
+check prints("const A = 2 * 3 + 1;\nprint(A);") == "7\n"
+// Control: a constant is not assigned again.
+check compile_error("const A = 1;\nA = 2;") == "cannot assign to constant value"
+
+// r[verify lina.const.frozen]
+check prints("const XS = [1, 2];\nlet ys = deep_clone(XS);\nys.push(3);\nprint(ys.len());\nprint(XS.len());") == "3\n2\n"
+// Control: a write through a constant is an error that says so.
+check (runtime_error("const XS = [1, 2];\nXS.push(3);") ?? "").contains("cannot change a constant")

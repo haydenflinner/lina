@@ -1,0 +1,36 @@
+/// spec/conformance/errors.test.lina — `catch`, `?` and `!` in spec/language.memex.
+///
+///   lina run spec/conformance/errors.test.lina
+
+use "./kit";
+
+fn parse(s: str) -> int! {
+    if s == "" {
+        raise "empty";
+    }
+    s.len()
+}
+
+// r[verify lina.error.catch]
+check (parse("") catch 0) == 0
+check (parse("abc") catch 0) == 3
+check (parse("") catch |_e| -1) == -1
+// `return` in a handler leaves the enclosing fn. `break` leaves the enclosing loop.
+check prints("fn g() -> int! { raise \"no\"; }\nfn f() -> int {\n    let v = g() catch |_e| { return 7; };\n    v + 100\n}\nprint(f());") == "7\n"
+check prints("fn g(i: int) -> int! { if i == 2 { raise \"two\"; } i }\nlet sum = 0;\nfor i in 0..5 {\n    let v = g(i) catch |_e| { break; };\n    sum += v;\n}\nprint(sum);") == "1\n"
+// A handler that does not leave joins with the value, and `null` makes an option.
+check prints("fn g() -> int! { raise \"no\"; }\nlet a: int? = g() catch null;\nprint(a ?? -1);") == "-1\n"
+// Control: a fallback of another type does not join with the value.
+check compile_error("fn g() -> int! { raise \"no\"; }\nlet n: int = g() catch \"text\";") != null
+// Control: a raise with no `catch`, `?` or `!` at the call does not become a value.
+check (runtime_error("fn g() -> int! { raise \"boom\"; }\nprint(g()!);") ?? "").contains("boom")
+
+// A known difference from lina.error.catch. The rule says that `absolve` is
+// an alias of `catch`. This revision accepts `absolve`, but its handler is
+// a closure: `return` leaves the handler, not the enclosing fn, and a plain
+// fallback value does not compile. The note under the rule in
+// spec/language.memex records it. These two checks hold while the
+// difference is here. When one fails, the difference is gone: delete both
+// and the note.
+check prints("fn g() -> int! { raise \"no\"; }\nfn f() -> int {\n    let v = g() absolve |_e| { return 7; };\n    v + 100\n}\nprint(f());") == "107\n"
+check compile_error("fn g() -> int! { raise \"no\"; }\nprint(g() absolve 6);") == "mismatched types"

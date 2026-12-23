@@ -5911,6 +5911,8 @@ and `&` is the mark that asks for a place instead of a value.
   alias.
 ]
 
+#drift[`lina.error.catch` says that `absolve` is an alias of `catch`. The compiler accepts `absolve`, but it keeps a closure for the handler. A `return` in an `absolve` handler leaves the handler and gives its value to the expression, where a `return` in a `catch` handler leaves the enclosing fn. A plain fallback, `f() absolve 0`, does not compile, where `f() catch 0` does. `spec/conformance/errors.test.lina` holds one check for each difference.]
+
 #r("lina.error.try", title: "Inline try/catch scopes propagate and raise", level: "must", refines: "model.language")[
   `try { ... } catch fallback` and `try { ... } catch |e| handler` MUST scope
   `?` and `raise` inside the `try` block to the paired `catch` handler without
