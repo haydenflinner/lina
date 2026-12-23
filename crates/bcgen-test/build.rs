@@ -42,6 +42,17 @@ fn main() {
     };
     vm::with_mono_mode(true, || emit("raise_mono"));
     vm::with_mono_mode(false, || emit("raise_plain"));
+    // the indirect raise fixture, in both modes
+    println!("cargo:rerun-if-changed=../jit-test/fixtures/lanes/raise_indirect.lina");
+    let emit_indirect = |stem: &str| {
+        let source = natives::indirect_program();
+        let (program, _sources) =
+            vm::Vm::compile_parts(&[("main", source.as_str())], natives::install)
+                .unwrap_or_else(|e| panic!("indirect program {stem} failed to compile: {e:?}"));
+        fs::write(out.join(format!("{stem}.rs")), bcgen::emit(&program, "vm")).unwrap();
+    };
+    vm::with_mono_mode(true, || emit_indirect("indirect_mono"));
+    vm::with_mono_mode(false, || emit_indirect("indirect_plain"));
     let (program, _sources) =
         vm::Vm::compile_parts(&[("main", natives::CAUGHT_MANY)], natives::install)
             .expect("caught_many compiles");

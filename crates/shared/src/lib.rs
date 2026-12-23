@@ -10,6 +10,7 @@ mod location;
 mod num;
 mod plain_path;
 pub mod proof;
+pub mod quote;
 pub mod schema;
 pub mod trace;
 mod ty;

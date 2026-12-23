@@ -442,3 +442,144 @@ fn no_arm_is_only_a_gate() {
         }
     }
 }
+
+/// The indirect raise fixture's program, compiled in one `with_mono` mode
+/// and loaded on a new VM, with or without the bodies bcgen built for it.
+fn indirect_vm(on: bool, bodies: Option<Generated>) -> Vm {
+    let source = natives::indirect_program();
+    let (program, sources) = vm::with_mono_mode(on, || {
+        Vm::compile_parts(&[("main", source.as_str())], natives::install).expect("fixture compiles")
+    });
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program, sources, natives::install);
+    if let Some((fingerprint, bodies)) = bodies {
+        vm.install_bc_for(fingerprint, bodies)
+            .unwrap_or_else(|e| panic!("mode {on}: {e}"));
+    }
+    vm
+}
+
+/// The indirect fixture's entries, in its order. `uncaught` and
+/// `uncaught_wide` return a raise; `later_trap` stops on a fault.
+const INDIRECT_CALLS: [&str; 9] = [
+    "late_catch",
+    "dropped",
+    "returned",
+    "uncaught",
+    "later_trap",
+    "shown",
+    "shown_raise",
+    "escaped",
+    "uncaught_wide",
+];
+
+/// What the interpreter renders for `escaped()`: Rust's `{:?}` of each
+/// payload, inside `<raised …>`.
+const ESCAPED: &str = "<raised \"say \\\"hi\\\" \\\\ now\">|<raised \"tab\\there\\nnew\\rret\\0nul\">|\
+<raised \"bell\\u{7}del\\u{7f}c1\\u{85}nb\\u{a0}shy\\u{ad}e\\u{301}\">|<raised \"é ü ß 日本 😀\">|\
+<raised \"say \\\"hi\\\" \\\\ now\">";
+
+/// The top level of the indirect program (its first error line and its
+/// `keep` log), then every entry called by name in three rounds on that
+/// one VM, as `raise_calls` records them.
+fn indirect_calls(mut vm: Vm) -> (Option<String>, Vec<Captured>, Vec<CallTrace>) {
+    let top = vm
+        .run()
+        .err()
+        .map(|e| e.to_string().lines().next().unwrap_or("").to_string());
+    let mut seen = vm.fixture::<natives::Kept>().0.borrow().len();
+    let first = vm.fixture::<natives::Kept>().0.borrow().clone();
+    let mut out = Vec::new();
+    for _round in 0..3 {
+        for name in INDIRECT_CALLS {
+            let ret = vm
+                .call_fn_result(name)
+                .map_err(|e| e.to_string().lines().next().unwrap_or("").to_string());
+            let kept = vm.fixture::<natives::Kept>().0.borrow().clone();
+            let frames = vm
+                .frames()
+                .iter()
+                .map(|f| format!("{:?} ip={} base={} {:?}", f.chunk, f.ip, f.base, f.registers))
+                .collect();
+            let live = vm.mem_settle();
+            out.push((ret, kept[seen..].to_vec(), frames, (vm.gc_count(), live)));
+            seen = kept.len();
+        }
+    }
+    (top, first, out)
+}
+
+/// The indirect raise fixture on the bodies bcgen built, in both
+/// `with_mono` modes: the top level (`natives::INDIRECT_ENTRIES`), then
+/// all nine entries by name in three rounds on one VM. The bodies must
+/// give the interpreter's error, `keep` log, returns, faults, frames and
+/// live heap. Every body of the program has a bcgen body, and the ops
+/// those bodies hand to the interpreter (`vm::bc::take_delegated`) are
+/// pinned, so native execution stays apart from the fallback.
+// r[verify lina.fx.mono]
+#[test]
+fn the_indirect_raise_fixture_matches_on_bcgen_bodies() {
+    let mut bad = Vec::new();
+    for (on, built) in [
+        (true, generated!(indirect_mono)),
+        (false, generated!(indirect_plain)),
+    ] {
+        let missing = built.1.iter().filter(|b| b.is_none()).count();
+        if missing > 0 {
+            bad.push(format!("mode {on}: {missing} of {} bodies have no bcgen body", built.1.len()));
+        }
+        let plain = indirect_calls(indirect_vm(on, None));
+        if !plain.0.as_deref().is_some_and(|e| e.contains("raised error: big")) {
+            bad.push(format!("mode {on}: the top level gave {:?}", plain.0));
+        }
+        for v in [
+            Captured::Float(2.0),
+            Captured::Float(6.0),
+            Captured::Float(-11.25),
+            Captured::Str("4.0|-1.0|0|3.0|1.0".into()),
+            Captured::Str("<raised \"half\">|<raised 9>".into()),
+            Captured::Str(ESCAPED.into()),
+        ] {
+            if !plain.1.contains(&v) {
+                bad.push(format!("mode {on}: no {v:?} in {:?}", plain.1));
+            }
+        }
+        let n = INDIRECT_CALLS.len();
+        for (i, (ret, _, frames, _)) in plain.2.iter().enumerate() {
+            let name = INDIRECT_CALLS[i % n];
+            if frames.len() != 1 {
+                bad.push(format!("mode {on}: {name} left frames {frames:?}"));
+            }
+            let ok = match name {
+                "later_trap" => ret.as_ref().is_err_and(|e| e.contains("divided by zero")),
+                "uncaught" | "uncaught_wide" => matches!(ret, Ok(Captured::Raised(_))),
+                _ => ret.is_ok(),
+            };
+            if !ok {
+                bad.push(format!("mode {on}: {name} gave {ret:?}"));
+            }
+        }
+        if plain.2[n..2 * n] != plain.2[2 * n..] {
+            bad.push(format!("mode {on}: the second and third rounds differ"));
+        }
+        vm::bc::record_delegated();
+        let bodies = indirect_calls(indirect_vm(on, Some(built)));
+        let handed = vm::bc::take_delegated();
+        eprintln!("mode {on}: ops the bcgen bodies handed to the interpreter: {handed:?}");
+        // bcgen emits no pact dispatch: each pact call's `CallPact` op runs
+        // on the interpreter, 10 at the top level and 10 in each round
+        let want: std::collections::BTreeMap<String, u64> = [("CallPact".to_string(), 40)].into();
+        if handed != want {
+            bad.push(format!("mode {on}: the interpreter ran {handed:?}, want {want:?}"));
+        }
+        if (&plain.0, &plain.1) != (&bodies.0, &bodies.1) {
+            bad.push(format!("mode {on}: top level: VM {:?} {:?}, bodies {:?} {:?}", plain.0, plain.1, bodies.0, bodies.1));
+        }
+        for (i, (p, b)) in plain.2.iter().zip(&bodies.2).enumerate() {
+            if p != b {
+                bad.push(format!("mode {on}: call {i} ({}): VM {p:?}, bodies {b:?}", INDIRECT_CALLS[i % n]));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

@@ -292,7 +292,35 @@ pub fn step<'gc>(
     strs: &StrInterner,
     frames: &[Frame],
 ) -> RtResult<Flow<'gc>> {
+    DELEGATED.with(|d| {
+        if let Some(seen) = d.borrow_mut().as_mut() {
+            let ip = code.ip;
+            let op = OpCode::decode(code);
+            code.ip = ip;
+            *seen.entry(format!("{op:?}")).or_insert(0) += 1;
+        }
+    });
     step_one(regs, code, ctx, strs, frames)
+}
+
+std::thread_local! {
+    /// The ops that compiled bodies (bcgen, the JIT) handed to the
+    /// interpreter through [`step`] on this thread, by op, while
+    /// [`record_delegated`] is on.
+    static DELEGATED: std::cell::RefCell<Option<std::collections::BTreeMap<String, u64>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Count, from now on, each op that a compiled body on this thread hands
+/// to the interpreter. A test reads the count with [`take_delegated`], so
+/// it can tell native execution from the interpreter fallback.
+pub fn record_delegated() {
+    DELEGATED.with(|d| *d.borrow_mut() = Some(std::collections::BTreeMap::new()));
+}
+
+/// The ops counted since [`record_delegated`], by op name. Counting stops.
+pub fn take_delegated() -> std::collections::BTreeMap<String, u64> {
+    DELEGATED.with(|d| d.borrow_mut().take().unwrap_or_default())
 }
 
 /// Register read, mirroring the dispatch loop's `rd!` — register indices are

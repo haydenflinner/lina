@@ -50,3 +50,18 @@ keep(many());\nkeep(many_bare());\nlet TEST_VALUE = 1;\n";
 pub fn raise_program(entries: &str) -> String {
     format!("{RAISE}\nfn note(x: float) {{ keep(x) }}\n{entries}")
 }
+
+/// The indirect raise fixture: a raise from a closure or pact call
+/// (`jit-test/fixtures/lanes/raise_indirect.lina`).
+pub const INDIRECT: &str = include_str!("../jit-test/fixtures/lanes/raise_indirect.lina");
+
+/// The indirect fixture's entries that return, at the top level, then its
+/// uncaught raise. The test that calls every entry by name loads this
+/// same program.
+pub const INDIRECT_ENTRIES: &str = "keep(late_catch());\nkeep(dropped());\nkeep(returned());\n\
+keep(shown());\nkeep(shown_raise());\nkeep(escaped());\nlet TEST_VALUE = uncaught()!;\n";
+
+/// The source of the indirect raise program.
+pub fn indirect_program() -> String {
+    format!("{INDIRECT}\nfn note(x: float) {{ keep(x) }}\n{INDIRECT_ENTRIES}")
+}

@@ -43,6 +43,12 @@ pub mod generated {
     pub mod raise_plain {
         include!(concat!(env!("OUT_DIR"), "/raise_plain.rs"));
     }
+    pub mod indirect_mono {
+        include!(concat!(env!("OUT_DIR"), "/indirect_mono.rs"));
+    }
+    pub mod indirect_plain {
+        include!(concat!(env!("OUT_DIR"), "/indirect_plain.rs"));
+    }
     pub mod caught_many {
         include!(concat!(env!("OUT_DIR"), "/caught_many.rs"));
     }

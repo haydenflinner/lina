@@ -62,7 +62,8 @@ const H_DICT_FIND: &str = "__dict_find";
 const H_DICT_SET: &str = "__dict_set";
 const H_DICT_ENTRY: &str = "__dict_entry";
 const H_SWITCH_KEY: &str = "__switch_key";
-const H_PLAIN_STR: &str = "__plain_str";
+const H_QUOTE_CLASS: &str = "__quote_class";
+pub(crate) const H_QUOTE_STR: &str = "__quote_str";
 pub(crate) const HELPER_NAMES: &[&str] = &[
     H_ALLOC,
     H_IS_STR,
@@ -80,7 +81,8 @@ pub(crate) const HELPER_NAMES: &[&str] = &[
     H_DICT_SET,
     H_DICT_ENTRY,
     H_SWITCH_KEY,
-    H_PLAIN_STR,
+    H_QUOTE_CLASS,
+    H_QUOTE_STR,
 ];
 
 // ---- Go-Explore coverage sink (the resumable lane's contract) ----
@@ -154,11 +156,14 @@ pub(crate) struct Statics {
     /// `shared::write_float` does
     pub point_zero_obj: u32,
     pub neg_zero_obj: u32,
-    /// `<raised `, `>` and `"`: an f-string prints a kept raise as the
-    /// VM renders a `Val::Raised`, `<raised "big">`
+    /// `<raised ` and `>`: an f-string prints a kept raise as the VM
+    /// renders a `Val::Raised`, `<raised "big">`
     pub raised_open_obj: u32,
     pub raised_close_obj: u32,
-    pub quote_obj: u32,
+    /// The address and length of `shared::quote::asis_ranges` as u32
+    /// pairs, baked on first use (`Statics::quote_table`) for
+    /// `__quote_str`
+    pub quote_table: std::cell::Cell<Option<(u32, u32)>>,
     /// i64 scratch: Call marshals args here, one word slot each
     pub call_scratch: u32,
     /// 32B digit buffer for i64->ascii
@@ -2420,21 +2425,228 @@ pub(crate) fn emit_helpers(
         push!(H_SWITCH_KEY, &[V::I64], &[V::I64], f);
     }
 
-    // ---- __plain_str(w i64) -> i32: a str the VM quotes as it is ----
-    // 1 when `w` is a str whose bytes are all printable ASCII, with no `"`
-    // and no `\`: Rust's `{:?}` (the VM's quoted render) then adds only
-    // the two quotes. 0 for any other word.
-    // locals 1=obj,2=data,3=len,4=i,5=byte
+    // ---- __quote_class(cp i32) -> i32: how the VM's `{:?}` prints a char ----
+    // 0: as it is (`shared::quote::asis_ranges`, by binary search), 1: a
+    // backslash and a letter (`shared::quote::named`), 2: `\u{hex}`.
+    // locals 1=lo,2=hi,3=mid,4=p
     {
-        let mut f = Function::new(vec![(5, V::I32)]);
-        for i in [
-            I::LocalGet(0),
-            I::Call(helpers[H_IS_STR]),
-            I::I32Eqz,
+        let mut f = Function::new(vec![(4, V::I32)]);
+        match ctx.quote_table.get() {
+            None => {
+                // no body formats a raise, so nothing calls this
+                f.instruction(&I::Unreachable);
+            }
+            Some((table, n)) => {
+                for named in [0x00, 0x09, 0x0a, 0x0d, 0x22, 0x5c] {
+                    for i in [
+                        I::LocalGet(0),
+                        I::I32Const(named),
+                        I::I32Eq,
+                        I::If(BlockType::Empty),
+                        I::I32Const(1),
+                        I::Return,
+                        I::End,
+                    ] {
+                        f.instruction(&i);
+                    }
+                }
+                for i in [
+                    I::I32Const(n as i32),
+                    I::LocalSet(2),
+                    I::Block(BlockType::Empty),
+                    I::Loop(BlockType::Empty),
+                    I::LocalGet(1),
+                    I::LocalGet(2),
+                    I::I32GeU,
+                    I::BrIf(1),
+                    I::LocalGet(1),
+                    I::LocalGet(2),
+                    I::I32Add,
+                    I::I32Const(1),
+                    I::I32ShrU,
+                    I::LocalSet(3),
+                    I::LocalGet(3),
+                    I::I32Const(8),
+                    I::I32Mul,
+                    I::I32Const(table as i32),
+                    I::I32Add,
+                    I::LocalSet(4),
+                    I::LocalGet(0),
+                    I::LocalGet(4),
+                    I::I32Load(mem_arg(0, 2)),
+                    I::I32LtU,
+                    I::If(BlockType::Empty),
+                    I::LocalGet(3),
+                    I::LocalSet(2),
+                    I::Else,
+                    I::LocalGet(0),
+                    I::LocalGet(4),
+                    I::I32Load(mem_arg(4, 2)),
+                    I::I32GtU,
+                    I::If(BlockType::Empty),
+                    I::LocalGet(3),
+                    I::I32Const(1),
+                    I::I32Add,
+                    I::LocalSet(1),
+                    I::Else,
+                    I::I32Const(0),
+                    I::Return,
+                    I::End,
+                    I::End,
+                    I::Br(0),
+                    I::End,
+                    I::End,
+                    I::I32Const(2),
+                ] {
+                    f.instruction(&i);
+                }
+            }
+        }
+        push!(H_QUOTE_CLASS, &[V::I32], &[V::I32], f);
+    }
+
+    // ---- __quote_str(w i64) -> i32: a str as the VM's `{:?}` quotes it ----
+    // A fresh str: `"`, each char by `__quote_class`, then `"`. The bytes
+    // are UTF-8, as every str is. The caller checks that `w` is a str.
+    // locals 1=obj,2=data,3=len,4=i,5=cp,6=n,7=total,8=out,9=wp,10=cls,
+    // 11=digits,12=k,13=b0
+    {
+        let mut f = Function::new(vec![(13, V::I32)]);
+        let byte = |k: u32| {
+            [
+                I::LocalGet(2),
+                I::LocalGet(4),
+                I::I32Add,
+                I::I32Load8U(mem_arg(k, 0)),
+                I::I32Const(0x3f),
+                I::I32And,
+            ]
+        };
+        // cp (5) and its byte count n (6) from the bytes at data + i
+        let mut decode: Vec<Instruction> = vec![
+            I::LocalGet(2),
+            I::LocalGet(4),
+            I::I32Add,
+            I::I32Load8U(mem_arg(0, 0)),
+            I::LocalSet(13),
+            I::LocalGet(13),
+            I::I32Const(0x80),
+            I::I32LtU,
             I::If(BlockType::Empty),
-            I::I32Const(0),
-            I::Return,
+            I::LocalGet(13),
+            I::LocalSet(5),
+            I::I32Const(1),
+            I::LocalSet(6),
+            I::Else,
+            I::LocalGet(13),
+            I::I32Const(0xe0),
+            I::I32LtU,
+            I::If(BlockType::Empty),
+            I::LocalGet(13),
+            I::I32Const(0x1f),
+            I::I32And,
+            I::I32Const(6),
+            I::I32Shl,
+        ];
+        decode.extend(byte(1));
+        decode.extend([
+            I::I32Or,
+            I::LocalSet(5),
+            I::I32Const(2),
+            I::LocalSet(6),
+            I::Else,
+            I::LocalGet(13),
+            I::I32Const(0xf0),
+            I::I32LtU,
+            I::If(BlockType::Empty),
+            I::LocalGet(13),
+            I::I32Const(0x0f),
+            I::I32And,
+            I::I32Const(12),
+            I::I32Shl,
+        ]);
+        decode.extend(byte(1));
+        decode.extend([I::I32Const(6), I::I32Shl, I::I32Or]);
+        decode.extend(byte(2));
+        decode.extend([
+            I::I32Or,
+            I::LocalSet(5),
+            I::I32Const(3),
+            I::LocalSet(6),
+            I::Else,
+            I::LocalGet(13),
+            I::I32Const(0x07),
+            I::I32And,
+            I::I32Const(18),
+            I::I32Shl,
+        ]);
+        decode.extend(byte(1));
+        decode.extend([I::I32Const(12), I::I32Shl, I::I32Or]);
+        decode.extend(byte(2));
+        decode.extend([I::I32Const(6), I::I32Shl, I::I32Or]);
+        decode.extend(byte(3));
+        decode.extend([
+            I::I32Or,
+            I::LocalSet(5),
+            I::I32Const(4),
+            I::LocalSet(6),
             I::End,
+            I::End,
+            I::End,
+            // cls (10) and the hex digit count (11) of cp
+            I::LocalGet(5),
+            I::Call(helpers[H_QUOTE_CLASS]),
+            I::LocalSet(10),
+            I::I32Const(1),
+            I::LocalSet(11),
+            I::LocalGet(5),
+            I::I32Const(4),
+            I::I32ShrU,
+            I::LocalSet(12),
+            I::Block(BlockType::Empty),
+            I::Loop(BlockType::Empty),
+            I::LocalGet(12),
+            I::I32Eqz,
+            I::BrIf(1),
+            I::LocalGet(11),
+            I::I32Const(1),
+            I::I32Add,
+            I::LocalSet(11),
+            I::LocalGet(12),
+            I::I32Const(4),
+            I::I32ShrU,
+            I::LocalSet(12),
+            I::Br(0),
+            I::End,
+            I::End,
+        ]);
+        // loop over the chars: `body` runs once per char after `decode`
+        let each = |f: &mut Function, body: &[Instruction]| {
+            for i in [I::I32Const(0), I::LocalSet(4), I::Block(BlockType::Empty), I::Loop(BlockType::Empty)] {
+                f.instruction(&i);
+            }
+            for i in [I::LocalGet(4), I::LocalGet(3), I::I32GeU, I::BrIf(1)] {
+                f.instruction(&i);
+            }
+            for i in &decode {
+                f.instruction(i);
+            }
+            for i in body {
+                f.instruction(i);
+            }
+            for i in [
+                I::LocalGet(4),
+                I::LocalGet(6),
+                I::I32Add,
+                I::LocalSet(4),
+                I::Br(0),
+                I::End,
+                I::End,
+            ] {
+                f.instruction(&i);
+            }
+        };
+        for i in [
             I::LocalGet(0),
             I::I32WrapI64,
             I::LocalSet(1),
@@ -2444,50 +2656,189 @@ pub(crate) fn emit_helpers(
             I::LocalGet(1),
             I::I32Load(mem_arg(8, 2)),
             I::LocalSet(3),
-            I::I32Const(0),
-            I::LocalSet(4),
-            I::Block(BlockType::Empty),
-            I::Loop(BlockType::Empty),
-            I::LocalGet(4),
-            I::LocalGet(3),
-            I::I32GeU,
-            I::BrIf(1),
-            I::LocalGet(2),
-            I::LocalGet(4),
-            I::I32Add,
-            I::I32Load8U(mem_arg(0, 0)),
-            I::LocalSet(5),
-            I::LocalGet(5),
-            I::I32Const(0x20),
-            I::I32LtU,
-            I::LocalGet(5),
-            I::I32Const(0x7f),
-            I::I32GeU,
-            I::I32Or,
-            I::LocalGet(5),
-            I::I32Const(0x22),
-            I::I32Eq,
-            I::I32Or,
-            I::LocalGet(5),
-            I::I32Const(0x5c),
-            I::I32Eq,
-            I::I32Or,
-            I::If(BlockType::Empty),
-            I::I32Const(0),
-            I::Return,
-            I::End,
-            I::LocalGet(4),
-            I::I32Const(1),
-            I::I32Add,
-            I::LocalSet(4),
-            I::Br(0),
-            I::End,
-            I::End,
-            I::I32Const(1),
+            I::I32Const(2),
+            I::LocalSet(7),
         ] {
             f.instruction(&i);
         }
-        push!(H_PLAIN_STR, &[V::I64], &[V::I32], f);
+        // pass 1: total = 2 + the printed length of each char
+        each(
+            &mut f,
+            &[
+                I::LocalGet(7),
+                I::LocalGet(6),
+                I::I32Const(2),
+                I::I32Const(4),
+                I::LocalGet(11),
+                I::I32Add,
+                I::LocalGet(10),
+                I::I32Const(1),
+                I::I32Eq,
+                I::Select,
+                I::LocalGet(10),
+                I::I32Eqz,
+                I::Select,
+                I::I32Add,
+                I::LocalSet(7),
+            ],
+        );
+        for i in [
+            I::I32Const(16),
+            I::LocalGet(7),
+            I::I32Add,
+            I::Call(helpers[H_ALLOC]),
+            I::LocalSet(8),
+            I::LocalGet(8),
+            I::I32Const(TAG_STR as i32),
+            I::I32Store(mem_arg(0, 2)),
+            I::LocalGet(8),
+            I::LocalGet(8),
+            I::I32Const(16),
+            I::I32Add,
+            I::I32Store(mem_arg(4, 2)),
+            I::LocalGet(8),
+            I::LocalGet(7),
+            I::I32Store(mem_arg(8, 2)),
+            I::LocalGet(8),
+            I::LocalGet(7),
+            I::I32Store(mem_arg(12, 2)),
+            I::LocalGet(8),
+            I::I32Const(16),
+            I::I32Add,
+            I::LocalSet(9),
+            I::LocalGet(9),
+            I::I32Const(0x22),
+            I::I32Store8(mem_arg(0, 0)),
+            I::LocalGet(9),
+            I::I32Const(1),
+            I::I32Add,
+            I::LocalSet(9),
+        ] {
+            f.instruction(&i);
+        }
+        // pass 2: write each char
+        let mut write: Vec<Instruction> = vec![
+            I::LocalGet(10),
+            I::I32Eqz,
+            I::If(BlockType::Empty),
+            // as it is: its bytes
+            I::LocalGet(9),
+            I::LocalGet(2),
+            I::LocalGet(4),
+            I::I32Add,
+            I::LocalGet(6),
+            I::MemoryCopy {
+                src_mem: 0,
+                dst_mem: 0,
+            },
+            I::LocalGet(9),
+            I::LocalGet(6),
+            I::I32Add,
+            I::LocalSet(9),
+            I::Else,
+            I::LocalGet(9),
+            I::I32Const(0x5c),
+            I::I32Store8(mem_arg(0, 0)),
+            I::LocalGet(10),
+            I::I32Const(1),
+            I::I32Eq,
+            I::If(BlockType::Empty),
+            // a letter: 0 t n r, or the char itself for `"` and `\`
+            I::LocalGet(9),
+            I::I32Const(0x30),
+            I::I32Const(0x74),
+            I::I32Const(0x6e),
+            I::I32Const(0x72),
+            I::LocalGet(5),
+            I::LocalGet(5),
+            I::I32Const(0x0d),
+            I::I32Eq,
+            I::Select,
+            I::LocalGet(5),
+            I::I32Const(0x0a),
+            I::I32Eq,
+            I::Select,
+            I::LocalGet(5),
+            I::I32Const(0x09),
+            I::I32Eq,
+            I::Select,
+            I::LocalGet(5),
+            I::I32Eqz,
+            I::Select,
+            I::I32Store8(mem_arg(1, 0)),
+            I::LocalGet(9),
+            I::I32Const(2),
+            I::I32Add,
+            I::LocalSet(9),
+            I::Else,
+            // `u{`, the hex digits from the top one, then `}`
+            I::LocalGet(9),
+            I::I32Const(0x75),
+            I::I32Store8(mem_arg(1, 0)),
+            I::LocalGet(9),
+            I::I32Const(0x7b),
+            I::I32Store8(mem_arg(2, 0)),
+            I::LocalGet(9),
+            I::I32Const(3),
+            I::I32Add,
+            I::LocalSet(9),
+            I::LocalGet(11),
+            I::LocalSet(12),
+            I::Block(BlockType::Empty),
+            I::Loop(BlockType::Empty),
+            I::LocalGet(12),
+            I::I32Eqz,
+            I::BrIf(1),
+            I::LocalGet(12),
+            I::I32Const(1),
+            I::I32Sub,
+            I::LocalSet(12),
+            I::LocalGet(9),
+            // nib = (cp >> 4k) & 15, then '0' + nib or 'a' + nib - 10
+            I::LocalGet(5),
+            I::LocalGet(12),
+            I::I32Const(2),
+            I::I32Shl,
+            I::I32ShrU,
+            I::I32Const(15),
+            I::I32And,
+            I::LocalSet(13),
+            I::LocalGet(13),
+            I::I32Const(0x30),
+            I::I32Const(0x57),
+            I::LocalGet(13),
+            I::I32Const(10),
+            I::I32LtU,
+            I::Select,
+            I::I32Add,
+            I::I32Store8(mem_arg(0, 0)),
+            I::LocalGet(9),
+            I::I32Const(1),
+            I::I32Add,
+            I::LocalSet(9),
+            I::Br(0),
+            I::End,
+            I::End,
+            I::LocalGet(9),
+            I::I32Const(0x7d),
+            I::I32Store8(mem_arg(0, 0)),
+            I::LocalGet(9),
+            I::I32Const(1),
+            I::I32Add,
+            I::LocalSet(9),
+            I::End,
+            I::End,
+        ];
+        each(&mut f, &std::mem::take(&mut write));
+        for i in [
+            I::LocalGet(9),
+            I::I32Const(0x22),
+            I::I32Store8(mem_arg(0, 0)),
+            I::LocalGet(8),
+        ] {
+            f.instruction(&i);
+        }
+        push!(H_QUOTE_STR, &[V::I64], &[V::I32], f);
     }
 
     // ---- cov::* sink helpers (emitted only when the sink is live) ----

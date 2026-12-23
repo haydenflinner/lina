@@ -104,6 +104,28 @@ fn const_word(ctx: &Statics, c: &Constant) -> Result<i64, Bail> {
     })
 }
 
+/// Bake `shared::quote::asis_ranges` into the statics hole as u32
+/// (first, last) pairs, once per module, for `__quote_class`.
+fn bake_quote_table(ctx: &Statics) -> Result<(), Bail> {
+    if ctx.quote_table.get().is_some() {
+        return Ok(());
+    }
+    let ranges = shared::quote::asis_ranges();
+    let bytes: Vec<u8> = ranges
+        .iter()
+        .flat_map(|&(lo, hi)| lo.to_le_bytes().into_iter().chain(hi.to_le_bytes()))
+        .collect();
+    let addr = (ctx.arr_cur.get() + 7) & !7;
+    let end = addr + bytes.len() as u32;
+    if end > ctx.arr_cap {
+        return Err("the quote table overflows the 1MB statics hole".into());
+    }
+    ctx.arr_cur.set(end);
+    ctx.arr_statics.borrow_mut().push((addr, bytes));
+    ctx.quote_table.set(Some((addr, ranges.len() as u32)));
+    Ok(())
+}
+
 /// Bake `elems` as a tagged `TAG_ARRAY` object in the statics hole:
 /// `[tag][data][len][cap]` header followed by the 8-byte element words.
 /// Identical arrays dedup on their serialized element words.
@@ -342,7 +364,6 @@ pub fn emit_waffle_ir(
     let neg_zero_obj = put_str(&mut off, "-0.0");
     let raised_open_obj = put_str(&mut off, "<raised ");
     let raised_close_obj = put_str(&mut off, ">");
-    let quote_obj = put_str(&mut off, "\"");
     let mut str_ids: Vec<u32> = str_objs.keys().copied().collect();
     str_ids.sort_unstable();
     for id in str_ids {
@@ -404,7 +425,7 @@ pub fn emit_waffle_ir(
         neg_zero_obj,
         raised_open_obj,
         raised_close_obj,
-        quote_obj,
+        quote_table: std::cell::Cell::new(None),
         call_scratch,
         i64_scratch,
         adt_nf,
@@ -2439,18 +2460,19 @@ impl<'a> WFx<'a> {
         Ok(self.join(&[(f_end, vec![plain]), (t_end, vec![s])], &[WTy::I32])[0])
     }
 
-    /// A raise payload as the VM's quoted render prints it. A str prints in
-    /// quotes when it needs no escapes (`__plain_str`). Any other word
-    /// payload (a str with escapes, an instance) puts the raise in the
-    /// record and traps, so wasm never prints a different text.
+    /// A raise payload as the VM's quoted render prints it. A str prints
+    /// as Rust's `{:?}` quotes it (`__quote_str`). Any other word payload
+    /// (an instance, a list) puts the raise in the record and traps, so
+    /// wasm never prints a different text.
     fn format_payload(&mut self, k: Value, pv: Value) -> Result<Value, Bail> {
+        bake_quote_table(self.ctx)?;
         let word = self.k32(crate::RAISED_WORD);
         let is_word = self.emit(WOp::I32Eq, &[k, word], &[WTy::I32]);
         let (t, f) = self.branch(is_word);
-        // a word: a plain str, quoted
+        // a word: a str, quoted
         self.w = t;
-        let plain = self.call_h("__plain_str", &[pv], &[WTy::I32]);
-        let bad = self.emit(WOp::I32Eqz, &[plain], &[WTy::I32]);
+        let is_str = self.call_h("__is_str", &[pv], &[WTy::I32]);
+        let bad = self.emit(WOp::I32Eqz, &[is_str], &[WTy::I32]);
         let (gv, gk) = (self.raised.val, self.raised.kind);
         let cur_v = self.emit(WOp::GlobalGet { global_index: gv }, &[], &[WTy::I64]);
         let cur_k = self.emit(WOp::GlobalGet { global_index: gk }, &[], &[WTy::I32]);
@@ -2459,11 +2481,7 @@ impl<'a> WFx<'a> {
         self.emit(WOp::GlobalSet { global_index: gv }, &[nv], &[]);
         self.emit(WOp::GlobalSet { global_index: gk }, &[nk], &[]);
         self.trap_if(bad);
-        let q = self.k32(self.ctx.quote_obj as i32);
-        let sp = self.emit(WOp::I32WrapI64, &[pv], &[WTy::I32]);
-        let s = self.call_h("__str_cat", &[q, sp], &[WTy::I32]);
-        let q = self.k32(self.ctx.quote_obj as i32);
-        let s = self.call_h("__str_cat", &[s, q], &[WTy::I32]);
+        let s = self.call_h(crate::wrt::H_QUOTE_STR, &[pv], &[WTy::I32]);
         let t_end = self.w;
         // a scalar or null, by its class
         self.w = f;

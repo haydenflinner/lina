@@ -1468,16 +1468,22 @@ fn one_instance_runs_the_raise_entries_in_turn() {
 ///   reads the word its trampoline returns at the class of the call's
 ///   solved type (whole floats here: `__f64_str` cuts other floats at six
 ///   decimals, a todo row);
-/// - kept raises formatted: `<raised "half">` and `<raised 9>`.
+/// - kept raises formatted: `<raised "half">` and `<raised 9>`;
+/// - str payloads that the VM's quoted render escapes (a quote, a
+///   backslash, `\t \n \r \0`, control chars, C1, no-break space, soft
+///   hyphen, a combining mark) or prints as they are (é, 日本, 😀), from
+///   closures and from a body call (`__quote_str`);
+/// - a non-ASCII payload that nothing catches.
 ///
-/// One VM and one instance also run the fns in turn. Seven changed copies
+/// One VM and one instance also run the fns in turn. Eight changed copies
 /// must each change an entry, and wasm must agree with the interpreter on
-/// each copy.
+/// each copy. Each mode and each copy reports on its own, so a failure in
+/// one does not hide another.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_kept_raise_from_a_closure_or_pact_call_matches_the_vm() {
     const SRC: &str = include_str!("../../jit-test/fixtures/lanes/raise_indirect.lina");
-    const ENTRIES: [(&str, bool); 7] = [
+    const ENTRIES: [(&str, bool); 9] = [
         ("late_catch()", false),
         ("dropped()", false),
         ("returned()", false),
@@ -1485,8 +1491,13 @@ fn a_kept_raise_from_a_closure_or_pact_call_matches_the_vm() {
         ("later_trap()", false),
         ("shown()", true),
         ("shown_raise()", true),
+        ("escaped()", true),
+        ("uncaught_wide()!", false),
     ];
-    let variants: [(&str, &str, &str); 7] = [
+    const ESCAPED: &str = "<raised \"say \\\"hi\\\" \\\\ now\">|<raised \"tab\\there\\nnew\\rret\\0nul\">|\
+<raised \"bell\\u{7}del\\u{7f}c1\\u{85}nb\\u{a0}shy\\u{ad}e\\u{301}\">|<raised \"é ü ß 日本 😀\">|\
+<raised \"say \\\"hi\\\" \\\\ now\">";
+    let variants: [(&str, &str, &str); 8] = [
         ("message", "raise \"half\"", "raise \"halt\""),
         ("late note", "note(-1.0); s - 1.0", "note(-1.5); s - 1.0"),
         ("checked drop", "if n > 5.0 {", "if n > 1.0 {"),
@@ -1494,43 +1505,67 @@ fn a_kept_raise_from_a_closure_or_pact_call_matches_the_vm() {
         ("code", "raise 9", "raise 8"),
         ("format", "n * 3", "n * 3 + 1"),
         ("divisor", "let z = [0][0];", "let z = [2][0];"),
+        ("escaped payload", "raise \"say \\\"hi\\\" \\\\ now\"", "raise \"say \\\"ho\\\" \\\\ now\""),
     ];
     let names: Vec<&str> = ENTRIES.iter().map(|(e, _)| e.split('(').next().unwrap()).collect();
+    let mut bad: Vec<String> = Vec::new();
+    let mut check = |ok: bool, what: String| {
+        if !ok {
+            bad.push(what);
+        }
+    };
     for on in [true, false] {
         let want: Vec<Ran> = ENTRIES.iter().map(|(e, _)| interpreted_entry(SRC, e, on)).collect();
         // what the interpreter does, as the fixture means it
         let notes = |i: usize| want[i].notes.clone();
-        assert_eq!(notes(0), [33.0, 1.0, 41.5, 3.0, -1.0, 13.0, 2.0, -2.0, 21.0, 2.0]);
-        assert_eq!(want[0].end, End::Value(2.0));
-        assert_eq!(want[1].end, End::Value(6.0), "{:?}", want[1]);
-        assert_eq!(want[2].end, End::Value(-11.25), "{:?}", want[2]);
-        assert_eq!(want[3].end, End::Raise(b"big".to_vec()));
-        assert_eq!(want[4].end, End::Fault);
-        assert_eq!(notes(5), [42.0, 28.0, 50.0, 22.0, 10.5]);
-        assert_eq!(want[5].end, End::Text(b"4.0|-1.0|0|3.0|1.0".to_vec()));
-        assert_eq!(want[6].end, End::Text(b"<raised \"half\">|<raised 9>".to_vec()));
+        let pins: [(usize, Vec<f64>, End); 9] = [
+            (0, vec![33.0, 1.0, 41.5, 3.0, -1.0, 13.0, 2.0, -2.0, 21.0, 2.0], End::Value(2.0)),
+            (1, notes(1), End::Value(6.0)),
+            (2, notes(2), End::Value(-11.25)),
+            (3, notes(3), End::Raise(b"big".to_vec())),
+            (4, notes(4), End::Fault),
+            (5, vec![42.0, 28.0, 50.0, 22.0, 10.5], End::Text(b"4.0|-1.0|0|3.0|1.0".to_vec())),
+            (6, notes(6), End::Text(b"<raised \"half\">|<raised 9>".to_vec())),
+            (7, vec![62.0, 63.0], End::Text(ESCAPED.as_bytes().to_vec())),
+            (8, vec![9.0], End::Raise("é ü ß 日本 😀".as_bytes().to_vec())),
+        ];
+        for (i, n, end) in pins {
+            check(want[i].notes == n && want[i].end == end, format!("mono {on}: the VM's {}: {:?}", names[i], want[i]));
+        }
         for ((entry, text), w) in ENTRIES.iter().zip(&want) {
-            let got = wasm_entry(SRC, entry, on, *text).unwrap_or_else(|e| panic!("mono {on}: {entry}: {e}"));
-            assert_eq!(&got, w, "mono {on}: {entry}");
+            match wasm_entry(SRC, entry, on, *text) {
+                Ok(got) => check(&got == w, format!("mono {on}: {entry}: wasm {got:?}, VM {w:?}")),
+                Err(e) => check(false, format!("mono {on}: {entry}: {e}")),
+            }
         }
         // one VM and one instance, the fns in turn
         let (vm_seq, wasm_seq) = compile::with_mono_mode(on, || (vm_runs(SRC, &names), wasm_runs(SRC, &names)));
-        assert_eq!(vm_seq, want, "mono {on}: the reused VM");
-        let wasm_seq = wasm_seq.unwrap_or_else(|e| panic!("mono {on}: {e}"));
-        assert_eq!(wasm_seq, want, "mono {on}: the reused instance");
+        check(vm_seq == want, format!("mono {on}: the reused VM: {vm_seq:?}"));
+        match wasm_seq {
+            Ok(w) => check(w == want, format!("mono {on}: the reused instance: {w:?}")),
+            Err(e) => check(false, format!("mono {on}: the reused instance: {e}")),
+        }
         for (name, from, to) in variants {
             assert_eq!(SRC.matches(from).count(), 1, "{from}");
             let changed = SRC.replace(from, to);
             let (own, got) = compile::with_mono_mode(on, || (vm_runs(&changed, &names), wasm_runs(&changed, &names)));
-            let got = got.unwrap_or_else(|e| panic!("mono {on}, {name}: {e}"));
-            assert_eq!(got, own, "mono {on}, {name}: wasm and the interpreter");
-            let diff = names.iter().zip(got.iter().zip(&want)).find(|(_, (g, w))| g != w);
-            let Some((entry, (g, w))) = diff else {
-                panic!("mono {on}: control {name} passes")
+            let got = match got {
+                Ok(g) => g,
+                Err(e) => {
+                    check(false, format!("mono {on}, {name}: {e}"));
+                    continue;
+                }
             };
-            eprintln!("mono {on}: control {name} fails: {entry}: wasm {g:?}, original {w:?}");
+            check(got == own, format!("mono {on}, {name}: wasm {got:?}, the interpreter {own:?}"));
+            match names.iter().zip(got.iter().zip(&want)).find(|(_, (g, w))| g != w) {
+                Some((entry, (g, w))) => {
+                    eprintln!("mono {on}: control {name} fails: {entry}: wasm {g:?}, original {w:?}")
+                }
+                None => check(false, format!("mono {on}: control {name} passes")),
+            }
         }
     }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// An f-string prints a kept raise as the interpreter does, and where wasm
@@ -1539,8 +1574,8 @@ fn a_kept_raise_from_a_closure_or_pact_call_matches_the_vm() {
 /// refused, unless the optimizer specializes the callee so the check runs
 /// in place; either way wasm gives no wrong value. A raise from a closure
 /// call (here read from a list) formats as well, and the float the call
-/// returns prints by the call's type. A str payload that the VM would
-/// escape (`a"b`) is not printed: wasm traps with the raise in the record.
+/// returns prints by the call's type. A str payload that the VM escapes
+/// (`a"b`) prints with the VM's escape.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_kept_raise_formats_or_refuses_where_wasm_cannot_keep_it() {
@@ -1592,12 +1627,18 @@ fn a_kept_raise_formats_or_refuses_where_wasm_cannot_keep_it() {
         assert!(r.trap.is_none(), "mono {on}: closure: {:?}", r.trap);
         assert_eq!(r.echoes[r.echoes.len() - 2..], [3.0, 14.0], "mono {on}: closure");
         assert_eq!(r.raised, Raised::Nothing, "mono {on}: closure");
-        // a payload the VM quotes with an escape: a trap, record set
+        // a payload the VM quotes with an escape prints as the VM prints it
         let esc = "fn odd(x: float) -> float! {\n    if x > 1.0 {\n        raise \"a\\\"b\"\n    }\n    x\n}\n\
-                   fn told(x: float) -> str {\n    let r = [odd][0](x);\n    f\"{r}\"\n}\ntold(3.0)\n";
-        let r = compile::with_mono_mode(on, || run_wasm_reading(esc, true, Words::Text(1)));
-        assert!(r.trap.as_deref().is_some_and(|t| t.contains("unreachable")), "mono {on}: escape: {:?}", r.trap);
-        assert_eq!(r.raised, Raised::Str(b"a\"b".to_vec()), "mono {on}: escape");
+                   fn told(x: float) -> str {\n    let r = [odd][0](x);\n    f\"{r}\"\n}\n";
+        let r = compile::with_mono_mode(on, || run_wasm_reading(&format!("{esc}told(3.0)\n"), true, Words::Text(1)));
+        assert!(r.trap.is_none(), "mono {on}: escape: {:?}", r.trap);
+        assert_eq!(r.texts, [Ok(b"<raised \"a\\\"b\">".to_vec())], "mono {on}: escape");
+        let vm = compile::with_mono_mode(on, || {
+            let mut vm = Vm::compile(&format!("{esc}let out = told(3.0)\n"), lina::library::std).expect("compile");
+            vm.run().expect("run");
+            vm.resolve_name("out")
+        });
+        assert_eq!(vm, Some(vm::Captured::Str("<raised \"a\\\"b\">".to_string())), "mono {on}: the VM, escape");
     }
 }
 

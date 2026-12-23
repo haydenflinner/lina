@@ -197,3 +197,107 @@ fn the_raise_fixture_matches_on_the_interpreter_and_the_jit() {
         });
     }
 }
+
+/// The indirect raise fixture (`fixtures/lanes/raise_indirect.lina`): a
+/// raise from a closure or a pact call. The same file runs as wasm
+/// (`wasmgen/tests/emit_waffle.rs`), on bcgen bodies
+/// (`bcgen-test/tests/parity.rs`) and as TypeScript
+/// (`host/tsgen/tests/pacts.rs`).
+const INDIRECT: &str = include_str!("../../fixtures/lanes/raise_indirect.lina");
+
+/// Each entry of the indirect fixture, with `!` where it returns `float!`.
+const INDIRECT_ENTRIES: [&str; 9] = [
+    "late_catch()",
+    "dropped()",
+    "returned()",
+    "uncaught()!",
+    "later_trap()",
+    "shown()",
+    "shown_raise()",
+    "escaped()",
+    "uncaught_wide()!",
+];
+
+/// The pact calls each entry makes. The JIT hands each of these `CallPact`
+/// ops to the interpreter (`vm::bc::take_delegated`), and no other op.
+const INDIRECT_PACT_CALLS: [(&str, u64); 6] = [
+    ("late_catch()", 2),
+    ("dropped()", 2),
+    ("returned()", 2),
+    ("uncaught()!", 1),
+    ("shown()", 2),
+    ("shown_raise()", 1),
+];
+
+/// What the interpreter renders for `escaped()`: Rust's `{:?}` of each
+/// payload, inside `<raised …>`.
+const ESCAPED: &str = "<raised \"say \\\"hi\\\" \\\\ now\">|<raised \"tab\\there\\nnew\\rret\\0nul\">|\
+<raised \"bell\\u{7}del\\u{7f}c1\\u{85}nb\\u{a0}shy\\u{ad}e\\u{301}\">|<raised \"é ü ß 日本 😀\">|\
+<raised \"say \\\"hi\\\" \\\\ now\">";
+
+/// The indirect fixture on the interpreter and the JIT, in both
+/// `with_mono` modes: the same value, notes and first error line for
+/// every entry. `run` fails when the JIT leaves any body to the
+/// interpreter. Inside the bodies, only the `CallPact` ops run on the
+/// interpreter (`INDIRECT_PACT_CALLS`). The interpreter's own
+/// results pin the fixture's meaning. A copy with another escaped payload
+/// must change `escaped()` on both lanes alike, in each mode.
+// r[verify lina.fx.mono]
+#[test]
+fn the_indirect_raise_fixture_matches_on_the_interpreter_and_the_jit() {
+    let changed = INDIRECT.replace("raise \"say \\\"hi\\\" \\\\ now\"", "raise \"say \\\"ho\\\" \\\\ now\"");
+    assert_ne!(changed, INDIRECT);
+    let mut bad = Vec::new();
+    for on in [true, false] {
+        compile::with_mono_mode(on, || {
+            for entry in INDIRECT_ENTRIES {
+                let vm = raise_run(INDIRECT, entry, false);
+                vm::bc::record_delegated();
+                let jit = raise_run(INDIRECT, entry, true);
+                let handed = vm::bc::take_delegated();
+                eprintln!("mono {on}: {entry}: ops the JIT handed to the interpreter: {handed:?}");
+                // the JIT emits no pact dispatch: each `CallPact` op runs on
+                // the interpreter, and the callee's body runs native again
+                let pact_calls = INDIRECT_PACT_CALLS.iter().find(|(e, _)| *e == entry).map_or(0, |(_, n)| *n);
+                let want: std::collections::BTreeMap<String, u64> =
+                    (pact_calls > 0).then(|| ("CallPact".to_string(), pact_calls)).into_iter().collect();
+                if handed != want {
+                    bad.push(format!("mono {on}: {entry}: the interpreter ran {handed:?}, want {want:?}"));
+                }
+                if vm != jit {
+                    bad.push(format!("mono {on}: {entry}: VM {vm:?}, JIT {jit:?}"));
+                }
+            }
+            let value = |entry: &str| raise_run(INDIRECT, entry, false).0;
+            let pins = [
+                ("late_catch()", Captured::Float(2.0)),
+                ("dropped()", Captured::Float(6.0)),
+                ("returned()", Captured::Float(-11.25)),
+                ("shown()", Captured::Str("4.0|-1.0|0|3.0|1.0".into())),
+                ("shown_raise()", Captured::Str("<raised \"half\">|<raised 9>".into())),
+                ("escaped()", Captured::Str(ESCAPED.into())),
+            ];
+            for (entry, want) in pins {
+                if value(entry) != Some(want.clone()) {
+                    bad.push(format!("mono {on}: {entry}: VM {:?}, want {want:?}", value(entry)));
+                }
+            }
+            let err = |entry: &str| raise_run(INDIRECT, entry, false).2.unwrap_or_default();
+            if !err("uncaught()!").contains("raised error: big") {
+                bad.push(format!("mono {on}: uncaught: {}", err("uncaught()!")));
+            }
+            if !err("uncaught_wide()!").contains("raised error: é ü ß 日本 😀") {
+                bad.push(format!("mono {on}: uncaught_wide: {}", err("uncaught_wide()!")));
+            }
+            if !err("later_trap()").contains("divided by zero") {
+                bad.push(format!("mono {on}: later_trap: {}", err("later_trap()")));
+            }
+            // the control, in this mode on its own
+            let (a, b) = (raise_run(&changed, "escaped()", false), raise_run(&changed, "escaped()", true));
+            if a != b || a == raise_run(INDIRECT, "escaped()", false) {
+                bad.push(format!("mono {on}: the changed payload: VM {a:?}, JIT {b:?}"));
+            }
+        });
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

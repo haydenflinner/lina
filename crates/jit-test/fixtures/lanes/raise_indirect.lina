@@ -1,8 +1,9 @@
 // A raise from a call whose callee the caller does not know: a closure
 // read from a list, or a pact method on a type param (pact dispatch when
 // with_mono is off). Each lane adds `fn note(x: float)` and one entry.
+// `@ts(class)` makes each handler a class in TypeScript; the VM ignores it.
 pact Src { fn get(self, x: float) -> float! }
-struct A { k: float }
+struct A @ts(class) { k: float }
 impl Src for A {
     fn get(self, x: float) -> float! {
         note(10.0 + x);
@@ -12,7 +13,7 @@ impl Src for A {
         x * self.k
     }
 }
-struct B { k: float }
+struct B @ts(class) { k: float }
 impl Src for B {
     fn get(self, x: float) -> float! {
         note(20.0 + x);
@@ -130,4 +131,47 @@ fn shown() -> str {
 fn shown_raise() -> str {
     let r = fns()[0](3.0);
     f"{r}|{show_with(B { k = 1.0 }, 4.0)}"
+}
+// payloads that the VM's quoted render escapes, or prints as they are
+fn quoted(x: float) -> float! {
+    note(60.0 + x);
+    if x > 1.0 {
+        raise "say \"hi\" \\ now"
+    }
+    x
+}
+fn named(x: float) -> float! {
+    if x > 1.0 {
+        raise "tab\there\nnew\rret\0nul"
+    }
+    x
+}
+fn hexed(x: float) -> float! {
+    if x > 1.0 {
+        raise "bell\u{7}del\u{7f}c1\u{85}nb\u{a0}shy\u{ad}e\u{301}"
+    }
+    x
+}
+fn wide(x: float) -> float! {
+    if x > 1.0 {
+        raise "é ü ß 日本 😀"
+    }
+    x
+}
+fn odd() -> [(float) -> float!] { [quoted, named, hexed, wide] }
+// each payload formatted, from a closure and from a body call
+fn escaped() -> str {
+    let fs = odd();
+    let a = fs[0](2.0);
+    let b = fs[1](2.0);
+    let c = fs[2](2.0);
+    let d = fs[3](2.0);
+    let e = quoted(3.0);
+    f"{a}|{b}|{c}|{d}|{e}"
+}
+// a non-ASCII payload that no catch takes
+fn uncaught_wide() -> float! {
+    let r = odd()[3](2.0);
+    note(9.0);
+    r
 }
