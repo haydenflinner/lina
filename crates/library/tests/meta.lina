@@ -101,8 +101,73 @@ check meta::above_baseline(found, "").len() == 3
 
 // `lina meta query --json` writes every column of every row.
 let row = "{\"id\":\"a.lina::f\",\"file\":\"a.lina\",\"name\":\"f\",\"owner\":\"\",\"kind\":\"fn\",\"public\":true,\"sig\":\"fn f() -> int\",\"params\":\"\",\"ret\":\"int\",\"line\":3,\"col\":4,\"alpha\":\"\",\"sig_hash\":\"\",\"body_hash\":\"\",\"test\":false,\"js_strings\":0}"
-let text = "{\"schema\":\"lina.meta.v1\",\"solved\":true,\"modules\":[],\"fns\":[" + row + "],\"structs\":[],\"fields\":[],\"calls\":[],\"effects\":[],\"attrs\":[]}"
-let loaded = meta::load(text)!
+fn tables_text(fns: str, machines: str, members: str) -> str {
+    "{\"schema\":\"lina.meta.v1\",\"solved\":true,\"modules\":[],\"fns\":[" + fns + "],\"structs\":[],\"fields\":[],\"calls\":[],\"effects\":[],\"attrs\":[],\"machines\":[" + machines + "],\"machine_members\":[" + members + "]}"
+}
+let loaded = meta::load(tables_text(row, "", ""))!
 check loaded.fns.len() == 1 && loaded.fns[0].line == 3 && loaded.fns[0].ret == "int"
 check loaded.solved && loaded.modules.len() == 0
 check loaded.find("a.lina::f")?.name == "f"
+
+// r[verify lina.meta.machines]
+// A model file: the invariant calls a helper, and the helper calls the
+// production function. The step calls nothing.
+fn model() -> meta::Meta {
+    let machine = "t/gate.test.lina::Gate"
+    meta::workspace(
+        [meta::module_row("t/gate.test.lina", imports = "core/gate.lina"), meta::module_row("core/gate.lina")],
+        [
+            meta::fn_row("t/gate.test.lina", "accepts", line = 3),
+            meta::fn_row("core/gate.lina", "allow", public = true, line = 1),
+        ],
+        [
+            meta::call_row(f"{machine}::invariant::safe", "t/gate.test.lina::accepts", line = 9),
+            meta::call_row("t/gate.test.lina::accepts", "core/gate.lina::allow", line = 3),
+        ],
+        machines = [meta::machine_row("t/gate.test.lina", "Gate", line = 5, max_states = 32, max_depth = 12)],
+        machine_members = [
+            meta::machine_member_row(machine, "init", "init", reads_state = false, line = 6),
+            meta::machine_member_row(machine, "step", "open", line = 7),
+            meta::machine_member_row(machine, "invariant", "safe", line = 8),
+            meta::machine_member_row(machine, "invariant", "idle", reads_state = false, constant_true = true, line = 10),
+        ],
+    )
+}
+
+check model().machines_of("t/gate.test.lina::Gate").len() == 1
+check model().machines_of("t/gate.test.lina::Gate")[0].max_states == 32
+check model().machines_of("t/gate.test.lina::Other") == []
+check model().members("t/gate.test.lina::Gate").map(|p| p.name) == ["init", "open", "safe", "idle"]
+check model().member("t/gate.test.lina::Gate", "invariant", "safe")?.id == "t/gate.test.lina::Gate::invariant::safe"
+check model().member("t/gate.test.lina::Gate", "step", "safe") == null
+check model().member("t/gate.test.lina::Gate", "invariant", "idle")?.constant_true == true
+check model().member("t/gate.test.lina::Gate", "invariant", "safe")?.constant_true == false
+check meta::file_of("t/gate.test.lina::Gate::invariant::safe") == "t/gate.test.lina"
+// The path from a member goes on through the rows of the functions.
+check model().reach("t/gate.test.lina::Gate::invariant::safe") == [
+    "t/gate.test.lina::Gate::invariant::safe", "t/gate.test.lina::accepts", "core/gate.lina::allow",
+]
+check model().members_reaching("t/gate.test.lina::Gate", "core/gate.lina::allow") == ["t/gate.test.lina::Gate::invariant::safe"]
+check model().members_reaching("t/gate.test.lina::Gate", "core/gate.lina::other") == []
+// A layer rule reads the call of a member as the call of a function.
+check meta::lint(model(), [meta::deny_calls("no-helper", "t/**", "t/**")]).len() == 1
+
+// The table text of `lina meta tables`, with the two machine tables.
+let machine_text = "{\"id\":\"a.lina::M\",\"file\":\"a.lina\",\"name\":\"M\",\"line\":2,\"col\":9,\"state\":\"S\",\"max_states\":4096,\"max_depth\":64,\"max_states_declared\":false,\"max_depth_declared\":false,\"solved\":true}"
+let member_text = "{\"machine\":\"a.lina::M\",\"id\":\"a.lina::M::invariant::p\",\"kind\":\"invariant\",\"name\":\"p\",\"file\":\"a.lina\",\"line\":5,\"col\":15,\"reads_state\":true,\"constant_true\":false}"
+let with_machines = meta::load(tables_text("", machine_text, member_text))!
+check with_machines.machines[0].max_depth == 64 && !with_machines.machines[0].max_states_declared
+check with_machines.members("a.lina::M")[0].reads_state
+// A member row without `constant_true` does not load: no default stands
+// in for a column that a verdict depends on.
+fn loads(text: str) -> bool {
+    let ok = true
+    let _m = meta::load(text) absolve |_e| { ok = false; meta::workspace([], [], []) }
+    ok
+}
+check loads(tables_text("", machine_text, member_text))
+check !loads(tables_text("", "", "{\"machine\":\"a.lina::M\",\"id\":\"x\",\"kind\":\"step\",\"name\":\"s\",\"reads_state\":true}"))
+check !loads(tables_text("", "{\"id\":\"a.lina::M\",\"file\":\"a.lina\",\"name\":\"M\",\"max_states\":8,\"max_depth\":4,\"max_states_declared\":true,\"max_depth_declared\":true}", ""))
+// The text of a Lina with no machine tables does not load: no machine row
+// must not read as no machine.
+check !loads("{\"schema\":\"lina.meta.v1\",\"solved\":true,\"modules\":[],\"fns\":[],\"structs\":[],\"fields\":[],\"calls\":[],\"effects\":[],\"attrs\":[]}")

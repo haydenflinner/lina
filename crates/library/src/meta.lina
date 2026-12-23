@@ -50,14 +50,41 @@ pub struct AttrRow {
     def: str, name: str, args: str = "", index: int = 0, file: str = "", line: int = 0,
 }
 
+// r[impl lina.meta.machines]
+
+/// One `machine` declaration. `max_states` and `max_depth` are the bounds
+/// of the search: the declared ones, or the defaults of Lina. `solved` is
+/// true when the checker read each member, so the calls and `reads_state`
+/// of the members are the names that it resolved. When it is false they
+/// are a reading of the syntax alone. A row has no default for a column
+/// that a verdict depends on: a table without it does not load.
+pub struct MachineRow {
+    id: str, file: str, name: str, line: int = 0, col: int = 0, state: str = "",
+    max_states: int, max_depth: int, max_states_declared: bool, max_depth_declared: bool,
+    solved: bool,
+}
+
+/// One member of a machine. `kind` is `init`, `step`, `invariant` or
+/// `eventually`. `machine` is the ID of the machine. A call in the body is
+/// a row of `calls` with `id` as its caller. `reads_state` is true when the
+/// body reads the state parameter. `constant_true` is true when the syntax
+/// of a property shows that its result is `true` on every state.
+pub struct MachineMemberRow {
+    machine: str, id: str, kind: str, name: str, file: str = "", line: int = 0, col: int = 0,
+    reads_state: bool, constant_true: bool,
+}
+
 pub struct Meta {
     schema: str = "lina.meta.v1", solved: bool = true,
     modules: [ModuleRow] = [], fns: [FnRow] = [], structs: [TypeRow] = [],
     fields: [FieldRow] = [], calls: [CallRow] = [], effects: [EffectRow] = [],
-    attrs: [AttrRow] = [],
+    attrs: [AttrRow] = [], machines: [MachineRow] = [],
+    machine_members: [MachineMemberRow] = [],
 }
 
-/// Read the tables that `lina meta query --json` printed.
+/// Read the tables that `lina meta tables` printed. The text must hold
+/// each table and each column: the text of a Lina with no `machines` table
+/// does not load, so no machine row never reads as no machine.
 pub fn load(text: str) -> Meta! {
     let m: Meta = json::decode(text)?
     m
@@ -110,12 +137,37 @@ pub fn attr_row(def: str, name: str, args: str = "") -> AttrRow {
     AttrRow { def, name, args, file = file_of(def) }
 }
 
+/// A machine row. Its ID is `file::name`. The bounds are the defaults of
+/// Lina when the caller gives none.
+pub fn machine_row(
+    file: str, name: str, line: int = 0, col: int = 0, max_states: int = 4096,
+    max_depth: int = 64, declared: bool = true, solved: bool = true,
+) -> MachineRow {
+    MachineRow {
+        id = f"{file}::{name}", file, name, line, col, max_states, max_depth,
+        max_states_declared = declared, max_depth_declared = declared, solved,
+    }
+}
+
+/// A member row of the machine `machine`, an ID that `machine_row` made.
+/// Its ID is `machine::kind::name`.
+pub fn machine_member_row(
+    machine: str, kind: str, name: str, reads_state: bool = true, constant_true: bool = false,
+    line: int = 0, col: int = 0,
+) -> MachineMemberRow {
+    MachineMemberRow {
+        machine, id = f"{machine}::{kind}::{name}", kind, name, file = file_of(machine),
+        line, col, reads_state, constant_true,
+    }
+}
+
 /// The tables of a workspace from its rows.
 pub fn workspace(
     modules: [ModuleRow], fns: [FnRow], calls: [CallRow], effects: [EffectRow] = [],
-    attrs: [AttrRow] = [],
+    attrs: [AttrRow] = [], machines: [MachineRow] = [],
+    machine_members: [MachineMemberRow] = [],
 ) -> Meta {
-    Meta { modules, fns, calls, effects, attrs }
+    Meta { modules, fns, calls, effects, attrs, machines, machine_members }
 }
 
 /// The file part of a definition ID.
@@ -230,6 +282,41 @@ impl Meta {
     pub fn tags(self, id: str, name: str) -> [str] @scans {
         let out: [str] = []
         for a in self.attrs { if a.def == id && a.name == name { out.push(a.args) } }
+        out
+    }
+
+    /// The machines with this ID. A file that declares one name two times
+    /// gives two rows, so a reader counts them.
+    // r[impl lina.meta.machines]
+    pub fn machines_of(self, id: str) -> [MachineRow] @scans {
+        let out: [MachineRow] = []
+        for m in self.machines { if m.id == id { out.push(m) } }
+        out
+    }
+
+    /// The members of the machine `machine`, in the order of the table.
+    pub fn members(self, machine: str) -> [MachineMemberRow] @scans {
+        let out: [MachineMemberRow] = []
+        for p in self.machine_members { if p.machine == machine { out.push(p) } }
+        out
+    }
+
+    /// The member of `machine` with this kind and name.
+    pub fn member(self, machine: str, kind: str, name: str) -> MachineMemberRow? @scans {
+        for p in self.machine_members {
+            if p.machine == machine && p.kind == kind && p.name == name { return p }
+        }
+        null
+    }
+
+    /// The members of `machine` that reach the definition `target` through
+    /// calls: in their own body or in a function that it calls.
+    pub fn members_reaching(self, machine: str, target: str) -> [str] {
+        let reaching = self.dependents(target)
+        let out: [str] = []
+        for p in self.members(machine) {
+            if reaching.contains(p.id) { out.push(p.id) }
+        }
         out
     }
 }

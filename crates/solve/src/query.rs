@@ -108,9 +108,27 @@ pub struct QueryDb {
     imports: Map<String, Vec<String>>,
     // The inferred effect set of each definition of the last passing solve.
     fx: Map<String, shared::Fx>,
+    // r[impl lina.meta.machines]
+    // Session ID of a module and key of a machine member -> what the last
+    // passing solve read in the body of the member.
+    machines: Map<(String, String), meta::MemberFacts>,
+    // r[impl lina.meta.tables]
+    // The revision whose modules the solver passed: by a solve of this
+    // revision, or by the artifact of one with the same inputs.
+    passed: Option<Revision>,
+    // The call graph and the effects of a solve that passed when the
+    // session published nothing for it. A function that calls itself is a
+    // definition cycle for the session and still a checked program.
+    cyclic: Option<Unpublished>,
     // r[impl lina.test.mutate]
     // File name -> the text to read in place of the file: one mutant.
     overlay: Map<String, String>,
+}
+
+#[derive(Default)]
+struct Unpublished {
+    calls: Map<String, Set<String>>,
+    fx: Map<String, shared::Fx>,
 }
 
 #[derive(Clone)]
@@ -437,6 +455,8 @@ impl QueryDb {
                 self.read(&mut manifest, Key::TypedItem(name.clone()));
             }
             if self.cached(&Key::EmittedArtifact, &manifest, &mut report.stats) {
+                // The inputs are those of the solve that gave the artifact.
+                self.passed = Some(self.revision);
                 report.artifact = Some(hex(self.memo[&Key::EmittedArtifact].output));
                 report.stats.reused_defs = self.calls.len();
                 checks::report(self, &mut report.stats);
@@ -533,27 +553,60 @@ impl QueryDb {
                 calls.insert(name.clone(), deps);
             }
         }
+        // r[impl lina.meta.machines]
+        // The solve passed. The solver resolved each name of each machine
+        // member: keep the definition of each call site and the reads of
+        // the state. This does not wait for the cycle test below, which is
+        // about what the session can publish and not about the program.
+        let mut defs = Map::new();
+        for (i, ast) in loaded.asts.iter().enumerate() {
+            for (at, key) in meta::definitions(ast) {
+                defs.insert((i, at), (identities[i].clone(), key));
+            }
+        }
+        self.machines.clear();
+        for (i, ast) in loaded.asts.iter().enumerate() {
+            for (key, facts) in meta::machine_facts(&loaded.solver, ast, &defs) {
+                self.machines.insert((identities[i].clone(), key), facts);
+            }
+        }
+        self.passed = Some(self.revision);
+        self.cyclic = None;
+        let inferred: Vec<(String, shared::Fx)> = loaded
+            .solver
+            .fn_effects
+            .iter()
+            .filter_map(|(dec, fx)| {
+                let d = loaded.solver.decs.get(*dec)?;
+                let name = locations.get(&(d.location.file_id, d.location.span.start))?;
+                report
+                    .stats
+                    .checked
+                    .binary_search(name)
+                    .is_ok()
+                    .then(|| (name.clone(), *fx))
+            })
+            .collect();
         let mut stack = Stack::default();
         for name in calls.keys() {
             stack.visit(name, &calls, "definition-cycle", &mut report.diagnostics);
         }
         if !report.diagnostics.is_empty() {
             report.stats.executed += report.stats.checked.len() + 1;
+            // r[impl lina.meta.tables]
+            // No artifact for a cycle. The tables still read the solve.
+            let mut fx = self.fx.clone();
+            fx.retain(|name, _| items.contains_key(name));
+            fx.extend(inferred);
+            self.cyclic = Some(Unpublished { calls, fx });
             return;
         }
         self.calls = calls;
         self.effects.retain(|name, _| items.contains_key(name));
         self.fx.retain(|name, _| items.contains_key(name));
-        for (dec, fx) in &loaded.solver.fn_effects {
-            let Some(d) = loaded.solver.decs.get(*dec) else {
-                continue;
-            };
-            if let Some(name) = locations.get(&(d.location.file_id, d.location.span.start))
-                && report.stats.checked.binary_search(name).is_ok()
-            {
-                self.effects.insert(name.clone(), checks::volatile(*fx));
-                self.fx.insert(name.clone(), *fx);
-            }
+        for (name, fx) in inferred {
+            self.effects.insert(name.clone(), checks::volatile(fx));
+            self.fx.insert(name, fx);
         }
         self.script_volatile = loaded
             .solver

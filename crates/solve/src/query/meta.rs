@@ -1,11 +1,17 @@
 //! Read-only relational tables over a checked workspace.
 //!
-//! [`QueryDb::meta`] reads the modules of the last revision and gives seven
-//! tables: `modules`, `fns`, `structs`, `fields`, `calls`, `effects` and
-//! `attrs`. The names, signatures, fields and tags come from the parser.
-//! The structural hashes are the alpha fingerprints of the session. The
-//! resolved call edges and the inferred effects come from the last solve
-//! that passed.
+//! [`QueryDb::meta`] reads the modules of the last revision and gives nine
+//! tables: `modules`, `fns`, `structs`, `fields`, `calls`, `effects`,
+//! `attrs`, `machines` and `machine_members`. The names, signatures, fields
+//! and tags come from the parser. The structural hashes are the alpha
+//! fingerprints of the session. The resolved call edges and the inferred
+//! effects come from the last solve that passed.
+//!
+//! A `machine` is one row of `machines`, and each `init`, `step`,
+//! `invariant` and `eventually` of it is one row of `machine_members`. A
+//! call in the body of a member is a row of `calls` with the ID of the
+//! member as its caller. The rows come from the syntax tree, so a machine
+//! in a comment, a string or a prose island gives no row.
 //!
 //! A row holds only text, integers and flags, so a table is a JSON array of
 //! flat objects. `std::meta` reads the same text as typed rows, and a
@@ -18,8 +24,11 @@
 use super::{Fingerprint, QueryDb, Report, alpha, hex, parse_input, tokens};
 use crate::file_uses;
 use parse::{
-    Access, Expr, ExprKind, FStringPart, FnRole, Function, Item, ItemKind, Literal, Member,
-    PactItem, StmtKind, Use, Visitor, components::PatKind, lex::Lexer, walk_expr, walk_stmt,
+    Access, EqualityOp, Expr, ExprKind, FStringPart, FnRole, Function, Item, ItemKind, Literal,
+    LogicalOp, Machine, Member, NodeId, PactItem, StmtKind, UnaryOp, Use, Visitor,
+    components::{Binding, PatKind},
+    lex::Lexer,
+    walk_expr, walk_stmt,
 };
 use shared::{Fx, Located, json_string as quote};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
@@ -35,9 +44,20 @@ pub const IFACE_SCHEMA: &str = "lina.iface.v1";
 pub const HOLES: [&str; 2] = ["todo", "unimplemented"];
 
 /// The table names, in the order of the output.
-pub const TABLES: [&str; 7] = [
-    "modules", "fns", "structs", "fields", "calls", "effects", "attrs",
+pub const TABLES: [&str; 9] = [
+    "modules",
+    "fns",
+    "structs",
+    "fields",
+    "calls",
+    "effects",
+    "attrs",
+    "machines",
+    "machine_members",
 ];
+
+/// The kinds of the members of a machine, as the `kind` column has them.
+pub const MEMBER_KINDS: [&str; 4] = ["init", "step", "invariant", "eventually"];
 
 /// One value of a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,7 +205,55 @@ pub struct AttrRow {
     pub line: usize,
 }
 
-/// The seven tables.
+/// One `machine` declaration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MachineRow {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub name: String,
+    /// The state type as written.
+    pub state: String,
+    /// The bound of the search on distinct states: the declared one, or
+    /// the default of Lina when the machine declares none.
+    pub max_states: usize,
+    /// The bound of the search on depth, declared or default.
+    pub max_depth: usize,
+    /// True when the machine has a `max_states:` clause.
+    pub max_states_declared: bool,
+    /// True when the machine has a `max_depth:` clause.
+    pub max_depth_declared: bool,
+    /// True when the solver passed this revision and read each member: the
+    /// call edges and `reads_state` of the members are then the names that
+    /// the solver resolved. False when they are a reading of the syntax
+    /// alone.
+    pub solved: bool,
+}
+
+/// One member of a machine: an `init`, a `step`, an `invariant` or an
+/// `eventually`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MemberRow {
+    pub file: String,
+    /// The name of the machine.
+    pub machine: String,
+    pub line: usize,
+    pub col: usize,
+    /// One of [`MEMBER_KINDS`].
+    pub kind: &'static str,
+    /// The name of the member. An `init` with no label has the name that
+    /// Lina gives it: `init`, then `init_1`, `init_2`.
+    pub name: String,
+    /// True when the body reads the state parameter of the member. A local
+    /// that has the name of the parameter is not the parameter. An `init`
+    /// has no parameter, so it is false.
+    pub reads_state: bool,
+    /// True when the syntax of an `invariant` or an `eventually` shows that
+    /// its result is `true` on every state. See [`constant_result`].
+    pub constant_true: bool,
+}
+
+/// The nine tables.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tables {
     /// False when the last solve failed: the syntactic columns are whole,
@@ -199,6 +267,8 @@ pub struct Tables {
     pub calls: Vec<CallRow>,
     pub effects: Vec<EffectRow>,
     pub attrs: Vec<AttrRow>,
+    pub machines: Vec<MachineRow>,
+    pub machine_members: Vec<MemberRow>,
 }
 
 impl ModuleRow {
@@ -324,6 +394,61 @@ impl AttrRow {
     }
 }
 
+impl MachineRow {
+    /// The machine ID: the module and the name of the machine.
+    pub fn id(&self) -> String {
+        id(&self.file, &self.name)
+    }
+
+    fn cells(&self) -> Row {
+        vec![
+            ("id", Cell::Text(self.id())),
+            ("file", text(&self.file)),
+            ("name", text(&self.name)),
+            ("line", Cell::Int(self.line)),
+            ("col", Cell::Int(self.col)),
+            ("state", text(&self.state)),
+            ("max_states", Cell::Int(self.max_states)),
+            ("max_depth", Cell::Int(self.max_depth)),
+            ("max_states_declared", Cell::Flag(self.max_states_declared)),
+            ("max_depth_declared", Cell::Flag(self.max_depth_declared)),
+            ("solved", Cell::Flag(self.solved)),
+        ]
+    }
+}
+
+/// The name of a member inside its module: `Machine::kind::name`. The kind
+/// is part of it because a step and a property can have one name.
+pub fn member_key(machine: &str, kind: &str, name: &str) -> String {
+    format!("{machine}::{kind}::{name}")
+}
+
+impl MemberRow {
+    /// The name inside the module, which is the `caller` of its call rows.
+    pub fn key(&self) -> String {
+        member_key(&self.machine, self.kind, &self.name)
+    }
+
+    /// The member ID: the module, the machine, the kind and the name.
+    pub fn id(&self) -> String {
+        id(&self.file, &self.key())
+    }
+
+    fn cells(&self) -> Row {
+        vec![
+            ("machine", Cell::Text(id(&self.file, &self.machine))),
+            ("id", Cell::Text(self.id())),
+            ("kind", text(self.kind)),
+            ("name", text(&self.name)),
+            ("file", text(&self.file)),
+            ("line", Cell::Int(self.line)),
+            ("col", Cell::Int(self.col)),
+            ("reads_state", Cell::Flag(self.reads_state)),
+            ("constant_true", Cell::Flag(self.constant_true)),
+        ]
+    }
+}
+
 /// One comparison of a filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Test {
@@ -427,6 +552,8 @@ impl Tables {
             "calls" => self.calls.iter().map(CallRow::cells).collect(),
             "effects" => self.effects.iter().map(EffectRow::cells).collect(),
             "attrs" => self.attrs.iter().map(AttrRow::cells).collect(),
+            "machines" => self.machines.iter().map(MachineRow::cells).collect(),
+            "machine_members" => self.machine_members.iter().map(MemberRow::cells).collect(),
             _ => return None,
         })
     }
@@ -563,6 +690,12 @@ impl Tables {
         self.effects.dedup();
         self.attrs.sort();
         self.attrs.dedup();
+        // Two machines of one name in a file stay two rows: a reader counts
+        // them.
+        self.machines.sort();
+        self.machines.dedup();
+        self.machine_members.sort();
+        self.machine_members.dedup();
     }
 
     /// Add the rows of another session.
@@ -575,6 +708,8 @@ impl Tables {
         self.calls.extend(other.calls);
         self.effects.extend(other.effects);
         self.attrs.extend(other.attrs);
+        self.machines.extend(other.machines);
+        self.machine_members.extend(other.machine_members);
     }
 
     /// Keep only the rows of the modules that `keep` accepts.
@@ -586,6 +721,8 @@ impl Tables {
         self.calls.retain(|row| keep(&row.file));
         self.effects.retain(|row| keep(&row.file));
         self.attrs.retain(|row| keep(&row.file));
+        self.machines.retain(|row| keep(&row.file));
+        self.machine_members.retain(|row| keep(&row.file));
     }
 
     /// Give each module another name, for example a path relative to a
@@ -616,6 +753,12 @@ impl Tables {
             row.file = name(&row.file);
         }
         for row in &mut self.attrs {
+            row.file = name(&row.file);
+        }
+        for row in &mut self.machines {
+            row.file = name(&row.file);
+        }
+        for row in &mut self.machine_members {
             row.file = name(&row.file);
         }
     }
@@ -800,6 +943,8 @@ struct Site {
     name: String,
     at: usize,
     strings: usize,
+    /// The node of the name: the solver records its declaration by it.
+    node: NodeId,
 }
 
 /// The call sites and the JavaScript strings of one body.
@@ -809,19 +954,24 @@ struct Sites {
     js: usize,
 }
 
-fn callee(left: &Expr) -> Option<(String, usize)> {
+fn callee(left: &Expr) -> Option<(String, usize, NodeId)> {
     match left.kind() {
-        ExprKind::Ident(ident) => Some((ident.lexeme.clone(), ident.location.span.start)),
+        ExprKind::Ident(ident) => Some((
+            ident.lexeme.clone(),
+            ident.location.span.start,
+            ident.id,
+        )),
         ExprKind::Access(Access::DoubleColon { left, right }) => {
-            let (path, _) = callee(left)?;
+            let (path, _, _) = callee(left)?;
             Some((
                 format!("{path}::{}", right.lexeme),
                 right.location.span.start,
+                right.id,
             ))
         }
         ExprKind::Access(Access::Dot { right, .. }) => {
             let ident = right.as_ident()?;
-            Some((ident.lexeme.clone(), ident.location.span.start))
+            Some((ident.lexeme.clone(), ident.location.span.start, ident.id))
         }
         ExprKind::Grouping(group) => callee(&group.inner),
         _ => None,
@@ -842,7 +992,7 @@ impl Visitor for Sites {
     fn expr(&mut self, expr: &Expr) {
         match expr.kind() {
             ExprKind::Call(call) => {
-                let Some((name, at)) = callee(&call.left) else {
+                let Some((name, at, node)) = callee(&call.left) else {
                     return;
                 };
                 let strings = call
@@ -850,7 +1000,12 @@ impl Visitor for Sites {
                     .iter()
                     .filter(|argument| textual(&argument.value))
                     .count();
-                self.calls.push(Site { name, at, strings });
+                self.calls.push(Site {
+                    name,
+                    at,
+                    strings,
+                    node,
+                });
             }
             ExprKind::Literal(Literal::String(text)) => {
                 if looks_like_js(text) {
@@ -873,6 +1028,341 @@ impl Visitor for Sites {
             _ => {}
         }
     }
+}
+
+/// One member of a machine as the tables read it.
+struct Part<'m> {
+    kind: &'static str,
+    name: &'m parse::Ident,
+    /// The state parameter. An `init` has none.
+    param: Option<&'m Binding>,
+    body: &'m Expr,
+    /// True for an `invariant` and an `eventually`.
+    property: bool,
+}
+
+/// The members of a machine: the inits, the steps and the properties, each
+/// kind in the order of the text.
+fn members(machine: &Machine) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    for init in &machine.inits {
+        out.push(Part {
+            kind: "init",
+            name: &init.name,
+            param: None,
+            body: &init.body,
+            property: false,
+        });
+    }
+    for step in &machine.steps {
+        out.push(Part {
+            kind: "step",
+            name: &step.name,
+            param: Some(&step.param),
+            body: &step.body,
+            property: false,
+        });
+    }
+    for prop in &machine.properties {
+        out.push(Part {
+            kind: match prop.kind {
+                parse::MachinePropertyKind::Invariant => "invariant",
+                parse::MachinePropertyKind::Eventually => "eventually",
+            },
+            name: &prop.name,
+            param: Some(&prop.param),
+            body: &prop.body,
+            property: true,
+        });
+    }
+    out
+}
+
+/// The node and the name of each identifier of an expression.
+#[derive(Default)]
+struct Idents(Vec<(NodeId, String)>);
+
+impl Visitor for Idents {
+    fn ident(&mut self, ident: &parse::Ident) {
+        self.0.push((ident.id, ident.lexeme.clone()));
+    }
+}
+
+/// True when an identifier of the body has the name of the parameter. This
+/// is the reading of the syntax: a local of that name counts too. A solve
+/// that passed gives the exact answer in its place.
+fn mentions(body: &Expr, param: &Binding) -> bool {
+    let Some(name) = param.left.as_ident() else {
+        return false;
+    };
+    let mut idents = Idents::default();
+    walk_expr(body, &mut idents);
+    idents.0.iter().any(|(_, lexeme)| *lexeme == name.lexeme)
+}
+
+/// What a solve that passed read in one member of a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct MemberFacts {
+    /// True when a name of the body is the state parameter.
+    pub(super) reads_state: bool,
+    /// The definition that each call site of the body names, in the order
+    /// of the text: the session ID of its module and its key in the module.
+    /// Nothing for a local, a method of a value and a name of the library.
+    pub(super) callees: Vec<Option<(String, String)>>,
+}
+
+/// The place of each function of a module that a call can name: the offset
+/// of its name and its key. A method of an `impl` block has the key
+/// `Type::method`.
+pub(super) fn definitions(ast: &parse::Ast) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for stmt in ast.own_stmts() {
+        let StmtKind::Item(item) = stmt.kind() else {
+            continue;
+        };
+        match item.kind() {
+            ItemKind::Function(f) => {
+                out.push((f.name.location.span.start, f.name.lexeme.clone()));
+            }
+            ItemKind::Impl(block) => {
+                for inner in &block.items {
+                    if let ItemKind::Function(f) = inner.kind() {
+                        let key = format!("{}::{}", block.target.lexeme, f.name.lexeme);
+                        out.push((f.name.location.span.start, key));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The facts of each member of each machine of a module, by the key of the
+/// member. `defs` gives the module and the key of the definition at a file
+/// index and an offset.
+// r[impl lina.meta.machines]
+pub(super) fn machine_facts(
+    solver: &crate::Solver,
+    ast: &parse::Ast,
+    defs: &Map<(usize, usize), (String, String)>,
+) -> Vec<(String, MemberFacts)> {
+    let mut out = Vec::new();
+    for stmt in ast.own_stmts() {
+        let StmtKind::Item(item) = stmt.kind() else {
+            continue;
+        };
+        let ItemKind::Machine(machine) = item.kind() else {
+            continue;
+        };
+        for part in members(machine) {
+            let mut sites = Sites::default();
+            walk_expr(part.body, &mut sites);
+            let callees = sites
+                .calls
+                .iter()
+                .map(|site| {
+                    let dec = solver.node_decs.get(&site.node)?;
+                    let at = solver.decs.get(*dec)?.location;
+                    defs.get(&(at.file_id, at.span.start)).cloned()
+                })
+                .collect();
+            // The parameter is one declaration. A local of the same name is
+            // another one, so a read of the local is not a read of the state.
+            let state = part
+                .param
+                .and_then(|param| solver.node_decs.get(&param.left.id()));
+            let reads_state = state.is_some_and(|state| {
+                let mut idents = Idents::default();
+                walk_expr(part.body, &mut idents);
+                idents
+                    .0
+                    .iter()
+                    .any(|(node, _)| solver.node_decs.get(node) == Some(state))
+            });
+            out.push((
+                member_key(&machine.name.lexeme, part.kind, &part.name.lexeme),
+                MemberFacts {
+                    reads_state,
+                    callees,
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// The text of an operand that two places can compare: a name, a field of
+/// one, an element of one, or a literal. Nothing for an operand with a
+/// call, an operator or a float: a call can change the state or give
+/// another value the next time, and a float can be not-a-number.
+fn operand(expr: &Expr) -> Option<String> {
+    match expr.kind() {
+        ExprKind::Ident(ident) => Some(ident.lexeme.clone()),
+        ExprKind::Grouping(group) => operand(&group.inner),
+        ExprKind::Literal(Literal::True) => Some("true".into()),
+        ExprKind::Literal(Literal::False) => Some("false".into()),
+        ExprKind::Literal(Literal::Int(n)) => Some(n.to_string()),
+        ExprKind::Literal(Literal::String(text)) => Some(quote(text)),
+        ExprKind::Access(Access::Dot { left, right, .. }) => {
+            let field = match right.kind() {
+                ExprKind::Ident(ident) => ident.lexeme.clone(),
+                ExprKind::Literal(Literal::Int(n)) => n.to_string(),
+                _ => return None,
+            };
+            Some(format!("{}.{field}", operand(left)?))
+        }
+        ExprKind::Access(Access::Square { left, key, .. }) => {
+            Some(format!("{}[{}]", operand(left)?, operand(key)?))
+        }
+        _ => None,
+    }
+}
+
+fn ungrouped(expr: &Expr) -> &Expr {
+    match expr.kind() {
+        ExprKind::Grouping(group) => ungrouped(&group.inner),
+        _ => expr,
+    }
+}
+
+/// True when `a` is `!b` and `b` is an operand that two places can compare.
+fn negates(a: &Expr, b: &Expr) -> bool {
+    let ExprKind::Unary(unary) = ungrouped(a).kind() else {
+        return false;
+    };
+    unary.op == UnaryOp::Not && operand(&unary.right).is_some_and(|x| Some(x) == operand(b))
+}
+
+/// The parts that one operator joins: `a || b || c` gives `a`, `b`, `c`.
+fn joined<'e>(expr: &'e Expr, op: LogicalOp, out: &mut Vec<&'e Expr>) {
+    match ungrouped(expr).kind() {
+        ExprKind::Logical(logical) if logical.op == op => {
+            joined(&logical.left, op, out);
+            joined(&logical.right, op, out);
+        }
+        _ => out.push(expr),
+    }
+}
+
+/// The constant that the syntax of an expression shows, or nothing when it
+/// shows none. The forms are:
+///
+/// - `true` and `false`, and a constant in brackets;
+/// - `!` of a constant;
+/// - `a || b` with a part that is constant true or with a part and its `!`,
+///   and `a && b` with a part that is constant false or with a part and its
+///   `!`;
+/// - a comparison of an operand with itself, and of two integer literals;
+/// - an `if` whose condition is constant, or whose branches all give one
+///   constant;
+/// - a block that gives a constant, and `return` of a constant.
+///
+/// The parser gives the tree, so `!` binds to the operand after it and
+/// `&&` binds before `||`: `(!s.x && s.y) || (s.x && s.y)` shows no
+/// constant, and no more does `!s.a == s.b || s.a == s.b`. This is not a
+/// proof search. It follows no binding and no call, so `let t = true; t`
+/// shows no constant.
+pub fn constant_of(expr: &Expr) -> Option<bool> {
+    match expr.kind() {
+        ExprKind::Literal(Literal::True) => Some(true),
+        ExprKind::Literal(Literal::False) => Some(false),
+        ExprKind::Grouping(group) => constant_of(&group.inner),
+        ExprKind::Unary(unary) if unary.op == UnaryOp::Not => constant_of(&unary.right).map(|v| !v),
+        ExprKind::Logical(logical) => {
+            let mut parts = Vec::new();
+            joined(expr, logical.op, &mut parts);
+            // `||` is true with one true part, `&&` is false with one false
+            // part: `decides` is that value.
+            let decides = logical.op == LogicalOp::Or;
+            let values: Vec<_> = parts.iter().map(|part| constant_of(part)).collect();
+            if values.contains(&Some(decides)) {
+                return Some(decides);
+            }
+            let opposed = parts
+                .iter()
+                .any(|a| parts.iter().any(|b| negates(a, b)));
+            if opposed {
+                return Some(decides);
+            }
+            values
+                .iter()
+                .all(|value| *value == Some(!decides))
+                .then_some(!decides)
+        }
+        ExprKind::Equality(equality) => {
+            let holds_when_equal = matches!(
+                equality.op,
+                EqualityOp::Equal | EqualityOp::GreaterOrEqual | EqualityOp::LessOrEqual
+            );
+            if let (ExprKind::Literal(Literal::Int(a)), ExprKind::Literal(Literal::Int(b))) = (
+                ungrouped(&equality.left).kind(),
+                ungrouped(&equality.right).kind(),
+            ) {
+                return Some(match equality.op {
+                    EqualityOp::Equal => a == b,
+                    EqualityOp::NotEqual => a != b,
+                    EqualityOp::Greater => a > b,
+                    EqualityOp::GreaterOrEqual => a >= b,
+                    EqualityOp::Less => a < b,
+                    EqualityOp::LessOrEqual => a <= b,
+                });
+            }
+            let left = operand(&equality.left)?;
+            (Some(left) == operand(&equality.right)).then_some(holds_when_equal)
+        }
+        ExprKind::If(branch) if branch.binding.is_none() => {
+            let then = constant_of(&branch.main_body);
+            let other = branch.else_expr.as_ref().and_then(constant_of);
+            match constant_of(&branch.condition) {
+                Some(true) => then,
+                Some(false) => other,
+                None => then.filter(|_| then == other),
+            }
+        }
+        ExprKind::Block(block) => match (&block.yielded_expr, block.body.last()) {
+            (Some(yielded), _) => constant_of(yielded),
+            // `{ ...; return true; }` gives no value at its end: the
+            // `return` is its result.
+            (None, Some(last)) => match last.kind() {
+                StmtKind::Expr(expr) if matches!(expr.kind(), ExprKind::Return(_)) => {
+                    constant_of(expr)
+                }
+                _ => None,
+            },
+            (None, None) => None,
+        },
+        ExprKind::Return(ret) => ret.value.as_ref().and_then(constant_of),
+        _ => None,
+    }
+}
+
+/// The values of each `return` of an expression.
+#[derive(Default)]
+struct Returns(Vec<Option<bool>>);
+
+impl Visitor for Returns {
+    fn expr(&mut self, expr: &Expr) {
+        if let ExprKind::Return(ret) = expr.kind() {
+            self.0.push(ret.value.as_ref().and_then(constant_of));
+        }
+    }
+}
+
+/// The constant that the body of a property gives on every state, or
+/// nothing. The end of the body and each `return` in it must show the same
+/// constant. A `return` in a closure of the body counts as one of the body:
+/// that can hide a constant and cannot invent one.
+// r[impl lina.meta.machines]
+pub fn constant_result(body: &Expr) -> Option<bool> {
+    let end = constant_of(body)?;
+    let mut returns = Returns::default();
+    walk_expr(body, &mut returns);
+    returns
+        .0
+        .iter()
+        .all(|value| *value == Some(end))
+        .then_some(end)
 }
 
 /// The spec links of a source: where each stands, its tag name and its ID.
@@ -959,30 +1449,14 @@ impl<'a> Reader<'a> {
     /// solver recorded for it, when it is a top-level function.
     fn calls(&self, caller: &str, sites: &[Site], solved: Option<&Set<String>>, out: &mut Tables) {
         let row = |site: &Site, target: Option<(&str, &str)>| {
-            let (line, col) = self.at(site.at);
-            CallRow {
-                file: self.file.to_owned(),
-                caller: caller.to_owned(),
-                line,
-                col,
-                callee: site.name.clone(),
-                callee_file: target.map_or_else(String::new, |(file, _)| file.to_owned()),
-                callee_key: target.map_or_else(String::new, |(_, key)| key.to_owned()),
-                resolved: target.is_some(),
-                str_args: site.strings,
-            }
+            self.call_row(caller, &site.name, site.at, site.strings, target)
         };
         let Some(solved) = solved else {
             // A method, a check or the top level: the session keeps no edge
             // for it. A name that one function of the workspace has is that
             // function.
             for site in sites {
-                let short = site.name.rsplit("::").next().unwrap_or(&site.name);
-                let target = match self.by_short.get(short).map(Vec::as_slice) {
-                    Some([(file, key)]) => Some((file.as_str(), key.as_str())),
-                    _ => None,
-                };
-                out.calls.push(row(site, target));
+                out.calls.push(row(site, self.by_name(&site.name)));
             }
             return;
         };
@@ -1016,14 +1490,108 @@ impl<'a> Reader<'a> {
         };
         for (name, (file, used)) in targets {
             if !used {
-                let site = Site {
-                    name: name.to_owned(),
-                    at: start,
-                    strings: 0,
-                };
-                out.calls.push(row(&site, Some((file, name))));
+                out.calls
+                    .push(self.call_row(caller, name, start, 0, Some((file, name))));
             }
         }
+    }
+
+    fn call_row(
+        &self,
+        caller: &str,
+        callee: &str,
+        at: usize,
+        str_args: usize,
+        target: Option<(&str, &str)>,
+    ) -> CallRow {
+        let (line, col) = self.at(at);
+        CallRow {
+            file: self.file.to_owned(),
+            caller: caller.to_owned(),
+            line,
+            col,
+            callee: callee.to_owned(),
+            callee_file: target.map_or_else(String::new, |(file, _)| file.to_owned()),
+            callee_key: target.map_or_else(String::new, |(_, key)| key.to_owned()),
+            resolved: target.is_some(),
+            str_args,
+        }
+    }
+
+    /// The one top-level function of the workspace that has the last name
+    /// of a path, or nothing when no function or more than one has it.
+    fn by_name(&self, path: &str) -> Option<(&'a str, &'a str)> {
+        let short = path.rsplit("::").next().unwrap_or(path);
+        let by_short: &'a Map<String, Vec<(String, String)>> = self.by_short;
+        match by_short.get(short).map(Vec::as_slice) {
+            Some([(file, key)]) => Some((file.as_str(), key.as_str())),
+            _ => None,
+        }
+    }
+
+    /// The rows of one machine: the machine, its members and the calls of
+    /// each member.
+    // r[impl lina.meta.machines]
+    fn machine(&mut self, item: &Item, machine: &Machine, out: &mut Tables) {
+        let span = item.location().span;
+        let name = &machine.name.lexeme;
+        let (line, col) = self.at(machine.name.location.span.start);
+        self.spans.push((span.start, span.end, name.clone()));
+        self.tags(item, name, out);
+        let db: &'a QueryDb = self.db;
+        let passed = db.solve_passed();
+        let mut solved = passed;
+        for part in members(machine) {
+            let key = member_key(name, part.kind, &part.name.lexeme);
+            let mut sites = Sites::default();
+            walk_expr(part.body, &mut sites);
+            // The facts of the solve count when it passed in this revision
+            // and read the same call sites as this text has.
+            let facts = db
+                .machines
+                .get(&(self.ident.to_owned(), key.clone()))
+                .filter(|facts| passed && facts.callees.len() == sites.calls.len());
+            solved &= facts.is_some();
+            for (index, site) in sites.calls.iter().enumerate() {
+                let target = match facts {
+                    Some(facts) => facts.callees[index].as_ref().and_then(|(ident, key)| {
+                        let file = self.files.get(ident.as_str())?;
+                        Some((*file, key.as_str()))
+                    }),
+                    None => self.by_name(&site.name),
+                };
+                out.calls
+                    .push(self.call_row(&key, &site.name, site.at, site.strings, target));
+            }
+            let reads_state = match facts {
+                Some(facts) => facts.reads_state,
+                None => part.param.is_some_and(|param| mentions(part.body, param)),
+            };
+            let (line, col) = self.at(part.name.location.span.start);
+            out.machine_members.push(MemberRow {
+                file: self.file.to_owned(),
+                machine: name.clone(),
+                line,
+                col,
+                kind: part.kind,
+                name: part.name.lexeme.clone(),
+                reads_state,
+                constant_true: part.property && constant_result(part.body) == Some(true),
+            });
+        }
+        let limit = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        out.machines.push(MachineRow {
+            file: self.file.to_owned(),
+            line,
+            col,
+            name: name.clone(),
+            state: machine.state_ty.to_string(),
+            max_states: limit(machine.state_limit()),
+            max_depth: limit(machine.depth_limit()),
+            max_states_declared: machine.max_states.is_some(),
+            max_depth_declared: machine.max_depth.is_some(),
+            solved,
+        });
     }
 
     fn function(&mut self, item: &Item, f: &Function, owner: &str, out: &mut Tables) {
@@ -1073,7 +1641,11 @@ impl<'a> Reader<'a> {
         walk_expr(&f.body, &mut sites);
         let session = format!("{}::{}", self.ident, f.name.lexeme);
         let db: &'a QueryDb = self.db;
-        let solved = if top { db.calls.get(&session) } else { None };
+        let solved = if top {
+            db.table_calls().get(&session)
+        } else {
+            None
+        };
         self.spans.push((span.start, span.end, key.clone()));
         self.calls(&key, &sites.calls, solved, out);
         if let Some(attr) = item.attrs().iter().find(|a| a.name.lexeme == "needs") {
@@ -1086,7 +1658,7 @@ impl<'a> Reader<'a> {
                 });
             }
         }
-        if top && let Some(fx) = db.fx.get(&session) {
+        if top && let Some(fx) = db.table_fx().get(&session) {
             for name in effect_names(*fx) {
                 out.effects.push(EffectRow {
                     file: self.file.to_owned(),
@@ -1345,9 +1917,9 @@ impl<'a> Reader<'a> {
                 let names: Vec<&str> = path.iter().map(|part| part.lexeme.as_str()).collect();
                 self.uses.push(names.join("::"));
             }
+            ItemKind::Machine(machine) => self.machine(item, machine, out),
             ItemKind::Use(Use::Host(_))
             | ItemKind::TypeAlias(_)
-            | ItemKind::Machine(_)
             | ItemKind::Refines(_)
             | ItemKind::Poison(_) => {}
         }
@@ -1355,6 +1927,31 @@ impl<'a> Reader<'a> {
 }
 
 impl QueryDb {
+    /// True when the solver passed the modules of the last revision. A
+    /// session gives no artifact for a function that calls itself, and the
+    /// solve of such a program still passes: the tables read that solve.
+    // r[impl lina.meta.tables]
+    pub fn solve_passed(&self) -> bool {
+        self.passed == Some(self.revision)
+    }
+
+    /// The call graph that the tables read: the one of the last artifact,
+    /// or the one of a solve that passed in this revision with no artifact.
+    fn table_calls(&self) -> &Map<String, Set<String>> {
+        match &self.cyclic {
+            Some(solve) if self.solve_passed() => &solve.calls,
+            _ => &self.calls,
+        }
+    }
+
+    /// The inferred effects that the tables read, as [`Self::table_calls`].
+    fn table_fx(&self) -> &Map<String, Fx> {
+        match &self.cyclic {
+            Some(solve) if self.solve_passed() => &solve.fx,
+            _ => &self.fx,
+        }
+    }
+
     /// Read these files and the files they import as the modules of a
     /// revision, without a solve. The tables then hold what the parser
     /// sees. A call resolves when one function of the scanned files has
@@ -1416,10 +2013,12 @@ impl QueryDb {
     }
 
     /// The tables of the modules of the last revision. `solved` says if
-    /// that revision passed: pass `report.artifact.is_some()`.
+    /// the solve of that revision passed: pass [`Self::solve_passed`].
     ///
     /// The session keeps the resolved calls and the inferred effects of the
-    /// last solve that passed. After a failed revision they can be old.
+    /// last solve that passed. After a failed revision they can be old. The
+    /// rows of a machine never read an old solve: `MachineRow::solved` says
+    /// if the solve of this revision gave them.
     pub fn meta(&self, solved: bool) -> Tables {
         let mut out = Tables {
             solved,

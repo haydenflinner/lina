@@ -1,7 +1,7 @@
 //! The compiler tables on the command line.
 //!
 //! `lina iface` prints the contract of each module. `lina meta tables`
-//! prints the seven tables, `lina meta query` prints the rows of one table,
+//! prints the nine tables, `lina meta query` prints the rows of one table,
 //! and `lina meta lint` runs architecture rules over them. The rules are
 //! Lina: `std::meta` holds the rule kinds, and a rules file gives the list.
 
@@ -123,14 +123,17 @@ pub fn gather(paths: &[PathBuf], how: Gather) -> Result<Gathered, String> {
             let root = file.to_string_lossy().into_owned();
             let mut db = QueryDb::default();
             let report = db.files(std::slice::from_ref(file), &lib, workers);
-            if report.artifact.is_none() {
+            // A function that calls itself gives no artifact and a solve
+            // that passed: the tables read that solve.
+            let passed = db.solve_passed();
+            if !passed {
                 let first = report
                     .diagnostics
                     .first()
                     .map_or_else(String::new, |d| format!(": {}", d.code));
                 notes.push(format!("{root}: not checked{first}"));
             }
-            let mut rows = db.meta(report.artifact.is_some());
+            let mut rows = db.meta(passed);
             rows.retain_files(|name| name == root);
             if rows.modules.is_empty() {
                 // The session stopped before it listed the module.

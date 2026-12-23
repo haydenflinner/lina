@@ -114,7 +114,15 @@ fn meta_tables_and_query_read_the_rows() {
     assert_eq!(code, 0);
     assert_eq!(tables["schema"], "lina.meta.v1");
     for table in [
-        "modules", "fns", "structs", "fields", "calls", "effects", "attrs",
+        "modules",
+        "fns",
+        "structs",
+        "fields",
+        "calls",
+        "effects",
+        "attrs",
+        "machines",
+        "machine_members",
     ] {
         assert!(tables[table].is_array(), "{table}: {tables}");
     }
@@ -275,4 +283,193 @@ fn meta_lint_applies_rules_and_a_baseline() {
     assert_eq!(code, 2);
     assert_eq!(missing["ok"], false);
     let _ = fs::remove_dir_all(&dir);
+}
+
+const GATE: &str = "pub fn allow(n: int) -> bool { n < 1 }\n\
+                    pub fn pick(xs: [int]) -> int! { xs[0] }\n";
+const MODEL: &str = "use \"../core/gate\";\n\
+                     use \"../core/gate\" as g;\n\
+                     struct S { n: int }\n\
+                     fn accepts(s: S) -> bool { g::allow(s.n - 5) }\n\
+                     // r[verify demo.gate]\n\
+                     machine Gate {\n    state: S\n    max_states: 8\n    \
+                     init { S { n = 0 } }\n    \
+                     step up(s: S) -> S { if s.n < 2 { s.n += 1; } s }\n    \
+                     invariant safe(s: S) -> bool { accepts(s) }\n    \
+                     invariant hole(s: S) -> bool { f\"{allow(s.n - 5)}\" == \"true\" }\n    \
+                     invariant sized(s: S) -> bool { [s.n].len() == 1 }\n    \
+                     invariant idle(s: S) -> bool {\n        let x = pick([s.n])!\n        true\n    }\n}\n";
+/// The swap file of the records review: the first `M` is in a block
+/// comment for Lina, and the second `M` is code.
+const SWAP: &str = "use \"../core/gate\";\nstruct S { n: int }\n# \"\n/* \"\n\
+                    machine M {\n    state: S\n    init { S { n = 0 } }\n    \
+                    step up(s: S) -> S { if s.n < 2 { s.n += 1; } s }\n    \
+                    invariant p(s: S) -> bool {\n        allow(s.n)\n    }\n}\n*/\n# /*\n\
+                    machine M {\n    state: S\n    init { S { n = 0 } }\n    \
+                    step up(s: S) -> S { if s.n < 2 { s.n += 1; } s }\n    \
+                    invariant p(s: S) -> bool {\n        true\n    }\n}\n# */\n";
+
+// r[verify lina.meta.machines]
+#[test]
+fn meta_tables_list_each_machine_and_its_members() {
+    let dir = project("machines");
+    fs::create_dir_all(dir.join("core")).unwrap();
+    fs::create_dir_all(dir.join("models")).unwrap();
+    fs::write(dir.join("core/gate.lina"), GATE).unwrap();
+    fs::write(dir.join("models/gate.test.lina"), MODEL).unwrap();
+    fs::write(dir.join("models/swap.test.lina"), SWAP).unwrap();
+
+    // One file: the paths are relative to the working folder.
+    let (code, tables) = json(&dir, &["meta", "tables", "models/gate.test.lina"]);
+    assert_eq!(code, 0);
+    assert_eq!(tables["solved"], true);
+    let machine = named(&tables["machines"], "name", "Gate");
+    assert_eq!(machine["id"], "models/gate.test.lina::Gate");
+    assert_eq!(machine["file"], "models/gate.test.lina");
+    assert_eq!(machine["line"], 6);
+    assert_eq!(machine["state"], "S");
+    assert_eq!(machine["max_states"], 8);
+    assert_eq!(machine["max_states_declared"], true);
+    // No `max_depth:` clause: the default of Lina, and never 0.
+    assert_eq!(machine["max_depth"], 64);
+    assert_eq!(machine["max_depth_declared"], false);
+    assert_eq!(machine["solved"], true);
+    let members = tables["machine_members"].as_array().unwrap();
+    let ids: Vec<&str> = members.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "models/gate.test.lina::Gate::init::init",
+            "models/gate.test.lina::Gate::step::up",
+            "models/gate.test.lina::Gate::invariant::safe",
+            "models/gate.test.lina::Gate::invariant::hole",
+            "models/gate.test.lina::Gate::invariant::sized",
+            "models/gate.test.lina::Gate::invariant::idle",
+        ]
+    );
+    for member in members {
+        assert_eq!(member["machine"], "models/gate.test.lina::Gate");
+    }
+    let idle = named(&tables["machine_members"], "name", "idle");
+    // The last line is the result, after a line that ends with `!`.
+    assert_eq!(idle["constant_true"], true);
+    assert_eq!(idle["reads_state"], true);
+    assert_eq!(named(&tables["machine_members"], "name", "safe")["constant_true"], false);
+    let callee = |caller: &str, name: &str| -> Value {
+        let id = format!("models/gate.test.lina::{caller}");
+        tables["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["caller"] == id.as_str() && c["callee"] == name)
+            .unwrap_or_else(|| panic!("no call {caller} -> {name}: {}", tables["calls"]))
+            .clone()
+    };
+    // The member calls the helper, and the helper calls the production
+    // function through an alias.
+    assert_eq!(
+        callee("Gate::invariant::safe", "accepts")["callee_id"],
+        "models/gate.test.lina::accepts"
+    );
+    assert_eq!(callee("accepts", "g::allow")["callee_id"], "core/gate.lina::allow");
+    // A call in the hole of an f-string is a call.
+    assert_eq!(
+        callee("Gate::invariant::hole", "allow")["callee_id"],
+        "core/gate.lina::allow"
+    );
+    assert_eq!(
+        callee("Gate::invariant::idle", "pick")["callee_id"],
+        "core/gate.lina::pick"
+    );
+    // A method of the library is no definition of the workspace.
+    assert_eq!(callee("Gate::invariant::sized", "len")["resolved"], false);
+
+    // The text is the same each time.
+    let (_, first, _) = lina(&dir, &["meta", "tables", "models"]);
+    let (_, second, _) = lina(&dir, &["meta", "tables", "models"]);
+    assert_eq!(first, second);
+
+    let (code, rows) = json(
+        &dir,
+        &[
+            "meta",
+            "query",
+            "machine_members",
+            "--where",
+            "kind=invariant",
+            "--where",
+            "constant_true=true",
+            "--select",
+            "id,reads_state",
+            "models",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(rows["solved"], true);
+    let ids: Vec<&str> = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "models/gate.test.lina::Gate::invariant::idle",
+            "models/swap.test.lina::M::invariant::p",
+        ]
+    );
+
+    // The swap file gives the machine that Lina runs, and no other.
+    let (code, rows) = json(
+        &dir,
+        &["meta", "query", "machines", "models/swap.test.lina", "--json"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(rows["count"], 1);
+    assert_eq!(rows["rows"][0]["line"], 15);
+    assert_eq!(rows["rows"][0]["solved"], true);
+    let (_, calls) = json(
+        &dir,
+        &["meta", "query", "calls", "models/swap.test.lina", "--json"],
+    );
+    assert_eq!(calls["count"], 0, "{calls}");
+    let (code, run) = json(&dir, &["test", "models/swap.test.lina", "--json"]);
+    assert_eq!(code, 0, "{run}");
+
+    // The tables read with no solve too, and say so.
+    let (code, rows) = json(
+        &dir,
+        &["meta", "query", "machines", "models", "--no-solve", "--json"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(rows["count"], 2);
+    assert_eq!(rows["rows"][0]["solved"], false);
+
+    // `std::meta` reads the printed text into typed rows.
+    let (_, text, _) = lina(&dir, &["meta", "tables", "models"]);
+    fs::write(
+        dir.join("read.lina"),
+        "use std::meta;\nuse std::sys;\n\
+         let m = meta::load(sys::arg(1) ?? \"\")!\n\
+         let gate = \"models/gate.test.lina::Gate\"\n\
+         print(m.machines_of(gate)[0].max_states)\n\
+         print(m.members(gate).len())\n\
+         print(m.member(gate, \"invariant\", \"idle\")?.constant_true)\n\
+         print(m.members_reaching(gate, \"core/gate.lina::allow\").join(\" \"))\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = lina(&dir, &["run", "read.lina", "--", text.trim()]);
+    assert_eq!(code, 0, "{stdout} {stderr}");
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "8",
+            "6",
+            "true",
+            "models/gate.test.lina::Gate::invariant::safe models/gate.test.lina::Gate::invariant::hole",
+        ]
+    );
+    fs::remove_dir_all(dir).unwrap();
 }

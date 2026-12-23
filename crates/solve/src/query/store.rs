@@ -13,7 +13,7 @@
 //! session starts cold.
 
 // r[impl lina.capillary.persist]
-use super::{Fingerprint, Key, MemoEntry, QueryDb, Revision, checks::Row};
+use super::{Fingerprint, Key, MemoEntry, QueryDb, Revision, checks::Row, meta::MemberFacts};
 use std::{
     collections::{BTreeMap as Map, BTreeSet as Set},
     io::Write,
@@ -188,6 +188,26 @@ impl QueryDb {
                 out.push_str(&format!("fx\t{}\t{}\n", escape(name), fx.bits()));
             }
         }
+        // The reads of each machine member, for the `machines` tables of a
+        // warm session. A call site is two fields: the module and the key
+        // of its definition, or `-` and nothing for a site with none.
+        for ((module, member), facts) in &self.machines {
+            out.push_str(&format!(
+                "machine\t{}\t{}\t{}",
+                escape(module),
+                escape(member),
+                u8::from(facts.reads_state)
+            ));
+            for callee in &facts.callees {
+                match callee {
+                    Some((module, key)) => {
+                        out.push_str(&format!("\t+{}\t{}", escape(module), escape(key)));
+                    }
+                    None => out.push_str("\t-\t"),
+                }
+            }
+            out.push('\n');
+        }
         for row in &self.checks {
             out.push_str(&format!(
                 "check\t{}\t{}\t{}\t{}\n",
@@ -288,6 +308,29 @@ impl QueryDb {
                     let bits = u8::try_from(number(bits)?).map_err(|e| e.to_string())?;
                     db.fx
                         .insert(unescape(name)?, shared::Fx::from_bits_truncate(bits));
+                }
+                ["machine", module, member, reads, sites @ ..] => {
+                    flush(&mut db, &mut pending)?;
+                    let mut callees = Vec::new();
+                    for site in sites.chunks(2) {
+                        callees.push(match site {
+                            ["-", ""] => None,
+                            [module, key] => {
+                                let module = module
+                                    .strip_prefix('+')
+                                    .ok_or_else(|| "bad machine site".to_owned())?;
+                                Some((unescape(module)?, unescape(key)?))
+                            }
+                            _ => return Err("bad machine site".into()),
+                        });
+                    }
+                    db.machines.insert(
+                        (unescape(module)?, unescape(member)?),
+                        MemberFacts {
+                            reads_state: flag(reads)?,
+                            callees,
+                        },
+                    );
                 }
                 ["check", name, fingerprint, volatile, unique] => {
                     flush(&mut db, &mut pending)?;
