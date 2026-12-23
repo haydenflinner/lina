@@ -332,3 +332,93 @@ fn the_sync_kit_is_refused_without_net() {
     let e = refusal_files(&[("sync-kit", SYNC_KIT), ("sync", &narrowed)]);
     assert!(e.contains("needs pact `Net` in `sync`"), "{e}");
 }
+
+/// Two module kits that each declare a pact `Clock`: one name, two pacts.
+const A_KIT: &str = r#"module a;
+pub pact Clock { fn now(self) -> int }
+pub struct A { t: int }
+impl Clock for A { fn now(self) -> int { self.t } }
+pub fn stamp() -> int needs { Clock } { Clock::now() }
+"#;
+const B_KIT: &str = r#"module b;
+pub pact Clock { fn now(self) -> int }
+pub struct B { t: int }
+impl Clock for B { fn now(self) -> int { self.t * 100 } }
+pub fn stamp() -> int needs { Clock } { Clock::now() }
+"#;
+
+// r[verify lina.fx.pact-effect] r[verify lina.fx.with-discharge]
+#[test]
+fn two_pacts_of_one_name_keep_two_handlers() {
+    let mut vm = run_files(&[
+        ("a", A_KIT),
+        ("b", B_KIT),
+        (
+            "main",
+            r#"
+fn both() -> int needs { a::Clock, b::Clock } {
+    a::Clock::now() + b::Clock::now() + a::stamp() + b::stamp()
+}
+let v = with a::Clock = (a::A { t = 1 }), b::Clock = (b::B { t = 2 }) { both() };
+let w = with b::Clock = (b::B { t = 3 }), a::Clock = (a::A { t = 4 }) { a::stamp() + b::stamp() };
+"#,
+        ),
+    ]);
+    assert_eq!(get(&mut vm, "v"), Captured::Int(402));
+    assert_eq!(get(&mut vm, "w"), Captured::Int(304));
+}
+
+// r[verify lina.fx.pact-effect]
+#[test]
+fn a_handler_of_one_pact_does_not_serve_its_namesake() {
+    // the effect call names `b::Clock`; only `a::Clock` is held
+    let e = refusal_files(&[
+        ("a", A_KIT),
+        ("b", B_KIT),
+        ("main", "fn one() -> int needs { a::Clock } { b::Clock::now() }"),
+    ]);
+    assert!(e.contains("`b::Clock` not in needs"), "{e}");
+    // `b::stamp` needs `b`'s `Clock`; an `a::Clock` handler is no handler of it
+    let e = refusal_files(&[
+        ("a", A_KIT),
+        ("b", B_KIT),
+        ("main", "let v = with a::Clock = (a::A { t = 1 }) { b::stamp() };"),
+    ]);
+    assert!(e.contains("`Clock` not in needs: `b::stamp`"), "{e}");
+    let e = refusal_files(&[
+        ("a", A_KIT),
+        ("b", B_KIT),
+        ("main", "fn two() -> int needs { a::Clock } { a::stamp() + b::stamp() }"),
+    ]);
+    assert!(e.contains("`Clock` not in needs: `b::stamp`"), "{e}");
+    // a plain `Clock` under two `Clock` needs is neither of them
+    let e = refusal_files(&[
+        ("a", A_KIT),
+        ("b", B_KIT),
+        ("main", "fn amb() -> int needs { a::Clock, b::Clock } { Clock::now() }"),
+    ]);
+    assert!(!e.is_empty(), "{e}");
+}
+
+// r[verify lina.fx.grant-pact]
+#[test]
+fn a_grant_of_one_pact_does_not_cover_its_namesake() {
+    // the kit `b` needs `b::Clock`; the grant names `a::Clock`
+    let e = refusal_files(&[
+        ("a", A_KIT),
+        ("b", B_KIT),
+        ("main", "use \"./b\" granting { a::Clock };"),
+    ]);
+    assert!(e.contains("needs pact `Clock` in `stamp`"), "{e}");
+    assert!(e.contains("grants only {a::Clock}"), "{e}");
+    let mut vm = run_files(&[
+        ("a", A_KIT),
+        ("b", B_KIT),
+        (
+            "main",
+            "use \"./b\" granting { b::Clock };\n\
+             let v = with b::Clock = (b::B { t = 5 }) { b::stamp() };",
+        ),
+    ]);
+    assert_eq!(get(&mut vm, "v"), Captured::Int(500));
+}

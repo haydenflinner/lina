@@ -156,6 +156,35 @@ impl Ribs {
         None
     }
 
+    /// The pact handler locals a use here can read (`__fx_…`, see
+    /// `parse::pact_fx::evidence`), innermost first. A name is listed once,
+    /// at its innermost binding, and a `fn` boundary stops the walk as it
+    /// stops [`Self::resolve`]. Names in one rib come sorted, so the order
+    /// is the same on every run.
+    pub(crate) fn evidence_in_scope(&self) -> Vec<(String, DecId)> {
+        let mut out: Vec<(String, DecId)> = vec![];
+        let mut crossed_fn = false;
+        for rib in self.inner.iter().rev() {
+            if rib.kind.visible_across_functions() || !crossed_fn {
+                let mut here: Vec<(&String, &DecId)> = rib
+                    .table
+                    .iter()
+                    .filter(|(n, _)| n.starts_with(parse::pact_fx::EVIDENCE))
+                    .collect();
+                here.sort_by(|a, b| a.0.cmp(b.0));
+                for (name, dec) in here {
+                    if !out.iter().any(|(n, _)| n == name) {
+                        out.push((name.clone(), *dec));
+                    }
+                }
+            }
+            if matches!(rib.kind, RibKind::Function) {
+                crossed_fn = true;
+            }
+        }
+        out
+    }
+
     /// VS-16-normalized fallback resolution so `let 🗜 = 1; 🗜️` and
     /// `let 🗜️ = 1; 🗜` resolve to the same local/module binding and shadow
     /// any `@glyph` or `@alias`. Zero cost on ASCII identifiers.

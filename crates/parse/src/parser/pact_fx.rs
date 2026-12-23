@@ -29,15 +29,30 @@
 
 use super::*;
 
-/// The name a pact's handler parameter binds: `__fx_Fs` for `Fs` and for
-/// `std::io::Fs`.
+/// The name a pact's handler parameter binds: the written path with `::`
+/// as `__`, so `Clock` is `__fx_Clock` and `a::Clock` is `__fx_a__Clock`.
+/// Two pacts that share a last segment get two handlers. Which handler a
+/// call takes is the solver's choice, by the pact each one resolves to
+/// (`solve::pact_fx::with_evidence`).
 pub fn evidence(pact: &str) -> String {
-    format!("__fx_{}", last_segment(pact))
+    format!("{EVIDENCE}{}", pact.replace("::", "__"))
 }
 
 /// The hidden type parameter a pact's handler parameter is typed by.
 pub fn evidence_ty(pact: &str) -> String {
-    format!("__Fx{}", last_segment(pact))
+    format!("__Fx{}", pact.replace("::", "__"))
+}
+
+/// The prefix of every handler local.
+pub const EVIDENCE: &str = "__fx_";
+
+/// The pact path a handler local was named for: `__fx_a__Clock` is
+/// `a::Clock`. `None` for any other name.
+pub fn evidence_pact(local: &str) -> Option<String> {
+    local
+        .strip_prefix(EVIDENCE)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.replace("__", "::"))
 }
 
 fn last_segment(path: &str) -> &str {
@@ -142,12 +157,34 @@ impl PactFx {
         })
     }
 
-    /// A handler for `pact` is in scope (by its last segment, the name the
-    /// handler parameter binds).
+    /// The pact path of the handler that `pact` names here: the innermost
+    /// handler written with the same path, else, for a plain name that no
+    /// `pact` of this source declares, the innermost handler with that last
+    /// segment (`Clock` inside `needs { k::Clock }`). A qualified name is
+    /// never matched by its last segment, so `b::Clock` cannot reach the
+    /// handler of `a::Clock`.
+    fn handler_for(&self, pact: &str) -> Option<String> {
+        for frame in self.visible() {
+            if let Some(p) = frame.pacts.iter().find(|p| p.as_str() == pact) {
+                return Some(p.clone());
+            }
+        }
+        if pact.contains("::") || self.pacts.contains(pact) {
+            return None;
+        }
+        // the innermost frame with a match decides; two matches there
+        // (`needs { a::Clock, b::Clock }`) make a plain `Clock` mean neither
+        for frame in self.visible() {
+            let mut hits = frame.pacts.iter().filter(|p| last_segment(p) == pact);
+            if let Some(p) = hits.next() {
+                return hits.next().is_none().then(|| p.clone());
+            }
+        }
+        None
+    }
+
     fn in_scope(&self, pact: &str) -> bool {
-        let want = last_segment(pact);
-        self.visible()
-            .any(|f| f.pacts.iter().any(|p| last_segment(p) == want))
+        self.handler_for(pact).is_some()
     }
 
     fn effectful(&self) -> bool {
@@ -223,7 +260,7 @@ impl Parser<'_> {
             let at = pact.location;
             if out
                 .iter()
-                .any(|p: &String| last_segment(p) == last_segment(&pact.lexeme))
+                .any(|p: &String| *p == pact.lexeme)
             {
                 self.error(DuplicateAttribute {
                     src: self.src(),
@@ -291,7 +328,8 @@ impl Parser<'_> {
             });
             return (left, args);
         }
-        let handler = Expr::new(ExprKind::Ident(Ident::new(evidence(&pact), at)), at);
+        let bound = self.pact_fx.handler_for(&pact).unwrap_or(pact);
+        let handler = Expr::new(ExprKind::Ident(Ident::new(evidence(&bound), at)), at);
         let callee = Expr::new(
             Access::Dot {
                 left: handler,
@@ -337,7 +375,9 @@ mod tests {
         assert!(!is_pact_name("net"));
         assert!(!is_pact_name("any"));
         assert!(!is_pact_name("fs"));
-        assert_eq!(evidence("std::io::Fs"), "__fx_Fs");
+        assert_eq!(evidence("std::io::Fs"), "__fx_std__io__Fs");
+        assert_eq!(evidence_pact("__fx_std__io__Fs").as_deref(), Some("std::io::Fs"));
+        assert_eq!(evidence_pact("__fx_").as_deref(), None);
         assert_eq!(evidence_ty("Clock"), "__FxClock");
     }
 }

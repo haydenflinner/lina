@@ -171,19 +171,47 @@ fn pact_calls_outside_effect_scopes_stay_plain() {
 #[test]
 fn a_pact_may_be_a_module_path() {
     // `needs`, the hidden bound, `with` and the effect call all take a path;
-    // the handler binds the last segment
+    // the handler is named for the whole path, so `a::Clock` and
+    // `b::Clock` get two slots
     let (stmts, errs) = parse_to_strings(
         "fn load(p: str) -> str needs { std::io::Fs } { std::io::Fs::read(p) }
 let _x = with k::Clock = fixed(1) { k::Clock::now() };",
     );
     assert!(errs.is_empty(), "{errs:?}");
     let load = &stmts[stmts.len() - 2];
-    assert!(load.contains("__FxFs: std::io::Fs"), "{load}");
-    assert!(load.contains("__fx_Fs: __FxFs"), "{load}");
-    assert!(load.contains("__fx_Fs.read(p)"), "{load}");
+    assert!(load.contains("__Fxstd__io__Fs: std::io::Fs"), "{load}");
+    assert!(load.contains("__fx_std__io__Fs: __Fxstd__io__Fs"), "{load}");
+    assert!(load.contains("__fx_std__io__Fs.read(p)"), "{load}");
     let x = stmts.last().unwrap();
-    assert!(x.contains("let __fx_Clock = fixed(1)"), "{x}");
-    assert!(x.contains("__fx_Clock.now()"), "{x}");
+    assert!(x.contains("let __fx_k__Clock = fixed(1)"), "{x}");
+    assert!(x.contains("__fx_k__Clock.now()"), "{x}");
+}
+
+// r[verify lina.fx.pact-effect]
+#[test]
+fn two_pacts_of_one_name_get_two_handlers() {
+    let (stmts, errs) = parse_to_strings(
+        "fn both() -> int needs { a::Clock, b::Clock } { a::Clock::now() + b::Clock::now() }",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let both = stmts.last().unwrap();
+    assert!(both.contains("__fx_a__Clock.now() + __fx_b__Clock.now()"), "{both}");
+}
+
+// r[verify lina.fx.pact-effect]
+#[test]
+fn a_plain_name_reads_a_qualified_handler() {
+    // `Clock::now()` under `needs { k::Clock }` in a file with no pact
+    // `Clock` of its own: the one handler whose path ends in `Clock`
+    let (stmts, errs) =
+        parse_to_strings("fn f() -> int needs { k::Clock } { Clock::now() }");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(stmts.last().unwrap().contains("__fx_k__Clock.now()"), "{stmts:?}");
+    // with two such handlers the plain name is not rewritten to either
+    let (stmts, _) =
+        parse_to_strings("fn f() -> int needs { a::Clock, b::Clock } { Clock::now() }");
+    let f = stmts.last().unwrap();
+    assert!(!f.contains("__fx_a__Clock.now()") && !f.contains("__fx_b__Clock.now()"), "{f}");
 }
 
 // r[verify lina.generic.bound]

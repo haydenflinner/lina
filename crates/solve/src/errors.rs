@@ -2130,6 +2130,23 @@ pub struct PactNotInNeeds {
     pub callee: String,
 }
 
+/// `P::m()` names a pact member with no `P` handler in scope: the pact is
+/// not in the enclosing fn's `needs`, and no `with P = …` wraps the call.
+// r[impl lina.fx.pact-effect]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{pact}` not in needs: `{pact}::{member}` has no `{pact}` handler here")]
+#[diagnostic(help(
+    "add `{pact}` to this fn's `needs {{ … }}`, or wrap the call in `with {pact} = … {{ … }}`"
+))]
+pub struct PactEffectNotInNeeds {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("no `{pact}` handler in scope")]
+    pub at: SourceSpan,
+    pub pact: String,
+    pub member: String,
+}
+
 /// A spliced-in page has a fn that needs a pact its `use` did not grant.
 // r[impl lina.fx.grant-pact]
 #[derive(Error, Debug, Diagnostic)]

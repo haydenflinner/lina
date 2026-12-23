@@ -3053,6 +3053,12 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             let adt = match adt_from_type_path(left, solver) {
                 Ok(adt) => adt,
                 Err(_) => {
+                    // `b::Clock::now()` with no `b::Clock` handler in scope
+                    if let Some(err) =
+                        crate::pact_fx::effect_outside_needs(solver, left, right, location)
+                    {
+                        return Err(err);
+                    }
                     // an unknown head (`missing::f()`) reports itself as undefined
                     let ty = left.query(solver)?.to_string();
                     return Err(NotAStruct {
