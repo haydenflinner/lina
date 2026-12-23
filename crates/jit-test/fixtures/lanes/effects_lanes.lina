@@ -1,0 +1,89 @@
+// Typed pact effects on every lane. The interpreter, the JIT, wasm and
+// TypeScript run this same file in both with_mono modes. Each lane adds a
+// tail: `fn note(x: float)`, its observation sink, and the entries it can
+// run. Every value is a float, the one type the wasm echo carries.
+pact Clock { fn now(self) -> float }
+pact Log { fn put(self, code: float) -> float }
+
+struct StepClock @ts(class) { t: float, step: float }
+impl Clock for StepClock {
+    fn now(self) -> float {
+        self.t += self.step;
+        note(100.0 + self.t);
+        self.t
+    }
+}
+
+struct Fixed @ts(class) { t: float }
+impl Clock for Fixed {
+    fn now(self) -> float {
+        note(200.0 + self.t);
+        self.t
+    }
+}
+
+// Each put is an ordered effect: `digest` holds the codes in base 8, so the
+// order comes back by decoding one number.
+struct Tape @ts(class) { n: float, digest: float }
+impl Log for Tape {
+    fn put(self, code: float) -> float {
+        self.n += 1.0;
+        self.digest = self.digest * 8.0 + code;
+        note(code);
+        self.n
+    }
+}
+
+fn stamp(code: float) -> float needs { Clock, Log } { Log::put(code) + Clock::now() }
+
+fn twice() -> float needs { Clock, Log } { stamp(1.0) + stamp(2.0) }
+
+// a handler that is a type param: pact dispatch, not a specialized copy
+fn via<C: Clock>(c: C, tape: Tape, code: float) -> float {
+    with Clock = c, Log = tape { stamp(code) }
+}
+
+fn checked(limit: float) -> float! needs { Clock, Log } {
+    Log::put(4.0);
+    let t = Clock::now();
+    if t > limit {
+        raise "late"
+    }
+    Log::put(5.0);
+    t
+}
+
+fn run_ok() -> float {
+    let clock = StepClock { t = 0.0, step = 1.0 };
+    let tape = Tape { n = 0.0, digest = 0.0 };
+    let a = with Clock = clock, Log = tape { twice() };
+    let b = via(Fixed { t = 5.0 }, tape, 3.0);
+    let c = via(clock, tape, 6.0);
+    let d = with Clock = clock, Log = tape { checked(10.0) } catch |e| { -1.0 };
+    note(a);
+    note(b);
+    note(c);
+    note(d);
+    note(clock.t);
+    note(tape.n);
+    note(tape.digest);
+    a + b + c + d
+}
+
+// the handlers mutate before the raise; the notes before it are the
+// preserved log
+fn run_fault() -> float! {
+    let clock = StepClock { t = 20.0, step = 1.0 };
+    let tape = Tape { n = 0.0, digest = 0.0 };
+    note(with Clock = clock, Log = tape { twice() });
+    with Clock = clock, Log = tape { checked(10.0) }
+}
+
+// Holes are ints: a float prints `9.0` in Lina and `9` in JavaScript, so
+// tsgen refuses a float hole.
+fn rendered() -> str {
+    let clock = StepClock { t = 0.0, step = 2.0 };
+    let tape = Tape { n = 0.0, digest = 0.0 };
+    let a = with Clock = clock, Log = tape { twice() };
+    f"a={a.to_int()} t={clock.t.to_int()} n={tape.n.to_int()} digest={tape.digest.to_int()}"
+}

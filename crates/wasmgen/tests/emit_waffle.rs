@@ -182,6 +182,25 @@ fn run_echoes(src: &str) -> Vec<f64> {
 /// echoes 0, not its value.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_echoes_with(src: &str, inline_math: bool) -> Result<Vec<f64>, String> {
+    let run = run_wasm(src, inline_math);
+    assert!(!run.skipped.contains(&0), "{:?} {:?}", run.skipped, run.trap);
+    run.trap.map_or(Ok(run.echoes), Err)
+}
+
+/// One module run under wasmtime: every echo in order, the trap if one
+/// stopped the run (the echoes before it stay), and the bodies of the
+/// source that did not emit. A skipped body has no code in the module, so
+/// a test of the lane itself asserts that none was skipped.
+#[cfg(not(target_arch = "wasm32"))]
+struct WasmRun {
+    echoes: Vec<f64>,
+    trap: Option<String>,
+    /// The bodies of the source itself that did not emit.
+    skipped: Vec<usize>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_wasm(src: &str, inline_math: bool) -> WasmRun {
     use std::sync::{Arc, Mutex};
     use wasmtime::{Engine, Global, Linker, Module, Store, Val, ValType};
     let lib = Vm::new().install_library(lina::library::std);
@@ -203,7 +222,23 @@ fn run_echoes_with(src: &str, inline_math: bool) -> Result<Vec<f64>, String> {
     let math = inline_math.then_some(&math);
     let (program, ir, _s) = Vm::compile_parts_ir(&[("<t>", src)], lina::library::std).expect("compile");
     let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, math, 0, 0).expect("emit");
-    assert!(!w.skipped.iter().any(|s| s.body == 0), "{:?}", w.skipped);
+    // A body of the source itself (its code lies in the entry's file) that
+    // did not emit. Library bodies that a program never calls may skip: the
+    // emitter also skips every body that calls a skipped one, so a skipped
+    // library body that the source reaches shows up here as its caller.
+    let file = |b: usize| {
+        program.chunks[compile::BodyId::from(b as u32)]
+            .locs
+            .iter()
+            .find(|(_, l)| !l.span().is_synthetic())
+            .map(|(_, l)| l.file_id())
+    };
+    let own = file(0);
+    let skipped: Vec<usize> = w.skipped.iter().map(|s| s.body).filter(|&b| b == 0 || (own.is_some() && file(b) == own)).collect();
+    if !skipped.is_empty() {
+        let why: Vec<String> = w.skipped.iter().filter(|s| skipped.contains(&s.body)).map(|s| format!("{}: {}", s.body, s.reason)).collect();
+        return WasmRun { echoes: Vec::new(), trap: Some(format!("not emitted: {why:?}")), skipped };
+    }
     let engine = Engine::default();
     let module = Module::new(&engine, &w.bytes[..]).expect("wasm");
     let mut linker: Linker<()> = Linker::new(&engine);
@@ -247,9 +282,9 @@ fn run_echoes_with(src: &str, inline_math: bool) -> Result<Vec<f64>, String> {
     let inst = linker.instantiate(&mut store, &module).expect("instantiate");
     let b0 = inst.get_func(&mut store, "b0").expect("b0");
     let mut res: Vec<Val> = b0.ty(&store).results().map(|_| Val::I32(0)).collect();
-    b0.call(&mut store, &[], &mut res).map_err(|e| format!("{e:?}"))?;
-    let got = seen.lock().unwrap().clone();
-    Ok(got)
+    let trap = b0.call(&mut store, &[], &mut res).err().map(|e| format!("{e:?}"));
+    let echoes = seen.lock().unwrap().clone();
+    WasmRun { echoes, trap, skipped }
 }
 
 /// Tuples lower to arrays (`NewArray` + pushes) but `t.0` / `t.1` lower to
@@ -619,4 +654,82 @@ fn typed_effects_match_the_interpreter() {
         .collect();
     assert_eq!(interpreted, vec![3.0, 6.0, 0.5, 1.0]);
     assert_eq!(wasm, interpreted.as_slice(), "{got:?}");
+}
+
+/// The shared typed-effects fixture (`jit-test/fixtures/lanes`) as a wasm
+/// module under wasmtime, in both `with_mono` modes. `note` is the echo
+/// native, so the echoes are what the module observed at run time: the
+/// ordered handler effects, then the results and the handler state. The
+/// digest and its decoded order are emitted values. Every body of the
+/// fixture must emit; a skipped one would leave the run to stubs. The
+/// expected stream is the interpreter's (`effects_lanes.expected`). wasm
+/// has no string lane here (every string native is a stub), so rendered()
+/// and the raise's message are not compared: the raise is a trap.
+// r[verify lina.fx.mono]
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_shared_effects_fixture_runs_as_wasm() {
+    const FIXTURE: &str = include_str!("../../jit-test/fixtures/lanes/effects_lanes.lina");
+    const EXPECTED: &str = include_str!("../../jit-test/fixtures/lanes/effects_lanes.expected");
+    // the two Log effects of `checked`, in the other order
+    const SWAP: (&str, &str) = (
+        "    Log::put(4.0);\n    let t = Clock::now();",
+        "    let t = Clock::now();\n    Log::put(4.0);",
+    );
+    let line = |key: &str| EXPECTED.lines().find_map(|l| l.strip_prefix(key)).expect(key).to_string();
+    let notes = |section: &str| -> Vec<f64> {
+        EXPECTED
+            .lines()
+            .filter_map(|l| l.strip_prefix(&format!("{section} note ")))
+            .map(|v| v.parse().expect("a note value"))
+            .collect()
+    };
+    let mut ok_want = notes("ok");
+    ok_want.push(line("ok result ").parse().unwrap());
+    let fault_want = notes("fault");
+    // the emitted digest, decoded: base-8 digits are the Log codes in order
+    let digest: f64 = line("ok digest ").parse().unwrap();
+    let order: Vec<f64> = line("ok order ").split(' ').map(|c| c.parse().unwrap()).collect();
+    let decode = |mut d: f64| {
+        let mut out = Vec::new();
+        while d > 0.0 {
+            out.insert(0, d % 8.0);
+            d = (d / 8.0).floor();
+        }
+        out
+    };
+    assert_eq!(decode(digest), order);
+    let compare = |src: &str, on: bool| -> Result<String, String> {
+        let tail = "fn note(x: float) { echo(x) }\n";
+        let (ok, fault) = compile::with_mono_mode(on, || {
+            (run_wasm(&format!("{src}\n{tail}run_ok()\n"), false), run_wasm(&format!("{src}\n{tail}run_fault()!\n"), false))
+        });
+        if !ok.skipped.is_empty() || !fault.skipped.is_empty() {
+            return Err(format!("not all wasm: {:?} {:?}", ok.trap, fault.trap));
+        }
+        if let Some(t) = ok.trap {
+            return Err(format!("run_ok trapped: {t}"));
+        }
+        if ok.echoes != ok_want {
+            return Err(format!("run_ok echoes {:?}", ok.echoes));
+        }
+        // the digest is the last note before the result
+        if decode(ok.echoes[ok.echoes.len() - 2]) != order {
+            return Err("the decoded effect order differs".into());
+        }
+        let Some(trap) = fault.trap else { return Err("run_fault did not stop".into()) };
+        if fault.echoes != fault_want {
+            return Err(format!("run_fault preserved {:?}", fault.echoes));
+        }
+        Ok(trap)
+    };
+    let diverged = FIXTURE.replace(SWAP.0, SWAP.1);
+    assert_ne!(diverged, FIXTURE);
+    for on in [true, false] {
+        let trap = compare(FIXTURE, on).unwrap_or_else(|e| panic!("mono {on}: wasm and the interpreter disagree: {e}"));
+        eprintln!("mono {on}: wasm matches; run_fault trapped: {}", trap.lines().filter(|l| l.contains("trap")).collect::<Vec<_>>().join(" / "));
+        // negative control: the same lane on a fixture whose effects run in
+        // another order must fail the comparison
+        assert!(compare(&diverged, on).is_err(), "mono {on}: a diverged fixture passed");
+    }
 }

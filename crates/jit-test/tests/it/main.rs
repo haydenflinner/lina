@@ -4,6 +4,7 @@
 //! parity::`.
 
 mod abi;
+mod lanes;
 mod parity;
 mod repro;
 mod speed;

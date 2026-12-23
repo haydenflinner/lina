@@ -1,0 +1,36 @@
+# The interpreter's observations of effects_lanes.lina, the same in both
+# with_mono modes. Every lane compares its own against these lines.
+# <section> note <value>: one note, in order (the runtime observations).
+# ok result: run_ok's value. fault error: the raise that stops run_fault.
+# render: rendered(). ok digest: the Tape digest that run_ok emits, and
+# ok order: its base-8 digits, the order of the Log effects (decoded).
+ok note 1.0
+ok note 101.0
+ok note 2.0
+ok note 102.0
+ok note 3.0
+ok note 205.0
+ok note 6.0
+ok note 103.0
+ok note 4.0
+ok note 104.0
+ok note 5.0
+ok note 6.0
+ok note 8.0
+ok note 7.0
+ok note 4.0
+ok note 4.0
+ok note 6.0
+ok note 42917.0
+ok result 25.0
+fault note 1.0
+fault note 121.0
+fault note 2.0
+fault note 122.0
+fault note 46.0
+fault note 4.0
+fault note 123.0
+fault error late
+render a=9 t=4 n=2 digest=10
+ok digest 42917.0
+ok order 1 2 3 6 4 5

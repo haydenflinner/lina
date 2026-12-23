@@ -10,6 +10,18 @@ pub fn install(api: &mut vm::api::Api<'_, '_>) {
     // codegen-required subset — not full std, whose own mimas sources
     // would add chunks the JIT must also cover.
     library::codegen(api);
+    fixture_natives(api);
+}
+
+/// [`install`] with the scalar methods and the prelude fns too
+/// (`library::scalar`): for a fixture that calls `to_int` or `print`.
+/// They are natives, so they add no chunk the JIT must cover.
+pub fn install_scalar(api: &mut vm::api::Api<'_, '_>) {
+    library::scalar(api);
+    fixture_natives(api);
+}
+
+fn fixture_natives(api: &mut vm::api::Api<'_, '_>) {
     api.add_named("host_add", host_add);
     api.add_named("keep", keep);
     api.add_named("pause", pause);
