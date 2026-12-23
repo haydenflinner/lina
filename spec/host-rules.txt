@@ -1,0 +1,42 @@
+# Rules of a host's specification that this repository names.
+#
+# A host that runs Lina has its own specification. The IDs here are rules of
+# the Memex specification. `spec/check.lina` accepts a link or an r[...]
+# comment that names one of them. Every other ID must be a rule of
+# spec/language.memex. One ID on each line.
+
+# The language rules refine or name these host rules.
+model.language            # a program has one language with one meaning
+model.program             # a program is what the host runs
+program.assembly
+program.allow
+program.picture
+include.syntax
+include.order
+include.page-mark
+include.embed.syntax
+include.embed.place
+page.bulk
+chart.hist
+medium.verified-stream
+lina.array.columns        # kept by Memex: its only code is a Memex kit
+lina.array.packed         # kept by Memex: its only code is the GPU lowering
+
+# This repository holds part of the code or the tests of these host rules.
+include.embed.whole
+include.embed.grant
+use.defs
+use.defs.items
+use.defs.lets
+use.defs.effects
+use.laws
+data.table.enum
+game.state.dataframe
+app.field-names
+app.perf.trace.eval
+app.console.ws
+ui.face.scoped-css
+ui.face.svg-delegation
+ui.face.props-attrs
+grade.phase1
+grade.phase2

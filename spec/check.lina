@@ -1,0 +1,450 @@
+/// spec/check.lina — Check the language rules against this repository.
+///
+/// `spec/language.memex` holds the rules of the Lina language. The code that
+/// implements a rule has a `// r[impl ID]` comment and its test has a
+/// `// r[verify ID]` comment. This tool reads the rules and the comments and
+/// needs only the `lina` program: no host, no git and no network.
+///
+///   lina run spec/check.lina                     Check, then print the coverage
+///   lina run spec/check.lina -- --json           The same as one JSON object
+///   lina run spec/check.lina -- rule ID          One rule with its comments
+///   lina run spec/check.lina -- uncovered        The rules with no test comment
+///
+/// Run it from the root of the repository, or pass `--root DIR`. It fails on:
+/// a repeated ID, a rule body with no closing line, a link or a comment that
+/// names no rule, and a comment with an old `+N` revision.
+///
+/// `spec/host-rules.txt` lists the rules of a host's specification that the
+/// language rules name or that this repository helps to implement.
+
+use std::fs;
+use std::sys;
+
+// ------------------------------------------------------------------ rules
+
+/// One rule as written. `links` holds `kind>target` for each rule it names.
+struct Rule {
+    id: str,
+    rev: int,
+    level: str,
+    line: int,
+    closed: bool,
+    links: [str],
+    body: str,
+}
+
+fn starts_rule(line: str) -> bool {
+    line.starts_with("#r(") || line.starts_with("#req(")
+}
+
+/// Split `id+N` into the ID and the revision. A rule with no `+N` is at 1.
+fn split_rev(raw: str) -> (str, int) {
+    match raw.split_once("+") {
+        null => (raw, 1),
+        pair => {
+            let (base, tail) = pair!;
+            (base, tail.to_int() ?? 1)
+        }
+    }
+}
+
+fn valid_id(raw: str) -> bool {
+    re"^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\+[0-9]+)?$".is_match(raw)
+}
+
+fn quoted(text: str) -> [str] {
+    let out: [str] = [];
+    for cap in re"\"([^\"]+)\"".captures_all(text) {
+        if cap.len() >= 2 {
+            out.push(cap[1]);
+        }
+    }
+    out
+}
+
+/// Read every rule of a page. A header ends on the line that ends with `)[`
+/// and a body ends on a line that is `]`.
+fn read_rules(page: str) -> [Rule] {
+    let lines = page.split("\n");
+    let rx_id = re"^#(?:r|req)\s*\(\s*\"([^\"]+)\"";
+    let rx_level = re"level\s*:\s*\"(must|should|may)\"";
+    let rx_rel = re"\b(refines|parts|depends|see)\s*:\s*(\([^()]*\)|\"[^\"]*\")";
+    let out: [Rule] = [];
+    let n = lines.len();
+    let i = 0;
+    while i < n {
+        let line = lines[i];
+        let caps = if starts_rule(line) { rx_id.captures(line) } else { [] };
+        if caps.len() < 2 || !valid_id(caps[1]) {
+            i += 1;
+            continue;
+        }
+        let (id, rev) = split_rev(caps[1]);
+        let h = i;
+        while h + 1 < n && !lines[h].trim().ends_with(")[") && !starts_rule(lines[h + 1]) {
+            h += 1;
+        }
+        let header = lines.slice(i, h + 1).join(" ");
+        let j = h;
+        let closed = false;
+        while j + 1 < n {
+            let next = lines[j + 1];
+            if starts_rule(next) || next.starts_with("== ") || next.starts_with("= ") {
+                break;
+            }
+            j += 1;
+            if next == "]" {
+                closed = true;
+                break;
+            }
+        }
+        let body = lines.slice(h + 1, if closed { j } else { j + 1 }).join("\n");
+        let links: [str] = [];
+        for cap in rx_rel.captures_all(header) {
+            if cap.len() < 3 { continue; }
+            for to in quoted(cap[2]) {
+                links.push(cap[1] + ">" + to);
+            }
+        }
+        for cap in re"#refr\(\s*\"([^\"]+)\"".captures_all(body) {
+            if cap.len() >= 2 {
+                links.push("refr>" + cap[1]);
+            }
+        }
+        let lcaps = rx_level.captures(header);
+        out.push(Rule { id, rev, level = if lcaps.len() >= 2 { lcaps[1] } else { "" }, line = i + 1, closed, links, body });
+        i = j + 1;
+    }
+    out
+}
+
+/// The IDs in `host-rules.txt`: one on each line, `#` starts a comment.
+fn read_host_rules(text: str) -> [str] {
+    let out: [str] = [];
+    for raw in text.split("\n") {
+        let line = raw.split("#")[0].trim();
+        if line != "" {
+            out.push(line);
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ comments
+
+/// One `r[verb id]` comment.
+struct Marker {
+    verb: str,
+    id: str,
+    rev: int,
+    file: str,
+    line: int,
+}
+
+fn has_hint(s: str) -> bool {
+    s.contains("r[impl") || s.contains("r[verify") || s.contains("r[test") || s.contains("r[depends")
+}
+
+fn count_newlines(s: str) -> int {
+    if s.contains("\n") { s.split("\n").len() - 1 } else { 0 }
+}
+
+/// The `r[...]` comments of one source file. A marker in a string, a raw
+/// string or a backtick span is text, not a comment.
+fn markers_in(src: str, rel: str) -> [Marker] {
+    if !has_hint(src) {
+        return [];
+    }
+    let rx = if rel.ends_with(".rs") {
+        re"b?r####\"[\s\S]*?\"####|b?r###\"[\s\S]*?\"###|b?r##\"[\s\S]*?\"##|b?r#\"[\s\S]*?\"#|b?r\"[^\"]*\"|\"(?:\\\\[\s\S]|[^\"\\\\])*\"|b?'(?:\\\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\\])'|//[^\\n]*|/\*[\s\S]*?\*/"
+    } else {
+        re"\"\"\"[\s\S]*?\"\"\"|\"(?:\\\\[\s\S]|[^\"\\\\])*\"|//[^\\n]*|/\*[\s\S]*?\*/"
+    };
+    let rx_marker = re"(?:^|[^A-Za-z0-9_])r\[(impl|verify|test|depends)\s+([^\]]+)\]";
+    let tokens = rx.find_all(src);
+    let gaps = rx.split(src);
+    let out: [Marker] = [];
+    let line = 1;
+    let i = 0;
+    while i < tokens.len() {
+        if i < gaps.len() {
+            line += count_newlines(gaps[i]);
+        }
+        let tok = tokens[i];
+        if (tok.starts_with("//") || tok.starts_with("/*")) && has_hint(tok) {
+            let rows = tok.split("\n");
+            let k = 0;
+            while k < rows.len() {
+                let clean = re"`[^`]*`".replace_all(rows[k], " ");
+                for cap in rx_marker.captures_all(clean) {
+                    if cap.len() < 3 { continue; }
+                    for raw in re"[\s,]+".split(cap[2].trim()) {
+                        if raw == "" || !valid_id(raw) { continue; }
+                        let (id, rev) = split_rev(raw);
+                        out.push(Marker { verb = cap[1], id, rev, file = rel, line = line + k });
+                    }
+                }
+                k += 1;
+            }
+        }
+        line += count_newlines(tok);
+        i += 1;
+    }
+    out
+}
+
+/// Every `.rs` and `.lina` file under `dir`, as paths from `root`. It skips
+/// build output and hidden folders.
+fn source_files(root: str, dir: str) -> [str] @scans {
+    let out: [str] = [];
+    let todo = [dir];
+    while todo.len() > 0 {
+        let d = todo.pop()!;
+        let entries = fs::list_dir(root + "/" + d) catch [];
+        for entry in entries.sorted() {
+            let name = entry.split("/")[entry.split("/").len() - 1];
+            if name.starts_with(".") || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let rel = d + "/" + name;
+            if fs::is_dir(root + "/" + rel) {
+                todo.push(rel);
+            } else if name.ends_with(".rs") || name.ends_with(".lina") {
+                out.push(rel);
+            }
+        }
+    }
+    out.sorted()
+}
+
+// ------------------------------------------------------------------ report
+
+/// The result of a check: the problems and the coverage.
+struct Report {
+    rules: int,
+    with_impl: int,
+    with_verify: int,
+    markers: int,
+    files: int,
+    host_markers: int,
+    problems: [str],
+    uncovered: [str],
+}
+
+/// Check the rules and the comments against each other.
+///
+/// A link or a comment can name a rule in `host`, the list of a host's rules.
+/// Every other ID must be a rule of `rules`, at the rule's revision.
+fn check_all(rules: [Rule], markers: [Marker], host: [str], files: int) -> Report {
+    let problems: [str] = [];
+    let by_id: {Rule} = dict::new();
+    for r in rules {
+        if r.id in by_id {
+            problems.push(f"spec/language.memex:{r.line}: the ID `{r.id}` is already at line {(by_id[r.id]!).line}");
+        } else {
+            by_id[r.id] = r;
+        }
+        if !r.closed {
+            problems.push(f"spec/language.memex:{r.line}: the body of `{r.id}` has no closing `]` line before the next rule or heading");
+        }
+    }
+    let host_set: {bool} = dict::new();
+    for id in host {
+        host_set[id] = true;
+        if id in by_id {
+            problems.push(f"spec/host-rules.txt: `{id}` is a rule of spec/language.memex, so it is not a host rule");
+        }
+    }
+    for r in rules {
+        for link in r.links {
+            let parts = link.split(">");
+            let (to, _rev) = split_rev(parts[1]);
+            if !(to in by_id) && !(to in host_set) {
+                problems.push(f"spec/language.memex:{r.line}: `{r.id}` names `{parts[1]}` in {parts[0]}, and no rule has that ID");
+            }
+        }
+    }
+    let impl_of: {bool} = dict::new();
+    let verify_of: {bool} = dict::new();
+    let host_markers = 0;
+    for m in markers {
+        match by_id[m.id] {
+            null => {
+                if m.id in host_set {
+                    host_markers += 1;
+                } else {
+                    problems.push(f"{m.file}:{m.line}: r[{m.verb} {m.id}] names no rule of spec/language.memex and no ID of spec/host-rules.txt");
+                }
+            }
+            found => {
+                let r = found!;
+                if m.rev != r.rev {
+                    problems.push(f"{m.file}:{m.line}: r[{m.verb} {m.id}] is at +{m.rev} and the rule is at +{r.rev}");
+                }
+                if m.verb == "impl" {
+                    impl_of[m.id] = true;
+                } else if m.verb == "verify" || m.verb == "test" {
+                    verify_of[m.id] = true;
+                }
+            }
+        }
+    }
+    let uncovered: [str] = [];
+    for r in rules {
+        if !(r.id in verify_of) {
+            uncovered.push(r.id);
+        }
+    }
+    Report {
+        rules = rules.len(),
+        with_impl = rules.filter(|r| r.id in impl_of).len(),
+        with_verify = rules.len() - uncovered.len(),
+        markers = markers.len(),
+        files,
+        host_markers,
+        problems,
+        uncovered,
+    }
+}
+
+fn percent(num: int, den: int) -> str {
+    if den <= 0 {
+        return "0.0";
+    }
+    let tenths = ((num.to_float() * 1000.0) / den.to_float()).round().to_int();
+    f"{tenths ÷ 10}.{tenths mod 10}"
+}
+
+// ------------------------------------------------------------------ checks
+
+const PAGE = "== Numbers\n\n#r(\"lina.a\", title: \"A\", level: \"must\", refines: \"model.language\")[\n  A MUST hold. See #refr(\"lina.b\").\n]\n\n#r(\"lina.b+2\", level: \"should\",\n   depends: (\"lina.a\", \"model.program\"))[\n  B.\n]\n";
+
+fn marks(src: str) -> [str] {
+    markers_in(src, "crates/x/src/lib.rs").map(|m| f"{m.verb} {m.id}+{m.rev} @{m.line}")
+}
+
+fn problems_of(page: str, src: str, host: [str]) -> [str] {
+    check_all(read_rules(page), markers_in(src, "crates/x/src/lib.rs"), host, 1).problems
+}
+
+const HOST: [str] = ["model.language", "model.program"];
+const SRC = "// r[impl lina.a]\nfn a() {}\n// r[verify lina.a] r[impl lina.b+2]\n";
+
+check {
+    let rs = read_rules(PAGE);
+    rs.len() == 2 && rs[0].id == "lina.a" && rs[0].level == "must" && rs[0].closed && rs[0].line == 3
+        && rs[0].links == ["refines>model.language", "refr>lina.b"]
+        && rs[1].id == "lina.b" && rs[1].rev == 2 && rs[1].links == ["depends>lina.a", "depends>model.program"]
+        && rs[1].body == "  B."
+}
+check marks(SRC) == ["impl lina.a+1 @1", "verify lina.a+1 @3", "impl lina.b+2 @3"]
+// A marker in a string, a raw string or a backtick span is not a comment.
+check marks("let s = \"// r[impl in.str]\";\nlet t = r#\"\n// r[impl in.raw]\n\"#;\n// see `r[impl in.tick]`\n// r[verify real.one]\n") == ["verify real.one+1 @6"]
+check read_host_rules("# why\nmodel.language   # the host's model\n\nmodel.program\n") == ["model.language", "model.program"]
+
+// A sound tree has no problem, and the coverage counts each rule once.
+check {
+    let rep = check_all(read_rules(PAGE), markers_in(SRC, "crates/x/src/lib.rs"), HOST, 1);
+    rep.problems == [] && rep.rules == 2 && rep.with_impl == 2 && rep.with_verify == 1 && rep.uncovered == ["lina.b"]
+}
+// Control: a comment that names no rule.
+check problems_of(PAGE, SRC + "// r[impl lina.gone]\n", HOST) == ["crates/x/src/lib.rs:4: r[impl lina.gone] names no rule of spec/language.memex and no ID of spec/host-rules.txt"]
+// Control: a comment at an old revision.
+check problems_of(PAGE, "// r[impl lina.b]\n", HOST) == ["crates/x/src/lib.rs:1: r[impl lina.b] is at +1 and the rule is at +2"]
+// Control: a link to a rule that is not here and not a host rule.
+check problems_of(PAGE, SRC, ["model.language"]) == ["spec/language.memex:7: `lina.b` names `model.program` in depends, and no rule has that ID"]
+// Control: a repeated ID and a body with no closing line.
+check problems_of(PAGE + "\n#r(\"lina.a\")[\n  Again.\n]\n", SRC, HOST)[0].contains("the ID `lina.a` is already at line 3")
+check problems_of(PAGE.replace("  A MUST hold. See #refr(\"lina.b\").\n]\n", "  A MUST hold. See #refr(\"lina.b\").\n"), SRC, HOST)[0].contains("the body of `lina.a` has no closing `]` line")
+// Control: a host rule cannot also be a rule of this book.
+check problems_of(PAGE, SRC, ["model.language", "model.program", "lina.a"])[0].contains("so it is not a host rule")
+// A comment for a host rule counts apart and is no problem.
+check {
+    let rep = check_all(read_rules(PAGE), markers_in("// r[impl model.program]\n", "crates/x/src/lib.rs"), HOST, 1);
+    rep.problems == [] && rep.host_markers == 1 && rep.with_impl == 0
+}
+check percent(699, 716) == "97.6" && percent(0, 0) == "0.0" && percent(1, 3) == "33.3"
+
+// ------------------------------------------------------------------ main
+
+fn arg_after(args: [str], flag: str) -> str? {
+    let i = 0;
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            return args[i + 1];
+        }
+        i += 1;
+    }
+    null
+}
+
+fn scan(root: str) -> [Marker] {
+    let out: [Marker] = [];
+    for rel in [source_files(root, "crates"), source_files(root, "spec")].flatten() {
+        let src = fs::read(root + "/" + rel) catch "";
+        for m in markers_in(src, rel) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+fn main() {
+    let args = sys::args();
+    let root = arg_after(args, "--root") ?? fs::cwd()!;
+    let page_path = root + "/spec/language.memex";
+    if !fs::is_file(page_path) {
+        print(f"spec/check.lina: no spec/language.memex under {root}. Run it from the root of the Lina repository, or pass --root DIR.");
+        sys::exit(2);
+    }
+    let rules = read_rules(fs::read(page_path)!);
+    let host = read_host_rules(fs::read(root + "/spec/host-rules.txt") catch "");
+    let markers = scan(root);
+    let files = source_files(root, "crates").len() + source_files(root, "spec").len();
+    let rep = check_all(rules, markers, host, files);
+
+    if args.contains("rule") {
+        let want = arg_after(args, "rule") ?? "";
+        let (id, _rev) = split_rev(want);
+        let found = rules.filter(|r| r.id == id);
+        if found.len() == 0 {
+            print(f"spec/check.lina: no rule `{id}` in spec/language.memex");
+            sys::exit(1);
+        }
+        let r = found[0];
+        print(f"# {r.id}" + (if r.rev > 1 { f"+{r.rev}" } else { "" }));
+        print("");
+        print(r.body);
+        print("");
+        print(f"Defined in: spec/language.memex:{r.line}");
+        for verb in ["impl", "verify", "test", "depends"] {
+            for m in markers.filter(|m| m.id == id && m.verb == verb) {
+                print(f"  {verb}  {m.file}:{m.line}");
+            }
+        }
+        return;
+    }
+    if args.contains("uncovered") {
+        for id in rep.uncovered {
+            print(id);
+        }
+        return;
+    }
+    if args.contains("--json") {
+        print(f"\{\"ok\":{rep.problems.len() == 0},\"rules\":{rep.rules},\"with_impl\":{rep.with_impl},\"with_verify\":{rep.with_verify},\"markers\":{rep.markers},\"host_markers\":{rep.host_markers},\"files\":{rep.files},\"problems\":{rep.problems.len()}\}");
+    } else {
+        print(f"lina spec: {rep.rules} rules. {rep.with_impl} have an implementation comment ({percent(rep.with_impl, rep.rules)}%). {rep.with_verify} have a test comment ({percent(rep.with_verify, rep.rules)}%).");
+        print(f"read {rep.files} files: {rep.markers} comments, {rep.host_markers} of them for a host rule.");
+        for p in rep.problems {
+            print(f"  problem: {p}");
+        }
+        if rep.problems.len() == 0 {
+            print("lina spec: no problem found");
+        }
+    }
+    if rep.problems.len() > 0 {
+        sys::exit(1);
+    }
+}
+
+main();
