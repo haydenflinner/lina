@@ -22,6 +22,11 @@
 //! - `i64::MIN % -1` returns 0 in wasm; the interpreter raises overflow.
 //! - an inline `x.clamp(lo, hi)` with a NaN bound or `lo > hi` traps where
 //!   the interpreter raises `InvalidArgument` ([`MathOp::Clamp`]).
+//! - a `raise` with no handler in its own body traps (`unreachable`)
+//!   where the interpreter returns the error to the caller, so a caller's
+//!   `catch` does not see it. Before the trap the body writes the payload
+//!   to the exported raise record ([`RAISED_WORD`] and the rest), so a host
+//!   can read what was raised ([`str_at`] for a string).
 
 pub mod wasi_p2;
 pub mod wfull;
@@ -162,6 +167,10 @@ pub enum MathOp {
     /// selects, not `f64.min(f64.max(..))` (which turns `-0.0` into `0.0`).
     /// A NaN bound or `lo > hi` is an error in the VM; here it traps.
     Clamp,
+    /// `Float::to_int` (f64 -> i64). Rust `as i64` truncates toward zero,
+    /// saturates out of range and gives 0 for NaN: `i64.trunc_sat_f64_s`
+    /// does the same.
+    ToInt,
 }
 
 impl MathOp {
@@ -171,9 +180,25 @@ impl MathOp {
     pub fn takes(self, n: usize) -> bool {
         match self {
             MathOp::Identity => n >= 1,
-            MathOp::Abs | MathOp::Floor => n == 1,
+            MathOp::Abs | MathOp::Floor | MathOp::ToInt => n == 1,
             MathOp::Min | MathOp::Max => n == 2,
             MathOp::Clamp => n == 3,
+        }
+    }
+}
+
+impl MathOp {
+    /// The class a call with `n` args produces when it inlines. `Float::to`
+    /// returns its first arg, whose class the call does not fix: `None`.
+    /// A call that does not inline is `None` too.
+    pub(crate) fn ret(self, n: usize) -> Option<K> {
+        if !self.takes(n) {
+            return None;
+        }
+        match self {
+            MathOp::Identity => None,
+            MathOp::ToInt => Some(K::Int),
+            MathOp::Abs | MathOp::Floor | MathOp::Min | MathOp::Max | MathOp::Clamp => Some(K::Float),
         }
     }
 }
@@ -192,6 +217,64 @@ pub fn math_op(name: &str) -> Option<MathOp> {
         "float::floor" => MathOp::Floor,
         "float::to" => MathOp::Identity,
         "float::clamp" => MathOp::Clamp,
+        "float::to_int" => MathOp::ToInt,
         _ => return None,
     })
+}
+
+// ---------- the raise record and string objects, for a host ----------
+
+/// A body that raises with no handler in the same body stops on
+/// `unreachable`. Before it traps, it writes the payload to the exported
+/// global `__raised` (i64) and the payload's class to `__raised_k` (i32).
+/// `__raised_k` stays [`RAISED_NONE`] when the trap has another cause
+/// (an integer overflow, a division by zero, a failed unwrap).
+pub const RAISED_NONE: i32 = 0;
+/// `__raised` holds an int.
+pub const RAISED_INT: i32 = 1;
+/// `__raised` holds the bits of a float.
+pub const RAISED_FLOAT: i32 = 2;
+/// `__raised` holds 0 or 1.
+pub const RAISED_BOOL: i32 = 3;
+/// `__raised` holds the address of a heap object: read it with
+/// [`str_at`] when it is a string.
+pub const RAISED_WORD: i32 = 4;
+/// The payload is `null`.
+pub const RAISED_NULL: i32 = 5;
+
+/// Why [`str_at`] read no string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StrAtErr {
+    /// The object header lies outside the memory.
+    OutOfBounds { addr: u32 },
+    /// The object at `addr` is not a string.
+    NotStr { addr: u32, tag: u32 },
+    /// The string is longer than the reader allows.
+    TooLong { addr: u32, len: u32, max: u32 },
+    /// The string's bytes lie outside the memory.
+    BytesOutOfBounds { addr: u32, data: u32, len: u32 },
+}
+
+/// The bytes of the string object at `addr` in a module's memory: a tag
+/// word, the data address, the length and the capacity, each a u32. Reads
+/// at most `max` bytes and refuses any object that is not a string or does
+/// not fit in `mem`.
+pub fn str_at(mem: &[u8], addr: u32, max: u32) -> Result<&[u8], StrAtErr> {
+    let word = |at: u32| -> Option<u32> {
+        let a = at as usize;
+        mem.get(a..a.checked_add(4)?).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let oob = StrAtErr::OutOfBounds { addr };
+    let tag = word(addr).ok_or(oob.clone())?;
+    if tag != wrt::TAG_STR {
+        return Err(StrAtErr::NotStr { addr, tag });
+    }
+    let data = word(addr.checked_add(4).ok_or(oob.clone())?).ok_or(oob.clone())?;
+    let len = word(addr.checked_add(8).ok_or(oob.clone())?).ok_or(oob)?;
+    if len > max {
+        return Err(StrAtErr::TooLong { addr, len, max });
+    }
+    let bytes = || StrAtErr::BytesOutOfBounds { addr, data, len };
+    let end = (data as usize).checked_add(len as usize).ok_or_else(bytes)?;
+    mem.get(data as usize..end).ok_or_else(bytes)
 }

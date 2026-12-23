@@ -187,20 +187,61 @@ fn run_echoes_with(src: &str, inline_math: bool) -> Result<Vec<f64>, String> {
     run.trap.map_or(Ok(run.echoes), Err)
 }
 
-/// One module run under wasmtime: every echo in order, the trap if one
-/// stopped the run (the echoes before it stay), and the bodies of the
-/// source that did not emit. A skipped body has no code in the module, so
-/// a test of the lane itself asserts that none was skipped.
+/// One module run under wasmtime: every scalar echo in order, every
+/// string echo in order, the trap if one stopped the run (the echoes
+/// before it stay), what the module's raise record holds after the run,
+/// and the bodies of the source that did not emit. A skipped body has no
+/// code in the module, so a test of the lane itself asserts that none was
+/// skipped.
 #[cfg(not(target_arch = "wasm32"))]
 struct WasmRun {
     echoes: Vec<f64>,
+    /// The bytes of each string the module echoed, read from its memory
+    /// by `lina_wasmgen::str_at`, or why they could not be read.
+    texts: Vec<Result<Vec<u8>, String>>,
     trap: Option<String>,
+    raised: Raised,
     /// The bodies of the source itself that did not emit.
     skipped: Vec<usize>,
 }
 
+/// The module's raise record (`__raised`, `__raised_k`) after a run.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq)]
+enum Raised {
+    /// No raise wrote the record.
+    Nothing,
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Null,
+    /// A string payload: its bytes, read from the module's memory.
+    Str(Vec<u8>),
+    /// A heap payload that is not a readable string.
+    Word(u64, String),
+}
+
+/// The longest string a test reads back from a module.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_TEXT: u32 = 4096;
+
+/// How a run reads an echo that crosses as a word: a scalar's bits, or
+/// the address of a string. The import name gives the class (`w`), not
+/// the type, so the test says which its echoed values are.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq)]
+enum Words {
+    Scalar,
+    Text,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn run_wasm(src: &str, inline_math: bool) -> WasmRun {
+    run_wasm_reading(src, inline_math, Words::Scalar)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_wasm_reading(src: &str, inline_math: bool, words: Words) -> WasmRun {
     use std::sync::{Arc, Mutex};
     use wasmtime::{Engine, Global, Linker, Module, Store, Val, ValType};
     let lib = Vm::new().install_library(lina::library::std);
@@ -237,22 +278,41 @@ fn run_wasm(src: &str, inline_math: bool) -> WasmRun {
     let skipped: Vec<usize> = w.skipped.iter().map(|s| s.body).filter(|&b| b == 0 || (own.is_some() && file(b) == own)).collect();
     if !skipped.is_empty() {
         let why: Vec<String> = w.skipped.iter().filter(|s| skipped.contains(&s.body)).map(|s| format!("{}: {}", s.body, s.reason)).collect();
-        return WasmRun { echoes: Vec::new(), trap: Some(format!("not emitted: {why:?}")), skipped };
+        return WasmRun {
+            echoes: Vec::new(),
+            texts: Vec::new(),
+            trap: Some(format!("not emitted: {why:?}")),
+            raised: Raised::Nothing,
+            skipped,
+        };
     }
     let engine = Engine::default();
     let module = Module::new(&engine, &w.bytes[..]).expect("wasm");
     let mut linker: Linker<()> = Linker::new(&engine);
     let mut store = Store::new(&engine, ());
     let seen: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+    let texts: Arc<Mutex<Vec<Result<Vec<u8>, String>>>> = Arc::new(Mutex::new(Vec::new()));
     for imp in module.imports() {
         match imp.ty() {
             wasmtime::ExternType::Func(ft) => {
                 let is_echo = imp.name().starts_with(&format!("n{echo_id}_"));
+                // a word echo of a string hands over its heap address: read
+                // the string there from the module's own memory. A word can
+                // also be a scalar's bits, so the caller says which it is.
+                let is_text = words == Words::Text && imp.name().starts_with(&format!("n{echo_id}_w_"));
                 let cap = seen.clone();
+                let text_cap = texts.clone();
                 let rets: Vec<ValType> = ft.results().collect();
                 linker
-                    .func_new(imp.module(), imp.name(), ft, move |_c, p, r| {
-                        if is_echo {
+                    .func_new(imp.module(), imp.name(), ft, move |mut c, p, r| {
+                        if is_text {
+                            let Val::I64(w) = p[0] else { panic!("a word echo takes an i64") };
+                            let mem = c.get_export("memory").and_then(|e| e.into_memory()).expect("memory export");
+                            let got = lina_wasmgen::str_at(mem.data(&c), w as u32, MAX_TEXT)
+                                .map(<[u8]>::to_vec)
+                                .map_err(|e| format!("{e:?}"));
+                            text_cap.lock().unwrap().push(got);
+                        } else if is_echo {
                             let v = match &p[0] {
                                 Val::F64(b) => f64::from_bits(*b),
                                 Val::I64(i) => f64::from_bits(*i as u64),
@@ -284,7 +344,25 @@ fn run_wasm(src: &str, inline_math: bool) -> WasmRun {
     let mut res: Vec<Val> = b0.ty(&store).results().map(|_| Val::I32(0)).collect();
     let trap = b0.call(&mut store, &[], &mut res).err().map(|e| format!("{e:?}"));
     let echoes = seen.lock().unwrap().clone();
-    WasmRun { echoes, trap, skipped }
+    let texts = texts.lock().unwrap().clone();
+    let global = |store: &mut Store<()>, name: &str| inst.get_global(&mut *store, name).expect(name).get(&mut *store);
+    let (Val::I32(kind), Val::I64(bits)) = (global(&mut store, "__raised_k"), global(&mut store, "__raised")) else {
+        panic!("the raise record has the wrong types")
+    };
+    let mem = inst.get_memory(&mut store, "memory").expect("memory export");
+    let raised = match kind {
+        lina_wasmgen::RAISED_NONE => Raised::Nothing,
+        lina_wasmgen::RAISED_INT => Raised::Int(bits),
+        lina_wasmgen::RAISED_FLOAT => Raised::Float(f64::from_bits(bits as u64)),
+        lina_wasmgen::RAISED_BOOL => Raised::Bool(bits != 0),
+        lina_wasmgen::RAISED_NULL => Raised::Null,
+        lina_wasmgen::RAISED_WORD => match lina_wasmgen::str_at(mem.data(&store), bits as u32, MAX_TEXT) {
+            Ok(b) => Raised::Str(b.to_vec()),
+            Err(e) => Raised::Word(bits as u64, format!("{e:?}")),
+        },
+        k => panic!("raise record class {k}"),
+    };
+    WasmRun { echoes, texts, trap, raised, skipped }
 }
 
 /// Tuples lower to arrays (`NewArray` + pushes) but `t.0` / `t.1` lower to
@@ -656,15 +734,55 @@ fn typed_effects_match_the_interpreter() {
     assert_eq!(wasm, interpreted.as_slice(), "{got:?}");
 }
 
+/// `x.to_int()` inlines as `i64.trunc_sat_f64_s` and keeps the VM's
+/// answers: it truncates toward zero, saturates out of range and gives 0
+/// for NaN. Each value is formatted by the module, and the host reads the
+/// string bytes from its memory. Without the inline op, the call is an
+/// import that this host stubs to 0.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn float_to_int_inlines_as_the_vm_does() {
+    let show = "fn show(x: float) -> str { f\"{x.to_int()}\" }\n";
+    let args = ["2.9", "-2.9", "0.5", "1.0e300", "-1.0e300", "0.0 / 0.0"];
+    let src = format!("{show}{}\n", args.iter().map(|a| format!("show({a})")).collect::<Vec<_>>().join("\n"));
+    let bound: String = args.iter().enumerate().map(|(i, a)| format!("let v{i} = show({a});\n")).collect();
+    let mut vm = Vm::compile(&format!("{show}{bound}"), lina::library::std).expect("compile");
+    vm.run().expect("run");
+    let interpreted: Vec<Result<Vec<u8>, String>> = (0..args.len())
+        .map(|i| match vm.resolve_name(&format!("v{i}")) {
+            Some(vm::Captured::Str(s)) => Ok(s.into_bytes()),
+            other => panic!("v{i}: {other:?}"),
+        })
+        .collect();
+    let want: Vec<Result<Vec<u8>, String>> =
+        ["2", "-2", "0", "9223372036854775807", "-9223372036854775808", "0"].iter().map(|s| Ok(s.as_bytes().to_vec())).collect();
+    assert_eq!(interpreted, want);
+    let inline = run_wasm_reading(&src, true, Words::Text);
+    assert_eq!(inline.trap, None);
+    assert_eq!(inline.texts, interpreted);
+    // the control: the import stub answers 0 for every value
+    let stubbed = run_wasm_reading(&src, false, Words::Text);
+    assert_ne!(stubbed.texts, interpreted);
+}
+
 /// The shared typed-effects fixture (`jit-test/fixtures/lanes`) as a wasm
-/// module under wasmtime, in both `with_mono` modes. `note` is the echo
-/// native, so the echoes are what the module observed at run time: the
-/// ordered handler effects, then the results and the handler state. The
-/// digest and its decoded order are emitted values. Every body of the
-/// fixture must emit; a skipped one would leave the run to stubs. The
-/// expected stream is the interpreter's (`effects_lanes.expected`). wasm
-/// has no string lane here (every string native is a stub), so rendered()
-/// and the raise's message are not compared: the raise is a trap.
+/// module under wasmtime, in both `with_mono` modes, with the hosts' inline
+/// math table (`float::to_int` is `i64.trunc_sat_f64_s`).
+///
+/// - `note` is the echo native, so the echoes are what the module observed
+///   at run time: the ordered handler effects, then the results and the
+///   handler state. The digest and its decoded order are emitted values.
+/// - `rendered()` is echoed as a string: the host reads its bytes from the
+///   module's memory (`lina_wasmgen::str_at`). The module formats it.
+/// - `run_fault()` traps on the raise. The host reads the payload's bytes
+///   through the raise record (`__raised`, `__raised_k`).
+///
+/// Every body of the fixture must emit; a skipped one would leave the run
+/// to stubs. The expected lines are the interpreter's
+/// (`effects_lanes.expected`), and the test also runs the interpreter.
+/// Three altered copies must fail: two effects swapped, a changed render
+/// format and a changed raise message. For the last two, the wasm bytes
+/// must equal the interpreter's bytes of the altered copy.
 // r[verify lina.fx.mono]
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -676,6 +794,9 @@ fn the_shared_effects_fixture_runs_as_wasm() {
         "    Log::put(4.0);\n    let t = Clock::now();",
         "    let t = Clock::now();\n    Log::put(4.0);",
     );
+    // one byte of the render's format, and one byte of the raise's message
+    const RENDER_ALT: (&str, &str) = (" t={clock.t.to_int()}", " t:{clock.t.to_int()}");
+    const FAULT_ALT: (&str, &str) = ("raise \"late\"", "raise \"lath\"");
     let line = |key: &str| EXPECTED.lines().find_map(|l| l.strip_prefix(key)).expect(key).to_string();
     let notes = |section: &str| -> Vec<f64> {
         EXPECTED
@@ -687,6 +808,8 @@ fn the_shared_effects_fixture_runs_as_wasm() {
     let mut ok_want = notes("ok");
     ok_want.push(line("ok result ").parse().unwrap());
     let fault_want = notes("fault");
+    let render_want = line("render ").into_bytes();
+    let error_want = line("fault error ").into_bytes();
     // the emitted digest, decoded: base-8 digits are the Log codes in order
     let digest: f64 = line("ok digest ").parse().unwrap();
     let order: Vec<f64> = line("ok order ").split(' ').map(|c| c.parse().unwrap()).collect();
@@ -699,13 +822,35 @@ fn the_shared_effects_fixture_runs_as_wasm() {
         out
     };
     assert_eq!(decode(digest), order);
+    let tail = "fn note(x: float) { echo(x) }\n";
+    // the three runs of one copy: run_ok, run_fault and rendered
+    let runs = |src: &str, on: bool| {
+        compile::with_mono_mode(on, || {
+            let run = |entry: &str, words| run_wasm_reading(&format!("{src}\n{tail}{entry}\n"), true, words);
+            // the notes cross as floats; rendered()'s value is the one word
+            (run("run_ok()", Words::Scalar), run("run_fault()!", Words::Scalar), run("rendered()", Words::Text))
+        })
+    };
+    // the interpreter's render and raise message of one copy
+    let interpreted = |src: &str, on: bool| -> (Vec<u8>, Vec<u8>) {
+        compile::with_mono_mode(on, || {
+            let quiet = format!("{src}\nfn note(x: float) {{}}\n");
+            let mut vm = Vm::compile(&format!("{quiet}let shown = rendered();\n"), lina::library::std).expect("compile");
+            vm.run().expect("run");
+            let Some(vm::Captured::Str(shown)) = vm.resolve_name("shown") else { panic!("rendered() is a str") };
+            let mut vm = Vm::compile(&format!("{quiet}run_fault()!\n"), lina::library::std).expect("compile");
+            let err = vm.run().expect_err("run_fault raises").to_string();
+            let msg = err.split_once("raised error: ").map(|(_, m)| m.lines().next().unwrap_or("").to_string());
+            (shown.into_bytes(), msg.unwrap_or_else(|| panic!("no raised error in {err}")).into_bytes())
+        })
+    };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let compare = |src: &str, on: bool| -> Result<String, String> {
-        let tail = "fn note(x: float) { echo(x) }\n";
-        let (ok, fault) = compile::with_mono_mode(on, || {
-            (run_wasm(&format!("{src}\n{tail}run_ok()\n"), false), run_wasm(&format!("{src}\n{tail}run_fault()!\n"), false))
-        });
-        if !ok.skipped.is_empty() || !fault.skipped.is_empty() {
-            return Err(format!("not all wasm: {:?} {:?}", ok.trap, fault.trap));
+        let (ok, fault, render) = runs(src, on);
+        for r in [&ok, &fault, &render] {
+            if !r.skipped.is_empty() {
+                return Err(format!("not all wasm: {:?}", r.trap));
+            }
         }
         if let Some(t) = ok.trap {
             return Err(format!("run_ok trapped: {t}"));
@@ -721,15 +866,47 @@ fn the_shared_effects_fixture_runs_as_wasm() {
         if fault.echoes != fault_want {
             return Err(format!("run_fault preserved {:?}", fault.echoes));
         }
+        if fault.raised != Raised::Str(error_want.clone()) {
+            return Err(format!("run_fault raised {:?}, not {:?}", fault.raised, text(&error_want)));
+        }
+        if let Some(t) = render.trap {
+            return Err(format!("rendered trapped: {t}"));
+        }
+        if render.texts != [Ok(render_want.clone())] {
+            let got: Vec<_> = render.texts.iter().map(|t| t.as_ref().map(|b| text(b))).collect();
+            return Err(format!("rendered {got:?}, not {:?}", text(&render_want)));
+        }
         Ok(trap)
     };
-    let diverged = FIXTURE.replace(SWAP.0, SWAP.1);
-    assert_ne!(diverged, FIXTURE);
+    let alter = |(from, to): (&str, &str)| {
+        assert_eq!(FIXTURE.matches(from).count(), 1, "{from}");
+        FIXTURE.replace(from, to)
+    };
+    let (swapped, render_alt, fault_alt) = (alter(SWAP), alter(RENDER_ALT), alter(FAULT_ALT));
     for on in [true, false] {
+        // the interpreter of this run agrees with the expected file
+        assert_eq!(interpreted(FIXTURE, on), (render_want.clone(), error_want.clone()), "mono {on}");
         let trap = compare(FIXTURE, on).unwrap_or_else(|e| panic!("mono {on}: wasm and the interpreter disagree: {e}"));
-        eprintln!("mono {on}: wasm matches; run_fault trapped: {}", trap.lines().filter(|l| l.contains("trap")).collect::<Vec<_>>().join(" / "));
-        // negative control: the same lane on a fixture whose effects run in
-        // another order must fail the comparison
-        assert!(compare(&diverged, on).is_err(), "mono {on}: a diverged fixture passed");
+        eprintln!(
+            "mono {on}: wasm matches; rendered {:?}; run_fault raised {:?} and trapped: {}",
+            text(&render_want),
+            text(&error_want),
+            trap.lines().filter(|l| l.contains("trap")).collect::<Vec<_>>().join(" / ")
+        );
+        // negative controls: each altered copy fails the comparison
+        let swap_err = compare(&swapped, on).expect_err("a fixture with swapped effects passed");
+        let render_err = compare(&render_alt, on).expect_err("a fixture with another render format passed");
+        let fault_err = compare(&fault_alt, on).expect_err("a fixture with another raise message passed");
+        assert!(render_err.starts_with("rendered "), "mono {on}: {render_err}");
+        assert!(fault_err.starts_with("run_fault raised "), "mono {on}: {fault_err}");
+        eprintln!("mono {on}: controls fail: {swap_err} | {render_err} | {fault_err}");
+        // and the altered bytes are the module's: they equal the
+        // interpreter's bytes of the same altered copy
+        let (render_i, _) = interpreted(&render_alt, on);
+        let (_, _, render) = runs(&render_alt, on);
+        assert_eq!(render.texts, [Ok(render_i)], "mono {on}: altered render");
+        let (_, fault_i) = interpreted(&fault_alt, on);
+        let (_, fault, _) = runs(&fault_alt, on);
+        assert_eq!(fault.raised, Raised::Str(fault_i), "mono {on}: altered raise");
     }
 }

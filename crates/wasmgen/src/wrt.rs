@@ -259,7 +259,9 @@ fn resolve_callee(
 
 /// Classify one body's insts. `ret[c]` is the current best guess of body `c`'s
 /// return class — iterated to a fixpoint across the program.
-pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>]) -> Result<AnaI, Bail> {
+/// `math` is the inline math table: a call of one of its natives produces
+/// the op's class, as a call of a body produces the body's return class.
+pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathNatives) -> Result<AnaI, Bail> {
     let n = body.instructions.len();
     let nl = body.locals.len();
     // classes the inst's readers demand of it
@@ -562,6 +564,14 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>]) -> Result<AnaI, Bai
                         }
                     }
                     Inst::CallPact { .. } => K_WORD,
+                    // an inline math op has one result class: a formatter
+                        // that read it as a word would print an int 0 as
+                        // `null` and a float as the digits of its bits
+                        Inst::CallNative { id, args }
+                            if math.get(&(id.index() as u32)).and_then(|m| m.ret(args.len())).is_some() =>
+                        {
+                            kbit(math[&(id.index() as u32)].ret(args.len()).unwrap()) | K_WORD
+                        }
                     Inst::CallNative { .. } => {
                         if snap_need[ix] == 0 {
                             K_INT | K_FLOAT | K_BOOL | K_WORD

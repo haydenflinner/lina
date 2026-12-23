@@ -212,7 +212,7 @@ pub fn emit_waffle_ir(
     for _ in 0..16 {
         let mut stable = true;
         for b in 0..nbodies {
-            match analyze_body(bodies[b], &ret) {
+            match analyze_body(bodies[b], &ret, math) {
                 Ok(a) => {
                     if a.ret != ret[b] {
                         ret[b] = a.ret;
@@ -508,6 +508,14 @@ pub fn emit_waffle_ir(
             mutable,
         });
     }
+    // the raise record: payload bits, then class (crate::RAISED_*)
+    let raised = Raised {
+        val: Global::new(module.globals.len()),
+        kind: Global::new(module.globals.len() + 1),
+    };
+    for ty in [WTy::I64, WTy::I32] {
+        module.globals.push(GlobalData { ty, value: Some(0), mutable: true });
+    }
 
     // ---- body func slots: stubs for every body, replaced on emit ----
     let mut funcs: HashMap<usize, Func> = HashMap::new();
@@ -697,6 +705,7 @@ pub fn emit_waffle_ir(
             entry_base,
             &ctx,
             hp_g,
+            raised,
             fuel_g,
             pause_g,
             if opts.coverage { cov0 + 0 } else { NO_COV },
@@ -870,6 +879,8 @@ pub fn emit_waffle_ir(
         ("__covbuf", g_covbuf),
         ("__ptmap", g_ptmap),
         ("__dcov", g_dcov),
+        ("__raised", raised.val),
+        ("__raised_k", raised.kind),
     ] {
         module.exports.push(Export {
             name: name.into(),
@@ -949,6 +960,7 @@ struct WFx<'a> {
     entry_base: u32,
     ctx: &'a Statics,
     hp_g: Global,
+    raised: Raised,
     region_marks: Vec<Value>,
     fuel_g: Option<Global>,
     pause_g: Option<Global>,
@@ -2068,6 +2080,30 @@ impl<'a> WFx<'a> {
         Ok(())
     }
 
+    /// Write a raise's payload and class to the raise record
+    /// ([`crate::RAISED_WORD`] and the rest), so a host reads what a trap
+    /// raised. A constant payload has the class of its literal.
+    fn record_raise(&mut self, v: InstId) -> Result<(), Bail> {
+        let kind = match &self.body.instructions[v] {
+            Inst::Constant(Constant::Int(_)) => crate::RAISED_INT,
+            Inst::Constant(Constant::Float(_)) => crate::RAISED_FLOAT,
+            Inst::Constant(Constant::Bool(_)) => crate::RAISED_BOOL,
+            Inst::Constant(Constant::Null) => crate::RAISED_NULL,
+            Inst::Constant(_) => crate::RAISED_WORD,
+            _ => match self.stored_k(v) {
+                K::Int => crate::RAISED_INT,
+                K::Float => crate::RAISED_FLOAT,
+                K::Bool => crate::RAISED_BOOL,
+                K::Word => crate::RAISED_WORD,
+            },
+        };
+        let w = self.get(v, K::Word)?;
+        self.emit(WOp::GlobalSet { global_index: self.raised.val }, &[w], &[]);
+        let k = self.k32(kind);
+        self.emit(WOp::GlobalSet { global_index: self.raised.kind }, &[k], &[]);
+        Ok(())
+    }
+
     fn format_part(&mut self, v: InstId) -> Result<Value, Bail> {
         Ok(match self.stored_k(v) {
             K::Int => {
@@ -2136,6 +2172,9 @@ impl<'a> WFx<'a> {
             return Ok((self.get(args[0], k)?, k));
         }
         let a = self.get(args[0], K::Float)?;
+        if mop == ToInt {
+            return Ok((self.emit(WOp::I64TruncSatF64S, &[a], &[WTy::I64]), K::Int));
+        }
         let r = match mop {
             Abs => self.emit(WOp::F64Abs, &[a], &[WTy::F64]),
             Floor => self.emit(WOp::F64Floor, &[a], &[WTy::F64]),
@@ -2197,7 +2236,7 @@ impl<'a> WFx<'a> {
                 let gt = self.emit(WOp::F64Gt, &[t, hi], &[WTy::I32]);
                 self.emit(WOp::Select, &[hi, t, gt], &[WTy::F64])
             }
-            Identity => unreachable!(),
+            Identity | ToInt => unreachable!(),
         };
         Ok((r, K::Float))
     }
@@ -2789,6 +2828,13 @@ impl<'a> WFx<'a> {
 // ---------- body driver ----------
 
 #[allow(clippy::too_many_arguments)]
+/// The two globals of the raise record: `__raised` and `__raised_k`.
+#[derive(Clone, Copy)]
+struct Raised {
+    val: Global,
+    kind: Global,
+}
+
 fn wbody_full(
     module: &Module,
     sig: Signature,
@@ -2806,6 +2852,7 @@ fn wbody_full(
     entry_base: u32,
     ctx: &Statics,
     hp_g: Global,
+    raised: Raised,
     fuel_g: Option<Global>,
     pause_g: Option<Global>,
     cov_base: u32,
@@ -2893,6 +2940,7 @@ fn wbody_full(
         entry_base,
         ctx,
         hp_g,
+        raised,
         region_marks: Vec::new(),
         fuel_g,
         pause_g,
@@ -2978,7 +3026,13 @@ fn wbody_full(
                     ret = Some(*v);
                     break;
                 }
-                Inst::Raise(_) | Inst::Panic => {
+                Inst::Raise(v) => {
+                    cx.record_raise(*v)?;
+                    cx.fb.set_terminator(cx.w, Terminator::Unreachable);
+                    dead = true;
+                    break;
+                }
+                Inst::Panic => {
                     cx.fb.set_terminator(cx.w, Terminator::Unreachable);
                     dead = true;
                     break;
