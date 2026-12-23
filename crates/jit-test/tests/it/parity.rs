@@ -838,3 +838,20 @@ let TEST_VALUE = self_update_and_lens();
     assert!(plain.2.is_none(), "{plain:?}");
     assert_eq!(plain, run(source, Some(j.bodies())));
 }
+
+/// The bcgen fixtures for typed effects, under the JIT: static and dynamic
+/// handlers, a stateful handler, a raise through `with`, rendering, and a
+/// handler fault.
+// r[verify lina.fx.mono] r[verify lina.fx.with-discharge]
+#[test]
+fn typed_effects_fixture_parity() {
+    for source in [
+        include_str!("../../../bcgen-test/fixtures/effects.lina"),
+        include_str!("../../../bcgen-test/fixtures/effects_fault.lina"),
+    ] {
+        let j = jit_bodies(source);
+        let plain = run(source, None);
+        assert!(plain.0.is_some() || plain.2.is_some(), "{plain:?}");
+        assert_eq!(plain, run(source, Some(j.bodies())));
+    }
+}

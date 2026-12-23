@@ -4032,7 +4032,7 @@ impl Solver {
     /// is instead. A phase after `hoist_callables`, when every pact is declared.
     fn resolve_pending_bounds(&mut self, _ast: &Ast) -> Result<()> {
         for (pid, bound) in std::mem::take(&mut self.pending_bounds) {
-            let ty = self.resolve_name(&bound, bound.location)?;
+            let ty = self.resolve_bound_name(&bound)?;
             let Some(base) = ty.as_single_pact() else {
                 return Err(NotAPact {
                     src: self.src(bound.location),
@@ -4174,7 +4174,7 @@ impl Solver {
             return Ok(());
         }
         for (pid, bound) in std::mem::take(&mut self.pending_pact_requires) {
-            let ty = self.resolve_name(&bound, bound.location)?;
+            let ty = self.resolve_bound_name(&bound)?;
             let Some(base) = ty.as_single_pact() else {
                 return Err(NotAPact {
                     src: self.src(bound.location),

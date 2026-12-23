@@ -3465,6 +3465,13 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
                 ty: ty.to_string(),
             })?,
         };
+        // a callee that `needs` pacts takes the handlers in scope: the
+        // resolved signature says which (r[impl lina.fx.with-discharge])
+        if let Some(rewritten) = crate::pact_fx::with_evidence(this, &fn_data, location, solver)? {
+            let result = rewritten.query(solver)?;
+            solver.rewrites.insert(id, rewritten);
+            return Ok(result);
+        }
         // r[impl lina.array.lift]
         if let Some(rewritten) = lane_tree(this,&fn_data.return_ty,id,location,solver)? {
             let result = rewritten.query(solver)?;

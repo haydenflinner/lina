@@ -9,9 +9,88 @@
 //! implementers, the same closed world `lina.fx.pact-call` infers through.
 
 use miette::Report;
-use shared::{Fx, Location};
+use parse::{Access, Argument, Call, Expr, ExprKind, Ident};
+use shared::{FnHeader, Fx, Location};
 
-use crate::{FxHashMap, Solver, components::DecId};
+use crate::{FxHashMap, Result, Solver, components::DecId};
+
+/// The prefix of every handler parameter the parser adds for a pact in
+/// `needs` (`parse::pact_fx::evidence`).
+const EVIDENCE: &str = "__fx_";
+
+/// A call to a fn or method whose `needs` names pacts, with its handlers
+/// left out: the same call with each missing handler appended by name, read
+/// from the handler local in scope (`__fx_Fs`).
+///
+/// The callee is the one resolution picked (a free fn of this file or of
+/// another one, or the method of the receiver's own type), so its own
+/// signature says which handlers it takes. `None` when the callee takes no
+/// handler or the call passes every one itself.
+// r[impl lina.fx.with-discharge] r[impl lina.fx.pact-effect]
+pub(crate) fn with_evidence(
+    call: &Call,
+    header: &FnHeader,
+    location: Location,
+    solver: &mut Solver,
+) -> Result<Option<Expr>> {
+    let missing: Vec<&str> = header
+        .parameters
+        .iter()
+        .filter_map(|p| p.name.as_deref())
+        .filter(|n| n.starts_with(EVIDENCE))
+        .filter(|n| {
+            !call
+                .arguments
+                .iter()
+                .any(|a| a.name.as_ref().is_some_and(|m| m.lexeme == *n))
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    // the handlers go after the plain parameters: a call that already
+    // fills a handler slot by position passes its handlers itself
+    let receiver = usize::from(
+        header.is_method && matches!(call.left.kind(), ExprKind::Access(Access::Dot { .. })),
+    );
+    let positional = call.arguments.iter().filter(|a| a.name.is_none()).count();
+    let plain = header.parameters.len() - missing.len();
+    if receiver + positional > plain {
+        return Ok(None);
+    }
+    let callee = match call.left.kind() {
+        ExprKind::Ident(id) => id.lexeme.clone(),
+        ExprKind::Access(Access::Dot { right, .. }) => right
+            .as_ident()
+            .map_or_else(|| right.to_string(), |i| i.lexeme.clone()),
+        ExprKind::Access(Access::DoubleColon { right, .. }) => right.lexeme.clone(),
+        _ => call.left.to_string(),
+    };
+    let mut arguments = call.arguments.clone();
+    for name in missing {
+        let handler = Ident::new(name, location);
+        if solver.ribs.resolve(&handler).is_none() {
+            return Err(crate::errors::PactNotInNeeds {
+                src: solver.src(location),
+                at: location.into(),
+                pact: name.trim_start_matches(EVIDENCE).to_string(),
+                callee,
+            }
+            .into());
+        }
+        arguments.push(Argument {
+            name: Some(Ident::new(name, location)),
+            value: Expr::new(ExprKind::Ident(handler), location),
+        });
+    }
+    Ok(Some(Expr::new(
+        ExprKind::Call(Call {
+            left: call.left.clone(),
+            arguments,
+        }),
+        location,
+    )))
+}
 
 /// One file's pact-effect declarations, as the grades walk found them.
 #[derive(Debug, Default)]

@@ -1,0 +1,9 @@
+// A handler that faults inside a specialized callee: every lane reports the
+// same fault and keeps the values logged before it.
+pact Store { fn get(self, k: int) -> int; }
+struct Mem { slots: [int] }
+impl Store for Mem { fn get(self, k: int) -> int { self.slots[k] } }
+fn read(k: int) -> int needs { Store } { Store::get(k) }
+let mem = Mem { slots: [4] }
+keep(with Store = mem { read(0) })
+let TEST_VALUE = with Store = mem { read(3) }

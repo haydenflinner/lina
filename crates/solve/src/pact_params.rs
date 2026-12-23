@@ -368,6 +368,22 @@ impl Solver {
         Ok(self.pact_instance(base, args))
     }
 
+    /// The type a bound's name reads: a plain name in scope, or a module
+    /// path the parser joined into one lexeme (`k::Clock`, `std::io::Fs`),
+    /// read as a path annotation so each segment resolves in its module.
+    // r[impl lina.fx.pact-effect]
+    pub(crate) fn resolve_bound_name(&mut self, name: &Ident) -> Result<Ty> {
+        if !name.lexeme.contains("::") {
+            return self.resolve_name(name, name.location);
+        }
+        let segments = name
+            .lexeme
+            .split("::")
+            .map(|part| Ident::new(part, name.location))
+            .collect();
+        Ty::from_annotation(Annotation::Path(segments), self)
+    }
+
     /// The pact a bound names, applied to its arguments, with `self_ty` as
     /// `Self`, and its associated-type pins (`Add<Out = T>`). `None` when the
     /// name does not resolve yet (the pact is declared later).
@@ -377,7 +393,7 @@ impl Solver {
         self_ty: &Ty,
     ) -> Result<Option<(PactId, Vec<(String, Ty)>)>> {
         let Some(base) = self
-            .resolve_name(bound, bound.location)
+            .resolve_bound_name(bound)
             .ok()
             .and_then(|t| t.as_single_pact())
         else {

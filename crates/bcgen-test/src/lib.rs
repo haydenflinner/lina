@@ -19,6 +19,12 @@ pub mod generated {
     pub mod mixed {
         include!(concat!(env!("OUT_DIR"), "/mixed.rs"));
     }
+    pub mod effects {
+        include!(concat!(env!("OUT_DIR"), "/effects.rs"));
+    }
+    pub mod effects_fault {
+        include!(concat!(env!("OUT_DIR"), "/effects_fault.rs"));
+    }
     pub mod pact_prim {
         include!(concat!(env!("OUT_DIR"), "/pact_prim.rs"));
     }

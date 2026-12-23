@@ -558,3 +558,59 @@ fn pact_vtable_dispatches_polymorphic_implementers_in_wasm() {
     let got = run_echoes(src);
     assert_eq!(&got[got.len() - 4..], &[9.0, 20.0, 6.0, 26.0], "{got:?}");
 }
+
+/// Typed pact effects in the wasm lane: the module is emitted from the IR
+/// after `specialize_with`, so a static `with` runs its specialized clones
+/// and a dynamic handler dispatches through the pact trampoline. Each echo
+/// must equal what the interpreter computes for the same expression.
+// r[verify lina.fx.mono]
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn typed_effects_match_the_interpreter() {
+    let kit = "pact Clock { fn now(self) -> float }\n\
+               struct Fixed { t: float }\n\
+               impl Clock for Fixed { fn now(self) -> float { self.t } }\n\
+               struct Wall { t: float }\n\
+               impl Clock for Wall { fn now(self) -> float { self.t * 2.0 } }\n\
+               fn stamp() -> float needs { Clock } { Clock::now() }\n\
+               fn twice() -> float needs { Clock } { stamp() + stamp() }\n\
+               fn via<C: Clock>(c: C) -> float { with Clock = c { twice() } }\n";
+    let exprs = [
+        "with Clock = (Fixed { t = 1.5 }) { twice() }",
+        "with Clock = (Wall { t = 1.5 }) { twice() }",
+        "via(Fixed { t = 0.25 })",
+        "via(Wall { t = 0.25 })",
+    ];
+    let echoed = format!("{kit}{}\n", exprs.join("\n"));
+    // the module holds each specialized clone as a body of its own
+    let (program, ir, _s) =
+        Vm::compile_parts_ir(&[("<t>", echoed.as_str())], lina::library::std).expect("compile");
+    let mono = ir.mono.clone().expect("specialize_with ran on the IR");
+    assert!(!mono.clones.is_empty() && mono.direct > 0, "{mono:?}");
+    let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0).expect("emit");
+    for (_, clone) in &mono.clones {
+        let index: u32 = (*clone).into();
+        assert!(
+            w.bodies.iter().any(|b| b.body == index as usize),
+            "clone {clone:?} did not emit: {:?}",
+            w.skipped
+        );
+    }
+    let got = run_echoes(&echoed);
+    let wasm = &got[got.len() - exprs.len()..];
+    let bound: String = exprs
+        .iter()
+        .enumerate()
+        .map(|(i, e)| format!("let v{i} = {e};\n"))
+        .collect();
+    let mut vm = Vm::compile(&format!("{kit}{bound}"), lina::library::std).expect("compile");
+    vm.run().expect("run");
+    let interpreted: Vec<f64> = (0..exprs.len())
+        .map(|i| match vm.resolve_name(&format!("v{i}")) {
+            Some(vm::Captured::Float(f)) => f,
+            other => panic!("v{i}: {other:?}"),
+        })
+        .collect();
+    assert_eq!(interpreted, vec![3.0, 6.0, 0.5, 1.0]);
+    assert_eq!(wasm, interpreted.as_slice(), "{got:?}");
+}

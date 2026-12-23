@@ -118,3 +118,34 @@ fn pact_dispatch_on_built_ins_parity() {
     assert!(matches!(interpreted.0, Some(Captured::Int(111100))), "{interpreted:?}");
     assert_eq!(interpreted, run(source, Some(generated::pact_prim::bodies())));
 }
+
+/// Typed pact effects: static handlers (specialized clones), a dynamic one
+/// (pact dispatch), a stateful handler, a raise through `with`, and a
+/// rendered value. The native lane must match the interpreter exactly.
+// r[verify lina.fx.mono] r[verify lina.fx.with-discharge]
+#[test]
+fn typed_effects_parity() {
+    let source = include_str!("../fixtures/effects.lina");
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(
+        plain.0,
+        Some(Captured::Str("23|6|19|-89|23|-1|7@3|[11, 12, -1]".into()))
+    );
+    assert_eq!(plain, run(source, Some(generated::effects::bodies())));
+}
+
+/// A handler that faults inside a specialized callee: the same fault and
+/// the same `keep` log in both lanes.
+// r[verify lina.fx.mono]
+#[test]
+fn typed_effects_fault_parity() {
+    let source = include_str!("../fixtures/effects_fault.lina");
+    let plain = run(source, None);
+    assert!(
+        plain.2.as_deref().is_some_and(|e| e.contains("index out of bounds")),
+        "{plain:?}"
+    );
+    assert_eq!(plain.1, vec![Captured::Int(4)]);
+    assert_eq!(plain, run(source, Some(generated::effects_fault::bodies())));
+}

@@ -29,6 +29,9 @@ pub struct Ir {
     /// and source slices. Other targets keep their original call ABI.
     pub structured_output: Option<(NativeId, HashMap<usize, std::sync::Arc<str>>)>,
     pub(crate) capture_values: HashMap<NodeId, Option<InstId>>,
+    /// What `specialize_with` did, once it has run on these bodies. A second
+    /// run reads it back and makes no new clones (r[impl lina.fx.mono]).
+    pub mono: Option<crate::MonoReport>,
     pub bodies: IdVec<BodyId, Body>,
     pub str_interner: StrInterner,
     pub item_bodies: HashMap<DecId, BodyId>,
@@ -121,6 +124,7 @@ impl Ir {
             hole_shapes: Vec::new(),
             structured_output: None,
             capture_values: HashMap::new(),
+            mono: None,
             closure_bodies: HashMap::new(),
             current_loc: Location::SYNTHETIC,
             stmt_depth: 0,

@@ -2113,6 +2113,23 @@ pub struct FnNeedsExceeded {
     pub missing: String,
 }
 
+/// A call to a fn or method whose `needs` names a pact, with no handler for
+/// that pact in scope at the call.
+// r[impl lina.fx.with-discharge]
+#[derive(Error, Debug, Diagnostic)]
+#[error("`{pact}` not in needs: `{callee}` needs a `{pact}` handler")]
+#[diagnostic(help(
+    "add `{pact}` to this fn's `needs {{ … }}`, or wrap the call in `with {pact} = … {{ … }}`"
+))]
+pub struct PactNotInNeeds {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("this call needs a `{pact}` handler")]
+    pub at: SourceSpan,
+    pub pact: String,
+    pub callee: String,
+}
+
 /// A spliced-in page has a fn that needs a pact its `use` did not grant.
 // r[impl lina.fx.grant-pact]
 #[derive(Error, Debug, Diagnostic)]

@@ -2720,10 +2720,15 @@ impl<'s> Parser<'s> {
     /// `with` an ordinary expression.
     // r[impl lina.fx.with]
     fn with_intro(&self) -> bool {
-        !self.meta_at(1).newline
-            && self.nth(1).is_ident()
-            && self.nth(2) == TokKind::Equal
-            && !self.meta_at(2).newline
+        if self.meta_at(1).newline || !self.nth(1).is_ident() {
+            return false;
+        }
+        // a pact may be a path: `with k::Clock = …`, `with std::io::Fs = …`
+        let mut k = 2;
+        while self.nth(k) == TokKind::DoubleColon && self.nth(k + 1).is_ident() {
+            k += 2;
+        }
+        self.nth(k) == TokKind::Equal && !self.meta_at(k).newline
     }
 
     /// `with rng = <spec> { … }` — installs the spec's state on the `rng`
@@ -2749,7 +2754,7 @@ impl<'s> Parser<'s> {
         // (r[impl lina.fx.with-discharge])
         let mut binds: Vec<(Ident, Expr)> = vec![];
         loop {
-            let name = self.require_ident();
+            let name = self.fx_path();
             self.expect(TokKind::Equal);
             // like a loop head: `{` after the spec opens the body, never a literal
             let spec = self.with_juxta(Juxta::Off, |p| p.struct_literals(false, Self::expr));
@@ -3504,7 +3509,16 @@ impl<'s> Parser<'s> {
     /// an argument for the pact's next type parameter (r[impl lina.pact.params]
     /// r[impl lina.pact.assoc-bound]).
     fn bound(&mut self) -> Bound {
-        let name = self.require_ident();
+        // a pact of a module: `T: k::Clock`, `T: std::io::Fs`. The name keeps
+        // its `::` segments in one lexeme; the solver resolves the path.
+        let mut name = self.require_ident();
+        while self.at(TokKind::DoubleColon) && self.nth(1).is_ident() {
+            self.advance();
+            let part = self.require_ident();
+            name.lexeme.push_str("::");
+            name.lexeme.push_str(&part.lexeme);
+            name.location.span.end = part.location.span.end;
+        }
         let mut bound = Bound::from(name);
         if self.eat(TokKind::Less) {
             let items = self.list(TokKind::Greater, TokKind::starts_annotation, |p| {

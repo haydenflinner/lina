@@ -61,15 +61,18 @@ fn an_undeclared_pact_call_is_refused_by_name() {
 
 // r[verify lina.fx.pact-effect]
 #[test]
-fn a_callee_needs_its_pact_in_the_caller() {
-    let errs = errors(&format!(
+fn a_call_to_a_needs_fn_is_left_for_the_solver() {
+    // the parser does not know which fn a call reaches (a local closure, a
+    // fn of another file, a method of one type among several): it leaves
+    // the call as written, and the solver adds the handlers by resolution
+    let (stmts, errs) = parse_to_strings(&format!(
         "{PACTS}fn load(p: str) -> str needs {{ Fs }} {{ Fs::read(p) }}
 fn run_it(p: str) -> str needs {{ Clock }} {{ load(p) }}"
     ));
-    assert!(
-        errs.iter().any(|e| e.contains("`Fs` not in needs")),
-        "{errs:?}"
-    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let run_it = stmts.last().unwrap();
+    assert!(run_it.contains("load(p)"), "{run_it}");
+    assert!(!run_it.contains("load(p, "), "{run_it}");
 }
 
 // r[verify lina.fx.with-discharge]
@@ -82,7 +85,7 @@ fn run_it(p: str) -> str needs {{ Clock }} {{ with Fs = mem() {{ load(p) }} }}"
     assert!(errs.is_empty(), "{errs:?}");
     let main = stmts.last().unwrap();
     assert!(main.contains("let __fx_Fs = mem()"), "{main}");
-    assert!(main.contains("load(p, __fx_Fs)"), "{main}");
+    assert!(main.contains("load(p)"), "{main}");
 }
 
 // r[verify lina.fx.with-discharge]
@@ -162,4 +165,31 @@ fn pact_calls_outside_effect_scopes_stay_plain() {
         stmts.last().unwrap().contains("Fs::read(x, y)"),
         "{stmts:?}"
     );
+}
+
+// r[verify lina.fx.pact-effect]
+#[test]
+fn a_pact_may_be_a_module_path() {
+    // `needs`, the hidden bound, `with` and the effect call all take a path;
+    // the handler binds the last segment
+    let (stmts, errs) = parse_to_strings(
+        "fn load(p: str) -> str needs { std::io::Fs } { std::io::Fs::read(p) }
+let _x = with k::Clock = fixed(1) { k::Clock::now() };",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let load = &stmts[stmts.len() - 2];
+    assert!(load.contains("__FxFs: std::io::Fs"), "{load}");
+    assert!(load.contains("__fx_Fs: __FxFs"), "{load}");
+    assert!(load.contains("__fx_Fs.read(p)"), "{load}");
+    let x = stmts.last().unwrap();
+    assert!(x.contains("let __fx_Clock = fixed(1)"), "{x}");
+    assert!(x.contains("__fx_Clock.now()"), "{x}");
+}
+
+// r[verify lina.generic.bound]
+#[test]
+fn a_bound_may_name_a_pact_of_a_module() {
+    let (stmts, errs) = parse_to_strings("fn f<C: k::Clock>(c: C) -> int { c.now() }");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(stmts.last().unwrap().contains("C: k::Clock"), "{stmts:?}");
 }

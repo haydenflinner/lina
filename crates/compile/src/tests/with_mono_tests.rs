@@ -75,3 +75,14 @@ let a = via(Fixed { t = 1 });
     assert!(report.clones.is_empty(), "{report:?}");
     assert_eq!(report.direct, 0, "{report:?}");
 }
+
+// r[verify lina.fx.mono]
+#[test]
+fn a_second_run_makes_no_new_clones() {
+    let mut ir = lowered(SRC);
+    let first = crate::specialize_with(&mut ir);
+    let bodies = ir.bodies.len();
+    let second = crate::specialize_with(&mut ir);
+    assert_eq!(second, first);
+    assert_eq!(ir.bodies.len(), bodies, "a second run cloned again");
+}

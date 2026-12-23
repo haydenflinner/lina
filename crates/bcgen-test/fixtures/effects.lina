@@ -1,0 +1,50 @@
+// Typed pact effects in every lane: a static handler (specialized to direct
+// calls), a dynamic one (pact dispatch), a handler with state that the
+// region mutates, a result through `with`, and a rendered value.
+pact Clock { fn now(self) -> int; }
+pact Store { fn put(self, k: int, v: int) -> int; fn get(self, k: int) -> int; }
+pact Show { fn show(self) -> str; }
+struct Fixed { t: int }
+impl Clock for Fixed { fn now(self) -> int { self.t } }
+struct Ticking { t: [int] }
+impl Clock for Ticking { fn now(self) -> int { self.t[0] = self.t[0] + 1; self.t[0] } }
+struct Mem { slots: [int] }
+impl Store for Mem {
+    fn put(self, k: int, v: int) -> int { self.slots[k] = v; v }
+    fn get(self, k: int) -> int { self.slots[k] }
+}
+struct Stamp { at: int, v: int }
+impl Show for Stamp { fn show(self) -> str { f"{self.v}@{self.at}" } }
+fn stamp() -> int needs { Clock } { Clock::now() }
+fn save(k: int, v: int) -> int needs { Store, Clock } { Store::put(k, v + Clock::now()) }
+fn checked(k: int) -> int! needs { Store } {
+    let v = Store::get(k);
+    if v < 0 { raise "negative" }
+    v
+}
+fn total(n: int) -> int! needs { Store } {
+    let s = 0;
+    for i in 0..n { s += checked(i)?; }
+    s
+}
+fn via<C: Clock>(c: C) -> int { with Clock = c { stamp() + stamp() } }
+fn label() -> str needs { Clock } { f"{Stamp { at: Clock::now(), v: 7 }}" }
+let mem = Mem { slots: [0, 0, 0] }
+let a = with Clock = (Fixed { t: 10 }), Store = mem { save(0, 1) + save(1, 2) }
+keep(a)
+let tick = Ticking { t: [0] }
+let b = with Clock = tick { stamp() + stamp() + stamp() }
+keep(b)
+keep(tick.t[0])
+let c = via(Fixed { t: 5 }) + via(tick)
+keep(c)
+mem.slots[2] = -1
+let d = with Store = mem { (checked(0) catch |_| -100) + (checked(2) catch |_| -100) }
+keep(d)
+let r = with Store = mem { total(2) catch |_| -1 }
+let q = with Store = mem { total(3) catch |_| -1 }
+keep(r)
+keep(q)
+let s = with Clock = (Fixed { t: 3 }) { label() }
+keep(s)
+let TEST_VALUE = f"{a}|{b}|{c}|{d}|{r}|{q}|{s}|{mem.slots}"

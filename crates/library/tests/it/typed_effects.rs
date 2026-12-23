@@ -143,3 +143,105 @@ fn fn_needs_bounds_built_in_bits() {
     assert!(e.contains("beyond its declared"), "{e}");
     let _ok = run(r#"fn loud() needs { io } { print("x") }"#);
 }
+
+/// The kit as a second file: its fns are parsed apart from the caller, so
+/// only the solver's resolution can tell a call takes handlers.
+fn run_files(files: &[(&str, &str)]) -> Vm {
+    let mut vm = Vm::compile_files(files, library::std).expect("typed effects compiled");
+    vm.run().expect("typed effects ran");
+    vm
+}
+
+fn refusal_files(files: &[(&str, &str)]) -> String {
+    match Vm::compile_files(files, library::std) {
+        Ok(_) => panic!("expected a compile refusal for {files:?}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+// r[verify lina.fx.with-discharge]
+#[test]
+fn a_needs_fn_of_another_file_takes_the_handler() {
+    let mut vm = run_files(&[
+        ("kit", KIT),
+        (
+            "main",
+            r#"
+fn twice() -> int needs { Clock } { stamp() + stamp() }
+let n = with Clock = (FixedClock { t = 20 }) { twice() + 2 };
+let mem = MemFs { files = {:} };
+let k = with Fs = mem, Clock = (FixedClock { t = 3 }) { save_note("x", "y") };
+"#,
+        ),
+    ]);
+    assert_eq!(get(&mut vm, "n"), Captured::Int(42));
+    assert_eq!(get(&mut vm, "k"), Captured::Int(4));
+    let e = refusal_files(&[("kit", KIT), ("main", "fn bad() -> int { stamp() }")]);
+    assert!(e.contains("`Clock` not in needs"), "{e}");
+}
+
+/// A module kit: `pub` items, read through `k::`.
+const MOD_KIT: &str = r#"module k;
+pub pact Clock { fn now(self) -> int }
+pub struct FixedClock { t: int }
+impl Clock for FixedClock { fn now(self) -> int { self.t } }
+pub fn stamp() -> int needs { Clock } { Clock::now() + 1 }
+"#;
+
+// r[verify lina.fx.pact-effect] r[verify lina.generic.bound]
+#[test]
+fn a_pact_of_a_module_by_its_path() {
+    let mut vm = run_files(&[
+        ("k", MOD_KIT),
+        (
+            "main",
+            r#"
+fn mine() -> int needs { k::Clock } { k::Clock::now() * 10 + k::stamp() }
+let a = with k::Clock = (k::FixedClock { t = 4 }) { mine() };
+fn bounded<C: k::Clock>(c: C) -> int { c.now() }
+let b = bounded(k::FixedClock { t = 7 });
+"#,
+        ),
+    ]);
+    assert_eq!(get(&mut vm, "a"), Captured::Int(45));
+    assert_eq!(get(&mut vm, "b"), Captured::Int(7));
+}
+
+// r[verify lina.fx.with-discharge]
+#[test]
+fn a_method_takes_handlers_by_its_own_type() {
+    // two types each have a method `m`; only `A.m` needs a `Clock`
+    let src = r#"
+struct A { x: int }
+impl A { fn m(self) -> int needs { Clock } { self.x + Clock::now() } }
+struct B { x: int }
+impl B { fn m(self) -> int { self.x * 10 } }
+let a = A { x = 1 };
+let b = B { x = 2 };
+let v = with Clock = (FixedClock { t = 100 }) { a.m() + b.m() };
+let w = b.m();
+"#;
+    let mut vm = run(src);
+    assert_eq!(get(&mut vm, "v"), Captured::Int(121));
+    assert_eq!(get(&mut vm, "w"), Captured::Int(20));
+    let e = refusal(&format!("{src}\nlet bad = a.m();"));
+    assert!(e.contains("`Clock` not in needs: `m`"), "{e}");
+}
+
+// r[verify lina.fx.with-discharge]
+#[test]
+fn a_local_of_a_needs_fn_name_takes_no_handler() {
+    // resolution picks the closure, so the call gets no handler argument
+    let mut vm = run(r#"
+let shadow = with Clock = (FixedClock { t = 1 }) {
+    let stamp = |x: int| x * 100;
+    stamp(2)
+};
+let ys = with Clock = (FixedClock { t = 5 }) { [1, 2].map(|i| i + stamp()) };
+"#);
+    assert_eq!(get(&mut vm, "shadow"), Captured::Int(200));
+    assert_eq!(
+        get(&mut vm, "ys"),
+        Captured::Array(vec![Captured::Int(6), Captured::Int(7)])
+    );
+}

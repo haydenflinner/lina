@@ -93,7 +93,14 @@ fn target(ir: &Ir, vtables: &[PactVtable], table: u32, adt: AdtId) -> Option<Bod
 }
 
 /// Runs the pass over every body of `ir`.
+///
+/// The pass runs once per `Ir`: the clones it made stay in `ir.bodies` and
+/// the calls already point at them, so a second compile of the same `Ir`
+/// gets the first report back and adds nothing.
 pub fn specialize_with(ir: &mut Ir) -> MonoReport {
+    if let Some(done) = &ir.mono {
+        return done.clone();
+    }
     let mut report = MonoReport::default();
     if !enabled() {
         return report;
@@ -173,6 +180,7 @@ pub fn specialize_with(ir: &mut Ir) -> MonoReport {
             body.instructions[iid] = inst;
         }
     }
+    ir.mono = Some(report.clone());
     report
 }
 

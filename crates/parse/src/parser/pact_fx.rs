@@ -10,20 +10,20 @@
 //! ```
 //!
 //! Inside the body, `Fs::read(p)` is an effect call: it reads
-//! `__fx_Fs.read(p)`. A call to a fn whose `needs` names pacts gets the
-//! handlers in scope appended as arguments. `with Fs = MemFs::new() { … }`
-//! binds `__fx_Fs` for its body, so it discharges `Fs` there. A pact with no
-//! handler in scope is a parse error that names it (`Net` not in needs):
-//! the check is lexical, so it needs no solve.
+//! `__fx_Fs.read(p)`. `with Fs = MemFs::new() { … }` binds `__fx_Fs` for its
+//! body, so it discharges `Fs` there. An effect call on a pact with no
+//! handler in scope is a parse error that names it (`Net` not in needs).
+//!
+//! A call to a fn or method whose `needs` names pacts is left as written.
+//! The solver resolves the callee first and then appends the handlers in
+//! scope (`solve::pact_fx::with_evidence`). Resolution, not a name table,
+//! picks the callee, so the call may reach a fn of another file, and two
+//! types may each have a method of one name with different `needs`.
 //!
 //! The handler parameter is generic, so a `with` that installs a concrete
 //! type hands each callee a value of that type. `compile::with_mono` then
 //! specializes the callee per handler type: `__fx_Fs.read(p)` becomes a
 //! direct call, with no pact dispatch.
-//!
-//! Callees are found by a token prescan, so a call may sit above the `fn`
-//! it calls. The prescan sees one source: a kit spliced in with `use
-//! "kit"` counts, a module parsed on its own does not.
 //!
 //! r[impl lina.fx.fn-needs] r[impl lina.fx.pact-effect] r[impl lina.fx.with-discharge]
 
@@ -42,6 +42,18 @@ pub fn evidence_ty(pact: &str) -> String {
 
 fn last_segment(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
+}
+
+/// `a::b::C` as one string when `expr` is a plain name or a `::` path of
+/// names.
+fn path_name(expr: &Expr) -> Option<String> {
+    match expr.kind() {
+        ExprKind::Ident(id) => Some(id.lexeme.clone()),
+        ExprKind::Access(Access::DoubleColon { left, right }) => {
+            Some(format!("{}::{}", path_name(left)?, right.lexeme))
+        }
+        _ => None,
+    }
 }
 
 /// Whether a name in `needs { … }`, `granting { … }` or `with … = …` is a
@@ -68,93 +80,35 @@ struct Frame {
     effectful: bool,
 }
 
-/// What the prescan found, and the handler scopes open at the cursor.
+/// The pacts this source declares, and the handler scopes open at the
+/// cursor. Which calls take handler arguments is not decided here: the
+/// solver adds them once it has resolved the callee (`solve::pact_fx`), so
+/// a call reaches the fn or method it names, in this file or another.
 #[derive(Debug, Clone, Default)]
 pub(super) struct PactFx {
     /// The `pact` names this source declares.
     pacts: std::collections::HashSet<String>,
-    /// Free `fn` name -> the pacts its `needs` names, in written order.
-    fns: HashMap<String, Vec<String>>,
-    /// Method name (a `fn` inside an `impl`) -> the pacts its `needs` names.
-    methods: HashMap<String, Vec<String>>,
     /// Open scopes, innermost last.
     frames: Vec<Frame>,
 }
 
 impl PactFx {
-    /// Reads every `pact` name and every `fn … needs { … }` signature in the
-    /// token list.
+    /// Reads every `pact` name in the token list.
     pub(super) fn scan(tokens: &[Tok<TokKind<'_>>]) -> Self {
         let mut out = Self::default();
-        // `<std::log>` (`log.lina`) is parsed separately from user files, so
-        // pre-seed `log_fallback`'s `needs { Log }` contract when this source
-        // mentions `log_fallback` (unless it defines its own without `needs`).
-        let mut saw_log_fallback = false;
-        let kind = |i: usize| tokens.get(i).map(|t| t.kind());
-        let mut depth: i32 = 0;
-        let mut impl_bodies: Vec<i32> = vec![];
-        let mut impl_head = false;
-        let mut defined_log_fallback = false;
-        for i in 0..tokens.len() {
-            match tokens[i].kind() {
-                TokKind::Ident("log_fallback") => {
-                    saw_log_fallback = true;
-                }
-                TokKind::Pact => {
-                    if let Some(TokKind::Ident(name)) = kind(i + 1) {
-                        out.pacts.insert(name.to_string());
-                    }
-                }
-                TokKind::Impl => impl_head = true,
-                TokKind::LeftBrace => {
-                    depth += 1;
-                    if impl_head {
-                        impl_bodies.push(depth);
-                        impl_head = false;
-                    }
-                }
-                TokKind::RightBrace => {
-                    if impl_bodies.last() == Some(&depth) {
-                        impl_bodies.pop();
-                    }
-                    depth -= 1;
-                }
-                TokKind::Fn => {
-                    if let Some(TokKind::Ident(name)) = kind(i + 1)
-                        && let Some(pacts) = sig_needs(tokens, i + 2)
-                    {
-                        let in_impl = impl_bodies.last() == Some(&depth);
-                        let table = if in_impl {
-                            &mut out.methods
-                        } else {
-                            &mut out.fns
-                        };
-                        if pacts.is_empty() {
-                            if !in_impl && name == "log_fallback" {
-                                defined_log_fallback = true;
-                                table.remove(name);
-                            }
-                        } else {
-                            if !in_impl && name == "log_fallback" {
-                                defined_log_fallback = true;
-                            }
-                            table.insert(name.to_string(), pacts);
-                        }
-                    }
-                }
-                _ => {}
+        for (i, tok) in tokens.iter().enumerate() {
+            if tok.kind() == TokKind::Pact
+                && let Some(TokKind::Ident(name)) = tokens.get(i + 1).map(|t| t.kind())
+            {
+                out.pacts.insert(name.to_string());
             }
-        }
-        if saw_log_fallback && !defined_log_fallback {
-            out.fns
-                .insert("log_fallback".to_string(), vec!["Log".to_string()]);
         }
         out
     }
 
-    /// No pact effect anywhere in the source: calls pass through untouched.
+    /// No effect scope is open: calls pass through untouched.
     fn idle(&self) -> bool {
-        self.fns.is_empty() && self.methods.is_empty() && !self.frames.iter().any(|f| f.effectful)
+        !self.frames.iter().any(|f| f.effectful)
     }
 
     pub(super) fn enter_fn(&mut self, pacts: Vec<String>, effectful: bool) {
@@ -199,106 +153,6 @@ impl PactFx {
     fn effectful(&self) -> bool {
         self.visible().any(|f| f.effectful)
     }
-}
-
-/// The pacts a `fn` signature's `needs { … }` names, reading from just past
-/// the name. `Some(vec![])` for a signature without pacts, `None` when the
-/// tokens are not a `fn` signature at all.
-fn sig_needs(tokens: &[Tok<TokKind<'_>>], mut j: usize) -> Option<Vec<String>> {
-    let kind = |i: usize| tokens.get(i).map(|t| t.kind());
-    if kind(j) == Some(TokKind::Less) {
-        let mut angle = 0i32;
-        loop {
-            match kind(j)? {
-                TokKind::Less => angle += 1,
-                TokKind::Greater => angle -= 1,
-                TokKind::DoubleRightCaret => angle -= 2,
-                TokKind::Eof => return None,
-                _ => {}
-            }
-            j += 1;
-            if angle <= 0 {
-                break;
-            }
-        }
-    }
-    if kind(j) != Some(TokKind::LeftParenthesis) {
-        return None;
-    }
-    let mut paren = 0i32;
-    loop {
-        match kind(j)? {
-            TokKind::LeftParenthesis => paren += 1,
-            TokKind::RightParenthesis => paren -= 1,
-            TokKind::Eof => return None,
-            _ => {}
-        }
-        j += 1;
-        if paren == 0 {
-            break;
-        }
-    }
-    // the tail up to the body: a return type, `where`/`ensures`, `needs`
-    let mut nest = 0i32;
-    let mut prev: Option<TokKind<'_>> = None;
-    loop {
-        let t = kind(j)?;
-        match t {
-            TokKind::Ident("needs") if nest == 0 && kind(j + 1) == Some(TokKind::LeftBrace) => {
-                return Some(needs_names(tokens, j + 2));
-            }
-            TokKind::LeftParenthesis | TokKind::LeftSquare => nest += 1,
-            TokKind::RightParenthesis | TokKind::RightSquare => nest -= 1,
-            // the body: the signature named no pacts
-            TokKind::LeftBrace if nest == 0 && prev != Some(TokKind::Arrow) => {
-                return Some(vec![]);
-            }
-            // a `{K: V}` map type in the return annotation
-            TokKind::LeftBrace => {
-                let mut brace = 0i32;
-                loop {
-                    match kind(j)? {
-                        TokKind::LeftBrace => brace += 1,
-                        TokKind::RightBrace => brace -= 1,
-                        TokKind::Eof => return None,
-                        _ => {}
-                    }
-                    if brace == 0 {
-                        break;
-                    }
-                    j += 1;
-                }
-            }
-            TokKind::SemiColon | TokKind::Eof => return None,
-            _ => {}
-        }
-        prev = Some(t);
-        j += 1;
-    }
-}
-
-/// The pact names in a `needs { … }` list, from just past its `{`.
-fn needs_names(tokens: &[Tok<TokKind<'_>>], mut j: usize) -> Vec<String> {
-    let mut out = vec![];
-    let mut cur = String::new();
-    while let Some(t) = tokens.get(j).map(|t| t.kind()) {
-        match t {
-            TokKind::Ident(s) => cur.push_str(s),
-            TokKind::DoubleColon => cur.push_str("::"),
-            TokKind::Comma | TokKind::RightBrace => {
-                let name = std::mem::take(&mut cur);
-                if is_pact_name(&name) {
-                    out.push(name);
-                }
-                if t == TokKind::RightBrace {
-                    break;
-                }
-            }
-            _ => break,
-        }
-        j += 1;
-    }
-    out
 }
 
 impl Parser<'_> {
@@ -406,108 +260,48 @@ impl Parser<'_> {
         self.pact_fx.leave();
     }
 
-    /// The handler argument for `pact`, or an error naming the pact when no
-    /// handler is in scope.
-    fn evidence_arg(&mut self, pact: &str, at: Location, callee: &str) -> Argument {
-        if !self.pact_fx.in_scope(pact) {
-            self.error(Misdirection {
-                src: self.src(),
-                at: at.into(),
-                msg: format!("`{pact}` not in needs: `{callee}` needs a `{pact}` handler"),
-                label: format!(
-                    "add `{pact}` to this fn's `needs {{ … }}`, or wrap the call in `with {pact} = … {{ … }}`"
-                ),
-            });
-        }
-        Argument {
-            name: None,
-            value: Expr::new(ExprKind::Ident(Ident::new(evidence(pact), at)), at),
-        }
-    }
-
-    /// Rewrites one call for pact effects: a call to a fn or method whose
-    /// `needs` names pacts gets their handlers appended, and `P::m(…)` on a
-    /// pact `P` inside an effect scope calls the `P` handler.
+    /// Rewrites `P::m(…)` on a pact `P` inside an effect scope to a call on
+    /// the `P` handler. `P` may be a path (`k::Clock::now()`, `std::io::Fs::read(p)`):
+    /// the handler binds the last segment. Calls to fns and methods that
+    /// `needs` pacts are left as written; the solver adds their handlers.
     // r[impl lina.fx.with-discharge]
-    pub(super) fn pact_fx_call(
-        &mut self,
-        left: Expr,
-        mut args: Vec<Argument>,
-    ) -> (Expr, Vec<Argument>) {
+    pub(super) fn pact_fx_call(&mut self, left: Expr, args: Vec<Argument>) -> (Expr, Vec<Argument>) {
         if self.pact_fx.idle() {
             return (left, args);
         }
         let at = left.location();
-        enum Shape {
-            Free(String),
-            Method(String),
-            Effect(String, Ident),
-            Other,
-        }
-        let shape = match left.kind() {
-            ExprKind::Ident(id) => Shape::Free(id.lexeme.clone()),
-            ExprKind::Access(Access::Dot { right, .. }) => match right.as_ident() {
-                Some(m) => Shape::Method(m.lexeme.clone()),
-                None => Shape::Other,
-            },
-            ExprKind::Access(Access::DoubleColon { left: head, right }) => match head.as_ident() {
-                Some(p)
-                    if (self.pact_fx.pacts.contains(&p.lexeme)
-                        || self.pact_fx.in_scope(&p.lexeme))
-                        && self.pact_fx.effectful() =>
-                {
-                    Shape::Effect(p.lexeme.clone(), right.clone())
-                }
-                _ => Shape::Other,
-            },
-            _ => Shape::Other,
+        let ExprKind::Access(Access::DoubleColon { left: head, right }) = left.kind() else {
+            return (left, args);
         };
-        match shape {
-            Shape::Free(name) => {
-                if let Some(needs) = self.pact_fx.fns.get(&name).cloned() {
-                    for pact in needs {
-                        let arg = self.evidence_arg(&pact, at, &name);
-                        args.push(arg);
-                    }
-                }
-                (left, args)
-            }
-            Shape::Method(name) => {
-                if let Some(needs) = self.pact_fx.methods.get(&name).cloned() {
-                    for pact in needs {
-                        let arg = self.evidence_arg(&pact, at, &name);
-                        args.push(arg);
-                    }
-                }
-                (left, args)
-            }
-            Shape::Effect(pact, method) => {
-                if !self.pact_fx.in_scope(&pact) {
-                    self.error(Misdirection {
-                        src: self.src(),
-                        at: at.into(),
-                        msg: format!("`{pact}` not in needs"),
-                        label: format!(
-                            "this fn may call `{pact}` only after naming it in `needs {{ … }}` or inside `with {pact} = … {{ … }}`"
-                        ),
-                    });
-                    return (left, args);
-                }
-                let handler = Expr::new(ExprKind::Ident(Ident::new(evidence(&pact), at)), at);
-                let right = Expr::new(ExprKind::Ident(method), at);
-                let callee = Expr::new(
-                    Access::Dot {
-                        left: handler,
-                        right,
-                        kind: AccessKind::Direct,
-                    }
-                    .into(),
-                    at,
-                );
-                (callee, args)
-            }
-            Shape::Other => (left, args),
+        let Some(pact) = path_name(head) else {
+            return (left, args);
+        };
+        let declared = self.pact_fx.pacts.contains(&pact) || self.pact_fx.pacts.contains(last_segment(&pact));
+        if !(is_pact_name(&pact) && (declared || self.pact_fx.in_scope(&pact)) && self.pact_fx.effectful()) {
+            return (left, args);
         }
+        if !self.pact_fx.in_scope(&pact) {
+            self.error(Misdirection {
+                src: self.src(),
+                at: at.into(),
+                msg: format!("`{pact}` not in needs"),
+                label: format!(
+                    "this fn may call `{pact}` only after naming it in `needs {{ … }}` or inside `with {pact} = … {{ … }}`"
+                ),
+            });
+            return (left, args);
+        }
+        let handler = Expr::new(ExprKind::Ident(Ident::new(evidence(&pact), at)), at);
+        let callee = Expr::new(
+            Access::Dot {
+                left: handler,
+                right: Expr::new(ExprKind::Ident(right.clone()), at),
+                kind: AccessKind::Direct,
+            }
+            .into(),
+            at,
+        );
+        (callee, args)
     }
 
     /// `{ let __fx_P = handler; body }`: a pact binding of a `with` region.
