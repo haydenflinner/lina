@@ -787,6 +787,22 @@ fn w_rib(w: &mut Writer, rib: &Rib) {
         },
     );
     w_fxhashmap(w, &rib.script_at, |w, k| w.str(k), |w, &l| w.location(l));
+    w_fxhashmap(
+        w,
+        &rib.import_at,
+        |w, k| w.str(k),
+        |w, vs| {
+            w.slice(vs, |w, (origin, d)| {
+                w.opt(origin.as_ref(), |w, o| {
+                    w.u64(o.file as u64);
+                    w.str(&o.region);
+                    w.u64(o.order.0 as u64);
+                    w.u64(o.order.1 as u64);
+                });
+                w_dec(w, *d);
+            })
+        },
+    );
 }
 
 fn r_rib(r: &mut Reader<'_>) -> CodecResult<Rib> {
@@ -807,10 +823,28 @@ fn r_rib(r: &mut Reader<'_>) -> CodecResult<Rib> {
         |r| r.vec(|r| Ok((r.location()?, r_dec(r)?))),
     )?;
     let script_at = r_fxhashmap(r, |r| r.string(), |r| r.location())?;
+    let import_at = r_fxhashmap(
+        r,
+        |r| r.string(),
+        |r| {
+            r.vec(|r| {
+                let origin = r.opt(|r| {
+                    Ok(crate::components::Origin {
+                        file: r.u64()? as shared::FileId,
+                        region: r.string()?,
+                        order: (r.u64()? as usize, r.u64()? as usize),
+                    })
+                })?;
+                let d = r_dec(r)?;
+                Ok((origin, d))
+            })
+        },
+    )?;
     Ok(Rib {
         table,
         history,
         script_at,
+        import_at,
         kind,
     })
 }

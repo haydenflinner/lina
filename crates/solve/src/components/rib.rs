@@ -311,12 +311,36 @@ pub(crate) mod regions {
 
     thread_local! {
         static NAMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Each program file's place in the load order, from 1.
+        static ORDER: RefCell<FxHashMap<shared::FileId, usize>> = RefCell::default();
+    }
+
+    /// Where the module of `at` comes in the program: its file's place in
+    /// the load order (`0` for a file outside the program, std and the
+    /// prelude), then the start of its `//# page:` region.
+    pub(crate) fn order(at: Location) -> (usize, usize) {
+        let file = ORDER.with(|o| o.borrow().get(&at.file_id()).copied().unwrap_or(0));
+        let start = at.span().start();
+        let region = REGIONS.with(|r| {
+            r.borrow()
+                .get(&at.file_id())
+                .and_then(|marks| marks.iter().rev().find(|(s, _)| *s <= start).map(|(s, _)| *s))
+                .unwrap_or(0)
+        });
+        (file, region)
     }
 
     /// Installs the regions of the program's files.
     pub(crate) fn install(files: Vec<(shared::FileId, Vec<(usize, String)>)>) {
         let named = files.iter().any(|(_, m)| m.iter().any(|(_, n)| !n.is_empty()));
         NAMED.with(|n| n.set(named));
+        ORDER.with(|o| {
+            let mut o = o.borrow_mut();
+            o.clear();
+            for (i, (file, _)) in files.iter().enumerate() {
+                o.entry(*file).or_insert(i + 1);
+            }
+        });
         REGIONS.with(|r| {
             let mut r = r.borrow_mut();
             r.clear();
@@ -380,7 +404,41 @@ pub(crate) struct Rib {
     pub(crate) history: FxHashMap<String, Vec<(Location, DecId)>>,
     /// A script rib's bindings: where the latest of each name was declared.
     pub(crate) script_at: FxHashMap<String, Location>,
+    /// An import rib's bindings by the module (file and `//# page:` region)
+    /// of the `use` that wrote each one. A kit never sees a `use` of a
+    /// module that includes it: a page's `use std::bytes;` does not make
+    /// `bytes` a module inside its kits. A binding with no place in a file
+    /// (the prelude's) is seen everywhere.
+    pub(crate) import_at: FxHashMap<String, Vec<(Option<Origin>, DecId)>>,
     pub(crate) kind: RibKind,
+}
+
+/// The module a name is written in, for import scoping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub(crate) file: shared::FileId,
+    pub(crate) region: String,
+    /// Where the module comes in the program: a file's place in the load
+    /// order (dependencies first), then its region's start in the file (a
+    /// splice puts each kit before the page's own text).
+    pub(crate) order: (usize, usize),
+}
+
+/// `None` for a synthetic name, which has no place.
+fn import_origin(at: Location) -> Option<Origin> {
+    (!at.span().is_synthetic()).then(|| Origin {
+        file: at.file_id(),
+        region: regions::of(at),
+        order: regions::order(at),
+    })
+}
+
+/// Whether a `use` written in module `from` binds in module `here`: in
+/// its own module, and in a module that includes it (`use "kit";` is a
+/// flat splice: the kit's items and imports join the includer), never in
+/// a module loaded before it. r[impl lina.use.local]
+fn import_reaches(from: &Origin, here: &Origin) -> bool {
+    (from.file == here.file && from.region == here.region) || from.order < here.order
 }
 
 impl Rib {
@@ -389,6 +447,7 @@ impl Rib {
             table: FxHashMap::default(),
             history: FxHashMap::default(),
             script_at: FxHashMap::default(),
+            import_at: FxHashMap::default(),
             kind,
         }
     }
@@ -403,7 +462,33 @@ impl Rib {
         if matches!(self.kind, RibKind::Script) {
             self.script_at.insert(ident.lexeme.clone(), ident.location);
         }
+        if matches!(self.kind, RibKind::Import) {
+            let origin = import_origin(ident.location);
+            let at = self.import_at.entry(ident.lexeme.clone()).or_default();
+            match at.iter_mut().find(|(o, _)| *o == origin) {
+                Some(entry) => entry.1 = dec_id,
+                None => at.push((origin, dec_id)),
+            }
+        }
         self.table.insert(ident.lexeme, dec_id);
+    }
+
+    /// An import rib's binding of `ident` as the module it is written in
+    /// sees it: the binding its own `use` wrote, or one with no place.
+    /// r[impl lina.use.local]
+    fn import_get(&self, ident: &Ident) -> Option<DecId> {
+        let at = self.import_at.get(&ident.lexeme)?;
+        let here = import_origin(ident.location);
+        if here.is_none() {
+            return self.table.get(&ident.lexeme).copied();
+        }
+        let here = here.unwrap();
+        let own = |o: &Option<Origin>| o.as_ref().is_some_and(|o| o.file == here.file && o.region == here.region);
+        at.iter()
+            .find(|(o, _)| own(o))
+            .or_else(|| at.iter().rev().find(|(o, _)| o.as_ref().is_some_and(|o| import_reaches(o, &here))))
+            .or_else(|| at.iter().find(|(o, _)| o.is_none()))
+            .map(|(_, dec)| *dec)
     }
 
     /// The latest declaration at or before `at` among `decls`, else the latest.
@@ -450,6 +535,9 @@ impl Rib {
     }
 
     pub(crate) fn get(&self, ident: &Ident) -> Option<DecId> {
+        if matches!(self.kind, RibKind::Import) {
+            return self.import_get(ident);
+        }
         // `kit_a::rect`: a region-qualified name reaches that region's item
         // r[impl lina.region.qualified]
         if matches!(self.kind, RibKind::Module(_))

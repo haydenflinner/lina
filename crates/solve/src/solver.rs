@@ -2347,8 +2347,11 @@ impl Solver {
         } else {
             self.ribs.current_mut()
         };
+        // each binding carries the `use`'s place, so it stays local to the
+        // module that wrote it (r[impl lina.use.local])
+        let at = item.location();
         for (name, dec) in bindings {
-            rib.insert(Ident::synthetic(name), dec);
+            rib.insert(Ident::new(name, at), dec);
         }
         Ok(())
     }
@@ -5305,7 +5308,10 @@ impl Solver {
         let DecKind::Adt(adt) = self.decs[dec].kind else {
             return None;
         };
-        (!self.adts[adt].flags.contains(AdtFlags::IS_ENUM)).then_some(adt)
+        // a module is no type to test against: `Artifact { bytes }` binds
+        // `bytes` though `use std::bytes;` is in scope
+        let flags = self.adts[adt].flags;
+        (!flags.contains(AdtFlags::IS_ENUM) && !flags.contains(AdtFlags::IS_MODULE)).then_some(adt)
     }
 
     fn solve_bare_type_pat(&mut self, pat: &Pat, adt: AdtId, ty: Ty, dynamic: bool) -> Result<()> {

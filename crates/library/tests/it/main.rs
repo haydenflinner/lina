@@ -60,6 +60,7 @@ mod macros;
 mod math;
 mod mem_budget;
 mod meta;
+mod module_scope;
 mod multi_dispatch;
 mod numbers;
 mod operators;
