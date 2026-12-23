@@ -176,30 +176,22 @@ mod net {
         assert_eq!(out, "true");
     }
 
+    use crate::port_handoff::{handoff, handoff_plan, listen_and_name, name_port, Step};
+
     // r[verify lina.std.http-listen]
     #[test]
     fn listen_accept_reply_answers_a_request() {
-        use std::io::{Read, Write};
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let client = thread::spawn(move || {
-            for _ in 0..100 {
-                if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                    s.write_all(b"POST /echo%20me?x=1 HTTP/1.1\r\nHost: x\r\nX-Tag: t1\r\nContent-Length: 2\r\n\r\nhi").unwrap();
-                    let mut out = String::new();
-                    s.read_to_string(&mut out).unwrap();
-                    return out;
-                }
-                thread::sleep(std::time::Duration::from_millis(50));
-            }
-            String::new()
-        });
+        let h = handoff(vec![b"POST /echo%20me?x=1 HTTP/1.1\r\nHost: x\r\nX-Tag: t1\r\nContent-Length: 2\r\n\r\nhi".to_vec()]);
+        let serve = listen_and_name(&h.url, None);
         let src = format!(
             r#"{{
                 use std::http;
-                let l = http::listen({port})!;
+                {serve}
                 let idle = http::listen()!;
                 let none = http::accept(idle, 1);
                 http::unlisten(idle)!;
+                let clash = "";
+                http::listen(l.port) absolve |e| {{ clash = f"{{e}}"; l }};
                 let raised = false;
                 let got = http::accept(l, 10000);
                 let ok = match got {{
@@ -213,110 +205,119 @@ mod net {
                 }};
                 http::unlisten(l)!;
                 http::unlisten(l)!;
-                ok && raised && none == null && l.port == {port} && idle.port != l.port
+                ok && raised && none == null && idle.port != l.port
+                    && l.url == f"http://127.0.0.1:{{l.port}}" && clash.contains(f":{{l.port}}")
             }}"#
         );
         let out = crate::test_runner::render("", &src);
-        let reply = client.join().unwrap();
+        let reply = String::from_utf8(h.replies().unwrap().remove(0)).unwrap();
         assert_eq!(out, "true");
         assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
         assert!(reply.ends_with("got hi"), "{reply}");
     }
 
-    /// Sends `raw` to `127.0.0.1:port` once the port takes connections and returns everything
-    /// the server writes back before it closes.
-    fn raw_exchange(port: u16, raw: &'static [u8]) -> thread::JoinHandle<Vec<u8>> {
-        use std::io::{Read, Write};
-        thread::spawn(move || {
-            for _ in 0..200 {
-                if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                    s.write_all(raw).unwrap();
-                    let mut out = Vec::new();
-                    s.read_to_end(&mut out).unwrap();
-                    return out;
-                }
-                thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Vec::new()
-        })
-    }
-
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    // r[verify lina.std.http-listen]
+    #[test]
+    fn listen_binds_the_port_it_is_given() {
+        // The test holds this port for the whole run, so the bind must fail
+        // on exactly it. The script fails before it names a port, and the
+        // helper then reports that no handoff came.
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let h = handoff(vec![b"GET / HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()]);
+        let named = name_port(&h.url, "l");
+        let src = format!(
+            r#"{{
+                use std::http;
+                let l = http::listen({port})!;
+                {named}
+                true
+            }}"#
+        );
+        let err = format!("{:?}", crate::test_runner::try_execute(&src).unwrap_err());
+        assert!(err.contains(&format!("bind 127.0.0.1:{port}")), "{err}");
+        let report = h.cancel().unwrap_err();
+        assert!(report.starts_with("no handoff"), "{report}");
+        drop(held);
     }
 
     // r[verify lina.std.http-listen]
     #[test]
     fn reply_sends_custom_headers_and_a_binary_body() {
-        let port = free_port();
-        let preflight = raw_exchange(port, b"OPTIONS /wake HTTP/1.1\r\nHost: x\r\nOrigin: https://vannevar.tech\r\n\r\n");
+        let h = handoff(vec![b"OPTIONS /wake HTTP/1.1\r\nHost: x\r\nOrigin: https://vannevar.tech\r\n\r\n".to_vec()]);
+        let serve = listen_and_name(&h.url, Some("0.0.0.0"));
         let src = format!(
             r#"{{
                 use std::http;
-                use std::bytes;
-                let l = http::listen({port}, "0.0.0.0")!;
+                {serve}
                 let q = http::accept(l, 10000)!;
                 http::reply(q, 204, "", null, ["Access-Control-Allow-Origin: *", "Access-Control-Allow-Methods: GET, POST, OPTIONS"])!;
                 http::unlisten(l)!;
                 let m = http::listen()!;
                 http::unlisten(m)!;
                 q.method == "OPTIONS" && q.headers["origin"]! == "https://vannevar.tech"
-                    && l.url == "http://127.0.0.1:{port}" && m.url.starts_with("http://127.0.0.1:")
+                    && l.url == f"http://127.0.0.1:{{l.port}}" && m.url.starts_with("http://127.0.0.1:")
             }}"#
         );
         assert_eq!(crate::test_runner::render("", &src), "true");
-        let out = String::from_utf8(preflight.join().unwrap()).unwrap();
+        let out = String::from_utf8(h.replies().unwrap().remove(0)).unwrap();
         assert!(out.starts_with("HTTP/1.1 204 No Content\r\n"), "{out}");
         assert!(out.contains("\r\nAccess-Control-Allow-Origin: *\r\n"), "{out}");
         assert!(out.contains("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"), "{out}");
         assert!(!out.contains("Content-Length"), "a 204 has no length: {out}");
 
-        let port = free_port();
-        // Either request may arrive first: the script answers both the same way.
-        let jpeg = raw_exchange(port, b"GET /latest.jpg HTTP/1.1\r\nHost: x\r\n\r\n");
-        let head = raw_exchange(port, b"HEAD /latest.jpg HTTP/1.1\r\nHost: x\r\n\r\n");
-        let src = format!(
-            r#"{{
-                use std::http;
-                use std::bytes;
-                let l = http::listen({port})!;
-                let frame = bytes::from_list([255, 216, 0, 1, 2, 255, 217])!;
-                let methods: [str] = [];
-                let raised = 0;
-                for _ in 0..2 {{
-                    let q = http::accept(l, 10000)!;
-                    methods.push(q.method);
-                    http::reply(q, 200, frame, "image/jpeg", ["Cache-Control: max-age=5", "X-Frame-Seq: 42"])!;
-                    http::reply(q, 200, "again") absolve |_| {{ raised += 1; }};
-                }}
-                http::unlisten(l)!;
-                raised == 2 && methods.sorted() == ["GET", "HEAD"]
-            }}"#
-        );
-        assert_eq!(crate::test_runner::render("", &src), "true");
-        let out = jpeg.join().unwrap();
-        let split = out.windows(4).position(|w| w == b"\r\n\r\n").expect("header end") + 4;
-        let headers = String::from_utf8_lossy(&out[..split]).to_string();
-        assert!(headers.contains("Content-Type: image/jpeg\r\n"), "{headers}");
-        assert!(headers.contains("Content-Length: 7\r\n"), "{headers}");
-        assert!(headers.contains("Cache-Control: max-age=5\r\n"), "{headers}");
-        assert!(!headers.contains("no-store"), "the given Cache-Control replaces the default: {headers}");
-        assert!(headers.contains("X-Frame-Seq: 42\r\n"), "{headers}");
-        assert_eq!(&out[split..], &[255u8, 216, 0, 1, 2, 255, 217]);
-        let out = head.join().unwrap();
-        let text = String::from_utf8_lossy(&out).to_string();
-        assert!(text.contains("Content-Length: 7\r\n"), "{text}");
-        assert!(text.ends_with("\r\n\r\n"), "HEAD gets no body: {text:?}");
+        // Both orders, each forced: the second request goes out only after
+        // the script closed its reply to the first.
+        for (first, methods) in [(0, r#"["GET", "HEAD"]"#), (1, r#"["HEAD", "GET"]"#)] {
+            let other = 1 - first;
+            let h = handoff_plan(
+                vec![b"GET /latest.jpg HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(), b"HEAD /latest.jpg HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()],
+                vec![Step::Send(first), Step::Answer, Step::Read(first), Step::Send(other), Step::Read(other)],
+            );
+            let serve = listen_and_name(&h.url, None);
+            let src = format!(
+                r#"{{
+                    use std::http;
+                    use std::bytes;
+                    {serve}
+                    let frame = bytes::from_list([255, 216, 0, 1, 2, 255, 217])!;
+                    let methods: [str] = [];
+                    let raised = 0;
+                    for _ in 0..2 {{
+                        let q = http::accept(l, 10000)!;
+                        methods.push(q.method);
+                        http::reply(q, 200, frame, "image/jpeg", ["Cache-Control: max-age=5", "X-Frame-Seq: 42"])!;
+                        http::reply(q, 200, "again") absolve |_| {{ raised += 1; }};
+                    }}
+                    http::unlisten(l)!;
+                    raised == 2 && methods == {methods}
+                }}"#
+            );
+            assert_eq!(crate::test_runner::render("", &src), "true", "first request {first}");
+            let mut replies = h.replies().unwrap();
+            let out = replies.remove(0);
+            let split = out.windows(4).position(|w| w == b"\r\n\r\n").expect("header end") + 4;
+            let headers = String::from_utf8_lossy(&out[..split]).to_string();
+            assert!(headers.contains("Content-Type: image/jpeg\r\n"), "{headers}");
+            assert!(headers.contains("Content-Length: 7\r\n"), "{headers}");
+            assert!(headers.contains("Cache-Control: max-age=5\r\n"), "{headers}");
+            assert!(!headers.contains("no-store"), "the given Cache-Control replaces the default: {headers}");
+            assert!(headers.contains("X-Frame-Seq: 42\r\n"), "{headers}");
+            assert_eq!(&out[split..], &[255u8, 216, 0, 1, 2, 255, 217]);
+            let text = String::from_utf8_lossy(&replies.remove(0)).to_string();
+            assert!(text.contains("Content-Length: 7\r\n"), "{text}");
+            assert!(text.ends_with("\r\n\r\n"), "HEAD gets no body: {text:?}");
+        }
     }
 
     #[test]
     fn reply_refuses_a_malformed_header() {
-        let port = free_port();
-        let client = raw_exchange(port, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        let h = handoff(vec![b"GET / HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()]);
+        let serve = listen_and_name(&h.url, None);
         let src = format!(
             r#"{{
                 use std::http;
-                let l = http::listen({port})!;
+                {serve}
                 let q = http::accept(l, 10000)!;
                 let msg = "";
                 http::reply(q, 200, "x", null, ["no colon here"]) absolve |e| {{ msg = f"{{e}}"; }};
@@ -328,20 +329,20 @@ mod net {
             }}"#
         );
         assert_eq!(crate::test_runner::render("", &src), "true");
-        let out = String::from_utf8(client.join().unwrap()).unwrap();
+        let out = String::from_utf8(h.replies().unwrap().remove(0)).unwrap();
         assert!(out.ends_with("\r\n\r\nok"), "{out}");
     }
 
     // r[verify lina.std.http-stream]
     #[test]
     fn stream_sends_server_sent_events_until_finish() {
-        let port = free_port();
-        let client = raw_exchange(port, b"GET /events HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n\r\n");
+        let h = handoff(vec![b"GET /events HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n\r\n".to_vec()]);
+        let serve = listen_and_name(&h.url, None);
         let src = format!(
             r#"{{
                 use std::http;
                 use std::bytes;
-                let l = http::listen({port})!;
+                {serve}
                 let q = http::accept(l, 10000)!;
                 http::stream(q, 200, null, ["X-Relay: glasses"])!;
                 let a = http::send(q, ": glasses relay\n\n");
@@ -357,7 +358,7 @@ mod net {
             }}"#
         );
         assert_eq!(crate::test_runner::render("", &src), "true");
-        let out = String::from_utf8(client.join().unwrap()).unwrap();
+        let out = String::from_utf8(h.replies().unwrap().remove(0)).unwrap();
         assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
         assert!(out.contains("Content-Type: text/event-stream\r\n"), "{out}");
         assert!(out.contains("X-Relay: glasses\r\n"), "{out}");
@@ -367,25 +368,17 @@ mod net {
 
     #[test]
     fn send_reports_a_client_that_went_away() {
-        use std::io::{Read, Write};
-        let port = free_port();
-        // The client reads the head and hangs up at once.
-        let client = thread::spawn(move || {
-            for _ in 0..200 {
-                if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                    s.write_all(b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-                    let mut buf = [0u8; 64];
-                    let _ = s.read(&mut buf);
-                    return;
-                }
-                thread::sleep(std::time::Duration::from_millis(25));
-            }
-        });
+        // The client reads the start of the head and hangs up at once.
+        let h = handoff_plan(
+            vec![b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()],
+            vec![Step::Send(0), Step::Answer, Step::Hangup(0)],
+        );
+        let serve = listen_and_name(&h.url, None);
         let src = format!(
             r#"{{
                 use std::http;
                 use std::time;
-                let l = http::listen({port})!;
+                {serve}
                 let q = http::accept(l, 10000)!;
                 http::stream(q, 200)!;
                 let pad = "data: " + "x".repeat(65536) + "\n\n";
@@ -401,7 +394,8 @@ mod net {
             }}"#
         );
         assert_eq!(crate::test_runner::render("", &src), "true");
-        client.join().unwrap();
+        let head = String::from_utf8(h.replies().unwrap().remove(0)).unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     }
 
     // r[verify lina.std.serve-dir]
