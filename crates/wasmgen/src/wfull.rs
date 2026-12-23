@@ -336,6 +336,8 @@ pub fn emit_waffle_ir(
     let false_obj = put_str(&mut off, "false");
     let obj_obj = put_str(&mut off, "<obj>");
     let null_obj = put_str(&mut off, "null");
+    let point_zero_obj = put_str(&mut off, ".0");
+    let neg_zero_obj = put_str(&mut off, "-0.0");
     let mut str_ids: Vec<u32> = str_objs.keys().copied().collect();
     str_ids.sort_unstable();
     for id in str_ids {
@@ -393,6 +395,8 @@ pub fn emit_waffle_ir(
         false_obj,
         obj_obj,
         null_obj,
+        point_zero_obj,
+        neg_zero_obj,
         call_scratch,
         i64_scratch,
         adt_nf,
@@ -508,12 +512,14 @@ pub fn emit_waffle_ir(
             mutable,
         });
     }
-    // the raise record: payload bits, then class (crate::RAISED_*)
+    // the raise record: payload bits, class (crate::RAISED_*), and how
+    // many callers on the stack catch a raise
     let raised = Raised {
         val: Global::new(module.globals.len()),
         kind: Global::new(module.globals.len() + 1),
+        catching: Global::new(module.globals.len() + 2),
     };
-    for ty in [WTy::I64, WTy::I32] {
+    for ty in [WTy::I64, WTy::I32, WTy::I32] {
         module.globals.push(GlobalData { ty, value: Some(0), mutable: true });
     }
 
@@ -881,6 +887,7 @@ pub fn emit_waffle_ir(
         ("__dcov", g_dcov),
         ("__raised", raised.val),
         ("__raised_k", raised.kind),
+        ("__catching", raised.catching),
     ] {
         module.exports.push(Export {
             name: name.into(),
@@ -961,6 +968,11 @@ struct WFx<'a> {
     ctx: &'a Statics,
     hp_g: Global,
     raised: Raised,
+    /// calls whose result a raise check reads (is_raised, unwrap_raised,
+    /// unwrap): each takes the callee's raise into `raise_snap`
+    raise_checked: HashSet<u32>,
+    /// call -> (class, payload) of the raise it returned, or class 0
+    raise_snap: HashMap<u32, (Value, Value)>,
     region_marks: Vec<Value>,
     fuel_g: Option<Global>,
     pause_g: Option<Global>,
@@ -1738,6 +1750,24 @@ impl<'a> WFx<'a> {
                 }
                 self.store_dst(iid, r, K::Bool)?;
             }
+            Inst::Unwrap(src) if self.is_body_call(src) => {
+                // `f()!` on a body's result: a raise it returned is a fault.
+                // Put it in the record, then trap; else pass the value on.
+                let (k, v) = self.snap_of(src)?;
+                let z = self.k32(crate::RAISED_NONE);
+                let bad = self.emit(WOp::I32Ne, &[k, z], &[WTy::I32]);
+                let (gv, gk) = (self.raised.val, self.raised.kind);
+                let cur_v = self.emit(WOp::GlobalGet { global_index: gv }, &[], &[WTy::I64]);
+                let cur_k = self.emit(WOp::GlobalGet { global_index: gk }, &[], &[WTy::I32]);
+                let nv = self.emit(WOp::Select, &[v, cur_v, bad], &[WTy::I64]);
+                let nk = self.emit(WOp::Select, &[k, cur_k, bad], &[WTy::I32]);
+                self.emit(WOp::GlobalSet { global_index: gv }, &[nv], &[]);
+                self.emit(WOp::GlobalSet { global_index: gk }, &[nk], &[]);
+                self.trap_if(bad);
+                let sk = self.stored_k(src);
+                let x = self.get(src, sk)?;
+                self.store_dst(iid, x, sk)?;
+            }
             Inst::Unwrap(src) => {
                 let v = self.get(src, K::Word)?;
                 let z = self.k64(0);
@@ -1753,11 +1783,21 @@ impl<'a> WFx<'a> {
                 let z = self.k64(0);
                 self.store_dst(iid, z, K::Word)?;
             }
+            Inst::UnwrapRaised(src) if self.is_body_call(src) => {
+                let (_, v) = self.snap_of(src)?;
+                self.store_dst(iid, v, K::Word)?;
+            }
             Inst::UnwrapRaised(src) => {
                 let v = self.get(src, K::Word)?;
                 let m = self.k64(0x7fff_ffff_ffff_ffffu64 as i64);
                 let r = self.emit(WOp::I64And, &[v, m], &[WTy::I64]);
                 self.store_dst(iid, r, K::Word)?;
+            }
+            Inst::IsRaised(src) if self.is_body_call(src) => {
+                let (k, _) = self.snap_of(src)?;
+                let z = self.k32(crate::RAISED_NONE);
+                let r = self.emit(WOp::I32Ne, &[k, z], &[WTy::I32]);
+                self.store_dst(iid, r, K::Bool)?;
             }
             Inst::IsRaised(src) => {
                 let v = self.get(src, K::Word)?;
@@ -2078,6 +2118,60 @@ impl<'a> WFx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A call of a body (direct, by closure or through a pact table). A
+    /// raise in the callee returns with the raise record set:
+    ///
+    /// - A call whose result a raise check reads takes the raise: it saves
+    ///   the record, clears it, counts one more catcher, calls, keeps the
+    ///   record as this call's snapshot and restores what it saved.
+    /// - A call whose result nothing reads drops the raise, as the VM
+    ///   drops a raised value nobody reads: the same, with no snapshot.
+    /// - Any other call leaves the record set, so a raise passes on to
+    ///   this body's caller (`fn f() -> T! { g() }`).
+    fn emit_body_call(&mut self, iid: InstId) -> Result<(), Bail> {
+        let ix = iid.index() as u32;
+        let checked = self.raise_checked.contains(&ix);
+        let dropped = !checked && !self.ana.read.contains(&ix);
+        if !checked && !dropped {
+            return self.emit_inst(iid);
+        }
+        let Raised { val, kind, catching } = self.raised;
+        let get = |me: &mut Self, g: Global, t: WTy| me.emit(WOp::GlobalGet { global_index: g }, &[], &[t]);
+        let saved_v = get(self, val, WTy::I64);
+        let saved_k = get(self, kind, WTy::I32);
+        let none = self.k32(crate::RAISED_NONE);
+        self.emit(WOp::GlobalSet { global_index: kind }, &[none], &[]);
+        let n = get(self, catching, WTy::I32);
+        let one = self.k32(1);
+        let up = self.emit(WOp::I32Add, &[n, one], &[WTy::I32]);
+        self.emit(WOp::GlobalSet { global_index: catching }, &[up], &[]);
+        self.emit_inst(iid)?;
+        let n = get(self, catching, WTy::I32);
+        let one = self.k32(1);
+        let down = self.emit(WOp::I32Sub, &[n, one], &[WTy::I32]);
+        self.emit(WOp::GlobalSet { global_index: catching }, &[down], &[]);
+        if checked {
+            let v = get(self, val, WTy::I64);
+            let k = get(self, kind, WTy::I32);
+            self.raise_snap.insert(ix, (k, v));
+        }
+        self.emit(WOp::GlobalSet { global_index: val }, &[saved_v], &[]);
+        self.emit(WOp::GlobalSet { global_index: kind }, &[saved_k], &[]);
+        Ok(())
+    }
+
+    fn is_body_call(&self, iid: InstId) -> bool {
+        matches!(self.body.instructions[iid], Inst::Call { .. } | Inst::CallDirect { .. } | Inst::CallPact { .. })
+    }
+
+    /// The raise a checked body call returned: (class, payload).
+    fn snap_of(&self, call: InstId) -> Result<(Value, Value), Bail> {
+        self.raise_snap
+            .get(&(call.index() as u32))
+            .copied()
+            .ok_or_else(|| format!("raise check of call {} before the call", call.index()))
     }
 
     /// Write a raise's payload and class to the raise record
@@ -2828,11 +2922,13 @@ impl<'a> WFx<'a> {
 // ---------- body driver ----------
 
 #[allow(clippy::too_many_arguments)]
-/// The two globals of the raise record: `__raised` and `__raised_k`.
+/// The globals of the raise record: `__raised`, `__raised_k` and
+/// `__catching` (see [`crate::RAISED_NONE`]).
 #[derive(Clone, Copy)]
 struct Raised {
     val: Global,
     kind: Global,
+    catching: Global,
 }
 
 fn wbody_full(
@@ -2941,6 +3037,16 @@ fn wbody_full(
         ctx,
         hp_g,
         raised,
+        raise_checked: body
+            .blocks
+            .iter()
+            .flat_map(|(_, bl)| bl.stream.iter())
+            .filter_map(|&i| match &body.instructions[i] {
+                Inst::IsRaised(v) | Inst::UnwrapRaised(v) | Inst::Unwrap(v) => Some(v.index() as u32),
+                _ => None,
+            })
+            .collect(),
+        raise_snap: HashMap::new(),
         region_marks: Vec::new(),
         fuel_g,
         pause_g,
@@ -3027,8 +3133,18 @@ fn wbody_full(
                     break;
                 }
                 Inst::Raise(v) => {
+                    // with no caller that catches it, a raise is a fault: trap
+                    // with the record set. Else return to the catcher.
                     cx.record_raise(*v)?;
-                    cx.fb.set_terminator(cx.w, Terminator::Unreachable);
+                    let n = cx.emit(WOp::GlobalGet { global_index: cx.raised.catching }, &[], &[WTy::I32]);
+                    let none = cx.emit(WOp::I32Eqz, &[n], &[WTy::I32]);
+                    cx.trap_if(none);
+                    let values = match ana.ret {
+                        // what a body that raised returns
+                        Some(k) => vec![cx.zero(wty(k))],
+                        None => vec![],
+                    };
+                    cx.fb.set_terminator(cx.w, Terminator::Return { values });
                     dead = true;
                     break;
                 }
@@ -3037,6 +3153,9 @@ fn wbody_full(
                     dead = true;
                     break;
                 }
+                Inst::Call { .. } | Inst::CallDirect { .. } | Inst::CallPact { .. } => cx
+                    .emit_body_call(iid)
+                    .map_err(|e| format!("{e} @emit_inst({})", iid.index()))?,
                 _ => cx
                     .emit_inst(iid)
                     .map_err(|e| format!("{e} @emit_inst({})", iid.index()))?,

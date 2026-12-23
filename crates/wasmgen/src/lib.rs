@@ -22,11 +22,16 @@
 //! - `i64::MIN % -1` returns 0 in wasm; the interpreter raises overflow.
 //! - an inline `x.clamp(lo, hi)` with a NaN bound or `lo > hi` traps where
 //!   the interpreter raises `InvalidArgument` ([`MathOp::Clamp`]).
-//! - a `raise` with no handler in its own body traps (`unreachable`)
-//!   where the interpreter returns the error to the caller, so a caller's
-//!   `catch` does not see it. Before the trap the body writes the payload
-//!   to the exported raise record ([`RAISED_WORD`] and the rest), so a host
-//!   can read what was raised ([`str_at`] for a string).
+//! - a `raise` writes its payload to the exported raise record
+//!   ([`RAISED_NONE`] and the rest) and returns a zero of the body's
+//!   result type. The record stays set while the zero passes through the
+//!   callers that return it, up to the nearest call site that checks the
+//!   result (`?`, `catch`, `!`) or drops it. That site reads and clears
+//!   the record, so it sees what the interpreter sees. A raise with no
+//!   such site above it (a host calls the export) traps (`unreachable`)
+//!   with the record set. Two cases still differ: a raised value that a
+//!   body stores and does not return leaves the record set for its
+//!   caller, and a trap after such a value reads as a raise.
 
 pub mod wasi_p2;
 pub mod wfull;
@@ -203,8 +208,63 @@ impl MathOp {
     }
 }
 
-/// native id -> inline math op, keyed by `NativeId.index()`.
-pub type MathNatives = std::collections::HashMap<u32, MathOp>;
+/// The hosts' table of natives, keyed by `NativeId.index()`: the ones that
+/// emit inline as wasm float ops ([`MathOp`]), and the declared result
+/// class of the others ([`MathNatives::set_class`]).
+///
+/// A native that stays an import returns what its import returns. With no
+/// class, its result is a word, and an f-string guesses its type: a word 0
+/// prints as `null`, a float as the digits of its bits. A host that gives
+/// the class from the native's declared return type
+/// ([`native_class`]) gets an int or a float the formatter prints right.
+#[derive(Clone, Debug, Default)]
+pub struct MathNatives {
+    ops: std::collections::HashMap<u32, MathOp>,
+    classes: std::collections::HashMap<u32, K>,
+}
+
+impl MathNatives {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Emit native `id` inline as `op`.
+    pub fn insert(&mut self, id: u32, op: MathOp) -> Option<MathOp> {
+        self.ops.insert(id, op)
+    }
+
+    /// The inline op of native `id`, if it has one.
+    pub fn get(&self, id: &u32) -> Option<&MathOp> {
+        self.ops.get(id)
+    }
+
+    /// Native `id` returns a `class` value: its import returns that wasm
+    /// type, and the emitter reads the result as that class.
+    pub fn set_class(&mut self, id: u32, class: K) {
+        self.classes.insert(id, class);
+    }
+
+    /// The class a call of native `id` with `n` args produces: the inline
+    /// op's, else the declared class.
+    pub(crate) fn result_class(&self, id: u32, n: usize) -> Option<K> {
+        match self.ops.get(&id) {
+            Some(op) if op.takes(n) => op.ret(n),
+            _ => self.classes.get(&id).copied(),
+        }
+    }
+}
+
+/// The class of a native's declared return type, when it is a plain int,
+/// float or bool. Every other type (a string, an option, a raisable
+/// result, a struct) stays a word.
+pub fn native_class(ty: &shared::Ty) -> Option<K> {
+    match ty {
+        shared::Ty::Int => Some(K::Int),
+        shared::Ty::Float => Some(K::Float),
+        shared::Ty::Bool => Some(K::Bool),
+        _ => None,
+    }
+}
 
 /// The inline op for a native named as the hosts name it
 /// (`"float::clamp"`: receiver type, then method). One table for every
@@ -224,11 +284,18 @@ pub fn math_op(name: &str) -> Option<MathOp> {
 
 // ---------- the raise record and string objects, for a host ----------
 
-/// A body that raises with no handler in the same body stops on
-/// `unreachable`. Before it traps, it writes the payload to the exported
-/// global `__raised` (i64) and the payload's class to `__raised_k` (i32).
-/// `__raised_k` stays [`RAISED_NONE`] when the trap has another cause
-/// (an integer overflow, a division by zero, a failed unwrap).
+/// The raise record. A `raise` writes the payload to the exported global
+/// `__raised` (i64) and its class to `__raised_k` (i32), then returns a
+/// zero of the body's result type. The record stays pending through the
+/// callers that return the zero, and the nearest call site that checks or
+/// drops the result reads it and puts back the record it had before the
+/// call. The exported global `__catching` (i32) counts those call sites
+/// on the stack: when it is 0 the `raise` traps (`unreachable`) with the
+/// record set, so a host that calls an export directly reads what was
+/// raised ([`str_at`] for a string). `__raised_k` is [`RAISED_NONE`] when
+/// nothing is pending, and after a trap with another cause (an integer
+/// overflow, a division by zero, a failed unwrap of a value that was not
+/// raised).
 pub const RAISED_NONE: i32 = 0;
 /// `__raised` holds an int.
 pub const RAISED_INT: i32 = 1;

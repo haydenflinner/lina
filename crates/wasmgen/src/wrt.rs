@@ -148,6 +148,10 @@ pub(crate) struct Statics {
     pub false_obj: u32,
     pub obj_obj: u32,
     pub null_obj: u32,
+    /// ".0" and "-0.0": a whole float prints with its point, as the VM's
+    /// `shared::write_float` does
+    pub point_zero_obj: u32,
+    pub neg_zero_obj: u32,
     /// i64 scratch: Call marshals args here, one word slot each
     pub call_scratch: u32,
     /// 32B digit buffer for i64->ascii
@@ -183,6 +187,9 @@ pub(crate) struct AnaI {
     pub callee: HashMap<u32, usize>,
     /// resolved return class (None = void)
     pub ret: Option<K>,
+    /// inst idx -> some reader demands it. A call outside this set drops
+    /// its result (`class` holds what an inst can produce, read or not).
+    pub read: HashSet<u32>,
 }
 
 /// The class a `BinOp` produces given its operand kind — `None` = can't emit.
@@ -564,14 +571,15 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathN
                         }
                     }
                     Inst::CallPact { .. } => K_WORD,
-                    // an inline math op has one result class: a formatter
-                        // that read it as a word would print an int 0 as
-                        // `null` and a float as the digits of its bits
-                        Inst::CallNative { id, args }
-                            if math.get(&(id.index() as u32)).and_then(|m| m.ret(args.len())).is_some() =>
-                        {
-                            kbit(math[&(id.index() as u32)].ret(args.len()).unwrap()) | K_WORD
-                        }
+                    // an inline math op, or a native with a declared class,
+                    // has one result class: a formatter that read it as a
+                    // word would print an int 0 as `null` and a float as
+                    // the digits of its bits
+                    Inst::CallNative { id, args }
+                        if math.result_class(id.index() as u32, args.len()).is_some() =>
+                    {
+                        kbit(math.result_class(id.index() as u32, args.len()).unwrap()) | K_WORD
+                    }
                     Inst::CallNative { .. } => {
                         if snap_need[ix] == 0 {
                             K_INT | K_FLOAT | K_BOOL | K_WORD
@@ -646,6 +654,12 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathN
         _ if has_ret => Some(K::Word),
         _ => None,
     };
+    let read: HashSet<u32> = need
+        .iter()
+        .enumerate()
+        .filter(|&(_, &d)| d != 0)
+        .map(|(i, _)| i as u32)
+        .collect();
     Ok(AnaI {
         class,
         wused,
@@ -653,6 +667,7 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathN
         lused,
         callee,
         ret: ret_k,
+        read,
     })
 }
 
@@ -717,6 +732,8 @@ pub(crate) fn emit_helpers(
     let i64_scratch = ctx.i64_scratch as i32;
     let obj_obj = ctx.obj_obj as i32;
     let null_obj = ctx.null_obj as i32;
+    let point_zero_obj = ctx.point_zero_obj as i32;
+    let neg_zero_obj = ctx.neg_zero_obj as i32;
     macro_rules! push {
         ($name:expr, $params:expr, $rets:expr, $f:expr) => {{
             let mut f = $f;
@@ -1141,6 +1158,10 @@ pub(crate) fn emit_helpers(
     }
 
     // ---- __f64_str(v f64) -> i32: integral or %.6f ascii ----
+    // A whole float below 1e16 prints as the VM prints it (Rust `{:?}`):
+    // its int digits and ".0", and -0.0 as "-0.0". Larger whole floats
+    // print their digits where the VM writes `1e16`, and a fraction prints
+    // %.6f where the VM writes the shortest round-trip digits.
     // locals 1=pos,2=out,3=cnt,4=i (i32); 5=v2,6=frac (f64); 7=ip,8=t (i64)
     {
         let mut f = Function::new(vec![(4, V::I32), (2, V::F64), (2, V::I64)]);
@@ -1167,9 +1188,31 @@ pub(crate) fn emit_helpers(
             I::LocalGet(0),
             I::F64Eq,
             I::If(BlockType::Result(V::I32)),
+            // -0.0: only the sign bit
+            I::LocalGet(0),
+            I::I64ReinterpretF64,
+            I::I64Const(i64::MIN),
+            I::I64Eq,
+            I::If(BlockType::Result(V::I32)),
+            I::I32Const(neg_zero_obj),
+            I::Else,
             I::LocalGet(0),
             I::I64TruncF64S,
             I::Call(helpers[H_I64_STR]),
+            I::LocalSet(2),
+            // below 1e16 the VM keeps the point: "3.0"
+            I::LocalGet(0),
+            I::F64Abs,
+            I::F64Const(1e16f64.into()),
+            I::F64Lt,
+            I::If(BlockType::Result(V::I32)),
+            I::LocalGet(2),
+            I::I32Const(point_zero_obj),
+            I::Call(helpers[H_STR_CAT]),
+            I::Else,
+            I::LocalGet(2),
+            I::End,
+            I::End,
             I::Else,
             // %.6f into the scratch buffer, forward
             I::I32Const(0),

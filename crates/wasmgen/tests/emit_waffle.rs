@@ -201,6 +201,8 @@ struct WasmRun {
     texts: Vec<Result<Vec<u8>, String>>,
     trap: Option<String>,
     raised: Raised,
+    /// `__catching` after the run: 0 when every catching call returned.
+    catching: i32,
     /// The bodies of the source itself that did not emit.
     skipped: Vec<usize>,
 }
@@ -225,14 +227,19 @@ enum Raised {
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_TEXT: u32 = 4096;
 
-/// How a run reads an echo that crosses as a word: a scalar's bits, or
-/// the address of a string. The import name gives the class (`w`), not
-/// the type, so the test says which its echoed values are.
+/// How a run reads its echoes. An echo that crosses as a word is a
+/// scalar's bits or the address of a string: the import name gives the
+/// class (`w`), not the type, and a float note can cross as a word too.
+/// So the test says where its strings are: the entry's own top-level
+/// statements echo last.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq)]
 enum Words {
+    /// Every echo is a scalar.
     Scalar,
-    Text,
+    /// The last `n` echoes are strings, read from the module's memory;
+    /// the ones before are scalars.
+    Text(usize),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -242,6 +249,39 @@ fn run_wasm(src: &str, inline_math: bool) -> WasmRun {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_wasm_reading(src: &str, inline_math: bool, words: Words) -> WasmRun {
+    run_wasm_on(src, Host { inline_math, words, typed: false })
+}
+
+/// What the wasmtime host of a test gives the module.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct Host {
+    /// The inline math table (`lina_wasmgen::math_op`).
+    inline_math: bool,
+    words: Words,
+    /// Each native's declared result class (`lina_wasmgen::native_class`
+    /// of its return type), so an import's int or float result is read
+    /// as one.
+    typed: bool,
+}
+
+/// The imports this host runs for real: every other import is a stub
+/// that returns 0.
+#[cfg(not(target_arch = "wasm32"))]
+fn real_import(name: &str, p: &[wasmtime::Val]) -> Option<wasmtime::Val> {
+    use wasmtime::Val;
+    match (name, p) {
+        ("int::abs", [Val::I64(x)]) => Some(Val::I64(x.abs())),
+        // a float arg crosses as f64, or as a word holding its bits
+        ("float::ceil", [Val::F64(x)]) => Some(Val::F64(f64::from_bits(*x).ceil().to_bits())),
+        ("float::ceil", [Val::I64(x)]) => Some(Val::F64(f64::from_bits(*x as u64).ceil().to_bits())),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_wasm_on(src: &str, host: Host) -> WasmRun {
+    let Host { inline_math, words, typed } = host;
     use std::sync::{Arc, Mutex};
     use wasmtime::{Engine, Global, Linker, Module, Store, Val, ValType};
     let lib = Vm::new().install_library(lina::library::std);
@@ -253,16 +293,24 @@ fn run_wasm_reading(src: &str, inline_math: bool, words: Words) -> WasmRun {
         })
         .expect("echo native");
     let mut math = lina_wasmgen::MathNatives::new();
+    let mut names: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     for (id, e) in lib.natives() {
-        if let api::ApiEntry::Method(m) = e {
-            if let Some(op) = lina_wasmgen::math_op(&format!("{}::{}", m.recv_ty, m.name)) {
-                math.insert(id.index() as u32, op);
-            }
+        let (name, ret) = match e {
+            api::ApiEntry::Method(m) => (format!("{}::{}", m.recv_ty, m.name), m.return_ty.as_ref()),
+            api::ApiEntry::Function(f) => (f.name.clone(), f.return_ty.as_ref()),
+            _ => continue,
+        };
+        let id = id.index() as u32;
+        if inline_math && let Some(op) = lina_wasmgen::math_op(&name) {
+            math.insert(id, op);
         }
+        if typed && let Some(k) = ret.and_then(lina_wasmgen::native_class) {
+            math.set_class(id, k);
+        }
+        names.insert(id, name);
     }
-    let math = inline_math.then_some(&math);
     let (program, ir, _s) = Vm::compile_parts_ir(&[("<t>", src)], lina::library::std).expect("compile");
-    let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, math, 0, 0).expect("emit");
+    let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, Some(&math), 0, 0).expect("emit");
     // A body of the source itself (its code lies in the entry's file) that
     // did not emit. Library bodies that a program never calls may skip: the
     // emitter also skips every body that calls a skipped one, so a skipped
@@ -283,6 +331,7 @@ fn run_wasm_reading(src: &str, inline_math: bool, words: Words) -> WasmRun {
             texts: Vec::new(),
             trap: Some(format!("not emitted: {why:?}")),
             raised: Raised::Nothing,
+            catching: 0,
             skipped,
         };
     }
@@ -290,35 +339,46 @@ fn run_wasm_reading(src: &str, inline_math: bool, words: Words) -> WasmRun {
     let module = Module::new(&engine, &w.bytes[..]).expect("wasm");
     let mut linker: Linker<()> = Linker::new(&engine);
     let mut store = Store::new(&engine, ());
-    let seen: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
-    let texts: Arc<Mutex<Vec<Result<Vec<u8>, String>>>> = Arc::new(Mutex::new(Vec::new()));
+    // each echo: its value read as a scalar, and as a string if it is one
+    type Echo = (f64, Result<Vec<u8>, String>);
+    let seen: Arc<Mutex<Vec<Echo>>> = Arc::new(Mutex::new(Vec::new()));
     for imp in module.imports() {
         match imp.ty() {
             wasmtime::ExternType::Func(ft) => {
                 let is_echo = imp.name().starts_with(&format!("n{echo_id}_"));
-                // a word echo of a string hands over its heap address: read
-                // the string there from the module's own memory. A word can
-                // also be a scalar's bits, so the caller says which it is.
-                let is_text = words == Words::Text && imp.name().starts_with(&format!("n{echo_id}_w_"));
                 let cap = seen.clone();
-                let text_cap = texts.clone();
                 let rets: Vec<ValType> = ft.results().collect();
+                // `n{id}_{params}_{ret}`: the native this import calls
+                let native = imp.name().strip_prefix('n').and_then(|t| t.split('_').next()).and_then(|id| id.parse::<u32>().ok());
+                let native = native.and_then(|id| names.get(&id).cloned()).unwrap_or_default();
                 linker
                     .func_new(imp.module(), imp.name(), ft, move |mut c, p, r| {
-                        if is_text {
-                            let Val::I64(w) = p[0] else { panic!("a word echo takes an i64") };
-                            let mem = c.get_export("memory").and_then(|e| e.into_memory()).expect("memory export");
-                            let got = lina_wasmgen::str_at(mem.data(&c), w as u32, MAX_TEXT)
-                                .map(<[u8]>::to_vec)
-                                .map_err(|e| format!("{e:?}"));
-                            text_cap.lock().unwrap().push(got);
-                        } else if is_echo {
-                            let v = match &p[0] {
-                                Val::F64(b) => f64::from_bits(*b),
-                                Val::I64(i) => f64::from_bits(*i as u64),
-                                _ => f64::NAN,
+                        if is_echo {
+                            // a word echo of a string hands over its heap
+                            // address: read the string there now, from the
+                            // module's own memory, in case it is one
+                            let echo = match &p[0] {
+                                Val::F64(b) => (f64::from_bits(*b), Err("a float echo".to_string())),
+                                Val::I64(w) => {
+                                    let mem = c.get_export("memory").and_then(|e| e.into_memory()).expect("memory export");
+                                    let text = lina_wasmgen::str_at(mem.data(&c), *w as u32, MAX_TEXT)
+                                        .map(<[u8]>::to_vec)
+                                        .map_err(|e| format!("{e:?}"));
+                                    (f64::from_bits(*w as u64), text)
+                                }
+                                _ => (f64::NAN, Err("an i32 echo".to_string())),
                             };
-                            cap.lock().unwrap().push(v);
+                            cap.lock().unwrap().push(echo);
+                        }
+                        if let (Some(v), [out]) = (real_import(&native, p), &mut *r) {
+                            // a result the module declares as a word gets
+                            // the bits: an untyped float result
+                            *out = match (v, &rets[0]) {
+                                (Val::F64(b), ValType::I64) => Val::I64(b as i64),
+                                (Val::I64(x), ValType::F64) => Val::F64(x as u64),
+                                (v, _) => v,
+                            };
+                            return Ok(());
                         }
                         for (i, out) in r.iter_mut().enumerate() {
                             *out = match rets[i] {
@@ -343,8 +403,13 @@ fn run_wasm_reading(src: &str, inline_math: bool, words: Words) -> WasmRun {
     let b0 = inst.get_func(&mut store, "b0").expect("b0");
     let mut res: Vec<Val> = b0.ty(&store).results().map(|_| Val::I32(0)).collect();
     let trap = b0.call(&mut store, &[], &mut res).err().map(|e| format!("{e:?}"));
-    let echoes = seen.lock().unwrap().clone();
-    let texts = texts.lock().unwrap().clone();
+    let mut all = seen.lock().unwrap().clone();
+    let tail = match words {
+        Words::Scalar => 0,
+        Words::Text(n) => n.min(all.len()),
+    };
+    let texts: Vec<Result<Vec<u8>, String>> = all.split_off(all.len() - tail).into_iter().map(|(_, t)| t).collect();
+    let echoes: Vec<f64> = all.into_iter().map(|(v, _)| v).collect();
     let global = |store: &mut Store<()>, name: &str| inst.get_global(&mut *store, name).expect(name).get(&mut *store);
     let (Val::I32(kind), Val::I64(bits)) = (global(&mut store, "__raised_k"), global(&mut store, "__raised")) else {
         panic!("the raise record has the wrong types")
@@ -362,7 +427,8 @@ fn run_wasm_reading(src: &str, inline_math: bool, words: Words) -> WasmRun {
         },
         k => panic!("raise record class {k}"),
     };
-    WasmRun { echoes, texts, trap, raised, skipped }
+    let Val::I32(catching) = global(&mut store, "__catching") else { panic!("__catching is an i32") };
+    WasmRun { echoes, texts, trap, raised, catching, skipped }
 }
 
 /// Tuples lower to arrays (`NewArray` + pushes) but `t.0` / `t.1` lower to
@@ -757,11 +823,11 @@ fn float_to_int_inlines_as_the_vm_does() {
     let want: Vec<Result<Vec<u8>, String>> =
         ["2", "-2", "0", "9223372036854775807", "-9223372036854775808", "0"].iter().map(|s| Ok(s.as_bytes().to_vec())).collect();
     assert_eq!(interpreted, want);
-    let inline = run_wasm_reading(&src, true, Words::Text);
+    let inline = run_wasm_reading(&src, true, Words::Text(args.len()));
     assert_eq!(inline.trap, None);
     assert_eq!(inline.texts, interpreted);
     // the control: the import stub answers 0 for every value
-    let stubbed = run_wasm_reading(&src, false, Words::Text);
+    let stubbed = run_wasm_reading(&src, false, Words::Text(args.len()));
     assert_ne!(stubbed.texts, interpreted);
 }
 
@@ -828,7 +894,7 @@ fn the_shared_effects_fixture_runs_as_wasm() {
         compile::with_mono_mode(on, || {
             let run = |entry: &str, words| run_wasm_reading(&format!("{src}\n{tail}{entry}\n"), true, words);
             // the notes cross as floats; rendered()'s value is the one word
-            (run("run_ok()", Words::Scalar), run("run_fault()!", Words::Scalar), run("rendered()", Words::Text))
+            (run("run_ok()", Words::Scalar), run("run_fault()!", Words::Scalar), run("rendered()", Words::Text(1)))
         })
     };
     // the interpreter's render and raise message of one copy
@@ -909,4 +975,191 @@ fn the_shared_effects_fixture_runs_as_wasm() {
         let (_, fault, _) = runs(&fault_alt, on);
         assert_eq!(fault.raised, Raised::Str(fault_i), "mono {on}: altered raise");
     }
+}
+
+/// What one entry of a raise fixture gives: its notes in order, then how
+/// it ended.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq)]
+struct Ran {
+    notes: Vec<f64>,
+    end: End,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq)]
+enum End {
+    Value(f64),
+    Text(Vec<u8>),
+    /// An uncaught raise and its message.
+    Raise(Vec<u8>),
+    /// A fault that is not a raise (here a division by zero).
+    Fault,
+}
+
+/// The interpreter's run of `entry`, with notes kept in a list.
+#[cfg(not(target_arch = "wasm32"))]
+fn interpreted_entry(src: &str, entry: &str, on: bool) -> Ran {
+    compile::with_mono_mode(on, || {
+        let full = format!("{src}\nlet notes: [float] = []\nfn note(x: float) {{ notes.push(x) }}\nlet out = {entry}\n");
+        let mut vm = Vm::compile(&full, lina::library::std).expect("compile");
+        let run = vm.run();
+        let notes = match vm.resolve_name("notes") {
+            Some(vm::Captured::Array(xs)) => xs
+                .into_iter()
+                .map(|x| match x {
+                    vm::Captured::Float(f) => f,
+                    other => panic!("a note: {other:?}"),
+                })
+                .collect(),
+            other => panic!("notes: {other:?}"),
+        };
+        let end = match run {
+            Err(e) => {
+                let e = e.to_string();
+                match e.split_once("raised error: ") {
+                    Some((_, m)) => End::Raise(m.lines().next().unwrap_or("").as_bytes().to_vec()),
+                    None => End::Fault,
+                }
+            }
+            Ok(_) => match vm.resolve_name("out") {
+                Some(vm::Captured::Float(f)) => End::Value(f),
+                Some(vm::Captured::Str(s)) => End::Text(s.into_bytes()),
+                other => panic!("{entry}: {other:?}"),
+            },
+        };
+        Ran { notes, end }
+    })
+}
+
+/// The wasm run of `entry`, read as a [`Ran`]: an `Err` names what a
+/// wasm run shows that a `Ran` cannot (a trap with no record, a raise
+/// left in the record after a normal end, a catcher count left over).
+#[cfg(not(target_arch = "wasm32"))]
+fn wasm_entry(src: &str, entry: &str, on: bool, text: bool) -> Result<Ran, String> {
+    let words = if text { Words::Text(1) } else { Words::Scalar };
+    let r = compile::with_mono_mode(on, || {
+        run_wasm_on(&format!("{src}\nfn note(x: float) {{ echo(x) }}\n{entry}\n"), Host { inline_math: true, words, typed: false })
+    });
+    if !r.skipped.is_empty() {
+        return Err(format!("not all wasm: {:?}", r.trap));
+    }
+    let mut notes = r.echoes.clone();
+    let end = match (&r.trap, &r.raised) {
+        (Some(_), Raised::Str(m)) => End::Raise(m.clone()),
+        (Some(_), Raised::Nothing) => End::Fault,
+        (Some(t), other) => return Err(format!("trap {t} with record {other:?}")),
+        (None, Raised::Nothing) if r.catching != 0 => return Err(format!("__catching is {}", r.catching)),
+        (None, Raised::Nothing) if text => match r.texts.as_slice() {
+            [Ok(b)] => End::Text(b.clone()),
+            other => return Err(format!("texts {other:?}")),
+        },
+        (None, Raised::Nothing) => End::Value(notes.pop().ok_or("no result echo")?),
+        (None, other) => return Err(format!("a normal end left the record {other:?}")),
+    };
+    Ok(Ran { notes, end })
+}
+
+/// A raise in `inner` passes through `mid` (`?`) to the nearest catch in
+/// `outer`, in wasm as in the interpreter, in both `with_mono` modes
+/// (`jit-test/fixtures/lanes/raise_through.lina`). Each entry compares the
+/// notes before and after the catch, the handler's count, the result, the
+/// message bytes and how the run ended:
+///
+/// - a caught raise, then a successful call that sees no stale raise;
+/// - `run_uncaught()!`: the raise passes through `run_uncaught` and the
+///   unwrap traps with the message in the raise record;
+/// - a dropped raise: the run goes on, as the VM drops it;
+/// - the message, caught and formatted in wasm;
+/// - a division by zero after a caught raise: a trap with an empty record.
+///
+/// Three changed copies must fail against the original's interpreter run
+/// and pass against their own: another message, a `mid` that swallows the
+/// raise, and another note in the catch.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_raise_passes_through_a_body_to_the_nearest_catch() {
+    const SRC: &str = include_str!("../../jit-test/fixtures/lanes/raise_through.lina");
+    const ENTRIES: [(&str, bool); 5] = [
+        ("run_caught()", false),
+        ("run_uncaught()!", false),
+        ("run_dropped()", false),
+        ("message()", true),
+        ("run_trap()", false),
+    ];
+    let variants: [(&str, &str, &str); 3] = [
+        ("message", "raise \"big\"", "raise \"bog\""),
+        ("swallow", "let y = inner(x)?;", "let y = inner(x) catch |e| { 0.0 };"),
+        ("catch note", "note(-1.0); -1.0", "note(-2.0); -1.0"),
+    ];
+    let expect = |src: &str, on: bool| -> Vec<Ran> { ENTRIES.iter().map(|(e, _)| interpreted_entry(src, e, on)).collect() };
+    let agree = |src: &str, want: &[Ran], on: bool| -> Result<(), String> {
+        for ((entry, text), want) in ENTRIES.iter().zip(want) {
+            let got = wasm_entry(src, entry, on, *text).map_err(|e| format!("{entry}: {e}"))?;
+            if &got != want {
+                return Err(format!("{entry}: wasm {got:?}, interpreter {want:?}"));
+            }
+        }
+        Ok(())
+    };
+    for on in [true, false] {
+        let want = expect(SRC, on);
+        assert_eq!(want, expect(SRC, !on), "the interpreter differs between modes");
+        // what the interpreter does, as the fixture means it
+        assert!(matches!(want[0].end, End::Value(v) if v == 2.5), "{:?}", want[0]);
+        assert_eq!(want[1].end, End::Raise(b"big".to_vec()));
+        assert_eq!(want[2].end, End::Value(7.0));
+        assert_eq!(want[3].end, End::Text(b"big".to_vec()));
+        assert_eq!(want[4].end, End::Fault);
+        agree(SRC, &want, on).unwrap_or_else(|e| panic!("mono {on}: {e}"));
+        for (name, from, to) in variants {
+            assert_eq!(SRC.matches(from).count(), 1, "{from}");
+            let changed = SRC.replace(from, to);
+            let err = agree(&changed, &want, on).expect_err(name);
+            agree(&changed, &expect(&changed, on), on).unwrap_or_else(|e| panic!("mono {on}, {name}: {e}"));
+            eprintln!("mono {on}: control {name} fails: {err}");
+        }
+    }
+}
+
+/// A native that stays an import returns what its import returns. With
+/// the declared result class (`MathNatives::set_class` from the return
+/// type), an f-string prints its int or float as the interpreter does,
+/// zero included. This host runs `int::abs` and `float::ceil` for real.
+/// Without the classes the result is a word: 0 prints as `null` and a
+/// float as the digits of its bits. Both `with_mono` modes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_imported_number_formats_by_its_declared_class() {
+    let fns = "fn show_i(x: int) -> str { f\"{x.abs()}\" }\nfn show_f(x: float) -> str { f\"{x.ceil()}\" }\n";
+    // ceil gives whole floats, which wasm prints as the VM does
+    let calls = ["show_i(-3)", "show_i(0)", "show_f(2.5)", "show_f(0.0)", "show_f(-2.5)", "show_f(-0.5)"];
+    let src = format!("{fns}{}\n", calls.join("\n"));
+    let bound: String = calls.iter().enumerate().map(|(i, c)| format!("let v{i} = {c};\n")).collect();
+    for on in [true, false] {
+        compile::with_mono_mode(on, || formats_as_the_vm(fns, &calls, &src, &bound, on));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn formats_as_the_vm(fns: &str, calls: &[&str], src: &str, bound: &str, on: bool) {
+    let mut vm = Vm::compile(&format!("{fns}{bound}"), lina::library::std).expect("compile");
+    vm.run().expect("run");
+    let interpreted: Vec<Result<Vec<u8>, String>> = (0..calls.len())
+        .map(|i| match vm.resolve_name(&format!("v{i}")) {
+            Some(vm::Captured::Str(s)) => Ok(s.into_bytes()),
+            other => panic!("v{i}: {other:?}"),
+        })
+        .collect();
+    let host = |typed| Host { inline_math: true, words: Words::Text(calls.len()), typed };
+    let typed = run_wasm_on(src, host(true));
+    assert_eq!(typed.trap, None, "mono {on}");
+    assert_eq!(typed.texts, interpreted, "mono {on}");
+    // the control: without classes, the formatter guesses
+    let guessed = run_wasm_on(src, host(false));
+    fn text(t: &[Result<Vec<u8>, String>]) -> Vec<Result<String, String>> {
+        t.iter().map(|x| x.clone().map(|b| String::from_utf8_lossy(&b).into_owned())).collect()
+    }
+    assert_ne!(guessed.texts, interpreted, "mono {on}: {:?}", text(&guessed.texts));
+    eprintln!("mono {on}: typed {:?}; guessed {:?}, trap {:?}", text(&typed.texts), text(&guessed.texts), guessed.trap);
 }

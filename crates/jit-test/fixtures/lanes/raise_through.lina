@@ -1,0 +1,67 @@
+// A raise from inner passes through mid (`?`) to the nearest catch in
+// outer. The entries cover a caught raise and a call after it, an
+// uncaught `!`, a dropped raise, the message, and a real fault after a
+// caught raise. Each lane adds `fn note(x: float)` and one entry.
+pact Log { fn put(self, code: float) -> float }
+struct Tape { n: float }
+impl Log for Tape {
+    fn put(self, code: float) -> float {
+        self.n += 1.0;
+        note(code);
+        self.n
+    }
+}
+fn inner(x: float) -> float! needs { Log } {
+    Log::put(100.0 + x);
+    if x > 1.0 {
+        raise "big"
+    }
+    Log::put(200.0 + x);
+    x * 2.0
+}
+fn mid(x: float) -> float! needs { Log } {
+    Log::put(300.0 + x);
+    let y = inner(x)?;
+    Log::put(400.0 + y);
+    y + 1.0
+}
+fn outer(tape: Tape, x: float) -> float {
+    let r = with Log = tape { mid(x) } catch |e| { note(-1.0); -1.0 };
+    note(500.0 + r);
+    r
+}
+fn run_caught() -> float {
+    let tape = Tape { n = 0.0 };
+    let a = outer(tape, 0.5);
+    let b = outer(tape, 3.0);
+    let c = outer(tape, 0.25);
+    note(tape.n);
+    a + b + c
+}
+fn run_uncaught() -> float! {
+    let tape = Tape { n = 0.0 };
+    note(outer(tape, 0.5));
+    with Log = tape { mid(3.0) }
+}
+fn run_dropped() -> float {
+    let tape = Tape { n = 0.0 };
+    with Log = tape { mid(3.0) };
+    note(tape.n);
+    7.0
+}
+fn message() -> str {
+    let tape = Tape { n = 0.0 };
+    with Log = tape { mid(3.0) } catch |e| { return f"{e}" };
+    "none"
+}
+fn run_trap() -> float {
+    let tape = Tape { n = 0.0 };
+    note(outer(tape, 3.0));
+    let z = tape.n.to_int() - 2;
+    let q = 10 ~/ z;
+    if q > 0 {
+        8.0
+    } else {
+        9.0
+    }
+}
