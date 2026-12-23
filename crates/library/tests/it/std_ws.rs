@@ -348,13 +348,15 @@ mod net {
                 let a = http::send(q, ": glasses relay\n\n");
                 let b = http::send(q, "data: {{\"n\":1}}\n\n");
                 let c = http::send(q, bytes::from_utf8("data: 2\n\n"));
+                let written = http::flush(q, 10000)!;
                 http::finish(q);
+                let flushed_late = http::flush(q, 10000)!;
                 http::finish(q);
                 let late = http::send(q, "data: late\n\n");
                 let twice = false;
                 http::reply(q, 200, "x") absolve |_| {{ twice = true; }};
                 http::unlisten(l)!;
-                a && b && c && !late && twice
+                a && b && c && written && !flushed_late && !late && twice
             }}"#
         );
         assert_eq!(crate::test_runner::render("", &src), "true");
@@ -377,23 +379,61 @@ mod net {
         let src = format!(
             r#"{{
                 use std::http;
-                use std::time;
                 {serve}
                 let q = http::accept(l, 10000)!;
                 http::stream(q, 200)!;
                 let pad = "data: " + "x".repeat(65536) + "\n\n";
-                // The writer thread fails on the closed socket and drops its queue; send then
-                // says false instead of raising.
+                // Each chunk waits for the writer's verdict, so the queue never fills: the loop
+                // ends only when a write to the closed socket fails. send then says false
+                // instead of raising, and so does flush.
                 let gone = false;
+                let refused = false;
                 for _ in 0..400 {{
-                    if !http::send(q, pad) {{ gone = true; break; }}
-                    time::sleep_ms(5);
+                    if !http::send(q, pad) {{ refused = true; break; }}
+                    if !http::flush(q, 10000)! {{ gone = true; break; }}
                 }}
+                let after = http::send(q, pad);
+                let again = http::flush(q, 10000)!;
                 http::unlisten(l)!;
-                gone
+                f"{{gone}} {{refused}} {{after}} {{again}}"
             }}"#
         );
-        assert_eq!(crate::test_runner::render("", &src), "true");
+        assert_eq!(crate::test_runner::render("", &src), "\"true false false false\"");
+        let head = String::from_utf8(h.replies().unwrap().remove(0)).unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    }
+
+    // r[verify lina.std.http-stream]
+    #[test]
+    fn flush_raises_when_a_client_takes_nothing_in_time() {
+        // The client reads the start of the head and then reads nothing until the script's
+        // second GET; 64 MiB is more than both socket buffers hold, so the writer is still in
+        // its first write when flush gives up.
+        let h = handoff_plan(
+            vec![b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()],
+            vec![Step::Send(0), Step::Answer, Step::Peek(0), Step::Barrier],
+        );
+        let serve = listen_and_name(&h.url, None);
+        let url = &h.url;
+        let src = format!(
+            r#"{{
+                use std::http;
+                {serve}
+                let q = http::accept(l, 10000)!;
+                http::stream(q, 200)!;
+                let queued = http::send(q, "x".repeat(64 * 1024 * 1024));
+                let msg = "";
+                http::flush(q, 50) absolve |e| {{ msg = f"{{e}}"; false }};
+                http::get_text("{url}/done", [])!;
+                http::finish(q);
+                http::unlisten(l)!;
+                f"{{queued}} {{msg}}"
+            }}"#
+        );
+        assert_eq!(
+            crate::test_runner::render("", &src),
+            "\"true http::flush: the client took 0 of 1 chunks in 50 ms\""
+        );
         let head = String::from_utf8(h.replies().unwrap().remove(0)).unwrap();
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     }

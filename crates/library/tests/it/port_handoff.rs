@@ -59,6 +59,11 @@ pub enum Step {
     Read(usize),
     /// Read once from connection `i` (the start of the reply) and close it.
     Hangup(usize),
+    /// Read once from connection `i` and keep it open without reading more.
+    Peek(usize),
+    /// Wait for the script's next GET on the rendezvous and answer it, so the
+    /// script knows every step before this one is done.
+    Barrier,
 }
 
 /// A plan that sends request `i` only after the script closed reply
@@ -120,6 +125,16 @@ pub fn handoff_plan(requests: Vec<Vec<u8>>, plan: Vec<Step>) -> Handoff {
                     let n = conns[i].read(&mut buf).map_err(|e| format!("read {i}: {e}"))?;
                     out[i].extend_from_slice(&buf[..n]);
                     conns[i].shutdown(std::net::Shutdown::Both).map_err(|e| format!("hang up {i}: {e}"))?;
+                }
+                Step::Peek(i) => {
+                    let mut buf = [0u8; 64];
+                    let n = conns[i].read(&mut buf).map_err(|e| format!("peek {i}: {e}"))?;
+                    out[i].extend_from_slice(&buf[..n]);
+                }
+                Step::Barrier => {
+                    let (mut s, _) = rendezvous.accept().map_err(|e| format!("barrier accept: {e}"))?;
+                    let _ = read_head(&mut s);
+                    answer(s, "200 OK");
                 }
             }
         }

@@ -26,6 +26,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     m.add(reply);
     m.add(stream);
     m.add(send);
+    m.add(flush);
     m.add(finish);
     m.add(unlisten);
     m.glyph("listen", "👂");
@@ -840,6 +841,22 @@ struct Incoming {
 /// client never blocks the script.
 struct StreamOut {
     tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+    /// How many chunks [`send`] queued; [`flush`] waits until the writer reports as many.
+    queued: u64,
+    progress: std::sync::Arc<WriterProgress>,
+}
+
+/// What the writer thread of one streamed reply has done, for [`flush`] to wait on.
+#[derive(Default)]
+struct WriterProgress {
+    state: std::sync::Mutex<Written>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Written {
+    chunks: u64,
+    failed: bool,
 }
 
 /// How many chunks [`send`] queues for one streamed reply before it reports the client as too
@@ -1231,9 +1248,19 @@ fn stream<'gc>(
         // A client that stops reading fails the writer after this long, which ends its thread.
         let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(STREAM_QUEUE);
+        let progress = std::sync::Arc::new(WriterProgress::default());
+        let report = progress.clone();
         std::thread::spawn(move || {
             for chunk in rx {
-                if conn.write_all(&chunk).and_then(|_| conn.flush()).is_err() {
+                let ok = conn.write_all(&chunk).and_then(|_| conn.flush()).is_ok();
+                let mut w = report.state.lock().unwrap_or_else(|e| e.into_inner());
+                if ok {
+                    w.chunks += 1;
+                } else {
+                    w.failed = true;
+                }
+                report.changed.notify_all();
+                if !ok {
                     break;
                 }
             }
@@ -1245,7 +1272,14 @@ fn stream<'gc>(
             .listeners
             .get_mut(&req.server)
             .ok_or("http::stream: the server is stopped")?;
-        entry.streams.insert(req.id, StreamOut { tx });
+        entry.streams.insert(
+            req.id,
+            StreamOut {
+                tx,
+                queued: 0,
+                progress,
+            },
+        );
         Ok(())
     };
     inner().into()
@@ -1267,17 +1301,80 @@ fn send<'gc>(ctx: Ctx<'gc>, req: HttpRequest, chunk: Val<'gc>) -> bool {
     let Some(entry) = h.listeners.get_mut(&req.server) else {
         return false;
     };
-    let Some(out) = entry.streams.get(&req.id) else {
+    let Some(out) = entry.streams.get_mut(&req.id) else {
         return false;
     };
     match out.tx.try_send(bytes) {
-        Ok(()) => true,
+        Ok(()) => {
+            out.queued += 1;
+            true
+        }
         Err(std::sync::mpsc::TrySendError::Full(_)) => false,
         Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
             entry.streams.remove(&req.id);
             false
         }
     }
+}
+
+/// Waits until the writer of a reply that [`stream`] started has written every chunk that
+/// [`send`] queued. Returns `true` when it has, and `false` when the client has gone (a write
+/// failed) or the reply is finished; a gone client is then dropped as [`send`] drops it. Raises
+/// when the client has not taken the queued chunks within `timeout_ms`. Use it for backpressure,
+/// to wait for a slow client instead of losing chunks, or to know the bytes reached the socket
+/// before the next step.
+///
+/// ```lina
+/// use std::http;
+///
+/// let l = http::listen()!;
+/// match http::accept(l, 50) {
+///     null => {},
+///     r => {
+///         http::stream(r!, 200)!;
+///         for n in 0..3 {
+///             if !(http::send(r!, f"data: {n}\n\n") && http::flush(r!, 5000)!) { break; }
+///         }
+///         http::finish(r!);
+///     },
+/// }
+/// http::unlisten(l)!;
+/// ```
+#[native]
+#[effects(net)]
+fn flush<'gc>(ctx: Ctx<'gc>, req: HttpRequest, timeout_ms: i64) -> Raisable<bool> {
+    let inner = || -> Result<bool, String> {
+        let (queued, progress) = {
+            let hub = ctx.fixture::<ListenerHub>();
+            let h = hub.0.borrow();
+            let Some(out) = h.listeners.get(&req.server).and_then(|e| e.streams.get(&req.id)) else {
+                return Ok(false);
+            };
+            (out.queued, out.progress.clone())
+        };
+        let wait = Duration::from_millis(timeout_ms.max(0) as u64);
+        let guard = progress.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, _) = progress
+            .changed
+            .wait_timeout_while(guard, wait, |w| !w.failed && w.chunks < queued)
+            .unwrap_or_else(|e| e.into_inner());
+        let w = *w;
+        if w.failed {
+            let hub = ctx.fixture::<ListenerHub>();
+            if let Some(entry) = hub.0.borrow_mut().listeners.get_mut(&req.server) {
+                entry.streams.remove(&req.id);
+            }
+            return Ok(false);
+        }
+        if w.chunks < queued {
+            return Err(format!(
+                "http::flush: the client took {} of {queued} chunks in {timeout_ms} ms",
+                w.chunks
+            ));
+        }
+        Ok(true)
+    };
+    inner().into()
 }
 
 /// Ends a reply that [`stream`] started: the chunks already queued are written and then the
