@@ -45,7 +45,8 @@ fn refusal(src: &str) -> String {
     }
 }
 
-// r[verify lina.fx.fn-needs] r[verify lina.fx.pact-effect]
+// r[verify lina.fx.fn-needs]
+// r[verify lina.fx.pact-effect]
 #[test]
 fn save_note_runs_on_injected_handlers() {
     let mut vm = run(r#"
@@ -126,7 +127,8 @@ let after = with Clock = (FixedClock { t = 7 }) { let _x = fallible(true); stamp
     assert_eq!(get(&mut vm, "after"), Captured::Int(7));
 }
 
-// r[verify lina.fx.with-discharge] r[verify lina.fx.with.restore]
+// r[verify lina.fx.with-discharge]
+// r[verify lina.fx.with.restore]
 #[test]
 fn a_pact_and_a_bit_share_one_region() {
     let mut vm = run(r#"
@@ -188,7 +190,8 @@ impl Clock for FixedClock { fn now(self) -> int { self.t } }
 pub fn stamp() -> int needs { Clock } { Clock::now() + 1 }
 "#;
 
-// r[verify lina.fx.pact-effect] r[verify lina.generic.bound]
+// r[verify lina.fx.pact-effect]
+// r[verify lina.generic.bound]
 #[test]
 fn a_pact_of_a_module_by_its_path() {
     let mut vm = run_files(&[
@@ -255,7 +258,8 @@ const NET_KIT: &str = r#"pact Net { fn get(self, url: str) -> str }
 fn fetch_title(url: str) -> str needs { Net } { Net::get(url) }
 "#;
 
-// r[verify lina.fx.grant-pact] r[verify lina.use.page.grant-check]
+// r[verify lina.fx.grant-pact]
+// r[verify lina.use.page.grant-check]
 #[test]
 fn a_file_include_grant_holds_its_kit_to_the_pacts() {
     let mut vm = run_files(&[
@@ -310,7 +314,8 @@ fn a_file_include_grant_holds_its_kit_to_the_bits() {
 const SYNC_KIT: &str = include_str!("../fx/sync-kit.lina");
 const SYNC_CHECKS: &str = include_str!("../fx/sync.lina");
 
-// r[verify lina.fx.with-discharge] r[verify lina.fx.grant-pact]
+// r[verify lina.fx.with-discharge]
+// r[verify lina.fx.grant-pact]
 #[test]
 fn the_sync_dogfood_checks_pass() {
     let mut vm = Vm::compile_files(&[("sync-kit", SYNC_KIT), ("sync", SYNC_CHECKS)], library::std)
@@ -347,7 +352,8 @@ impl Clock for B { fn now(self) -> int { self.t * 100 } }
 pub fn stamp() -> int needs { Clock } { Clock::now() }
 "#;
 
-// r[verify lina.fx.pact-effect] r[verify lina.fx.with-discharge]
+// r[verify lina.fx.pact-effect]
+// r[verify lina.fx.with-discharge]
 #[test]
 fn two_pacts_of_one_name_keep_two_handlers() {
     let mut vm = run_files(&[

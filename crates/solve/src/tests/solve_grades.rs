@@ -343,7 +343,8 @@ fn script_picks_up_fn_effects() {
     assert_eq!(script_fx(), Fx::NET);
 }
 
-// r[verify lina.fx.infer] r[verify lina.fx.fn-value]
+// r[verify lina.fx.infer]
+// r[verify lina.fx.fn-value]
 #[test]
 fn a_call_through_a_param_adds_nothing() {
     let _t = TestResetter;
@@ -358,7 +359,8 @@ fn a_call_through_a_param_adds_nothing() {
     assert_eq!(fn_fx("h2"), Fx::NET);
 }
 
-// r[verify lina.fx.infer] r[verify lina.fx.fn-value]
+// r[verify lina.fx.infer]
+// r[verify lina.fx.fn-value]
 #[test]
 fn a_call_through_a_top_level_let_is_unknown() {
     let _t = TestResetter;
