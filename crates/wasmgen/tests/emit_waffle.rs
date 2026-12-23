@@ -1450,16 +1450,100 @@ fn one_instance_runs_the_raise_entries_in_turn() {
     }
 }
 
-/// Where wasm cannot keep a raise, it says so. A raise from a body that
-/// raises, formatted, refuses the body, which stays on the interpreter.
-/// Passed to a `float!` param it is refused too, unless the optimizer
-/// specializes the callee so the check runs in place; either way wasm
-/// gives no wrong value. A raise from a closure call (here read from a
-/// list) that is formatted runs with no catcher: it traps with the
-/// record set, where the interpreter prints `<raised "big">`.
+/// A raise from a call whose callee the emit does not know, in wasm as
+/// in the interpreter, in both `with_mono` modes
+/// (`jit-test/fixtures/lanes/raise_indirect.lina`). The callee is a
+/// closure read from a list, or a pact method on a type param, which is
+/// pact dispatch when `with_mono` is off. Each entry compares the notes in
+/// order and how the run ended:
+///
+/// - a kept raise, a call and a note after it, then a late catch;
+/// - kept raises that nothing checks: dropped with the local;
+/// - a kept value returned with no raise, then with a raise that the
+///   caller catches;
+/// - a returned raise that nothing catches: the unwrap traps with the
+///   message in the raise record;
+/// - a division by zero after a kept raise: a fault, not the raise;
+/// - the float and int results of indirect calls, formatted: each call
+///   reads the word its trampoline returns at the class of the call's
+///   solved type (whole floats here: `__f64_str` cuts other floats at six
+///   decimals, a todo row);
+/// - kept raises formatted: `<raised "half">` and `<raised 9>`.
+///
+/// One VM and one instance also run the fns in turn. Seven changed copies
+/// must each change an entry, and wasm must agree with the interpreter on
+/// each copy.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_raise_wasm_cannot_keep_refuses_or_traps() {
+fn a_kept_raise_from_a_closure_or_pact_call_matches_the_vm() {
+    const SRC: &str = include_str!("../../jit-test/fixtures/lanes/raise_indirect.lina");
+    const ENTRIES: [(&str, bool); 7] = [
+        ("late_catch()", false),
+        ("dropped()", false),
+        ("returned()", false),
+        ("uncaught()!", false),
+        ("later_trap()", false),
+        ("shown()", true),
+        ("shown_raise()", true),
+    ];
+    let variants: [(&str, &str, &str); 7] = [
+        ("message", "raise \"half\"", "raise \"halt\""),
+        ("late note", "note(-1.0); s - 1.0", "note(-1.5); s - 1.0"),
+        ("checked drop", "if n > 5.0 {", "if n > 1.0 {"),
+        ("pass", "    note(6.0);\n    r\n", "    note(6.0);\n    r catch |e| { 0.5 }\n"),
+        ("code", "raise 9", "raise 8"),
+        ("format", "n * 3", "n * 3 + 1"),
+        ("divisor", "let z = [0][0];", "let z = [2][0];"),
+    ];
+    let names: Vec<&str> = ENTRIES.iter().map(|(e, _)| e.split('(').next().unwrap()).collect();
+    for on in [true, false] {
+        let want: Vec<Ran> = ENTRIES.iter().map(|(e, _)| interpreted_entry(SRC, e, on)).collect();
+        // what the interpreter does, as the fixture means it
+        let notes = |i: usize| want[i].notes.clone();
+        assert_eq!(notes(0), [33.0, 1.0, 41.5, 3.0, -1.0, 13.0, 2.0, -2.0, 21.0, 2.0]);
+        assert_eq!(want[0].end, End::Value(2.0));
+        assert_eq!(want[1].end, End::Value(6.0), "{:?}", want[1]);
+        assert_eq!(want[2].end, End::Value(-11.25), "{:?}", want[2]);
+        assert_eq!(want[3].end, End::Raise(b"big".to_vec()));
+        assert_eq!(want[4].end, End::Fault);
+        assert_eq!(notes(5), [42.0, 28.0, 50.0, 22.0, 10.5]);
+        assert_eq!(want[5].end, End::Text(b"4.0|-1.0|0|3.0|1.0".to_vec()));
+        assert_eq!(want[6].end, End::Text(b"<raised \"half\">|<raised 9>".to_vec()));
+        for ((entry, text), w) in ENTRIES.iter().zip(&want) {
+            let got = wasm_entry(SRC, entry, on, *text).unwrap_or_else(|e| panic!("mono {on}: {entry}: {e}"));
+            assert_eq!(&got, w, "mono {on}: {entry}");
+        }
+        // one VM and one instance, the fns in turn
+        let (vm_seq, wasm_seq) = compile::with_mono_mode(on, || (vm_runs(SRC, &names), wasm_runs(SRC, &names)));
+        assert_eq!(vm_seq, want, "mono {on}: the reused VM");
+        let wasm_seq = wasm_seq.unwrap_or_else(|e| panic!("mono {on}: {e}"));
+        assert_eq!(wasm_seq, want, "mono {on}: the reused instance");
+        for (name, from, to) in variants {
+            assert_eq!(SRC.matches(from).count(), 1, "{from}");
+            let changed = SRC.replace(from, to);
+            let (own, got) = compile::with_mono_mode(on, || (vm_runs(&changed, &names), wasm_runs(&changed, &names)));
+            let got = got.unwrap_or_else(|e| panic!("mono {on}, {name}: {e}"));
+            assert_eq!(got, own, "mono {on}, {name}: wasm and the interpreter");
+            let diff = names.iter().zip(got.iter().zip(&want)).find(|(_, (g, w))| g != w);
+            let Some((entry, (g, w))) = diff else {
+                panic!("mono {on}: control {name} passes")
+            };
+            eprintln!("mono {on}: control {name} fails: {entry}: wasm {g:?}, original {w:?}");
+        }
+    }
+}
+
+/// An f-string prints a kept raise as the interpreter does, and where wasm
+/// cannot keep a raise it says so. A raise from a body that raises,
+/// formatted, prints `<raised "big">`. Passed to a `float!` param it is
+/// refused, unless the optimizer specializes the callee so the check runs
+/// in place; either way wasm gives no wrong value. A raise from a closure
+/// call (here read from a list) formats as well, and the float the call
+/// returns prints by the call's type. A str payload that the VM would
+/// escape (`a"b`) is not printed: wasm traps with the raise in the record.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_kept_raise_formats_or_refuses_where_wasm_cannot_keep_it() {
     let fns = "fn inner(x: float) -> float! {\n    if x > 1.0 {\n        raise \"big\"\n    }\n    x * 2.0\n}\n\
                fn take(v: float!, n: int) -> float {\n    if n > 0 {\n        return take(v, n - 1)\n    }\n    v catch |e| { 7.0 }\n}\n";
     let host = Host {
@@ -1472,42 +1556,49 @@ fn a_raise_wasm_cannot_keep_refuses_or_traps() {
             .as_deref()
             .is_some_and(|t| t.contains("not emitted") && t.contains("where wasm cannot keep it"))
     };
-    let show = "fn show(x: float) -> str {\n    let r = inner(x);\n    f\"{r}\"\n}\nshow(3.0)\n";
-    let r = run_wasm_on(&format!("{fns}{show}"), host);
-    assert!(refused(&r), "format: {:?}", r.trap);
-    // the optimizer can specialize `take` on the constant and check the
-    // raise in place; then wasm must give the interpreter's 7.0
-    let hand = "fn hand(x: float) -> float {\n    take(inner(x), 2)\n}\nhand(3.0)\n";
-    let r = run_wasm_on(&format!("{fns}{hand}"), host);
-    assert!(
-        refused(&r) || (r.trap.is_none() && r.echoes == [7.0]),
-        "argument: {:?} {:?}",
-        r.trap,
-        r.echoes
-    );
-    eprintln!(
-        "argument: {}",
-        if refused(&r) {
-            "refused"
-        } else {
-            "checked in place, 7.0"
+    for on in [true, false] {
+        let show = "fn show(x: float) -> str {\n    let r = inner(x);\n    f\"{r}\"\n}\n";
+        for (x, want) in [("3.0", "<raised \"big\">"), ("0.5", "1.0")] {
+            let src = format!("{fns}{show}show({x})\n");
+            let r = compile::with_mono_mode(on, || run_wasm_reading(&src, true, Words::Text(1)));
+            assert!(r.trap.is_none() && r.skipped.is_empty(), "mono {on}: format {x}: {:?}", r.trap);
+            assert_eq!(r.texts, [Ok(want.as_bytes().to_vec())], "mono {on}: format {x}");
+            let vm = compile::with_mono_mode(on, || {
+                let mut vm = Vm::compile(&format!("{fns}{show}let out = show({x})\n"), lina::library::std).expect("compile");
+                vm.run().expect("run");
+                vm.resolve_name("out")
+            });
+            assert_eq!(vm, Some(vm::Captured::Str(want.to_string())), "mono {on}: the VM, {x}");
         }
-    );
-    // a closure read from a list: the emit does not know the callee
-    let closure = "fn sized(f: (float) -> float!, x: float) -> float {\n    let r = f(x);\n    f\"{r}\".len().to_float()\n}\n\
-                   let fs = [inner]\nsized(fs[0], 0.5)\nsized(fs[0], 3.0)\n";
-    let r = run_wasm_on(&format!("{fns}{closure}"), host);
-    // echoes: the `let`, then the first call. The interpreter's first
-    // call gives 3.0 ("1.0"); wasm formats the closure's untyped result
-    // by the word guess (a todo row), so only its return is pinned. The
-    // interpreter's second call gives 14.0 (`<raised "big">`).
-    assert_eq!(r.echoes.len(), 2, "the first call returns: {:?}", r.trap);
-    assert!(
-        r.trap.as_deref().is_some_and(|t| t.contains("unreachable")),
-        "the second traps: {:?}",
-        r.trap
-    );
-    assert_eq!(r.raised, Raised::Str(b"big".to_vec()));
+        // the optimizer can specialize `take` on the constant and check the
+        // raise in place; then wasm must give the interpreter's 7.0
+        let hand = "fn hand(x: float) -> float {\n    take(inner(x), 2)\n}\nhand(3.0)\n";
+        let r = compile::with_mono_mode(on, || run_wasm_on(&format!("{fns}{hand}"), host));
+        assert!(
+            refused(&r) || (r.trap.is_none() && r.echoes == [7.0]),
+            "mono {on}: argument: {:?} {:?}",
+            r.trap,
+            r.echoes
+        );
+        eprintln!(
+            "mono {on}: argument: {}",
+            if refused(&r) { "refused" } else { "checked in place, 7.0" }
+        );
+        // a closure read from a list: the emit does not know the callee. The
+        // interpreter gives 3.0 ("1.0") and 14.0 (`<raised "big">`).
+        let closure = "fn sized(f: (float) -> float!, x: float) -> float {\n    let r = f(x);\n    f\"{r}\".len().to_float()\n}\n\
+                       let fs = [inner]\nsized(fs[0], 0.5)\nsized(fs[0], 3.0)\n";
+        let r = compile::with_mono_mode(on, || run_wasm_on(&format!("{fns}{closure}"), host));
+        assert!(r.trap.is_none(), "mono {on}: closure: {:?}", r.trap);
+        assert_eq!(r.echoes[r.echoes.len() - 2..], [3.0, 14.0], "mono {on}: closure");
+        assert_eq!(r.raised, Raised::Nothing, "mono {on}: closure");
+        // a payload the VM quotes with an escape: a trap, record set
+        let esc = "fn odd(x: float) -> float! {\n    if x > 1.0 {\n        raise \"a\\\"b\"\n    }\n    x\n}\n\
+                   fn told(x: float) -> str {\n    let r = [odd][0](x);\n    f\"{r}\"\n}\ntold(3.0)\n";
+        let r = compile::with_mono_mode(on, || run_wasm_reading(esc, true, Words::Text(1)));
+        assert!(r.trap.as_deref().is_some_and(|t| t.contains("unreachable")), "mono {on}: escape: {:?}", r.trap);
+        assert_eq!(r.raised, Raised::Str(b"a\"b".to_vec()), "mono {on}: escape");
+    }
 }
 
 /// A native that stays an import returns what its import returns. With

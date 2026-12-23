@@ -32,6 +32,12 @@ pub struct Body {
     /// The solved type of each inst that lowered from an expr, by value class. Codegen
     /// allocates registers per class from this.
     pub kinds: HashMap<InstId, OperandKind>,
+    /// The class of the value a raisable inst (`T!` with a bool, int or
+    /// float `T`) holds when it holds no raise. `kinds` keeps such an inst
+    /// generic, since a register there can hold the raise. A lane that
+    /// keeps the raise apart from the value (wasm) reads the value by
+    /// this class.
+    pub ok_kinds: HashMap<InstId, OperandKind>,
     /// Instructions whose runtime bounds/overflow/div-by-zero checks were statically
     /// eliminated by octagon / difference-logic analysis.
     // r[impl lina.blood3.octagon]
@@ -67,6 +73,7 @@ impl Body {
             artifacts: HashMap::new(),
             shadows: HashMap::new(),
             kinds: HashMap::new(),
+            ok_kinds: HashMap::new(),
             proved_insts: std::collections::HashSet::new(),
 
             #[cfg(feature = "logging")]

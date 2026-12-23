@@ -208,12 +208,13 @@ pub fn emit_waffle_ir(
         .collect();
 
     // cross-body fixpoint on return classes
+    let indirect = crate::wrt::Indirect::new(ir);
     let mut ret: Vec<Option<K>> = vec![None; nbodies];
     let mut anas: Vec<Option<AnaI>> = (0..nbodies).map(|_| None).collect();
     for _ in 0..16 {
         let mut stable = true;
         for b in 0..nbodies {
-            match analyze_body(bodies[b], &ret, math) {
+            match analyze_body(bodies[b], &ret, math, &indirect) {
                 Ok(a) => {
                     if a.ret != ret[b] {
                         ret[b] = a.ret;
@@ -339,6 +340,9 @@ pub fn emit_waffle_ir(
     let null_obj = put_str(&mut off, "null");
     let point_zero_obj = put_str(&mut off, ".0");
     let neg_zero_obj = put_str(&mut off, "-0.0");
+    let raised_open_obj = put_str(&mut off, "<raised ");
+    let raised_close_obj = put_str(&mut off, ">");
+    let quote_obj = put_str(&mut off, "\"");
     let mut str_ids: Vec<u32> = str_objs.keys().copied().collect();
     str_ids.sort_unstable();
     for id in str_ids {
@@ -398,6 +402,9 @@ pub fn emit_waffle_ir(
         null_obj,
         point_zero_obj,
         neg_zero_obj,
+        raised_open_obj,
+        raised_close_obj,
+        quote_obj,
         call_scratch,
         i64_scratch,
         adt_nf,
@@ -1873,7 +1880,7 @@ impl<'a> WFx<'a> {
                                 .ok_or("format literal not laid out")?;
                             self.k32(a as i32)
                         }
-                        FormatPart::Value(v) => self.format_part(*v)?,
+                        FormatPart::Value(v) => self.format_kept(*v)?,
                     };
                     acc = Some(match acc {
                         None => pv,
@@ -2013,7 +2020,7 @@ impl<'a> WFx<'a> {
                         &[hp, sp, na, tix],
                         &[WTy::I64],
                     );
-                    self.store_dst(iid, r, K::Word)?;
+                    self.store_indirect(iid, r)?;
                 }
             }
             Inst::CallNative { id, args } => self.emit_native(iid, id.index() as u32, &args)?,
@@ -2060,7 +2067,7 @@ impl<'a> WFx<'a> {
                             &[null_hp, sp, na, tix],
                             &[WTy::I64],
                         );
-                        self.store_dst(iid, r, K::Word)?;
+                        self.store_indirect(iid, r)?;
                     }
                     Some(WasmPactTable::Empty) => {
                         let one = self.k32(1);
@@ -2250,6 +2257,19 @@ impl<'a> WFx<'a> {
         Ok(())
     }
 
+    /// Store the word a trampoline returned. When the call has a class
+    /// (every target returns it, `Indirect::class`), the word holds that
+    /// class's bits, as `emit_trampoline` packs them: read them back.
+    fn store_indirect(&mut self, iid: InstId, r: Value) -> Result<(), Bail> {
+        let (v, k) = match self.ana.class.get(&(iid.index() as u32)).copied() {
+            Some(K::Float) => (self.emit(WOp::F64ReinterpretI64, &[r], &[WTy::F64]), K::Float),
+            Some(K::Bool) => (self.emit(WOp::I32WrapI64, &[r], &[WTy::I32]), K::Bool),
+            Some(K::Int) => (r, K::Int),
+            _ => (r, K::Word),
+        };
+        self.store_dst(iid, v, k)
+    }
+
     fn is_body_call(&self, iid: InstId) -> bool {
         matches!(self.body.instructions[iid], Inst::Call { .. } | Inst::CallDirect { .. } | Inst::CallPact { .. })
     }
@@ -2391,6 +2411,80 @@ impl<'a> WFx<'a> {
         let k = self.k32(kind);
         self.emit(WOp::GlobalSet { global_index: self.raised.kind }, &[k], &[]);
         Ok(())
+    }
+
+    /// An f-string part. A value that brings a raise along prints as the
+    /// VM prints a `Val::Raised` when it holds one: `<raised ` and the
+    /// payload, quoted if a str, then `>`.
+    fn format_kept(&mut self, v: InstId) -> Result<Value, Bail> {
+        let ix = v.index() as u32;
+        let kept = self.flow.flows(v) || (self.is_body_call(v) && self.raise_snap.contains_key(&ix));
+        if !kept {
+            return self.format_part(v);
+        }
+        let (k, pv) = self.shadow_of(v)?;
+        let none = self.k32(crate::RAISED_NONE);
+        let raised = self.emit(WOp::I32Ne, &[k, none], &[WTy::I32]);
+        let (t, f) = self.branch(raised);
+        self.w = f;
+        let plain = self.format_part(v)?;
+        let f_end = self.w;
+        self.w = t;
+        let payload = self.format_payload(k, pv)?;
+        let open = self.k32(self.ctx.raised_open_obj as i32);
+        let s = self.call_h("__str_cat", &[open, payload], &[WTy::I32]);
+        let close = self.k32(self.ctx.raised_close_obj as i32);
+        let s = self.call_h("__str_cat", &[s, close], &[WTy::I32]);
+        let t_end = self.w;
+        Ok(self.join(&[(f_end, vec![plain]), (t_end, vec![s])], &[WTy::I32])[0])
+    }
+
+    /// A raise payload as the VM's quoted render prints it. A str prints in
+    /// quotes when it needs no escapes (`__plain_str`). Any other word
+    /// payload (a str with escapes, an instance) puts the raise in the
+    /// record and traps, so wasm never prints a different text.
+    fn format_payload(&mut self, k: Value, pv: Value) -> Result<Value, Bail> {
+        let word = self.k32(crate::RAISED_WORD);
+        let is_word = self.emit(WOp::I32Eq, &[k, word], &[WTy::I32]);
+        let (t, f) = self.branch(is_word);
+        // a word: a plain str, quoted
+        self.w = t;
+        let plain = self.call_h("__plain_str", &[pv], &[WTy::I32]);
+        let bad = self.emit(WOp::I32Eqz, &[plain], &[WTy::I32]);
+        let (gv, gk) = (self.raised.val, self.raised.kind);
+        let cur_v = self.emit(WOp::GlobalGet { global_index: gv }, &[], &[WTy::I64]);
+        let cur_k = self.emit(WOp::GlobalGet { global_index: gk }, &[], &[WTy::I32]);
+        let nv = self.emit(WOp::Select, &[pv, cur_v, bad], &[WTy::I64]);
+        let nk = self.emit(WOp::Select, &[k, cur_k, bad], &[WTy::I32]);
+        self.emit(WOp::GlobalSet { global_index: gv }, &[nv], &[]);
+        self.emit(WOp::GlobalSet { global_index: gk }, &[nk], &[]);
+        self.trap_if(bad);
+        let q = self.k32(self.ctx.quote_obj as i32);
+        let sp = self.emit(WOp::I32WrapI64, &[pv], &[WTy::I32]);
+        let s = self.call_h("__str_cat", &[q, sp], &[WTy::I32]);
+        let q = self.k32(self.ctx.quote_obj as i32);
+        let s = self.call_h("__str_cat", &[s, q], &[WTy::I32]);
+        let t_end = self.w;
+        // a scalar or null, by its class
+        self.w = f;
+        let is = self.call_h("__i64_str", &[pv], &[WTy::I32]);
+        let fv = self.emit(WOp::F64ReinterpretI64, &[pv], &[WTy::F64]);
+        let fs = self.call_h("__f64_str", &[fv], &[WTy::I32]);
+        let tr = self.k32(self.ctx.true_obj as i32);
+        let fa = self.k32(self.ctx.false_obj as i32);
+        let bw = self.emit(WOp::I32WrapI64, &[pv], &[WTy::I32]);
+        let bs = self.emit(WOp::Select, &[tr, fa, bw], &[WTy::I32]);
+        let nul = self.k32(self.ctx.null_obj as i32);
+        let pick = |me: &mut Self, kind: i32, yes: Value, no: Value| {
+            let c = me.k32(kind);
+            let eq = me.emit(WOp::I32Eq, &[k, c], &[WTy::I32]);
+            me.emit(WOp::Select, &[yes, no, eq], &[WTy::I32])
+        };
+        let r = pick(self, crate::RAISED_BOOL, bs, nul);
+        let r = pick(self, crate::RAISED_FLOAT, fs, r);
+        let r = pick(self, crate::RAISED_INT, is, r);
+        let f_end = self.w;
+        Ok(self.join(&[(t_end, vec![s]), (f_end, vec![r])], &[WTy::I32])[0])
     }
 
     fn format_part(&mut self, v: InstId) -> Result<Value, Bail> {

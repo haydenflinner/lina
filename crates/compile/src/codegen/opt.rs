@@ -862,6 +862,7 @@ struct Snap {
     insts: Vec<Inst>,
     locs: Vec<Location>,
     kinds: HashMap<InstId, crate::OperandKind>,
+    ok_kinds: HashMap<InstId, crate::OperandKind>,
     locals: Vec<DecId>,
     params: Vec<Local>,
 }
@@ -873,6 +874,7 @@ impl Snap {
             insts: body.instructions.values().cloned().collect(),
             locs: body.locs.values().cloned().collect(),
             kinds: body.kinds.clone(),
+            ok_kinds: body.ok_kinds.clone(),
             locals: body.locals.values().cloned().collect(),
             params: body.params.clone(),
         }
@@ -923,6 +925,9 @@ fn inline_at(body: &mut Body, block: BlockId, iid: InstId, callee: BodyId, snap:
         body.instructions[inst_map[i]] = mapped;
         if let Some(k) = snap.kinds.get(&InstId::from(i as u32)) {
             body.kinds.insert(inst_map[i], *k);
+        }
+        if let Some(k) = snap.ok_kinds.get(&InstId::from(i as u32)) {
+            body.ok_kinds.insert(inst_map[i], *k);
         }
     }
     // the callee's blocks, a `return` becoming store + jump to the continuation

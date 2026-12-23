@@ -2090,6 +2090,9 @@ impl Lower for Expr {
             if *slot == OperandKind::Generic {
                 *slot = kind;
             }
+            if let Some(k) = ok_kind_of(ir, id) {
+                ir.current_body_mut().ok_kinds.entry(iid).or_insert(k);
+            }
         }
         // the solver marked this expr as fulfilling a `[T; n]` slot it couldn't
         // prove -- re-assert the dims on the value now (see lens.rs). Inside the
@@ -3598,6 +3601,20 @@ fn num_kind_of(ir: &Ir, id: NodeId) -> OperandKind {
         Some(Ty::Float) => OperandKind::Float,
         Some(Ty::Str) => OperandKind::Str,
         _ => OperandKind::Generic,
+    }
+}
+
+/// The class of a `T!` expr's value when it holds no raise: `T` when it
+/// is a bool, an int or a float (see `Body::ok_kinds`).
+fn ok_kind_of(ir: &Ir, id: NodeId) -> Option<OperandKind> {
+    let Some(Ty::Result(inner)) = ir.resolutions.node_ty(&id) else {
+        return None;
+    };
+    match **inner {
+        Ty::Bool => Some(OperandKind::Bool),
+        Ty::Int => Some(OperandKind::Int),
+        Ty::Float => Some(OperandKind::Float),
+        _ => None,
     }
 }
 

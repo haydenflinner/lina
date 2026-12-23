@@ -1,0 +1,133 @@
+// A raise from a call whose callee the caller does not know: a closure
+// read from a list, or a pact method on a type param (pact dispatch when
+// with_mono is off). Each lane adds `fn note(x: float)` and one entry.
+pact Src { fn get(self, x: float) -> float! }
+struct A { k: float }
+impl Src for A {
+    fn get(self, x: float) -> float! {
+        note(10.0 + x);
+        if x > 1.0 {
+            raise "big"
+        }
+        x * self.k
+    }
+}
+struct B { k: float }
+impl Src for B {
+    fn get(self, x: float) -> float! {
+        note(20.0 + x);
+        if x > 2.0 {
+            raise 9
+        }
+        x + self.k
+    }
+}
+fn half(x: float) -> float! {
+    note(30.0 + x);
+    if x > 1.0 {
+        raise "half"
+    }
+    x / 2.0
+}
+fn twice(x: float) -> float! {
+    note(40.0 + x);
+    x * 2.0
+}
+fn fns() -> [(float) -> float!] { [half, twice] }
+fn tally(n: int) -> int! {
+    note(50.0);
+    if n > 9 {
+        raise "many"
+    }
+    n * 3
+}
+// a kept pact raise, a note, then the catch
+fn late_with<S: Src>(src: S, x: float) -> float {
+    let r = src.get(x);
+    note(2.0);
+    r catch |e| { note(-2.0); -2.0 }
+}
+// a kept closure raise, another call, then the catch
+fn late_catch() -> float {
+    let fs = fns();
+    let r = fs[0](3.0);
+    note(1.0);
+    let s = fs[1](1.5) catch |e| { 0.0 };
+    note(s);
+    let c = r catch |e| { note(-1.0); s - 1.0 };
+    c + late_with(A { k = 3.0 }, 3.0) + late_with(B { k = 1.0 }, 1.0)
+}
+// the kept value is read only when asked
+fn drop_with<S: Src>(src: S, give: bool) -> float {
+    let r = src.get(5.0);
+    note(4.0);
+    if give {
+        return r catch |e| { -4.0 }
+    }
+    1.0
+}
+// kept raises that nothing checks: the run goes on
+fn dropped() -> float {
+    let fs = fns();
+    let r = fs[0](3.0);
+    note(3.0);
+    let n = drop_with(A { k = 1.0 }, false) + drop_with(B { k = 1.0 }, false);
+    if n > 5.0 {
+        return r catch |e| { -3.0 }
+    }
+    n + 4.0
+}
+fn pass_with<S: Src>(src: S, x: float) -> float! {
+    let r = src.get(x);
+    note(6.0);
+    r
+}
+fn pass_closure(i: int, x: float) -> float! {
+    let r = fns()[i](x);
+    note(7.0);
+    r
+}
+// a kept value returned with no raise, then with one
+fn returned() -> float {
+    let a = pass_with(B { k = 1.0 }, 0.5) catch |e| { -9.0 };
+    let b = pass_closure(0, 0.5) catch |e| { -9.0 };
+    let c = pass_with(B { k = 1.0 }, 5.0) catch |e| { note(-6.0); -6.0 };
+    let d = pass_closure(0, 4.0) catch |e| { note(-7.0); -7.0 };
+    a + b + c + d
+}
+// the raise of pass_with is not caught
+fn uncaught() -> float! {
+    note(pass_closure(1, 1.0)?);
+    pass_with(A { k = 1.0 }, 2.0)
+}
+// a division by zero after a kept closure raise: a fault, not the raise
+fn later_trap() -> float {
+    let fs = fns();
+    let r = fs[0](3.0);
+    note(8.0);
+    let z = [0][0];
+    let q = 10 ~/ z;
+    if q > 0 {
+        8.0
+    } else {
+        9.0
+    }
+}
+fn show_with<S: Src>(src: S, x: float) -> str {
+    let r = src.get(x);
+    f"{r}"
+}
+// the numbers that indirect calls return, formatted (an int 0 too)
+fn shown() -> str {
+    let fs = fns();
+    let ts = [tally];
+    let a = fs[1](2.0);
+    let b = fs[0](-2.0);
+    let c = ts[0](0);
+    f"{a}|{b}|{c}|{show_with(B { k = 1.0 }, 2.0)}|{show_with(A { k = 2.0 }, 0.5)}"
+}
+// a kept raise formatted
+fn shown_raise() -> str {
+    let r = fns()[0](3.0);
+    f"{r}|{show_with(B { k = 1.0 }, 4.0)}"
+}

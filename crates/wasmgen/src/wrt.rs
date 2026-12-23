@@ -62,6 +62,7 @@ const H_DICT_FIND: &str = "__dict_find";
 const H_DICT_SET: &str = "__dict_set";
 const H_DICT_ENTRY: &str = "__dict_entry";
 const H_SWITCH_KEY: &str = "__switch_key";
+const H_PLAIN_STR: &str = "__plain_str";
 pub(crate) const HELPER_NAMES: &[&str] = &[
     H_ALLOC,
     H_IS_STR,
@@ -79,6 +80,7 @@ pub(crate) const HELPER_NAMES: &[&str] = &[
     H_DICT_SET,
     H_DICT_ENTRY,
     H_SWITCH_KEY,
+    H_PLAIN_STR,
 ];
 
 // ---- Go-Explore coverage sink (the resumable lane's contract) ----
@@ -152,6 +154,11 @@ pub(crate) struct Statics {
     /// `shared::write_float` does
     pub point_zero_obj: u32,
     pub neg_zero_obj: u32,
+    /// `<raised `, `>` and `"`: an f-string prints a kept raise as the
+    /// VM renders a `Val::Raised`, `<raised "big">`
+    pub raised_open_obj: u32,
+    pub raised_close_obj: u32,
+    pub quote_obj: u32,
     /// i64 scratch: Call marshals args here, one word slot each
     pub call_scratch: u32,
     /// 32B digit buffer for i64->ascii
@@ -187,6 +194,60 @@ pub(crate) struct AnaI {
     pub callee: HashMap<u32, usize>,
     /// resolved return class (None = void)
     pub ret: Option<K>,
+}
+
+/// The class of an indirect call's result. A trampoline passes every
+/// result as a word: an int as itself, a float as its bits and a bool as
+/// 0 or 1, the encoding `coerce_val` reads back whatever class the target
+/// body has. So the call site can read the word at the class of the
+/// call's solved type, and a formatter prints it as the interpreter does.
+pub(crate) struct Indirect {
+    /// Each pact table's bodies, `None` when a target is not a body.
+    pub pacts: Vec<Option<Vec<usize>>>,
+}
+
+impl Indirect {
+    pub(crate) fn new(ir: &compile::Ir) -> Self {
+        let pacts = ir
+            .build_pact_vtables()
+            .iter()
+            .map(|vt| {
+                let mut out = Vec::new();
+                for t in vt.adts.iter().chain(vt.prims.iter()).flatten() {
+                    match t {
+                        compile::PactTarget::Body(b) => out.push(b.index()),
+                        _ => return None,
+                    }
+                }
+                Some(out)
+            })
+            .collect();
+        Indirect { pacts }
+    }
+
+    /// The scalar class of the result of `iid`, a closure or pact call:
+    /// its solved type (for `T!`, the class of `T`, as the raise travels
+    /// in the shadow), or for a pact call whose type is generic, the one
+    /// return class every body of its table has.
+    pub(crate) fn class(&self, body: &IrBody, iid: InstId, ret: &[Option<K>]) -> Option<K> {
+        let solved = match body.kinds.get(&iid) {
+            Some(OperandKind::Generic) | None => body.ok_kinds.get(&iid),
+            k => k,
+        };
+        match solved {
+            Some(OperandKind::Int) => return Some(K::Int),
+            Some(OperandKind::Float) => return Some(K::Float),
+            Some(OperandKind::Bool) => return Some(K::Bool),
+            _ => {}
+        }
+        let Inst::CallPact { table, .. } = &body.instructions[iid] else {
+            return None;
+        };
+        let targets = self.pacts.get(*table as usize)?.as_ref()?;
+        let mut ks = targets.iter().map(|&b| ret.get(b).copied().flatten());
+        let k = ks.next()??;
+        (k != K::Word && ks.all(|o| o == Some(k))).then_some(k)
+    }
 }
 
 /// The class a `BinOp` produces given its operand kind — `None` = can't emit.
@@ -265,7 +326,12 @@ fn resolve_callee(
 /// return class — iterated to a fixpoint across the program.
 /// `math` is the inline math table: a call of one of its natives produces
 /// the op's class, as a call of a body produces the body's return class.
-pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathNatives) -> Result<AnaI, Bail> {
+pub(crate) fn analyze_body(
+    body: &IrBody,
+    ret: &[Option<K>],
+    math: &crate::MathNatives,
+    ind: &Indirect,
+) -> Result<AnaI, Bail> {
     let n = body.instructions.len();
     let nl = body.locals.len();
     // classes the inst's readers demand of it
@@ -557,17 +623,21 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathN
                                 }
                             },
                             // an unresolved Call goes through call_indirect —
-                            // its trampoline returns a raw i64 word
-                            None => {
-                                if matches!(inst, Inst::Call { .. }) {
-                                    K_WORD
-                                } else {
-                                    0
-                                }
-                            }
+                            // its trampoline returns a raw i64 word, of
+                            // the class its targets share if they share one
+                            None => match inst {
+                                Inst::Call { .. } => match ind.class(body, iid, ret) {
+                                    Some(k) => kbit(k) | K_WORD,
+                                    None => K_WORD,
+                                },
+                                _ => 0,
+                            },
                         }
                     }
-                    Inst::CallPact { .. } => K_WORD,
+                    Inst::CallPact { .. } => match ind.class(body, iid, ret) {
+                        Some(k) => kbit(k) | K_WORD,
+                        None => K_WORD,
+                    },
                     // an inline math op, or a native with a declared class,
                     // has one result class: a formatter that read it as a
                     // word would print an int 0 as `null` and a float as
@@ -2348,6 +2418,76 @@ pub(crate) fn emit_helpers(
             f.instruction(&i);
         }
         push!(H_SWITCH_KEY, &[V::I64], &[V::I64], f);
+    }
+
+    // ---- __plain_str(w i64) -> i32: a str the VM quotes as it is ----
+    // 1 when `w` is a str whose bytes are all printable ASCII, with no `"`
+    // and no `\`: Rust's `{:?}` (the VM's quoted render) then adds only
+    // the two quotes. 0 for any other word.
+    // locals 1=obj,2=data,3=len,4=i,5=byte
+    {
+        let mut f = Function::new(vec![(5, V::I32)]);
+        for i in [
+            I::LocalGet(0),
+            I::Call(helpers[H_IS_STR]),
+            I::I32Eqz,
+            I::If(BlockType::Empty),
+            I::I32Const(0),
+            I::Return,
+            I::End,
+            I::LocalGet(0),
+            I::I32WrapI64,
+            I::LocalSet(1),
+            I::LocalGet(1),
+            I::I32Load(mem_arg(4, 2)),
+            I::LocalSet(2),
+            I::LocalGet(1),
+            I::I32Load(mem_arg(8, 2)),
+            I::LocalSet(3),
+            I::I32Const(0),
+            I::LocalSet(4),
+            I::Block(BlockType::Empty),
+            I::Loop(BlockType::Empty),
+            I::LocalGet(4),
+            I::LocalGet(3),
+            I::I32GeU,
+            I::BrIf(1),
+            I::LocalGet(2),
+            I::LocalGet(4),
+            I::I32Add,
+            I::I32Load8U(mem_arg(0, 0)),
+            I::LocalSet(5),
+            I::LocalGet(5),
+            I::I32Const(0x20),
+            I::I32LtU,
+            I::LocalGet(5),
+            I::I32Const(0x7f),
+            I::I32GeU,
+            I::I32Or,
+            I::LocalGet(5),
+            I::I32Const(0x22),
+            I::I32Eq,
+            I::I32Or,
+            I::LocalGet(5),
+            I::I32Const(0x5c),
+            I::I32Eq,
+            I::I32Or,
+            I::If(BlockType::Empty),
+            I::I32Const(0),
+            I::Return,
+            I::End,
+            I::LocalGet(4),
+            I::I32Const(1),
+            I::I32Add,
+            I::LocalSet(4),
+            I::Br(0),
+            I::End,
+            I::End,
+            I::I32Const(1),
+        ] {
+            f.instruction(&i);
+        }
+        push!(H_PLAIN_STR, &[V::I64], &[V::I32], f);
     }
 
     // ---- cov::* sink helpers (emitted only when the sink is live) ----

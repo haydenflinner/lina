@@ -5,9 +5,10 @@
 //! and keeps it next to the call's value as a (class, payload) pair, the
 //! value's shadow. The shadow goes where the value goes: into locals,
 //! through phis, to a `return` (which raises it again) or to a check
-//! (`is_raised`, `unwrap_raised`, `unwrap`). So a raised value that a body
-//! stores and does not return is dropped with the value, as the
-//! interpreter drops it.
+//! (`is_raised`, `unwrap_raised`, `unwrap`) or to an f-string, which
+//! prints it as the interpreter does (`<raised "big">`). So a raised value
+//! that a body stores and does not return is dropped with the value, as
+//! the interpreter drops it.
 //!
 //! The lowering of `?`, `catch` and `!` reads the raw value only on the
 //! path where the check found no raise. So a checked value's other uses
@@ -42,8 +43,8 @@ pub(crate) enum CallRaise {
     /// Nothing reads the result: drop a raise, as the interpreter does.
     Dropped,
     /// A closure or pact call whose result goes where no shadow can
-    /// follow (an argument, a field, a format). The call runs with no
-    /// catcher, so a raise traps with the record set.
+    /// follow (an argument or a field). The call runs with no catcher,
+    /// so a raise traps with the record set.
     NoCatcher,
 }
 
@@ -231,8 +232,10 @@ fn returned(body: &IrBody, checks: &HashSet<u32>, kinds: &[Raisy]) -> Raisy {
 /// The raise flow of `body`. `live` holds the locals the emit keeps. A local that the entry body
 /// keeps in memory (`memory_locals`) gets no shadow.
 ///
-/// A value from a [`Raisy::Known`] call that reaches any other use is
-/// refused: wasm would carry a zero where the interpreter has the raise.
+/// A value from a [`Raisy::Known`] call that reaches a use other than a
+/// local, a phi, a return, a check or an f-string (an argument or a
+/// field) is refused: wasm would carry a zero where the interpreter has
+/// the raise.
 pub(crate) fn raise_flow(
     body: &IrBody,
     raisy: &[Raisy],
@@ -274,8 +277,11 @@ pub(crate) fn raise_flow(
         let mut demote: HashSet<u32> = HashSet::new();
         for i in stream(body) {
             let inst = &body.instructions[i];
-            let flow = matches!(inst, Inst::Return(_) | Inst::Shadow { .. })
-                || matches!(inst, Inst::SetLocal(l, _) if !memory_locals.contains(&(l.index() as u32)));
+            // an f-string prints a raise it gets (`format_kept`)
+            let flow = matches!(
+                inst,
+                Inst::Return(_) | Inst::Shadow { .. } | Inst::Format(_)
+            ) || matches!(inst, Inst::SetLocal(l, _) if !memory_locals.contains(&(l.index() as u32)));
             if flow {
                 continue;
             }
