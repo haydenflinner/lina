@@ -30,7 +30,7 @@ pub use cache::{CacheStats, clear as cache_clear, stats as cache_stats};
 #[cfg(all(feature = "async-compile", not(target_arch = "wasm32")))]
 mod async_compile;
 #[cfg(all(feature = "async-compile", not(target_arch = "wasm32")))]
-pub use async_compile::CompileThread;
+pub use async_compile::{CompileGate, CompileThread};
 
 use compile::Program;
 use cranelift_codegen::{

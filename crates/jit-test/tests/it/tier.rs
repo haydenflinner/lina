@@ -28,21 +28,6 @@ fn tiered_vm(program: &compile::Program, sources: &vm::Sources, threshold: u32) 
     vm
 }
 
-/// A tiered VM whose cranelift compiles run on the native compile-thread
-/// mechanism. This is the production async shape the protocol tests exercise.
-fn async_tiered_vm(program: &compile::Program, sources: &vm::Sources, threshold: u32) -> Vm {
-    let mut vm = Vm::new();
-    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
-    vm.enable_tiering_sink(
-        Box::new(jit::CompileThread::new()),
-        tier::Config {
-            threshold,
-            ..Default::default()
-        },
-    );
-    vm
-}
-
 /// The never-completing timing extreme. Requests are accepted and dropped;
 /// every body must simply keep interpreting.
 struct NeverSink;
@@ -1140,6 +1125,157 @@ let TEST_VALUE = hot(100000);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(!report.compiled.is_empty(), "worker results never installed");
     assert!(report.native_ops > 0, "installed code never ran");
+}
+
+/// A [`jit::CompileThread`] the VM owns as its sink while the test keeps a
+/// handle, so the test can wait for the worker between run frames.
+#[derive(Clone)]
+struct SharedThread(std::sync::Arc<std::sync::Mutex<jit::CompileThread>>);
+
+impl SharedThread {
+    fn new(thread: jit::CompileThread) -> Self {
+        SharedThread(std::sync::Arc::new(std::sync::Mutex::new(thread)))
+    }
+
+    /// Waits for every request now in flight to come back.
+    fn wait_all(&self) -> usize {
+        let mut thread = self.0.lock().unwrap();
+        let mut n = 0;
+        while thread.wait_completion() {
+            n += 1;
+        }
+        n
+    }
+}
+
+impl tier::CompileSink for SharedThread {
+    fn submit(&mut self, request: tier::CompileRequest) {
+        tier::CompileSink::submit(&mut *self.0.lock().unwrap(), request);
+    }
+
+    fn drain(&mut self) -> Vec<tier::CompileCompletion> {
+        tier::CompileSink::drain(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// HOT with a pause early in its loop: the first frame ends there with the
+/// hot body already requested, and the rest of the loop runs after it.
+const HOT_PAUSE: &str = "
+fn hot(n: int) -> int {
+    let s = 0;
+    for i in n {
+        s += i * 2;
+        if i == 2000 { pause(); }
+    }
+    s
+}
+let TEST_VALUE = hot(100000);
+";
+
+fn thread_vm(program: &compile::Program, sources: &vm::Sources, sink: SharedThread) -> Vm {
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(sink),
+        tier::Config {
+            threshold: 1,
+            ..Default::default()
+        },
+    );
+    vm
+}
+
+/// The production compile thread, with completion made explicit: the run
+/// stops at a pause with the hot body's request held at the gate, so
+/// nothing can have installed yet. The test then lets the worker compile,
+/// waits until every compile came back, and the resumed frame must install
+/// and run them natively. What installs no longer hangs on machine load.
+#[test]
+fn tier_async_thread_installs_a_compile_that_finished_at_a_pause() {
+    let (program, sources) = parts(HOT_PAUSE);
+    let (want, _) = run_plain(&program, &sources);
+    let (thread, gate) = jit::CompileThread::gated();
+    let thread = SharedThread::new(thread);
+    let mut vm = thread_vm(&program, &sources, thread.clone());
+    assert!(!vm.run_frame().unwrap(), "fixture did not pause");
+    gate.wait_parked();
+    let before = vm.tier_report().unwrap();
+    assert!(before.requests > 0, "threshold 1 made no request");
+    assert!(before.compiled.is_empty(), "installed before the test let it");
+    gate.open(u64::MAX / 2);
+    assert!(thread.wait_all() > 0, "no compile came back");
+    assert!(vm.run_frame().unwrap(), "resumed run did not finish");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!report.compiled.is_empty(), "a finished compile did not install");
+    assert!(report.native_ops > 0, "the installed body never ran natively");
+}
+
+/// The adverse order, forced: at the pause the gated worker holds the hot
+/// body's request and may not start it until the run has ended. The run
+/// stays exact on the interpreter, the late completion comes back after
+/// the end, and the next program drops it as stale instead of installing
+/// it.
+#[test]
+fn tier_async_thread_completion_after_the_run_ends_never_installs() {
+    let (program, sources) = parts(HOT_PAUSE);
+    let (want, _) = run_plain(&program, &sources);
+    let (thread, gate) = jit::CompileThread::gated();
+    let thread = SharedThread::new(thread);
+    let mut vm = thread_vm(&program, &sources, thread.clone());
+    assert!(!vm.run_frame().unwrap(), "fixture did not pause");
+    gate.wait_parked();
+    assert!(vm.run_frame().unwrap(), "resumed run did not finish");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(report.requests > 0, "threshold 1 made no request");
+    assert!(report.compiled.is_empty(), "a held compile installed");
+    assert!(report.inflight_bodies > 0, "nothing was left in flight");
+    assert_eq!(report.native_ops, 0);
+
+    gate.open(u64::MAX / 2);
+    assert!(thread.wait_all() > 0, "the late compile never came back");
+    let (program2, sources2) = parts(
+        "
+fn spin(n: int) -> int {
+    let s = 0;
+    for i in n { s += i mod 17; }
+    s
+}
+let TEST_VALUE = spin(3000);
+",
+    );
+    let (want2, _) = run_plain(&program2, &sources2);
+    vm.load_prebuilt(program2, sources2, natives::install);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want2);
+    let report = vm.tier_report().unwrap();
+    assert!(report.dropped_completions > 0, "the late completion was not dropped: {report:?}");
+}
+
+/// The failure path: a worker that is gone answers every request with a
+/// compile failure. Nothing installs, nothing waits forever, and the value
+/// is the interpreter's.
+#[test]
+fn tier_async_stopped_thread_keeps_the_interpreter_floor() {
+    let (program, sources) = parts(HOT_PAUSE);
+    let (want, _) = run_plain(&program, &sources);
+    let thread = SharedThread::new(jit::CompileThread::stopped());
+    let mut vm = thread_vm(&program, &sources, thread.clone());
+    assert!(!vm.run_frame().unwrap(), "fixture did not pause");
+    assert_eq!(thread.wait_all(), 0, "a stopped worker has nothing in flight");
+    assert!(vm.run_frame().unwrap(), "resumed run did not finish");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(report.requests > 0, "threshold 1 made no request");
+    assert!(report.compiled.is_empty(), "a stopped worker installed code");
+    assert!(
+        !report.failed.is_empty() && report.failed.iter().all(|(_, e)| e.contains("compile thread stopped")),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(report.inflight_bodies, 0, "a failed request stayed in flight");
 }
 
 /// The never-completing sink is the non-pessimality proof. Compilation may
