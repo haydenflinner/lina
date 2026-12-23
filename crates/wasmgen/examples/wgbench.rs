@@ -68,6 +68,12 @@ fn main() {
             _ => format!("native {id:?}"),
         };
         let k = id.index() as u32;
+        let ret = match e {
+            api::ApiEntry::Function(f) => f.return_ty.as_ref(),
+            api::ApiEntry::Method(m) => m.return_ty.as_ref(),
+            _ => None,
+        };
+        math.declare(k, ret);
         match name.as_str() {
             n => {
                 if let Some(op) = lina_wasmgen::math_op(n) {

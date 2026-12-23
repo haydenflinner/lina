@@ -28,6 +28,7 @@ use crate::wrt::{
     emit_helpers, emit_trampoline, native_key,
 };
 use crate::{Bail, Body, K, Opts, Sig, Skip, Wasmgen};
+use crate::wraise::{CallRaise, RaiseFlow, Raisy};
 use compile::{
     BinOp, BlockId, Body as IrBody, Constant, FormatPart, Inst, InstId, Ir, OperandKind, UnaryOp,
 };
@@ -687,6 +688,7 @@ pub fn emit_waffle_ir(
     let needs_table = has_dyn_call || !tramp_targets.is_empty();
 
     // ---- probe emit: build every body; settle on call/ref deps ----
+    let raisy = crate::wraise::raise_kinds(ir);
     let mut built: Vec<Option<FunctionBody>> = (0..nbodies).map(|_| None).collect();
     let mut ok: Vec<bool> = sigs.iter().map(|s| s.is_some()).collect();
     let mut reasons: Vec<String> = (0..nbodies).map(|_| String::new()).collect();
@@ -712,6 +714,7 @@ pub fn emit_waffle_ir(
             &ctx,
             hp_g,
             raised,
+            &raisy,
             fuel_g,
             pause_g,
             if opts.coverage { cov0 + 0 } else { NO_COV },
@@ -779,6 +782,8 @@ pub fn emit_waffle_ir(
     let wf_debug = std::env::var("WF_DEBUG").is_ok();
     let wf_only: Option<usize> = std::env::var("WF_ONLY").ok().and_then(|s| s.parse().ok());
     let mut out_bodies: Vec<Body> = Vec::new();
+    // (body, func, signature) of each emitted body, for its export
+    let mut entries: Vec<(usize, Func, Signature)> = Vec::new();
     for b in 0..nbodies {
         if sigs[b].is_some() && !ok[b] {
             skipped.push(Skip {
@@ -807,10 +812,7 @@ pub fn emit_waffle_ir(
                 stub
             };
             module.funcs[f] = FuncDecl::Body(ws, format!("b{b}"), fb);
-            module.exports.push(Export {
-                name: format!("b{b}"),
-                kind: ExportKind::Func(f),
-            });
+            entries.push((b, f, ws));
             out_bodies.push(Body {
                 body: b,
                 func: f.index() as u32,
@@ -849,6 +851,19 @@ pub fn emit_waffle_ir(
             .funcs
             .push(FuncDecl::Compiled(tramp_sig, format!("__tr_b{t}"), buf));
         tramp_funcs.push(f);
+    }
+    // a host enters through `bN`, a wrapper that starts with no catcher
+    // and no raise, so a trap in an earlier call leaves nothing behind
+    for (b, f, ws) in entries {
+        let wf = Func::new(module.funcs.len());
+        let fb = entry_wrapper(&module, ws, f, raised);
+        module
+            .funcs
+            .push(FuncDecl::Body(ws, format!("b{b}_entry"), fb));
+        module.exports.push(Export {
+            name: format!("b{b}"),
+            kind: ExportKind::Func(wf),
+        });
     }
 
     // ---- table / memory / globals / exports ----
@@ -968,11 +983,17 @@ struct WFx<'a> {
     ctx: &'a Statics,
     hp_g: Global,
     raised: Raised,
-    /// calls whose result a raise check reads (is_raised, unwrap_raised,
-    /// unwrap): each takes the callee's raise into `raise_snap`
-    raise_checked: HashSet<u32>,
+    /// where each raise travels in this body (`crate::wraise`)
+    flow: RaiseFlow,
     /// call -> (class, payload) of the raise it returned, or class 0
     raise_snap: HashMap<u32, (Value, Value)>,
+    /// block -> blockparams of the shadows: carried phis, then
+    /// `flow.locals`
+    shadow_bp: Vec<Vec<(Value, Value)>>,
+    /// carried local -> its current shadow
+    scur: HashMap<u32, (Value, Value)>,
+    /// carried phi -> its shadow
+    phi_shadow: HashMap<u32, (Value, Value)>,
     region_marks: Vec<Value>,
     fuel_g: Option<Global>,
     pause_g: Option<Global>,
@@ -1314,6 +1335,26 @@ impl<'a> WFx<'a> {
                 None => args.push(self.zero(wty(self.lk(l)))),
             }
         }
+        for piid in self.phis[target].clone() {
+            if !self.flow.carried.contains(&(piid.index() as u32)) {
+                continue;
+            }
+            let Inst::Phi(branches) = &self.body.instructions[piid] else {
+                unreachable!()
+            };
+            let (k, v) = match branches.iter().find(|(b, _)| b.index() == pred) {
+                Some(&(_, i)) => self.flow_shadow(i)?,
+                // no arg from this edge: the phi gets a zero and no raise
+                None => (self.k32(crate::RAISED_NONE), self.k64(0)),
+            };
+            args.push(k);
+            args.push(v);
+        }
+        for l in self.flow.locals.clone() {
+            let (k, v) = self.scur[&l];
+            args.push(k);
+            args.push(v);
+        }
         Ok(args)
     }
 
@@ -1395,6 +1436,10 @@ impl<'a> WFx<'a> {
                     let lk = self.lk(lx);
                     let val = self.get(v, lk)?;
                     self.cur.insert(lx, val);
+                }
+                if self.scur.contains_key(&lx) {
+                    let sh = self.flow_shadow(v)?;
+                    self.scur.insert(lx, sh);
                 }
             }
             Inst::BinOp {
@@ -1750,10 +1795,10 @@ impl<'a> WFx<'a> {
                 }
                 self.store_dst(iid, r, K::Bool)?;
             }
-            Inst::Unwrap(src) if self.is_body_call(src) => {
+            Inst::Unwrap(src) if self.has_shadow(src) => {
                 // `f()!` on a body's result: a raise it returned is a fault.
                 // Put it in the record, then trap; else pass the value on.
-                let (k, v) = self.snap_of(src)?;
+                let (k, v) = self.shadow_of(src)?;
                 let z = self.k32(crate::RAISED_NONE);
                 let bad = self.emit(WOp::I32Ne, &[k, z], &[WTy::I32]);
                 let (gv, gk) = (self.raised.val, self.raised.kind);
@@ -1764,6 +1809,12 @@ impl<'a> WFx<'a> {
                 self.emit(WOp::GlobalSet { global_index: gv }, &[nv], &[]);
                 self.emit(WOp::GlobalSet { global_index: gk }, &[nk], &[]);
                 self.trap_if(bad);
+                let sk = self.stored_k(src);
+                let x = self.get(src, sk)?;
+                self.store_dst(iid, x, sk)?;
+            }
+            Inst::Unwrap(src) if !self.flow.words.contains(&(src.index() as u32)) => {
+                // no native's word: neither null nor raised
                 let sk = self.stored_k(src);
                 let x = self.get(src, sk)?;
                 self.store_dst(iid, x, sk)?;
@@ -1783,8 +1834,8 @@ impl<'a> WFx<'a> {
                 let z = self.k64(0);
                 self.store_dst(iid, z, K::Word)?;
             }
-            Inst::UnwrapRaised(src) if self.is_body_call(src) => {
-                let (_, v) = self.snap_of(src)?;
+            Inst::UnwrapRaised(src) if self.has_shadow(src) => {
+                let (_, v) = self.shadow_of(src)?;
                 self.store_dst(iid, v, K::Word)?;
             }
             Inst::UnwrapRaised(src) => {
@@ -1793,10 +1844,14 @@ impl<'a> WFx<'a> {
                 let r = self.emit(WOp::I64And, &[v, m], &[WTy::I64]);
                 self.store_dst(iid, r, K::Word)?;
             }
-            Inst::IsRaised(src) if self.is_body_call(src) => {
-                let (k, _) = self.snap_of(src)?;
+            Inst::IsRaised(src) if self.has_shadow(src) => {
+                let (k, _) = self.shadow_of(src)?;
                 let z = self.k32(crate::RAISED_NONE);
                 let r = self.emit(WOp::I32Ne, &[k, z], &[WTy::I32]);
+                self.store_dst(iid, r, K::Bool)?;
+            }
+            Inst::IsRaised(src) if !self.flow.words.contains(&(src.index() as u32)) => {
+                let r = self.k32(0);
                 self.store_dst(iid, r, K::Bool)?;
             }
             Inst::IsRaised(src) => {
@@ -2132,13 +2187,46 @@ impl<'a> WFx<'a> {
     ///   this body's caller (`fn f() -> T! { g() }`).
     fn emit_body_call(&mut self, iid: InstId) -> Result<(), Bail> {
         let ix = iid.index() as u32;
-        let checked = self.raise_checked.contains(&ix);
-        let dropped = !checked && !self.ana.read.contains(&ix);
-        if !checked && !dropped {
-            return self.emit_inst(iid);
+        let how = self
+            .flow
+            .calls
+            .get(&ix)
+            .copied()
+            .unwrap_or(CallRaise::Plain);
+        let Raised {
+            val,
+            kind,
+            catching,
+        } = self.raised;
+        let get = |me: &mut Self, g: Global, t: WTy| {
+            me.emit(WOp::GlobalGet { global_index: g }, &[], &[t])
+        };
+        match how {
+            CallRaise::Plain => return self.emit_inst(iid),
+            CallRaise::NoCatcher => {
+                // a raise here has nowhere to go: it traps, record set
+                let saved = get(self, catching, WTy::I32);
+                let zero = self.k32(0);
+                self.emit(
+                    WOp::GlobalSet {
+                        global_index: catching,
+                    },
+                    &[zero],
+                    &[],
+                );
+                self.emit_inst(iid)?;
+                self.emit(
+                    WOp::GlobalSet {
+                        global_index: catching,
+                    },
+                    &[saved],
+                    &[],
+                );
+                return Ok(());
+            }
+            CallRaise::Snapshot | CallRaise::Dropped => {}
         }
-        let Raised { val, kind, catching } = self.raised;
-        let get = |me: &mut Self, g: Global, t: WTy| me.emit(WOp::GlobalGet { global_index: g }, &[], &[t]);
+        let checked = how == CallRaise::Snapshot;
         let saved_v = get(self, val, WTy::I64);
         let saved_k = get(self, kind, WTy::I32);
         let none = self.k32(crate::RAISED_NONE);
@@ -2174,10 +2262,117 @@ impl<'a> WFx<'a> {
             .ok_or_else(|| format!("raise check of call {} before the call", call.index()))
     }
 
+    /// End the block after a raise wrote the record: with no caller that
+    /// checks the result, a raise is a fault, so trap with the record set.
+    /// Else return a zero to that caller.
+    fn return_raised(&mut self) {
+        let n = self.emit(
+            WOp::GlobalGet {
+                global_index: self.raised.catching,
+            },
+            &[],
+            &[WTy::I32],
+        );
+        let none = self.emit(WOp::I32Eqz, &[n], &[WTy::I32]);
+        self.trap_if(none);
+        let values = match self.ana.ret {
+            Some(k) => vec![self.zero(wty(k))],
+            None => vec![],
+        };
+        self.fb
+            .set_terminator(self.w, Terminator::Return { values });
+    }
+
+    /// Shadows at the start of block `bx`: no raise at entry, blockparams
+    /// elsewhere (carried phis, then carried locals).
+    fn seed_shadows(&mut self, bx: usize) {
+        self.scur.clear();
+        if bx == 0 {
+            for l in self.flow.locals.clone() {
+                let k = self.k32(crate::RAISED_NONE);
+                let v = self.k64(0);
+                self.scur.insert(l, (k, v));
+            }
+            return;
+        }
+        let mut bp = self.shadow_bp[bx].clone().into_iter();
+        for p in self.phis[bx].clone() {
+            let px = p.index() as u32;
+            if self.flow.carried.contains(&px) {
+                let sh = bp.next().expect("a shadow blockparam per carried phi");
+                self.phi_shadow.insert(px, sh);
+            }
+        }
+        for l in self.flow.locals.clone() {
+            let sh = bp.next().expect("a shadow blockparam per carried local");
+            self.scur.insert(l, sh);
+        }
+    }
+
+    /// The (class, payload) shadow of `v`: what a checked or carried call
+    /// returned, or what a carried local or phi holds now.
+    fn shadow_of(&mut self, v: InstId) -> Result<(Value, Value), Bail> {
+        let ix = v.index() as u32;
+        match &self.body.instructions[v] {
+            _ if self.is_body_call(v) => self.snap_of(v),
+            Inst::GetLocal(l) => {
+                let lx = l.index() as u32;
+                self.scur
+                    .get(&lx)
+                    .copied()
+                    .ok_or_else(|| format!("local {lx} has no raise shadow"))
+            }
+            Inst::Phi(_) => self
+                .phi_shadow
+                .get(&ix)
+                .copied()
+                .ok_or_else(|| format!("phi {ix} has no raise shadow")),
+            other => Err(format!("{other:?} has no raise shadow")),
+        }
+    }
+
+    /// `v` has a shadow for a check to read.
+    fn has_shadow(&self, v: InstId) -> bool {
+        self.is_body_call(v) || self.flow.carried.contains(&(v.index() as u32))
+    }
+
+    /// The shadow `v` brings along an edge or into a local: its own when
+    /// it is carried past any check, else no raise.
+    fn flow_shadow(&mut self, v: InstId) -> Result<(Value, Value), Bail> {
+        if self.flow.flows(v) {
+            self.shadow_of(v)
+        } else {
+            let k = self.k32(crate::RAISED_NONE);
+            let z = self.k64(0);
+            Ok((k, z))
+        }
+    }
+
     /// Write a raise's payload and class to the raise record
     /// ([`crate::RAISED_WORD`] and the rest), so a host reads what a trap
     /// raised. A constant payload has the class of its literal.
     fn record_raise(&mut self, v: InstId) -> Result<(), Bail> {
+        if let Inst::UnwrapRaised(src) = self.body.instructions[v]
+            && self.has_shadow(src)
+        {
+            // `?` raises again what the callee raised, with its class
+            let (k, pv) = self.shadow_of(src)?;
+            self.emit(
+                WOp::GlobalSet {
+                    global_index: self.raised.val,
+                },
+                &[pv],
+                &[],
+            );
+            self.emit(
+                WOp::GlobalSet {
+                    global_index: self.raised.kind,
+                },
+                &[k],
+                &[],
+            );
+            return Ok(());
+        }
         let kind = match &self.body.instructions[v] {
             Inst::Constant(Constant::Int(_)) => crate::RAISED_INT,
             Inst::Constant(Constant::Float(_)) => crate::RAISED_FLOAT,
@@ -2921,7 +3116,79 @@ impl<'a> WFx<'a> {
 
 // ---------- body driver ----------
 
-#[allow(clippy::too_many_arguments)]
+/// The export of a body: set `__catching` to 0 and clear the raise
+/// record, call the body, then put `__catching` back for a host that
+/// calls in from an import. A raise with no catcher traps in the body, so
+/// a normal return leaves the record clear.
+fn entry_wrapper(module: &Module, ws: Signature, body: Func, raised: Raised) -> FunctionBody {
+    let mut fb = FunctionBody::new(module, ws);
+    let e = fb.entry;
+    let args: Vec<Value> = fb.blocks[e].params.iter().map(|p| p.1).collect();
+    let rets = module.signatures[ws].returns.clone();
+    let saved = fb.add_op(
+        e,
+        WOp::GlobalGet {
+            global_index: raised.catching,
+        },
+        &[],
+        &[WTy::I32],
+    );
+    let zero = fb.add_op(e, WOp::I32Const { value: 0 }, &[], &[WTy::I32]);
+    fb.add_op(
+        e,
+        WOp::GlobalSet {
+            global_index: raised.catching,
+        },
+        &[zero],
+        &[],
+    );
+    let none = fb.add_op(
+        e,
+        WOp::I32Const {
+            value: crate::RAISED_NONE as u32,
+        },
+        &[],
+        &[WTy::I32],
+    );
+    fb.add_op(
+        e,
+        WOp::GlobalSet {
+            global_index: raised.kind,
+        },
+        &[none],
+        &[],
+    );
+    let z64 = fb.add_op(e, WOp::I64Const { value: 0 }, &[], &[WTy::I64]);
+    fb.add_op(
+        e,
+        WOp::GlobalSet {
+            global_index: raised.val,
+        },
+        &[z64],
+        &[],
+    );
+    let r = fb.add_op(
+        e,
+        WOp::Call {
+            function_index: body,
+        },
+        &args,
+        &rets,
+    );
+    fb.add_op(
+        e,
+        WOp::GlobalSet {
+            global_index: raised.catching,
+        },
+        &[saved],
+        &[],
+    );
+    // a body returns at most one value (`Sig::ret`)
+    let values = if rets.is_empty() { vec![] } else { vec![r] };
+    fb.set_terminator(e, Terminator::Return { values });
+    fb
+}
+
 /// The globals of the raise record: `__raised`, `__raised_k` and
 /// `__catching` (see [`crate::RAISED_NONE`]).
 #[derive(Clone, Copy)]
@@ -2931,6 +3198,7 @@ struct Raised {
     catching: Global,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wbody_full(
     module: &Module,
     sig: Signature,
@@ -2949,6 +3217,7 @@ fn wbody_full(
     ctx: &Statics,
     hp_g: Global,
     raised: Raised,
+    raisy: &[Raisy],
     fuel_g: Option<Global>,
     pause_g: Option<Global>,
     cov_base: u32,
@@ -2957,6 +3226,9 @@ fn wbody_full(
     cov: Option<&CovCtx>,
 ) -> Result<FunctionBody, Bail> {
     let body = &ir.bodies[compile::BodyId::from(bid as u32)];
+    let no_locals = HashSet::new();
+    let memory_locals = if bid == 0 { entry_locals } else { &no_locals };
+    let flow = crate::wraise::raise_flow(body, raisy, &ana.lused, memory_locals)?;
     let mut fb = FunctionBody::new(module, sig);
     let entry = fb.entry;
 
@@ -2978,6 +3250,7 @@ fn wbody_full(
     let mut phi_val: HashMap<u32, Value> = HashMap::new();
     let mut phis: Vec<Vec<InstId>> = vec![vec![]; body.blocks.len()];
     let mut local_bp: Vec<Vec<Value>> = vec![vec![]; body.blocks.len()];
+    let mut shadow_bp: Vec<Vec<(Value, Value)>> = vec![vec![]; body.blocks.len()];
     for (b, blk) in body.blocks.iter() {
         if b.index() == 0 {
             continue;
@@ -2998,6 +3271,17 @@ fn wbody_full(
         for &l in &live {
             let lk = ana.lclass.get(&l).copied().unwrap_or(K::Word);
             local_bp[b.index()].push(fb.add_blockparam(wb[b.index()], wty(lk)));
+        }
+        // shadows: carried phis, then carried locals, each (class, payload)
+        let nshadow = phis[b.index()]
+            .iter()
+            .filter(|p| flow.carried.contains(&(p.index() as u32)))
+            .count()
+            + flow.locals.len();
+        for _ in 0..nshadow {
+            let k = fb.add_blockparam(wb[b.index()], WTy::I32);
+            let v = fb.add_blockparam(wb[b.index()], WTy::I64);
+            shadow_bp[b.index()].push((k, v));
         }
     }
 
@@ -3037,16 +3321,11 @@ fn wbody_full(
         ctx,
         hp_g,
         raised,
-        raise_checked: body
-            .blocks
-            .iter()
-            .flat_map(|(_, bl)| bl.stream.iter())
-            .filter_map(|&i| match &body.instructions[i] {
-                Inst::IsRaised(v) | Inst::UnwrapRaised(v) | Inst::Unwrap(v) => Some(v.index() as u32),
-                _ => None,
-            })
-            .collect(),
+        flow,
         raise_snap: HashMap::new(),
+        shadow_bp,
+        scur: HashMap::new(),
+        phi_shadow: HashMap::new(),
         region_marks: Vec::new(),
         fuel_g,
         pause_g,
@@ -3096,6 +3375,7 @@ fn wbody_full(
                 cx.cur.insert(l, cx.local_bp[bx][i]);
             }
         }
+        cx.seed_shadows(bx);
 
         // Phi insts materialize their blockparams
         for &piid in &cx.phis[bx].clone() {
@@ -3133,18 +3413,8 @@ fn wbody_full(
                     break;
                 }
                 Inst::Raise(v) => {
-                    // with no caller that catches it, a raise is a fault: trap
-                    // with the record set. Else return to the catcher.
                     cx.record_raise(*v)?;
-                    let n = cx.emit(WOp::GlobalGet { global_index: cx.raised.catching }, &[], &[WTy::I32]);
-                    let none = cx.emit(WOp::I32Eqz, &[n], &[WTy::I32]);
-                    cx.trap_if(none);
-                    let values = match ana.ret {
-                        // what a body that raised returns
-                        Some(k) => vec![cx.zero(wty(k))],
-                        None => vec![],
-                    };
-                    cx.fb.set_terminator(cx.w, Terminator::Return { values });
+                    cx.return_raised();
                     dead = true;
                     break;
                 }
@@ -3169,6 +3439,30 @@ fn wbody_full(
         let backward = |t: BlockId| pos[&t.index()] <= pos[&bx];
 
         if let Some(v) = ret {
+            if cx.flow.flows(v) {
+                // a carried raise goes on to this body's caller
+                let (k, pv) = cx.shadow_of(v)?;
+                let none = cx.k32(crate::RAISED_NONE);
+                let bad = cx.emit(WOp::I32Ne, &[k, none], &[WTy::I32]);
+                let (t, cont) = cx.branch(bad);
+                cx.w = t;
+                cx.emit(
+                    WOp::GlobalSet {
+                        global_index: cx.raised.val,
+                    },
+                    &[pv],
+                    &[],
+                );
+                cx.emit(
+                    WOp::GlobalSet {
+                        global_index: cx.raised.kind,
+                    },
+                    &[k],
+                    &[],
+                );
+                cx.return_raised();
+                cx.w = cont;
+            }
             match ana.ret {
                 Some(k) => {
                     let val = cx.get(v, k)?;

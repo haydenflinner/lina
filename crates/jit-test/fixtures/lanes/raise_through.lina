@@ -1,9 +1,13 @@
 // A raise from inner passes through mid (`?`) to the nearest catch in
 // outer. The entries cover a caught raise and a call after it, an
 // uncaught `!`, a dropped raise, the message, and a real fault after a
-// caught raise. Each lane adds `fn note(x: float)` and one entry.
+// caught raise. Then: a raise kept in a local and not returned (dropped
+// with the local), one returned from a local or a join, a fault after a
+// kept raise, a catch inside a body that passes the next raise to an
+// outer catch, an int payload passed on by `?`, and a fault inside a
+// caught call. Each lane adds `fn note(x: float)` and one entry.
 pact Log { fn put(self, code: float) -> float }
-struct Tape { n: float }
+struct Tape @ts(class) { n: float }
 impl Log for Tape {
     fn put(self, code: float) -> float {
         self.n += 1.0;
@@ -57,11 +61,98 @@ fn message() -> str {
 fn run_trap() -> float {
     let tape = Tape { n = 0.0 };
     note(outer(tape, 3.0));
-    let z = tape.n.to_int() - 2;
+    // the second put makes the divisor 0
+    let z = if tape.n > 1.5 { 0 } else { 1 };
     let q = 10 ~/ z;
     if q > 0 {
         8.0
     } else {
         9.0
     }
+}
+// stash keeps a raise in a local and returns it only when asked
+fn stash(x: float, give: bool) -> float! needs { Log } {
+    let y = inner(x);
+    Log::put(600.0 + x);
+    if give {
+        return y
+    }
+    5.0
+}
+// pick joins two raisable results in one value, then returns it
+fn pick(x: float, first: bool) -> float! needs { Log } {
+    let r = if first { inner(x) } else { inner(0.25) };
+    r
+}
+fn coded(x: float) -> float! {
+    if x > 1.0 {
+        raise 7
+    }
+    x
+}
+fn pass_code(x: float) -> float! {
+    let y = coded(x)?;
+    y + 1.0
+}
+fn run_stored() -> float {
+    let tape = Tape { n = 0.0 };
+    let a = with Log = tape { stash(3.0, false) } catch |e| { note(-5.0); -5.0 };
+    note(700.0 + a);
+    let b = with Log = tape { stash(3.0, true) } catch |e| { note(-6.0); -6.0 };
+    note(700.0 + b);
+    let c = with Log = tape { pick(3.0, false) } catch |e| { note(-7.0); -7.0 };
+    let d = with Log = tape { pick(3.0, true) } catch |e| { note(-8.0); -8.0 };
+    let f = outer(tape, 0.5);
+    note(tape.n);
+    a + b + c + d + f
+}
+fn run_stored_trap() -> float {
+    let tape = Tape { n = 0.0 };
+    let a = with Log = tape { stash(3.0, false) } catch |e| { -5.0 };
+    note(a);
+    // the second put makes the divisor 0
+    let z = if tape.n > 1.5 { 0 } else { 1 };
+    let q = 10 ~/ z;
+    if q > 0 {
+        8.0
+    } else {
+        9.0
+    }
+}
+// both catches one raise itself and passes the next one on
+fn both(x: float) -> float! needs { Log } {
+    let a = mid(x) catch |e| { note(-3.0); 10.0 };
+    let b = mid(x - 2.5)?;
+    a + b
+}
+fn nested(tape: Tape, x: float) -> float {
+    let r = with Log = tape { both(x) } catch |e| { note(-4.0); -4.0 };
+    note(800.0 + r);
+    r
+}
+fn run_nested() -> float {
+    let tape = Tape { n = 0.0 };
+    let a = nested(tape, 3.0);
+    let b = nested(tape, 4.0);
+    let c = nested(tape, 0.5);
+    note(tape.n);
+    a + b + c
+}
+fn run_code() -> float! {
+    note(pass_code(0.5)?);
+    pass_code(3.0)
+}
+fn divide(n: int) -> float! {
+    if n > 100 {
+        raise "huge"
+    }
+    if 10 ~/ n > 0 {
+        1.0
+    } else {
+        2.0
+    }
+}
+fn run_deep_trap() -> float {
+    let r = divide(0) catch |e| { -9.0 };
+    r
 }

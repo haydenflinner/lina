@@ -110,3 +110,90 @@ fn the_shared_effects_fixture_matches_on_the_interpreter_and_the_jit() {
         });
     }
 }
+
+/// The raise fixture (`fixtures/lanes/raise_through.lina`), also run as
+/// wasm in `wasmgen/tests/emit_waffle.rs`.
+const RAISE: &str = include_str!("../../fixtures/lanes/raise_through.lina");
+
+/// Each entry of the raise fixture, with what the interpreter gives.
+const RAISE_ENTRIES: [&str; 10] = [
+    "run_caught()",
+    "run_uncaught()!",
+    "run_dropped()",
+    "message()",
+    "run_trap()",
+    "run_stored()",
+    "run_stored_trap()",
+    "run_nested()",
+    "run_code()!",
+    "run_deep_trap()",
+];
+
+/// One entry of `fixture` on one lane: `TEST_VALUE`, the notes, and the
+/// first line of the error (the rest is a backtrace).
+fn raise_run(fixture: &str, entry: &str, jit: bool) -> Run {
+    let (value, kept, err) = run(
+        &format!("{fixture}\nfn note(x: float) {{ keep(x) }}\nlet TEST_VALUE = {entry};\n"),
+        jit,
+    );
+    (
+        value,
+        kept,
+        err.map(|e| e.lines().next().unwrap_or("").to_string()),
+    )
+}
+
+/// The raise fixture on the interpreter and the JIT, in both `with_mono`
+/// modes: the same value, notes and error for every entry. The
+/// interpreter's own results pin the fixture's meaning. A copy where
+/// `stash` returns the raise it kept must change `run_stored` on both
+/// lanes alike.
+#[test]
+fn the_raise_fixture_matches_on_the_interpreter_and_the_jit() {
+    let stored = RAISE.replace(
+        "        return y\n    }\n    5.0",
+        "        return y\n    }\n    y",
+    );
+    assert_ne!(stored, RAISE);
+    for on in [true, false] {
+        compile::with_mono_mode(on, || {
+            for entry in RAISE_ENTRIES {
+                let vm = raise_run(RAISE, entry, false);
+                let jit = raise_run(RAISE, entry, true);
+                assert_eq!(vm, jit, "mono {on}: {entry}");
+            }
+            let value = |entry: &str| raise_run(RAISE, entry, false).0;
+            assert_eq!(value("run_caught()"), Some(Captured::Float(2.5)));
+            assert_eq!(value("run_stored()"), Some(Captured::Float(-6.5)));
+            assert_eq!(value("run_nested()"), Some(Captured::Float(7.0)));
+            assert_eq!(value("message()"), Some(Captured::Str("big".into())));
+            let err = |entry: &str| raise_run(RAISE, entry, true).2.unwrap_or_default();
+            assert!(
+                err("run_uncaught()!").contains("raised error: big"),
+                "{}",
+                err("run_uncaught()!")
+            );
+            assert!(
+                err("run_code()!").contains("raised error: 7"),
+                "{}",
+                err("run_code()!")
+            );
+            assert!(
+                err("run_deep_trap()").contains("divided by zero"),
+                "{}",
+                err("run_deep_trap()")
+            );
+            // the control: both lanes see the change, and still agree
+            let (a, b) = (
+                raise_run(&stored, "run_stored()", false),
+                raise_run(&stored, "run_stored()", true),
+            );
+            assert_eq!(a, b, "mono {on}: the stored copy");
+            assert_ne!(
+                a,
+                raise_run(RAISE, "run_stored()", true),
+                "mono {on}: the stored copy passed"
+            );
+        });
+    }
+}

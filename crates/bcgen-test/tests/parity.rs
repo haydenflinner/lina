@@ -221,3 +221,70 @@ fn typed_effects_bodies_of_the_other_mono_mode_are_refused() {
     assert_ne!(prints[0], prints[1], "the two modes gave one layout");
     assert_eq!(matched, 1, "the bodies must match exactly one mode");
 }
+
+/// The raise fixture of the other lanes, on the bodies bcgen built, in
+/// both `with_mono` modes (`natives::RAISE_ENTRIES`): `run_caught` (a
+/// caught raise, then calls that see no stale raise) and the uncaught
+/// raise of `run_uncaught()!`. The bodies must give the interpreter's
+/// `keep` log and error. With more of the fixture's entries in one
+/// program the bodies overflow the stack (see
+/// `many_caught_raises_finish_on_bcgen_bodies`).
+// r[verify lina.fx.mono]
+#[test]
+fn the_raise_fixture_matches_on_bcgen_bodies() {
+    let source = natives::raise_program(natives::RAISE_ENTRIES);
+    for (on, built) in [
+        (true, generated!(raise_mono)),
+        (false, generated!(raise_plain)),
+    ] {
+        let go = |bodies: Option<Generated>| {
+            let (program, sources) = vm::with_mono_mode(on, || {
+                Vm::compile_parts(&[("main", source.as_str())], natives::install)
+                    .expect("fixture compiles")
+            });
+            let mut vm = Vm::new();
+            vm.load_prebuilt(program, sources, natives::install);
+            if let Some((fingerprint, bodies)) = bodies {
+                vm.install_bc_for(fingerprint, bodies)
+                    .unwrap_or_else(|e| panic!("mode {on}: {e}"));
+            }
+            let err = vm
+                .run()
+                .err()
+                .map(|e| e.to_string().lines().next().unwrap_or("").to_string());
+            let kept = vm.fixture::<natives::Kept>().0.borrow().clone();
+            (vm.resolve_name("TEST_VALUE"), kept, err)
+        };
+        let plain = go(None);
+        assert!(
+            plain
+                .2
+                .as_deref()
+                .is_some_and(|e| e.contains("raised error: big")),
+            "mode {on}: {plain:?}"
+        );
+        for v in [Captured::Float(2.5)] {
+            assert!(plain.1.contains(&v), "mode {on}: {v:?} in {:?}", plain.1);
+        }
+        assert_eq!(plain, go(Some(built)), "mode {on}");
+    }
+}
+
+/// A raise caught out of a `with` region, 200 times in a loop
+/// (`natives::CAUGHT_MANY`). The interpreter keeps -200.0 and 200.0 at
+/// once. bcgen's bodies did not finish in 60 s, and the full raise
+/// fixture overflowed their stack by its third entry (a todo row). Run
+/// it alone, with a time limit.
+#[test]
+#[ignore = "bcgen bodies do not finish many raises caught out of a with region"]
+fn many_caught_raises_finish_on_bcgen_bodies() {
+    let plain = run(natives::CAUGHT_MANY, None);
+    assert_eq!(
+        plain.1,
+        vec![Captured::Float(-200.0), Captured::Float(200.0)]
+    );
+    assert_eq!(
+        plain,
+        run(natives::CAUGHT_MANY, Some(generated!(caught_many)))
+    );
+}

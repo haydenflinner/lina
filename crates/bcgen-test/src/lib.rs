@@ -37,4 +37,13 @@ pub mod generated {
     pub mod same_size_b {
         include!(concat!(env!("OUT_DIR"), "/same_size_b.rs"));
     }
+    pub mod raise_mono {
+        include!(concat!(env!("OUT_DIR"), "/raise_mono.rs"));
+    }
+    pub mod raise_plain {
+        include!(concat!(env!("OUT_DIR"), "/raise_plain.rs"));
+    }
+    pub mod caught_many {
+        include!(concat!(env!("OUT_DIR"), "/caught_many.rs"));
+    }
 }

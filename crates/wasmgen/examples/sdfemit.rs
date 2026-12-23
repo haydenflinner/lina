@@ -27,6 +27,12 @@ fn main() {
             _ => format!("native {id:?}"),
         };
         let k = id.index() as u32;
+        let ret = match e {
+            api::ApiEntry::Function(f) => f.return_ty.as_ref(),
+            api::ApiEntry::Method(m) => m.return_ty.as_ref(),
+            _ => None,
+        };
+        math.declare(k, ret);
         if let Some(op) = math_op(&name) {
             math.insert(k, op);
         }

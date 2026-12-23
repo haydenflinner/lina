@@ -31,4 +31,19 @@ fn main() {
                 .unwrap_or_else(|e| panic!("fixture {} failed to compile: {e:?}", path.display()));
         fs::write(out.join(format!("{stem}.rs")), bcgen::emit(&program, "vm")).unwrap();
     }
+    // the raise fixture, in both modes
+    println!("cargo:rerun-if-changed=../jit-test/fixtures/lanes/raise_through.lina");
+    let emit = |stem: &str| {
+        let source = natives::raise_program(natives::RAISE_ENTRIES);
+        let (program, _sources) =
+            vm::Vm::compile_parts(&[("main", source.as_str())], natives::install)
+                .unwrap_or_else(|e| panic!("raise program {stem} failed to compile: {e:?}"));
+        fs::write(out.join(format!("{stem}.rs")), bcgen::emit(&program, "vm")).unwrap();
+    };
+    vm::with_mono_mode(true, || emit("raise_mono"));
+    vm::with_mono_mode(false, || emit("raise_plain"));
+    let (program, _sources) =
+        vm::Vm::compile_parts(&[("main", natives::CAUGHT_MANY)], natives::install)
+            .expect("caught_many compiles");
+    fs::write(out.join("caught_many.rs"), bcgen::emit(&program, "vm")).unwrap();
 }

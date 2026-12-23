@@ -29,12 +29,25 @@
 //!   result (`?`, `catch`, `!`) or drops it. That site reads and clears
 //!   the record, so it sees what the interpreter sees. A raise with no
 //!   such site above it (a host calls the export) traps (`unreachable`)
-//!   with the record set. Two cases still differ: a raised value that a
-//!   body stores and does not return leaves the record set for its
-//!   caller, and a trap after such a value reads as a raise.
+//!   with the record set.
+//! - a raised value that a body keeps in a local or a join takes the
+//!   record with it: the call site moves the record into a shadow class
+//!   and payload that travel with the value. A `return` of the value
+//!   raises it again, and a value the body drops takes its raise with it.
+//!   A kept raise that reaches any other use (an f-string, an argument, a
+//!   field) refuses the body ("where wasm cannot keep it"). The result of
+//!   a call through a closure or a pact may raise too: if it escapes that
+//!   way, the call runs with no catching site, so a raise traps with the
+//!   record set.
+//! - each export `bN` is an entry wrapper. It clears the record, sets
+//!   `__catching` to 0, calls the body, and on a normal end puts back the
+//!   `__catching` it found. One instance can run its exports in turn, and
+//!   a raise or a trap in one call leaves nothing for the next. A trap
+//!   ends with `__catching` as it was at the trap.
 
 pub mod wasi_p2;
 pub mod wfull;
+mod wraise;
 pub mod wrt;
 
 /// Scalar register class — the wasm local's type.
@@ -244,6 +257,16 @@ impl MathNatives {
         self.classes.insert(id, class);
     }
 
+    /// Native `id` returns a value of its declared return type `ret`: an
+    /// int, float or bool sets that class ([`native_class`]). Any other
+    /// type, or none, leaves the native's result a word. A host calls this
+    /// for each native it lists, with the return type the library declares.
+    pub fn declare(&mut self, id: u32, ret: Option<&shared::Ty>) {
+        if let Some(k) = ret.and_then(native_class) {
+            self.set_class(id, k);
+        }
+    }
+
     /// The class a call of native `id` with `n` args produces: the inline
     /// op's, else the declared class.
     pub(crate) fn result_class(&self, id: u32, n: usize) -> Option<K> {
@@ -295,7 +318,9 @@ pub fn math_op(name: &str) -> Option<MathOp> {
 /// raised ([`str_at`] for a string). `__raised_k` is [`RAISED_NONE`] when
 /// nothing is pending, and after a trap with another cause (an integer
 /// overflow, a division by zero, a failed unwrap of a value that was not
-/// raised).
+/// raised). The entry wrapper of each export clears the record and sets
+/// `__catching` to 0 before the body runs, so a host can call exports of
+/// one instance in turn.
 pub const RAISED_NONE: i32 = 0;
 /// `__raised` holds an int.
 pub const RAISED_INT: i32 = 1;

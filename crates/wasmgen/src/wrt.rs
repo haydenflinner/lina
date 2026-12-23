@@ -187,9 +187,6 @@ pub(crate) struct AnaI {
     pub callee: HashMap<u32, usize>,
     /// resolved return class (None = void)
     pub ret: Option<K>,
-    /// inst idx -> some reader demands it. A call outside this set drops
-    /// its result (`class` holds what an inst can produce, read or not).
-    pub read: HashSet<u32>,
 }
 
 /// The class a `BinOp` produces given its operand kind — `None` = can't emit.
@@ -654,12 +651,6 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathN
         _ if has_ret => Some(K::Word),
         _ => None,
     };
-    let read: HashSet<u32> = need
-        .iter()
-        .enumerate()
-        .filter(|&(_, &d)| d != 0)
-        .map(|(i, _)| i as u32)
-        .collect();
     Ok(AnaI {
         class,
         wused,
@@ -667,7 +658,6 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>], math: &crate::MathN
         lused,
         callee,
         ret: ret_k,
-        read,
     })
 }
 

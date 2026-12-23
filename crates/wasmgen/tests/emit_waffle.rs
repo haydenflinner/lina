@@ -205,6 +205,18 @@ struct WasmRun {
     catching: i32,
     /// The bodies of the source itself that did not emit.
     skipped: Vec<usize>,
+    /// What the export returned, when it returned.
+    result: Option<Ret>,
+}
+
+/// An export's return value.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq)]
+enum Ret {
+    Float(f64),
+    /// A word, and the string at that address if it is one.
+    Word(i64, Result<Vec<u8>, String>),
+    Bool(bool),
 }
 
 /// The module's raise record (`__raised`, `__raised_k`) after a run.
@@ -259,7 +271,7 @@ struct Host {
     /// The inline math table (`lina_wasmgen::math_op`).
     inline_math: bool,
     words: Words,
-    /// Each native's declared result class (`lina_wasmgen::native_class`
+    /// Each native's declared result class (`MathNatives::declare`
     /// of its return type), so an import's int or float result is read
     /// as one.
     typed: bool,
@@ -281,7 +293,36 @@ fn real_import(name: &str, p: &[wasmtime::Val]) -> Option<wasmtime::Val> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_wasm_on(src: &str, host: Host) -> WasmRun {
-    let Host { inline_math, words, typed } = host;
+    match load(src, host) {
+        Ok(mut l) => call_export(&mut l, "b0", host.words),
+        Err(not_emitted) => not_emitted,
+    }
+}
+
+/// Echoes as the echo import saw them: the value read as a scalar, and
+/// as a string if it is one.
+#[cfg(not(target_arch = "wasm32"))]
+type Echo = (f64, Result<Vec<u8>, String>);
+
+/// A module of the source, instantiated once, so a test can call its
+/// exports in turn on the same instance.
+#[cfg(not(target_arch = "wasm32"))]
+struct Loaded {
+    store: wasmtime::Store<()>,
+    inst: wasmtime::Instance,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<Echo>>>,
+    /// fn name -> its export (`b{body}`)
+    exports: std::collections::HashMap<String, String>,
+}
+
+/// Compile, emit and instantiate `src`. A body of the source that did not
+/// emit gives back the [`WasmRun`] that says so.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::result_large_err)] // a test helper; the error is the run to compare
+fn load(src: &str, host: Host) -> Result<Loaded, WasmRun> {
+    let Host {
+        inline_math, typed, ..
+    } = host;
     use std::sync::{Arc, Mutex};
     use wasmtime::{Engine, Global, Linker, Module, Store, Val, ValType};
     let lib = Vm::new().install_library(lina::library::std);
@@ -304,8 +345,8 @@ fn run_wasm_on(src: &str, host: Host) -> WasmRun {
         if inline_math && let Some(op) = lina_wasmgen::math_op(&name) {
             math.insert(id, op);
         }
-        if typed && let Some(k) = ret.and_then(lina_wasmgen::native_class) {
-            math.set_class(id, k);
+        if typed {
+            math.declare(id, ret);
         }
         names.insert(id, name);
     }
@@ -326,21 +367,21 @@ fn run_wasm_on(src: &str, host: Host) -> WasmRun {
     let skipped: Vec<usize> = w.skipped.iter().map(|s| s.body).filter(|&b| b == 0 || (own.is_some() && file(b) == own)).collect();
     if !skipped.is_empty() {
         let why: Vec<String> = w.skipped.iter().filter(|s| skipped.contains(&s.body)).map(|s| format!("{}: {}", s.body, s.reason)).collect();
-        return WasmRun {
+        return Err(WasmRun {
             echoes: Vec::new(),
             texts: Vec::new(),
             trap: Some(format!("not emitted: {why:?}")),
             raised: Raised::Nothing,
             catching: 0,
             skipped,
-        };
+            result: None,
+        });
     }
     let engine = Engine::default();
     let module = Module::new(&engine, &w.bytes[..]).expect("wasm");
     let mut linker: Linker<()> = Linker::new(&engine);
     let mut store = Store::new(&engine, ());
     // each echo: its value read as a scalar, and as a string if it is one
-    type Echo = (f64, Result<Vec<u8>, String>);
     let seen: Arc<Mutex<Vec<Echo>>> = Arc::new(Mutex::new(Vec::new()));
     for imp in module.imports() {
         match imp.ty() {
@@ -400,35 +441,98 @@ fn run_wasm_on(src: &str, host: Host) -> WasmRun {
         }
     }
     let inst = linker.instantiate(&mut store, &module).expect("instantiate");
-    let b0 = inst.get_func(&mut store, "b0").expect("b0");
-    let mut res: Vec<Val> = b0.ty(&store).results().map(|_| Val::I32(0)).collect();
-    let trap = b0.call(&mut store, &[], &mut res).err().map(|e| format!("{e:?}"));
-    let mut all = seen.lock().unwrap().clone();
+    let exports = program
+        .root
+        .functions
+        .iter()
+        .map(|(n, f)| (n.to_string(), format!("b{}", f.body.index())))
+        .collect();
+    Ok(Loaded {
+        store,
+        inst,
+        seen,
+        exports,
+    })
+}
+
+/// Call the export `name` (a fn name or `b{body}`) with no args on the
+/// loaded instance. The run reads the echoes since the last call and the
+/// raise record and `__catching` after this one.
+#[cfg(not(target_arch = "wasm32"))]
+fn call_export(l: &mut Loaded, name: &str, words: Words) -> WasmRun {
+    use wasmtime::{Store, Val};
+    let export = l
+        .exports
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| name.to_string());
+    let (store, inst) = (&mut l.store, l.inst);
+    let f = inst
+        .get_func(&mut *store, &export)
+        .unwrap_or_else(|| panic!("export {export}"));
+    let mut res: Vec<Val> = f.ty(&*store).results().map(|_| Val::I32(0)).collect();
+    let trap = f
+        .call(&mut *store, &[], &mut res)
+        .err()
+        .map(|e| format!("{e:?}"));
+    let mut all = std::mem::take(&mut *l.seen.lock().unwrap());
+    let skipped = Vec::new();
     let tail = match words {
         Words::Scalar => 0,
         Words::Text(n) => n.min(all.len()),
     };
     let texts: Vec<Result<Vec<u8>, String>> = all.split_off(all.len() - tail).into_iter().map(|(_, t)| t).collect();
     let echoes: Vec<f64> = all.into_iter().map(|(v, _)| v).collect();
-    let global = |store: &mut Store<()>, name: &str| inst.get_global(&mut *store, name).expect(name).get(&mut *store);
-    let (Val::I32(kind), Val::I64(bits)) = (global(&mut store, "__raised_k"), global(&mut store, "__raised")) else {
+    let global = |store: &mut Store<()>, name: &str| {
+        inst.get_global(&mut *store, name)
+            .expect(name)
+            .get(&mut *store)
+    };
+    let (Val::I32(kind), Val::I64(bits)) = (global(store, "__raised_k"), global(store, "__raised"))
+    else {
         panic!("the raise record has the wrong types")
     };
-    let mem = inst.get_memory(&mut store, "memory").expect("memory export");
+    let mem = inst
+        .get_memory(&mut *store, "memory")
+        .expect("memory export");
     let raised = match kind {
         lina_wasmgen::RAISED_NONE => Raised::Nothing,
         lina_wasmgen::RAISED_INT => Raised::Int(bits),
         lina_wasmgen::RAISED_FLOAT => Raised::Float(f64::from_bits(bits as u64)),
         lina_wasmgen::RAISED_BOOL => Raised::Bool(bits != 0),
         lina_wasmgen::RAISED_NULL => Raised::Null,
-        lina_wasmgen::RAISED_WORD => match lina_wasmgen::str_at(mem.data(&store), bits as u32, MAX_TEXT) {
-            Ok(b) => Raised::Str(b.to_vec()),
-            Err(e) => Raised::Word(bits as u64, format!("{e:?}")),
-        },
+        lina_wasmgen::RAISED_WORD => {
+            match lina_wasmgen::str_at(mem.data(&*store), bits as u32, MAX_TEXT) {
+                Ok(b) => Raised::Str(b.to_vec()),
+                Err(e) => Raised::Word(bits as u64, format!("{e:?}")),
+            }
+        }
         k => panic!("raise record class {k}"),
     };
-    let Val::I32(catching) = global(&mut store, "__catching") else { panic!("__catching is an i32") };
-    WasmRun { echoes, texts, trap, raised, catching, skipped }
+    let Val::I32(catching) = global(store, "__catching") else {
+        panic!("__catching is an i32")
+    };
+    let result = match (&trap, res.as_slice()) {
+        (Some(_), _) | (None, []) => None,
+        (None, [Val::F64(b)]) => Some(Ret::Float(f64::from_bits(*b))),
+        (None, [Val::I64(w)]) => Some(Ret::Word(
+            *w,
+            lina_wasmgen::str_at(mem.data(&*store), *w as u32, MAX_TEXT)
+                .map(<[u8]>::to_vec)
+                .map_err(|e| format!("{e:?}")),
+        )),
+        (None, [Val::I32(b)]) => Some(Ret::Bool(*b != 0)),
+        (None, other) => panic!("results {other:?}"),
+    };
+    WasmRun {
+        echoes,
+        texts,
+        trap,
+        raised,
+        catching,
+        skipped,
+        result,
+    }
 }
 
 /// Tuples lower to arrays (`NewArray` + pushes) but `t.0` / `t.1` lower to
@@ -1047,6 +1151,8 @@ fn wasm_entry(src: &str, entry: &str, on: bool, text: bool) -> Result<Ran, Strin
     let mut notes = r.echoes.clone();
     let end = match (&r.trap, &r.raised) {
         (Some(_), Raised::Str(m)) => End::Raise(m.clone()),
+        // the record holds the int; the interpreter's message is its digits
+        (Some(_), Raised::Int(n)) => End::Raise(n.to_string().into_bytes()),
         (Some(_), Raised::Nothing) => End::Fault,
         (Some(t), other) => return Err(format!("trap {t} with record {other:?}")),
         (None, Raised::Nothing) if r.catching != 0 => return Err(format!("__catching is {}", r.catching)),
@@ -1071,26 +1177,47 @@ fn wasm_entry(src: &str, entry: &str, on: bool, text: bool) -> Result<Ran, Strin
 ///   unwrap traps with the message in the raise record;
 /// - a dropped raise: the run goes on, as the VM drops it;
 /// - the message, caught and formatted in wasm;
-/// - a division by zero after a caught raise: a trap with an empty record.
+/// - a division by zero after a caught raise: a trap with an empty record;
+/// - a raise kept in a local and not returned: dropped with the local, so
+///   the caller's catch does not fire; returned from the local or from a
+///   join of two calls, it does;
+/// - a division by zero after a kept raise: a trap with an empty record;
+/// - a catch inside a body that passes the next raise to an outer catch;
+/// - an int raise passed on by `?`: the record keeps its class;
+/// - a division by zero inside a caught call: a trap, not a catch.
 ///
-/// Three changed copies must fail against the original's interpreter run
+/// Six changed copies must fail against the original's interpreter run
 /// and pass against their own: another message, a `mid` that swallows the
-/// raise, and another note in the catch.
+/// raise, another note in the catch, a `stash` that returns the raise it
+/// kept, another note in the inner catch and another int.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_raise_passes_through_a_body_to_the_nearest_catch() {
     const SRC: &str = include_str!("../../jit-test/fixtures/lanes/raise_through.lina");
-    const ENTRIES: [(&str, bool); 5] = [
+    const ENTRIES: [(&str, bool); 10] = [
         ("run_caught()", false),
         ("run_uncaught()!", false),
         ("run_dropped()", false),
         ("message()", true),
         ("run_trap()", false),
+        ("run_stored()", false),
+        ("run_stored_trap()", false),
+        ("run_nested()", false),
+        ("run_code()!", false),
+        ("run_deep_trap()", false),
     ];
-    let variants: [(&str, &str, &str); 3] = [
+    let variants: [(&str, &str, &str); 6] = [
         ("message", "raise \"big\"", "raise \"bog\""),
         ("swallow", "let y = inner(x)?;", "let y = inner(x) catch |e| { 0.0 };"),
         ("catch note", "note(-1.0); -1.0", "note(-2.0); -1.0"),
+        // stash returns the raise it kept: run_stored's first catch fires
+        (
+            "stored",
+            "        return y\n    }\n    5.0",
+            "        return y\n    }\n    y",
+        ),
+        ("nested", "note(-3.0); 10.0", "note(-3.5); 10.0"),
+        ("code", "raise 7", "raise 8"),
     ];
     let expect = |src: &str, on: bool| -> Vec<Ran> { ENTRIES.iter().map(|(e, _)| interpreted_entry(src, e, on)).collect() };
     let agree = |src: &str, want: &[Ran], on: bool| -> Result<(), String> {
@@ -1111,19 +1238,280 @@ fn a_raise_passes_through_a_body_to_the_nearest_catch() {
         assert_eq!(want[2].end, End::Value(7.0));
         assert_eq!(want[3].end, End::Text(b"big".to_vec()));
         assert_eq!(want[4].end, End::Fault);
+        assert_eq!(want[5].end, End::Value(-6.5), "{:?}", want[5]);
+        assert_eq!(want[6].end, End::Fault);
+        assert_eq!(want[7].end, End::Value(7.0), "{:?}", want[7]);
+        assert_eq!(want[8].end, End::Raise(b"7".to_vec()));
+        assert_eq!(want[9].end, End::Fault);
         agree(SRC, &want, on).unwrap_or_else(|e| panic!("mono {on}: {e}"));
+        // a changed copy runs its fns in turn on one VM and one instance
+        // (`one_instance_runs_the_raise_entries_in_turn` checks that this
+        // ends as fresh runs do)
+        let names: Vec<&str> = ENTRIES
+            .iter()
+            .map(|(e, _)| e.split('(').next().unwrap())
+            .collect();
         for (name, from, to) in variants {
             assert_eq!(SRC.matches(from).count(), 1, "{from}");
             let changed = SRC.replace(from, to);
-            let err = agree(&changed, &want, on).expect_err(name);
-            agree(&changed, &expect(&changed, on), on).unwrap_or_else(|e| panic!("mono {on}, {name}: {e}"));
-            eprintln!("mono {on}: control {name} fails: {err}");
+            let (own, got) = compile::with_mono_mode(on, || {
+                (vm_runs(&changed, &names), wasm_runs(&changed, &names))
+            });
+            let got = got.unwrap_or_else(|e| panic!("mono {on}, {name}: {e}"));
+            assert_eq!(got, own, "mono {on}, {name}: wasm and the interpreter");
+            let diff = names
+                .iter()
+                .zip(got.iter().zip(&want))
+                .find(|(_, (g, w))| g != w);
+            let Some((entry, (g, w))) = diff else {
+                panic!("mono {on}: control {name} passes")
+            };
+            eprintln!("mono {on}: control {name} fails: {entry}: wasm {g:?}, original {w:?}");
         }
     }
 }
 
+/// How a call of one fn ended on a reused VM or wasm instance, and the
+/// notes it made.
+#[cfg(not(target_arch = "wasm32"))]
+fn end_of_raised(c: &vm::Captured) -> End {
+    match c {
+        vm::Captured::Str(s) => End::Raise(s.clone().into_bytes()),
+        vm::Captured::Int(n) => End::Raise(n.to_string().into_bytes()),
+        other => panic!("a raised {other:?}"),
+    }
+}
+
+/// One VM runs `src`'s fns `names` in turn (`Vm::call_fn_result`), with
+/// notes kept in a list: each call's notes and how it ended.
+#[cfg(not(target_arch = "wasm32"))]
+fn vm_runs(src: &str, names: &[&str]) -> Vec<Ran> {
+    let full = format!("{src}\nlet notes: [float] = []\nfn note(x: float) {{ notes.push(x) }}\n");
+    let mut vm = Vm::compile(&full, lina::library::std).expect("compile");
+    vm.run().expect("run");
+    let mut seen = 0;
+    let mut out = Vec::new();
+    for name in names {
+        let r = vm.call_fn_result(name);
+        let notes: Vec<f64> = match vm.resolve_name("notes") {
+            Some(vm::Captured::Array(xs)) => xs
+                .into_iter()
+                .map(|x| match x {
+                    vm::Captured::Float(f) => f,
+                    other => panic!("a note: {other:?}"),
+                })
+                .collect(),
+            other => panic!("notes: {other:?}"),
+        };
+        let mine = notes[seen..].to_vec();
+        seen = notes.len();
+        let end = match r {
+            Err(e) => match e.to_string().split_once("raised error: ") {
+                Some((_, m)) => End::Raise(m.lines().next().unwrap_or("").as_bytes().to_vec()),
+                None => End::Fault,
+            },
+            Ok(vm::Captured::Raised(c)) => end_of_raised(&c),
+            Ok(vm::Captured::Float(f)) => End::Value(f),
+            Ok(vm::Captured::Str(s)) => End::Text(s.into_bytes()),
+            Ok(other) => panic!("{name}: {other:?}"),
+        };
+        out.push(Ran { notes: mine, end });
+    }
+    out
+}
+
+/// How a call of an export ended: a raise, a fault, or its value.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_end(r: &WasmRun) -> Result<End, String> {
+    Ok(match (&r.trap, &r.raised, &r.result) {
+        (Some(_), Raised::Str(m), _) => End::Raise(m.clone()),
+        (Some(_), Raised::Int(n), _) => End::Raise(n.to_string().into_bytes()),
+        (Some(_), Raised::Nothing, _) => End::Fault,
+        (None, Raised::Nothing, Some(Ret::Float(f))) => End::Value(*f),
+        (None, Raised::Nothing, Some(Ret::Word(_, Ok(b)))) => End::Text(b.clone()),
+        other => return Err(format!("{other:?}")),
+    })
+}
+
+/// One wasm instance runs `src`'s fns `names` in turn, as exports.
+#[cfg(not(target_arch = "wasm32"))]
+fn wasm_runs(src: &str, names: &[&str]) -> Result<Vec<Ran>, String> {
+    let host = Host {
+        inline_math: true,
+        words: Words::Scalar,
+        typed: false,
+    };
+    let mut l = load(&format!("{src}\nfn note(x: float) {{ echo(x) }}\n"), host)
+        .map_err(|r| format!("{:?}", r.trap))?;
+    names
+        .iter()
+        .map(|name| {
+            let r = call_export(&mut l, name, Words::Scalar);
+            let end = export_end(&r).map_err(|e| format!("{name}: {e}"))?;
+            Ok(Ran {
+                notes: r.echoes,
+                end,
+            })
+        })
+        .collect()
+}
+
+/// One VM and one wasm instance each run the fixture's fns in turn, in
+/// both `with_mono` modes. Each call must end as a fresh interpreter run
+/// of the same fn ends, with the same notes. The sequence puts an
+/// uncaught raise, a fault inside a caught call (it leaves `__catching`
+/// at 1 in wasm) and a kept raise before successful calls and another
+/// uncaught raise. A wasm export starts with no catcher and a clear
+/// record, so the stale count does not turn the next raise into a
+/// normal return. The test also sets the record and `__catching` to
+/// junk before one call: that call must end clean, and the export puts
+/// `__catching` back as it found it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn one_instance_runs_the_raise_entries_in_turn() {
+    const SRC: &str = include_str!("../../jit-test/fixtures/lanes/raise_through.lina");
+    const SEQ: [(&str, &str); 9] = [
+        ("run_uncaught", "run_uncaught()!"),
+        ("run_caught", "run_caught()"),
+        ("run_deep_trap", "run_deep_trap()"),
+        ("run_uncaught", "run_uncaught()!"),
+        ("run_stored", "run_stored()"),
+        ("run_code", "run_code()!"),
+        ("message", "message()"),
+        ("run_nested", "run_nested()"),
+        ("run_caught", "run_caught()"),
+    ];
+    for on in [true, false] {
+        compile::with_mono_mode(on, || {
+            let fresh: Vec<Ran> = SEQ
+                .iter()
+                .map(|(_, e)| interpreted_entry(SRC, e, on))
+                .collect();
+            let names: Vec<&str> = SEQ.iter().map(|(n, _)| *n).collect();
+            for ((name, got), want) in names.iter().zip(vm_runs(SRC, &names)).zip(&fresh) {
+                assert_eq!(&got, want, "mono {on}: the reused VM, {name}");
+            }
+            // wasm: one instance, each fn's export called in turn
+            let host = Host {
+                inline_math: true,
+                words: Words::Scalar,
+                typed: false,
+            };
+            let mut l = load(&format!("{SRC}\nfn note(x: float) {{ echo(x) }}\n"), host)
+                .unwrap_or_else(|r| panic!("mono {on}: {:?}", r.trap));
+            for (i, ((name, _), want)) in SEQ.iter().zip(&fresh).enumerate() {
+                if i == 1 {
+                    // junk from a host or an earlier trap must not leak in
+                    let (store, inst) = (&mut l.store, l.inst);
+                    let set = |store: &mut wasmtime::Store<()>, g: &str, v: wasmtime::Val| {
+                        inst.get_global(&mut *store, g)
+                            .expect(g)
+                            .set(&mut *store, v)
+                            .expect(g)
+                    };
+                    set(store, "__catching", wasmtime::Val::I32(5));
+                    set(
+                        store,
+                        "__raised_k",
+                        wasmtime::Val::I32(lina_wasmgen::RAISED_INT),
+                    );
+                    set(store, "__raised", wasmtime::Val::I64(99));
+                }
+                let prior = match l
+                    .inst
+                    .get_global(&mut l.store, "__catching")
+                    .expect("__catching")
+                    .get(&mut l.store)
+                {
+                    wasmtime::Val::I32(n) => n,
+                    other => panic!("__catching {other:?}"),
+                };
+                let r = call_export(&mut l, name, Words::Scalar);
+                let end = export_end(&r).unwrap_or_else(|e| panic!("mono {on}: {name}: {e}"));
+                if r.trap.is_none() {
+                    // the export puts back what a caller had, for a host
+                    // that calls in from an import
+                    assert_eq!(r.catching, prior, "mono {on}: {name}");
+                }
+                if *name == "run_deep_trap" {
+                    // the fault came inside a caught call
+                    assert_eq!(r.catching, 1, "mono {on}: {name}");
+                }
+                assert_eq!(
+                    &Ran {
+                        notes: r.echoes,
+                        end
+                    },
+                    want,
+                    "mono {on}: the reused instance, {name}"
+                );
+            }
+        });
+    }
+}
+
+/// Where wasm cannot keep a raise, it says so. A raise from a body that
+/// raises, formatted, refuses the body, which stays on the interpreter.
+/// Passed to a `float!` param it is refused too, unless the optimizer
+/// specializes the callee so the check runs in place; either way wasm
+/// gives no wrong value. A raise from a closure call (here read from a
+/// list) that is formatted runs with no catcher: it traps with the
+/// record set, where the interpreter prints `<raised "big">`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_raise_wasm_cannot_keep_refuses_or_traps() {
+    let fns = "fn inner(x: float) -> float! {\n    if x > 1.0 {\n        raise \"big\"\n    }\n    x * 2.0\n}\n\
+               fn take(v: float!, n: int) -> float {\n    if n > 0 {\n        return take(v, n - 1)\n    }\n    v catch |e| { 7.0 }\n}\n";
+    let host = Host {
+        inline_math: true,
+        words: Words::Scalar,
+        typed: false,
+    };
+    let refused = |r: &WasmRun| {
+        r.trap
+            .as_deref()
+            .is_some_and(|t| t.contains("not emitted") && t.contains("where wasm cannot keep it"))
+    };
+    let show = "fn show(x: float) -> str {\n    let r = inner(x);\n    f\"{r}\"\n}\nshow(3.0)\n";
+    let r = run_wasm_on(&format!("{fns}{show}"), host);
+    assert!(refused(&r), "format: {:?}", r.trap);
+    // the optimizer can specialize `take` on the constant and check the
+    // raise in place; then wasm must give the interpreter's 7.0
+    let hand = "fn hand(x: float) -> float {\n    take(inner(x), 2)\n}\nhand(3.0)\n";
+    let r = run_wasm_on(&format!("{fns}{hand}"), host);
+    assert!(
+        refused(&r) || (r.trap.is_none() && r.echoes == [7.0]),
+        "argument: {:?} {:?}",
+        r.trap,
+        r.echoes
+    );
+    eprintln!(
+        "argument: {}",
+        if refused(&r) {
+            "refused"
+        } else {
+            "checked in place, 7.0"
+        }
+    );
+    // a closure read from a list: the emit does not know the callee
+    let closure = "fn sized(f: (float) -> float!, x: float) -> float {\n    let r = f(x);\n    f\"{r}\".len().to_float()\n}\n\
+                   let fs = [inner]\nsized(fs[0], 0.5)\nsized(fs[0], 3.0)\n";
+    let r = run_wasm_on(&format!("{fns}{closure}"), host);
+    // echoes: the `let`, then the first call. The interpreter's first
+    // call gives 3.0 ("1.0"); wasm formats the closure's untyped result
+    // by the word guess (a todo row), so only its return is pinned. The
+    // interpreter's second call gives 14.0 (`<raised "big">`).
+    assert_eq!(r.echoes.len(), 2, "the first call returns: {:?}", r.trap);
+    assert!(
+        r.trap.as_deref().is_some_and(|t| t.contains("unreachable")),
+        "the second traps: {:?}",
+        r.trap
+    );
+    assert_eq!(r.raised, Raised::Str(b"big".to_vec()));
+}
+
 /// A native that stays an import returns what its import returns. With
-/// the declared result class (`MathNatives::set_class` from the return
+/// the declared result class (`MathNatives::declare` from the return
 /// type), an f-string prints its int or float as the interpreter does,
 /// zero included. This host runs `int::abs` and `float::ceil` for real.
 /// Without the classes the result is a word: 0 prints as `null` and a
