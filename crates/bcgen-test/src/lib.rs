@@ -31,4 +31,10 @@ pub mod generated {
     pub mod show {
         include!(concat!(env!("OUT_DIR"), "/show.rs"));
     }
+    pub mod same_size_a {
+        include!(concat!(env!("OUT_DIR"), "/same_size_a.rs"));
+    }
+    pub mod same_size_b {
+        include!(concat!(env!("OUT_DIR"), "/same_size_b.rs"));
+    }
 }

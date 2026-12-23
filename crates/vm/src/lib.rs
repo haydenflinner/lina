@@ -80,6 +80,9 @@ pub use ::inventory;
 pub use ::compile::{
     BinOp, DataflowEdge, DataflowError, DataflowGraph, DataflowNode, NodeKind, Program, UnaryOp,
 };
+// `compile_parts` in one typed-effects specialization mode on this thread,
+// for hosts that hold generated bodies of the other one.
+pub use ::compile::{layout_fingerprint, with_mono_mode};
 
 /// `is_instance`: an instance of the adt, or — for the primitive sentinels
 /// (`AdtId::PRIM_INT` and friends) — a value of that primitive kind, which

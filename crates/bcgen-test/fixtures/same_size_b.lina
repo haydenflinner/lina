@@ -1,0 +1,2 @@
+fn scale(n: int) -> int { n * 5 }
+let TEST_VALUE = scale(3);

@@ -79,7 +79,7 @@ pub use actor::{
 
 // r[impl lina.fx.mono]
 mod with_mono;
-pub use with_mono::{MonoReport, specialize_with};
+pub use with_mono::{MonoReport, specialize_with, with_mono_mode};
 
 // Static backend parity table for Upgrade<From>, .a.b paths, deep updates, and FromList/FromMap.
 pub mod paths_literals;

@@ -5,16 +5,27 @@
 use bcgen_test::{generated, natives};
 use vm::{Captured, Vm};
 
-fn run(
-    source: &str,
-    bodies: Option<Vec<Option<vm::bc::BodyFn>>>,
-) -> (Option<Captured>, Vec<Captured>, Option<String>) {
+/// A generated module's install pair: its fingerprint and its bodies.
+type Generated = (u64, Vec<Option<vm::bc::BodyFn>>);
+
+macro_rules! generated {
+    ($m:ident) => {
+        (generated::$m::fingerprint(), generated::$m::bodies())
+    };
+}
+
+fn loaded(source: &str) -> Vm {
     let (program, sources) =
         Vm::compile_parts(&[("main", source)], natives::install).expect("fixture compiles");
     let mut vm = Vm::new();
     vm.load_prebuilt(program, sources, natives::install);
-    if let Some(bodies) = bodies {
-        vm.install_bc(bodies);
+    vm
+}
+
+fn run(source: &str, bodies: Option<Generated>) -> (Option<Captured>, Vec<Captured>, Option<String>) {
+    let mut vm = loaded(source);
+    if let Some((fingerprint, bodies)) = bodies {
+        vm.install_bc_for(fingerprint, bodies).expect("bodies built for this fixture");
     }
     let err = vm.run().err().map(|e| e.to_string());
     let test_value = vm.resolve_name("TEST_VALUE");
@@ -27,7 +38,7 @@ fn cold_parity() {
     let source = include_str!("../fixtures/cold.lina");
     assert_eq!(
         run(source, None),
-        run(source, Some(generated::cold::bodies()))
+        run(source, Some(generated!(cold)))
     );
 }
 
@@ -56,8 +67,8 @@ fn every_op_specialized() {
 #[test]
 fn basic_parity() {
     let source = include_str!("../fixtures/basic.lina");
-    let bodies = generated::basic::bodies();
-    assert!(!bodies.is_empty());
+    let bodies = generated!(basic);
+    assert!(!bodies.1.is_empty());
     assert_eq!(run(source, None), run(source, Some(bodies)));
 }
 
@@ -66,7 +77,7 @@ fn basic_parity() {
 #[test]
 fn deep_parity() {
     let source = include_str!("../fixtures/deep.lina");
-    let (v, k, e) = run(source, Some(generated::deep::bodies()));
+    let (v, k, e) = run(source, Some(generated!(deep)));
     assert!(e.is_none(), "specialized deep run errored: {e:?}");
     assert!(matches!(v, Some(Captured::Int(400))));
     assert_eq!(run(source, None), (v, k, e));
@@ -77,7 +88,7 @@ fn mixed_parity() {
     let source = include_str!("../fixtures/mixed.lina");
     assert_eq!(
         run(source, None),
-        run(source, Some(generated::mixed::bodies()))
+        run(source, Some(generated!(mixed)))
     );
 }
 
@@ -88,7 +99,7 @@ fn mixed_parity() {
 #[test]
 fn specialized_run_produces_values() {
     let source = include_str!("../fixtures/basic.lina");
-    let (test_value, kept, err) = run(source, Some(generated::basic::bodies()));
+    let (test_value, kept, err) = run(source, Some(generated!(basic)));
     assert!(err.is_none(), "specialized run errored: {err:?}");
     assert!(matches!(test_value, Some(Captured::Int(208))));
     assert_eq!(kept.len(), 2);
@@ -106,7 +117,7 @@ fn show_parity() {
         matches!(&interpreted.0, Some(Captured::Str(s)) if s.starts_with("[dot 1, dot 2]|Box { d: dot 3, n: 4 }|")),
         "{interpreted:?}"
     );
-    assert_eq!(interpreted, run(source, Some(generated::show::bodies())));
+    assert_eq!(interpreted, run(source, Some(generated!(show))));
 }
 
 // Pact dispatch whose arms include built-in receivers (`int`, `str`, a
@@ -116,7 +127,7 @@ fn pact_dispatch_on_built_ins_parity() {
     let source = include_str!("../fixtures/pact_prim.lina");
     let interpreted = run(source, None);
     assert!(matches!(interpreted.0, Some(Captured::Int(111100))), "{interpreted:?}");
-    assert_eq!(interpreted, run(source, Some(generated::pact_prim::bodies())));
+    assert_eq!(interpreted, run(source, Some(generated!(pact_prim))));
 }
 
 /// Typed pact effects: static handlers (specialized clones), a dynamic one
@@ -132,7 +143,7 @@ fn typed_effects_parity() {
         plain.0,
         Some(Captured::Str("23|6|19|-89|23|-1|7@3|[11, 12, -1]".into()))
     );
-    assert_eq!(plain, run(source, Some(generated::effects::bodies())));
+    assert_eq!(plain, run(source, Some(generated!(effects))));
 }
 
 /// A handler that faults inside a specialized callee: the same fault and
@@ -147,5 +158,66 @@ fn typed_effects_fault_parity() {
         "{plain:?}"
     );
     assert_eq!(plain.1, vec![Captured::Int(4)]);
-    assert_eq!(plain, run(source, Some(generated::effects_fault::bodies())));
+    assert_eq!(plain, run(source, Some(generated!(effects_fault))));
+}
+
+/// Two fixtures with tables of the same size and other code. Bodies built
+/// for one are refused on the other with nothing installed, so the run is
+/// the interpreter's. `install_bc`, which does not check, shows what the
+/// refusal stops: the other program's constant runs in place of this one's.
+// r[verify lina.bc.layout]
+#[test]
+fn bodies_for_another_program_of_the_same_size_are_refused() {
+    let source = include_str!("../fixtures/same_size_a.lina");
+    let mut vm = loaded(source);
+    let (fingerprint, bodies) = generated!(same_size_b);
+    let err = vm.install_bc_for(fingerprint, bodies).unwrap_err();
+    assert_eq!(err.built_bodies, err.loaded_bodies, "the fixtures must have equal tables: {err}");
+    assert_ne!(err.built, err.loaded);
+    assert!(err.to_string().contains("another program"), "{err}");
+    assert!(vm.run().is_ok());
+    assert!(matches!(vm.resolve_name("TEST_VALUE"), Some(Captured::Int(6))));
+
+    let (value, _, err) = run(source, Some(generated!(same_size_a)));
+    assert!(err.is_none(), "{err:?}");
+    assert!(matches!(value, Some(Captured::Int(6))), "{value:?}");
+
+    let mut unchecked = loaded(source);
+    unchecked.install_bc(generated::same_size_b::bodies());
+    assert!(unchecked.run().is_ok());
+    assert!(
+        matches!(unchecked.resolve_name("TEST_VALUE"), Some(Captured::Int(15))),
+        "unchecked bodies of the other program ran its constant"
+    );
+}
+
+/// The typed-effects fixture in both specialization modes. The two IRs
+/// differ, and the generated bodies match exactly one of them: that mode
+/// installs and keeps parity, the other is refused and runs interpreted
+/// with the same value.
+// r[verify lina.fx.mono]
+// r[verify lina.bc.layout]
+#[test]
+fn typed_effects_bodies_of_the_other_mono_mode_are_refused() {
+    let source = include_str!("../fixtures/effects.lina");
+    let want = run(source, None);
+    let mut prints = Vec::new();
+    let mut matched = 0;
+    for on in [true, false] {
+        let (program, sources) = vm::with_mono_mode(on, || {
+            Vm::compile_parts(&[("main", source)], natives::install).expect("fixture compiles")
+        });
+        prints.push(program.layout_fingerprint());
+        let mut vm = Vm::new();
+        vm.load_prebuilt(program, sources, natives::install);
+        let (fingerprint, bodies) = generated!(effects);
+        match vm.install_bc_for(fingerprint, bodies) {
+            Ok(()) => matched += 1,
+            Err(err) => assert_ne!(err.built, err.loaded, "mode {on}: {err}"),
+        }
+        assert!(vm.run().is_ok(), "mode {on}");
+        assert_eq!(vm.resolve_name("TEST_VALUE"), want.0, "mode {on}");
+    }
+    assert_ne!(prints[0], prints[1], "the two modes gave one layout");
+    assert_eq!(matched, 1, "the bodies must match exactly one mode");
 }

@@ -2,14 +2,15 @@
 //! [`Program`], emit one Rust fn per bytecode body — a `step_one` specialized to
 //! that body's fixed op stream, with operands already folded to literals.
 //!
-//! The emitted module is consumed by `Vm::install_bc`:
+//! The emitted module is consumed by `Vm::install_bc_for`, which refuses it
+//! unless the loaded program has the layout the module was built from:
 //!
 //! ```ignore
 //! let (program, sources) = Vm::compile_parts(files, std_install)?;
 //! let src = bcgen::emit(&program, "lina::vm");   // the generated module
 //! // ... write `src` into a crate that deps `mimas`, build it, and inside it:
 //! vm.load_prebuilt(program, sources, std_install);
-//! vm.install_bc(generated::bodies());
+//! vm.install_bc_for(generated::fingerprint(), generated::bodies())?;
 //! vm.run() // executes specialized bodies, interpreter for everything else
 //! ```
 //!
@@ -91,6 +92,16 @@ pub fn emit(program: &Program, vm: &str) -> String {
     }
     let _ = writeln!(w, "    ]");
     let _ = writeln!(w, "}}");
+    let _ = writeln!(
+        w,
+        "\n/// The `compile::layout_fingerprint` of the program these bodies were\n\
+         /// built from. Pass it to `Vm::install_bc_for`, which refuses the\n\
+         /// bodies for any other program.\n\
+         pub fn fingerprint() -> u64 {{\n\
+         \x20   {:#018x}\n\
+         }}",
+        program.layout_fingerprint()
+    );
     w
 }
 

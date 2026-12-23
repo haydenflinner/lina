@@ -275,6 +275,28 @@ struct BuiltProgram {
     field_hints: Vec<(shared::Location, String)>,
 }
 
+/// Why [`Vm::install_bc_for`] refused a body table: it was generated for
+/// another program layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BcMismatch {
+    pub built: u64,
+    pub loaded: u64,
+    pub built_bodies: usize,
+    pub loaded_bodies: usize,
+}
+
+impl std::fmt::Display for BcMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "generated bodies are for another program: built for layout {:#018x} with {} bodies, loaded layout {:#018x} has {}",
+            self.built, self.built_bodies, self.loaded, self.loaded_bodies
+        )
+    }
+}
+
+impl std::error::Error for BcMismatch {}
+
 pub struct Vm {
     pub(crate) entry: BodyId,
     pub(crate) code: Decoder,
@@ -387,10 +409,38 @@ impl Vm {
         }
     }
 
+    /// Installs generated bodies only when they were built for the loaded
+    /// program. `fingerprint` is the [`compile::layout_fingerprint`] the
+    /// generator saw (bcgen output carries it as `fingerprint()`). A body
+    /// built from other IR bakes in other registers, offsets, string ids
+    /// and proved checks, so it is refused here with nothing installed,
+    /// even when the two tables hold the same number of bodies.
+    /// r[impl lina.bc.layout]
+    pub fn install_bc_for(
+        &mut self,
+        fingerprint: u64,
+        bodies: Vec<Option<crate::bc::BodyFn>>,
+    ) -> std::result::Result<(), BcMismatch> {
+        let loaded = compile::layout_fingerprint(self.entry, &self.chunks, &self.code.bytes, &self.c_strs);
+        if fingerprint != loaded || bodies.len() != self.chunks.len() {
+            return Err(BcMismatch {
+                built: fingerprint,
+                loaded,
+                built_bodies: bodies.len(),
+                loaded_bodies: self.chunks.len(),
+            });
+        }
+        self.install_bc(bodies);
+        Ok(())
+    }
+
     /// Install bcgen-specialized body fns, one slot per `BodyId`. Bodies with a
     /// `Some` entry dispatch through the generated fn instead of `step_one`;
     /// generated code still produces the same `Flow`s, so calls, returns, fuel,
-    /// pauses and snapshots ride the usual machinery.
+    /// pauses and snapshots ride the usual machinery. Nothing here checks that
+    /// the bodies were built from the loaded program: that holds for JIT bodies
+    /// compiled from it, and prebuilt bodies go through
+    /// [`Vm::install_bc_for`].
     pub fn install_bc(&mut self, mut bodies: Vec<Option<crate::bc::BodyFn>>) {
         // Compiled callees index this table raw from generated code, so it must
         // cover every BodyId even when a host hands in a sparse/shorter vector.

@@ -20,7 +20,7 @@
 //!
 //! The result is observably the same program: the vtable would pick the
 //! same body at run time. `LINA_WITH_MONO=0` turns the pass off, so a test
-//! can compare the two.
+//! can compare the two; [`with_mono_mode`] does the same for one thread.
 
 use std::collections::HashMap;
 
@@ -40,9 +40,31 @@ pub struct MonoReport {
     pub direct: usize,
 }
 
-/// Whether the pass runs: on unless `LINA_WITH_MONO=0`.
+thread_local! {
+    /// A mode [`with_mono_mode`] set for this thread, over the env.
+    static MODE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the pass runs: the mode [`with_mono_mode`] set on this thread,
+/// else on unless `LINA_WITH_MONO=0`.
 pub fn enabled() -> bool {
-    !matches!(std::env::var("LINA_WITH_MONO"), Ok(v) if v == "0")
+    MODE.get()
+        .unwrap_or_else(|| !matches!(std::env::var("LINA_WITH_MONO"), Ok(v) if v == "0"))
+}
+
+/// Runs `f` with the pass on or off for compiles on this thread, whatever
+/// `LINA_WITH_MONO` says, and puts the earlier mode back after (also on a
+/// panic). A test compiles both modes in one process this way, with no
+/// change to the process env that other test threads read.
+pub fn with_mono_mode<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MODE.set(self.0);
+        }
+    }
+    let _restore = Restore(MODE.replace(Some(on)));
+    f()
 }
 
 /// Handler locals with a known struct type, by local.
@@ -200,5 +222,21 @@ mod tests {
         if std::env::var_os("LINA_WITH_MONO").is_none() {
             assert!(enabled());
         }
+    }
+
+    #[test]
+    fn a_thread_mode_wins_over_the_env_and_comes_back() {
+        let env = enabled();
+        with_mono_mode(!env, || {
+            assert_eq!(enabled(), !env);
+            with_mono_mode(env, || assert_eq!(enabled(), env));
+            assert_eq!(enabled(), !env);
+        });
+        assert_eq!(enabled(), env);
+        let other = std::thread::spawn(move || with_mono_mode(!env, enabled));
+        assert_eq!(other.join().unwrap(), !env);
+        assert_eq!(enabled(), env, "another thread's mode leaked here");
+        let _ = std::panic::catch_unwind(|| with_mono_mode(!env, || panic!("inside the mode")));
+        assert_eq!(enabled(), env, "a panic kept the mode");
     }
 }

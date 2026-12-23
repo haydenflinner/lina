@@ -191,6 +191,11 @@ impl Module {
 }
 
 impl Program {
+    /// [`layout_fingerprint`] of this program.
+    pub fn layout_fingerprint(&self) -> u64 {
+        layout_fingerprint(self.entry, &self.chunks, &self.bytes, &self.strs)
+    }
+
     /// Decode one body/chunk's op stream into `(offset, op)` pairs — offsets are
     /// absolute into [`Self::bytes`] (so `BlockTarget::ByteOffset` targets and
     /// generated `code.ip` writes line up). The chunk's stream ends at the next
@@ -225,6 +230,58 @@ impl Program {
             None => shared::CheckedOp::Checked,
         }
     }
+}
+
+/// A hash of everything a generated body bakes in from its program: the
+/// code bytes, each chunk's offset, args, regs, params, captures and
+/// proved-trap-free ops, the string table and the entry. Unlike
+/// [`content_hashes`] it sees addresses: a `BodyId`, `StrId` or chunk
+/// offset that moves changes it. bcgen puts it in its output, and
+/// `Vm::install_bc_for` refuses bodies whose hash is not the loaded
+/// program's, even when the two body tables are the same size.
+pub fn layout_fingerprint(entry: BodyId, chunks: &IdVec<BodyId, Chunk>, bytes: &[u8], strs: &StrInterner) -> u64 {
+    struct Fnv(u64);
+    impl Fnv {
+        fn bytes(&mut self, b: &[u8]) {
+            for &x in b {
+                self.0 = (self.0 ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        fn word(&mut self, w: u64) {
+            self.bytes(&w.to_le_bytes());
+        }
+    }
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    h.word(entry.index() as u64);
+    h.word(bytes.len() as u64);
+    h.bytes(bytes);
+    h.word(chunks.len() as u64);
+    for (_, c) in chunks.iter() {
+        h.word(c.offset as u64);
+        h.word(u64::from(c.args));
+        h.word(u64::from(c.regs));
+        h.word(c.params.len() as u64);
+        for r in &c.params {
+            h.word(r.index() as u64);
+        }
+        h.word(c.captures.len() as u64);
+        for r in &c.captures {
+            h.word(r.index() as u64);
+        }
+        let mut proved: Vec<u32> = c.proved_ops.iter().copied().collect();
+        proved.sort_unstable();
+        h.word(proved.len() as u64);
+        for ip in proved {
+            h.word(u64::from(ip));
+        }
+    }
+    h.word(strs.len() as u64);
+    for i in 0..strs.len() {
+        let s = strs.id_at(i).unwrap_or("");
+        h.word(s.len() as u64);
+        h.bytes(s.as_bytes());
+    }
+    h.0
 }
 
 /// A `BodyId` operand is an *address*, not content: re-emitting a
