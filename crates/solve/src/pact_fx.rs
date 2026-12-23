@@ -183,7 +183,9 @@ fn last_segment(path: &str) -> &str {
 /// resolves where the grades pass reads it. When that fails, a plain name
 /// stands for the one pact declared with it; with two or more (`a::Clock`
 /// and `b::Clock`), the name stands for none, so a grant of it grants
-/// nothing rather than both.
+/// nothing rather than both. A path (`k::Clock`) that does not resolve
+/// stands for no pact: its last segment would pick `j::Clock` of another
+/// module.
 // r[impl lina.fx.grant-pact]
 pub(crate) fn resolve_pact(solver: &mut Solver, written: &str) -> Option<PactId> {
     if let Some(pid) = solver
@@ -192,6 +194,9 @@ pub(crate) fn resolve_pact(solver: &mut Solver, written: &str) -> Option<PactId>
         .and_then(|t| t.as_single_pact())
     {
         return Some(pid);
+    }
+    if written.contains("::") {
+        return None;
     }
     let want = last_segment(written);
     let mut found: Option<PactId> = None;

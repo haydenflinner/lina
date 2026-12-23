@@ -429,6 +429,22 @@ fn a_grant_of_one_pact_does_not_cover_its_namesake() {
     assert_eq!(get(&mut vm, "v"), Captured::Int(500));
 }
 
+// r[verify lina.fx.grant-pact]
+#[test]
+fn a_grant_of_a_path_no_module_declares_grants_nothing() {
+    // `b` has no pact of its own; its `stamp` needs `a::Clock`. The grant
+    // names `b::Clock`, which no module declares, so it covers nothing,
+    // not the one `Clock` there is.
+    let b_uses_a = "module b;\npub fn stamp() -> int needs { a::Clock } { a::Clock::now() }\n";
+    let e = refusal_files(&[
+        ("a", A_KIT),
+        ("b", b_uses_a),
+        ("main", "use \"./b\" granting { b::Clock };"),
+    ]);
+    assert!(e.contains("needs pact `a::Clock` in `stamp`"), "{e}");
+    let _ok = run_files(&[("a", A_KIT), ("b", b_uses_a), ("main", "use \"./b\" granting { a::Clock };")]);
+}
+
 /// Higher-order code: a closure's body, or a fn named as a value, is
 /// charged where it is written; a call through the value adds nothing.
 const HO: &str = r#"
