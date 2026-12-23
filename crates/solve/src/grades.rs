@@ -2059,42 +2059,150 @@ impl<'a> Pass<'a> {
         }
     }
 
-    fn call_effect(&mut self, call_expr: &Expr) {
+    /// The effect of reaching `dec` by name: a call edge to a user fn, a
+    /// native's declared set, an edge to each implementer of a pact member.
+    /// `None` when `dec` is no fn at all.
+    fn named_fn_effect(&mut self, dec: DecId) -> Option<Fx> {
         let caller = self.cur();
+        if let Some(binding) = self.solver.dec_to_native.get(&dec) {
+            // `None` = the native never declared `#[effects]` -- fail closed
+            return Some(binding.sig.effects.unwrap_or_else(Fx::unknown));
+        }
+        if self.pact_members.contains(&dec) {
+            // the page is a closed world: every implementer is known,
+            // so a pact-dispatched call edges to each method dec and
+            // the fixpoint unions their effects transitively (nested
+            // pact calls fold in the same way, cycles settle like
+            // ordinary recursion). r[impl lina.fx.pact-call]
+            for (mdec, _) in self.solver.member_impl_decs(dec) {
+                self.edges.entry(caller).or_default().insert(mdec);
+            }
+            return Some(Fx::empty());
+        }
+        match self.solver.decs[dec].kind {
+            DecKind::Item { .. } => {
+                self.edges.entry(caller).or_default().insert(dec);
+                Some(Fx::empty())
+            }
+            _ => None,
+        }
+    }
+
+    fn charge(&mut self, fx: Fx) {
+        if !fx.is_empty() {
+            *self.own_fx.entry(self.cur()).or_insert(Fx::empty()) |= fx;
+        }
+    }
+
+    /// A fn named as a value (`xs.map(shout)`, `apply(print, s)`): its
+    /// effects land where it is named, as a closure body's land where the
+    /// closure is written. A call through the value then adds nothing.
+    // r[impl lina.fx.fn-value]
+    fn fn_named(&mut self, dec: DecId) {
+        if let Some(fx) = self.named_fn_effect(dec) {
+            self.charge(fx);
+        }
+    }
+
+    /// A read of a top-level `let` from a fn body. Such a value did not
+    /// come in through the fn's call: if its type holds a fn, the read
+    /// counts as every effect, so `fn f() needs {} { g(1) }` with a global
+    /// `g` is refused. r[impl lina.fx.fn-value]
+    fn global_read(&mut self, dec: DecId) {
+        if !matches!(self.solver.decs[dec].kind, DecKind::Global)
+            || !matches!(self.cur(), Caller::Fn(_))
+        {
+            return;
+        }
+        let ty = crate::components::Ty::Vid(self.solver.decs[dec].vid);
+        if self.holds_fn(&ty, &mut Vec::new()) {
+            self.charge(Fx::unknown());
+        }
+    }
+
+    /// Whether a value of `ty` may carry a fn: a fn type itself, or one
+    /// inside an array, dict, option, tuple or a struct or enum field. A
+    /// type the solver left open (`Any`, a param, an unsolved var) may.
+    fn holds_fn(&self, ty: &crate::components::Ty, seen: &mut Vec<crate::components::AdtId>) -> bool {
+        use crate::components::Ty;
+        match ty.clone().normalized(self.solver) {
+            Ty::Fn(_) => true,
+            Ty::Unit | Ty::Never | Ty::Null | Ty::Bool | Ty::Int | Ty::Float | Ty::Str => false,
+            Ty::Pacts(_) | Ty::Skolem(_) => false,
+            Ty::Array(inner, _) | Ty::Option(inner) | Ty::Result(inner) | Ty::Graded(inner, _) => {
+                self.holds_fn(&inner, seen)
+            }
+            Ty::Dict(k, v) => self.holds_fn(&k, seen) || self.holds_fn(&v, seen),
+            Ty::Tuple(members) | Ty::Union(members) => {
+                members.iter().any(|m| self.holds_fn(m, seen))
+            }
+            Ty::Adt(adt, args) | Ty::Identity(adt, args) => {
+                if args.iter().any(|a| self.holds_fn(a, seen)) {
+                    return true;
+                }
+                if seen.contains(&adt) {
+                    return false;
+                }
+                seen.push(adt);
+                self.solver.adts[adt].variants.values().any(|v| match v {
+                    crate::components::Variant::Struct(s) => {
+                        s.fields.values().any(|f| self.holds_fn(&f.ty, seen))
+                    }
+                    crate::components::Variant::Tuple(t) => {
+                        t.members.iter().any(|m| self.holds_fn(m, seen))
+                    }
+                })
+            }
+            _ => true,
+        }
+    }
+
+    /// A call's effect, landed on the caller. A fn reached by name brings
+    /// its own (an edge, a native's set). A call through a fn value -- a
+    /// param, a local, a field of one, a call's result -- adds nothing:
+    /// the value was a closure, whose body was charged where it was
+    /// written, or a fn named as a value, charged where it was named. A
+    /// value read from a top-level `let` is charged at the read
+    /// ([`Self::global_read`]); a call whose head is one counts as every
+    /// effect. r[impl lina.fx.fn-value]
+    fn call_effect(&mut self, call_expr: &Expr) {
         let fx = match self.callee_dec(call_expr) {
-            None => Fx::unknown(),
-            Some(dec) => {
-                if let Some(binding) = self.solver.dec_to_native.get(&dec) {
-                    // `None` = the native never declared `#[effects]` -- fail closed
-                    binding.sig.effects.unwrap_or_else(Fx::unknown)
-                } else if self.pact_members.contains(&dec) {
-                    // the page is a closed world: every implementer is known,
-                    // so a pact-dispatched call edges to each method dec and
-                    // the fixpoint unions their effects transitively (nested
-                    // pact calls fold in the same way, cycles settle like
-                    // ordinary recursion). r[impl lina.fx.pact-call]
-                    for (mdec, _) in self.solver.member_impl_decs(dec) {
-                        self.edges.entry(caller).or_default().insert(mdec);
+            Some(dec) => match self.named_fn_effect(dec) {
+                Some(fx) => fx,
+                None => match self.solver.decs[dec].kind {
+                    // type/variant construction and constants do no work
+                    DecKind::Adt(_) | DecKind::Variant { .. } | DecKind::Constant(_) => {
+                        Fx::empty()
                     }
-                    Fx::empty()
-                } else {
-                    match self.solver.decs[dec].kind {
-                        DecKind::Item { .. } => {
-                            self.edges.entry(caller).or_default().insert(dec);
-                            Fx::empty()
-                        }
-                        // type/variant construction and constants do no work
-                        DecKind::Adt(_) | DecKind::Variant { .. } | DecKind::Constant(_) => {
-                            Fx::empty()
-                        }
-                        // a fn-typed local, global, or closure value -- unknowable
-                        _ => Fx::unknown(),
+                    DecKind::Local | DecKind::LoopVar => Fx::empty(),
+                    // a top-level `let`: the value did not come through the call
+                    _ => Fx::unknown(),
+                },
+            },
+            None => self.value_call_effect(call_expr),
+        };
+        self.charge(fx);
+    }
+
+    /// The effect of calling a value no dec names: `(c.f)(x)`, `fs[i](x)`,
+    /// `make()(x)`, `(|x| x + 1)(2)`. Empty when the value's root is a
+    /// param or local; every effect when it is a top-level `let` or a
+    /// shape the pass does not follow.
+    fn value_call_effect(&self, callee: &Expr) -> Fx {
+        match callee.kind() {
+            ExprKind::Grouping(g) => self.value_call_effect(&g.inner),
+            ExprKind::Closure(_) | ExprKind::Call(_) => Fx::empty(),
+            ExprKind::Access(Access::Dot { .. } | Access::Square { .. }) => {
+                match crate::root_and_path(callee).and_then(|(root, _)| self.dec_of(root)) {
+                    Some(dec)
+                        if matches!(self.solver.decs[dec].kind, DecKind::Local | DecKind::LoopVar) =>
+                    {
+                        Fx::empty()
                     }
+                    _ => Fx::unknown(),
                 }
             }
-        };
-        if !fx.is_empty() {
-            *self.own_fx.entry(caller).or_insert(Fx::empty()) |= fx;
+            _ => Fx::unknown(),
         }
     }
 
@@ -2643,6 +2751,8 @@ impl<'a> Pass<'a> {
             ExprKind::Ident(ident) => {
                 if let Some(dec) = self.dec_of(ident) {
                     self.read(dec, ident.location);
+                    self.fn_named(dec);
+                    self.global_read(dec);
                 }
             }
             ExprKind::Literal(l) => self.literal(l),
@@ -2926,11 +3036,14 @@ impl<'a> Pass<'a> {
                 self.expr(left);
                 if let Some(dec) = self.solver.node_decs.get(&right.id).copied() {
                     self.uses.entry(dec).or_default().reads.tick();
+                    self.fn_named(dec);
+                    self.global_read(dec);
                 }
             }
             ExprKind::Access(Access::Identity { right }) => {
                 if let Some(dec) = self.solver.node_decs.get(&right.id).copied() {
                     self.uses.entry(dec).or_default().reads.tick();
+                    self.fn_named(dec);
                 }
             }
             ExprKind::Closure(c) => {

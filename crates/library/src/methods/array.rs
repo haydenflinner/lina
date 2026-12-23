@@ -650,6 +650,8 @@ fn argsort_float(keys: &[f64]) -> Vec<i64> {
 
 /// `xs.map(f)` -> `[U]` -- `f: (T) -> U` applied element-wise.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn map<'gc>(
     _arr: &[anon::T<'gc>],
@@ -660,6 +662,8 @@ fn map<'gc>(
 
 /// `xs.each(f)` -> `[U]` -- terse pipeline alias of `map`; applies `f: (T) -> U` to each item.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn each<'gc>(
     _arr: &[anon::T<'gc>],
@@ -670,6 +674,8 @@ fn each<'gc>(
 
 /// `xs.filter(f)` -> `[T]` -- keeps the elements `f` returns `true` for.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn filter<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> Vec<anon::T<'gc>> {
     unreachable!("intrinsics cannot be reached")
@@ -677,6 +683,8 @@ fn filter<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) ->
 
 /// `xs.where(p)` -> `[T]` -- terse pipeline alias of `filter`; keeps elements `p` returns `true` for.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn array_where<'gc>(
     _arr: &[anon::T<'gc>],
@@ -687,6 +695,8 @@ fn array_where<'gc>(
 
 /// `xs.fold(init, f)` -> `U` -- `f: (U, T) -> U` threads an accumulator left to right.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn fold<'gc>(
     _arr: &[anon::T<'gc>],
@@ -698,6 +708,8 @@ fn fold<'gc>(
 
 /// `xs.find(f)` -> `T?` -- the first element `f` returns `true` for, else `null`.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn find<'gc>(
     _arr: &[anon::T<'gc>],
@@ -708,6 +720,8 @@ fn find<'gc>(
 
 /// `xs.any(f)` -> `bool` -- whether `f` returns `true` for any element.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn any<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> bool {
     unreachable!("intrinsics cannot be reached")
@@ -715,6 +729,8 @@ fn any<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> bo
 
 /// `xs.all(f)` -> `bool` -- whether `f` returns `true` for every element.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn all<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> bool {
     unreachable!("intrinsics cannot be reached")
@@ -722,6 +738,8 @@ fn all<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> bo
 
 /// `xs.flat_map(f)` -> `[U]` -- `f: (T) -> [U]`, each element of each result appended in order.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn flat_map<'gc>(
     _arr: &[anon::T<'gc>],
@@ -732,6 +750,8 @@ fn flat_map<'gc>(
 
 /// `xs.mapi(f)` -> `[U]` -- `f: (int, T) -> U` gets each element's index.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn mapi<'gc>(
     _arr: &[anon::T<'gc>],
@@ -742,6 +762,8 @@ fn mapi<'gc>(
 
 /// `xs.foldi(init, f)` -> `U` -- `f: (int, U, T) -> U` threads an accumulator with the index.
 #[native]
+// a generated loop: it only calls `f`, whose effects are charged where
+// `f` is written
 #[effects()]
 fn foldi<'gc>(
     _arr: &[anon::T<'gc>],

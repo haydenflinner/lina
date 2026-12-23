@@ -422,3 +422,71 @@ fn a_grant_of_one_pact_does_not_cover_its_namesake() {
     ]);
     assert_eq!(get(&mut vm, "v"), Captured::Int(500));
 }
+
+/// Higher-order code: a closure's body, or a fn named as a value, is
+/// charged where it is written; a call through the value adds nothing.
+const HO: &str = r#"
+fn apply(f: (int) -> int, x: int) -> int needs {} { f(x) }
+fn twice(f: (int) -> int, x: int) -> int needs {} { let g = f; g(g(x)) }
+struct Cb { f: (int) -> int }
+fn run_cb(c: Cb) -> int needs {} { (c.f)(1) }
+fn shout(x: int) -> int { print("x"); x }
+"#;
+
+// r[verify lina.fx.fn-value]
+#[test]
+fn a_call_through_a_fn_value_adds_no_effect_of_its_own() {
+    let mut vm = run(&format!(
+        "{HO}
+fn inc_all(xs: [int]) -> [int] needs {{}} {{ xs.map(|i| i + 1) }}
+fn quiet() -> int needs {{}} {{
+    apply(|x| x * 2, 1) + twice(|x| x + 1, 1) + run_cb(Cb {{ f = |x| x + 3 }})
+}}
+fn loud() -> int needs {{ io }} {{ apply(shout, 1) + [2].map(shout)[0] }}
+fn later() -> int needs {{ Clock }} {{ apply(|x| Clock::now() + x, 1) }}
+let n = 3;
+fn reads_global() -> int needs {{}} {{ n + 1 }}
+let a = inc_all([1, 2]);
+let q = quiet();
+let l = loud();
+let t = with Clock = (FixedClock {{ t = 40 }}) {{ later() }};
+let r = reads_global();
+"
+    ));
+    assert_eq!(get(&mut vm, "q"), Captured::Int(9));
+    assert_eq!(get(&mut vm, "l"), Captured::Int(3));
+    assert_eq!(get(&mut vm, "t"), Captured::Int(41));
+    assert_eq!(get(&mut vm, "r"), Captured::Int(4));
+}
+
+// r[verify lina.fx.fn-value]
+#[test]
+fn a_fn_value_brings_its_effects_where_it_is_made() {
+    for (body, why) in [
+        ("fn bad() -> int needs {} { apply(|x| { print(\"x\"); x }, 1) }", "closure"),
+        ("fn bad() -> int needs {} { apply(shout, 1) }", "fn item"),
+        ("fn bad() -> [int] needs {} { [1].map(shout) }", "fn item to a native"),
+        ("fn bad() -> int needs {} { run_cb(Cb { f = |x| { print(\"x\"); x } }) }", "field"),
+        ("fn bad() -> (int) -> int needs {} { |x| { print(\"x\"); x } }", "returned closure"),
+        ("fn bad() needs {} { [\"x\"].map(print) }", "native as a value"),
+    ] {
+        let e = refusal(&format!("{HO}{body}"));
+        assert!(e.contains("`bad` does {io}"), "{why}: {e}");
+    }
+}
+
+// r[verify lina.fx.fn-value]
+#[test]
+fn a_fn_value_from_a_top_level_let_counts_as_every_effect() {
+    // the value did not come in through the call, so its body's effects
+    // are not the caller's to answer for
+    for body in [
+        "let g = |x: int| { print(\"x\"); x };\nfn bad() -> int needs {} { g(1) }",
+        "let g = |x: int| { print(\"x\"); x };\nfn bad() -> int needs {} { let h = g; h(1) }",
+        "let reg = Cb { f = |x| x };\nfn bad() -> int needs {} { (reg.f)(1) }",
+        "let reg = Cb { f = |x| x };\nfn bad() -> int needs {} { let c = reg; run_cb(c) }",
+    ] {
+        let e = refusal(&format!("{HO}{body}"));
+        assert!(e.contains("`bad` does {doc, net"), "{body}: {e}");
+    }
+}

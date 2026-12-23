@@ -343,12 +343,27 @@ fn script_picks_up_fn_effects() {
     assert_eq!(script_fx(), Fx::NET);
 }
 
-// r[verify lina.fx.infer]
+// r[verify lina.fx.infer] r[verify lina.fx.fn-value]
 #[test]
-fn closure_call_site_is_unknown() {
+fn a_call_through_a_param_adds_nothing() {
     let _t = TestResetter;
-    // `g` is a fn-typed binding -- the call's effects can't be graded
-    run("fn f(g) { g() }");
+    native("net_get", Some(Fx::NET));
+    // `g` came in through the call: whatever fn it is was charged where
+    // it was written, so `f` itself does nothing
+    run("fn f(g) { g() } fn h() { f(|| net_get()) }");
+    assert_eq!(fn_fx("f"), Fx::empty());
+    assert_eq!(fn_fx("h"), Fx::NET);
+    // a fn named as a value brings its effects to where it is named
+    run("fn f2(g) { g() } fn n() { net_get() } fn h2() { f2(n) }");
+    assert_eq!(fn_fx("h2"), Fx::NET);
+}
+
+// r[verify lina.fx.infer] r[verify lina.fx.fn-value]
+#[test]
+fn a_call_through_a_top_level_let_is_unknown() {
+    let _t = TestResetter;
+    // the value did not come in through `f`'s call
+    run("let g = || 1; fn f() { g() }");
     assert!(fn_fx("f").contains(Fx::UNAUDITED));
 }
 
