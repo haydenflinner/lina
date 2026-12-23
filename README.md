@@ -167,7 +167,7 @@ The [tour](book/src/introduction/tour.md) covers the language in one pass. The [
 
 Add the `lina` crate to a Rust program as a path or a git dependency. The `#[lina]` attribute shares a Rust function, type, method or constant with scripts. The checker types each one like other Lina code, so a script that calls your API with a wrong type does not compile. `#[lina(game)]` puts an item in the module `game`.
 
-These lines are from [`examples/extension`](examples/extension/src/main.rs). The last two calls compile a script and run it.
+These lines are from [`examples/extension`](examples/extension/src/main.rs). The last two calls compile a script and run it. `tools/readme_check.lina` compares this block and the next one with the files of the example. It does not build the example.
 
 <!-- excerpt: examples/extension/src/main.rs -->
 ```rust
@@ -232,7 +232,7 @@ The `lina` command is the supported way to run Lina. It contains these crates an
 | Standard library | `library` | Ships in `lina`. The data and network modules are Cargo features, on by default. |
 | Checks, `@test` and mutation testing | `vm`, `cli` | Ships in `lina`. |
 | Content hashes of functions | `hash` | Ships in `lina` (`lina hash`, `lina link`). |
-| C++ to Lina transpiler | `cpp` | Ships in `lina` (`lina cpp`). It reads a subset of C++. |
+| C++ to Lina transpiler | `cpp` | Ships in `lina` (`lina cpp`). It reads a subset of C++, and it exits with status 1 when a file has a construct outside that subset. |
 
 These crates are in the repository but not in the `lina` command. A host or a test links them. Treat each as experimental:
 

@@ -227,6 +227,7 @@ struct Report {
     lina_blocks: int,
     checks: int,
     excerpts: int,
+    commands: int,
     local_links: int,
     remote_links: int,
 }
@@ -237,6 +238,7 @@ fn check_file(root: str, file: str, text: str) -> Report {
     let lina_blocks = 0;
     let checks = 0;
     let excerpts = 0;
+    let commands = 0;
     let last_out: str? = null;
     for b in parts.blocks {
         if b.excerpt != null && b.lang != "sh" && b.lang != "text" {
@@ -270,6 +272,7 @@ fn check_file(root: str, file: str, text: str) -> Report {
                 }
             }
         } else if b.lang == "sh" {
+            commands += 1;
             for p in sh_paths(b.text) {
                 if !fs::exists(root + "/" + p) {
                     problems.push(f"line {b.line}: the command names `{p}`, which is not in the repository");
@@ -300,7 +303,27 @@ fn check_file(root: str, file: str, text: str) -> Report {
             }
         }
     }
-    Report { file, problems, lina_blocks, checks, excerpts, local_links, remote_links }
+    Report { file, problems, lina_blocks, checks, excerpts, commands, local_links, remote_links }
+}
+
+/// What the tool did not prove for one file. An excerpt is compared with
+/// its file and is not compiled or run. A command is not run: only its
+/// paths are checked. A remote link is not opened.
+fn not_run(r: Report) -> str {
+    let parts: [str] = [];
+    if r.excerpts > 0 {
+        parts.push(f"{r.excerpts} excerpts not compiled or run");
+    }
+    if r.commands > 0 {
+        parts.push(f"{r.commands} command blocks not run");
+    }
+    if r.remote_links > 0 {
+        parts.push(f"{r.remote_links} remote links not opened");
+    }
+    if parts.len() == 0 {
+        return "nothing";
+    }
+    parts.join(", ")
 }
 
 // ------------------------------------------------------------------ checks
@@ -314,6 +337,7 @@ fn problems_of(text: str) -> [str] {
 check {
     let r = check_file(".", "README.md", PAGE);
     r.problems == [] && r.lina_blocks == 1 && r.checks == 1 && r.local_links == 1 && r.remote_links == 1
+        && r.excerpts == 0 && r.commands == 0 && not_run(r) == "1 remote links not opened"
 }
 check parts_of(PAGE).blocks.map(|b| (b.lang, b.line)) == [("lina", 5), ("text", 11)]
 // Control: a false check in a block is a problem, and the report gives its line.
@@ -346,6 +370,12 @@ check problems_of("<!-- excerpt: examples/extension/scripts/extension.lina -->\n
 check problems_of("<!-- excerpt: examples/extension/scripts/extension.lina -->\n```lina\nplayer.damage(31);\n```\n").len() == 1
 check problems_of("<!-- excerpt: spec/language.memex -->\n```typst\n== Numbers\n```\n") == []
 check problems_of("<!-- excerpt: no/such.rs -->\n```rust\nfn main() {}\n```\n") == ["line 2: cannot read the source `no/such.rs` of this excerpt"]
+// The report keeps what was run apart from what was only compared.
+check {
+    let r = check_file(".", "README.md", "<!-- excerpt: examples/extension/src/main.rs -->\n```rust\n#[lina]\n```\n\n```sh\nlina run spec/check.lina\n```\n");
+    r.problems == [] && r.lina_blocks == 0 && not_run(r) == "1 excerpts not compiled or run, 1 command blocks not run"
+}
+check not_run(check_file(".", "README.md", "# T\n")) == "nothing"
 // Control: a command that names an absent path is a problem.
 check problems_of("```sh\nlina run spec/check.lina   # a comment with a/path\ncargo install --path crates/cli\n```\n") == []
 check problems_of("```sh\nlina run spec/no-such.lina\n```\n").len() == 1
@@ -396,7 +426,8 @@ fn main() {
         };
         let r = check_file(root, file, text);
         if r.problems.len() == 0 {
-            print(f"ok    {file}: {r.lina_blocks} lina blocks run with {r.checks} checks, {r.excerpts} excerpts match, {r.local_links} relative links point at files, {r.remote_links} remote links not opened");
+            print(f"ok    {file}: {r.lina_blocks} lina blocks run with {r.checks} checks, {r.excerpts} excerpts match their files, {r.local_links} relative links point at files");
+            print(f"      not run: {not_run(r)}");
             continue;
         }
         bad += 1;
