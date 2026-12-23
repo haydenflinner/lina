@@ -143,7 +143,7 @@ pub(crate) fn create_mkdtemp(prefix: &str) -> Result<String, String> {
             .unwrap_or(0);
         let candidate = base.join(format!("{prefix}{pid}-{n}-{:x}", nanos & 0xffff_ffff));
         match std::fs::create_dir(&candidate) {
-            Ok(()) => return Ok(trim_trailing_sep(candidate.to_string_lossy().into_owned())),
+            Ok(()) => return Ok(trim_trailing_sep(shared::plain_path(&candidate))),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("mkdtemp {prefix:?}: {e}")),
         }

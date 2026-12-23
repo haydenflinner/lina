@@ -29,6 +29,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         m.add(poll_events);
         m.add(kill_pid);
         m.add(pid_alive);
+        m.add(group_cpu_ms);
         m.glyph("spawn", "🐣");
         m.glyph("kill_pid", "🛑");
     }
@@ -345,8 +346,11 @@ fn send_os_signal_raw(pid: i64, sig: &str) -> Result<bool, String> {
             "SIGQUIT" | "QUIT" => 131,
             _ => return Err(format!("unsupported signal {sig:?} on Windows")),
         };
-        if pid <= 0 {
-            return Err(format!("kill({pid}, {sig}): Windows has no process groups; stop each process"));
+        if pid < 0 {
+            return win_group::terminate(-pid, code).map_err(|e| format!("kill({pid}, {sig}): {e}"));
+        }
+        if pid == 0 {
+            return Err(format!("kill(0, {sig}): no such process"));
         }
         win_pid::terminate(pid, code).map_err(|e| format!("kill({pid}, {sig}): {e}"))
     }
@@ -700,6 +704,16 @@ fn spawn<'gc>(
 
             let mut std_child = command.spawn().map_err(|e| format!("spawn {cmd:?}: {e}"))?;
             let pid = std_child.id();
+            // A detached child leads its own process group: on Windows a job
+            // object that every later descendant joins, whatever its parent.
+            #[cfg(windows)]
+            if opts.detached {
+                if let Err(e) = win_group::adopt(pid, &std_child) {
+                    let _ = std_child.kill();
+                    let _ = std_child.wait();
+                    return Err(format!("spawn {cmd:?}: {e}"));
+                }
+            }
             let stdin = std_child.stdin.take();
             let stdout = std_child.stdout.take();
             let stderr = std_child.stderr.take();
@@ -1054,11 +1068,155 @@ fn child_read_stderr_bytes<'gc>(
 /// signals a process group `-pid`). Returns `true` if delivered, `false` if the process
 /// does not exist (`ESRCH`), or raises on invalid signal / permission error. On Windows a
 /// stop signal (TERM, KILL, INT, HUP, QUIT) ends the process with `TerminateProcess` and the
-/// shell's exit code for that signal (143 for TERM); a negative `pid` raises there.
+/// shell's exit code for that signal (143 for TERM). A negative `pid` there ends the job
+/// object of a child that this process spawned with `detached(true)`, and every process in it.
 #[native]
 #[effects(io)]
 fn kill_pid(pid: i64, sig: Option<&str>) -> Raisable<bool> {
     send_os_signal_raw(pid, sig.unwrap_or("SIGTERM")).into()
+}
+
+/// Process groups on Windows. A child spawned with `detached(true)` goes into
+/// a new job object, and every process it starts later joins that job, even
+/// when its parent has exited (a Git Bash fork leaves such orphans). A
+/// signal to `-pid` ends the whole job. The job does not end when this
+/// process exits, so a detached child outlives its parent as on Unix. A
+/// process the child starts before it joins the job (within microseconds of
+/// the spawn) stays outside.
+#[cfg(windows)]
+mod win_group {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::{Mutex, OnceLock};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn TerminateJobObject(h_job: *mut c_void, u_exit_code: u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn OpenJobObjectW(dw_desired_access: u32, b_inherit_handle: i32, lp_name: *const u16) -> *mut c_void;
+    }
+
+    const JOB_OBJECT_QUERY: u32 = 0x0004;
+    const JOB_OBJECT_TERMINATE: u32 = 0x0008;
+
+    /// The name of the group led by `pid`, so that another process (a
+    /// watcher that outlives the spawner) can open it.
+    fn group_name(pid: i64) -> Vec<u16> {
+        format!("Local\\lina-group-{pid}").encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// The job object handle of each group, by the leader's pid.
+    fn groups() -> &'static Mutex<HashMap<i64, usize>> {
+        static GROUPS: OnceLock<Mutex<HashMap<i64, usize>>> = OnceLock::new();
+        GROUPS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// Puts `child` into a new job object, its group.
+    pub(super) fn adopt(pid: u32, child: &std::process::Child) -> Result<(), String> {
+        let name = group_name(i64::from(pid));
+        let mut job = unsafe { CreateJobObjectW(std::ptr::null_mut(), name.as_ptr()) };
+        if !job.is_null() && std::io::Error::last_os_error().raw_os_error() == Some(183) {
+            // ERROR_ALREADY_EXISTS: an old group of a reused pid still has a
+            // handle open. This group goes without a name.
+            let _ = unsafe { CloseHandle(job) };
+            job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        }
+        if job.is_null() {
+            return Err(format!("CreateJobObject: {}", std::io::Error::last_os_error()));
+        }
+        if unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as *mut c_void) } == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = unsafe { CloseHandle(job) };
+            return Err(format!("AssignProcessToJobObject: {err}"));
+        }
+        let mut table = groups().lock().map_err(|_| "the process group table is poisoned".to_string())?;
+        if let Some(old) = table.insert(i64::from(pid), job as usize) {
+            let _ = unsafe { CloseHandle(old as *mut c_void) };
+        }
+        Ok(())
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicAccounting {
+        total_user_time: i64,
+        total_kernel_time: i64,
+        this_period_total_user_time: i64,
+        this_period_total_kernel_time: i64,
+        total_page_fault_count: u32,
+        total_processes: u32,
+        active_processes: u32,
+        total_terminated_processes: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryInformationJobObject(
+            h_job: *mut c_void,
+            info_class: i32,
+            info: *mut c_void,
+            info_len: u32,
+            return_len: *mut u32,
+        ) -> i32;
+    }
+
+    /// The group's handle: the one this process made, or the named group
+    /// opened now and kept, so that this process can still stop the group
+    /// after its spawner ends.
+    fn job_of(pid: i64) -> Result<usize, String> {
+        let mut table = groups().lock().map_err(|_| "the process group table is poisoned".to_string())?;
+        if let Some(job) = table.get(&pid) {
+            return Ok(*job);
+        }
+        let name = group_name(pid);
+        let job = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, name.as_ptr()) };
+        if job.is_null() {
+            return Err(format!(
+                "no process group {pid}: on Windows a group is a child spawned with detached(true), while some process still holds it"
+            ));
+        }
+        table.insert(pid, job as usize);
+        Ok(job as usize)
+    }
+
+    /// Drops this process's own entry for the group and keeps its handle
+    /// open, as if another process looked the group up.
+    #[cfg(test)]
+    pub(super) fn forget(pid: i64) -> bool {
+        groups().lock().map(|mut t| t.remove(&pid).is_some()).unwrap_or(false)
+    }
+
+    /// The CPU time of every process that was ever in the group, in ms.
+    pub(super) fn cpu_ms(pid: i64) -> Result<i64, String> {
+        let job = job_of(pid)?;
+        let mut info = BasicAccounting::default();
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job as *mut c_void,
+                1, // JobObjectBasicAccountingInformation
+                (&mut info as *mut BasicAccounting).cast(),
+                std::mem::size_of::<BasicAccounting>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!("group_cpu_ms({pid}): {}", std::io::Error::last_os_error()));
+        }
+        // 100 ns units.
+        Ok((info.total_user_time + info.total_kernel_time) / 10_000)
+    }
+
+    /// Ends every process of the group led by `pid` with `code`.
+    pub(super) fn terminate(pid: i64, code: u32) -> Result<bool, String> {
+        let job = job_of(pid)?;
+        if unsafe { TerminateJobObject(job as *mut c_void, code) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(true)
+    }
 }
 
 #[cfg(windows)]
@@ -1123,6 +1281,68 @@ mod win_pid {
         let _ = unsafe { CloseHandle(handle) };
         ok != 0 && exit_code == STILL_ACTIVE
     }
+}
+
+/// Returns the CPU time in ms that the process group led by `pid` has used,
+/// counting the processes of the group that ended. On Windows the group is
+/// the job object of a child that this process spawned with
+/// `detached(true)`; on Linux it is the processes whose process group is
+/// `pid`, with the time of the children they waited for. Raises on other
+/// systems, and on Windows for a pid that leads no group of this process.
+///
+/// A watcher reads it twice to see whether a job still works, even when the
+/// work runs in processes too short-lived to see in a process table. On
+/// Windows the first call from another process opens the group and keeps it,
+/// so that process can still stop the group with `kill_pid(-pid, ...)` after
+/// the spawner ends.
+#[native]
+#[effects(io)]
+fn group_cpu_ms(pid: i64) -> Raisable<i64> {
+    group_cpu_ms_raw(pid).into()
+}
+
+fn group_cpu_ms_raw(pid: i64) -> Result<i64, String> {
+    #[cfg(windows)]
+    {
+        win_group::cpu_ms(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_group_cpu_ms(pid)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        Err("group_cpu_ms: no process accounting on this system".into())
+    }
+}
+
+/// utime + stime + cutime + cstime of every process whose group is `pgid`.
+#[cfg(target_os = "linux")]
+fn linux_group_cpu_ms(pgid: i64) -> Result<i64, String> {
+    let ticks_per_s = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let ticks_per_s = if ticks_per_s > 0 { ticks_per_s as i64 } else { 100 };
+    let dir = std::fs::read_dir("/proc").map_err(|e| format!("group_cpu_ms: /proc: {e}"))?;
+    let mut ticks: i64 = 0;
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{name}/stat")) else { continue };
+        // Fields after the ")" of the command name: state is field 3, pgrp 5,
+        // utime 14, stime 15, cutime 16, cstime 17.
+        let Some((_, rest)) = stat.rsplit_once(')') else { continue };
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        if f.len() < 15 || f[2].parse::<i64>().ok() != Some(pgid) {
+            continue;
+        }
+        for i in 11..15 {
+            ticks += f[i].parse::<i64>().unwrap_or(0);
+        }
+    }
+    Ok(ticks * 1000 / ticks_per_s)
 }
 
 fn pid_alive_raw(pid: i64) -> bool {
@@ -1239,5 +1459,69 @@ mod tests {
         assert_eq!(status.code(), Some(143));
         assert_eq!(send_os_signal_raw(pid, "SIGKILL"), Ok(false));
         assert!(send_os_signal_raw(pid, "NOPE").is_err());
+    }
+
+    /// On Windows a signal to `-pid` ends the job object of a detached child,
+    /// with a grandchild that a parent chain would not find.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_group_ends_with_every_descendant() {
+        use std::io::BufRead;
+        let script = "$p = Start-Process ping -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru; Write-Output $p.Id; Start-Sleep 60";
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn powershell");
+        super::win_group::adopt(child.id(), &child).expect("put the child in a group");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("read the grandchild pid");
+        let grandchild: i64 = line.trim().parse().expect("a pid");
+        assert!(pid_alive_raw(grandchild));
+        assert!(super::group_cpu_ms_raw(i64::from(child.id())).expect("group cpu") > 0);
+        // A process that did not spawn the group finds it by name.
+        assert!(super::win_group::forget(i64::from(child.id())));
+        assert!(super::group_cpu_ms_raw(i64::from(child.id())).expect("group cpu by name") > 0);
+        assert_eq!(send_os_signal_raw(-i64::from(child.id()), "SIGKILL"), Ok(true));
+        let _ = child.wait();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!pid_alive_raw(grandchild), "grandchild {grandchild} outlived its group");
+        assert!(send_os_signal_raw(-424242, "SIGKILL").is_err());
+        assert!(super::group_cpu_ms_raw(424242).is_err());
+    }
+
+    /// On Linux the group's CPU time counts a child that ended and was waited for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_group_cpu_counts_ended_children() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().expect("spawn sh");
+        let pgid = i64::from(child.id());
+        let mut seen = 0;
+        for _ in 0..100 {
+            seen = super::group_cpu_ms_raw(pgid).expect("group cpu");
+            if seen > 50 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(seen > 50, "group cpu {seen} ms");
     }
 }

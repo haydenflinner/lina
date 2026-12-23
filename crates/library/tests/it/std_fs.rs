@@ -29,6 +29,13 @@ test_run!(
         => "true"
 );
 
+// A temp dir splits on `/` on every platform too.
+test_run!(
+    fs_mkdtemp_uses_slashes,
+    r#"{ let d = std::fs::mkdtemp("slash-")!; let ok = !d.contains("\\") && d.contains("/slash-"); std::fs::remove_dir(d)!; ok }"#
+        => "true"
+);
+
 test_run!(
     fs_write_missing_dir_is_raised,
     // `fs::write` answers `()!` (L8), so the handler answers `()` too
