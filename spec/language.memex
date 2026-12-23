@@ -3368,7 +3368,7 @@ intervals comes out with honest error bars and no extra code.
   and on a malformed header. `std::http::unlisten` MUST close the listener.
 ]
 
-#r("http.binary.request-body", title: "std::http::accept preserves raw binary request bodies in body_bytes", level: "must", refines: "lina.std.http-listen", see: ("lina.std.http-bytes", "lina.std.bytes"))[
+#r("http.binary.request-body", title: "std::http::accept preserves raw binary request bodies in body_bytes", level: "must", parts: "lina.std.http-listen", see: ("lina.std.http-bytes", "lina.std.bytes"))[
   `std::http::accept` MUST expose the exact incoming request body bytes on
   `HttpRequest.body_bytes: Bytes` with no UTF-8 decoding or lossy replacement,
   preserving embedded NUL (`0x00`) and non-UTF-8 (`0x80`–`0xFF`) bytes and
