@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use macros::native;
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use vm::{LinaEnum, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
@@ -8,6 +9,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
         let mut m = api.module("std::parse");
         m.add_adt::<Value>();
         m.add(from_json);
+        m.add(from_json_strict);
         m.add(to_json);
     }
     api.add_method(Value::as_dict);
@@ -36,6 +38,97 @@ fn from_json(v: &str) -> Raisable<Value> {
     serde_json::from_str::<serde_json::Value>(v)
         .map(Into::into)
         .into()
+}
+
+#[native]
+/// Reject repeated keys in each JSON object, after decoding escapes.
+/// With `integers_only` set, require integer tokens in the exact range
+/// of a Value number, from -(2^53 - 1) through 2^53 - 1.
+fn from_json_strict(v: &str, integers_only: Option<bool>) -> Raisable<Value> {
+    let mut input = serde_json::Deserializer::from_str(v);
+    let policy = StrictJson { integers_only: integers_only.unwrap_or(false) };
+    policy.deserialize(&mut input).and_then(|value| {
+        input.end()?;
+        Ok(value)
+    }).into()
+}
+
+// Deserialize directly from serde's token stream. A serde_json::Value
+// would already have overwritten the first occurrence of a repeated key.
+#[derive(Clone, Copy)]
+struct StrictJson {
+    integers_only: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for StrictJson {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<Value, D::Error> {
+        input.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for StrictJson {
+    type Value = Value;
+
+    fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::String(value.to_owned()))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Value, E> {
+        self.integer(value.into())
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
+        self.integer(value.into())
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Value, E> {
+        if self.integers_only {
+            return Err(E::custom("non-integer numeric token in compiler JSON"));
+        }
+        Ok(Value::Number(value))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(value) = input.next_element_seed(self)? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Value, A::Error> {
+        let mut fields = HashMap::new();
+        while let Some(key) = input.next_key::<String>()? {
+            if fields.contains_key(&key) {
+                return Err(A::Error::custom(format!("duplicate JSON key {key:?}")));
+            }
+            fields.insert(key, input.next_value_seed(self)?);
+        }
+        Ok(Value::Object(fields))
+    }
+}
+
+impl StrictJson {
+    fn integer<E: Error>(self, value: i128) -> Result<Value, E> {
+        if self.integers_only && value.abs() >= 1_i128 << 53 {
+            return Err(E::custom("integer outside the exact range of compiler JSON"));
+        }
+        Ok(Value::Number(value as f64))
+    }
 }
 
 #[native]

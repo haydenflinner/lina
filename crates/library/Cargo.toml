@@ -24,6 +24,7 @@ regex = "1.12.3"
 itertools.workspace = true
 rand.workspace = true
 camino = "1.2.2"
+serde = "1"
 serde_json = "1.0.145"
 sha2 = "0.10.9"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
@@ -67,10 +68,8 @@ polars-io = { git = "https://github.com/haydenflinner/polars.git", rev = "d4c600
 ] }
 # `std_lib::darkly` (a `.darkly` file's own layer/manifest format, not a game-engine dependency):
 # `zip` unpacks the container, `serde`+`serde_json` deserialize `manifest.json` into local
-# structs. Both optional, gated behind the `darkly` feature below -- see the note on `vm`'s
-# `polars` dep for why this isn't just an unconditional dependency.
+# structs. This feature enables zip and serde's derive macros.
 zip = { version = "2", optional = true, default-features = false, features = ["deflate"] }
-serde = { version = "1", optional = true, features = ["derive"] }
 # `std::polars`'s parquet file I/O (`from_parquet`/`to_parquet`) rides the same `polars-io`
 # dep as `csv` -- `parquet` pulls `polars-parquet` and nothing else (no `streaming`, no cloud
 # module), so it's safe to enable directly here.
@@ -107,7 +106,7 @@ http = ["dep:ureq", "dep:tungstenite", "dep:rustls", "dep:rustls-pki-types", "de
 sqlite = ["dep:rusqlite"]
 archive = ["dep:zip", "dep:zstd", "dep:flate2"]
 dataframe = ["dep:polars", "dep:polars-io", "vm/dataframe"]
-darkly = ["dep:zip", "dep:serde", "vm/darkly"]
+darkly = ["dep:zip", "serde/derive", "vm/darkly"]
 xlsx = ["dataframe", "dep:calamine", "dep:rust_xlsxwriter"]
 parquet = ["dataframe", "polars-io/parquet"]
 # `std::tensor` -- an N-D `f32` tensor type (`Tensor` adt) + constructors (`tensor(..)`,
