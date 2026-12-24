@@ -209,3 +209,24 @@ test_fail!(
      impl VAction { fn clear(inout self) { self = VAction::Reset; } }
      fn vbreak(x: VAction::Append) -> int { let a = x; a.clear(); 1 }"
 );
+
+// Two arms that hand back two variant records of one enum meet at the enum,
+// as the two branches of an `if` do. r[verify lina.variant.join]
+test_vm!(
+    variant_records_join_in_match_arms,
+    "enum VReply { Done { n: int }, Kept { n: int }, Idle }
+     enum VAsk { Do { n: int }, Keep { n: int }, Wait }
+     fn vdo(a: VAsk::Do) -> VReply::Done { VReply::Done { n = a.n + 1 } }
+     fn vkeep(a: VAsk::Keep) -> VReply::Kept { VReply::Kept { n = a.n } }
+     fn vserve(a: VAsk) -> VReply {
+       match a {
+         VAsk::Do => vdo(a),
+         VAsk::Keep => vkeep(a),
+         VAsk::Wait => VReply::Idle,
+       }
+     }
+     fn vcode(r: VReply) -> int { match r { VReply::Done { n } => n, VReply::Kept { n } => n * 10, VReply::Idle => -1 } }",
+    "vcode(vserve(VAsk::Do { n = 4 }))" => Int(5),
+    "vcode(vserve(VAsk::Keep { n = 4 }))" => Int(40),
+    "vcode(vserve(VAsk::Wait))" => Int(-1),
+);
