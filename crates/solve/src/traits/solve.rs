@@ -1755,13 +1755,36 @@ impl Solve for Access {
                                 solver.note(right.as_ident().unwrap(), ty.clone(), Some(dec));
                                 ty
                             } else {
-                                let impl_field = pick_method_overload(
+                                let mut owner = aid;
+                                let mut impl_field = pick_method_overload(
                                     solver,
                                     aid,
                                     name,
                                     &lhs,
                                     right.location(),
                                 )?;
+                                // A variant record reads the methods of its
+                                // enum: the value is a value of the enum. A
+                                // method that lends `self` stays out, since
+                                // it may write another variant to the place.
+                                // r[impl lina.variant.method]
+                                if impl_field.is_none()
+                                    && let Some(parent) = solver.enum_parent(aid)
+                                {
+                                    let found = pick_method_overload(
+                                        solver,
+                                        parent,
+                                        name,
+                                        &lhs,
+                                        right.location(),
+                                    )?;
+                                    if let Some(field) = found
+                                        && !solver.lends_self(&field.ty)
+                                    {
+                                        owner = parent;
+                                        impl_field = Some(field);
+                                    }
+                                }
                                 let Some(impl_field) = impl_field else {
                                     Err(FieldNotFound {
                                         src: solver.src(location),
@@ -1777,7 +1800,7 @@ impl Solve for Access {
                                     solver
                                         .instantiate_native(&sig, Some((&lhs, left.location())))?
                                 } else {
-                                    solver.specialize_at(&impl_field.ty, aid, &args, right.location())
+                                    solver.specialize_at(&impl_field.ty, owner, &args, right.location())
                                 };
                                 // an associated const reads fine through a value, but a
                                 // method only exists as a call's callee
@@ -4057,6 +4080,7 @@ impl Solve for Closure {
         let outer_loops = std::mem::take(&mut solver.loop_stack);
         solver.control_flow.enter();
         solver.hint_records(&self.body, &expected_ty);
+        solver.hint_returned_constructor(&self.body, &expected_ty);
         let body_ty = self.body.query(solver)?;
         solver.loop_stack = outer_loops;
         solver.fn_stack.pop().unwrap();
@@ -5410,6 +5434,7 @@ impl Solve for Function {
         });
         solver.control_flow.enter();
         solver.hint_records(&self.body, &expected_ty);
+        solver.hint_returned_constructor(&self.body, &expected_ty);
         let body_ty = self.body.query(solver)?;
         solver.fn_stack.pop().unwrap();
         let flow = solver.control_flow.exit();
@@ -6618,6 +6643,10 @@ impl Solve for Literal {
                             })),
                             location,
                         );
+                        // the rewritten literal fills the slot this one fills
+                        if let Some(hint) = solver.constructor_hints.get(&_id).cloned() {
+                            solver.constructor_hints.insert(rewritten.id(), hint);
+                        }
                         let ty = rewritten.query(solver)?;
                         solver.rewrites.insert(_id, rewritten);
                         return Ok(ty);
@@ -6635,7 +6664,8 @@ impl Solve for Literal {
                     location,
                 )?;
                 solver.shadow_expr_ty(name.id(), Ty::adt(layout), name.location())?;
-                ty
+                // r[impl lina.variant.construct]
+                constructor_result_ty(solver, _id, ty, layout, adt)
             }
             // r[impl lina.record.context]
             Literal::Record(fields) => {
@@ -7124,6 +7154,7 @@ impl Solve for Return {
         // the returned value fills the function's return slot
         if let Some(value) = &self.value {
             solver.hint_records(value, &expected_ty);
+            solver.hint_returned_constructor(value, &expected_ty);
         }
         let mut this_ty = self
             .value

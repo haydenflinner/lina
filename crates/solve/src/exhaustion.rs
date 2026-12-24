@@ -437,7 +437,10 @@ impl Ctor {
                 } else if flags.contains(AdtFlags::IS_MODULE) {
                     None
                 } else {
-                    Some(vec![Ctor::Single(*adt)])
+                    // A variant layout (`x: E::V`) has the one constructor
+                    // its patterns name: `E::V` of the enum. A struct has
+                    // its own. r[impl lina.variant.match]
+                    Some(vec![Ctor::layout_ctor(*adt, solver)])
                 }
             }
             _ => None,

@@ -5217,8 +5217,83 @@ impl Solver {
             ExprKind::Access(Access::DoubleColon { .. }) => {
                 self.constructor_hints.insert(expr.id(), ty.clone());
             }
+            // `E::V { .. }` in a slot that names only variant records is that
+            // record. A slot that admits the whole enum keeps the enum type,
+            // as every program before this rule read it.
+            // r[impl lina.variant.construct]
+            ExprKind::Literal(Literal::Struct(lit))
+                if matches!(
+                    lit.name.kind(),
+                    ExprKind::Access(Access::DoubleColon { .. })
+                ) && self.slot_is_variant_only(ty) =>
+            {
+                self.constructor_hints.insert(expr.id(), ty.clone());
+            }
             ExprKind::Grouping(grouping) => self.hint_constructor(&grouping.inner, ty),
+            // The value a block, a branch or an arm hands back fills the same
+            // slot. Only a variant-only slot sends the hint down: in a slot
+            // of the enum, two arms with two variants must both stay the enum.
+            // r[impl lina.variant.construct]
+            ExprKind::Block(block) if self.slot_is_variant_only(ty) => {
+                if let Some(yielded) = &block.yielded_expr {
+                    self.hint_constructor(yielded, ty);
+                }
+            }
+            ExprKind::If(branch) if self.slot_is_variant_only(ty) => {
+                self.hint_constructor(&branch.main_body, ty);
+                if let Some(other) = &branch.else_expr {
+                    self.hint_constructor(other, ty);
+                }
+            }
+            ExprKind::Match(m) if self.slot_is_variant_only(ty) => {
+                for case in &m.cases {
+                    self.hint_constructor(case.body(), ty);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// The hint for a value a function or a closure hands back. The body is
+    /// solved before it is checked against the return type, so the hint goes
+    /// in first. A `T!` return slot takes the value of its `T`. Only a
+    /// variant-only slot sends a hint: every other return keeps the type it
+    /// had before this rule.
+    /// r[impl lina.variant.construct]
+    pub(crate) fn hint_returned_constructor(&mut self, expr: &parse::Expr, ty: &Ty) {
+        let slot = match ty.clone().normalized(self) {
+            Ty::Result(inner) => *inner,
+            other => other,
+        };
+        if self.slot_is_variant_only(&slot) {
+            self.hint_constructor(expr, &slot);
+        }
+    }
+
+    /// Is `ty` a method that takes its receiver as `inout self`?
+    /// r[impl lina.variant.method]
+    pub(crate) fn lends_self(&mut self, ty: &Ty) -> bool {
+        let Ty::Fn(header) = ty.clone().normalized(self) else {
+            return false;
+        };
+        match header.parameters.first() {
+            Some(first) if header.is_method => self.place_element(&first.ty).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Does a slot type name variant records only: one variant layout, an
+    /// option of one, or a union of them? A slot of the enum itself, or a
+    /// union with a member that is not a variant layout, does not.
+    /// r[impl lina.variant.construct]
+    pub(crate) fn slot_is_variant_only(&self, ty: &Ty) -> bool {
+        match ty.clone().normalized(self) {
+            Ty::Option(inner) => self.slot_is_variant_only(&inner),
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|m| self.slot_is_variant_only(m))
+            }
+            Ty::Adt(adt, _) | Ty::Identity(adt, _) => self.adts[adt].enum_of.is_some(),
+            _ => false,
         }
     }
 
@@ -5967,6 +6042,7 @@ impl Solver {
                         // r[impl lina.record.context] a literal the body yields fills the return
                         // type
                         self.hint_records(body, &expected);
+                        self.hint_returned_constructor(body, &expected);
                         let body_ty = body.query(self)?;
                         self.fn_stack.pop();
                         self.control_flow.exit();
