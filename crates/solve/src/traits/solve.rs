@@ -7070,6 +7070,11 @@ impl Solve for Match {
                             // fitting this arm's before the `null`/`?` rescues
                             if acc.clone().fulfill_ty(&mut arm_ty.clone(), solver).is_ok() {
                                 arm_ty
+                            } else if let Some(ty) = solver.variant_join(&arm_ty, &acc) {
+                                // two arms with two variant records of one
+                                // enum meet at the enum, as the branches of
+                                // an `if` do. r[impl lina.variant.join]
+                                ty
                             } else {
                                 Ty::coerce_option(arm_ty, acc, solver).ok_or(e)?
                             }
