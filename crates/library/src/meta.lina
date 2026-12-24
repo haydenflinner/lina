@@ -45,9 +45,14 @@ pub struct CallRow {
 pub struct EffectRow { def: str, effect: str, kind: str = "inferred" }
 
 /// One tag on a definition. A spec link in a comment is the tag `r.impl`
-/// or `r.verify`.
+/// or `r.verify`. A function, a type and a machine of one file can share a
+/// name, and then they share the ID in `def`. `def_kind` says which one
+/// carries the tag: `fn`, `multi`, `method`, `impl`, `struct`, `enum`,
+/// `pact`, `field`, `machine`, or `module` for a tag on no definition. The
+/// column has no default, so a table without it does not load.
 pub struct AttrRow {
-    def: str, name: str, args: str = "", index: int = 0, file: str = "", line: int = 0,
+    def: str, def_kind: str, name: str, args: str = "", index: int = 0, file: str = "",
+    line: int = 0,
 }
 
 // r[impl lina.meta.machines]
@@ -132,9 +137,9 @@ pub fn effect_row(def: str, effect: str, kind: str = "inferred") -> EffectRow {
     EffectRow { def, effect, kind }
 }
 
-/// A tag row.
-pub fn attr_row(def: str, name: str, args: str = "") -> AttrRow {
-    AttrRow { def, name, args, file = file_of(def) }
+/// A tag row. The definition is a function when the caller gives no kind.
+pub fn attr_row(def: str, name: str, args: str = "", def_kind: str = "fn") -> AttrRow {
+    AttrRow { def, def_kind, name, args, file = file_of(def) }
 }
 
 /// A machine row. Its ID is `file::name`. The bounds are the defaults of
@@ -278,10 +283,22 @@ impl Meta {
         out
     }
 
-    /// The arguments of each tag `name` on `id`.
+    /// The arguments of each tag `name` on `id`. A function, a type and a
+    /// machine with one name share the ID, so this reads the tags of each
+    /// of them. `tags_on` reads the tags of one kind.
     pub fn tags(self, id: str, name: str) -> [str] @scans {
         let out: [str] = []
         for a in self.attrs { if a.def == id && a.name == name { out.push(a.args) } }
+        out
+    }
+
+    /// The arguments of each tag `name` on the definition `id` of the kind
+    /// `def_kind`, such as `machine` or `fn`.
+    pub fn tags_on(self, id: str, def_kind: str, name: str) -> [str] @scans {
+        let out: [str] = []
+        for a in self.attrs {
+            if a.def == id && a.def_kind == def_kind && a.name == name { out.push(a.args) }
+        }
         out
     }
 

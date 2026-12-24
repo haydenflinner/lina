@@ -473,3 +473,63 @@ fn meta_tables_list_each_machine_and_its_members() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A model file in which a function has the name of the machine and
+/// carries the spec link. `lina check` finds no error in it.
+const CLASH: &str = "struct S { n: int }\n\
+                     fn allow(n: int) -> bool { n < 9 }\n\
+                     // r[verify model.sync]\n\
+                     fn M() -> int { 1 }\n\n\
+                     machine M {\n    state: S\n    max_states: 8\n    max_depth: 4\n    \
+                     init { S { n = 0 } }\n    \
+                     step up(s: S) -> S { if s.n < 2 { s.n += 1; } s }\n    \
+                     invariant p(s: S) -> bool { allow(s.n) }\n}\n";
+
+// r[verify lina.meta.machines]
+#[test]
+fn meta_tables_give_the_kind_of_the_definition_of_a_spec_link() {
+    let dir = project("def-kind");
+    let links = |text: &str| -> Vec<(String, String, i64)> {
+        fs::write(dir.join("clash.test.lina"), text).unwrap();
+        let (code, _, stderr) = lina(&dir, &["check", "clash.test.lina"]);
+        assert_eq!(code, 0, "{stderr}");
+        let (code, tables) = json(&dir, &["meta", "tables", "clash.test.lina"]);
+        assert_eq!(code, 0);
+        assert_eq!(tables["solved"], true);
+        assert_eq!(named(&tables["machines"], "name", "M")["id"], "clash.test.lina::M");
+        tables["attrs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["name"] == "r.verify")
+            .map(|a| {
+                (
+                    a["def"].as_str().unwrap().to_owned(),
+                    a["def_kind"].as_str().unwrap().to_owned(),
+                    a["line"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let id = "clash.test.lina::M".to_owned();
+    // The function and the machine have one ID. The kind parts them.
+    assert_eq!(links(CLASH), [(id.clone(), "fn".to_owned(), 3)]);
+    let on_machine = CLASH
+        .replace("// r[verify model.sync]\n", "")
+        .replace("machine M {", "// r[verify model.sync]\nmachine M {");
+    assert_eq!(links(&on_machine), [(id.clone(), "machine".to_owned(), 5)]);
+    for (kind, item) in [("struct", "struct M { k: int }"), ("enum", "enum M { A, B }")] {
+        let text = CLASH.replace("fn M() -> int { 1 }", item);
+        assert_eq!(links(&text), [(id.clone(), kind.to_owned(), 3)], "{kind}");
+    }
+    // Each row of the table has the column.
+    let (_, tables) = json(&dir, &["meta", "tables", "kit.lina"]);
+    let step = named(&tables["attrs"], "name", "r.impl");
+    assert_eq!(step["def"], "kit.lina::step");
+    assert_eq!(step["def_kind"], "fn");
+    let (_, rows) = json(
+        &dir,
+        &["meta", "query", "attrs", "--where", "def_kind=machine", "clash.test.lina", "--json"],
+    );
+    assert_eq!(rows["rows"].as_array().unwrap().len(), 0);
+}

@@ -123,6 +123,17 @@ pub enum Commands {
         /// Refuse a call of todo() or unimplemented().
         #[clap(long)]
         deny_todo: bool,
+        /// Run with no host access. A call that starts a process, writes a
+        /// file, opens a socket, reads a clock or the environment, or ends
+        /// the process fails the run, also in a file that the script
+        /// imports. The script can read a file and its arguments.
+        #[clap(long, conflicts_with = "mutate")]
+        sealed: bool,
+        /// Write the result of a sealed run to this new file as one JSON
+        /// object: the checks, each machine that Lina searched, and each
+        /// refused call. The command refuses a file that exists.
+        #[clap(long, requires = "sealed", value_name = "PATH", parse(from_os_str))]
+        report: Option<PathBuf>,
         /// Arguments forwarded to the script, after a `--` separator.
         #[clap(last = true)]
         script_args: Vec<String>,

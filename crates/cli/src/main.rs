@@ -18,6 +18,7 @@ mod only;
 mod refines;
 mod render;
 mod repl;
+mod sealed;
 pub use input::*;
 
 const ICE_EXIT_CODE: i32 = 101;
@@ -109,6 +110,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             input.time,
             None,
             None,
+            None,
         ),
         Some(Commands::Iface {
             pages,
@@ -191,6 +193,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
                 input.time,
                 affected.then(|| capillary::Cache::new(cache, no_cache)),
                 only_fn,
+                None,
             )
         }
         Some(Commands::Test {
@@ -200,10 +203,23 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             budget,
             classes,
             deny_todo,
+            sealed,
+            report,
             script_args,
         }) => {
             if deny_todo && let Some(code) = deny(&path, None, json) {
                 return code;
+            }
+            if sealed {
+                return test_sealed(
+                    path,
+                    script_args,
+                    input.color,
+                    json,
+                    input.time,
+                    only_fn,
+                    report,
+                );
             }
             if mutants {
                 let options = mutate::Options {
@@ -225,6 +241,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
                     input.time,
                     None,
                     only_fn,
+                    None,
                 )
             }
         }
@@ -307,7 +324,7 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
                 vm.load_program(program);
                 vm.set_sources(sources);
                 ensures_failures = vm.run_ensures_checks(500_000);
-                let (mf, md) = machine::run_all(&mut vm, None, json);
+                let (mf, md, _) = machine::run_all(&mut vm, None, json);
                 machine_failures = mf;
                 machine_diags = md;
                 let (rf, rd) = refines::run_all(&mut vm, None, json);
@@ -677,6 +694,73 @@ fn emit_summary(
     println!("{fields}");
 }
 
+/// `lina test FILE --sealed`: run the file with no host access, and with
+/// `--report PATH` write what the run reached to PATH. See [`sealed`].
+// r[impl lina.test.sealed]
+fn test_sealed(
+    path: Option<PathBuf>,
+    script_args: Vec<String>,
+    color: bool,
+    json: bool,
+    time: bool,
+    only_fn: Option<String>,
+    report: Option<PathBuf>,
+) -> i32 {
+    if let Some(why) = report.as_deref().and_then(sealed::report_fault) {
+        if json {
+            println!("{}", json!({"ok":false,"error":why}));
+        } else {
+            eprintln!("{why}");
+        }
+        return 2;
+    }
+    let file = path
+        .as_deref()
+        .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+    let mut verdict = sealed::Verdict::default();
+    let ran = build(
+        path,
+        None,
+        script_args,
+        color,
+        json,
+        true,
+        false,
+        false,
+        time,
+        None,
+        only_fn.clone(),
+        Some(&mut verdict),
+    );
+    // A refused call fails the run, also when the program caught the error
+    // and each check passed.
+    let code = if ran == 0 && !verdict.denied().is_empty() {
+        1
+    } else {
+        ran
+    };
+    if let Some(to) = report {
+        let text = verdict.report(&file, only_fn.as_deref(), code);
+        if let Err(why) = sealed::write_report(&to, &text) {
+            let why = format!("cannot write the report {}: {why}", to.display());
+            if json {
+                println!("{}", json!({"ok":false,"error":why}));
+            } else {
+                eprintln!("{why}");
+            }
+            return 2;
+        }
+    }
+    code
+}
+
+/// Note why a sealed run stopped before its end.
+fn stopped(sealed: &mut Option<&mut sealed::Verdict>, why: impl Into<String>) {
+    if let Some(verdict) = sealed.as_deref_mut() {
+        verdict.error = Some(why.into());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build(
     path: Option<PathBuf>,
@@ -690,6 +774,7 @@ fn build(
     time: bool,
     affected: Option<capillary::Cache>,
     only_fn: Option<String>,
+    mut sealed: Option<&mut sealed::Verdict>,
 ) -> i32 {
     let timer = std::time::Instant::now();
     // r[impl lina.test.only]
@@ -710,6 +795,7 @@ fn build(
             } else {
                 eprintln!("{message}");
             }
+            stopped(&mut sealed, message);
             return 2;
         }
     };
@@ -723,14 +809,23 @@ fn build(
         None => (resolve_path(path), None),
     };
 
-    let (mut vm, summary) =
-        match ice::catch("check", || build::solve_input(&path, source, json, execute)) {
-            Ok(s) => s,
-            Err(report) => {
-                report.emit(json);
-                return ICE_EXIT_CODE;
-            }
-        };
+    let seal = sealed.is_some();
+    let (mut vm, summary) = match ice::catch("check", || {
+        build::solve_input_in(&path, source, json, execute, seal)
+    }) {
+        Ok(s) => s,
+        Err(report) => {
+            report.emit(json);
+            stopped(&mut sealed, "the compiler failed on the file");
+            return ICE_EXIT_CODE;
+        }
+    };
+    if let Some(verdict) = sealed.as_deref_mut() {
+        verdict.denied = vm.fixture::<vm::Seal>().denied.clone();
+    }
+    if summary.had_errors() {
+        stopped(&mut sealed, "the file does not compile");
+    }
     if json && summary.had_errors() {
         println!(
             "{}",
@@ -806,6 +901,7 @@ fn build(
         Ok(p) => p,
         Err(report) => {
             report.emit(json);
+            stopped(&mut sealed, "the compiler failed on the file");
             return ICE_EXIT_CODE;
         }
     };
@@ -847,17 +943,19 @@ fn build(
             // so the count falls out of `ops_left` (r[impl check.ops])
             vm.run().map(|()| {
                 let checks = vm.run_tests();
-                let (mf, md) = machine::run_all(&mut vm, only_filter.as_deref(), json);
+                let (mf, md, records) = machine::run_all(&mut vm, only_filter.as_deref(), json);
                 let (rf, rd) = refines::run_all(&mut vm, only_filter.as_deref(), json);
-                (u64::MAX - vm.ops_left(), checks, mf + rf, md, rd)
+                (u64::MAX - vm.ops_left(), checks, (mf, rf), md, rd, records)
             })
         });
         match result {
             Err(report) => {
                 report.emit(json);
+                stopped(&mut sealed, "the runtime failed");
                 return ICE_EXIT_CODE;
             }
             Ok(Err(report)) => {
+                stopped(&mut sealed, format!("the program stopped: {report}"));
                 if json {
                     diagnostics.push(runtime_report_to_agent_diagnostic(&report));
                     emit_summary(lines, warning_count, diagnostics, json!({"kind":"result"}));
@@ -866,13 +964,50 @@ fn build(
                 }
                 return 1;
             }
-            Ok(Ok((ops, checks, verify_failed, machine_diags, refines_diags))) => {
+            Ok(Ok((ops, checks, (machines_failed, refines_failed), machine_diags, refines_diags, records))) => {
                 let capillary = affected.map(|plan| plan.finish(&checks));
                 let failed: Vec<_> = checks.iter().filter(|c| c.failed()).collect();
+                let unreached = checks.iter().filter(|c| c.not_reached).count();
                 diagnostics.extend(machine_diags);
                 diagnostics.extend(refines_diags);
+                // A sealed run that called a refused native fails, also when
+                // the program caught the error.
+                let denied = sealed
+                    .as_deref()
+                    .map(sealed::Verdict::denied)
+                    .unwrap_or_default();
+                let mut verify_failed = machines_failed + refines_failed;
+                if !denied.is_empty() {
+                    let message = format!(
+                        "sealed run: the program called {}, and a sealed run has no host access",
+                        denied.join(", ")
+                    );
+                    if !json {
+                        eprintln!("{} {message}", "✕".red());
+                    }
+                    diagnostics.push(shared::AgentDiagnostic {
+                        code: "sealed-denied".into(),
+                        severity: "error".into(),
+                        span: None,
+                        message,
+                        rationale: "A sealed run counts only when no call reached the host.".into(),
+                        spec_ref: Some("lina.test.sealed".into()),
+                        suggested_fix: None,
+                    });
+                    verify_failed += 1;
+                }
+                if let Some(verdict) = sealed.as_deref_mut() {
+                    verdict.completed = true;
+                    verdict.checks = (
+                        checks.len() - failed.len() - unreached,
+                        failed.len(),
+                        unreached,
+                    );
+                    verdict.machines = records;
+                    verdict.machines_failed = machines_failed;
+                    verdict.refines_failed = refines_failed;
+                }
                 if json {
-                    let unreached = checks.iter().filter(|c| c.not_reached).count();
                     for name in &reused {
                         println!(
                             "{}",

@@ -1193,3 +1193,81 @@ fn machine_rows_follow_the_files_of_the_tables() {
     assert_eq!(merged.machines, t.machines);
     assert_eq!(merged.machine_members, t.machine_members);
 }
+
+/// The tag rows of one spec link, as `(def, def_kind)`.
+fn link_defs(t: &Tables, spec: &str) -> Vec<(String, &'static str)> {
+    t.attrs
+        .iter()
+        .filter(|a| a.name == "r.verify" && a.args == spec)
+        .map(|a| (a.def.clone(), a.def_kind))
+        .collect()
+}
+
+// A function, a type and a machine of one file can share a name, and then
+// they share the ID. The kind of the tag row says which one carries a link.
+// r[verify lina.meta.machines]
+#[test]
+fn a_spec_link_names_the_kind_of_its_definition() {
+    let machine = "machine M {\n    state: S\n    init { S { n = 0 } }\n    \
+                   step up(s: S) -> S { if s.n < 2 { s.n += 1; } s }\n    \
+                   invariant p(s: S) -> bool { s.n < 9 }\n}\n";
+    let state = "struct S { n: int }\n";
+    // The link is on the function `M`. The machine `M` has none.
+    let on_fn = format!("{state}// r[verify demo.sync]\nfn M() -> int {{ 1 }}\n\n{machine}");
+    let (db, t) = tables(GATE, &on_fn);
+    assert!(db.solve_passed());
+    assert_eq!(t.machines.len(), 1);
+    assert_eq!(t.machines[0].id(), "client::M");
+    assert!(t.fns.iter().any(|f| f.id() == "client::M" && f.kind == "fn"));
+    assert_eq!(link_defs(&t, "demo.sync"), [("M".to_string(), "fn")]);
+    let row = t.rows("attrs").unwrap();
+    let link = row.iter().find(|r| text(r, "name") == "r.verify").unwrap();
+    assert_eq!(text(link, "def"), "client::M");
+    assert_eq!(text(link, "def_kind"), "fn");
+    assert!(t.json().contains("\"def\":\"client::M\",\"def_kind\":\"fn\""), "{}", t.json());
+
+    // The same file with the link on the machine.
+    let on_machine = format!("{state}fn M() -> int {{ 1 }}\n\n// r[verify demo.sync]\n{machine}");
+    let (_, t) = tables(GATE, &on_machine);
+    assert_eq!(link_defs(&t, "demo.sync"), [("M".to_string(), "machine")]);
+
+    // A struct and an enum with the name of the machine.
+    for (kind, item) in [("struct", "struct M { k: int }"), ("enum", "enum M { A, B }")] {
+        let client = format!("{state}// r[verify demo.sync]\n{item}\n\n{machine}");
+        let (_, t) = tables(GATE, &client);
+        assert_eq!(t.machines.len(), 1, "{kind}");
+        assert_eq!(link_defs(&t, "demo.sync"), [("M".to_string(), kind)], "{kind}");
+    }
+
+    // A link inside the body of the machine is a tag of the machine, and a
+    // link after the last definition is a tag of the module.
+    let inside = format!(
+        "{state}fn M() -> int {{ 1 }}\nmachine M {{\n    state: S\n    init {{ S {{ n = 0 }} }}\n    \
+         step up(s: S) -> S {{ s }}\n    // r[verify demo.sync]\n    \
+         invariant p(s: S) -> bool {{ s.n < 9 }}\n}}\n// r[verify demo.tail]\n"
+    );
+    let (_, t) = tables(GATE, &inside);
+    assert_eq!(link_defs(&t, "demo.sync"), [("M".to_string(), "machine")]);
+    assert_eq!(link_defs(&t, "demo.tail"), [(String::new(), "module")]);
+
+    // Each kind that a row has is one of the list.
+    for a in &t.attrs {
+        assert!(crate::query::meta::DEF_KINDS.contains(&a.def_kind), "{a:?}");
+    }
+}
+
+// The contract of a module gives a definition the tags of its own kind.
+// r[verify lina.meta.iface]
+#[test]
+fn the_contract_parts_the_tags_of_a_function_and_a_machine_of_one_name() {
+    let client = "struct S { n: int }\n// r[impl demo.fn]\nfn M() -> int { 1 }\n\n\
+                  // r[verify demo.machine]\nmachine M {\n    state: S\n    \
+                  init { S { n = 0 } }\n    step up(s: S) -> S { s }\n    \
+                  invariant p(s: S) -> bool { s.n < 9 }\n}\n";
+    let (_, t) = tables(GATE, client);
+    let iface = t.iface_json();
+    assert!(iface.contains("demo.fn"), "{iface}");
+    // The contract lists functions and types. The tag of the machine is
+    // not a tag of the function.
+    assert!(!iface.contains("demo.machine"), "{iface}");
+}

@@ -4312,6 +4312,35 @@ fn diff_frames(before: &[FrameView], after: &[FrameView]) -> Vec<DebugEvent> {
 }
 
 impl Vm {
+    /// Seal this Vm: each native of `deny` becomes a refusal. A call of one
+    /// records its name in the [`Seal`](crate::Seal) fixture and fails with a
+    /// runtime error. Every tier reads a native from the one table that this
+    /// changes, so no call of a denied native reaches the host.
+    ///
+    /// The host builds `deny` from the installed library: each native that
+    /// it did not allow by name. Call this after the library is installed
+    /// and before the program runs.
+    pub fn seal(&mut self, deny: Vec<(::api::NativeId, String)>) {
+        self.arena.mutate(|mc, state| {
+            state.ctx(mc).fixture::<crate::Seal>().turn_on();
+            let mut natives = state.natives.borrow_mut(mc);
+            for (id, name) in deny {
+                let Some(slot) = natives.get_mut(id.index()) else {
+                    continue;
+                };
+                if slot.is_none() {
+                    continue;
+                }
+                *slot = Some(crate::native::make_native(mc, move |ctx, _args| {
+                    ctx.fixture::<crate::Seal>().deny(&name);
+                    Err(RtErr::Custom(format!(
+                        "sealed run: `{name}` needs host access, and a sealed run has none"
+                    )))
+                }));
+            }
+        });
+    }
+
     pub fn install_library<F>(&mut self, install_fn: F) -> ::api::Library<()>
     where
         F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),

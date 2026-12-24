@@ -9,14 +9,44 @@ pub fn solve_input(
     json: bool,
     execute: bool,
 ) -> (vm::Vm, SolveSummary) {
+    solve_input_in(path, source, json, execute, false)
+}
+
+/// [`solve_input`], and with `sealed` a Vm that has no host access: the
+/// library is whole, so the program compiles as it does for `lina run`,
+/// and each native that a sealed run may not call is a refusal
+/// ([`library::SealAllow`], [`vm::Vm::seal`]).
+pub fn solve_input_in(
+    path: &Path,
+    source: Option<std::io::Result<String>>,
+    json: bool,
+    execute: bool,
+    sealed: bool,
+) -> (vm::Vm, SolveSummary) {
     let mut vm = vm::Vm::new();
     let mut output = None;
+    let mut allow = None;
     let library = vm.install_library(|api| {
+        if sealed {
+            let mut noted = library::std_sealed(api);
+            if json && execute {
+                output = Some(noted.structured_output(api));
+            }
+            allow = Some(noted);
+            return;
+        }
         library::std(api);
         if json && execute {
             output = Some(library::structured_output(api));
         }
     });
+    if let Some(allow) = allow {
+        // The library holds each native here, also one that another crate
+        // links in, so the list of refusals is whole.
+        vm.seal(allow.denied(&library));
+        vm.fixture::<std::cell::Cell<Option<library::ChildGrants>>>()
+            .set(Some(library::sealed_grants()));
+    }
     if json {
         vm.fixture::<vm::fixtures::Out>().set(|_| {});
         if execute {

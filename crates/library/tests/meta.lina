@@ -34,6 +34,9 @@ fn sample() -> meta::Meta {
         attrs = [
             meta::attr_row("core/kit.lina::step", "r.impl", args = "kit.step"),
             meta::attr_row("core/kit.lina::save", "needs", args = "io"),
+            // A function and a machine of one name share the ID.
+            meta::attr_row("core/kit.lina::M", "r.verify", args = "kit.fn"),
+            meta::attr_row("core/kit.lina::M", "r.verify", args = "kit.machine", def_kind = "machine"),
         ],
     )
 }
@@ -53,6 +56,11 @@ check sample().callers("ui/page.lina::price") == ["ui/page.lina::check@4:7", "co
 check sample().reach("ui/page.lina::check@4:7") == ["ui/page.lina::check@4:7", "ui/page.lina::price", "core/kit.lina::step"]
 check sample().effects_of("core/kit.lina::save", "inferred") == ["io", "time"]
 check sample().tags("core/kit.lina::step", "r.impl") == ["kit.step"]
+// The kind parts the tags of a function and of a machine with one ID.
+check sample().tags("core/kit.lina::M", "r.verify") == ["kit.fn", "kit.machine"]
+check sample().tags_on("core/kit.lina::M", "machine", "r.verify") == ["kit.machine"]
+check sample().tags_on("core/kit.lina::M", "fn", "r.verify") == ["kit.fn"]
+check sample().tags_on("core/kit.lina::M", "struct", "r.verify") == []
 
 // r[verify lina.test.mutate]
 // A mutant of `step` runs the one check that reaches it. A mutant of
@@ -168,6 +176,13 @@ fn loads(text: str) -> bool {
 check loads(tables_text("", machine_text, member_text))
 check !loads(tables_text("", "", "{\"machine\":\"a.lina::M\",\"id\":\"x\",\"kind\":\"step\",\"name\":\"s\",\"reads_state\":true}"))
 check !loads(tables_text("", "{\"id\":\"a.lina::M\",\"file\":\"a.lina\",\"name\":\"M\",\"max_states\":8,\"max_depth\":4,\"max_states_declared\":true,\"max_depth_declared\":true}", ""))
+// A tag row with no kind does not load: the ID alone does not say which
+// definition carries the tag.
+fn attrs_text(attr: str) -> str {
+    "{\"schema\":\"lina.meta.v1\",\"solved\":true,\"modules\":[],\"fns\":[],\"structs\":[],\"fields\":[],\"calls\":[],\"effects\":[],\"attrs\":[" + attr + "],\"machines\":[],\"machine_members\":[]}"
+}
+check loads(attrs_text("{\"def\":\"a.lina::M\",\"def_kind\":\"machine\",\"name\":\"r.verify\",\"args\":\"x\",\"index\":1000,\"file\":\"a.lina\",\"line\":3}"))
+check !loads(attrs_text("{\"def\":\"a.lina::M\",\"name\":\"r.verify\",\"args\":\"x\",\"index\":1000,\"file\":\"a.lina\",\"line\":3}"))
 // The text of a Lina with no machine tables does not load: no machine row
 // must not read as no machine.
 check !loads("{\"schema\":\"lina.meta.v1\",\"solved\":true,\"modules\":[],\"fns\":[],\"structs\":[],\"fields\":[],\"calls\":[],\"effects\":[],\"attrs\":[]}")

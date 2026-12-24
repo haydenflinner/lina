@@ -53,24 +53,28 @@ pub fn report_to_json(report: &MachineReport) -> Value {
 }
 
 /// Run all loaded `machine` checks (optionally filtered by `--only <name>`).
-/// Returns `(failure_count, diagnostics)`.
+/// Returns `(failure_count, diagnostics, records)`: one record for each
+/// machine that the search ran, as [`report_to_json`] gives it.
 pub fn run_all(
     vm: &mut Vm,
     filter: Option<&str>,
     json_mode: bool,
-) -> (usize, Vec<AgentDiagnostic>) {
+) -> (usize, Vec<AgentDiagnostic>, Vec<Value>) {
     if vm.machines().is_empty() {
-        return (0, Vec::new());
+        return (0, Vec::new(), Vec::new());
     }
     let reports = vm.run_machines(filter);
     let mut failures = 0usize;
     let mut diagnostics = Vec::new();
+    let mut records = Vec::new();
     for report in &reports {
+        let record = report_to_json(report);
         if json_mode {
-            println!("{}", report_to_json(report));
+            println!("{record}");
         } else {
             eprintln!("{}", report.format_human());
         }
+        records.push(record);
         if !report.status.is_ok() {
             failures += 1;
             let (code, spec_ref) = match report.status {
@@ -96,5 +100,5 @@ pub fn run_all(
             });
         }
     }
-    (failures, diagnostics)
+    (failures, diagnostics, records)
 }

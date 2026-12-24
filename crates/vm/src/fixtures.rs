@@ -61,6 +61,41 @@ pub struct DispatchLimits {
     pub exit: Cell<Option<i32>>,
 }
 
+/// The seal of a run that has no host access (`lina test --sealed`).
+///
+/// [`Vm::seal`](crate::Vm::seal) puts a refusal in the place of each native
+/// that the host did not allow. A call of one fails with a runtime error,
+/// and its name goes on `denied`. The program can catch the error. It
+/// cannot take the name off the list, so the host reads the list after the
+/// run and fails a run that has one name or more.
+///
+/// The list is shared: the host keeps a clone of `denied` before the run
+/// moves the Vm.
+#[derive(Default)]
+pub struct Seal {
+    on: Cell<bool>,
+    pub denied: std::rc::Rc<RefCell<Vec<String>>>,
+}
+
+impl Seal {
+    /// True after [`Vm::seal`](crate::Vm::seal).
+    pub fn is_on(&self) -> bool {
+        self.on.get()
+    }
+
+    pub(crate) fn turn_on(&self) {
+        self.on.set(true);
+    }
+
+    /// Record one refused call. Each name is on the list one time.
+    pub fn deny(&self, name: &str) {
+        let mut denied = self.denied.borrow_mut();
+        if !denied.iter().any(|n| n == name) {
+            denied.push(name.to_owned());
+        }
+    }
+}
+
 /// Debug info for the loaded program: per-chunk loc tables (indexed by `BodyId`) and each
 /// file's source text. `Vm::load_program`/`Vm::set_sources` refresh it so `std::dbg` natives
 /// can map a live frame's `(chunk, ip)` back to a source line -- natives see only a `Ctx`,

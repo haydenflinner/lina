@@ -204,7 +204,100 @@ pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     install(api, false);
 }
 
+/// The host natives that a sealed run may call, by module and name. Each
+/// one reads and changes nothing outside the process:
+///
+/// - `std::crypto::sha256` and `sha256_bytes` give the digest of their
+///   argument.
+/// - `std::fs::read` reads one file. A model file reads the page or the
+///   source that it checks.
+/// - `std::sys::arg`, `args` and `file` read what the command line gave.
+///
+/// No entry starts a process, writes a file, opens a socket, reads a clock
+/// or ends the process. Add a name only after you read its body.
+const SEALED_HOST: [&str; 6] = [
+    "std::crypto::sha256",
+    "std::crypto::sha256_bytes",
+    "std::fs::read",
+    "std::sys::arg",
+    "std::sys::args",
+    "std::sys::file",
+];
+
+/// Which natives of one installed library a sealed run may call.
+///
+/// [`std_sealed`] installs the whole standard library, so a program and
+/// each file that it imports compile as they do for `lina run`. It notes
+/// the natives that an in-process child also gets: the list that
+/// `std::vm` gives to source that the host does not trust. A sealed run
+/// may call those and the names of [`SEALED_HOST`]. [`SealAllow::denied`]
+/// gives each other native of the library, also one that another crate
+/// links in, for [`vm::Vm::seal`].
+#[derive(Default)]
+pub struct SealAllow {
+    spans: Vec<std::ops::Range<usize>>,
+}
+
+impl SealAllow {
+    /// Each function and method of `library` that a sealed run may not
+    /// call, with the name that the refusal shows.
+    pub fn denied(&self, library: &::api::Library<()>) -> Vec<(::api::NativeId, String)> {
+        let mut out = Vec::new();
+        for (index, (id, entry)) in library.natives().enumerate() {
+            let name = match entry {
+                ::api::ApiEntry::Function(f) if f.module.is_empty() => f.name.clone(),
+                ::api::ApiEntry::Function(f) => format!("{}::{}", f.module.join("::"), f.name),
+                ::api::ApiEntry::Method(m) => format!("{}.{}", m.recv_ty, m.name),
+                ::api::ApiEntry::Constant(_) => continue,
+            };
+            let child = self.spans.iter().any(|span| span.contains(&index));
+            if !child && !SEALED_HOST.contains(&name.as_str()) {
+                out.push((id, name));
+            }
+        }
+        out
+    }
+
+    /// [`structured_output`] for a sealed run. The compiler emits the call
+    /// for each `print`, and the native writes only to the sink that the
+    /// host gave.
+    pub fn structured_output<'gc>(&mut self, api: &mut Api<'_, 'gc>) -> api::NativeId {
+        let first = api.library.natives().count();
+        let id = structured_output(api);
+        self.spans.push(first..api.library.natives().count());
+        id
+    }
+}
+
+/// [`std`] for a sealed run: the same library, and the note of what the
+/// run may call. A child of a sealed run can get `FsRead` and no other
+/// grant: the host sets [`sealed_grants`] as the ceiling.
+pub fn std_sealed<'gc>(api: &mut Api<'_, 'gc>) -> SealAllow {
+    let mut allow = SealAllow::default();
+    install_noting(api, false, &mut allow.spans);
+    allow
+}
+
+/// The ceiling of the grants of a child of a sealed run.
+pub fn sealed_grants() -> ChildGrants {
+    ChildGrants {
+        fs_read: true,
+        ..ChildGrants::default()
+    }
+}
+
 fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
+    install_noting(api, child, &mut Vec::new());
+}
+
+/// Install the library. `spans` gets the index range of each group of
+/// natives that a child also gets. The host installs more.
+fn install_noting<'gc>(
+    api: &mut Api<'_, 'gc>,
+    child: bool,
+    spans: &mut Vec<std::ops::Range<usize>>,
+) {
+    let first = api.library.natives().count();
     api.library.add_source("<std::opp>", OPP_SRC);
     api.library.add_source("<std::approx>", APPROX_SRC);
     api.library.add_source("<std::protocols>", PROTOCOLS_SRC);
@@ -241,6 +334,8 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     methods::rng::install(api);
     methods::generator::install(api);
     methods::accessor_cleanup::install(api);
+    // Each native up to here is one that a child gets too.
+    spans.push(first..api.library.natives().count());
     if child {
         // Explicit allowlist. Adding an adapter to the host below must
         // never implicitly make it available to untrusted source.
@@ -272,32 +367,32 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     std_lib::darkly::install(api);
     std_lib::colrow::install(api);
     // `bytes` installs the `Bytes` type that crypto, fs, http, process and archive take.
-    std_lib::bits::install(api);
-    std_lib::bytes::install(api);
-    std_lib::bytes_tree::install(api);
+    shared_with_child(api, spans, std_lib::bits::install);
+    shared_with_child(api, spans, std_lib::bytes::install);
+    shared_with_child(api, spans, std_lib::bytes_tree::install);
     std_lib::crypto::install(api);
     std_lib::debug::install(api);
     std_lib::actor::install(api);
     // `path` must install before `fs` and `process` because they reference `FileLock` and `Path`.
     std_lib::path::install(api);
     std_lib::fs::install(api);
-    std_lib::fmt::install(api);
+    shared_with_child(api, spans, std_lib::fmt::install);
     #[cfg(feature = "http")]
     std_lib::http::install(api);
     std_lib::inference::install(api);
-    std_lib::interval::install(api);
-    std_lib::percent::install(api);
-    std_lib::template::install(api);
-    std_lib::iso::install(api);
-    std_lib::json::install(api);
+    shared_with_child(api, spans, std_lib::interval::install);
+    shared_with_child(api, spans, std_lib::percent::install);
+    shared_with_child(api, spans, std_lib::template::install);
+    shared_with_child(api, spans, std_lib::iso::install);
+    shared_with_child(api, spans, std_lib::json::install);
     std_lib::log::install(api);
     std_lib::cli::install(api);
-    std_lib::math::install(api);
+    shared_with_child(api, spans, std_lib::math::install);
     std_lib::net::install(api);
-    std_lib::parse::install(api);
+    shared_with_child(api, spans, std_lib::parse::install);
     std_lib::process::install(api);
     std_lib::proto::install(api);
-    std_lib::regex::install(api);
+    shared_with_child(api, spans, std_lib::regex::install);
     #[cfg(feature = "archive")]
     std_lib::archive::install(api);
     #[cfg(feature = "sqlite")]
@@ -308,7 +403,18 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
     std_lib::scalar::install(api);
     #[cfg(feature = "http")]
     std_lib::ws::install(api);
-    std_lib::child::install(api);
+    shared_with_child(api, spans, std_lib::child::install);
+}
+
+/// Run one install that a child also gets, and note its natives.
+fn shared_with_child<'gc>(
+    api: &mut Api<'_, 'gc>,
+    spans: &mut Vec<std::ops::Range<usize>>,
+    install: fn(&mut Api<'_, 'gc>),
+) {
+    let first = api.library.natives().count();
+    install(api);
+    spans.push(first..api.library.natives().count());
 }
 
 #[cfg(test)]

@@ -56,6 +56,15 @@ pub const TABLES: [&str; 9] = [
     "machine_members",
 ];
 
+/// The kinds of a definition that carries a tag, as the `def_kind` column
+/// of `attrs` has them: the `kind` of a `fns` row (`fn`, `multi`, `method`,
+/// `impl`), the `kind` of a `structs` row (`struct`, `enum`, `pact`),
+/// `field` for a field of a struct, `machine`, and `module` for a tag
+/// that is on no definition.
+pub const DEF_KINDS: [&str; 10] = [
+    "fn", "multi", "method", "impl", "struct", "enum", "pact", "field", "machine", "module",
+];
+
 /// The kinds of the members of a machine, as the `kind` column has them.
 pub const MEMBER_KINDS: [&str; 4] = ["init", "step", "invariant", "eventually"];
 
@@ -195,10 +204,16 @@ pub struct EffectRow {
 
 /// One tag on a definition. A spec link in a comment is the tag `r.impl`
 /// or `r.verify`. A tag on the module itself has an empty `def`.
+///
+/// `def` alone does not name one definition: a function, a type and a
+/// machine of one file can share a name, and then they share the ID
+/// `FILE::NAME`. `def_kind` says which of them carries the tag.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AttrRow {
     pub file: String,
     pub def: String,
+    /// What the definition is: one of [`DEF_KINDS`].
+    pub def_kind: &'static str,
     pub index: usize,
     pub name: String,
     pub args: String,
@@ -385,6 +400,7 @@ impl AttrRow {
     fn cells(&self) -> Row {
         vec![
             ("def", Cell::Text(self.def_id())),
+            ("def_kind", text(self.def_kind)),
             ("name", text(&self.name)),
             ("args", text(&self.args)),
             ("index", Cell::Int(self.index)),
@@ -793,7 +809,7 @@ impl Tables {
             ("alpha", quote(&row.alpha)),
             ("sig_hash", quote(&row.sig_hash)),
             ("body_hash", quote(&row.body_hash)),
-            ("attrs", self.attrs_json(&row.file, &row.key)),
+            ("attrs", self.attrs_json(&row.file, &row.key, row.kind)),
             ("calls", strings(&calls)),
             ("test", row.test.to_string()),
             ("line", row.line.to_string()),
@@ -801,11 +817,13 @@ impl Tables {
         ])
     }
 
-    fn attrs_json(&self, file: &str, def: &str) -> String {
+    /// The tags of one definition. The kind parts a function, a type and a
+    /// machine that share a name.
+    fn attrs_json(&self, file: &str, def: &str, def_kind: &str) -> String {
         array(
             self.attrs
                 .iter()
-                .filter(|a| a.file == file && a.def == def)
+                .filter(|a| a.file == file && a.def == def && a.def_kind == def_kind)
                 .map(|a| object(&[("name", quote(&a.name)), ("args", quote(&a.args))]))
                 .collect(),
         )
@@ -824,7 +842,7 @@ impl Tables {
                     ("public", f.public.to_string()),
                     (
                         "attrs",
-                        self.attrs_json(&row.file, &format!("{}.{}", row.name, f.name)),
+                        self.attrs_json(&row.file, &format!("{}.{}", row.name, f.name), "field"),
                     ),
                 ])
             })
@@ -836,7 +854,7 @@ impl Tables {
             ("public", row.public.to_string()),
             ("params", quote(&row.params)),
             ("fields", array(fields)),
-            ("attrs", self.attrs_json(&row.file, &row.name)),
+            ("attrs", self.attrs_json(&row.file, &row.name, row.kind)),
             ("line", row.line.to_string()),
             ("col", row.col.to_string()),
         ])
@@ -873,7 +891,7 @@ impl Tables {
                     ("hash", quote(&module.hash)),
                     ("solved", module.solved.to_string()),
                     ("imports", strings(&module.imports)),
-                    ("attrs", self.attrs_json(&module.file, "")),
+                    ("attrs", self.attrs_json(&module.file, "", "module")),
                     ("fns", array(fns)),
                     ("types", array(types)),
                     ("checks", array(checks)),
@@ -1404,8 +1422,9 @@ struct Reader<'a> {
     files: &'a Map<&'a str, &'a str>,
     /// Short name -> the top-level functions of the workspace with it.
     by_short: &'a Map<String, Vec<(String, String)>>,
-    /// The byte range and the key of each definition, for the spec links.
-    spans: Vec<(usize, usize, String)>,
+    /// The byte range, the key and the kind of each definition, for the
+    /// spec links.
+    spans: Vec<(usize, usize, String, &'static str)>,
     /// The library modules that `use` lines name.
     uses: Vec<String>,
     top: Sites,
@@ -1429,7 +1448,7 @@ impl<'a> Reader<'a> {
         src.get(start..end).unwrap_or("")
     }
 
-    fn tags(&self, item: &Item, def: &str, out: &mut Tables) {
+    fn tags(&self, item: &Item, def: &str, def_kind: &'static str, out: &mut Tables) {
         let (line, _) = self.at(item.location().span.start);
         // The names of a `needs` clause are rows of the `effects` table.
         let tags = item.attrs().iter().filter(|a| a.name.lexeme != "needs");
@@ -1437,6 +1456,7 @@ impl<'a> Reader<'a> {
             out.attrs.push(AttrRow {
                 file: self.file.to_owned(),
                 def: def.to_owned(),
+                def_kind,
                 index,
                 name: attr.name.lexeme.clone(),
                 args: attr.args.join(","),
@@ -1481,10 +1501,13 @@ impl<'a> Reader<'a> {
         // A read the solver recorded with no call in the text: a function
         // passed as a value.
         let Some(start) = sites.first().map(|site| site.at).or_else(|| {
+            // The caller is the function that was read last: a type or a
+            // machine of its name can stand before it in the file.
             self.spans
                 .iter()
-                .find(|(_, _, key)| key == caller)
-                .map(|(start, _, _)| *start)
+                .rev()
+                .find(|(_, _, key, _)| key == caller)
+                .map(|(start, _, _, _)| *start)
         }) else {
             return;
         };
@@ -1536,8 +1559,8 @@ impl<'a> Reader<'a> {
         let span = item.location().span;
         let name = &machine.name.lexeme;
         let (line, col) = self.at(machine.name.location.span.start);
-        self.spans.push((span.start, span.end, name.clone()));
-        self.tags(item, name, out);
+        self.spans.push((span.start, span.end, name.clone(), "machine"));
+        self.tags(item, name, "machine", out);
         let db: &'a QueryDb = self.db;
         let passed = db.solve_passed();
         let mut solved = passed;
@@ -1646,7 +1669,7 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        self.spans.push((span.start, span.end, key.clone()));
+        self.spans.push((span.start, span.end, key.clone(), kind));
         self.calls(&key, &sites.calls, solved, out);
         if let Some(attr) = item.attrs().iter().find(|a| a.name.lexeme == "needs") {
             for name in &attr.args {
@@ -1668,7 +1691,7 @@ impl<'a> Reader<'a> {
                 });
             }
         }
-        self.tags(item, &key, out);
+        self.tags(item, &key, kind, out);
         out.fns.push(FnRow {
             file: self.file.to_owned(),
             key,
@@ -1722,8 +1745,8 @@ impl<'a> Reader<'a> {
     ) {
         let span = item.location().span;
         let (line, col) = self.at(name.location.span.start);
-        self.spans.push((span.start, span.end, name.lexeme.clone()));
-        self.tags(item, &name.lexeme, out);
+        self.spans.push((span.start, span.end, name.lexeme.clone(), kind));
+        self.tags(item, &name.lexeme, kind, out);
         out.structs.push(TypeRow {
             file: self.file.to_owned(),
             name: name.lexeme.clone(),
@@ -1754,6 +1777,7 @@ impl<'a> Reader<'a> {
                     out.attrs.push(AttrRow {
                         file: self.file.to_owned(),
                         def: s.name.lexeme.clone(),
+                        def_kind: "struct",
                         index: 0,
                         name: parse::linear::LINEAR_ATTR.to_owned(),
                         args: String::new(),
@@ -1785,6 +1809,7 @@ impl<'a> Reader<'a> {
                         out.attrs.push(AttrRow {
                             file: self.file.to_owned(),
                             def: def.clone(),
+                            def_kind: "field",
                             index: at,
                             name: tag,
                             args,
@@ -1810,6 +1835,7 @@ impl<'a> Reader<'a> {
                     out.attrs.push(AttrRow {
                         file: self.file.to_owned(),
                         def: e.head.lexeme.clone(),
+                        def_kind: "enum",
                         index: 0,
                         name: parse::linear::LINEAR_ATTR.to_owned(),
                         args: String::new(),
@@ -2081,19 +2107,20 @@ impl QueryDb {
                 let inside = reader
                     .spans
                     .iter()
-                    .filter(|(start, end, _)| *start <= at && at < *end)
-                    .min_by_key(|(start, end, _)| end - start);
+                    .filter(|(start, end, _, _)| *start <= at && at < *end)
+                    .min_by_key(|(start, end, _, _)| end - start);
                 let after = reader
                     .spans
                     .iter()
-                    .filter(|(start, _, _)| *start > at)
-                    .min_by_key(|(start, _, _)| *start);
-                let def = inside
+                    .filter(|(start, _, _, _)| *start > at)
+                    .min_by_key(|(start, _, _, _)| *start);
+                let (def, def_kind) = inside
                     .or(after)
-                    .map_or_else(String::new, |(_, _, key)| key.clone());
+                    .map_or_else(|| (String::new(), "module"), |(_, _, key, kind)| (key.clone(), *kind));
                 out.attrs.push(AttrRow {
                     file: (*file).to_owned(),
                     def,
+                    def_kind,
                     // Spec links sort after the tags of the definition.
                     index: 1000 + index,
                     name: name.to_owned(),
