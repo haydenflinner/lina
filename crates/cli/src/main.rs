@@ -821,7 +821,7 @@ fn build(
         }
     };
     if let Some(verdict) = sealed.as_deref_mut() {
-        verdict.denied = vm.fixture::<vm::Seal>().denied.clone();
+        verdict.denied = vm.fixture::<vm::Seal>().denied();
     }
     if summary.had_errors() {
         stopped(&mut sealed, "the file does not compile");

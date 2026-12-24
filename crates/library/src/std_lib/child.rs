@@ -271,6 +271,7 @@ fn execute(ctx: Ctx<'_>, input: &str, file: bool, opts: RunOpts) -> RunOutcome {
             };
         }
     };
+    child.fixture::<vm::Seal>().inherit(ctx.fixture::<vm::Seal>());
     let mut env = opts.env.unwrap_or_default();
     if grants.env {
         let inherited = parent.map_or_else(host_env, |p| p.env.clone());

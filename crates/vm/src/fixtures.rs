@@ -74,7 +74,7 @@ pub struct DispatchLimits {
 #[derive(Default)]
 pub struct Seal {
     on: Cell<bool>,
-    pub denied: std::rc::Rc<RefCell<Vec<String>>>,
+    denied: RefCell<std::rc::Rc<RefCell<Vec<String>>>>,
 }
 
 impl Seal {
@@ -87,9 +87,34 @@ impl Seal {
         self.on.set(true);
     }
 
+    pub fn denied(&self) -> std::rc::Rc<RefCell<Vec<String>>> {
+        self.denied.borrow().clone()
+    }
+
+    /// A child has its own restricted library. Share the parent's refusals
+    /// so ignoring the child's outcome cannot hide a host call.
+    pub fn inherit(&self, parent: &Seal) {
+        if parent.is_on() {
+            self.denied.replace(parent.denied());
+            self.turn_on();
+        }
+    }
+
+    /// Guard a host operation inside an otherwise deterministic native.
+    pub fn require_host(&self, name: &str) -> Result<(), crate::RtErr> {
+        if !self.is_on() {
+            return Ok(());
+        }
+        self.deny(name);
+        Err(crate::RtErr::Custom(format!(
+            "sealed run: `{name}` needs host access, and a sealed run has none"
+        )))
+    }
+
     /// Record one refused call. Each name is on the list one time.
     pub fn deny(&self, name: &str) {
-        let mut denied = self.denied.borrow_mut();
+        let list = self.denied.borrow();
+        let mut denied = list.borrow_mut();
         if !denied.iter().any(|n| n == name) {
             denied.push(name.to_owned());
         }

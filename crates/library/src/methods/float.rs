@@ -556,5 +556,5 @@ fn random<'gc>(ctx: Ctx<'gc>, len: f64) -> Result<f64, RtErr> {
     if len.is_nan() || len <= 0.0 {
         return Err(RtErr::InvalidArgument("random requires len > 0".into()));
     }
-    Ok(super::rng::unit(ctx) * len)
+    Ok(super::rng::unit(ctx, "float::random")? * len)
 }

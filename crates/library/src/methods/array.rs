@@ -222,13 +222,14 @@ fn pop(arr: &mut Vec<anon::T<'gc>>) -> Option<anon::T<'gc>> {
 /// let deck = [1, 2, 3, 4];
 /// deck.shuffle();
 /// ```
-fn shuffle<'gc>(ctx: Ctx<'gc>, arr: &mut Vec<anon::T<'gc>>) {
+fn shuffle<'gc>(ctx: Ctx<'gc>, arr: &mut Vec<anon::T<'gc>>) -> Result<(), RtErr> {
     // Fisher-Yates on the Vm's stream — the same draws `mrt::shuffle`
     // makes, so a seeded run shuffles identically either way
     for i in (1..arr.len()).rev() {
-        let j = (super::rng::unit(ctx) * (i as f64 + 1.0)) as usize;
+        let j = (super::rng::unit(ctx, "array.shuffle")? * (i as f64 + 1.0)) as usize;
         arr.swap(i, j.min(i));
     }
+    Ok(())
 }
 
 #[native]
@@ -384,12 +385,12 @@ fn flatten(arr: Vec<Vec<anon::T<'gc>>>) -> Vec<anon::T<'gc>> {
 /// let loot = ["sword", "shield", "potion"];
 /// let drop = loot.choose() ?? "nothing";
 /// ```
-fn choose<'gc>(ctx: Ctx<'gc>, arr: &[Val<'gc>]) -> Option<anon::T<'gc>> {
+fn choose<'gc>(ctx: Ctx<'gc>, arr: &[Val<'gc>]) -> Result<Option<anon::T<'gc>>, RtErr> {
     if arr.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let i = (super::rng::unit(ctx) * arr.len() as f64) as usize;
-    Some(anon::Anon(arr[i.min(arr.len() - 1)]))
+    let i = (super::rng::unit(ctx, "array.choose")? * arr.len() as f64) as usize;
+    Ok(Some(anon::Anon(arr[i.min(arr.len() - 1)])))
 }
 
 #[native]
@@ -1170,11 +1171,11 @@ fn get<'gc>(arr: anon::SeqOf<'gc, 0>, index: i64) -> Option<anon::T<'gc>> {
 /// A copy of the list in a random order. The list itself is unchanged
 /// (`shuffle` mixes it in place).
 // r[impl lina.list.shuffled]
-fn shuffled<'gc>(ctx: Ctx<'gc>, arr: Vec<anon::T<'gc>>) -> Vec<anon::T<'gc>> {
+fn shuffled<'gc>(ctx: Ctx<'gc>, arr: Vec<anon::T<'gc>>) -> Result<Vec<anon::T<'gc>>, RtErr> {
     let mut out = arr;
     for i in (1..out.len()).rev() {
-        let j = (super::rng::unit(ctx) * (i as f64 + 1.0)) as usize;
+        let j = (super::rng::unit(ctx, "array.shuffled")? * (i as f64 + 1.0)) as usize;
         out.swap(i, j.min(i));
     }
-    out
+    Ok(out)
 }

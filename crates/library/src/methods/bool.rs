@@ -13,6 +13,6 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// ```
 #[native]
 #[effects(rng)]
-fn random<'gc>(ctx: Ctx<'gc>) -> bool {
-    super::rng::unit(ctx) < 0.5
+fn random<'gc>(ctx: Ctx<'gc>) -> Result<bool, vm::RtErr> {
+    Ok(super::rng::unit(ctx, "bool::random")? < 0.5)
 }

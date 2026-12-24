@@ -178,7 +178,7 @@ fn random<'gc>(ctx: Ctx<'gc>, len: i64) -> Result<i64, RtErr> {
     }
     // one unit draw scaled — the same shape `mrt::random_int` produces,
     // so seeded interpreter and native streams stay in lockstep
-    Ok(((super::rng::unit(ctx) * len as f64) as i64).clamp(0, len - 1))
+    Ok(((super::rng::unit(ctx, "int::random")? * len as f64) as i64).clamp(0, len - 1))
 }
 
 #[native]

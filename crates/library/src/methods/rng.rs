@@ -2,7 +2,7 @@
 //! `int::random`, `bool::random`, `arr.shuffle`, `arr.choose` all take a
 //! `[0,1)` unit through here, so a host that seeds the Vm's `Rng` fixture
 //! (or scripts specific draws) controls the whole surface at once.
-//! Unseeded Vms draw fresh entropy per call, exactly as before.
+//! Sealed Vms refuse the fallback to host entropy.
 //!
 //! `random::seed(n)` is the program-facing half: the run pins its own
 //! stream from inside the source. A fuzz harness or a "same deal every
@@ -45,11 +45,15 @@ fn depth(ctx: Ctx<'_>) -> usize {
 
 /// `[0,1)` — scripted value, then seeded xorshift64* step (matching the
 /// headless `mrt` stream draw-for-draw), then entropy.
-pub(crate) fn unit<'gc>(ctx: Ctx<'gc>) -> f64 {
+pub(crate) fn unit<'gc>(ctx: Ctx<'gc>, name: &str) -> Result<f64, RtErr> {
     let rng = ctx.fixture::<Rng>();
     // a `with` scope an unwind orphaned restores before this draw
     rng.reconcile(depth(ctx));
-    rng.next_unit().unwrap_or_else(|| rand::rng().random())
+    if let Some(draw) = rng.next_unit() {
+        return Ok(draw);
+    }
+    ctx.fixture::<vm::Seal>().require_host(name)?;
+    Ok(rand::rng().random())
 }
 
 #[native]

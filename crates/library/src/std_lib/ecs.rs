@@ -30,16 +30,17 @@ fn __ecs_keep<'gc>(ctx: Ctx<'gc>, v: anon::T<'gc>) -> anon::T<'gc> {
 }
 
 #[native]
-fn __ecs_us() -> i64 {
+fn __ecs_us<'gc>(ctx: Ctx<'gc>) -> Result<i64, vm::RtErr> {
+    ctx.fixture::<vm::Seal>().require_host("__ecs_us")?;
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::{sync::OnceLock, time::Instant};
         static START: OnceLock<Instant> = OnceLock::new();
-        START.get_or_init(Instant::now).elapsed().as_micros() as i64
+        Ok(START.get_or_init(Instant::now).elapsed().as_micros() as i64)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        0
+        Ok(0)
     }
 }
 
