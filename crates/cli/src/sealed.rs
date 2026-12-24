@@ -25,8 +25,10 @@
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-/// The schema name in the first field of a report.
-pub const REPORT_SCHEMA: &str = "lina.test.sealed.v1";
+/// The version covers the seal policy as well as the report fields.
+/// V2 refuses host entropy and ECS time, including in imports and child VMs.
+/// V1 had the same fields but did not guarantee those refusals.
+pub const REPORT_SCHEMA: &str = "lina.test.sealed.v2";
 
 /// What a sealed run reached. `build` fills it in.
 #[derive(Default)]

@@ -60,7 +60,7 @@ fn sealed(dir: &Path, name: &str, text: &str) -> (i32, Value, String) {
     let written = fs::read_to_string(&report)
         .unwrap_or_else(|e| panic!("no report for {name} (exit {code}): {e}\n{stdout}\n{stderr}"));
     let value: Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(value["schema"], "lina.test.sealed.v1");
+    assert_eq!(value["schema"], "lina.test.sealed.v2");
     assert_eq!(value["sealed"], true);
     assert_eq!(value["file"], file.as_str());
     assert_eq!(value["exit_code"], code);
