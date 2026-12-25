@@ -40,16 +40,22 @@ impl Default for Octagon {
 
 impl Octagon {
     pub fn new() -> Self {
-        let stride = MAX_VARS * 2;
-        let mut m = vec![None; stride * stride];
-        for i in 0..stride {
-            m[i * stride + i] = Some(0);
-        }
         Self {
             names: FxHashMap::default(),
             n: 0,
-            m,
-            stride,
+            m: Vec::new(),
+            stride: MAX_VARS * 2,
+        }
+    }
+
+    fn ensure_matrix(&mut self) {
+        if self.m.is_empty() {
+            let stride = self.stride;
+            let mut m = vec![None; stride * stride];
+            for i in 0..stride {
+                m[i * stride + i] = Some(0);
+            }
+            self.m = m;
         }
     }
 
@@ -60,6 +66,7 @@ impl Octagon {
 
     #[inline]
     fn tighten(&mut self, u: usize, v: usize, c: i64) {
+        self.ensure_matrix();
         let k = self.idx(u, v);
         match self.m[k] {
             Some(old) if old <= c => {}
@@ -127,7 +134,7 @@ impl Octagon {
     /// Runs in bounded `O(n^3)` with `n <= 24` (microseconds).
     pub fn close(&mut self) {
         let dim = self.n * 2;
-        if dim == 0 {
+        if dim == 0 || self.m.is_empty() {
             return;
         }
         for k in 0..dim {
@@ -163,6 +170,9 @@ impl Octagon {
 
     /// True if constraints are contradictory (negative cycle on diagonal).
     pub fn is_unsat(&self) -> bool {
+        if self.m.is_empty() {
+            return false;
+        }
         let dim = self.n * 2;
         for i in 0..dim {
             if let Some(d) = self.m[self.idx(i, i)]
@@ -176,6 +186,9 @@ impl Octagon {
 
     /// Extract closed interval `(lo, hi)` for variable `x`.
     pub fn interval(&self, x: usize) -> (Option<i64>, Option<i64>) {
+        if self.m.is_empty() {
+            return (None, None);
+        }
         let lo = self.m[self.idx(2 * x, 2 * x + 1)].map(|c| {
             // `-2*x <= c`  =>  `x >= ceil(-c / 2)`
             let neg = c.saturating_neg();
@@ -190,6 +203,9 @@ impl Octagon {
 
     /// Proves `x - y <= c` from the closed DBM.
     pub fn proves_diff_le(&self, x: usize, y: usize, c: i64) -> bool {
+        if self.m.is_empty() {
+            return false;
+        }
         self.m[self.idx(2 * y, 2 * x)].is_some_and(|bound| bound <= c)
     }
 

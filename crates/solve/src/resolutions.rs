@@ -416,7 +416,14 @@ pub struct ResolvedAdt {
 }
 
 impl ResolvedAdt {
-    pub(crate) fn new(aid: AdtId, adt: &Adt, solver: &Solver) -> Self {
+    pub(crate) fn new(
+        aid: AdtId,
+        adt: &Adt,
+        solver: &Solver,
+        pact_impls_by_adt: &FxHashMap<AdtId, Vec<PactId>>,
+        inst_alias_by_adt: &FxHashMap<AdtId, Vec<(PactId, PactId)>>,
+        module_by_adt: &FxHashMap<AdtId, AdtId>,
+    ) -> Self {
         let fields = match (adt.variants.len(), adt.variants.values().next()) {
             (1, Some(Variant::Struct(variant))) => variant.fields.keys().cloned().collect(),
             (1, Some(Variant::Tuple(variant))) => {
@@ -458,23 +465,20 @@ impl ResolvedAdt {
             .collect();
         let type_params = adt.type_params.iter().map(|(_, pid)| *pid).collect();
 
-        let mut implements: Vec<PactId> = solver
-            .pact_impls
-            .iter()
-            .filter_map(|(p, a)| (*a == aid).then_some(*p))
-            .collect();
+        let mut implements: Vec<PactId> = pact_impls_by_adt
+            .get(&aid)
+            .cloned()
+            .unwrap_or_default();
         // an instance's impl also answers its template, so a default body
         // (solved once, against the template) dispatches on the type
         // (r[impl lina.pact.params])
         // an instance a sibling impl answers (`impl Add<T> for Box<T>` for a
         // bound's `Add<int>`) dispatches to that impl
         // (r[impl lina.pact.params.generic-target])
-        let aliased: Vec<(PactId, PactId)> = solver
-            .inst_alias
-            .iter()
-            .filter(|((_, a), _)| *a == aid)
-            .map(|((j, _), i)| (*j, *i))
-            .collect();
+        let aliased: Vec<(PactId, PactId)> = inst_alias_by_adt
+            .get(&aid)
+            .cloned()
+            .unwrap_or_default();
         for (j, _) in &aliased {
             if !implements.contains(j) {
                 implements.push(*j);
@@ -543,11 +547,10 @@ impl ResolvedAdt {
             vec![aid]
         };
 
-        let module = solver
-            .decs
-            .iter()
-            .find(|(_, dec)| dec.kind == DecKind::Adt(aid))
-            .map_or(AdtId::DANGLING, |(_, dec)| dec.module);
+        let module = module_by_adt
+            .get(&aid)
+            .copied()
+            .unwrap_or(AdtId::DANGLING);
 
         Self {
             name: adt.name.clone(),
@@ -616,9 +619,30 @@ impl From<Solver> for Resolutions {
         laps.push(("node_tys", since(t)));
 
         let t = clock();
+        let mut pact_impls_by_adt: FxHashMap<AdtId, Vec<PactId>> = FxHashMap::default();
+        for &(p, a) in solver.pact_impls.iter() {
+            pact_impls_by_adt.entry(a).or_default().push(p);
+        }
+        let mut inst_alias_by_adt: FxHashMap<AdtId, Vec<(PactId, PactId)>> = FxHashMap::default();
+        for (&(j, a), &i) in solver.inst_alias.iter() {
+            inst_alias_by_adt.entry(a).or_default().push((j, i));
+        }
+        let mut module_by_adt: FxHashMap<AdtId, AdtId> = FxHashMap::default();
+        for (_, dec) in solver.decs.iter() {
+            if let DecKind::Adt(aid) = dec.kind {
+                module_by_adt.entry(aid).or_insert(dec.module);
+            }
+        }
         let mut resolved_adts = IdVec::new();
         for (aid, adt) in solver.adts.iter() {
-            resolved_adts.push(ResolvedAdt::new(aid, adt, &solver));
+            resolved_adts.push(ResolvedAdt::new(
+                aid,
+                adt,
+                &solver,
+                &pact_impls_by_adt,
+                &inst_alias_by_adt,
+                &module_by_adt,
+            ));
         }
         laps.push(("adts", since(t)));
 
@@ -705,78 +729,75 @@ impl From<Solver> for Resolutions {
 
         // contract checks emit as native calls -- find the real natives even if
         // user decls shadow the names (theirs won't be in dec_to_native).
-        // computed before `decs` is consumed below.
-        let contract_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "__contract_fail")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let ensures_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "__ensures_fail")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let cleanup_natives = solver
-            .decs
-            .iter()
-            .find(|(id, dec)| {
-                matches!(
-                    dec.name.as_str(),
-                    "__cleanup_register" | "__cleanup_promote"
-                ) && solver.dec_to_native.contains_key(id)
-                    && solver.node_decs.values().any(|used| used == id)
-            })
-            .and_then(|_| {
-                let native = |name: &str| {
-                    solver
-                        .decs
-                        .iter()
-                        .find(|(id, dec)| dec.name == name && solver.dec_to_native.contains_key(id))
-                        .map(|(id, _)| solver.dec_to_native[&id].id)
-                };
-                Some((native("__cleanup_mark")?, native("__cleanup_take")?))
-            });
-        let scatter_add_native = solver.decs.iter()
-            .find(|(id, dec)| dec.name == "__scatter_add" && solver.dec_to_native.contains_key(id))
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let echo_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "echo")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let in_unit_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "__in_unit")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let shown_as_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "__shown_as")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let shown_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "__shown")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let freeze_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "__freeze")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
-        let panic_native = solver
-            .decs
-            .iter()
-            .filter(|(id, _)| solver.dec_to_native.contains_key(id))
-            .find(|(_, dec)| dec.name == "panic")
-            .map(|(id, _)| solver.dec_to_native[&id].id);
+        // computed in a single scan over `dec_to_native` before `decs` is consumed.
+        let mut contract_native = None;
+        let mut ensures_native = None;
+        let mut cleanup_reg_decs: Vec<DecId> = Vec::new();
+        let mut cleanup_mark_native = None;
+        let mut cleanup_take_native = None;
+        let mut scatter_add_native = None;
+        let mut echo_native = None;
+        let mut in_unit_native = None;
+        let mut shown_as_native = None;
+        let mut shown_native = None;
+        let mut freeze_native = None;
+        let mut panic_native = None;
+        for (id, dec) in solver.decs.iter() {
+            let Some(binding) = solver.dec_to_native.get(&id) else {
+                continue;
+            };
+            match dec.name.as_str() {
+                "__contract_fail" => {
+                    contract_native.get_or_insert(binding.id);
+                }
+                "__ensures_fail" => {
+                    ensures_native.get_or_insert(binding.id);
+                }
+                "__cleanup_register" | "__cleanup_promote" => {
+                    cleanup_reg_decs.push(id);
+                }
+                "__cleanup_mark" => {
+                    cleanup_mark_native.get_or_insert(binding.id);
+                }
+                "__cleanup_take" => {
+                    cleanup_take_native.get_or_insert(binding.id);
+                }
+                "__scatter_add" => {
+                    scatter_add_native.get_or_insert(binding.id);
+                }
+                "echo" => {
+                    echo_native.get_or_insert(binding.id);
+                }
+                "__in_unit" => {
+                    in_unit_native.get_or_insert(binding.id);
+                }
+                "__shown_as" => {
+                    shown_as_native.get_or_insert(binding.id);
+                }
+                "__shown" => {
+                    shown_native.get_or_insert(binding.id);
+                }
+                "__freeze" => {
+                    freeze_native.get_or_insert(binding.id);
+                }
+                "panic" => {
+                    panic_native.get_or_insert(binding.id);
+                }
+                _ => {}
+            }
+        }
+        let cleanup_natives = if !cleanup_reg_decs.is_empty()
+            && cleanup_mark_native.is_some()
+            && cleanup_take_native.is_some()
+            && solver
+                .node_decs
+                .values()
+                .any(|used| cleanup_reg_decs.contains(used))
+        {
+            Some((cleanup_mark_native.unwrap(), cleanup_take_native.unwrap()))
+        } else {
+            None
+        };
 
         laps.push(("owners+natives", since(t)));
         let t = clock();

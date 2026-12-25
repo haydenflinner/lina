@@ -143,9 +143,11 @@ pub(crate) fn fn_is_lazy_eligible(item: &Item, f: &parse::Function) -> bool {
 /// Build filtered ASTs for `Prepared::new`'s post-body passes: keep all
 /// prelude and non-lazy statements, omitting only deferred function/method
 /// bodies so the 11 post-body checkers never inspect unsolved ASTs.
-pub(crate) fn filter_eager_asts(asts: &[Ast], lazy_item_ids: &FxHashSet<NodeId>) -> Vec<Ast> {
+/// Returns `Some(filtered)` only for ASTs that actually dropped at least one
+/// deferred item, avoiding clones of unchanged ASTs.
+pub(crate) fn filter_eager_asts(asts: &[&Ast], lazy_item_ids: &FxHashSet<NodeId>) -> Vec<Option<Ast>> {
     if lazy_item_ids.is_empty() {
-        return asts.to_vec();
+        return vec![None; asts.len()];
     }
     let mut out = Vec::with_capacity(asts.len());
     for ast in asts {
@@ -165,17 +167,18 @@ pub(crate) fn filter_eager_asts(asts: &[Ast], lazy_item_ids: &FxHashSet<NodeId>)
                 if let ItemKind::Impl(imp) = item.kind() {
                     if imp.items.iter().any(|m| lazy_item_ids.contains(&m.id())) {
                         changed = true;
+                        if imp.items.iter().all(|m| lazy_item_ids.contains(&m.id())) {
+                            continue;
+                        }
                         let mut filtered = imp.clone();
                         filtered
                             .items
                             .retain(|m| !lazy_item_ids.contains(&m.id()));
-                        if !filtered.items.is_empty() {
-                            stmts.push(Stmt::new(
-                                StmtKind::Item(item.clone().with_kind(ItemKind::Impl(filtered))),
-                                stmt.id(),
-                                stmt.location(),
-                            ));
-                        }
+                        stmts.push(Stmt::new(
+                            StmtKind::Item(item.clone().with_kind(ItemKind::Impl(filtered))),
+                            stmt.id(),
+                            stmt.location(),
+                        ));
                         continue;
                     }
                 }
@@ -183,9 +186,9 @@ pub(crate) fn filter_eager_asts(asts: &[Ast], lazy_item_ids: &FxHashSet<NodeId>)
             stmts.push(stmt.clone());
         }
         if changed {
-            out.push(ast.with_stmts(stmts, prelude));
+            out.push(Some(ast.with_stmts(stmts, prelude)));
         } else {
-            out.push(ast.clone());
+            out.push(None);
         }
     }
     out
@@ -396,27 +399,36 @@ impl Solver {
         }
         // Populate `pact_methods` and `member_dec_to_pact` from `pact_members`
         // for dynamic pact-op and bounded-generic method dispatch.
+        let mut by_member_name: FxHashMap<&str, Vec<DecId>> = FxHashMap::default();
+        for &dec in prep
+            .index
+            .entries
+            .keys()
+            .chain(prep.index.eager_std_bodies.iter())
+        {
+            if let Some(ms) = self.impl_member.get(&dec) {
+                for m in ms {
+                    let list = by_member_name
+                        .entry(self.decs[*m].name.as_str())
+                        .or_default();
+                    if !list.contains(&dec) {
+                        list.push(dec);
+                    }
+                }
+            }
+        }
         for (&(pid, ref name), &member_dec) in self.pact_members.iter() {
             prep.index
                 .member_dec_to_pact
                 .insert(member_dec, (pid, name.clone()));
-            let member_name = &self.decs[member_dec].name;
-            for &dec in prep
-                .index
-                .entries
-                .keys()
-                .chain(prep.index.eager_std_bodies.iter())
-            {
-                if self
-                    .impl_member
-                    .get(&dec)
-                    .is_some_and(|ms| ms.iter().any(|m| &self.decs[*m].name == member_name))
-                {
-                    let list = prep
-                        .index
-                        .pact_methods
-                        .entry((pid, name.clone()))
-                        .or_default();
+            let member_name = self.decs[member_dec].name.as_str();
+            if let Some(decs) = by_member_name.get(member_name) {
+                let list = prep
+                    .index
+                    .pact_methods
+                    .entry((pid, name.clone()))
+                    .or_default();
+                for &dec in decs {
                     if !list.contains(&dec) {
                         list.push(dec);
                     }

@@ -127,7 +127,7 @@ impl Solver {
             }
         }
         if needs_runtime {
-            self.len_checks.insert(expr.id(), want);
+            self.note_len_check(expr.id(), want);
         }
         Ok(())
     }

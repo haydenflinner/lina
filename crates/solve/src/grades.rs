@@ -311,10 +311,10 @@ struct Pass<'a> {
     /// caller -> user-fn callee decs (the fixpoint's edges).
     edges: FxHashMap<Caller, FxHashSet<DecId>>,
     /// `fn` name site -> dec, so a `Function` node can name its caller.
-    dec_by_site: FxHashMap<(usize, usize), DecId>,
+    dec_by_site: &'a FxHashMap<(usize, usize), DecId>,
     /// pact member decs -- a call resolved to one dispatches to an impl this file can't see,
     /// so it's `unknown`, not an edge.
-    pact_members: FxHashSet<DecId>,
+    pact_members: &'a FxHashSet<DecId>,
 
     /// `needs {…}` decls walked: `(site, declared set)`. After the fixpoint
     /// each page's inferred set must fit the union its `needs` wrote.
@@ -489,15 +489,17 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
     let mut call_args: Vec<(Caller, DecId, Vec<FxHashSet<u32>>)> = Vec::new();
     let mut scan_marked: FxHashSet<DecId> = FxHashSet::default();
 
-    for ast in asts {
-        let mut dec_by_site = FxHashMap::default();
-        for (id, dec) in solver.decs.iter() {
-            if matches!(dec.kind, DecKind::Item { .. }) {
-                dec_by_site
-                    .entry((dec.location.file_id, dec.location.span.start))
-                    .or_insert(id);
-            }
+    let mut dec_by_site = FxHashMap::default();
+    for (id, dec) in solver.decs.iter() {
+        if matches!(dec.kind, DecKind::Item { .. }) {
+            dec_by_site
+                .entry((dec.location.file_id, dec.location.span.start))
+                .or_insert(id);
         }
+    }
+    let pact_members: FxHashSet<DecId> = solver.pact_members.values().copied().collect();
+
+    for ast in asts {
         let mut pass = Pass {
             solver,
             uses: FxHashMap::default(),
@@ -521,8 +523,8 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result
             script_sites: Vec::new(),
             own_fx: FxHashMap::default(),
             edges: FxHashMap::default(),
-            dec_by_site,
-            pact_members: solver.pact_members.values().copied().collect(),
+            dec_by_site: &dec_by_site,
+            pact_members: &pact_members,
             needs: Vec::new(),
             grants: Vec::new(),
             fn_needs: Vec::new(),

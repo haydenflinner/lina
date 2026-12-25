@@ -648,6 +648,10 @@ impl HoistPlain for Impl {
             // impl skips this -- its omitted members land from the via pact instead
             if let Some(pid) = pid
                 && self.via.is_none()
+                && ctx.solver.pacts[pid]
+                    .functions
+                    .values()
+                    .any(|(_, default)| default.is_some())
             {
                 let provided: FxHashSet<String> = self
                     .items

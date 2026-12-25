@@ -398,11 +398,18 @@ fn op_dispatch_at(
         for (_dec, cand) in cand_decs {
             let snap = solver.probe_snapshot();
             let resolved = match cand {
-                OpCand::Primary => op_method_sig(solver, aid, name, recv_ty, &args, location)?,
+                OpCand::Primary => op_method_sig(solver, aid, name, recv_ty, &args, location),
                 OpCand::Overload(field) => match solver.specialize(&field.ty, aid, &args) {
-                    Ty::Fn(f) => Some((field.dec, f)),
-                    _ => None,
+                    Ty::Fn(f) => Ok(Some((field.dec, f))),
+                    _ => Ok(None),
                 },
+            };
+            let resolved = match resolved {
+                Ok(r) => r,
+                Err(e) => {
+                    solver.restore_probe(snap);
+                    return Err(e);
+                }
             };
             let Some((dec, f)) = resolved else {
                 solver.restore_probe(snap);
@@ -427,6 +434,7 @@ fn op_dispatch_at(
                 solver.restore_probe(snap);
                 continue;
             }
+            solver.probe_commit(snap);
             solver.op_decs.insert(id, OpDispatch { dec, swap });
             return Ok(Some(ret));
         }
@@ -606,6 +614,7 @@ fn list_elems_meet(solver: &mut Solver, inner: &Ty, other: &Ty) -> bool {
     }
     let snap = solver.probe_snapshot();
     if l.fulfill_ty(&mut r, solver).is_ok() {
+        solver.probe_commit(snap);
         true
     } else {
         solver.restore_probe(snap);
@@ -2265,7 +2274,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             ExprKind::Atom(parse::Atom::new(ident.clone(), payload)),
             location,
         );
-        solver.record_hints.insert(atom.id(), Ty::adt(eid));
+        solver.note_record_hint(atom.id(), Ty::adt(eid));
         let ty = atom.query(solver)?;
         solver.rewrites.insert(id, atom);
         return Ok(ty);
@@ -5551,7 +5560,7 @@ impl Solve for Ident {
                 ExprKind::Atom(parse::Atom::new(self.clone(), parse::AtomPayload::None)),
                 location,
             );
-            solver.record_hints.insert(atom.id(), Ty::adt(eid));
+            solver.note_record_hint(atom.id(), Ty::adt(eid));
             let ty = atom.query(solver)?;
             solver.rewrites.insert(id, atom);
             return Ok(ty);
@@ -5985,14 +5994,22 @@ impl SolvePlain for Impl {
 
         // `impl Mul<float> for Vec2`: the instance the arguments name
         // (r[impl lina.pact.params])
-        let mut pact = match solver.impl_pact(self, aid)? {
-            // we clone because we're going to remove the fields to ensure they are all covered
-            Some(pid) => Some((solver.pacts[pid].clone(), pid)),
+        // Track only remaining uncovered member names instead of cloning the
+        // whole Pact (which includes every default method AST body).
+        let mut pact_state = match solver.impl_pact(self, aid)? {
+            Some(pid) => {
+                let p = &solver.pacts[pid];
+                let rem_consts: crate::FxHashSet<String> = p.constants.keys().cloned().collect();
+                let rem_fns: crate::FxHashSet<String> = p.functions.keys().cloned().collect();
+                let impl_shows = p.name == "Show";
+                let self_arity = p.self_arity;
+                Some((pid, rem_consts, rem_fns, impl_shows, self_arity))
+            }
             None => None,
         };
 
         // r[impl lina.show.self] the impl's own `show` writes its type built-in
-        let impl_shows = pact.as_ref().is_some_and(|(p, _)| p.name == "Show");
+        let impl_shows = pact_state.as_ref().is_some_and(|s| s.3);
         solver.ribs.push_impl(aid);
         // member signatures/annotations see the target's own declared params (`impl List` is
         // `impl List<T>` -- there's no specialization syntax)
@@ -6010,8 +6027,8 @@ impl SolvePlain for Impl {
         solver.enter_impl_shape(&self.shape)?;
         // `type Item = Card;`: member bodies name the impl's associated
         // types (r[impl lina.pact.assoc-type])
-        let fixed: crate::FxHashMap<String, Ty> = match &pact {
-            Some((_, pid)) => self
+        let fixed: crate::FxHashMap<String, Ty> = match &pact_state {
+            Some((pid, ..)) => self
                 .assoc
                 .iter()
                 .filter_map(|(name, _)| {
@@ -6039,21 +6056,23 @@ impl SolvePlain for Impl {
         }) {
             let mut ty = solver.solve_const(con, id)?;
 
-            if let Some((pact, _)) = &mut pact {
+            if let Some((pid, rem_consts, ..)) = &mut pact_state {
                 // a destructuring const can never satisfy a pact's `const NAME` requirement
                 let name = con
                     .left
                     .as_ident()
                     .map(|i| i.lexeme.clone())
                     .unwrap_or_else(|| con.left.to_string());
-                let mut pact_ty = pact.constants.swap_remove(&name).ok_or_else(|| {
-                    miette::Error::from(PactConstNotFound {
+                let mut pact_ty = if rem_consts.remove(&name) {
+                    solver.pacts[*pid].constants[&name].clone()
+                } else {
+                    return Err(miette::Error::from(PactConstNotFound {
                         src: solver.src(con.left.location()),
                         at: con.left.location().into(),
                         name,
-                        pact: pact.name.clone(),
-                    })
-                })?;
+                        pact: solver.pacts[*pid].name.clone(),
+                    }));
+                };
 
                 ty.fulfill_ty(&mut pact_ty, solver)
                     .map_err(|e| e.into_type_mismatch(solver, con.left.location()))?;
@@ -6121,13 +6140,12 @@ impl SolvePlain for Impl {
                 field.ty = ty.clone();
             }
 
-            if let Some((pact, pid)) = &mut pact {
+            if let Some((pid, _, rem_fns, _, self_arity)) = &mut pact_state {
                 // r[impl lina.pact.overload]
                 // the member this fn implements: by name when the name is declared once;
                 // among an overload group, the key whose operand is this fn's operand
-                let keys: Vec<String> = pact
-                    .functions
-                    .keys()
+                let keys: Vec<String> = rem_fns
+                    .iter()
                     .filter(|k| crate::pact_key_base(k) == function.name.lexeme)
                     .cloned()
                     .collect();
@@ -6143,8 +6161,8 @@ impl SolvePlain for Impl {
                         let mine = overload_operand_of(&ty).map(|o| o.normalized(solver));
                         many.iter()
                             .filter(|k| {
-                                let (h, _) = &pact.functions[*k];
-                                let inst = solver.instantiate_pact_fn(h, &target);
+                                let h = solver.pacts[*pid].functions[*k].0.clone();
+                                let inst = solver.instantiate_pact_fn(&h, &target);
                                 overload_operand_of(&inst)
                                     .map(|o| o.normalized(solver))
                                     .is_some_and(|o| {
@@ -6155,24 +6173,26 @@ impl SolvePlain for Impl {
                             .collect()
                     }
                 };
-                let mut found = None;
+                let mut found: Option<FnHeader> = None;
                 for k in &chosen {
-                    if let Some(f) = pact.functions.swap_remove(k) {
+                    if rem_fns.remove(k) {
                         if let (Some(dec), Some(&member)) = (
                             solver.node_decs.get(&item.id()).copied(),
                             solver.pact_members.get(&(*pid, k.clone())),
                         ) {
                             solver.impl_member.entry(dec).or_default().push(member);
                         }
-                        found.get_or_insert(f);
+                        if found.is_none() {
+                            found = Some(solver.pacts[*pid].functions[k].0.clone());
+                        }
                     }
                 }
-                let (pact_header, _default) = found.ok_or_else(|| {
+                let pact_header = found.ok_or_else(|| {
                     miette::Error::from(PactFunctionNotFound {
                         src: solver.src(function.name.location),
                         at: function.name.location.into(),
                         name: function.name.lexeme.clone(),
-                        pact: pact.name.clone(),
+                        pact: solver.pacts[*pid].name.clone(),
                     })
                 })?;
 
@@ -6182,7 +6202,7 @@ impl SolvePlain for Impl {
                 // `Self` is this impl's target: `other: Self` has to be exactly this adt, not
                 // just any implementer. For a higher-kinded pact (`pact Functor<_>`), `Self` is
                 // the bare type constructor (`ExprF`), which beta-reduces with `Self<A>` -> `ExprF<A>`.
-                let self_target = if pact.self_arity > 0 {
+                let self_target = if *self_arity > 0 {
                     Ty::Adt(aid, vec![])
                 } else {
                     solver.impl_target_ty().unwrap()
@@ -6210,8 +6230,8 @@ impl SolvePlain for Impl {
         solver.ribs.pop();
         result?;
 
-        if let Some((pact, pid)) = pact {
-            // anything left in the cloned pact is unimplemented, except functions carrying a
+        if let Some((pid, rem_consts, rem_fns, ..)) = pact_state {
+            // anything left in `rem_fns` is unimplemented, except functions carrying a
             // default body, which the impl may legally omit (the dispatch table was filled at
             // hoist) -- or a member a `via` impl forwards by name
             // r[impl lina.impl.via]
@@ -6221,6 +6241,7 @@ impl SolvePlain for Impl {
             // `int`, `float`, `dec` and `DataFrame` have `+`, `-` and `-x`
             // built in, so those answer `add`, `sub` and `neg` with no method
             // (and claim no method name a page's own impl might want)
+            let pact = &solver.pacts[pid];
             let builtin_ops = matches!(
                 solver.adts[aid].name.as_str(),
                 "int" | "float" | "dec" | "DataFrame"
@@ -6241,16 +6262,17 @@ impl SolvePlain for Impl {
                         || matches!(&f.ty, Ty::Fn(g) if g.parameters.len() == h.parameters.len())
                 })
             };
-            let missing: Vec<String> = pact
-                .functions
+            let missing: Vec<String> = rem_fns
                 .iter()
-                .filter(|(key, (h, default))| {
-                    default.is_none()
-                        && !solver.via_covered.contains(&(aid, pid, (*key).clone()))
-                        && !own(key, h)
-                })
-                .map(
-                    |(key, (h, _))| match overload_operand_of(&Ty::Fn(h.clone())) {
+                .filter_map(|key| {
+                    let (h, default) = &pact.functions[key];
+                    if default.is_some()
+                        || solver.via_covered.contains(&(aid, pid, key.clone()))
+                        || own(key, h)
+                    {
+                        return None;
+                    }
+                    Some(match overload_operand_of(&Ty::Fn(h.clone())) {
                         Some(o)
                             if key.contains('#')
                                 || pact.functions.keys().any(|k| {
@@ -6260,11 +6282,11 @@ impl SolvePlain for Impl {
                             format!("{}(self, _: {})", crate::pact_key_base(key), o)
                         }
                         _ => key.clone(),
-                    },
-                )
+                    })
+                })
                 .chain(
-                    pact.constants
-                        .keys()
+                    rem_consts
+                        .iter()
                         .filter(|k| !solver.via_covered.contains(&(aid, pid, (*k).clone())))
                         .cloned(),
                 )
@@ -6274,7 +6296,7 @@ impl SolvePlain for Impl {
                     src: solver.src(self.target.location()),
                     at: self.target.location().into(),
                     target: self.target.lexeme.clone(),
-                    pact: pact.name,
+                    pact: pact.name.clone(),
                     missing: missing.join(", "),
                 })?;
             }
@@ -6662,7 +6684,7 @@ impl Solve for Literal {
                         );
                         // the rewritten literal fills the slot this one fills
                         if let Some(hint) = solver.constructor_hints.get(&_id).cloned() {
-                            solver.constructor_hints.insert(rewritten.id(), hint);
+                            solver.note_constructor_hint(rewritten.id(), hint);
                         }
                         let ty = rewritten.query(solver)?;
                         solver.rewrites.insert(_id, rewritten);
@@ -8033,6 +8055,7 @@ fn pick_source_overload(
             continue;
         };
         if arg.value.fulfill_ty(operand.ty.clone(), solver).is_ok() {
+            solver.probe_commit(snap);
             return Ok((cand_dec, sig));
         }
         solver.restore_probe(snap);
@@ -8129,7 +8152,11 @@ fn pact_binary_dispatch(
                 solver.restore_probe(snap);
                 continue;
             }
-            solver.check_vis(solver.pact_members[&(pid, key.clone())], location)?;
+            if let Err(e) = solver.check_vis(solver.pact_members[&(pid, key.clone())], location) {
+                solver.restore_probe(snap);
+                return Err(e);
+            }
+            solver.probe_commit(snap);
             // the chosen pact first: runtime dispatch reads its member key first
             let mut ordered = vec![pid];
             ordered.extend(pids.iter().copied().filter(|p| *p != pid));

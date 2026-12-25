@@ -133,13 +133,27 @@ impl Subs {
         self.get(vid).and_then(|ty| ty.as_ref())
     }
 
+    #[cfg(test)]
     fn set(&mut self, vid: Vid, ty: Ty) {
+        self.set_logged(vid, ty, None);
+    }
+
+    fn set_logged(&mut self, vid: Vid, ty: Ty, log: Option<&mut Vec<ProbeEntry>>) {
         let i = vid.index();
         if i < self.base.len() {
             self.base_dirty = true;
-            self.overlay.insert(vid, Some(ty));
+            let prev = self.overlay.insert(vid, Some(ty));
+            if let Some(log) = log {
+                log.push(ProbeEntry::SubsOverlay(vid, prev));
+            }
         } else {
             let local = i - self.base.len();
+            if let Some(log) = log
+                && local < self.local.len()
+            {
+                let prev = self.local[local].clone();
+                log.push(ProbeEntry::SubsLocal(local, prev));
+            }
             if self.local.len() <= local {
                 self.local.resize_with(local + 1, || None);
             }
@@ -150,8 +164,11 @@ impl Subs {
     /// Remove the current binding and answer it owned. Base entries clone the
     /// type (the base itself stays immutable); overlay/local entries move it.
     /// Callers write a replacement on every path, as `register_sub` does.
-    fn take(&mut self, vid: Vid) -> Option<Ty> {
+    fn take_logged(&mut self, vid: Vid, log: Option<&mut Vec<ProbeEntry>>) -> Option<Ty> {
         if let Some(hit) = self.overlay.remove(&vid) {
+            if let Some(log) = log {
+                log.push(ProbeEntry::SubsOverlay(vid, Some(hit.clone())));
+            }
             self.overlay.insert(vid, None);
             return hit;
         }
@@ -159,13 +176,24 @@ impl Subs {
         if i < self.base.len() {
             let old = self.base.get(i).cloned().flatten();
             self.base_dirty = true;
+            if let Some(log) = log {
+                log.push(ProbeEntry::SubsOverlay(vid, None));
+            }
             self.overlay.insert(vid, None);
             old
         } else {
-            self.local
-                .get_mut(i - self.base.len())
+            let local = i - self.base.len();
+            let old = self
+                .local
+                .get_mut(local)
                 .map(std::mem::take)
-                .flatten()
+                .flatten();
+            if let Some(log) = log
+                && local < self.local.len()
+            {
+                log.push(ProbeEntry::SubsLocal(local, old.clone()));
+            }
+            old
         }
     }
 
@@ -200,17 +228,28 @@ impl Subs {
     }
 }
 
-/// Snapshot of mutable inference state saved before a speculative overload probe.
+/// Reversible log entry recorded only while inside a speculative overload probe.
+#[derive(Clone)]
+pub(crate) enum ProbeEntry {
+    SubsOverlay(Vid, Option<Option<Ty>>),
+    SubsLocal(usize, Option<Ty>),
+    IntAsFloat(NodeId),
+    Widened(NodeId),
+    DecLiteral(NodeId),
+    RecordHint(NodeId, Option<Ty>),
+    ConstructorHint(NodeId, Option<Ty>),
+    LenCheck(NodeId, Option<Vec<Option<usize>>>),
+}
+
+/// Snapshot cursor saved before a speculative overload probe.
+/// Rolling back replays only the mutations performed inside the probe instead
+/// of cloning `subs` and hint tables.
 pub(crate) struct ProbeSnapshot {
-    subs: Subs,
+    subs_local_len: usize,
+    subs_base_dirty: bool,
     bound_obligations_len: usize,
     assoc_pending_len: usize,
-    int_as_float: FxHashSet<NodeId>,
-    widened: FxHashSet<NodeId>,
-    dec_literals: FxHashSet<NodeId>,
-    record_hints: FxHashMap<NodeId, Ty>,
-    constructor_hints: FxHashMap<NodeId, Ty>,
-    len_checks: FxIndexMap<NodeId, Vec<Option<usize>>>,
+    log_len: usize,
 }
 
 /// Resource contract a user function declared with `@consumes` /
@@ -378,6 +417,8 @@ pub struct Solver {
     pub dec_aliases: FxHashMap<DecId, Vec<String>>,
     /// Weak `@alias` use sites recorded during solving (empty for `@glyph` calls).
     pub alias_uses: Vec<AliasUse>,
+    pub(crate) probe_depth: usize,
+    pub(crate) probe_log: Vec<ProbeEntry>,
     pub(crate) closure_captures: FxIndexMap<NodeId, FxIndexSet<DecId>>,
     /// Closures the generator desugar builds (`__generator(|__generator_type| body)`):
     /// one call runs the whole body and the body that built it never reads its
@@ -1032,6 +1073,8 @@ impl Solver {
             dec_glyphs: FxHashMap::default(),
             dec_aliases: FxHashMap::default(),
             alias_uses: Vec::new(),
+            probe_depth: 0,
+            probe_log: Vec::new(),
         };
         // root frame: [Import, Module, Script] -- see `Ribs::default` for why
         // the import rib sits beneath the module rib.
@@ -1439,6 +1482,33 @@ impl Solver {
             Ok(())
         };
 
+        let run_once = |solver: &mut Self,
+                        phase: fn(&mut Self, &Ast) -> Result<()>,
+                        saved_ribs: &mut FxHashMap<String, Rib>|
+         -> Result<()> {
+            let Some(&first) = asts.first() else {
+                return Ok(());
+            };
+            let module = module_names[0].as_ref();
+            if let Some(name) = module {
+                let rib = saved_ribs
+                    .remove(name)
+                    .unwrap_or_else(|| Rib::new(RibKind::Module(module_adts[name])));
+                solver.ribs.push_import();
+                solver.ribs.push_rib(rib);
+                solver.ribs.push_script();
+            }
+            let r = phase(solver, first);
+            if let Some(name) = module {
+                solver.ribs.pop_script();
+                let rib = solver.ribs.pop_module();
+                solver.ribs.pop_import();
+                solver.sync_module_adt(module_adts[name], &rib);
+                saved_ribs.insert(name.clone(), rib);
+            }
+            r
+        };
+
         run_phase(self, Self::hoist_types, &mut saved_ribs)?;
         lap("hoist_types");
         run_phase(self, Self::hoist_pacts, &mut saved_ribs)?;
@@ -1449,11 +1519,11 @@ impl Solver {
         lap("hoist_constants");
         run_phase(self, Self::hoist_callables, &mut saved_ribs)?;
         lap("hoist_callables");
-        run_phase(self, Self::resolve_pending_bounds, &mut saved_ribs)?;
+        run_once(self, Self::resolve_pending_bounds, &mut saved_ribs)?;
         lap("resolve_pending_bounds");
         // `pact A: B` bounds and `impl X for T via Y` forwards -- every pact is
         // declared, every impl registered
-        run_phase(self, Self::resolve_pending_impls, &mut saved_ribs)?;
+        run_once(self, Self::resolve_pending_impls, &mut saved_ribs)?;
         lap("resolve_pending_impls");
         self.check_subscript_names()?;
 
@@ -1484,7 +1554,7 @@ impl Solver {
 
         // the consts are as solved as they get before bodies: the parameter defaults that
         // waited on one reduce now
-        run_phase(self, Self::resolve_pending_defaults, &mut saved_ribs)?;
+        run_once(self, Self::resolve_pending_defaults, &mut saved_ribs)?;
         lap("resolve_pending_defaults");
 
         run_phase(self, Self::solve_types, &mut saved_ribs)?;
@@ -1525,12 +1595,15 @@ impl Solver {
         // Materialize transitively reachable deferred stdlib bodies before
         // deferred consts and post-body checkers run.
         let owned_post_asts: Vec<Ast>;
+        let filtered_post_asts: Vec<Option<Ast>>;
         let post_asts: Vec<&Ast> = if let Some(prep) = self.lazy_prepare.as_ref() {
-            let owned: Vec<Ast> = asts.iter().map(|a| (*a).clone()).collect();
-            owned_post_asts =
-                crate::lazy_std::filter_eager_asts(&owned, &prep.index.item_ids);
+            filtered_post_asts =
+                crate::lazy_std::filter_eager_asts(&asts, &prep.index.item_ids);
             lap("filter_eager_asts");
-            owned_post_asts.iter().collect()
+            asts.iter()
+                .zip(filtered_post_asts.iter())
+                .map(|(orig, filt)| filt.as_ref().unwrap_or(*orig))
+                .collect()
         } else if !self.in_prelude && !self.lazy_std.is_empty() {
             owned_post_asts = self.materialize_lazy_std(&asts)?;
             lap("lazy_std_materialize");
@@ -1766,27 +1839,28 @@ impl Solver {
                 prep.cur_file_id = file_id;
                 prep.cur_ast_idx = ast_idx;
                 prep.cur_prelude = prelude;
-                prep.index.file_ribs.insert(file_id, self.ribs.clone());
+                let mut r = Ok(());
                 for (i, stmt) in ast.stmts().iter().enumerate() {
                     if let Some(p) = self.lazy_prepare.as_mut() {
                         p.cur_stmt_idx = i;
                     }
-                    self.visit_stmt(stmt)?;
-                    if matches!(
-                        stmt.kind(),
-                        StmtKind::Item(it) if matches!(it.kind(), ItemKind::Use(_))
-                    ) && let Some(p) = self.lazy_prepare.as_mut()
-                    {
-                        p.index.file_ribs.insert(file_id, self.ribs.clone());
+                    if let Err(e) = self.visit_stmt(stmt) {
+                        r = Err(e);
+                        break;
                     }
                 }
                 if let Some(p) = self.lazy_prepare.as_mut() {
+                    p.index.file_ribs.insert(file_id, self.ribs.clone());
                     p.cur_file_id = FileId::MAX;
                 }
-                return Ok(());
+                return r;
             }
             prep.cur_file_id = FileId::MAX;
         }
+        self.solve_bodies_inner(ast)
+    }
+
+    fn solve_bodies_inner(&mut self, ast: &Ast) -> Result<()> {
         // A partially checked solver must never enter the codegen checkpoint.
         if self.checked_bodies.is_some() {
             return ast.stmts().iter().try_for_each(|v| self.visit_stmt(v));
@@ -2723,9 +2797,9 @@ impl Solver {
         let initial = self
             .instantiate_native(&sig, None)
             .expect("free fn has no recv");
-        let ident = Ident::synthetic(name);
-        let dec_id = self.dec_id(
-            &ident,
+        let dec_id = self.dec_id_unnoted(
+            name.clone(),
+            Location::default(),
             initial,
             DecKind::Item {
                 defaults: vec![],
@@ -2734,7 +2808,7 @@ impl Solver {
             },
             Vis::Public,
         );
-        self.ribs.module_mut().insert(ident, dec_id);
+        self.ribs.module_mut().insert(Ident::synthetic(name), dec_id);
         self.dec_to_native.insert(
             dec_id,
             NativeBinding {
@@ -3099,8 +3173,13 @@ impl Solver {
                 adt.flags |= AdtFlags::IS_MODULE;
                 let id = self.push_adt(adt);
                 if let Some(parent_adt) = &parent {
-                    let seg_ident = Ident::synthetic(segment.clone());
-                    let dec = self.dec_id(&seg_ident, Ty::adt(id), DecKind::Adt(id), Vis::Public);
+                    let dec = self.dec_id_unnoted(
+                        segment.clone(),
+                        Location::default(),
+                        Ty::adt(id),
+                        DecKind::Adt(id),
+                        Vis::Public,
+                    );
                     self.adts[parent_adt].as_struct_mut().insert(
                         segment.clone(),
                         Field {
@@ -3178,9 +3257,9 @@ impl Solver {
                 let layout_pushed = self.push_adt(layout_adt);
                 debug_assert_eq!(layout_pushed, v.layout_id);
 
-                let variant_ident = Ident::synthetic(qualified);
-                let dec = self.dec_id(
-                    &variant_ident,
+                let dec = self.dec_id_unnoted(
+                    qualified,
+                    Location::default(),
                     Ty::adt(api_adt.adt_id),
                     DecKind::Variant {
                         parent: api_adt.adt_id,
@@ -3197,7 +3276,13 @@ impl Solver {
         if api_adt.module.is_empty() {
             let ident = Ident::synthetic(api_adt.name.clone());
             let ty = Ty::adt(api_adt.adt_id);
-            let dec_id = self.dec_id(&ident, ty, DecKind::Adt(api_adt.adt_id), Vis::Public);
+            let dec_id = self.dec_id_unnoted(
+                api_adt.name.clone(),
+                Location::default(),
+                ty,
+                DecKind::Adt(api_adt.adt_id),
+                Vis::Public,
+            );
             self.ribs.module_mut().insert(ident, dec_id);
             self.library.insert(api_adt.name.clone(), api_adt.adt_id);
         }
@@ -3216,8 +3301,13 @@ impl Solver {
             ApiVariantFields::Named(named) => {
                 let mut fields_map = FxIndexMap::default();
                 for (name, ty, _dim) in named {
-                    let ident = Ident::synthetic(name.clone());
-                    let dec = self.dec_id(&ident, ty.clone(), DecKind::Local, Vis::Public);
+                    let dec = self.dec_id_unnoted(
+                        name.clone(),
+                        Location::default(),
+                        ty.clone(),
+                        DecKind::Local,
+                        Vis::Public,
+                    );
                     fields_map.insert(
                         name.clone(),
                         Field::new(ty.clone(), Location::default(), dec),
@@ -3240,9 +3330,9 @@ impl Solver {
                 continue;
             }
             let leaf = self.ensure_module_path(&adt.module);
-            let ident = Ident::synthetic(adt.name.clone());
-            let dec = self.dec_id(
-                &ident,
+            let dec = self.dec_id_unnoted(
+                adt.name.clone(),
+                Location::default(),
                 Ty::adt(adt.adt_id),
                 DecKind::Adt(adt.adt_id),
                 Vis::Public,
@@ -3257,6 +3347,7 @@ impl Solver {
                 },
             );
         }
+        let mut last_mod: Option<(&[String], AdtId)> = None;
         for (id, entry) in lib.natives() {
             match entry {
                 // top-level native fn
@@ -3278,7 +3369,14 @@ impl Solver {
                 }
                 // module-nested native fn
                 ApiEntry::Function(f) => {
-                    let leaf = self.ensure_module_path(&f.module);
+                    let leaf = match last_mod {
+                        Some((prev, cached)) if prev == f.module.as_slice() => cached,
+                        _ => {
+                            let id = self.ensure_module_path(&f.module);
+                            last_mod = Some((f.module.as_slice(), id));
+                            id
+                        }
+                    };
                     let sig = NativeFnSig {
                         params: f.parameters.clone(),
                         param_dims: f.param_dims.clone(),
@@ -3291,10 +3389,10 @@ impl Solver {
                         must_use: f.must_use,
                         ctor: None,
                     };
-                    let ident = Ident::synthetic(f.name.clone());
                     let ty = self.instantiate_native(&sig, None).expect("no recv");
-                    let dec_id = self.dec_id(
-                        &ident,
+                    let dec_id = self.dec_id_unnoted(
+                        f.name.clone(),
+                        Location::default(),
                         ty.clone(),
                         DecKind::Item {
                             defaults: vec![],
@@ -3348,10 +3446,10 @@ impl Solver {
                         must_use: m.must_use,
                         ctor: m.ctor.clone(),
                     };
-                    let ident = Ident::synthetic(m.name.clone());
                     let ty = self.instantiate_native(&sig, None).expect("no recv check");
-                    let dec_id = self.dec_id(
-                        &ident,
+                    let dec_id = self.dec_id_unnoted(
+                        m.name.clone(),
+                        Location::default(),
                         ty.clone(),
                         DecKind::Item {
                             defaults: vec![],
@@ -3400,9 +3498,9 @@ impl Solver {
                         RawLiteral::Float(f) => Literal::Float(*f),
                         RawLiteral::Str(s) => Literal::String(s.clone()),
                     };
-                    let ident = Ident::synthetic(c.name.clone());
-                    let dec_id = self.dec_id(
-                        &ident,
+                    let dec_id = self.dec_id_unnoted(
+                        c.name.clone(),
+                        Location::default(),
                         c.ty.clone(),
                         DecKind::Constant(Some(lit)),
                         Vis::Public,
@@ -3431,9 +3529,18 @@ impl Solver {
                     // empty module = prelude: bind the name directly, same as a top-level
                     // native fn (ensure_module_path has no leaf for an empty path)
                     } else if c.module.is_empty() {
-                        self.ribs.module_mut().insert(ident, dec_id);
+                        self.ribs
+                            .module_mut()
+                            .insert(Ident::synthetic(c.name.clone()), dec_id);
                     } else {
-                        let leaf = self.ensure_module_path(&c.module);
+                        let leaf = match last_mod {
+                            Some((prev, cached)) if prev == c.module.as_slice() => cached,
+                            _ => {
+                                let id = self.ensure_module_path(&c.module);
+                                last_mod = Some((c.module.as_slice(), id));
+                                id
+                            }
+                        };
                         self.adts[leaf].as_struct_mut().insert(
                             c.name.clone(),
                             Field {
@@ -3471,11 +3578,13 @@ impl Solver {
             return Ok(());
         }
 
-        let ty = if let Some(mut previous_ty) = self.subs.take(vid) {
+        let take_log = (self.probe_depth > 0).then_some(&mut self.probe_log);
+        let ty = if let Some(mut previous_ty) = self.subs.take_logged(vid, take_log) {
             if let Err(e) =
                 Unification::unify(&mut ty, &mut previous_ty, self).and_then(|v| v.commit(self))
             {
-                self.subs.set(vid, previous_ty);
+                let set_log = (self.probe_depth > 0).then_some(&mut self.probe_log);
+                self.subs.set_logged(vid, previous_ty, set_log);
                 return Err(e);
             }
             // `ty` and `previous_ty` now denote the same type under the substitutions just
@@ -3498,7 +3607,8 @@ impl Solver {
 
         #[cfg(feature = "logging")]
         println!("{}", crate::utils::Printer::substitution(&vid, &ty));
-        self.subs.set(vid, ty);
+        let set_log = (self.probe_depth > 0).then_some(&mut self.probe_log);
+        self.subs.set_logged(vid, ty, set_log);
         Ok(())
     }
 }
@@ -3640,27 +3750,54 @@ impl Solver {
     }
 
     pub(crate) fn dec_id(&mut self, ident: &Ident, ty: Ty, kind: DecKind, vis: Vis) -> DecId {
+        let (dec, vid) = self.push_dec(ident.lexeme.clone(), ident.location, ty, kind, vis);
+        self.note(ident, Ty::Vid(vid), Some(dec));
+        dec
+    }
+
+    /// Mint a `DecId` without inserting a throwaway synthetic `NodeId` into
+    /// `node_decs` / `node_to_vid` (used by `install_library` where no AST node
+    /// ever references the synthetic ident's `NodeId`).
+    pub(crate) fn dec_id_unnoted(
+        &mut self,
+        name: String,
+        location: Location,
+        ty: Ty,
+        kind: DecKind,
+        vis: Vis,
+    ) -> DecId {
+        self.push_dec(name, location, ty, kind, vis).0
+    }
+
+    fn push_dec(
+        &mut self,
+        name: String,
+        location: Location,
+        ty: Ty,
+        kind: DecKind,
+        vis: Vis,
+    ) -> (DecId, Vid) {
         // the binding's type is just a handle into `subs`. if we were handed a bare vid, that's
         // already the handle; otherwise mint one and point it at the type.
         let vid = match ty {
             Ty::Vid(v) => v,
             ty => {
                 let v = self.vid();
-                self.subs.set(v, ty);
+                let set_log = (self.probe_depth > 0).then_some(&mut self.probe_log);
+                self.subs.set_logged(v, ty, set_log);
                 v
             }
         };
         let module = self.ribs.current_module();
         let dec = self.decs.push(Dec {
-            name: ident.lexeme.clone(),
-            location: ident.location,
+            name,
+            location,
             kind,
             vid,
             vis,
             module,
         });
-        self.note(ident, Ty::Vid(vid), Some(dec));
-        dec
+        (dec, vid)
     }
 
     /// `kWh` where nothing binds it: the quantity `1kWh`, as a synthetic `Constant` dec —
@@ -4593,34 +4730,117 @@ impl Solver {
 
     /// Snapshot the mutable inference state that a speculative overload probe may touch,
     /// so a failed candidate leaves zero side effects on `subs`, hints, or obligations.
-    pub(crate) fn probe_snapshot(&self) -> ProbeSnapshot {
+    pub(crate) fn probe_snapshot(&mut self) -> ProbeSnapshot {
+        self.probe_depth += 1;
         ProbeSnapshot {
-            subs: self.subs.clone(),
+            subs_local_len: self.subs.local.len(),
+            subs_base_dirty: self.subs.base_dirty,
             bound_obligations_len: self.bound_obligations.len(),
             assoc_pending_len: self.assoc_pending.len(),
-            int_as_float: self.int_as_float.clone(),
-            widened: self.widened.clone(),
-            dec_literals: self.dec_literals.clone(),
-            record_hints: self.record_hints.clone(),
-            constructor_hints: self.constructor_hints.clone(),
-            len_checks: self.len_checks.clone(),
+            log_len: self.probe_log.len(),
+        }
+    }
+
+    pub(crate) fn probe_commit(&mut self, _snap: ProbeSnapshot) {
+        self.probe_depth = self.probe_depth.saturating_sub(1);
+        if self.probe_depth == 0 {
+            self.probe_log.clear();
         }
     }
 
     pub(crate) fn restore_probe(&mut self, snap: ProbeSnapshot) {
-        self.subs = snap.subs;
+        for entry in self.probe_log.drain(snap.log_len..).rev() {
+            match entry {
+                ProbeEntry::SubsOverlay(vid, Some(prev)) => {
+                    self.subs.overlay.insert(vid, prev);
+                }
+                ProbeEntry::SubsOverlay(vid, None) => {
+                    self.subs.overlay.remove(&vid);
+                }
+                ProbeEntry::SubsLocal(idx, prev) => {
+                    if idx < self.subs.local.len() {
+                        self.subs.local[idx] = prev;
+                    }
+                }
+                ProbeEntry::IntAsFloat(id) => {
+                    self.int_as_float.remove(&id);
+                }
+                ProbeEntry::Widened(id) => {
+                    self.widened.remove(&id);
+                    self.rewrites.shift_remove(&id);
+                }
+                ProbeEntry::DecLiteral(id) => {
+                    self.dec_literals.remove(&id);
+                }
+                ProbeEntry::RecordHint(id, Some(prev)) => {
+                    self.record_hints.insert(id, prev);
+                }
+                ProbeEntry::RecordHint(id, None) => {
+                    self.record_hints.remove(&id);
+                }
+                ProbeEntry::ConstructorHint(id, Some(prev)) => {
+                    self.constructor_hints.insert(id, prev);
+                }
+                ProbeEntry::ConstructorHint(id, None) => {
+                    self.constructor_hints.remove(&id);
+                }
+                ProbeEntry::LenCheck(id, Some(prev)) => {
+                    self.len_checks.insert(id, prev);
+                }
+                ProbeEntry::LenCheck(id, None) => {
+                    self.len_checks.shift_remove(&id);
+                }
+            }
+        }
+        self.subs.local.truncate(snap.subs_local_len);
+        self.subs.base_dirty = snap.subs_base_dirty;
         self.bound_obligations.truncate(snap.bound_obligations_len);
         self.assoc_pending.truncate(snap.assoc_pending_len);
-        self.int_as_float = snap.int_as_float;
-        // a widening the failed probe made takes its rewrite with it
-        for id in self.widened.difference(&snap.widened).copied().collect::<Vec<_>>() {
-            self.rewrites.shift_remove(&id);
+        self.probe_depth = self.probe_depth.saturating_sub(1);
+        if self.probe_depth == 0 {
+            self.probe_log.clear();
         }
-        self.widened = snap.widened;
-        self.dec_literals = snap.dec_literals;
-        self.record_hints = snap.record_hints;
-        self.constructor_hints = snap.constructor_hints;
-        self.len_checks = snap.len_checks;
+    }
+
+    pub(crate) fn note_int_as_float(&mut self, id: NodeId) -> bool {
+        let inserted = self.int_as_float.insert(id);
+        if inserted && self.probe_depth > 0 {
+            self.probe_log.push(ProbeEntry::IntAsFloat(id));
+        }
+        inserted
+    }
+
+    pub(crate) fn note_widened(&mut self, id: NodeId) {
+        if self.widened.insert(id) && self.probe_depth > 0 {
+            self.probe_log.push(ProbeEntry::Widened(id));
+        }
+    }
+
+    pub(crate) fn note_dec_literal(&mut self, id: NodeId) {
+        if self.dec_literals.insert(id) && self.probe_depth > 0 {
+            self.probe_log.push(ProbeEntry::DecLiteral(id));
+        }
+    }
+
+    pub(crate) fn note_record_hint(&mut self, id: NodeId, ty: Ty) {
+        let prev = self.record_hints.insert(id, ty);
+        if self.probe_depth > 0 {
+            self.probe_log.push(ProbeEntry::RecordHint(id, prev));
+        }
+    }
+
+    pub(crate) fn note_constructor_hint(&mut self, id: NodeId, ty: Ty) {
+        let prev = self.constructor_hints.insert(id, ty);
+        if self.probe_depth > 0 {
+            self.probe_log.push(ProbeEntry::ConstructorHint(id, prev));
+        }
+    }
+
+    pub(crate) fn note_len_check(&mut self, id: NodeId, want: Vec<Option<usize>>) {
+        let prev = self.len_checks.insert(id, want);
+        if self.probe_depth > 0 {
+            self.probe_log.push(ProbeEntry::LenCheck(id, prev));
+        }
     }
 
     /// `impl Iter for [T]`: the shape's own params join the innermost
@@ -5295,10 +5515,10 @@ impl Solver {
                     ExprKind::Access(Access::DoubleColon { .. })
                 ) =>
             {
-                self.constructor_hints.insert(expr.id(), ty.clone());
+                self.note_constructor_hint(expr.id(), ty.clone());
             }
             ExprKind::Access(Access::DoubleColon { .. }) => {
-                self.constructor_hints.insert(expr.id(), ty.clone());
+                self.note_constructor_hint(expr.id(), ty.clone());
             }
             // `E::V { .. }` in a slot that names only variant records is that
             // record. A slot that admits the whole enum keeps the enum type,
@@ -5310,7 +5530,7 @@ impl Solver {
                     ExprKind::Access(Access::DoubleColon { .. })
                 ) && self.slot_is_variant_only(ty) =>
             {
-                self.constructor_hints.insert(expr.id(), ty.clone());
+                self.note_constructor_hint(expr.id(), ty.clone());
             }
             ExprKind::Grouping(grouping) => self.hint_constructor(&grouping.inner, ty),
             // The value a block, a branch or an arm hands back fills the same
@@ -6507,7 +6727,7 @@ impl Solver {
         );
         call.query(self)?;
         self.rewrites.insert(expr.id(), call);
-        self.widened.insert(expr.id());
+        self.note_widened(expr.id());
         Ok(())
     }
 
@@ -6518,7 +6738,7 @@ impl Solver {
         match expr.kind() {
             ExprKind::Literal(Literal::Int(n)) => {
                 // past 2^53 a float cannot hold every whole number: say so
-                if n.unsigned_abs() > 1u64 << 53 && self.int_as_float.insert(expr.id()) {
+                if n.unsigned_abs() > 1u64 << 53 && self.note_int_as_float(expr.id()) {
                     self.warnings.push(std::rc::Rc::new(
                         crate::errors::LossyFloatLiteral {
                             src: self.src(expr.location()),
@@ -6528,17 +6748,17 @@ impl Solver {
                         .into(),
                     ));
                 }
-                self.int_as_float.insert(expr.id());
+                self.note_int_as_float(expr.id());
             }
             ExprKind::Unary(u)
                 if matches!(u.op, parse::UnaryOp::Negative | parse::UnaryOp::Positive)
                     && is_int_literal(&u.right) =>
             {
-                self.int_as_float.insert(expr.id());
+                self.note_int_as_float(expr.id());
                 self.float_literal(&u.right);
             }
             ExprKind::Grouping(g) if is_int_literal(&g.inner) => {
-                self.int_as_float.insert(expr.id());
+                self.note_int_as_float(expr.id());
                 self.float_literal(&g.inner);
             }
             _ => {}
@@ -6563,7 +6783,7 @@ impl Solver {
     pub(crate) fn dec_literal(&mut self, expr: &Expr) {
         match expr.kind() {
             ExprKind::Literal(Literal::Int(_) | Literal::Float(_)) => {
-                self.dec_literals.insert(expr.id());
+                self.note_dec_literal(expr.id());
                 let loc = expr.location();
                 if let Some(src) = self.sources.get(&loc.file_id) {
                     let (a, n) = (loc.span.start(), loc.span.len());

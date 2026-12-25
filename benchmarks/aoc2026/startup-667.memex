@@ -1,0 +1,183 @@
+= Standalone solver, hoist, lazy-std, and install startup optimizations (#667)
+
+This branch (`haydenflinner/lina-start-667`, branched from `20c70da`)
+reduces fresh-process Lina startup cost across `solve`, `hoist`,
+`lazy_std`, `resolutions`, `octagon`, `vm::api`, and unit-returning
+stdlib declarations — with zero edits to `crates/parse/*` or
+`crates/library/build.rs` (owned by `#668`) and zero DSA edits.
+
+== What changed
+
+1. *Undo-log speculative overload probing* (`crates/solve/src/solver.rs`,
+   `crates/solve/src/traits/solve.rs`, `crates/solve/src/lens.rs`):
+   Replaced full clones of `subs`, `int_as_float`, `widened`,
+   `dec_literals`, `record_hints`, `constructor_hints`, and `len_checks`
+   in `probe_snapshot()` / `restore_probe()` with a reversible `ProbeEntry`
+   undo log active only while `probe_depth > 0` (`probe_commit` clears the
+   log when returning to depth 0). Eliminated the `4.74 ms`
+   `pact AbelianGroup` stall (`>50x` faster) and cut `solve_bodies` in
+   half.
+2. *Avoid cloning `Pact` default ASTs during `Impl::solve`*
+   (`crates/solve/src/traits/solve.rs`): Tracked remaining uncovered member
+   names (`rem_consts`, `rem_fns`) instead of cloning `solver.pacts[pid]`
+   (including every default method body AST) for every `impl` block.
+3. *Explicit `-> ()` on unit-returning stdlib functions*
+   (`crates/library/src/ecs.lina`, `crates/library/src/meta.lina`,
+   `crates/library/src/group.lina`): Added `-> ()` to 11 unit-returning
+   functions (`despawn`, `put_res`, `put`, `put_bundle`, `commit`;
+   `lint_layer`, `lint_effects`, `lint_spec`, `lint_js`; `put`, `put_all`)
+   so `lazy_std` defers them until reached.
+4. *Lazy `Octagon` matrix allocation* (`crates/solve/src/octagon.rs`):
+   Deferred the `48 × 48` (`~36.8 KB`) `Vec<Option<i64>>` matrix allocation
+   until the first `tighten()` call, short-circuiting `close`, `is_unsat`,
+   `interval`, and `proves_diff_le` when empty.
+5. *Unnoted synthetic library declarations* (`crates/solve/src/solver.rs`):
+   Added `dec_id_unnoted` for throwaway `Ident::synthetic` registrations in
+   `install_library`, `declare_native_fn`, `ensure_module_path`,
+   `install_user_adt`, and `build_variant`, avoiding dead entries in
+   `node_to_vid` / `node_decs` and useless `Vid` allocations that
+   `freeze_checkpoint` later normalized. Added a one-entry `last_mod`
+   cache for consecutive module-nested natives in `install_library`.
+6. *Unified `FxHashMap` native metadata index* (`crates/vm/src/api.rs`):
+   Merged seven `std::collections::HashMap` (`SipHash`) `LazyLock`
+   inventory registries into a single `FxHashMap<&'static str, NativeInfo>`
+   with one lookup per native and a 256-byte stack buffer for stripped
+   `head::last` retries.
+7. *Hoist / lazy-std / grades / resolutions linear-time cleanups*:
+   - `crates/solve/src/resolutions.rs`: Pre-indexed `pact_impls_by_adt`,
+     `inst_alias_by_adt`, and `module_by_adt` once instead of scanning per
+     ADT; merged 11 separate `solver.decs` scans for well-known native IDs
+     into a single pass.
+   - `crates/solve/src/grades.rs`: Built `dec_by_site` and `pact_members`
+     once before `for ast in asts` instead of rebuilding them per AST.
+   - `crates/solve/src/lazy_std.rs`: Inverted `finalize_lazy_std_index`
+     `pact_methods` construction by member name; passed `&[&Ast]` directly
+     to `filter_eager_asts` returning `Vec<Option<Ast>>` to skip cloning
+     unchanged ASTs and all-deferred `impl` blocks.
+   - `crates/solve/src/solver.rs`: Ran `resolve_pending_bounds`,
+     `resolve_pending_impls`, and `resolve_pending_defaults` once via
+     `run_once` instead of repeating over every AST; snapshotted
+     `file_ribs` once at the end of each lazy file instead of after every
+     `use`.
+   - `crates/solve/src/traits/hoist.rs`: Skipped `provided`/`omitted`
+     allocations in `Impl::hoist` when a pact has no default methods.
+   - `crates/cli/src/build.rs`: Added `CLI unpack_stmts` lap under
+     `LINA_SOLVE_TIMING=1` (zero cost when unset).
+
+== Reproduction
+
+Run under `/tmp/lina-658-660-timing.lock` and `tools/build-lock` using the
+shared `#668` harness and verified Julia 1.13.5 in `/tmp/lina-julia-668`:
+
+```sh
+env CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 \
+  cargo build --release --locked --offline -j2 --no-default-features -p lina-cli
+
+lockf -k -w /tmp/lina-658-660-timing.lock \
+  python3 -B ~/orca/workspaces/lina/perf-662/benchmarks/aoc2026/startup_bench_668.py \
+    --lina ./target/release/lina \
+    --julia /tmp/lina-julia-668/julia-1.13.5/bin/julia \
+    --julia-depot /tmp/lina-julia-668/depot \
+    --rounds 12 --mode both --label standalone-667 \
+    --out-first benchmarks/aoc2026/m3-max-startup-667-standalone-first.jsonl \
+    --out-warm benchmarks/aoc2026/m3-max-startup-667-standalone-warm.jsonl
+```
+
+(The harness logs `git_rev` from `perf-662`; the tested standalone binary
+is `target/release/lina`, `32,898,112` bytes,
+`sha256: f268a130abfee0f2be88e3ea6f1089217f78612746a160b896654b1c66c504d7`,
+baseline `20c70da` binary `32,320,208` bytes,
+`sha256: ea0ae56d8d03ac56969e7d082dd249565d80473b52b0227eb16bb7bf14bb5fcf`.)
+
+== Measured results (Apple M3 Max, 12 rotated rounds)
+
+Raw JSONL records:
+- `benchmarks/aoc2026/m3-max-startup-667-baseline-warm.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-667-standalone-first.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-667-standalone-warm.jsonl`
+
+```data
+startup_667_warm_ms
+workload,runtime,wall_median_ms,wall_min_ms,wall_max_ms,cpu_median_ms,user_median_ms,sys_median_ms
+print1,baseline_20c70da,40.152,39.019,42.200,37.907,33.846,4.045
+print1,standalone_667,29.718,28.677,31.221,27.405,23.675,3.667
+print1,cpython_3_15_2,22.148,20.575,23.399,19.529,13.995,5.451
+print1,julia_1_13_5,128.098,116.213,162.471,400.721,260.486,139.040
+day02,baseline_20c70da,40.384,39.871,41.169,38.272,34.252,3.970
+day02,standalone_667,30.623,29.970,31.606,28.483,24.655,3.745
+day02,cpython_3_15_2,22.344,21.556,23.843,19.703,14.094,5.666
+day02,julia_1_13_5,150.982,133.309,279.187,636.638,396.675,244.158
+```
+
+Note on loadavg: baseline ran at `loadavg` 23.44 -> 21.72 (CPython 21.26 ms /
+21.45 ms); standalone-667 ran at `loadavg` 27.36 -> 25.48 -> 26.81 (CPython
+22.15 ms / 22.34 ms). On `standalone-667` first-ever execution of the newly
+linked binary:
+- `print1`: Lina `846.496 ms` wall / `36.506 ms` CPU (`23.300 ms` user,
+  `13.206 ms` sys — macOS Gatekeeper/signature validation on first exec),
+  Python `22.213 ms` wall / `19.393 ms` CPU, Julia `266.762 ms` wall /
+  `470.219 ms` CPU.
+- `day02`: Lina `29.915 ms` wall / `28.179 ms` CPU, Python `20.865 ms` wall /
+  `18.559 ms` CPU, Julia `137.505 ms` wall / `549.878 ms` CPU.
+
+== Phase breakdown (`LINA_SOLVE_TIMING=1 LINA_COMPILE_TIMING=1`, `run02.lina`)
+
+```data
+startup_667_phases_ms
+phase,baseline_20c70da_ms,standalone_667_ms
+vm_install_library,1.62,1.16
+shadows,0.41,0.40
+parse_shipped,6.71,6.10
+solver_install_library,1.22,0.71
+hoist_types,0.84,0.75
+hoist_callables,2.76,2.65
+settle_type_members,0.59,0.57
+solve_types,0.55,0.57
+solve_bodies,6.14,1.82
+filter_eager_asts,1.42,0.22
+dims,0.45,0.16
+grades,1.19,0.63
+exact_grades,0.30,0.10
+octagon,0.31,0.02
+zip_check,0.32,0.02
+solve_all_shipped,16.15,8.16
+finalize_lazy_std_index,0.23,0.07
+freeze_checkpoint,0.74,0.55
+clone_solver,0.35,0.24
+load_files_total,28.98,18.12
+unpack_stmts,,0.58
+resolutions_adts,2.06,0.53
+resolutions_owners_natives,0.24,0.24
+resolutions_dec_tys,0.27,0.28
+resolutions_resolved_decs,0.27,0.25
+```
+
+== Verification
+
+- `lina-solve --lib`: 1,178 passed, 0 failed.
+- `lina-library --test built_decls_parity`: 3 passed, 0 failed.
+- `lina-library --test it -- log reflect prepared std_fs ecs incremental`:
+  94 passed, 0 failed.
+- `benchmarks/aoc2026/verify.lina`: passed (`examples.lina`,
+  `examples-04-06.lina`, `examples-07-09.lina`, `examples-10-12.lina` at
+  168,769,426 ops).
+- Differential CLI parity across `built` (default), `lazy`
+  (`LINA_BUILT_DECLS=0`), and `eager` (`LINA_LAZY_STD=0`): exact match on
+  `print1`, `day02` (`16\n25\n`), user shadowing (`fn put`, `struct PosNeg`),
+  ECS, `meta::lint`, `group::tally::put_all`, `sig!` reflection, type
+  errors, and `--json check` diagnostics.
+
+== Remaining gaps (before merging `#668`)
+
+Standalone `#667` beats Julia 1.13.5 by *4.3–4.9× wall* and *14.6–22.4× CPU*,
+and cuts the gap to CPython 3.15.2 from *+18.9 ms* down to *+7.57 ms*
+(`print1`) and *+8.28 ms* (`day02`). Main remaining startup costs:
+
+1. `shadows` + `parse_shipped` (*6.50 ms* — targeted by `#668` `15b2f50`).
+2. `hoist_callables` (*2.65 ms*), `hoist_types` (*0.75 ms*),
+   `settle_type_members` (*0.57 ms*), and `solve_types` (*0.57 ms*).
+3. `vm_install_library` (*1.16 ms*) + `solver_install_library` (*0.71 ms*).
+4. `solve_bodies` (*1.82 ms*, remaining: `pact Iter` default bodies,
+   `<builtin>`, `<std::group>`).
+5. `CLI unpack_stmts` (*0.58 ms*) + `RESOLUTIONS` (*1.30 ms*) +
+   `OPT`/`CODEGEN` (*~1.3 ms*).

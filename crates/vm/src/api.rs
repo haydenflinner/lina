@@ -174,84 +174,80 @@ pub struct Api<'a, 'gc> {
 }
 
 /// The inventory registries are static once the binary links, but each
-/// install asked them four linear questions per registered fn -- an
-/// O(n²) scan over every `#[lina]` submission, repeated on every Vm
-/// spawn (a fuzz sweep spawns thousands). Index each registry once per
-/// process instead.
-static META_BY_PATH: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, &'static NativeMeta>,
-> = std::sync::LazyLock::new(|| {
-    inventory::iter::<NativeMeta>
-        .into_iter()
-        .map(|m| (m.path, m))
-        .collect()
-});
-static SRC_BY_PATH: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, &'static NativeSrc>,
-> = std::sync::LazyLock::new(|| {
-    inventory::iter::<NativeSrc>
-        .into_iter()
-        .map(|s| (s.path, s))
-        .collect()
-});
-static MUTATES_RECV: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
-    std::sync::LazyLock::new(|| {
-        inventory::iter::<NativeMutates>
-            .into_iter()
-            .filter(|m| m.index == 0)
-            .map(|m| m.path)
-            .collect()
-    });
-static VALIDATOR_BY_PATH: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, api::LitValidator>,
-> = std::sync::LazyLock::new(|| {
-    inventory::iter::<NativeValidator>
-        .into_iter()
-        .map(|v| (v.path, v.validate))
-        .collect()
-});
-static EFFECTS_BY_PATH: std::sync::LazyLock<std::collections::HashMap<&'static str, Fx>> =
-    std::sync::LazyLock::new(|| {
-        inventory::iter::<NativeEffects>
-            .into_iter()
-            .map(|e| (e.path, Fx::from_bits_truncate(e.effects)))
-            .collect()
-    });
-static CTOR_BY_PATH: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, &'static NativeCtor>,
-> = std::sync::LazyLock::new(|| {
-    inventory::iter::<NativeCtor>
-        .into_iter()
-        .map(|c| (c.path, c))
-        .collect()
-});
-static LINKS_BY_PATH: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, &'static NativeLinks>,
-> = std::sync::LazyLock::new(|| {
-    inventory::iter::<NativeLinks>
-        .into_iter()
-        .map(|l| (l.path, l))
-        .collect()
-});
-
-/// Look up what `#[native]`/`#[lina]` submitted for the fn at `path` (`type_name_of_val(&f)`)
-/// and pair `arity` slots with their declared names, dropping the `skip` leading ones the arity
-/// doesn't cover (a method's receiver). Missing or mismatched submissions degrade to `arg{i}`
-/// names and an empty doc (see [`NativeMeta`]).
-/// `#[native]` submits `module::name` from inside the fn body, but a method on
-/// `impl T` registers under `type_name`'s `module::T::name` -- on a miss, retry
-/// with the penultimate (impl-name) segment out.
-fn meta_entry(path: &str) -> Option<&'static NativeMeta> {
-    META_BY_PATH.get(path).copied().or_else(|| {
-        let (rest, last) = path.rsplit_once("::")?;
-        let (head, _) = rest.rsplit_once("::")?;
-        let stripped = format!("{head}::{last}");
-        META_BY_PATH.get(stripped.as_str()).copied()
-    })
+/// install asked them linear questions per registered fn -- an O(n²) scan
+/// over every `#[lina]` submission, repeated on every Vm spawn (a fuzz
+/// sweep spawns thousands). Index all seven registries once per process
+/// into a single `FxHashMap` so each registered native pays one lookup.
+#[derive(Clone, Copy, Default)]
+struct NativeInfo {
+    meta: Option<&'static NativeMeta>,
+    src: Option<api::NativeSrc>,
+    mutates_recv: bool,
+    validator: Option<api::LitValidator>,
+    effects: Option<Fx>,
+    ctor: Option<&'static NativeCtor>,
+    links: Option<&'static NativeLinks>,
 }
 
-fn meta_for(path: &str, skip: usize, arity: usize) -> (String, Vec<String>) {
-    let meta = meta_entry(path);
+static NATIVE_INFO: std::sync::LazyLock<
+    rustc_hash::FxHashMap<&'static str, NativeInfo>,
+> = std::sync::LazyLock::new(|| {
+    let mut map: rustc_hash::FxHashMap<&'static str, NativeInfo> =
+        rustc_hash::FxHashMap::default();
+    for m in inventory::iter::<NativeMeta> {
+        map.entry(m.path).or_default().meta = Some(m);
+    }
+    for s in inventory::iter::<NativeSrc> {
+        map.entry(s.path).or_default().src = Some((s.file, s.manifest, s.line));
+    }
+    for m in inventory::iter::<NativeMutates> {
+        if m.index == 0 {
+            map.entry(m.path).or_default().mutates_recv = true;
+        }
+    }
+    for v in inventory::iter::<NativeValidator> {
+        map.entry(v.path).or_default().validator = Some(v.validate);
+    }
+    for e in inventory::iter::<NativeEffects> {
+        map.entry(e.path).or_default().effects = Some(Fx::from_bits_truncate(e.effects));
+    }
+    for c in inventory::iter::<NativeCtor> {
+        map.entry(c.path).or_default().ctor = Some(c);
+    }
+    for l in inventory::iter::<NativeLinks> {
+        map.entry(l.path).or_default().links = Some(l);
+    }
+    map
+});
+
+/// Look up `path` in `NATIVE_INFO`, retrying once with the penultimate
+/// (`impl`-name) segment stripped without heap-allocating for normal paths.
+fn lookup_native_info_with_stripped<T>(
+    path: &str,
+    exact: Option<&NativeInfo>,
+    pick: impl Fn(&NativeInfo) -> Option<T>,
+) -> Option<T> {
+    if let Some(v) = exact.and_then(&pick) {
+        return Some(v);
+    }
+    let (rest, last) = path.rsplit_once("::")?;
+    let (head, _) = rest.rsplit_once("::")?;
+    let needed = head.len() + 2 + last.len();
+    if needed <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..head.len()].copy_from_slice(head.as_bytes());
+        buf[head.len()..head.len() + 2].copy_from_slice(b"::");
+        buf[head.len() + 2..needed].copy_from_slice(last.as_bytes());
+        // SAFETY: `head`, `"::"`, and `last` are valid UTF-8 slices.
+        let stripped = unsafe { std::str::from_utf8_unchecked(&buf[..needed]) };
+        NATIVE_INFO.get(stripped).and_then(pick)
+    } else {
+        let stripped = format!("{head}::{last}");
+        NATIVE_INFO.get(stripped.as_str()).and_then(pick)
+    }
+}
+
+fn meta_from_info(meta: Option<&'static NativeMeta>, skip: usize, arity: usize) -> (String, Vec<String>) {
     let names = meta
         .and_then(|m| m.parameters.get(skip..))
         .filter(|names| names.len() == arity);
@@ -262,17 +258,31 @@ fn meta_for(path: &str, skip: usize, arity: usize) -> (String, Vec<String>) {
     (doc, param_names)
 }
 
-fn links_entry(path: &str) -> Option<&'static NativeLinks> {
-    LINKS_BY_PATH.get(path).copied().or_else(|| {
-        let (rest, last) = path.rsplit_once("::")?;
-        let (head, _) = rest.rsplit_once("::")?;
-        let stripped = format!("{head}::{last}");
-        LINKS_BY_PATH.get(stripped.as_str()).copied()
-    })
+fn grades_from_info(meta: Option<&'static NativeMeta>, skip: usize, arity: usize) -> (Vec<bool>, bool, bool) {
+    let Some(meta) = meta else {
+        return (vec![false; arity], false, false);
+    };
+    let mut consumes = vec![false; arity];
+    let mut consumes_recv = false;
+    for &i in meta.consumes {
+        match i.checked_sub(skip) {
+            Some(j) => {
+                if let Some(slot) = consumes.get_mut(j) {
+                    *slot = true;
+                }
+            }
+            None => consumes_recv = true,
+        }
+    }
+    (consumes, consumes_recv, meta.must_use)
 }
 
-fn push_native_links<C>(library: &mut Library<C>, path: &str, target: NameLinkTarget) {
-    let Some(links) = links_entry(path) else {
+fn push_native_links_from<C>(
+    library: &mut Library<C>,
+    links: Option<&'static NativeLinks>,
+    target: NameLinkTarget,
+) {
+    let Some(links) = links else {
         return;
     };
     for &alias in links.aliases {
@@ -289,38 +299,6 @@ fn push_native_links<C>(library: &mut Library<C>, path: &str, target: NameLinkTa
             target,
         });
     }
-}
-
-/// The def-site `(file, manifest, line)` submitted for `path` -- see [`NativeSrc`].
-fn src_for(path: &str) -> Option<api::NativeSrc> {
-    SRC_BY_PATH.get(path).map(|s| (s.file, s.manifest, s.line))
-}
-
-/// Whether `path` was submitted as mutating its receiver -- see [`NativeMutates`].
-fn mutates_recv(path: &str) -> bool {
-    MUTATES_RECV.contains(path)
-}
-
-/// The literal-call validator for `path` if one was submitted -- see [`NativeValidator`].
-fn validator_for(path: &str) -> Option<api::LitValidator> {
-    VALIDATOR_BY_PATH.get(path).copied()
-}
-
-/// The declared effect set for `path` if one was submitted -- see [`NativeEffects`]. `None`
-/// means unannotated: effect inference reads the call as `Fx::unknown()`.
-fn effects_for(path: &str) -> Option<Fx> {
-    EFFECTS_BY_PATH.get(path).copied()
-}
-
-/// The [`NativeCtor`] submitted for `path`, if any. Retries the impl-name-stripped path like
-/// [`meta_entry`] (`#[lina] impl` methods submit `module::name` but register
-/// `module::T::name`).
-fn ctor_entry(path: &str) -> Option<&'static NativeCtor> {
-    CTOR_BY_PATH.get(path).copied().or_else(|| {
-        let (rest, last) = path.rsplit_once("::")?;
-        let (head, _) = rest.rsplit_once("::")?;
-        CTOR_BY_PATH.get(format!("{head}::{last}").as_str()).copied()
-    })
 }
 
 /// Field names of `recv_ty`'s single named-field variant, for the `#[ctor]` contract check
@@ -340,30 +318,6 @@ fn ctor_field_names(api: &Api<'_, '_>, recv_ty: &Ty) -> Option<Vec<String>> {
         }
         _ => None,
     }
-}
-
-/// `(consumes, consumes_recv, must_use)` for `path`: the `consumes` indices of
-/// [`NativeMeta`] re-based by `skip` onto the entry's `parameters` (indices
-/// under `skip` -- a method's receiver at 0 -- come back as `consumes_recv`).
-/// Missing meta degrades to all-false -- never a consume check that was never
-/// declared.
-fn grades_for(path: &str, skip: usize, arity: usize) -> (Vec<bool>, bool, bool) {
-    let Some(meta) = meta_entry(path) else {
-        return (vec![false; arity], false, false);
-    };
-    let mut consumes = vec![false; arity];
-    let mut consumes_recv = false;
-    for &i in meta.consumes {
-        match i.checked_sub(skip) {
-            Some(j) => {
-                if let Some(slot) = consumes.get_mut(j) {
-                    *slot = true;
-                }
-            }
-            None => consumes_recv = true,
-        }
-    }
-    (consumes, consumes_recv, meta.must_use)
 }
 
 impl<'a, 'gc> Api<'a, 'gc> {
@@ -912,17 +866,12 @@ macro_rules! impl_into_fn {
                 let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
                 let return_ty = <R as IntoNativeResult<'gc>>::return_ty(reg);
                 let return_dim = <R as IntoNativeResult<'gc>>::return_dim(reg);
-                let (doc, param_names) = meta_for(
-                    std::any::type_name_of_val(&self),
-                    0,
-                    parameters.len(),
-                );
-                let src = src_for(std::any::type_name_of_val(&self));
-                let (consumes, _, must_use) = grades_for(
-                    std::any::type_name_of_val(&self),
-                    0,
-                    parameters.len(),
-                );
+                let path = std::any::type_name_of_val(&self);
+                let info = NATIVE_INFO.get(path);
+                let meta = lookup_native_info_with_stripped(path, info, |i| i.meta);
+                let (doc, param_names) = meta_from_info(meta, 0, parameters.len());
+                let src = info.and_then(|i| i.src);
+                let (consumes, _, must_use) = grades_from_info(meta, 0, parameters.len());
                 let native = make_native(&api.ctx, move |ctx, args| {
                     let mut it = args.iter().copied();
                     $(let $arg = <$arg as LinaType<'gc>>::from_value(
@@ -943,15 +892,16 @@ macro_rules! impl_into_fn {
                     param_names,
                     return_ty,
                     return_dim,
-                    effects: effects_for(std::any::type_name_of_val(&self)),
+                    effects: info.and_then(|i| i.effects),
                     consumes,
                     must_use,
                     doc,
-                    validate: validator_for(std::any::type_name_of_val(&self)),
+                    validate: info.and_then(|i| i.validator),
                     src,
                     call: (),
                 });
-                push_native_links(api.library, std::any::type_name_of_val(&self), link_target);
+                let links = lookup_native_info_with_stripped(path, info, |i| i.links);
+                push_native_links_from(api.library, links, link_target);
                 api.store_native(id, native);
                 id
             }
@@ -963,17 +913,12 @@ macro_rules! impl_into_fn {
                 let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
                 let return_ty = <R as IntoNativeResult<'gc>>::return_ty(reg);
                 let return_dim = <R as IntoNativeResult<'gc>>::return_dim(reg);
-                let (doc, param_names) = meta_for(
-                    std::any::type_name_of_val(&self),
-                    0,
-                    parameters.len(),
-                );
-                let src = src_for(std::any::type_name_of_val(&self));
-                let (consumes, consumes_recv, must_use) = grades_for(
-                    std::any::type_name_of_val(&self),
-                    0,
-                    parameters.len(),
-                );
+                let path = std::any::type_name_of_val(&self);
+                let info = NATIVE_INFO.get(path);
+                let meta = lookup_native_info_with_stripped(path, info, |i| i.meta);
+                let (doc, param_names) = meta_from_info(meta, 0, parameters.len());
+                let src = info.and_then(|i| i.src);
+                let (consumes, consumes_recv, must_use) = grades_from_info(meta, 0, parameters.len());
                 let native = make_native(&api.ctx, move |ctx, args| {
                     let mut it = args.iter().copied();
                     $(let $arg = <$arg as LinaType<'gc>>::from_value(
@@ -988,7 +933,7 @@ macro_rules! impl_into_fn {
                 // the adt's declared fields now, at registration: a wrong
                 // map would silently build a different struct in a
                 // user's `const`.
-                let ctor = ctor_entry(std::any::type_name_of_val(&self)).map(|entry| {
+                let ctor = lookup_native_info_with_stripped(path, info, |i| i.ctor).map(|entry| {
                     let fields = ctor_field_names(api, &recv_ty).unwrap_or_else(|| {
                         panic!("ctor `{name}` needs a named-field adt receiver")
                     });
@@ -1037,17 +982,18 @@ macro_rules! impl_into_fn {
                     return_dim,
                     takes_self: false,
                     mutates_recv: false,
-                    effects: effects_for(std::any::type_name_of_val(&self)),
+                    effects: info.and_then(|i| i.effects),
                     consumes,
                     consumes_recv,
                     must_use,
                     ctor,
                     doc,
-                    validate: validator_for(std::any::type_name_of_val(&self)),
+                    validate: info.and_then(|i| i.validator),
                     src,
                     call: (),
                 });
-                push_native_links(api.library, std::any::type_name_of_val(&self), link_target);
+                let links = lookup_native_info_with_stripped(path, info, |i| i.links);
+                push_native_links_from(api.library, links, link_target);
                 api.store_native(id, native);
                 id
             }
@@ -1084,16 +1030,11 @@ macro_rules! impl_into_method {
                 let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
                 let return_ty = <R as IntoNativeResult<'gc>>::return_ty(reg);
                 let return_dim = <R as IntoNativeResult<'gc>>::return_dim(reg);
-                let (doc, param_names) = meta_for(
-                    std::any::type_name_of_val(&self),
-                    1,
-                    parameters.len(),
-                );
-                let (consumes, consumes_recv, must_use) = grades_for(
-                    std::any::type_name_of_val(&self),
-                    1,
-                    parameters.len(),
-                );
+                let path = std::any::type_name_of_val(&self);
+                let info = NATIVE_INFO.get(path);
+                let meta = lookup_native_info_with_stripped(path, info, |i| i.meta);
+                let (doc, param_names) = meta_from_info(meta, 1, parameters.len());
+                let (consumes, consumes_recv, must_use) = grades_from_info(meta, 1, parameters.len());
                 let native = make_native(&api.ctx, move |ctx, args| {
                     let mut it = args.iter().copied();
                     let recv = <Recv as LinaType<'gc>>::from_value(
@@ -1119,18 +1060,19 @@ macro_rules! impl_into_method {
                     return_ty,
                     return_dim,
                     takes_self: true,
-                    mutates_recv: mutates_recv(std::any::type_name_of_val(&self)),
-                    effects: effects_for(std::any::type_name_of_val(&self)),
+                    mutates_recv: info.is_some_and(|i| i.mutates_recv),
+                    effects: info.and_then(|i| i.effects),
                     consumes,
                     consumes_recv,
                     must_use,
                     ctor: None,
                     doc,
-                    validate: validator_for(std::any::type_name_of_val(&self)),
-                    src: src_for(std::any::type_name_of_val(&self)),
+                    validate: info.and_then(|i| i.validator),
+                    src: info.and_then(|i| i.src),
                     call: (),
                 });
-                push_native_links(api.library, std::any::type_name_of_val(&self), link_target);
+                let links = lookup_native_info_with_stripped(path, info, |i| i.links);
+                push_native_links_from(api.library, links, link_target);
                 api.store_native(id, native);
                 id
             }

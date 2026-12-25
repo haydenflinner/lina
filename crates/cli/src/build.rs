@@ -169,6 +169,7 @@ pub fn solve_input_in(
         .into_iter()
         .chain(loaded.asts.into_iter().flat_map(Ast::unpack))
         .collect();
+    lap("unpack_stmts");
 
     let summary = SolveSummary {
         output,

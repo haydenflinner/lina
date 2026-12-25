@@ -103,8 +103,8 @@ impl World {
         self = next
         next.order[next.order.len() - 1]
     }
-    pub fn despawn(inout self, e: Entity) { self = self.apply(Cmd::despawn(e)) }
-    pub fn put_res<T>(inout self, value: T, __ecs_value: str = "") {
+    pub fn despawn(inout self, e: Entity) -> () { self = self.apply(Cmd::despawn(e)) }
+    pub fn put_res<T>(inout self, value: T, __ecs_value: str = "") -> () {
         self = self.apply(Cmd { op = "res", key = __ecs_value, value })
     }
     pub fn run(inout self, plan: Plan) -> [Run] {
@@ -128,7 +128,7 @@ impl World {
     pub fn contains(self, e: Entity) -> bool { self.alive(e) }
 
     // An equal value keeps its revisions. Only a real change moves the tick.
-    fn put(self, e: Entity, key: str, value: any) {
+    fn put(self, e: Entity, key: str, value: any) -> () {
         let col: {int: Cell} = self.columns.get(key) ?? {:}
         let added = self.revision
         if let old? = col.get(e.slot) {
@@ -138,12 +138,12 @@ impl World {
         col[e.slot] = Cell { value = __ecs_keep(value), added_tick = added, changed_tick = self.revision }
         self.columns[key] = col
     }
-    fn put_bundle(self, e: Entity, key: str, value: any) {
+    fn put_bundle(self, e: Entity, key: str, value: any) -> () {
         let keys = key.split("+")
         let values = parts(key, value)
         for i in 0..keys.len() { self.put(e, keys[i], values[i]) }
     }
-    fn commit(self, cmd: Cmd) {
+    fn commit(self, cmd: Cmd) -> () {
         self.revision += 1
         if cmd.op == "res" { self.resources[cmd.key] = __ecs_keep(cmd.value); return }
         if cmd.op == "event" {

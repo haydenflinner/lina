@@ -593,7 +593,7 @@ impl Tally {
 
     /// Adds `w` to `x`'s weight in place, dropping `x` when it comes to 0.
     /// This is the O(1) step for a hot loop; `+` builds a new tally.
-    fn put(self, x: T, w: int) {
+    fn put(self, x: T, w: int) -> () {
         if w == 0 { return; }
         let old = self.w[x] ?? 0;
         let n = old + w;
@@ -605,7 +605,7 @@ impl Tally {
     /// Adds every weight of `o` into this tally in place: `t += o` without
     /// building a new tally. The O(|o|) step for a running total kept in a
     /// loop; `+` copies `t` first.
-    fn put_all(self, o: Tally<T>) {
+    fn put_all(self, o: Tally<T>) -> () {
         for p in o.pairs() { self.put(p.0, p.1); }
     }
 

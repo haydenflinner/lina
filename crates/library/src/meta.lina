@@ -387,7 +387,7 @@ fn covered(effect: str, declared: [str]) -> bool {
     declared.contains(effect) || (effect != "unaudited" && declared.contains("any"))
 }
 
-fn lint_layer(m: Meta, rule: Rule, out: [Finding]) @scans {
+fn lint_layer(m: Meta, rule: Rule, out: [Finding]) -> () @scans {
     for c in m.calls {
         if c.resolved && glob(rule.scope, c.file) && glob(rule.target, file_of(c.callee_id)) {
             out.push(Finding {
@@ -411,7 +411,7 @@ fn lint_layer(m: Meta, rule: Rule, out: [Finding]) @scans {
     }
 }
 
-fn lint_effects(m: Meta, rule: Rule, out: [Finding]) @scans {
+fn lint_effects(m: Meta, rule: Rule, out: [Finding]) -> () @scans {
     for f in m.fns {
         if !f.public || f.kind == "check" || !glob(rule.scope, f.file) { continue }
         let declared = m.effects_of(f.id, "declared")
@@ -430,7 +430,7 @@ fn lint_effects(m: Meta, rule: Rule, out: [Finding]) @scans {
     }
 }
 
-fn lint_spec(m: Meta, rule: Rule, out: [Finding]) @scans {
+fn lint_spec(m: Meta, rule: Rule, out: [Finding]) -> () @scans {
     for f in m.fns {
         if !f.public || f.test || f.kind == "check" || !glob(rule.scope, f.file) { continue }
         if m.tags(f.id, rule.marker).len() == 0 {
@@ -443,7 +443,7 @@ fn lint_spec(m: Meta, rule: Rule, out: [Finding]) @scans {
     }
 }
 
-fn lint_js(m: Meta, rule: Rule, out: [Finding]) @scans {
+fn lint_js(m: Meta, rule: Rule, out: [Finding]) -> () @scans {
     for c in m.calls {
         if c.str_args > 0 && glob(rule.scope, c.file) && rule.names.contains(last_name(c.callee)) {
             out.push(Finding {
