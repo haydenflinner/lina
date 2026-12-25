@@ -5802,12 +5802,14 @@ impl Solve for If {
             solver.active_narrows.push((*dec, ty.clone()));
         }
         let paths_before = solver.path_keys_snapshot();
+        let aliases_before = solver.alias_roots_snapshot();
         solver.control_flow.enter();
         let positive_ty = self.main_body.query(solver)?;
         let positive = solver.control_flow.exit();
         solver.active_narrows.truncate(positive_narrow_len);
         // the else arm starts from the paths as they were before the main arm wrote any
         let paths_after_main = solver.path_keys_swap(paths_before.clone());
+        let aliases_after_main = solver.alias_roots_swap(aliases_before);
 
         // Ensure the branches match, or coercse an option.
         let positive_never = matches!(positive_ty.clone().normalized(solver), Ty::Never);
@@ -5862,6 +5864,7 @@ impl Solve for If {
         };
 
         solver.path_keys_join(&paths_before, paths_after_main);
+        solver.alias_roots_join(aliases_after_main);
         solver
             .control_flow
             .push(Flow::Potential { positive, negative });

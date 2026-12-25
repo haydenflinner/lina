@@ -414,6 +414,13 @@ test_run!(
 
 test_fail!(argsort_rejects_str, r#"let _ = ["a", "b"].argsort();"#);
 
+test_fail!(
+    alias_push_while_iterating,
+    "let xs = [1, 2]; let alias = xs; for x in xs { alias.push(x); }",
+    "let xs = [1, 2]; let a = xs; let b = a; for x in xs { b.push(x); }",
+    "let xs = [1, 2]; let alias = xs; for x in alias { xs.push(x); }",
+);
+
 // reorder: in place, -> ()!
 test_run!(
     reorder_permutes,

@@ -412,6 +412,56 @@ test_ty!(
      let w = Wrap { arr = [1], n = 0 };
      for x in w.arr { w.n = 1; }",
 );
+// Alias-aware loop mutation diagnostics (positive + negative controls)
+test_fail!(
+    alias_write_to_iterated_array,
+    "let xs = [1, 2];
+     let alias = xs;
+     for x in xs { alias[0] = x; }",
+    "let xs = [1, 2];
+     let a = xs;
+     let b = a;
+     for x in xs { b[0] = x; }",
+    "let xs = [1, 2];
+     let alias = xs;
+     for x in alias { xs[0] = x; }",
+    "struct Wrap { arr: [int] }
+     let w = Wrap { arr = [1] };
+     let a = w.arr;
+     for x in w.arr { a[0] = x; }",
+    "struct Wrap { arr: [int] }
+     let w = Wrap { arr = [1] };
+     let w2 = w;
+     for x in w.arr { w2.arr[0] = x; }",
+    "let xs = [1, 2];
+     let alias = xs;
+     if true { alias = [0]; }
+     for x in xs { alias[0] = x; }",
+    "let xs = [1, 2];
+     let alias = [0];
+     if true { alias = xs; }
+     for x in xs { alias[0] = x; }",
+);
+test_ty!(
+    rebound_alias_before_loop_is_allowed,
+    "let xs = [1, 2];
+     let alias = xs;
+     alias = [0];
+     for x in xs { alias[0] = x; }",
+);
+test_ty!(
+    shadowed_alias_inside_loop_is_allowed,
+    "let xs = [1, 2];
+     let alias = xs;
+     for x in xs { let alias = [0]; alias[0] = x; }",
+);
+test_ty!(
+    alias_mutation_after_loop_is_allowed,
+    "let xs = [1, 2];
+     let alias = xs;
+     for x in xs {}
+     alias[0] = 3;",
+);
 
 // Patterns
 test_fail!(tuple_pattern_on_non_tuple, "let (a, b) = 0;");

@@ -773,6 +773,12 @@ pub struct Solver {
     /// r[impl lina.for.place-iter-freeze]
     pub(crate) producer_roots: FxHashMap<DecId, (DecId, Vec<GuardSeg>, String)>,
 
+    /// May-alias sets for copy bindings (`let a = xs; let b = a; let c = w.arr;`),
+    /// used by `check_iter_guard` and `check_iter_lend` to catch mutations through
+    /// aliases during `for` loops. Joined by union across `if`/`else` branches
+    /// following `narrow_paths.rs` (`path_keys_snapshot`/`swap`/`join`).
+    pub(crate) alias_roots: FxHashMap<DecId, Vec<(DecId, Vec<GuardSeg>)>>,
+
     /// Top-level type aliases, keyed by their alias id; `alias_decs` maps the
     /// declaration binding to that id. Aliases are transparent after expansion.
     pub(crate) type_aliases: IdVec<AliasId, crate::unions::TypeAlias>,
@@ -973,6 +979,7 @@ impl Solver {
             fn_writes_asks: FxIndexMap::default(),
             ephemeral_elems: FxHashMap::default(),
             producer_roots: FxHashMap::default(),
+            alias_roots: FxHashMap::default(),
             type_params: vec![],
             type_aliases: IdVec::new(),
             is_tests: FxHashMap::default(),
@@ -1075,27 +1082,86 @@ impl Solver {
         Ok(())
     }
 
-    /// Errors if `path` off `dec` names a place a `for` loop is iterating -- the write or
-    /// mutating call at `at` would change the collection mid-loop. Guards compare on the
-    /// *resolved* root dec plus the access path, so shadowed names and sibling fields don't
-    /// false-positive. Deliberately not an alias analysis (see `IterGuard`).
+    pub(crate) fn alias_roots_snapshot(&self) -> FxHashMap<DecId, Vec<(DecId, Vec<GuardSeg>)>> {
+        self.alias_roots.clone()
+    }
+
+    pub(crate) fn alias_roots_swap(
+        &mut self,
+        saved: FxHashMap<DecId, Vec<(DecId, Vec<GuardSeg>)>>,
+    ) -> FxHashMap<DecId, Vec<(DecId, Vec<GuardSeg>)>> {
+        std::mem::replace(&mut self.alias_roots, saved)
+    }
+
+    /// Join two branch alias maps conservatively by union: if either branch
+    /// keeps a binding aliasing a root, the merged state retains that alias.
+    pub(crate) fn alias_roots_join(
+        &mut self,
+        other: FxHashMap<DecId, Vec<(DecId, Vec<GuardSeg>)>>,
+    ) {
+        for (dec, targets) in other {
+            let entry = self.alias_roots.entry(dec).or_default();
+            for target in targets {
+                if !entry.contains(&target) {
+                    entry.push(target);
+                }
+            }
+        }
+    }
+
+    /// Expand `(dec, path)` to all canonical may-alias targets (always including
+    /// `(dec, path)` itself), terminating on alias cycles.
+    pub(crate) fn resolve_alias_targets(
+        &self,
+        dec: DecId,
+        path: &[GuardSeg],
+    ) -> Vec<(DecId, Vec<GuardSeg>)> {
+        let mut out: Vec<(DecId, Vec<GuardSeg>)> = Vec::new();
+        let mut stack: Vec<(DecId, Vec<GuardSeg>)> = vec![(dec, path.to_vec())];
+        let mut visited: Vec<(DecId, Vec<GuardSeg>)> = Vec::new();
+        while let Some((cur_dec, cur_path)) = stack.pop() {
+            let key = (cur_dec, cur_path.clone());
+            if visited.contains(&key) {
+                continue;
+            }
+            visited.push(key.clone());
+            out.push(key);
+            if let Some(targets) = self.alias_roots.get(&cur_dec) {
+                for (next_dec, next_prefix) in targets {
+                    let mut combined = next_prefix.clone();
+                    combined.extend(cur_path.iter().cloned());
+                    stack.push((*next_dec, combined));
+                }
+            }
+        }
+        out
+    }
+
+    /// Errors if `path` off `dec` (or any copy alias of it) names a place a `for` loop is
+    /// iterating -- the write or mutating call at `at` would change the collection mid-loop.
+    /// Guards compare canonical may-alias targets so `let a = xs; a.push(x)` and transitive
+    /// chains are caught while shadowed names, fresh rebinds, and sibling fields stay allowed.
     pub(crate) fn check_iter_guard(
         &self,
         dec: DecId,
         path: &[GuardSeg],
         at: Location,
     ) -> Result<()> {
+        let write_targets = self.resolve_alias_targets(dec, path);
         // an in-place freeze covers the whole subtree of its root -- a
         // place generator's root (`for v in s.live` freezes `s`) has the
         // walked collection under it (`s.items`), so a mutating call or
         // slot write anywhere below the root breaks the walk the same
         // way `xs[i] =` does under `for r in &xs`.
         // r[impl lina.for.place-iter-freeze]
-        if let Some(guard) = self
-            .iter_guards
-            .iter()
-            .find(|g| g.dec == dec && (g.path == *path || (g.inplace && path.starts_with(&g.path))))
-        {
+        if let Some(guard) = self.iter_guards.iter().find(|g| {
+            let guard_targets = self.resolve_alias_targets(g.dec, &g.path);
+            write_targets.iter().any(|(wd, wp)| {
+                guard_targets.iter().any(|(gd, gp)| {
+                    wd == gd && (gp == wp || (g.inplace && wp.starts_with(gp)))
+                })
+            })
+        }) {
             Err(MutateWhileIterating {
                 src: self.src(at),
                 at: at.into(),
@@ -1110,8 +1176,8 @@ impl Solver {
         Ok(())
     }
 
-    /// Errors if `path` off `dec` names a place a `for` iteration freeze would
-    /// refuse to lend: for a plain `for` the iterated place exactly, for
+    /// Errors if `path` off `dec` (or any copy alias of it) names a place a `for` iteration
+    /// freeze would refuse to lend: for a plain `for` the iterated place exactly, for
     /// `for r in &xs`'s in-place guard any `&` whose loan overlaps the
     /// frozen one -- at or under it (`&s.f` while `&s` lends), or reaching
     /// across it (`&xs` while `&xs[i]` lends). Either direction hands out a
@@ -1123,10 +1189,16 @@ impl Solver {
         path: &[GuardSeg],
         at: Location,
     ) -> Result<()> {
+        let lend_targets = self.resolve_alias_targets(dec, path);
         if let Some(guard) = self.iter_guards.iter().find(|g| {
-            g.dec == dec
-                && (g.path == *path
-                    || (g.inplace && (g.path.starts_with(path) || path.starts_with(&g.path))))
+            let guard_targets = self.resolve_alias_targets(g.dec, &g.path);
+            lend_targets.iter().any(|(ld, lp)| {
+                guard_targets.iter().any(|(gd, gp)| {
+                    ld == gd
+                        && (gp == lp
+                            || (g.inplace && (gp.starts_with(lp) || lp.starts_with(gp))))
+                })
+            })
         }) {
             Err(MutateWhileIterating {
                 src: self.src(at),
@@ -5441,6 +5513,37 @@ impl Solver {
                     self.check_iter_guard(dec_id, &path, left.location())?;
                 }
 
+                // Track plain whole-binding rebinds (`alias = xs` or `alias = []`)
+                // for alias-aware loop-mutation checks. Branch joins in `If::solve`
+                // union both arms so conditional rebinds never hide a live alias.
+                if *op == parse::AssignmentOp::Identity && matches!(left.kind(), ExprKind::Ident(_))
+                {
+                    let mut rhs = right;
+                    while let ExprKind::Grouping(g) = rhs.kind() {
+                        rhs = &g.inner;
+                    }
+                    let next_targets = crate::root_and_path(rhs)
+                        .and_then(|(src_root, src_path)| {
+                            self.ribs.resolve(src_root).map(|src_dec| {
+                                self.resolve_alias_targets(src_dec, &src_path)
+                            })
+                        })
+                        .map(|ts| {
+                            ts.into_iter()
+                                .filter(|(d, p)| *d != dec_id || !p.is_empty())
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|ts| !ts.is_empty());
+                    match next_targets {
+                        Some(targets) => {
+                            self.alias_roots.insert(dec_id, targets);
+                        }
+                        None => {
+                            self.alias_roots.remove(&dec_id);
+                        }
+                    }
+                }
+
                 if let ExprKind::Access(Access::Square { left: receiver, .. }) = left.kind() {
                     let receiver = receiver.query(self)?.normalized(self);
                     if receiver == Ty::Str
@@ -5665,6 +5768,18 @@ impl Solver {
                     None
                 };
 
+                // Resolve copy-alias sources *before* `solve_pat` binds `left`
+                // so shadowing (`let xs = xs;`) links to the outer `xs`.
+                let aliased_src = if matches!(left.kind(), PatKind::Ident(_)) {
+                    crate::root_and_path(rhs).and_then(|(src_root, src_path)| {
+                        self.ribs
+                            .resolve(src_root)
+                            .map(|src_dec| self.resolve_alias_targets(src_dec, &src_path))
+                    })
+                } else {
+                    None
+                };
+
                 if annotation.is_none() && ty.clone().normalized(self) == Ty::Null {
                     Err(BareNullBinding {
                         src: self.src(right.location()),
@@ -5710,6 +5825,17 @@ impl Solver {
                     && let Some(&bound) = self.node_decs.get(&left.id())
                 {
                     self.producer_roots.insert(bound, produced);
+                }
+                if let Some(targets) = aliased_src
+                    && let Some(&bound) = self.node_decs.get(&left.id())
+                {
+                    let targets: Vec<_> = targets
+                        .into_iter()
+                        .filter(|(d, p)| *d != bound || !p.is_empty())
+                        .collect();
+                    if !targets.is_empty() {
+                        self.alias_roots.insert(bound, targets);
+                    }
                 }
 
                 // `let p = &x` where `x` is an inout param re-lends the same
