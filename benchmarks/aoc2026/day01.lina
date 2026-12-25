@@ -11,14 +11,14 @@ pub fn shed(input: str) -> (int, int) {
     let n = frequencies.len();
     if n < 3 { panic("Expected at least three distinct IDs"); }
     let ranks = frequencies.sorted();
-    if n > 3 and (ranks[2] == ranks[3] or ranks[n-4] == ranks[n-3]) {
+    if n > 3 and (ranks[2] == ranks[3] or ranks[n - 4] == ranks[n - 3]) {
         panic("Ambiguous frequency cutoff");
     }
     let common = 1;
     let rare = 1;
     for (key, count) in counts {
         let id = key.to_int()!;
-        if count >= ranks[n-3] { common = common * id; }
+        if count >= ranks[n - 3] { common = common * id; }
         if count <= ranks[2] { rare = rare * id; }
     }
     (common, rare)
