@@ -150,10 +150,19 @@ def child_cpu_ms():
     return (r.ru_utime + r.ru_stime) * 1000.0
 
 
-def run_steady_trial(cmd, expected_pair_lines, warmup, measured):
+def parse_pass_timing(stderr_text):
+    matches = [line.strip() for line in stderr_text.splitlines() if line.startswith("jit-pass-timing ")]
+    if not matches:
+        return None
+    line = matches[-1]
+    opt = re.search(r"\bopt=([a-z0-9_]+)\b", line)
+    return {"raw": line, "opt": opt[1] if opt else None}
+
+
+def run_steady_trial(cmd, expected_pair_lines, warmup, measured, env=None):
     expected_block = expected_pair_lines
     cpu0 = child_cpu_ms()
-    p = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+    p = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, env=env)
     try:
         # Phase 1: wait for and verify every warmup answer line before releasing barrier.
         # Avoid select() on a BufferedReader: readline() may drain subsequent lines into
@@ -421,7 +430,235 @@ def main(old_cli, tier_runner, rounds, out_path):
         print(json.dumps(r), flush=True)
 
 
+def stats_summary(values):
+    sv = sorted(values)
+    n = len(sv)
+    q1 = sv[n // 4]
+    q3 = sv[(3 * n) // 4]
+    return {
+        "median": statistics.median(sv),
+        "min": sv[0],
+        "max": sv[-1],
+        "iqr": q3 - q1,
+        "stdev": statistics.stdev(sv) if n >= 2 else 0.0,
+    }
+
+
+def main_combined(tier_runner, rounds, out_path):
+    tier_runner = Path(tier_runner).resolve()
+    out_path = Path(out_path).resolve()
+    signal.signal(signal.SIGALRM, measure.expired)
+
+    revision = sp.check_output(["git", "rev-parse", "HEAD"], cwd=BENCH, text=True).strip()
+    base_env = dict(os.environ)
+    env_default_check = dict(base_env, LINA_JIT_PASS_TIMING="1")
+    env_speed = dict(base_env, LINA_TIER_OPT_LEVEL="speed")
+    env_speed_check = dict(base_env, LINA_TIER_OPT_LEVEL="speed", LINA_JIT_PASS_TIMING="1")
+
+    records = [
+        {
+            "kind": "meta",
+            "protocol": "steady_state_combined_v1",
+            "platform": platform.platform(),
+            "logical_cpus": os.cpu_count(),
+            "python": sys.version,
+            "revision": revision,
+            "release_flags": (
+                "cargo -j3 --offline --locked --release --no-default-features "
+                "CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0"
+            ),
+            "binaries": {
+                "combined_interp": str(tier_runner),
+                "jit_default": str(tier_runner),
+                "jit_speed": str(tier_runner),
+                "python": sys.executable,
+            },
+            "sha256": {
+                "tier_runner": hashlib.sha256(tier_runner.read_bytes()).hexdigest(),
+                "python": hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest(),
+            },
+            "rounds": rounds,
+            "warmup_rotation": 1,
+            "caveats": [
+                "Synchronous JIT compilation runs during warmup and is reported separately in compile_and_ops.",
+                "In-process timer uses std::time::now_ms() (integer wall-clock ms) in Lina and time.perf_counter_ns() (monotonic ns) in CPython.",
+                "barrier_ms_per_solve uses identical parent time.perf_counter_ns() across a blocking OS pipe barrier for all four programs.",
+                "No --without-ecs is used; standard ECS is loaded in combined_interp, jit_default, and jit_speed.",
+                "Opt level reaching Cranelift is verified with LINA_JIT_PASS_TIMING=1 during separate pre-timing checks (not enabled during timed rounds).",
+            ],
+        }
+    ]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for day, solver, warmup, measured in CASES:
+            case_input, expected_str = measure.large[day - 1]
+            expected_lines = [line.encode() + b"\n" for line in expected_str.split(" ")]
+            input_path = tmp / f"input_{day:02}.txt"
+            input_path.write_text(case_input, encoding="utf-8")
+            sha_before = hashlib.sha256(input_path.read_bytes()).hexdigest()
+
+            flat_full = tmp / f"steady_{day:02}_flat.lina"
+            flat_full.write_text(make_lina_driver(day, solver, input_path, warmup, measured, flat=True))
+            flat_warmup = tmp / f"warmup_{day:02}_flat.lina"
+            flat_warmup.write_text(make_lina_driver(day, solver, input_path, warmup, 0, flat=True))
+            py_driver = tmp / f"steady_{day:02}.py"
+            py_driver.write_text(make_python_driver(input_path, warmup, measured))
+
+            tier_meta = {}
+            for variant, want_opt, check_env in [
+                ("jit_default", "none", env_default_check),
+                ("jit_speed", "speed", env_speed_check),
+            ]:
+                wc = run_steady_trial(
+                    [str(tier_runner), "--mode", "sync", "--report", str(flat_warmup)],
+                    expected_lines, warmup, 0, env=check_env,
+                )
+                wrep = parse_report(wc["stderr"])
+                wpt = parse_pass_timing(wc["stderr"])
+                if (
+                    not wpt
+                    or wpt["opt"] != want_opt
+                    or wrep["compiled"] != 1
+                    or wrep["failed"] != 0
+                    or wrep["inert"]
+                    or not wrep["inert_bodies"]
+                    or wrep["native_ops"] == 0
+                ):
+                    raise RuntimeError(f"day {day} {variant} warmup check failed: {wrep} {wpt}")
+
+                fc = run_steady_trial(
+                    [str(tier_runner), "--mode", "sync", "--report", str(flat_full)],
+                    expected_lines, warmup, measured, env=check_env,
+                )
+                frep = parse_report(fc["stderr"])
+                fpt = parse_pass_timing(fc["stderr"])
+                if (
+                    not fpt
+                    or fpt["opt"] != want_opt
+                    or frep["compiled"] != 1
+                    or frep["failed"] != 0
+                    or frep["inert"]
+                    or frep["inert_bodies"] != wrep["inert_bodies"]
+                    or frep["bodies"][0]["body"] != wrep["bodies"][0]["body"]
+                ):
+                    raise RuntimeError(f"day {day} {variant} full check failed: {frep} {fpt}")
+
+                m_native = frep["bodies"][0]["native_ops"] - wrep["bodies"][0]["native_ops"]
+                m_total = frep["total_ops"] - wrep["total_ops"]
+                tier_meta[variant] = {
+                    "opt_verified": wpt["opt"],
+                    "pass_timing_warmup": wpt["raw"],
+                    "pass_timing_full": fpt["raw"],
+                    "hot_body": wrep["bodies"][0]["body"],
+                    "hot_name": wrep["bodies"][0]["name"],
+                    "compile_ms_warmup": wrep["compile_ms"],
+                    "install_ms_warmup": wrep["bodies"][0]["install_ms"],
+                    "compile_ms_full": frep["compile_ms"],
+                    "code_bytes": frep["bodies"][0]["code_bytes"],
+                    "chunk_ops": frep["bodies"][0]["chunk_ops"],
+                    "inert_bodies": frep["inert_bodies"],
+                    "measured_native_ops": m_native,
+                    "measured_total_ops": m_total,
+                    "measured_native_ops_per_solve": m_native / measured,
+                    "measured_native_share": m_native / m_total,
+                    "expected_full_native_ops": frep["native_ops"],
+                    "expected_full_total_ops": frep["total_ops"],
+                    "warmup_report": wrep["raw"],
+                    "full_report": frep["raw"],
+                }
+
+            records.append({
+                "kind": "compile_and_ops",
+                "day": day,
+                "solver": solver,
+                "input_sha256": sha_before,
+                "input_bytes": len(case_input.encode("utf-8")),
+                "answer": expected_str,
+                "warmup": warmup,
+                "measured": measured,
+                "variants": tier_meta,
+            })
+
+            commands = {
+                "combined_interp": ([str(tier_runner), "--mode", "off", str(flat_full)], base_env),
+                "jit_default": ([str(tier_runner), "--mode", "sync", "--report", str(flat_full)], base_env),
+                "jit_speed": ([str(tier_runner), "--mode", "sync", "--report", str(flat_full)], env_speed),
+                "python": ([sys.executable, "-B", str(py_driver), str(day)], base_env),
+            }
+            order = list(commands)
+            barrier = {k: [] for k in order}
+            in_proc = {k: [] for k in order}
+            cpu_tot = {k: [] for k in order}
+            loads = []
+
+            for i in range(-1, rounds):
+                loads.append(os.getloadavg()[0])
+                start = max(i, 0) % len(order)
+                for name in order[start:] + order[:start]:
+                    cmd, cenv = commands[name]
+                    res = run_steady_trial(cmd, expected_lines, warmup, measured, env=cenv)
+                    if name in tier_meta:
+                        rep = parse_report(res["stderr"])
+                        tm = tier_meta[name]
+                        if (
+                            rep["compiled"] != 1
+                            or rep["failed"] != 0
+                            or rep["inert"]
+                            or rep["inert_bodies"] != tm["inert_bodies"]
+                            or rep["native_ops"] != tm["expected_full_native_ops"]
+                        ):
+                            raise RuntimeError(f"day {day} {name} round {i} drifted: {rep}")
+                    if i >= 0:
+                        barrier[name].append(res["barrier_ms_per_solve"])
+                        in_proc[name].append(res["in_process_ms_per_solve"])
+                        cpu_tot[name].append(res["process_cpu_ms_total"])
+
+            sha_after = hashlib.sha256(input_path.read_bytes()).hexdigest()
+            if sha_after != sha_before:
+                raise RuntimeError(f"input mutated during day {day}: {sha_before} != {sha_after}")
+
+            b_stats = {k: stats_summary(v) for k, v in barrier.items()}
+            i_stats = {k: stats_summary(v) for k, v in in_proc.items()}
+            c_stats = {k: stats_summary(v) for k, v in cpu_tot.items()}
+            records.append({
+                "kind": "steady_state",
+                "day": day,
+                "solver": solver,
+                "input_sha256": sha_before,
+                "input_sha256_after": sha_after,
+                "answer": expected_str,
+                "warmup": warmup,
+                "measured": measured,
+                "rounds": rounds,
+                "load_samples": loads[1:],
+                "load_median": statistics.median(loads[1:]),
+                "barrier_ms_per_solve": barrier,
+                "in_process_ms_per_solve": in_proc,
+                "process_cpu_ms_total": cpu_tot,
+                "barrier_stats": b_stats,
+                "in_process_stats": i_stats,
+                "cpu_total_stats": c_stats,
+                "ratios_vs_combined_interp": {
+                    k: b_stats["combined_interp"]["median"] / b_stats[k]["median"] for k in order
+                },
+                "ratios_vs_python": {
+                    k: b_stats[k]["median"] / b_stats["python"]["median"] for k in order
+                },
+            })
+
+    out_path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    for r in records:
+        print(json.dumps(r), flush=True)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
-        raise SystemExit("usage: steady_state.py OLD_CLI TIER_RUNNER ROUNDS OUT_JSONL")
-    main(sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    if len(sys.argv) == 5 and sys.argv[1] == "--combined":
+        main_combined(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    elif len(sys.argv) == 5:
+        main(sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    else:
+        raise SystemExit(
+            "usage: steady_state.py OLD_CLI TIER_RUNNER ROUNDS OUT_JSONL\n"
+            "       steady_state.py --combined TIER_RUNNER ROUNDS OUT_JSONL"
+        )
