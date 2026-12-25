@@ -31,13 +31,17 @@ pub(crate) fn enabled() -> bool {
 }
 
 /// Pointer back to one deferred stdlib function/method inside `shipped_asts`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct LazyStdBody {
     pub(crate) ast_idx: usize,
     pub(crate) stmt_idx: usize,
     pub(crate) impl_item_idx: Option<usize>,
     pub(crate) file_id: FileId,
     pub(crate) impl_adt: Option<AdtId>,
+    /// Present when this body was skipped at parse time using a build-time
+    /// declaration/body-span index and must be parsed on demand from
+    /// `LazyStdIndex::stub_sources[ast_idx]`.
+    pub(crate) stub: Option<parse::built_decls::StubBodySpan>,
 }
 
 /// Immutable index produced once by `Prepared::new` and shared (`Arc`) across
@@ -47,6 +51,9 @@ pub(crate) struct LazyStdIndex {
     pub(crate) file_ribs: FxHashMap<FileId, Ribs>,
     pub(crate) entries: FxHashMap<DecId, LazyStdBody>,
     pub(crate) item_ids: FxHashSet<NodeId>,
+    /// `(file_name, source_text, inherited_shadow)` indexed by `ast_idx` for
+    /// files with stubbed bodies (empty when `built_decls` did not stub any).
+    pub(crate) stub_sources: Vec<(String, String, [bool; 3])>,
     /// Lazy methods implementing implicit `Show`, keyed by target ADT.
     pub(crate) adt_implicit_methods: FxHashMap<AdtId, Vec<DecId>>,
     /// All lazy methods belonging to `(pact, member_name)` for pact-op dispatch.
@@ -96,6 +103,8 @@ pub(crate) struct LazyPrepareState {
     pub(crate) cur_prelude: usize,
     pub(crate) cur_stmt_idx: usize,
     pub(crate) cur_impl_has_const: bool,
+    pub(crate) stub_spans:
+        FxHashMap<(usize, usize, Option<usize>), parse::built_decls::StubBodySpan>,
     pub(crate) index: LazyStdIndex,
 }
 
@@ -316,12 +325,16 @@ impl Solver {
         let Some(&dec) = self.node_decs.get(&item.id()) else {
             return false;
         };
+        let stub = prep
+            .stub_spans
+            .remove(&(prep.cur_ast_idx, prep.cur_stmt_idx, impl_item_idx));
         let entry = LazyStdBody {
             ast_idx: prep.cur_ast_idx,
             stmt_idx: prep.cur_stmt_idx,
             impl_item_idx,
             file_id: prep.cur_file_id,
             impl_adt: impl_ctx.map(|(aid, _)| aid),
+            stub,
         };
         prep.index.item_ids.insert(item.id());
         prep.index.entries.insert(dec, entry);
@@ -334,6 +347,11 @@ impl Solver {
         let Some(mut prep) = self.lazy_prepare.take() else {
             return;
         };
+        assert!(
+            prep.stub_spans.is_empty(),
+            "build-time stubbed stdlib body was not deferred: {:?}",
+            prep.stub_spans.keys().collect::<Vec<_>>()
+        );
         let show_pact: Option<PactId> = self
             .pacts
             .iter()
@@ -345,7 +363,7 @@ impl Solver {
             .find(|(_, p)| p.name == "Arbitrary")
             .map(|(pid, _)| pid);
 
-        for (&dec, &entry) in &prep.index.entries {
+        for (&dec, entry) in &prep.index.entries {
             if let Some(aid) = entry.impl_adt {
                 // `Show::show` is dispatched implicitly by runtime `print`,
                 // `dbg`, `warn`, `echo`, and f-strings without a direct
@@ -595,20 +613,64 @@ impl Solver {
         self.in_prelude = true;
         let mut solve_res: Result<()> = Ok(());
         let mut materialized_by_ast: FxHashMap<usize, Vec<LazyStdBody>> = FxHashMap::default();
+        let mut parsed_bodies: FxHashMap<(usize, usize, Option<usize>), parse::Expr> =
+            FxHashMap::default();
+        let mut parsed_meta: FxHashMap<usize, Vec<parse::built_decls::ParsedBodySliceMeta>> =
+            FxHashMap::default();
 
         while let Some(dec) = queue.pop_front() {
             if !self.materialized_std_bodies.insert(dec) {
                 continue;
             }
-            let entry = index.entries[&dec];
+            let entry = index.entries[&dec].clone();
+            if let Some(ref stub_span) = entry.stub {
+                let (ref file_name, ref source_text, inherited) =
+                    index.stub_sources[entry.ast_idx];
+                let parsed = parse::built_decls::parse_body_slice(
+                    source_text,
+                    stub_span,
+                    entry.file_id,
+                    file_name,
+                    inherited,
+                );
+                if let Some(err) = parsed.errors.into_iter().next() {
+                    solve_res = Err(err.into());
+                    break;
+                }
+                self.ast_quantities
+                    .extend(parsed.quantities.iter().map(|(&k, &v)| (k, v)));
+                self.exact_literals
+                    .extend(parsed.exact_literals.iter().copied());
+                self.region_blocks
+                    .extend(parsed.region_blocks.iter().map(|(&k, v)| (k, v.clone())));
+                self.ast_quantity_units
+                    .extend(parsed.quantity_units.iter().map(|(&k, v)| (k, v.clone())));
+                parsed_meta
+                    .entry(entry.ast_idx)
+                    .or_default()
+                    .push(parse::built_decls::ParsedBodySliceMeta {
+                        quantities: parsed.quantities,
+                        quantity_units: parsed.quantity_units,
+                        exact_literals: parsed.exact_literals,
+                        directions: parsed.directions,
+                        region_blocks: parsed.region_blocks,
+                        linear_meta: parsed.linear_meta,
+                        echo_meta: parsed.echo_meta,
+                    });
+                parsed_bodies.insert(
+                    (entry.ast_idx, entry.stmt_idx, entry.impl_item_idx),
+                    parsed.expr,
+                );
+            }
+            let body_override = parsed_bodies.get(&(entry.ast_idx, entry.stmt_idx, entry.impl_item_idx));
             materialized_by_ast
                 .entry(entry.ast_idx)
                 .or_default()
-                .push(entry);
+                .push(entry.clone());
             if let Some(file_ribs) = index.file_ribs.get(&entry.file_id) {
                 self.ribs = file_ribs.clone();
             }
-            let r = self.solve_lazy_std_entry(&shipped_asts, &entry);
+            let r = self.solve_lazy_std_entry(&shipped_asts, &entry, body_override);
             if let Err(err) = r {
                 solve_res = Err(err);
                 break;
@@ -669,6 +731,7 @@ impl Solver {
 
         let mut ast_idxs: Vec<usize> = materialized_by_ast.keys().copied().collect();
         ast_idxs.sort_unstable();
+        let mut updated_shipped = (!parsed_bodies.is_empty()).then(|| (*shipped_asts).clone());
         let mut out = Vec::with_capacity(ast_idxs.len());
         for ast_idx in ast_idxs {
             let ast = &shipped_asts[ast_idx];
@@ -688,19 +751,60 @@ impl Solver {
             let mut stmts = Vec::new();
             for (stmt_idx, stmt) in ast.stmts().iter().enumerate() {
                 if top_fns.contains(&stmt_idx) {
-                    stmts.push(stmt.clone());
+                    if let Some(body) = parsed_bodies.get(&(ast_idx, stmt_idx, None))
+                        && let StmtKind::Item(item) = stmt.kind()
+                        && let ItemKind::Function(f) = item.kind()
+                    {
+                        let mut nf = f.clone();
+                        nf.body = body.clone();
+                        let patched = Stmt::new(
+                            StmtKind::Item(item.clone().with_kind(ItemKind::Function(nf))),
+                            stmt.id(),
+                            stmt.location(),
+                        );
+                        if let Some(shipped) = updated_shipped.as_mut() {
+                            shipped[ast_idx].stmts_mut()[stmt_idx] = patched.clone();
+                        }
+                        stmts.push(patched);
+                    } else {
+                        stmts.push(stmt.clone());
+                    }
                 } else if let Some(keep_methods) = impl_methods.get(&stmt_idx)
                     && let StmtKind::Item(item) = stmt.kind()
                     && let ItemKind::Impl(imp) = item.kind()
                 {
                     let mut filtered = imp.clone();
+                    let mut shipped_imp = updated_shipped.as_ref().map(|_| imp.clone());
                     filtered.items = imp
                         .items
                         .iter()
                         .enumerate()
                         .filter(|(mi, _)| keep_methods.contains(mi))
-                        .map(|(_, m)| m.clone())
+                        .map(|(mi, m)| {
+                            if let Some(body) = parsed_bodies.get(&(ast_idx, stmt_idx, Some(mi)))
+                                && let ItemKind::Function(f) = m.kind()
+                            {
+                                let mut nf = f.clone();
+                                nf.body = body.clone();
+                                let patched = m.clone().with_kind(ItemKind::Function(nf));
+                                if let Some(si) = shipped_imp.as_mut() {
+                                    si.items[mi] = patched.clone();
+                                }
+                                patched
+                            } else {
+                                m.clone()
+                            }
+                        })
                         .collect();
+                    if let Some(si) = shipped_imp
+                        && let Some(shipped) = updated_shipped.as_mut()
+                    {
+                        shipped[ast_idx].stmts_mut()[stmt_idx] = Stmt::new(
+                            StmtKind::Item(item.clone().with_kind(ItemKind::Impl(si))),
+                            stmt.id(),
+                            stmt.location(),
+                        );
+                    }
                     stmts.push(Stmt::new(
                         StmtKind::Item(item.clone().with_kind(ItemKind::Impl(filtered))),
                         stmt.id(),
@@ -709,13 +813,46 @@ impl Solver {
                 }
             }
             if !stmts.is_empty() {
-                out.push(ast.with_stmts(stmts, 0));
+                let mut post_ast = ast.with_stmts(stmts, 0);
+                if let Some(metas) = parsed_meta.remove(&ast_idx) {
+                    for m in metas {
+                        post_ast.merge_body_meta(
+                            m.quantities.clone(),
+                            m.quantity_units.clone(),
+                            m.exact_literals.clone(),
+                            m.directions.clone(),
+                            m.region_blocks.clone(),
+                            m.linear_meta.clone(),
+                            m.echo_meta.clone(),
+                        );
+                        if let Some(shipped) = updated_shipped.as_mut() {
+                            shipped[ast_idx].merge_body_meta(
+                                m.quantities,
+                                m.quantity_units,
+                                m.exact_literals,
+                                m.directions,
+                                m.region_blocks,
+                                m.linear_meta,
+                                m.echo_meta,
+                            );
+                        }
+                    }
+                }
+                out.push(post_ast);
             }
+        }
+        if let Some(shipped) = updated_shipped {
+            self.materialized_shipped_asts = Some(std::rc::Rc::new(shipped));
         }
         Ok(out)
     }
 
-    fn solve_lazy_std_entry(&mut self, shipped_asts: &[Ast], entry: &LazyStdBody) -> Result<()> {
+    fn solve_lazy_std_entry(
+        &mut self,
+        shipped_asts: &[Ast],
+        entry: &LazyStdBody,
+        body_override: Option<&parse::Expr>,
+    ) -> Result<()> {
         let stmt = &shipped_asts[entry.ast_idx].stmts()[entry.stmt_idx];
         let StmtKind::Item(item) = stmt.kind() else {
             return Ok(());
@@ -723,7 +860,13 @@ impl Solver {
         match (entry.impl_item_idx, item.kind()) {
             (None, ItemKind::Function(f)) => {
                 if self.touch_node(item.id()) {
-                    let ty = f.solve(item.id(), item.location(), self)?;
+                    let ty = if let Some(body) = body_override {
+                        let mut nf = f.clone();
+                        nf.body = body.clone();
+                        nf.solve(item.id(), item.location(), self)?
+                    } else {
+                        f.solve(item.id(), item.location(), self)?
+                    };
                     let vid = self.node_vid(item.id());
                     self.register_sub(vid, ty)
                         .map_err(|e| e.into_type_mismatch(self, item.location()))?;
@@ -731,7 +874,16 @@ impl Solver {
                 Ok(())
             }
             (Some(mi), ItemKind::Impl(imp)) => {
-                crate::traits::solve_lazy_impl_method(imp, &imp.items[mi], self)
+                if let Some(body) = body_override
+                    && let ItemKind::Function(f) = imp.items[mi].kind()
+                {
+                    let mut nf = f.clone();
+                    nf.body = body.clone();
+                    let patched = imp.items[mi].clone().with_kind(ItemKind::Function(nf));
+                    crate::traits::solve_lazy_impl_method(imp, &patched, self)
+                } else {
+                    crate::traits::solve_lazy_impl_method(imp, &imp.items[mi], self)
+                }
             }
             _ => Ok(()),
         }

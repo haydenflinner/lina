@@ -889,9 +889,218 @@ impl<'s> Parser<'s> {
         (ast, errors)
     }
 
+    /// Parses the whole source into an `Ast`, returning also the prelude item
+    /// names referenced anywhere in the token stream (used by `built_decls`
+    /// so stubbed parses ride the exact same prelude items).
+    pub(crate) fn into_ast_with_prelude_names(
+        self,
+    ) -> (Ast, Vec<shared::Error>, Vec<String>) {
+        let prelude_names = prelude_token_use(&self.tokens);
+        let (ast, errors, _) = self.into_ast_inner(true);
+        (ast, errors, prelude_names)
+    }
+
+    /// Parse `text` skipping the interior of each sorted, non-overlapping
+    /// `(byte_start, byte_end)` `{ ... }` body range. Every token outside
+    /// those ranges retains its exact byte span, line/col, doc comment, and
+    /// `TokMeta`.
+    pub(crate) fn parse_with_skip_ranges(
+        text: &'s str,
+        src: NamedSource<Arc<str>>,
+        file_id: FileId,
+        file_name: &str,
+        inherited: [bool; 3],
+        skip_ranges: &[(usize, usize)],
+        prelude_names: &[String],
+    ) -> (Ast, Vec<shared::Error>) {
+        let timing = std::env::var_os("LINA_PARSE_TIMING")
+            .or_else(|| std::env::var_os("MIMAS_PARSE_TIMING"))
+            .is_some();
+        let lex_start = timing.then(std::time::Instant::now);
+
+        let mut tokens: Vec<Tok<TokKind<'s>>> = Vec::new();
+        let mut docs: HashMap<usize, &'s str> = HashMap::new();
+        let mut meta: Vec<TokMeta> = Vec::new();
+        let mut lex_errors: Vec<shared::Error> = Vec::new();
+
+        let mut push_chunk = |chunk: &'s str, chunk_offset: usize, after_skip: bool| {
+            let mut lexer = Lexer::new(chunk, file_id, file_name.to_string())
+                .with_inherited(inherited)
+                .with_offset(chunk_offset);
+            let mut chunk_tokens: Vec<_> = lexer.by_ref().collect();
+            for (diag, location) in lexer.take_errors() {
+                lex_errors.push(
+                    LexError {
+                        src: src.clone(),
+                        diag,
+                        at: Location::from(location).into(),
+                    }
+                    .into(),
+                );
+            }
+            let base = tokens.len();
+            let mut removed = 0usize;
+            for (i, tok) in chunk_tokens.iter().enumerate() {
+                if tok.kind().is_comment() {
+                    if let TokKind::DocComment(doc) = tok.kind() {
+                        docs.insert(base + i - removed, doc);
+                    }
+                    removed += 1;
+                }
+            }
+            chunk_tokens.retain(|tok| !tok.kind().is_comment());
+            let mut chunk_meta = token_meta(chunk, chunk_offset, &chunk_tokens);
+            if after_skip && let Some(first) = chunk_meta.first_mut() {
+                *first = TokMeta {
+                    glued: false,
+                    newline: false,
+                    mark: 0,
+                };
+            }
+            tokens.extend(chunk_tokens);
+            meta.extend(chunk_meta);
+        };
+
+        let mut cursor = 0usize;
+        for &(body_start, body_end) in skip_ranges {
+            // Chunk ends right after the opening `{` at `body_start`.
+            push_chunk(&text[cursor..body_start + 1], cursor, cursor > 0);
+            // Next chunk starts right at the closing `}` at `body_end - 1`.
+            cursor = body_end - 1;
+        }
+        push_chunk(&text[cursor..], cursor, cursor > 0);
+
+        let eof_loc = Location::new(file_id, Span::new(text.len(), text.len()));
+        tokens.push(Tok::new(TokKind::Eof, eof_loc.into()));
+        meta.push(TokMeta {
+            glued: false,
+            newline: false,
+            mark: 0,
+        });
+
+        if let Some(start) = lex_start {
+            eprintln!(
+                "PARSE lex_skip {file_name} ({} bytes, {} skipped): {:?}",
+                text.len(),
+                skip_ranges.len(),
+                start.elapsed()
+            );
+        }
+
+        let fx_table = pact_fx::PactFx::scan(&tokens);
+        let parser = Self {
+            tokens,
+            pact_fx: fx_table,
+            docs,
+            next: 0,
+            fuel: Cell::new(u32::MAX),
+            errors: lex_errors,
+            last_error: None,
+            cut_short: false,
+            known_regions: Vec::new(),
+            rerun: None,
+            file_id,
+            file_name: file_name.to_string(),
+            src,
+            struct_literals: true,
+            juxta: Juxta::Apply,
+            group_depth: 0,
+            sign_continues: true,
+            generator_type: None,
+            generator_place: None,
+            accessor_yield: false,
+            no_union: false,
+            stream_from: false,
+            assert_id: 0,
+            with_id: 0,
+            check_names: Default::default(),
+            range_guards: Vec::new(),
+            range_pats: false,
+            block_depth: 0,
+            fn_names: Vec::new(),
+            soft_check: None,
+            depth: 0,
+            quantities: HashMap::new(),
+            exact_literals: Default::default(),
+            directions: HashMap::new(),
+            region_blocks: HashMap::new(),
+            linear_meta: crate::linear::LinearMeta::new(),
+            echo_meta: crate::gleam4::EchoMeta::new(),
+            quantity_units: HashMap::new(),
+            meta,
+            hygiene: macros::Hygiene::default(),
+            spaced_paren_ends: false,
+            q_zset: false,
+            shadow: inherited
+                .iter()
+                .any(|&b| b)
+                .then_some(vec![(0, inherited)])
+                .unwrap_or_default(),
+            template_notations: Default::default(),
+            pending: Vec::new(),
+            pending_marks: Vec::new(),
+            ref_keys: HashMap::new(),
+            key_checks: Vec::new(),
+            param_prologue: Vec::new(),
+            range_values: true,
+            field_defaults: Vec::new(),
+            variant_defaults: Vec::new(),
+            regions: Vec::new(),
+        };
+        let (ast, errors, _) = parser.into_ast_inner_with_prelude(true, Some(prelude_names));
+        (ast, errors)
+    }
+
+    /// Parse a single deferred `{ ... }` body slice on demand, preserving
+    /// exact whole-file byte offsets and `NamedSource`.
+    pub(crate) fn parse_body_slice_inner(
+        slice: &'s str,
+        offset: usize,
+        src: NamedSource<Arc<str>>,
+        file_id: FileId,
+        file_name: &str,
+        inherited: [bool; 3],
+        fn_name: &str,
+    ) -> crate::built_decls::ParsedBodySlice {
+        let lexer = Lexer::new(slice, file_id, file_name.to_string())
+            .with_inherited(inherited)
+            .with_offset(offset);
+        let mut parser = Parser::with_src(lexer, src);
+        parser.rerun = None;
+        parser.fn_names.push(fn_name.to_string());
+        let expr = parser.block();
+        if !parser.at(TokKind::Eof) {
+            parser.error_here(Misdirection {
+                src: parser.src(),
+                at: parser.next_location().into(),
+                msg: "unexpected trailing tokens in deferred stdlib body".into(),
+                label: "expected end of function body".into(),
+            });
+        }
+        crate::built_decls::ParsedBodySlice {
+            expr,
+            errors: parser.errors,
+            quantities: parser.quantities,
+            quantity_units: parser.quantity_units,
+            exact_literals: parser.exact_literals,
+            directions: parser.directions,
+            region_blocks: parser.region_blocks,
+            linear_meta: parser.linear_meta,
+            echo_meta: parser.echo_meta,
+        }
+    }
+
     fn into_ast_inner(
+        self,
+        prelude: bool,
+    ) -> (Ast, Vec<shared::Error>, std::collections::HashSet<String>) {
+        self.into_ast_inner_with_prelude(prelude, None)
+    }
+
+    fn into_ast_inner_with_prelude(
         mut self,
         prelude: bool,
+        precomputed_prelude_use: Option<&[String]>,
     ) -> (Ast, Vec<shared::Error>, std::collections::HashSet<String>) {
         if let Some(rerun) = &mut self.rerun {
             reflect::begin_first_pass(rerun);
@@ -938,7 +1147,10 @@ impl<'s> Parser<'s> {
         // (r[impl lina.prelude.shake])
         let prelude_start = timing.then(std::time::Instant::now);
         let prelude_len = if prelude {
-            let kept = prelude_for(&statements, &self.tokens, self.file_id);
+            let kept = match precomputed_prelude_use {
+                Some(names) => prelude_for_use(&statements, names, self.file_id),
+                None => prelude_for(&statements, &self.tokens, self.file_id),
+            };
             let n = kept.len();
             statements.splice(0..0, kept);
             n

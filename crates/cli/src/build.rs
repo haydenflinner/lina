@@ -23,6 +23,17 @@ pub fn solve_input_in(
     execute: bool,
     sealed: bool,
 ) -> (vm::Vm, SolveSummary) {
+    let timing = std::env::var_os("LINA_SOLVE_TIMING")
+        .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
+        .is_some();
+    let mut last = timing.then(std::time::Instant::now);
+    let mut lap = move |step: &str| {
+        if let Some(prev) = last {
+            let now = std::time::Instant::now();
+            eprintln!("CLI {step}: {:?}", now - prev);
+            last = Some(now);
+        }
+    };
     let mut vm = vm::Vm::new();
     let mut output = None;
     let mut allow = None;
@@ -40,6 +51,7 @@ pub fn solve_input_in(
             output = Some(library::structured_output(api));
         }
     });
+    lap("vm_install_library");
     if let Some(allow) = allow {
         // The library holds each native here, also one that another crate
         // links in, so the list of refusals is whole.
@@ -145,6 +157,7 @@ pub fn solve_input_in(
             .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref())),
         &library,
     );
+    lap("load_files_total");
     let shipped_stmts: Vec<Stmt> = loaded
         .shipped_asts
         .iter()

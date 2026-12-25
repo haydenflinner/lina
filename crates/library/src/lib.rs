@@ -159,6 +159,10 @@ pub const ARB_SRC: &str = include_str!("arb.lina");
 /// Closed timeless vocabulary enums and the `Cyclic` pact (`std::vocab`).
 pub const VOCAB_SRC: &str = include_str!("vocab.lina");
 
+/// Build-time precomputed declaration/body-span index for bundled stdlib files.
+pub const BUILT_DECLS_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/bundled_decls.bin"));
+
 /// `Cyclic`, `.glyph()`, and `Show`/`Ord` impls for the Rust-defined enums in `std`.
 pub const VOCAB_IMPLS_SRC: &str = include_str!("vocab_impls.lina");
 
@@ -305,6 +309,7 @@ fn install_noting<'gc>(
     spans: &mut Vec<std::ops::Range<usize>>,
 ) {
     let first = api.library.natives().count();
+    api.library.set_built_decls(BUILT_DECLS_BYTES);
     api.library.add_stdlib_source("<std::opp>", OPP_SRC);
     api.library.add_stdlib_source("<std::approx>", APPROX_SRC);
     api.library.add_stdlib_source("<std::protocols>", PROTOCOLS_SRC);

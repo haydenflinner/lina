@@ -115,6 +115,9 @@ parquet = ["dataframe", "polars-io/parquet"]
 # contact is on the `vm` side, so this feature only needs to enable the `Val` variant.
 tensor = ["vm/tensor"]
 
+[build-dependencies]
+parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
+
 [dev-dependencies]
 parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
 solve = { package = "lina-solve", path = "../solve", version = "0.2.0" }

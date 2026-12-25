@@ -107,6 +107,10 @@ pub struct Prepared {
     /// Precomputed operator-word shadow sets for `shipped` so user compiles
     /// never rescan the bundled standard library text.
     shipped_shadows: Vec<[bool; 3]>,
+    /// True when precomputed `built_decls` proved no shipped file contains any
+    /// `use "..."` directive, allowing user compiles to skip rescanning shipped
+    /// source bytes completely.
+    shipped_has_uses: bool,
     shipped_asts: std::rc::Rc<Vec<Ast>>,
     shipped_sources: HashMap<FileId, NamedSource<Arc<str>>>,
     /// The unit table as the shipped sources left it; a solve starts from
@@ -135,6 +139,17 @@ impl Prepared {
     /// Take in `library` and its shipped sources. `Err` carries the shipped
     /// sources' own parse or solve errors — a broken prelude has no program.
     pub fn new(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        let timing = std::env::var_os("LINA_SOLVE_TIMING")
+            .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
+            .is_some();
+        let mut last = timing.then(std::time::Instant::now);
+        let mut lap = move |step: &str| {
+            if let Some(prev) = last {
+                let now = std::time::Instant::now();
+                eprintln!("PREPARE_NEW {step}: {:?}", now - prev);
+                last = Some(now);
+            }
+        };
         shared::units::clear();
         parse::clear_macros();
         let shipped: Vec<(String, String)> = std::iter::once((BUILTIN_NAME, BUILTIN_SRC))
@@ -145,16 +160,121 @@ impl Prepared {
             .iter()
             .map(|(n, t)| (n.as_str(), t.as_str()))
             .collect();
-        let inherited = parse::lex::inherited_shadow(&files);
-        let shipped_shadows = parse::lex::shadow_sets(&files);
+        let lazy_enabled = crate::lazy_std::enabled();
+        let built_enabled = lazy_enabled && parse::built_decls::enabled();
+        let prelude_hash = parse::built_decls::hash_bytes_128(parse::PRELUDE_SRC.as_bytes());
+        let built_index = built_enabled
+            .then(|| library.built_decls())
+            .flatten()
+            .and_then(parse::built_decls::BuiltDeclIndex::decode)
+            .filter(|idx| idx.prelude_hash == prelude_hash);
+        let matched_built: Vec<Option<&parse::built_decls::BuiltFileIndex>> = files
+            .iter()
+            .map(|(name, text)| built_index.as_ref().and_then(|idx| idx.find(name, text)))
+            .collect();
+        let all_built_matched = matched_built.iter().all(Option::is_some);
+        let (inherited, shipped_shadows, shipped_has_uses) = if all_built_matched {
+            let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+            let own: Vec<[bool; 3]> = matched_built
+                .iter()
+                .map(|e| e.unwrap().own_shadow)
+                .collect();
+            let uses: Vec<&[String]> = matched_built
+                .iter()
+                .map(|e| e.unwrap().uses.as_slice())
+                .collect();
+            let has_uses = uses.iter().any(|u| !u.is_empty());
+            let (inh, sets) = parse::lex::shadows_from_precomputed(&names, &own, &uses);
+            (inh, sets, has_uses)
+        } else {
+            (
+                parse::lex::inherited_shadow(&files),
+                parse::lex::shadow_sets(&files),
+                true,
+            )
+        };
+        lap("shadows");
         let mut asts = Vec::new();
         let mut sources = HashMap::new();
         let mut errors = Vec::new();
+        let mut stub_spans_by_file: crate::FxHashMap<
+            (usize, usize, Option<usize>),
+            parse::built_decls::StubBodySpan,
+        > = Default::default();
+        let mut any_stubbed = false;
         for (i, (name, text)) in files.iter().enumerate() {
             let file_id = SHIPPED_FILE_BASE + i;
             sources.insert(file_id, NamedSource::new(*name, Arc::from(*text)));
-            let lexer = Lexer::new(text, file_id, name.to_string()).with_inherited(inherited[i]);
-            let (ast, parse_errors) = Parser::new_extending(lexer).into_ast();
+            let (ast, parse_errors, used_stub) = if lazy_enabled
+                && library.is_lazy_source(name)
+                && let Some(entry) = matched_built[i]
+                && entry.stub_safe
+                && inherited[i] == [false; 3]
+                && !entry.stub_bodies.is_empty()
+            {
+                parse::built_decls::parse_file_with_built_index(
+                    text,
+                    file_id,
+                    name,
+                    inherited[i],
+                    entry,
+                )
+            } else {
+                let lexer =
+                    Lexer::new(text, file_id, name.to_string()).with_inherited(inherited[i]);
+                let (ast, parse_errors) = Parser::new_extending(lexer).into_ast();
+                (ast, parse_errors, false)
+            };
+            if used_stub && parse_errors.is_empty() {
+                let entry = matched_built[i].unwrap();
+                let prelude_len = ast.stmts().len().saturating_sub(ast.own_stmts().len());
+                let mut verified = true;
+                let mut pending = Vec::with_capacity(entry.stub_bodies.len());
+                for b in &entry.stub_bodies {
+                    let stmt_idx = prelude_len + b.stmt_index as usize;
+                    let ok = match ast.stmts().get(stmt_idx).map(|s| s.kind()) {
+                        Some(parse::StmtKind::Item(item)) => match (b.impl_item_index, item.kind()) {
+                            (None, parse::ItemKind::Function(f)) => f.name.lexeme == b.item_name,
+                            (Some(mi), parse::ItemKind::Impl(imp)) => imp
+                                .items
+                                .get(mi as usize)
+                                .and_then(|it| match it.kind() {
+                                    parse::ItemKind::Function(f) => {
+                                        Some(f.name.lexeme == b.item_name)
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or(false),
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if !ok {
+                        verified = false;
+                        break;
+                    }
+                    pending.push((
+                        (i, stmt_idx, b.impl_item_index.map(|m| m as usize)),
+                        b.clone(),
+                    ));
+                }
+                let verified = verified && crate::lazy_std::file_is_lazy_safe(&ast);
+                if verified {
+                    any_stubbed = true;
+                    for (k, v) in pending {
+                        stub_spans_by_file.insert(k, v);
+                    }
+                    asts.push(ast);
+                    continue;
+                }
+                // Cross-check failed: fall back transparently to a full parse.
+                let lexer =
+                    Lexer::new(text, file_id, name.to_string()).with_inherited(inherited[i]);
+                let (full_ast, full_errors) = Parser::new_extending(lexer).into_ast();
+                errors.extend(full_errors);
+                asts.push(full_ast);
+                continue;
+            }
             errors.extend(parse_errors);
             asts.push(ast);
         }
@@ -165,17 +285,28 @@ impl Prepared {
             shared::PRELUDE_FILE,
             NamedSource::new("prelude.mim", Arc::from(parse::PRELUDE_SRC)),
         );
+        lap("parse_shipped");
         if !errors.is_empty() {
             return Err(errors);
         }
         let mut solver = Solver::new();
         solver.install_library(library);
+        lap("solver_install_library");
         solver.set_sources(sources.clone());
-        if crate::lazy_std::enabled() {
+        lap("solver_set_sources");
+        if lazy_enabled {
             let mut prep = crate::lazy_std::LazyPrepareState {
                 active: true,
+                stub_spans: stub_spans_by_file,
                 ..Default::default()
             };
+            if any_stubbed {
+                prep.index.stub_sources = shipped
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, text))| (name.clone(), text.clone(), inherited[i]))
+                    .collect();
+            }
             for (i, (name, _)) in files.iter().enumerate() {
                 if library.is_lazy_source(name) && crate::lazy_std::file_is_lazy_safe(&asts[i]) {
                     let fid = SHIPPED_FILE_BASE + i;
@@ -187,6 +318,7 @@ impl Prepared {
                 solver.lazy_prepare = Some(prep);
             }
         }
+        lap("lazy_check");
         // r[impl lina.prelude.shadow]
         // the built-in and library sources solve first, to completion: their
         // impls bind to their own types before a program is even hoisted, so
@@ -196,19 +328,25 @@ impl Prepared {
         let prelude = solver.solve_all(asts.iter());
         solver.in_prelude = false;
         prelude.map_err(|e| vec![e])?;
+        lap("solve_all_shipped");
         solver.finalize_lazy_std_index();
+        lap("finalize_lazy_std_index");
         solver.freeze_checkpoint();
-        solver.library_fingerprint = Some(library.fingerprint());
+        lap("freeze_checkpoint");
+        let fp = library.fingerprint();
+        solver.library_fingerprint = Some(fp);
         let shipped_warnings = std::mem::take(&mut solver.warnings);
+        lap("fingerprint");
         Ok(Self {
             solver,
             shipped,
             shipped_shadows,
+            shipped_has_uses,
             shipped_asts: std::rc::Rc::new(asts),
             shipped_sources: sources,
             units: shared::units::snapshot(),
             shipped_warnings,
-            fingerprint: library.fingerprint(),
+            fingerprint: fp,
         })
     }
 
@@ -293,13 +431,21 @@ impl Prepared {
         // shadowed operator words: a kit's `fn not` makes `not` a name in the
         // kit and in the files that `use` it, never upstream — computed over
         // the program and the shipped files together, as a page may `use` one
-        let shipped_refs: Vec<(&str, &str)> = self
-            .shipped
-            .iter()
-            .map(|(n, t)| (n.as_str(), t.as_str()))
-            .collect();
-        let inherited =
-            parse::lex::inherited_shadow_with_shipped(&user, &shipped_refs, &self.shipped_shadows);
+        let inherited = if !self.shipped_has_uses {
+            let shipped_names: Vec<&str> = self.shipped.iter().map(|(n, _)| n.as_str()).collect();
+            parse::lex::inherited_shadow_with_closed_shipped(
+                &user,
+                &shipped_names,
+                &self.shipped_shadows,
+            )
+        } else {
+            let shipped_refs: Vec<(&str, &str)> = self
+                .shipped
+                .iter()
+                .map(|(n, t)| (n.as_str(), t.as_str()))
+                .collect();
+            parse::lex::inherited_shadow_with_shipped(&user, &shipped_refs, &self.shipped_shadows)
+        };
         let mut asts = Vec::with_capacity(user.len() + self.shipped_asts.len());
         let mut sources = self.shipped_sources.clone();
         let mut errors = Vec::new();
@@ -358,9 +504,13 @@ impl Prepared {
         warnings.append(&mut solver.warnings);
         lap("shipped asts");
         let std_substitutions_dirty = solver.std_substitutions_dirty();
+        let shipped_asts = solver
+            .materialized_shipped_asts
+            .clone()
+            .unwrap_or_else(|| self.shipped_asts.clone());
         Loaded {
             asts,
-            shipped_asts: self.shipped_asts.clone(),
+            shipped_asts,
             sources,
             errors,
             warnings: unwrap_warnings(warnings),
@@ -381,15 +531,17 @@ pub(crate) fn unwrap_warnings(warnings: Vec<std::rc::Rc<miette::Report>>) -> Vec
 }
 
 thread_local! {
-    /// The solvers prepared on this thread, by `(library fingerprint, lazy)` —
+    /// The solvers prepared on this thread, by `(library fingerprint, lazy, built_decls)` —
     /// one per distinct library and checking mode, built on first use.
-    static PREPARED: std::cell::RefCell<HashMap<(u64, bool), std::rc::Rc<Prepared>>> =
+    static PREPARED: std::cell::RefCell<HashMap<(u64, bool, bool), std::rc::Rc<Prepared>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
 /// The thread's prepared solver for `library`, built on first use.
 pub fn prepared(library: &Library<()>) -> std::result::Result<std::rc::Rc<Prepared>, Vec<Error>> {
-    let key = (library.fingerprint(), crate::lazy_std::enabled());
+    let lazy = crate::lazy_std::enabled();
+    let built = lazy && parse::built_decls::enabled();
+    let key = (library.fingerprint(), lazy, built);
     if let Some(p) = PREPARED.with(|m| m.borrow().get(&key).cloned()) {
         return Ok(p);
     }

@@ -200,6 +200,27 @@ impl Ast {
         self.stmts.splice(0..0, kept);
     }
 
+    /// Merge node-level metadata produced when parsing a deferred body slice
+    /// on demand into this file's `Ast`.
+    pub fn merge_body_meta(
+        &mut self,
+        quantities: HashMap<NodeId, Dim>,
+        quantity_units: HashMap<NodeId, String>,
+        exact_literals: std::collections::HashSet<NodeId>,
+        directions: HashMap<NodeId, Dim>,
+        region_blocks: HashMap<NodeId, String>,
+        linear_meta: crate::linear::LinearMeta,
+        echo_meta: crate::gleam4::EchoMeta,
+    ) {
+        self.quantities.extend(quantities);
+        self.quantity_units.extend(quantity_units);
+        self.exact_literals.extend(exact_literals);
+        self.directions.extend(directions);
+        self.region_blocks.extend(region_blocks);
+        self.linear_meta.extend(linear_meta);
+        self.echo_meta.extend(echo_meta);
+    }
+
     /// Consumes the Ast into its inner collection of statements.
     pub fn unpack(self) -> Vec<Stmt> {
         self.stmts

@@ -253,6 +253,11 @@ fn import_index(files: &[(&str, &str)], parent: &str, spec: &str) -> Option<usiz
 }
 
 /// The `use "…"` names `text` includes, lowercased.
+pub fn file_uses(text: &str) -> Vec<String> {
+    uses(text)
+}
+
+/// The `use "…"` names `text` includes, lowercased.
 fn uses(text: &str) -> Vec<String> {
     let mut in_island = false;
     text.lines()
@@ -322,6 +327,92 @@ pub fn inherited_shadow_with_shipped(
                     s[k] |= user_sets[j][k];
                 }
             } else if let Some(j) = import_index(shipped, parent, &name) {
+                for k in 0..3 {
+                    s[k] |= shipped_sets[j][k];
+                }
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+/// Compute `(inherited, shadow_sets)` using precomputed `(own_shadow, uses)`
+/// entries from `built_decls`, avoiding scanning shipped source bytes.
+pub fn shadows_from_precomputed(
+    names: &[&str],
+    own_shadows: &[[bool; 3]],
+    file_uses: &[&[String]],
+) -> (Vec<[bool; 3]>, Vec<[bool; 3]>) {
+    let n = names.len();
+    let name_pairs: Vec<(&str, &str)> = names.iter().map(|&n| (n, "")).collect();
+    fn set_of(
+        i: usize,
+        name_pairs: &[(&str, &str)],
+        own_shadows: &[[bool; 3]],
+        file_uses: &[&[String]],
+        memo: &mut [Option<[bool; 3]>],
+        busy: &mut [bool],
+    ) -> [bool; 3] {
+        if let Some(s) = memo[i] {
+            return s;
+        }
+        if busy[i] {
+            return own_shadows[i];
+        }
+        busy[i] = true;
+        let mut out = own_shadows[i];
+        for u in file_uses[i] {
+            if let Some(j) = import_index(name_pairs, name_pairs[i].0, u) {
+                let dep = set_of(j, name_pairs, own_shadows, file_uses, memo, busy);
+                for k in 0..3 {
+                    out[k] |= dep[k];
+                }
+            }
+        }
+        busy[i] = false;
+        memo[i] = Some(out);
+        out
+    }
+    let mut memo = vec![None; n];
+    let mut busy = vec![false; n];
+    let sets: Vec<[bool; 3]> = (0..n)
+        .map(|i| set_of(i, &name_pairs, own_shadows, file_uses, &mut memo, &mut busy))
+        .collect();
+    let inherited: Vec<[bool; 3]> = (0..n)
+        .map(|i| {
+            let mut out = [false; 3];
+            for u in file_uses[i] {
+                if let Some(j) = import_index(&name_pairs, name_pairs[i].0, u) {
+                    for k in 0..3 {
+                        out[k] |= sets[j][k];
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    (inherited, sets)
+}
+
+/// Fast path for [`inherited_shadow_with_shipped`] when no shipped file has
+/// any `use "..."` directive (verified by `built_decls`).
+pub fn inherited_shadow_with_closed_shipped(
+    user: &[(&str, &str)],
+    shipped_names: &[&str],
+    shipped_sets: &[[bool; 3]],
+) -> Vec<[bool; 3]> {
+    let user_sets = shadow_sets(user);
+    let shipped_pairs: Vec<(&str, &str)> = shipped_names.iter().map(|&n| (n, "")).collect();
+    let mut out = Vec::with_capacity(user.len());
+    for (parent, text) in user {
+        let mut s = [false; 3];
+        for name in uses(text) {
+            if let Some(j) = import_index(user, parent, &name) {
+                for k in 0..3 {
+                    s[k] |= user_sets[j][k];
+                }
+            } else if let Some(j) = import_index(&shipped_pairs, parent, &name) {
                 for k in 0..3 {
                     s[k] |= shipped_sets[j][k];
                 }

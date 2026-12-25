@@ -272,6 +272,9 @@ pub struct Solver {
     pub(crate) materialized_std_bodies: FxHashSet<DecId>,
     pub(crate) reached_eager_std_bodies: FxHashSet<DecId>,
     pub(crate) shipped_asts: Option<Rc<Vec<Ast>>>,
+    /// Updated `shipped_asts` produced when demand-driven materialization
+    /// parses one or more build-time-stubbed stdlib bodies on demand.
+    pub(crate) materialized_shipped_asts: Option<Rc<Vec<Ast>>>,
     pub(crate) decs: IdVec<DecId, Dec>,
     pub(crate) adts: Shared<IdVec<AdtId, Adt>>,
     pub(crate) pacts: Shared<IdVec<PactId, shared::Pact>>,
@@ -846,6 +849,7 @@ impl Solver {
             materialized_std_bodies: FxHashSet::default(),
             reached_eager_std_bodies: FxHashSet::default(),
             shipped_asts: None,
+            materialized_shipped_asts: None,
             vids: IdVec::new(),
             subs: Subs::default(),
             frozen_node_tys: None,
@@ -1525,6 +1529,7 @@ impl Solver {
             let owned: Vec<Ast> = asts.iter().map(|a| (*a).clone()).collect();
             owned_post_asts =
                 crate::lazy_std::filter_eager_asts(&owned, &prep.index.item_ids);
+            lap("filter_eager_asts");
             owned_post_asts.iter().collect()
         } else if !self.in_prelude && !self.lazy_std.is_empty() {
             owned_post_asts = self.materialize_lazy_std(&asts)?;

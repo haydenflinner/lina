@@ -1,0 +1,138 @@
+= Build-time bundled stdlib declaration index
+
+This branch adds a build-time declaration/body-span index for bundled
+standard-library sources (`crates/parse/src/built_decls.rs` and
+`crates/library/build.rs`), reusing the canonical `lina-parse` lexer and
+parser with no parallel grammar and no serialized solver state.
+
+== What it precomputes
+
+At build time, `lina-library/build.rs` runs `parse::built_decls::index_source`
+on `crates/solve/src/builtin.lina` and every bundled `.lina` file enabled by
+the current Cargo features (`sqlite` and `dataframe` gated). It writes a
+target-independent little-endian binary blob (`OUT_DIR/bundled_decls.bin`,
+schema magic `LINABD02`, *13,980 bytes*) embedded via `include_bytes!`:
+
+- `build_fingerprint`: hash of `CARGO_PKG_VERSION`, `TARGET`, `PROFILE`,
+  `rustc --version`, enabled feature flags, and `prelude.lina` bytes.
+- `prelude_hash`: deterministic 128-bit content hash of `prelude.lina`,
+  checked at runtime before accepting any index entry.
+- Per-file `(name, source_len, source_hash)` (deterministic 128-bit hash,
+  zero `usize` width dependence).
+- Per-file `own_shadow` (`shadowed_words`) and `uses` (`file_uses`), so
+  `Prepared::new` and user compiles skip rescanning bundled sources.
+- Per-file `prelude_names` from the full unskipped token stream, so stubbed
+  parses ride the exact same `prelude.lina` items.
+- Sorted, non-overlapping `stub_bodies` byte ranges `(byte_start, byte_end)`
+  for pure, lazy-eligible `{ ... }` function and method bodies.
+
+`<builtin>` is indexed only for shadow/uses metadata (never stubbed). Bodies
+with `ensures`, `@test`, `@refines`, `@needs`, missing return types,
+pattern parameters, `impl` blocks containing `const`, or generator/check
+desugars (`__generator`, `__accessor_yield`, `__check_miss`) stay eager.
+Files containing `unit`, `infix`, `notation`, `macro`, `__lit_`, or
+reflection/assert macros (`sig!`, `fns!`, `fields!`, `variants!`, `graph!`,
+`for_fields!`, `assert!`) fall back to full parsing.
+
+== Runtime execution and safety
+
+- When `LINA_LAZY_STD=1` (default) and `LINA_BUILT_DECLS=1` (default),
+  `Prepared::new` decodes and validates `bundled_decls.bin` against
+  `prelude.lina` and each source's `(name, len, hash)`.
+- `Parser::parse_with_skip_ranges` lexes only the spans outside deferred
+  bodies, keeping exact byte offsets, line/column spans, doc comments, and
+  `TokMeta`.
+- `materialize_lazy_std` parses any reached deferred body on demand via
+  `parse::built_decls::parse_body_slice` (exact whole-file offsets and
+  `NamedSource`), merges node-level metadata (`quantities`, `quantity_units`,
+  `exact_literals`, `directions`, `region_blocks`, `linear_meta`, `echo_meta`)
+  into both post-body ASTs and `Loaded.shipped_asts`, and solves it normally.
+- Reflection macros (`sig!`, `fns!`, `fields!`, `variants!`, `graph!`) and
+  `std::meta` trigger full materialization of every deferred body.
+- Set `LINA_BUILT_DECLS=0` to use parent lazy std without the build-time
+  index, or `LINA_LAZY_STD=0` for eager checking of all stdlib bodies.
+- Any hash mismatch, corrupt blob, `inherited != [false; 3]`, span
+  cross-check failure, or non-lazy-safe AST falls back transparently to the
+  canonical full runtime parse.
+- `build.rs` emits `cargo:rerun-if-changed` for every bundled `.lina` file,
+  `builtin.lina`, `prelude.lina`, and `build.rs`, so source, feature,
+  compiler, and target changes regenerate the index.
+
+== Measured results (Apple M3 Max, `loadavg` 41.7)
+
+Recorded via `benchmarks/aoc2026/built_decls_bench.py` under
+`/tmp/lina-658-660-timing.lock` and `build-lock --mem 8G --cpus 3 --try`
+with `--release --locked --offline -j3 -p lina-cli --no-default-features`,
+`CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0`, base commit
+`4642568d8a30c3b7ee9c4aed1f41bdf622c0deef`, `target/release/lina` size
+32,320,208 bytes (`sha256: 49f5693c245570b38110856d85cbb8cce29f06722545ce1de6a964f0786bea47`).
+
+```data
+built_decls_wall_ms
+workload,built_median_ms,built_min_ms,lazy_median_ms,lazy_min_ms,eager_median_ms,cpython_median_ms
+print,65.25,60.99,87.94,81.84,362.89,35.57
+check_run02,76.44,54.41,112.94,95.85,319.74,
+run_run02,91.17,76.83,114.76,104.63,481.46,41.37
+check_ex10_12,126.78,120.56,156.20,146.64,592.33,
+```
+
+All outputs matched across `built`, `lazy`, `eager`, and (for `print` and
+`run_run02`) CPython 3.15.2. `run_ex10_12` also matched across all three
+Lina modes (dominated by multi-second interpreter execution under heavy
+system load: 12.1s built / 18.7s lazy / 8.5s eager).
+
+Phase breakdown (`LINA_SOLVE_TIMING=1`, `check benchmarks/aoc2026/run02.lina`):
+
+```data
+built_decls_phases_ms
+phase,built_ms,lazy_ms
+shadows,0.74,2.81
+parse_shipped,11.00,22.74
+solve_bodies,10.35,9.74
+filter_eager_asts,2.17,4.85
+solve_consts_deferred,0.51,1.20
+solve_all_shipped,27.61,28.99
+prepared_parse_user,0.77,1.99
+load_files_total,50.32,62.77
+```
+
+Per-file `parse_shipped` skipped counts (*490* bodies across all 17 bundled
+stdlib files in `--no-default-features`): `group` 111, `ecs` 66, `array_ops`
+59, `incremental` 42, `meta` 38, `ui` 34, `protocols` 33, `vocab` 33,
+`vocab_impls` 31, `autodiff` 18, `arb` 9, `moment` 4, `opp` 3, `approx` 3,
+`template` 2, `path` 2, `log` 2.
+
+== Verification
+
+- `lina-parse` unit tests (`built_decls`): 2 passed (roundtrip codec,
+  deterministic 128-bit hash, corruption/overlap/OOB rejection).
+- `lina-library` integration tests (`built_decls_parity`): 3 passed:
+  - `bundled_index_matches_canonical_parse_and_body_slices`: verifies all
+    bundled sources and all *490* skipped bodies match full canonical parse
+    names, visibility, attrs, spans, prelude length, and AST display.
+  - `tampered_source_and_corrupt_index_fall_back_safely`: verifies corrupt
+    blobs and mismatched source bytes fall back to canonical full parsing.
+  - `differential_execution_built_vs_lazy_vs_eager`: verifies identical
+    outputs and error status across `built`, `lazy`, and `eager` for
+    `print`, `protocols`/arrays, `approx`/`opp`, implicit `Show`,
+    `std::log` pact effects (`needs { Log }`), `std::ecs`, `group` streams,
+    reflection (`sig!`/`fields!`), host native bindings, `std_without_ecs`,
+    type-error parity, and user shadowing of builtin names.
+
+== Remaining bottlenecks and scope limits
+
+1. `solve_all_shipped` (*27.61 ms* under load; ~19 ms quiet): `solve_bodies`
+   walks deferred items and solves eager stdlib items (`builtin.lina`,
+   `log_fallback`, `ecs` generators, unit-returning methods, pact defaults);
+   `hoist_callables` (*4.81 ms*), `grades` (*2.09 ms*), `filter_eager_asts`
+   (*2.17 ms*), and `hoist_types` (*1.84 ms*) remain.
+2. `parse_shipped` (*11.00 ms* under load): `parse_with_skip_ranges` still
+   constructs one `Lexer` per non-skipped gap (cloning `file_name` and per-chunk
+   vectors — e.g. 112 chunks for `<std::group>`). Jumping a single `Lexer`
+   cursor over skip ranges avoids that allocation overhead; serializing parsed
+   declaration ASTs would cut further at the cost of `serde` derives across
+   `crates/parse`.
+3. `CLI vm_install_library` + `solver_install_library`: ~4–8 ms under load.
+4. `RESOLUTIONS adts` (for `run`/`build`): ~2–4 ms.
+5. Files with `unit`, `infix`, `notation`, `macro`, reflection macros, or
+   `inherited != [false; 3]` fall back cleanly to full runtime parsing.
