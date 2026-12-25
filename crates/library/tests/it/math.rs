@@ -100,6 +100,26 @@ test_run!(
     "int::MAX > 0 && int::MIN < 0" => "true",
 );
 
+// r[verify lina.int.checked]
+test_run!(
+    int_checked_add_mul_return_option_without_trapping,
+    "10.checked_add(32)" => "42",
+    "(-5).checked_add(5)" => "0",
+    "int::MAX.checked_add(0)" => "9223372036854775807",
+    "int::MIN.checked_add(0)" => "-9223372036854775808",
+    "int::MAX.checked_add(1)" => "null",
+    "int::MIN.checked_add(-1)" => "null",
+    "6.checked_mul(7)" => "42",
+    "(-3).checked_mul(7)" => "-21",
+    "int::MAX.checked_mul(1)" => "9223372036854775807",
+    "int::MIN.checked_mul(1)" => "-9223372036854775808",
+    "int::MAX.checked_mul(2)" => "null",
+    "int::MIN.checked_mul(-1)" => "null",
+    "int::MIN.checked_mul(2)" => "null",
+    "int::MAX.checked_add(1) ?? -1" => "-1",
+    "int::MIN.checked_mul(-1) ?? -1" => "-1",
+);
+
 test_run!(
     // r[verify lina.math.vec2-names]
     // L9: the game kit's short names are the same functions

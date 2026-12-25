@@ -10,6 +10,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(clamp);
     api.add_method(pow);
     api.add_method(wrap);
+    api.add_method(checked_add);
+    api.add_method(checked_mul);
     api.add_method(to_str);
     api.add_method(to);
     let id = api.add_method(to_float);
@@ -117,6 +119,34 @@ fn clamp<'gc>(n: i64, lo: i64, hi: i64) -> Result<i64, RtErr> {
         return Err(RtErr::InvalidArgument("clamp requires lo <= hi".into()));
     }
     Ok(n.clamp(lo, hi))
+}
+
+#[native]
+#[effects()]
+/// Checked 64-bit integer addition: returns the sum, or `null` on signed
+/// 64-bit overflow instead of trapping or wrapping.
+///
+/// ```lina
+/// let ok = 10.checked_add(32);      // 42
+/// let ov = int::MAX.checked_add(1); // null
+/// ```
+/// r[impl lina.int.checked]
+fn checked_add<'gc>(a: i64, b: i64) -> Option<i64> {
+    a.checked_add(b)
+}
+
+#[native]
+#[effects()]
+/// Checked 64-bit integer multiplication: returns the product, or `null` on
+/// signed 64-bit overflow instead of trapping or wrapping.
+///
+/// ```lina
+/// let ok = 6.checked_mul(7);        // 42
+/// let ov = int::MAX.checked_mul(2); // null
+/// ```
+/// r[impl lina.int.checked]
+fn checked_mul<'gc>(a: i64, b: i64) -> Option<i64> {
+    a.checked_mul(b)
 }
 
 #[native]
