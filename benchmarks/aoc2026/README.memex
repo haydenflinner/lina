@@ -1,6 +1,6 @@
 = Advent of Code 2026 in Lina
 
-This pilot covers Days 1–3 and 7–9. No timing has been recorded. Each driver reads
+This pilot covers Days 1–9. No timing has been recorded. Each driver reads
 one puzzle from standard input and prints both answers in order. The
 examples live outside the timed entry points.
 
@@ -13,6 +13,7 @@ files out of git.
 
 ```text
 lina test examples.lina
+lina test examples-04-06.lina
 lina test examples-07-09.lina
 lina run run01.lina < "$INPUT_DIR/01.txt"
 lina run run02.lina < "$INPUT_DIR/02.txt"
@@ -25,6 +26,11 @@ decimal IDs and unambiguous frequency cutoffs. Day 2 accepts a single
 line of waypoint letters. Day 3 expects a rectangular grid of trees and
 empty cells. The square search considers every ordered pair of trees
 and uses constant-time corner lookups.
+
+Day 6 defaults to the Mech reference anchors and light 2026. For a
+different input, pass three anchors in `id,x,y` form followed by the
+target ID. For the sample in `examples-04-06.lina`, use
+`lina run run06.lina -- 4,10,-3 2,10,-1 1,9,-3 7` with the grid on stdin.
 
 Day 7 uses floating-point elimination for cycles. Check ill-conditioned
 cases separately. Day 8 requires at least two seed characters for a

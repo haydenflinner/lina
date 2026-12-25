@@ -1,5 +1,18 @@
 use std::sys;
 use "./day06.lina";
-let (first, second) = airfield(sys::stdin()!);
+
+fn anchor(spec: str) -> Anchor {
+    let parts = spec.split(",");
+    if parts.len() != 3 { panic("Expected id,x,y"); }
+    Anchor { id = parts[0], x = parts[1].to_int()!, y = parts[2].to_int()! }
+}
+
+let args = sys::args();
+let input = sys::stdin()!;
+let (first, second) = match args.len() {
+    0 => airfield(input),
+    4 => airfield_both(input, anchor(args[0]), anchor(args[1]), anchor(args[2]), args[3]),
+    _ => panic("Supply three id,x,y anchors and a target ID, or no arguments"),
+};
 print(first);
 print(second);
