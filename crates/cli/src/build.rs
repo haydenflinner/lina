@@ -25,7 +25,7 @@ pub fn solve_input(
         }
     }
 
-    let mut files: Vec<(String, String)> = vec![];
+    let mut files: Vec<(String, String, Option<String>)> = vec![];
     let mut io_errors: Vec<std::io::Error> = vec![];
     let mut lines_parsed = 0;
     let mut has_main = false;
@@ -44,7 +44,7 @@ pub fn solve_input(
                         has_main = true;
                     }
                     lines_parsed += pf.source.lines().count();
-                    files.push((pf.display_name, pf.source));
+                    files.push((pf.display_name, pf.source, None));
                 }
             }
             Err(e) => {
@@ -99,7 +99,7 @@ pub fn solve_input(
                     Ok(included) => {
                         for f in included {
                             lines_parsed += f.source.lines().count();
-                            files.push((f.display_name, f.source));
+                            files.push((f.display_name, f.source, f.region));
                         }
                     }
                     Err(e) => io_errors.push(std::io::Error::other(e.to_string())),
@@ -109,10 +109,10 @@ pub fn solve_input(
     }
     let _ = has_main;
 
-    let loaded = solve::load_files(
+    let loaded = solve::load_files_with_regions(
         files
             .iter()
-            .map(|(name, text)| (name.as_str(), text.as_str())),
+            .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref())),
         &library,
     );
     let shipped_stmts: Vec<Stmt> = loaded

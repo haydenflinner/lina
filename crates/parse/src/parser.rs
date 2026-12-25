@@ -161,6 +161,25 @@ pub fn parse_file_extending(
     parse_file_whole(text, file_id, file_name, inherited)
 }
 
+/// Like [`parse_file_extending`], also treating `known_regions` (sibling
+/// bare-included files) as valid `region::name` qualifiers without changing
+/// [`Parser::region_at`] for byte offsets inside this file.
+pub fn parse_file_extending_with_regions(
+    text: &str,
+    file_id: FileId,
+    file_name: &str,
+    inherited: [bool; 3],
+    known_regions: &[String],
+) -> (Ast, Vec<shared::Error>) {
+    if known_regions.is_empty() {
+        return parse_file_extending(text, file_id, file_name, inherited);
+    }
+    let lexer = Lexer::new(text, file_id, file_name.to_string()).with_inherited(inherited);
+    let mut parser = Parser::new_extending(lexer);
+    parser.known_regions = known_regions.to_vec();
+    parser.into_ast()
+}
+
 fn parse_file_whole(
     text: &str,
     file_id: FileId,
@@ -571,6 +590,9 @@ pub struct Parser<'s> {
     /// The `//# page: NAME` regions of a spliced source, `(byte start,
     /// name)`; empty for a source without marks and for a sub-parse.
     regions: Vec<(usize, String)>,
+    /// Additional region names from sibling bare-included files, accepted as
+    /// `region::name` qualifiers without changing `region_at` inside this file.
+    known_regions: Vec<String>,
     /// One entry per token in `tokens`: how the token sits against the one
     /// before it, and which macro expansion wrote it. The parser asks this,
     /// not the spans, whether two tokens touch or a line breaks between
@@ -816,6 +838,7 @@ impl<'s> Parser<'s> {
             } else {
                 Vec::new()
             },
+            known_regions: Vec::new(),
             rerun: (lexer.offset() == 0 && relocate.is_none()).then(|| reflect::Rerun {
                 source: lexer.source(),
                 file_id: lexer.file_id(),
@@ -8393,11 +8416,15 @@ impl<'s> Parser<'s> {
     }
 
     /// Whether `name` spells a named region of this source (`man_kit` for
-    /// `//# page: man-kit`).
+    /// `//# page: man-kit`) or a sibling bare-included file region.
     fn is_region(&self, name: &str) -> bool {
         self.regions
             .iter()
             .any(|(_, r)| !r.is_empty() && r.replace('-', "_") == name)
+            || self
+                .known_regions
+                .iter()
+                .any(|r| !r.is_empty() && r.replace('-', "_") == name)
     }
 
     /// The region a byte offset of this source falls in (`""` for the

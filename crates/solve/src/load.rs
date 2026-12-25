@@ -6,7 +6,7 @@ use std::{
 
 use api::Library;
 use miette::NamedSource;
-use parse::{Ast, Parser, lex::Lexer, parse_file_extending};
+use parse::{Ast, Parser, lex::Lexer, parse_file_extending_with_regions};
 use shared::FileId;
 use walkdir::WalkDir;
 
@@ -225,12 +225,30 @@ impl Prepared {
     /// returned them. The solver can't take poison yet, so a parse error in
     /// any file skips the solve.
     pub fn solve<'a>(&self, files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Loaded {
-        self.solve_selected(files, None)
+        self.solve_selected(files, None, None)
+    }
+
+    /// Like [`solve`](Self::solve), but attaches an optional file-level region
+    /// namespace to each file so bare `use "…";` includes stay isolated from
+    /// each other (`Graph`/`graph_of`) without prepending header lines.
+    pub fn solve_with_regions<'a>(
+        &self,
+        files: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+    ) -> Loaded {
+        let mut pairs = Vec::new();
+        let mut regions = Vec::new();
+        for (name, text, region) in files {
+            pairs.push((name, text));
+            regions.push(region.map(str::to_owned));
+        }
+        self.solve_selected(pairs, None, Some(&regions))
     }
 
     pub(crate) fn solve_selected<'a>(
-        &self, files: impl IntoIterator<Item = (&'a str, &'a str)>,
+        &self,
+        files: impl IntoIterator<Item = (&'a str, &'a str)>,
         cached: Option<crate::FxHashSet<(usize, usize)>>,
+        file_regions: Option<&[Option<String>]>,
     ) -> Loaded {
         // the program's `unit` declarations build on the shipped table and
         // copy it before writing, so the next program starts clean
@@ -262,10 +280,22 @@ impl Prepared {
         let mut asts = Vec::with_capacity(user.len() + self.shipped_asts.len());
         let mut sources = self.shipped_sources.clone();
         let mut errors = Vec::new();
+        let known_regions: Vec<String> = file_regions
+            .map(|rs| {
+                rs.iter()
+                    .filter_map(|r| r.as_deref().filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
         for (file_id, (name, text)) in user.iter().enumerate() {
             sources.insert(file_id, NamedSource::new(*name, Arc::from(*text)));
-            let (ast, parse_errors) =
-                parse_file_extending(text, file_id, name, inherited[file_id]);
+            let (ast, parse_errors) = parse_file_extending_with_regions(
+                text,
+                file_id,
+                name,
+                inherited[file_id],
+                &known_regions,
+            );
             errors.extend(parse_errors);
             asts.push(ast);
         }
@@ -277,6 +307,13 @@ impl Prepared {
         }
         lap("parse");
         let mut solver = self.solver.clone();
+        if let Some(regions) = file_regions {
+            for (file_id, region) in regions.iter().enumerate() {
+                if let Some(name) = region {
+                    solver.file_regions.insert(file_id, name.clone());
+                }
+            }
+        }
         if let Some(cached) = cached {
             solver.cached_bodies = cached;
             solver.checked_bodies = Some(Default::default());
@@ -346,6 +383,26 @@ pub fn load_files<'a>(
 ) -> Loaded {
     match prepared(library) {
         Ok(p) => p.solve(files),
+        Err(errors) => Loaded {
+            asts: Vec::new(),
+            shipped_asts: std::rc::Rc::new(Vec::new()),
+            sources: HashMap::new(),
+            errors,
+            warnings: Vec::new(),
+            std_substitutions_dirty: false,
+            solver: Solver::new(),
+        },
+    }
+}
+
+/// Like [`load_files`], preserving file-level region namespaces for bare
+/// `use "…";` includes returned by [`crate::file_uses::include_files`].
+pub fn load_files_with_regions<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+    library: &Library<()>,
+) -> Loaded {
+    match prepared(library) {
+        Ok(p) => p.solve_with_regions(files),
         Err(errors) => Loaded {
             asts: Vec::new(),
             shipped_asts: std::rc::Rc::new(Vec::new()),

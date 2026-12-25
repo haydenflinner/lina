@@ -689,6 +689,10 @@ pub struct Solver {
     /// Lints from the grades pass, behind `Rc` so a prepared solver (see
     /// `load::Prepared`) clones; `Loaded` unwraps them on the way out.
     pub(crate) warnings: Vec<std::rc::Rc<miette::Report>>,
+    /// File-level region namespaces installed by `file_uses::slice_files`
+    /// for bare `use "…";` includes so files keep isolated regions without
+    /// inserting synthetic header lines.
+    pub(crate) file_regions: FxHashMap<FileId, String>,
     /// Modules brought in by a bare `use music;` (which binds the name,
     /// not the members) -- an unbound-name error that names a member of
     /// one of these gets the "you wanted `::*`" hint.
@@ -951,6 +955,7 @@ impl Solver {
             script_effects: FxIndexMap::default(),
             script_segments: Vec::new(),
             page_needs: Vec::new(),
+            file_regions: FxHashMap::default(),
             warnings: Vec::new(),
             bare_module_uses: FxHashMap::default(),
             resolved_uses: FxHashMap::default(),
@@ -1296,13 +1301,17 @@ impl Solver {
             asts.iter()
                 .filter_map(|ast| {
                     let file = ast.own_stmts().first()?.location().file_id();
-                    Some((
-                        file,
-                        ast.page_marks()
-                            .into_iter()
-                            .map(|(s, n)| (s, n.to_string()))
-                            .collect(),
-                    ))
+                    let mut marks: Vec<(usize, String)> = ast
+                        .page_marks()
+                        .into_iter()
+                        .map(|(s, n)| (s, n.to_string()))
+                        .collect();
+                    if let Some(region) = self.file_regions.get(&file)
+                        && !marks.iter().any(|(_, n)| !n.is_empty())
+                    {
+                        marks = vec![(0, region.clone())];
+                    }
+                    Some((file, marks))
                 })
                 .collect(),
         );
@@ -1394,10 +1403,12 @@ impl Solver {
 
         run_phase(self, Self::solve_types, &mut saved_ribs)?;
         lap("solve_types");
-        run_phase(self, Self::solve_bodies, &mut saved_ribs)?;
+        let bodies_res = run_phase(self, Self::solve_bodies, &mut saved_ribs);
         lap("solve_bodies");
         // a bare name two included pages define, used where neither is the
         // use's own: name both spellings. r[impl lina.region.bare]
+        // Flush before propagating a cascading body error (e.g. a missing field
+        // on the arbitrarily picked colliding return type).
         if let Some((name, at, regions)) = crate::components::regions::take_ambiguous()
             .into_iter()
             .next()
@@ -1420,6 +1431,7 @@ impl Solver {
                 spellings,
             })?;
         }
+        bodies_res?;
 
         // a `const` that deferred on a Mimas-fn call now has the callee bodies
         // it needs — retry (r[lina.const.eval]); anything still unresolvable

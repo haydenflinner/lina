@@ -36,6 +36,10 @@ pub struct IncludedFile {
     pub source: String,
     /// `Some(k)` for a file loaded by `use "…" as k;`.
     pub alias: Option<String>,
+    /// File-level region namespace assigned by [`slice_files`] for bare
+    /// `use "…";` includes so sibling modules keep isolated `Graph`/`graph_of`
+    /// items without prepending a line that would shift diagnostics.
+    pub region: Option<String>,
 }
 
 /// Why the include walk stopped.
@@ -148,7 +152,7 @@ impl Walk {
             Some(k) => format!("module {k}; {source}"),
             None => source,
         };
-        self.out.push(IncludedFile { path: path.to_path_buf(), display_name, source, alias });
+        self.out.push(IncludedFile { path: path.to_path_buf(), display_name, source, alias, region: None });
         Ok(())
     }
 }
@@ -179,13 +183,64 @@ fn include_entry(entry: &Path, canon: PathBuf, entry_source: String) -> Result<V
 
 pub(crate) fn slice_files(files: &mut [IncludedFile]) {
     if files.len() > 1 {
+        let total_files = files.len();
         let mut program = String::new();
         let mut ranges = Vec::new();
+        let mut seen_regions: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut stem_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         for (i, file) in files.iter().enumerate() {
-            let name = if i + 1 == files.len() { "" } else {
-                file.path.file_stem().and_then(|p| p.to_str()).unwrap_or("module")
+            if i + 1 < total_files && file.alias.is_none() {
+                let stem = file
+                    .path
+                    .file_stem()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("module")
+                    .to_owned();
+                *stem_counts.entry(stem).or_insert(0) += 1;
+            }
+        }
+        for (i, file) in files.iter_mut().enumerate() {
+            let name = if i + 1 == total_files {
+                file.region = Some(String::new());
+                String::new()
+            } else if file.alias.is_some() {
+                file.region = None;
+                file.path
+                    .file_stem()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("module")
+                    .to_owned()
+            } else {
+                let stem = file
+                    .path
+                    .file_stem()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("module")
+                    .to_owned();
+                let mut candidate = if stem_counts.get(&stem).copied().unwrap_or(0) > 1 {
+                    match file
+                        .path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|p| p.to_str())
+                    {
+                        Some(parent) if !parent.is_empty() => format!("{parent}_{stem}"),
+                        _ => stem,
+                    }
+                } else {
+                    stem
+                };
+                let count = seen_regions.entry(candidate.clone()).or_insert(0);
+                *count += 1;
+                if *count > 1 {
+                    candidate = format!("{candidate}_{}", *count);
+                }
+                file.region = Some(candidate.clone());
+                candidate
             };
-            program.push_str(&parse::imports::page_mark(name));
+            program.push_str(&parse::imports::page_mark(&name));
             let start = program.len();
             program.push_str(&file.source);
             ranges.push(start..program.len());

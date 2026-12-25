@@ -366,7 +366,7 @@ impl QueryDb {
                     None => input.code.clone(),
                 };
                 files.insert(id.clone(), IncludedFile {
-                    path: PathBuf::from(&name), display_name: name.clone(), source, alias,
+                    path: PathBuf::from(&name), display_name: name.clone(), source, alias, region: None,
                 });
                 for (spec, alias) in &input.imports {
                     let child = if let Some(p) = pages {
@@ -499,8 +499,12 @@ impl QueryDb {
         // A failed attempt cannot validate a manifest, even if the previous
         // revision happened to export the same set of names.
         let prior = self.memo.remove(&Key::EmittedArtifact);
-        let loaded = prepared.solve_selected(files.iter()
-            .map(|file| (file.display_name.as_str(), file.source.as_str())), Some(skip));
+        let regions: Vec<Option<String>> = files.iter().map(|file| file.region.clone()).collect();
+        let loaded = prepared.solve_selected(
+            files.iter().map(|file| (file.display_name.as_str(), file.source.as_str())),
+            Some(skip),
+            Some(&regions),
+        );
         if let Some(checked) = &loaded.solver.checked_bodies {
             report.stats.checked = checked.iter().filter_map(|at| locations.get(at).cloned()).collect();
             report.stats.checked.sort();
