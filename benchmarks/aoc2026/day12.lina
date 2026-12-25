@@ -1,0 +1,536 @@
+// Advent of Code 2026 Day 12: Unfathomable Workshop (single part)
+// Computes exact shortest path from any empty cell on the West outer wall to
+// any empty cell on the East outer wall after recursive expansion of room "T".
+// Tracks actual boundary doorway offsets per side (0=N, 1=S, 2=W, 3=E), so
+// off-center and multi-door layouts are handled exactly.
+
+struct RoomDef {
+    name: str,
+    rec: [str],
+    mun: [str],
+}
+
+struct RoomSummary {
+    sides: [int],
+    offs: [int],
+    ea: [int],
+    eb: [int],
+    ew: [int],
+}
+
+struct Heap2 {
+    d: [int],
+    v: [int],
+}
+
+fn heap2_push(hp: inout Heap2, d: int, v: int) {
+    let idx = hp.d.len();
+    hp.d.push(d);
+    hp.v.push(v);
+    while idx > 0 {
+        let parent = ((idx - 1) / 2).to_int();
+        if d < hp.d[parent] {
+            hp.d[idx] = hp.d[parent];
+            hp.v[idx] = hp.v[parent];
+            hp.d[parent] = d;
+            hp.v[parent] = v;
+            idx = parent;
+        } else {
+            break;
+        }
+    }
+}
+
+fn heap2_pop(hp: inout Heap2) -> (int, int) {
+    let out_d = hp.d[0];
+    let out_v = hp.v[0];
+    let last_d = hp.d.pop()!;
+    let last_v = hp.v.pop()!;
+    let n = hp.d.len();
+    if n > 0 {
+        hp.d[0] = last_d;
+        hp.v[0] = last_v;
+        let idx = 0;
+        while true {
+            let left = idx * 2 + 1;
+            let right = left + 1;
+            let best = idx;
+            if left < n and hp.d[left] < hp.d[best] {
+                best = left;
+            }
+            if right < n and hp.d[right] < hp.d[best] {
+                best = right;
+            }
+            if best == idx {
+                break;
+            }
+            let td = hp.d[idx];
+            let tv = hp.v[idx];
+            hp.d[idx] = hp.d[best];
+            hp.v[idx] = hp.v[best];
+            hp.d[best] = td;
+            hp.v[best] = tv;
+            idx = best;
+        }
+    }
+    (out_d, out_v)
+}
+
+fn make_ints(n: int, v: int) -> [int] {
+    for _ in 0..n collect v
+}
+
+fn make_bools(n: int, v: bool) -> [bool] {
+    for _ in 0..n collect v
+}
+
+fn parse_rooms(input: str) -> ([RoomDef], [int], int, int) {
+    let blocks: [[str]] = [];
+    let cur: [str] = [];
+    for raw in input.replace("\r", "").split("\n") {
+        let line = raw.trim();
+        if line == "" {
+            if cur.len() > 0 {
+                blocks.push(cur);
+                cur = [];
+            }
+        } else {
+            cur.push(line);
+        }
+    }
+    if cur.len() > 0 {
+        blocks.push(cur);
+    }
+    if blocks.len() == 0 or blocks.len() mod 3 != 0 {
+        panic("Expected Room header, recursive grid, and mundane grid blocks");
+    }
+
+    let rooms: [RoomDef] = [];
+    let name_to_idx: {int} = dict::new();
+    let k = 0;
+    let bi = 0;
+    while bi < blocks.len() {
+        let hdr_block = blocks[bi];
+        if hdr_block.len() != 1 {
+            panic("Invalid room header block");
+        }
+        let hdr = hdr_block[0];
+        if not hdr.starts_with("Room \"") or not hdr.ends_with("\":") or hdr.len() != 9 {
+            panic(f"Invalid room header: {hdr}");
+        }
+        let name = hdr.slice(6, 7);
+        if name_to_idx[name] != null {
+            panic(f"Duplicate room name: {name}");
+        }
+        let rec = blocks[bi + 1];
+        let mun = blocks[bi + 2];
+        if bi == 0 {
+            k = rec.len();
+            if k < 1 {
+                panic("Room grid must be non-empty");
+            }
+        }
+        if rec.len() != k or mun.len() != k {
+            panic(f"Room {name} grids must be {k}x{k}");
+        }
+        for row in rec {
+            if row.len() != k {
+                panic(f"Room {name} recursive grid must be square");
+            }
+        }
+        for row in mun {
+            if row.len() != k {
+                panic(f"Room {name} mundane grid must be square");
+            }
+            for ch in row.chars() {
+                if ch != "." and ch != "#" {
+                    panic(f"Invalid mundane tile '{ch}' in room {name}");
+                }
+            }
+        }
+        name_to_idx[name] = rooms.len();
+        rooms.push(RoomDef { name, rec, mun });
+        bi += 3;
+    }
+
+    let root_idx = match name_to_idx["T"] {
+        null => panic("Schematic must define room \"T\""),
+        idx? => idx,
+    };
+
+    let rec_indices: [int] = [];
+    for room in rooms {
+        for row in room.rec {
+            for ch in row.chars() {
+                match name_to_idx[ch] {
+                    null => panic(f"Unknown room reference '{ch}' in room {room.name}"),
+                    idx? => rec_indices.push(idx),
+                }
+            }
+        }
+    }
+    (rooms, rec_indices, k, root_idx)
+}
+
+fn prune_summary(
+    sides: [int],
+    offs: [int],
+    raw_a: [int],
+    raw_b: [int],
+    raw_w: [int],
+) -> RoomSummary {
+    let m = sides.len();
+    let live = make_bools(m, false);
+    for i in 0..raw_a.len() {
+        live[raw_a[i]] = true;
+        live[raw_b[i]] = true;
+    }
+    let remap = make_ints(m, 0);
+    let out_sides: [int] = [];
+    let out_offs: [int] = [];
+    for i in 0..m {
+        if live[i] {
+            remap[i] = out_sides.len();
+            out_sides.push(sides[i]);
+            out_offs.push(offs[i]);
+        }
+    }
+    let ea: [int] = [];
+    let eb: [int] = [];
+    let ew: [int] = [];
+    for i in 0..raw_a.len() {
+        ea.push(remap[raw_a[i]]);
+        eb.push(remap[raw_b[i]]);
+        ew.push(raw_w[i]);
+    }
+    RoomSummary { sides = out_sides, offs = out_offs, ea, eb, ew }
+}
+
+fn build_mundane_summary(mun: [str], k: int) -> RoomSummary {
+    let open = make_bools(k * k, false);
+    for r in 0..k {
+        let chars = mun[r].chars();
+        for c in 0..k {
+            open[r * k + c] = chars[c] == ".";
+        }
+    }
+    let sides: [int] = [];
+    let offs: [int] = [];
+    let cells: [int] = [];
+    for c in 0..k {
+        if open[c] {
+            sides.push(0);
+            offs.push(c);
+            cells.push(c);
+        }
+    }
+    for c in 0..k {
+        let cell = (k - 1) * k + c;
+        if open[cell] {
+            sides.push(1);
+            offs.push(c);
+            cells.push(cell);
+        }
+    }
+    for r in 0..k {
+        let cell = r * k;
+        if open[cell] {
+            sides.push(2);
+            offs.push(r);
+            cells.push(cell);
+        }
+    }
+    for r in 0..k {
+        let cell = r * k + (k - 1);
+        if open[cell] {
+            sides.push(3);
+            offs.push(r);
+            cells.push(cell);
+        }
+    }
+
+    let drs = [-1, 1, 0, 0];
+    let dcs = [0, 0, -1, 1];
+    let m = sides.len();
+    let raw_a: [int] = [];
+    let raw_b: [int] = [];
+    let raw_w: [int] = [];
+    for i in 0..m {
+        let seen = make_bools(k * k, false);
+        let dist = make_ints(k * k, 0);
+        let q: [int] = [];
+        let start = cells[i];
+        seen[start] = true;
+        q.push(start);
+        let head = 0;
+        while head < q.len() {
+            let cur = q[head];
+            head += 1;
+            let cd = dist[cur];
+            let r = (cur / k).to_int();
+            let c = cur mod k;
+            for d in 0..4 {
+                let nr = r + drs[d];
+                let nc = c + dcs[d];
+                if nr >= 0 and nr < k and nc >= 0 and nc < k {
+                    let nb = nr * k + nc;
+                    if open[nb] and not seen[nb] {
+                        seen[nb] = true;
+                        dist[nb] = cd + 1;
+                        q.push(nb);
+                    }
+                }
+            }
+        }
+        for j in (i + 1)..m {
+            let target = cells[j];
+            if seen[target] {
+                raw_a.push(i);
+                raw_b.push(j);
+                raw_w.push(dist[target]);
+            }
+        }
+    }
+    prune_summary(sides, offs, raw_a, raw_b, raw_w)
+}
+
+fn build_expanded_graph(
+    ri: int,
+    rec_indices: [int],
+    summaries: [RoomSummary],
+    k: int,
+    scale: int,
+) -> ([[int]], [[int]], [int], [int], [int]) {
+    let grid_offset = ri * k * k;
+    let bases = make_ints(k * k, 0);
+    let total_v = 0;
+    for idx in 0..(k * k) {
+        bases[idx] = total_v;
+        let ch_idx = rec_indices[grid_offset + idx];
+        total_v += summaries[ch_idx].sides.len();
+    }
+
+    let adj_to: [[int]] = [];
+    let adj_w: [[int]] = [];
+    for _ in 0..total_v {
+        adj_to.push([]);
+        adj_w.push([]);
+    }
+
+    for r in 0..k {
+        for c in 0..k {
+            let pos = r * k + c;
+            let base = bases[pos];
+            let s = summaries[rec_indices[grid_offset + pos]];
+            for ei in 0..s.ea.len() {
+                let u = base + s.ea[ei];
+                let v = base + s.eb[ei];
+                let w = s.ew[ei];
+                adj_to[u].push(v);
+                adj_w[u].push(w);
+                adj_to[v].push(u);
+                adj_w[v].push(w);
+            }
+            if c + 1 < k {
+                let rpos = pos + 1;
+                let rbase = bases[rpos];
+                let rs = summaries[rec_indices[grid_offset + rpos]];
+                for pi in 0..s.sides.len() {
+                    if s.sides[pi] == 3 {
+                        let loff = s.offs[pi];
+                        for qi in 0..rs.sides.len() {
+                            if rs.sides[qi] == 2 and rs.offs[qi] == loff {
+                                let u = base + pi;
+                                let v = rbase + qi;
+                                adj_to[u].push(v);
+                                adj_w[u].push(1);
+                                adj_to[v].push(u);
+                                adj_w[v].push(1);
+                            }
+                        }
+                    }
+                }
+            }
+            if r + 1 < k {
+                let bpos = pos + k;
+                let bbase = bases[bpos];
+                let bs = summaries[rec_indices[grid_offset + bpos]];
+                for pi in 0..s.sides.len() {
+                    if s.sides[pi] == 1 {
+                        let toff = s.offs[pi];
+                        for qi in 0..bs.sides.len() {
+                            if bs.sides[qi] == 0 and bs.offs[qi] == toff {
+                                let u = base + pi;
+                                let v = bbase + qi;
+                                adj_to[u].push(v);
+                                adj_w[u].push(1);
+                                adj_to[v].push(u);
+                                adj_w[v].push(1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let outer_sides: [int] = [];
+    let outer_offs: [int] = [];
+    let outer_v: [int] = [];
+    for r in 0..k {
+        for c in 0..k {
+            let pos = r * k + c;
+            let base = bases[pos];
+            let s = summaries[rec_indices[grid_offset + pos]];
+            for pi in 0..s.sides.len() {
+                let side = s.sides[pi];
+                if r == 0 and side == 0 {
+                    outer_sides.push(0);
+                    outer_offs.push(c * scale + s.offs[pi]);
+                    outer_v.push(base + pi);
+                } else if r == k - 1 and side == 1 {
+                    outer_sides.push(1);
+                    outer_offs.push(c * scale + s.offs[pi]);
+                    outer_v.push(base + pi);
+                } else if c == 0 and side == 2 {
+                    outer_sides.push(2);
+                    outer_offs.push(r * scale + s.offs[pi]);
+                    outer_v.push(base + pi);
+                } else if c == k - 1 and side == 3 {
+                    outer_sides.push(3);
+                    outer_offs.push(r * scale + s.offs[pi]);
+                    outer_v.push(base + pi);
+                }
+            }
+        }
+    }
+    (adj_to, adj_w, outer_sides, outer_offs, outer_v)
+}
+
+fn expand_room(
+    ri: int,
+    rec_indices: [int],
+    summaries: [RoomSummary],
+    k: int,
+    scale: int,
+) -> RoomSummary {
+    let (adj_to, adj_w, outer_sides, outer_offs, outer_v) =
+        build_expanded_graph(ri, rec_indices, summaries, k, scale);
+    let total_v = adj_to.len();
+    let m = outer_v.len();
+    let raw_a: [int] = [];
+    let raw_b: [int] = [];
+    let raw_w: [int] = [];
+    for i in 0..m {
+        let start = outer_v[i];
+        if adj_to[start].len() == 0 {
+            continue;
+        }
+        let visited = make_bools(total_v, false);
+        let dist = make_ints(total_v, 0);
+        let hp = Heap2 { d = [], v = [] };
+        heap2_push(&hp, 0, start);
+        while hp.d.len() > 0 {
+            let (cd, u) = heap2_pop(&hp);
+            if visited[u] {
+                continue;
+            }
+            visited[u] = true;
+            dist[u] = cd;
+            let nbs = adj_to[u];
+            let wts = adj_w[u];
+            for ei in 0..nbs.len() {
+                let nb = nbs[ei];
+                if not visited[nb] {
+                    heap2_push(&hp, cd + wts[ei], nb);
+                }
+            }
+        }
+        for j in (i + 1)..m {
+            let target = outer_v[j];
+            if visited[target] {
+                raw_a.push(i);
+                raw_b.push(j);
+                raw_w.push(dist[target]);
+            }
+        }
+    }
+    prune_summary(outer_sides, outer_offs, raw_a, raw_b, raw_w)
+}
+
+fn shortest_west_to_east(
+    ri: int,
+    rec_indices: [int],
+    summaries: [RoomSummary],
+    k: int,
+) -> int? {
+    // At the final level, outer offsets are unused so scale = 0 avoids any overflow.
+    let (adj_to, adj_w, outer_sides, _, outer_v) =
+        build_expanded_graph(ri, rec_indices, summaries, k, 0);
+    let total_v = adj_to.len();
+    let is_goal = make_bools(total_v, false);
+    let visited = make_bools(total_v, false);
+    let hp = Heap2 { d = [], v = [] };
+    for i in 0..outer_v.len() {
+        let side = outer_sides[i];
+        if side == 2 {
+            heap2_push(&hp, 0, outer_v[i]);
+        } else if side == 3 {
+            is_goal[outer_v[i]] = true;
+        }
+    }
+    while hp.d.len() > 0 {
+        let (cd, u) = heap2_pop(&hp);
+        if visited[u] {
+            continue;
+        }
+        if is_goal[u] {
+            return cd;
+        }
+        visited[u] = true;
+        let nbs = adj_to[u];
+        let wts = adj_w[u];
+        for ei in 0..nbs.len() {
+            let nb = nbs[ei];
+            if not visited[nb] {
+                heap2_push(&hp, cd + wts[ei], nb);
+            }
+        }
+    }
+    null
+}
+
+pub fn workshop_steps(input: str, expansions: int) -> int? {
+    if expansions < 0 {
+        panic("Expansions must be non-negative");
+    }
+    let (rooms, rec_indices, k, root_idx) = parse_rooms(input);
+    if k == 1 {
+        let cur = root_idx;
+        for _ in 0..(expansions + 1) {
+            cur = rec_indices[cur];
+        }
+        return if rooms[cur].mun[0] == "." { 0 } else { null };
+    }
+
+    let summaries: [RoomSummary] = [];
+    for room in rooms {
+        summaries.push(build_mundane_summary(room.mun, k));
+    }
+
+    let scale = k;
+    let total_levels = expansions + 1;
+    for _level in 1..total_levels {
+        let next_summaries: [RoomSummary] = [];
+        for ri in 0..rooms.len() {
+            next_summaries.push(expand_room(ri, rec_indices, summaries, k, scale));
+        }
+        summaries = next_summaries;
+        scale = scale * k;
+    }
+    shortest_west_to_east(root_idx, rec_indices, summaries, k)
+}
+
+pub fn workshop(input: str) -> int? {
+    workshop_steps(input, 8)
+}

@@ -1,0 +1,6 @@
+use std::sys;
+use "./day12.lina";
+match workshop(sys::stdin()!) {
+    null => print("unreachable"),
+    steps? => print(steps),
+}

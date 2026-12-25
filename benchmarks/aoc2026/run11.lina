@@ -1,0 +1,5 @@
+use std::sys;
+use "./day11.lina";
+let (first, second) = warehouse(sys::stdin()!);
+print(first);
+print(second);

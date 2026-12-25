@@ -1,0 +1,226 @@
+use "./day10.lina";
+use "./day11.lina";
+use "./day12.lina";
+
+// --- Day 10: Icy Expanse ---
+
+let day10_example = [
+    "###################",
+    "#@#...#@....#@....#",
+    "#.#.#.#.###.#.#####",
+    "#...#.#.#.#.#.#...#",
+    "#.#####.#.#.#.#.#.#",
+    "#....S#...#S#...#S#",
+    "###################",
+    "",
+    "#########################",
+    "#@..#.#@....#@..#.#@....#",
+    "#.###.#.#####.#.#.#####.#",
+    "#.....#.#...#.#.#.#.#...#",
+    "#####.#.#.###.###.#.#.###",
+    "#....S#....S#....S#....S#",
+    "#########################",
+    "",
+    "#########################",
+    "#@..#...#@....#.#@......#",
+    "#.#.#.#.#.#####.#.#.#####",
+    "#.#...#.#.#.....#.#.....#",
+    "#.#######.#.###.#.#####.#",
+    "#...#...#.#...#.#.#...#.#",
+    "#.#.#.###.###.#.#.###.#.#",
+    "#.#....S#.....#S#...#..S#",
+    "#########################",
+].join("\n");
+
+check icy_expanse(day10_example) == (48384, 11424)
+check icy_expanse("\r\n\r\n" + day10_example.replace("\n", "\r\n") + "\r\n") == (48384, 11424)
+check icy_expanse("\n\r\n\n") == (1, 1)
+check icy_expanse("@S\n") == (1, 1)
+check icy_expanse("@S#@S#@S\n") == (3, 1)
+// Second robot bumps a wall while the first finishes moving right.
+check icy_expanse("@.S#.@S\n") == (3, 2)
+// Two robots needing opposite vertical moves share a single right/left prefix.
+check icy_expanse("@.#S.\n#.#.#\nS.#@.\n") == (6, 6)
+// Asymmetric corridors where one robot bumps a wall while the other advances.
+check icy_expanse("@...S#@.S\n") == (6, 4)
+// Corridor longer than a 64-bit word.
+check icy_expanse("@" + ".".repeat(65) + "S#@..S\n") == (69, 66)
+// Optimal broadcast path pulls robot 0 back out of its shelter before returning.
+check icy_expanse("@S#.@.\n#####.\n###.S.\n") == (5, 6)
+// 52 components exceed the 10^15 packing limit, exercising string-key fallback.
+check icy_expanse((for _ in 0..52 collect "@S").join("#")) == (52, 1)
+
+// --- Day 11: Sprawling Warehouse ---
+
+let day11_example = [
+    "acc = acc + 48 if acc < 460",
+    "acc = 1538 - acc",
+    "acc = 2109 - acc if acc > 1055",
+    "acc = acc + 513",
+    "acc = acc + -8 if acc > 1554",
+    "acc = 3937 - acc",
+    "acc = 4773 - acc if acc > 2385",
+    "acc = acc + 1 if acc > 2380",
+    "acc = 4765 - acc if acc < 2382",
+    "acc = acc + -1 if acc < 2384",
+    "acc = 4769 - acc if acc < 2385",
+    "acc = acc + -359",
+].join("\n");
+
+check warehouse(day11_example) == (3545, 40)
+check warehouse("") == (2026, 1)
+check warehouse("acc = acc + 3000 if acc < 0") == (2026, 2)
+check warehouse("acc = acc + 1 if acc > 2025") == (2027, 0)
+check warehouse("acc = 0 - acc if acc < 0") == (2026, 2)
+check warehouse("acc = 4052 - acc if acc > 2026") == (2026, 1)
+check warehouse("acc = acc + 0 if acc < 2027") == (2026, 1)
+check warehouse("acc = acc + 9007199254740993\r\n\r\nacc = 9007199254740994 - acc") == (-2025, 1)
+check warehouse("acc = acc + +10 if acc < +2027") == (2036, 1)
+check warehouse("acc\u{2003}=\u{2003}acc\u{2003}+\u{2003}-10\u{2003}if\u{2003}acc\u{2003}>\u{2003}2000") == (2016, 1)
+
+let day11_doubling = {
+    let lines: [str] = [];
+    let p = 1;
+    let i = 0;
+    while i < 56 {
+        lines.push(f"acc = acc + {p} if acc < {2027 - p}");
+        p = p * 2;
+        i += 1;
+    }
+    lines.reversed().join("\n")
+};
+check warehouse(day11_doubling) == (2026, 72057594037927936)
+
+// --- Day 12: Unfathomable Workshop ---
+
+let day12_example = [
+    "Room \"T\":",
+    "",
+    "92tt9",
+    "2929t",
+    "TTt2T",
+    "ttt29",
+    "99t9t",
+    "",
+    "##.##",
+    "##..#",
+    "..#..",
+    "#...#",
+    "##.##",
+    "",
+    "Room \"t\":",
+    "",
+    "t9tt9",
+    "9t2tt",
+    "t9t9t",
+    "tt22t",
+    "9tt29",
+    "",
+    "##.##",
+    "##..#",
+    "..#..",
+    "#..##",
+    "##.##",
+    "",
+    "Room \"9\":",
+    "",
+    "92229",
+    "ttt9t",
+    "t2ttt",
+    "t9t29",
+    "9tt9t",
+    "",
+    "##.##",
+    "###.#",
+    "..#..",
+    "#.###",
+    "##.##",
+    "",
+    "Room \"2\":",
+    "",
+    "92299",
+    "222t2",
+    "222t2",
+    "9t222",
+    "29229",
+    "",
+    "##.##",
+    "#..##",
+    "..#..",
+    "##..#",
+    "##.##",
+].join("\n");
+
+check workshop_steps(day12_example, 0) == 40
+check workshop(day12_example) == 19472200
+
+// Off-center doorway alignment (doors at offset 0 on West/East, blocked on center).
+let day12_offcenter = [
+    "Room \"T\":",
+    "",
+    "TT",
+    "XX",
+    "",
+    "..",
+    "##",
+    "",
+    "Room \"X\":",
+    "",
+    "XX",
+    "XX",
+    "",
+    "##",
+    "##",
+].join("\n");
+
+check workshop_steps(day12_offcenter, 0) == 3
+check workshop_steps(day12_offcenter, 1) == 7
+check workshop_steps(day12_offcenter, 2) == 15
+
+// Multiple doorways on the same side with U-turns across sub-rooms.
+let day12_u4 = [
+    "Room \"T\":",
+    "",
+    "TAAA",
+    "ATAA",
+    "AATA",
+    "AAAT",
+    "",
+    "....",
+    "###.",
+    ".#..",
+    ".#..",
+    "",
+    "Room \"A\":",
+    "",
+    "AAAA",
+    "TTTT",
+    "AAAA",
+    "TTTT",
+    "",
+    "....",
+    "#...",
+    "#...",
+    "....",
+].join("\n");
+
+check workshop_steps(day12_u4, 0) == 15
+check workshop_steps(day12_u4, 1) == 63
+
+// Disconnected workshop returns null.
+let day12_blocked = [
+    "Room \"T\":",
+    "",
+    "TT",
+    "TT",
+    "",
+    "#.",
+    ".#",
+].join("\n");
+
+check workshop_steps(day12_blocked, 0) == null
+check workshop(day12_blocked) == null
+
+// 1x1 room edge cases.
+check workshop_steps("Room \"T\":\n\nT\n\n.\n", 8) == 0
+check workshop_steps("Room \"T\":\n\nT\n\n#\n", 8) == null

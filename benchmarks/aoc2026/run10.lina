@@ -1,0 +1,5 @@
+use std::sys;
+use "./day10.lina";
+let (first, second) = icy_expanse(sys::stdin()!);
+print(first);
+print(second);

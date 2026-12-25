@@ -1,0 +1,218 @@
+// Advent of Code 2026 Day 11: Sprawling Warehouse
+// Part 1: Execute the guarded one-register program starting from acc = 2026.
+// Part 2: Count all integer starting values (including negative) ending at 2026
+//         by propagating disjoint closed intervals backwards through each instruction.
+
+const ITEM_ID = 2026;
+
+enum Guard {
+    Always,
+    Lt(int),
+    Gt(int),
+}
+
+struct Inst {
+    is_sub: bool,
+    arg: int,
+    guard: Guard,
+}
+
+struct Interval {
+    lo: int,
+    hi: int,
+}
+
+fn split_whitespace(line: str) -> [str] {
+    let tokens: [str] = [];
+    let cur: [str] = [];
+    for ch in line.chars() {
+        if ch.trim() == "" {
+            if cur.len() > 0 {
+                tokens.push(cur.join(""));
+                cur = [];
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if cur.len() > 0 {
+        tokens.push(cur.join(""));
+    }
+    tokens
+}
+
+fn parse_program(input: str) -> [Inst] {
+    let insts: [Inst] = [];
+    for raw in input.replace("\r", "").split("\n") {
+        let tokens = split_whitespace(raw);
+        if tokens.len() == 0 {
+            continue;
+        }
+        if tokens.len() != 5 and tokens.len() != 9 {
+            panic(f"Invalid instruction: {raw}");
+        }
+        if tokens[0] != "acc" or tokens[1] != "=" {
+            panic(f"Invalid instruction: {raw}");
+        }
+        let is_sub = false;
+        let arg = 0;
+        if tokens[2] == "acc" and tokens[3] == "+" {
+            arg = tokens[4].to_int()!;
+        } else if tokens[3] == "-" and tokens[4] == "acc" {
+            is_sub = true;
+            arg = tokens[2].to_int()!;
+        } else {
+            panic(f"Invalid arithmetic expression: {raw}");
+        }
+        let guard = Guard::Always;
+        if tokens.len() == 9 {
+            if tokens[5] != "if" or tokens[6] != "acc" {
+                panic(f"Invalid guard clause: {raw}");
+            }
+            let bound = tokens[8].to_int()!;
+            if tokens[7] == "<" {
+                guard = Guard::Lt(bound);
+            } else if tokens[7] == ">" {
+                guard = Guard::Gt(bound);
+            } else {
+                panic(f"Invalid guard operator: {raw}");
+            }
+        }
+        insts.push(Inst { is_sub, arg, guard });
+    }
+    insts
+}
+
+fn merge_sort_intervals(xs: [Interval]) -> [Interval] {
+    let n = xs.len();
+    if n <= 1 {
+        return xs;
+    }
+    let mid = (n / 2).to_int();
+    let left_in: [Interval] = [];
+    let right_in: [Interval] = [];
+    for i in 0..mid {
+        left_in.push(xs[i]);
+    }
+    for i in mid..n {
+        right_in.push(xs[i]);
+    }
+    let left = merge_sort_intervals(left_in);
+    let right = merge_sort_intervals(right_in);
+    let out: [Interval] = [];
+    let i = 0;
+    let j = 0;
+    while i < left.len() and j < right.len() {
+        let a = left[i];
+        let b = right[j];
+        if a.lo < b.lo or (a.lo == b.lo and a.hi <= b.hi) {
+            out.push(a);
+            i += 1;
+        } else {
+            out.push(b);
+            j += 1;
+        }
+    }
+    while i < left.len() {
+        out.push(left[i]);
+        i += 1;
+    }
+    while j < right.len() {
+        out.push(right[j]);
+        j += 1;
+    }
+    out
+}
+
+fn merge_intervals(raw: [Interval]) -> [Interval] {
+    if raw.len() <= 1 {
+        return raw;
+    }
+    let sorted = merge_sort_intervals(raw);
+    let out: [Interval] = [];
+    let cur = sorted[0];
+    for i in 1..sorted.len() {
+        let nxt = sorted[i];
+        // Safe adjacency check: after sorting, if nxt.lo > cur.hi then nxt.lo - 1 cannot underflow.
+        if nxt.lo <= cur.hi or cur.hi == nxt.lo - 1 {
+            if nxt.hi > cur.hi {
+                cur = Interval { lo = cur.lo, hi = nxt.hi };
+            }
+        } else {
+            out.push(cur);
+            cur = nxt;
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn invert_interval(inst: Inst, iv: Interval) -> Interval {
+    if inst.is_sub {
+        Interval { lo = inst.arg - iv.hi, hi = inst.arg - iv.lo }
+    } else {
+        Interval { lo = iv.lo - inst.arg, hi = iv.hi - inst.arg }
+    }
+}
+
+fn push_clipped(out: inout [Interval], lo: int, hi: int) {
+    if lo <= hi {
+        out.push(Interval { lo, hi });
+    }
+}
+
+pub fn warehouse(input: str) -> (int, int) {
+    let insts = parse_program(input);
+
+    // Part 1: forward execution from ITEM_ID.
+    let acc = ITEM_ID;
+    for inst in insts {
+        let fire = match inst.guard {
+            Guard::Always => true,
+            Guard::Lt(y) => acc < y,
+            Guard::Gt(y) => acc > y,
+        };
+        if fire {
+            acc = if inst.is_sub { inst.arg - acc } else { acc + inst.arg };
+        }
+    }
+
+    // Part 2: backward preimage propagation of closed intervals.
+    let intervals: [Interval] = [Interval { lo = ITEM_ID, hi = ITEM_ID }];
+    let idx = insts.len();
+    while idx > 0 {
+        idx -= 1;
+        let inst = insts[idx];
+        let next_raw: [Interval] = [];
+        for iv in intervals {
+            match inst.guard {
+                Guard::Always => {
+                    next_raw.push(invert_interval(inst, iv));
+                },
+                Guard::Lt(y) => {
+                    let skip_lo = if iv.lo > y { iv.lo } else { y };
+                    push_clipped(&next_raw, skip_lo, iv.hi);
+                    let pre = invert_interval(inst, iv);
+                    let cap = y - 1;
+                    let take_hi = if pre.hi < cap { pre.hi } else { cap };
+                    push_clipped(&next_raw, pre.lo, take_hi);
+                },
+                Guard::Gt(y) => {
+                    let skip_hi = if iv.hi < y { iv.hi } else { y };
+                    push_clipped(&next_raw, iv.lo, skip_hi);
+                    let pre = invert_interval(inst, iv);
+                    let floor = y + 1;
+                    let take_lo = if pre.lo > floor { pre.lo } else { floor };
+                    push_clipped(&next_raw, take_lo, pre.hi);
+                },
+            }
+        }
+        intervals = merge_intervals(next_raw);
+    }
+
+    let count = 0;
+    for iv in intervals {
+        count += (iv.hi - iv.lo) + 1;
+    }
+    (acc, count)
+}

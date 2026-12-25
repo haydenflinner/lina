@@ -1,0 +1,503 @@
+// Advent of Code 2026 Day 10: Icy Expanse
+// Part 1: Product over regions of the sum of shortest individual robot paths.
+// Part 2: Product over regions of the shortest broadcast command sequence.
+// Assumes each occupied connected component holds one robot (@) and one shelter (S).
+
+struct Component {
+    size: int,
+    start: int,
+    goal: int,
+    // Row-major transitions: moves[u * 4 + d] for d = 0(U), 1(D), 2(L), 3(R).
+    moves: [int],
+    dist: [int],
+}
+
+struct PairTable {
+    left: int,
+    right: int,
+    right_size: int,
+    seen: [bool],
+    dist: [int],
+}
+
+struct Heap3 {
+    f: [int],
+    h: [int],
+    id: [int],
+}
+
+fn heap_push(hp: inout Heap3, f: int, h: int, id: int) {
+    let idx = hp.f.len();
+    hp.f.push(f);
+    hp.h.push(h);
+    hp.id.push(id);
+    while idx > 0 {
+        let parent = ((idx - 1) / 2).to_int();
+        let pf = hp.f[parent];
+        let ph = hp.h[parent];
+        if f < pf or (f == pf and h < ph) {
+            hp.f[idx] = pf;
+            hp.h[idx] = ph;
+            hp.id[idx] = hp.id[parent];
+            hp.f[parent] = f;
+            hp.h[parent] = h;
+            hp.id[parent] = id;
+            idx = parent;
+        } else {
+            break;
+        }
+    }
+}
+
+fn heap_pop(hp: inout Heap3) -> (int, int, int) {
+    let out_f = hp.f[0];
+    let out_h = hp.h[0];
+    let out_id = hp.id[0];
+    let last_f = hp.f.pop()!;
+    let last_h = hp.h.pop()!;
+    let last_id = hp.id.pop()!;
+    let n = hp.f.len();
+    if n > 0 {
+        hp.f[0] = last_f;
+        hp.h[0] = last_h;
+        hp.id[0] = last_id;
+        let idx = 0;
+        while true {
+            let left = idx * 2 + 1;
+            let right = left + 1;
+            let best = idx;
+            if left < n {
+                let lf = hp.f[left];
+                let lh = hp.h[left];
+                let bf = hp.f[best];
+                let bh = hp.h[best];
+                if lf < bf or (lf == bf and lh < bh) {
+                    best = left;
+                }
+            }
+            if right < n {
+                let rf = hp.f[right];
+                let rh = hp.h[right];
+                let bf = hp.f[best];
+                let bh = hp.h[best];
+                if rf < bf or (rf == bf and rh < bh) {
+                    best = right;
+                }
+            }
+            if best == idx {
+                break;
+            }
+            let tf = hp.f[idx];
+            let th = hp.h[idx];
+            let tid = hp.id[idx];
+            hp.f[idx] = hp.f[best];
+            hp.h[idx] = hp.h[best];
+            hp.id[idx] = hp.id[best];
+            hp.f[best] = tf;
+            hp.h[best] = th;
+            hp.id[best] = tid;
+            idx = best;
+        }
+    }
+    (out_f, out_h, out_id)
+}
+
+fn make_ints(n: int, v: int) -> [int] {
+    for _ in 0..n collect v
+}
+
+fn make_bools(n: int, v: bool) -> [bool] {
+    for _ in 0..n collect v
+}
+
+fn build_reverse(comp: Component) -> [[[int]]] {
+    let rev: [[[int]]] = [];
+    for _ in 0..4 {
+        let dir_lists: [[int]] = [];
+        for _ in 0..comp.size {
+            dir_lists.push([]);
+        }
+        rev.push(dir_lists);
+    }
+    for u in 0..comp.size {
+        for d in 0..4 {
+            let v = comp.moves[u * 4 + d];
+            rev[d][v].push(u);
+        }
+    }
+    rev
+}
+
+fn build_pair_table(
+    left_idx: int,
+    right_idx: int,
+    left_comp: Component,
+    right_comp: Component,
+    left_rev: [[[int]]],
+    right_rev: [[[int]]],
+) -> PairTable {
+    let rn = right_comp.size;
+    let total = left_comp.size * rn;
+    let seen = make_bools(total, false);
+    let dist = make_ints(total, 0);
+    let q: [int] = [];
+    let goal_state = left_comp.goal * rn + right_comp.goal;
+    seen[goal_state] = true;
+    q.push(goal_state);
+    let head = 0;
+    while head < q.len() {
+        let state = q[head];
+        head += 1;
+        let cur_d = dist[state];
+        let u = (state / rn).to_int();
+        let v = state mod rn;
+        for d in 0..4 {
+            for pu in left_rev[d][u] {
+                let row = pu * rn;
+                for pv in right_rev[d][v] {
+                    let ns = row + pv;
+                    if not seen[ns] {
+                        seen[ns] = true;
+                        dist[ns] = cur_d + 1;
+                        q.push(ns);
+                    }
+                }
+            }
+        }
+    }
+    PairTable {
+        left = left_idx,
+        right = right_idx,
+        right_size = rn,
+        seen,
+        dist,
+    }
+}
+
+fn parse_regions(input: str) -> [[str]] {
+    let clean = input.replace("\r", "");
+    let regions: [[str]] = [];
+    let cur: [str] = [];
+    for raw in clean.split("\n") {
+        let line = raw.trim();
+        if line == "" {
+            if cur.len() > 0 {
+                regions.push(cur);
+                cur = [];
+            }
+        } else {
+            cur.push(line);
+        }
+    }
+    if cur.len() > 0 {
+        regions.push(cur);
+    }
+    regions
+}
+
+fn parse_components(rows: [str]) -> [Component] {
+    let height = rows.len();
+    let width = rows[0].len();
+    let grid: [str] = [];
+    for row in rows {
+        if row.len() != width {
+            panic("Ragged region grid");
+        }
+        for ch in row.chars() {
+            if ch != "." and ch != "#" and ch != "@" and ch != "S" {
+                panic(f"Unknown cell: {ch}");
+            }
+            grid.push(ch);
+        }
+    }
+
+    let total = width * height;
+    let visited = make_bools(total, false);
+    let local_id = make_ints(total, 0);
+    let drs = [-1, 1, 0, 0];
+    let dcs = [0, 0, -1, 1];
+    let comps: [Component] = [];
+
+    for cell in 0..total {
+        if grid[cell] == "#" or visited[cell] {
+            continue;
+        }
+        // BFS connected component of walkable tiles.
+        let members: [int] = [];
+        let robots: [int] = [];
+        let shelters: [int] = [];
+        visited[cell] = true;
+        members.push(cell);
+        let head = 0;
+        while head < members.len() {
+            let cur = members[head];
+            head += 1;
+            let ch = grid[cur];
+            if ch == "@" {
+                robots.push(cur);
+            } else if ch == "S" {
+                shelters.push(cur);
+            }
+            let r = (cur / width).to_int();
+            let c = cur mod width;
+            for d in 0..4 {
+                let nr = r + drs[d];
+                let nc = c + dcs[d];
+                if nr >= 0 and nr < height and nc >= 0 and nc < width {
+                    let nb = nr * width + nc;
+                    if grid[nb] != "#" and not visited[nb] {
+                        visited[nb] = true;
+                        members.push(nb);
+                    }
+                }
+            }
+        }
+        if robots.len() == 0 and shelters.len() == 0 {
+            continue;
+        }
+        if robots.len() != 1 or shelters.len() != 1 {
+            panic("Each occupied component must contain one robot and one shelter");
+        }
+        let n = members.len();
+        for i in 0..n {
+            local_id[members[i]] = i;
+        }
+        let moves = make_ints(n * 4, 0);
+        for i in 0..n {
+            let cur = members[i];
+            let r = (cur / width).to_int();
+            let c = cur mod width;
+            for d in 0..4 {
+                let nr = r + drs[d];
+                let nc = c + dcs[d];
+                let dest = i;
+                if nr >= 0 and nr < height and nc >= 0 and nc < width {
+                    let nb = nr * width + nc;
+                    if grid[nb] != "#" {
+                        dest = local_id[nb];
+                    }
+                }
+                moves[i * 4 + d] = dest;
+            }
+        }
+        let start = local_id[robots[0]];
+        let goal = local_id[shelters[0]];
+        // Single-robot shortest distance to goal.
+        let dist = make_ints(n, 0);
+        let dseen = make_bools(n, false);
+        let q: [int] = [];
+        dseen[goal] = true;
+        q.push(goal);
+        let qh = 0;
+        while qh < q.len() {
+            let u = q[qh];
+            qh += 1;
+            let cd = dist[u];
+            for d in 0..4 {
+                let v = moves[u * 4 + d];
+                if not dseen[v] {
+                    dseen[v] = true;
+                    dist[v] = cd + 1;
+                    q.push(v);
+                }
+            }
+        }
+        if not dseen[start] {
+            panic("Robot cannot reach its shelter");
+        }
+        comps.push(Component { size = n, start, goal, moves, dist });
+    }
+    comps
+}
+
+fn state_key(states: [int], offset: int, k: int, sizes: [int], packed: bool) -> str {
+    if packed {
+        let code = 0;
+        for i in 0..k {
+            code = code * sizes[i] + states[offset + i];
+        }
+        return code.to_str();
+    }
+    let parts: [str] = [];
+    for i in 0..k {
+        parts.push(states[offset + i].to_str());
+    }
+    parts.join(",")
+}
+
+fn solve_region(rows: [str]) -> (int, int) {
+    let comps = parse_components(rows);
+    let k = comps.len();
+    if k == 0 {
+        return (0, 0);
+    }
+    let sum_dist = 0;
+    for i in 0..k {
+        sum_dist += comps[i].dist[comps[i].start];
+    }
+    if k == 1 {
+        return (sum_dist, sum_dist);
+    }
+
+    let sizes: [int] = [];
+    let packed = true;
+    let prod = 1;
+    let pack_limit = 1000000000000000;
+    for i in 0..k {
+        let sz = comps[i].size;
+        sizes.push(sz);
+        if packed {
+            if sz > (pack_limit / prod).to_int() {
+                packed = false;
+            } else {
+                prod = prod * sz;
+            }
+        }
+    }
+
+    // Build exact pairwise lower bounds within a bounded memory budget.
+    let pairs: [PairTable] = [];
+    let revs: [[[[int]]]] = [];
+    let revs_ready = make_bools(k, false);
+    let pair_limit = 8192;
+    let pair_budget = 65536;
+    let used_budget = 0;
+    for i in 0..k {
+        for j in (i + 1)..k {
+            let table_size = comps[i].size * comps[j].size;
+            if table_size <= pair_limit and used_budget + table_size <= pair_budget {
+                if not revs_ready[i] {
+                    revs_ready[i] = true;
+                }
+                if not revs_ready[j] {
+                    revs_ready[j] = true;
+                }
+                used_budget += table_size;
+            }
+        }
+    }
+    for i in 0..k {
+        if revs_ready[i] {
+            revs.push(build_reverse(comps[i]));
+        } else {
+            revs.push([]);
+        }
+    }
+    used_budget = 0;
+    for i in 0..k {
+        for j in (i + 1)..k {
+            let table_size = comps[i].size * comps[j].size;
+            if table_size <= pair_limit and used_budget + table_size <= pair_budget {
+                let pt = build_pair_table(i, j, comps[i], comps[j], revs[i], revs[j]);
+                let start_idx = comps[i].start * comps[j].size + comps[j].start;
+                if not pt.seen[start_idx] {
+                    panic("Unreachable broadcast shelter configuration");
+                }
+                pairs.push(pt);
+                used_budget += table_size;
+            }
+        }
+    }
+
+    let states: [int] = [];
+    let start_h = 0;
+    for i in 0..k {
+        let s = comps[i].start;
+        states.push(s);
+        let d = comps[i].dist[s];
+        if d > start_h {
+            start_h = d;
+        }
+    }
+    for pt in pairs {
+        let idx = states[pt.left] * pt.right_size + states[pt.right];
+        let d = pt.dist[idx];
+        if d > start_h {
+            start_h = d;
+        }
+    }
+
+    let best_g: {int} = dict::new();
+    let start_key = state_key(states, 0, k, sizes, packed);
+    best_g[start_key] = 0;
+    let heap = Heap3 { f = [], h = [], id = [] };
+    heap_push(&heap, start_h, start_h, 0);
+    let next_pos = make_ints(k, 0);
+    let num_pairs = pairs.len();
+
+    while heap.f.len() > 0 {
+        let (f, h, sid) = heap_pop(&heap);
+        let g = f - h;
+        let offset = sid * k;
+        let cur_key = state_key(states, offset, k, sizes, packed);
+        let recorded = best_g[cur_key]!;
+        if g != recorded {
+            continue;
+        }
+        if h == 0 {
+            return (sum_dist, g);
+        }
+        for d in 0..4 {
+            let changed = false;
+            let nh = 0;
+            for i in 0..k {
+                let u = states[offset + i];
+                let v = comps[i].moves[u * 4 + d];
+                if v != u {
+                    changed = true;
+                }
+                next_pos[i] = v;
+                let dist_v = comps[i].dist[v];
+                if dist_v > nh {
+                    nh = dist_v;
+                }
+            }
+            if not changed {
+                continue;
+            }
+            let valid = true;
+            for pi in 0..num_pairs {
+                let pt = pairs[pi];
+                let pidx = next_pos[pt.left] * pt.right_size + next_pos[pt.right];
+                if not pt.seen[pidx] {
+                    valid = false;
+                    break;
+                }
+                let pd = pt.dist[pidx];
+                if pd > nh {
+                    nh = pd;
+                }
+            }
+            if not valid {
+                continue;
+            }
+            let nkey = state_key(next_pos, 0, k, sizes, packed);
+            let ng = g + 1;
+            let should_push = match best_g[nkey] {
+                null => true,
+                prev? => ng < prev,
+            };
+            if should_push {
+                best_g[nkey] = ng;
+                let nsid = (states.len() / k).to_int();
+                for i in 0..k {
+                    states.push(next_pos[i]);
+                }
+                heap_push(&heap, ng + nh, nh, nsid);
+            }
+        }
+    }
+    panic("Unreachable broadcast shelter configuration")
+}
+
+pub fn icy_expanse(input: str) -> (int, int) {
+    let regions = parse_regions(input);
+    let prod1 = 1;
+    let prod2 = 1;
+    for rows in regions {
+        let (p1, p2) = solve_region(rows);
+        prod1 = prod1 * p1;
+        prod2 = prod2 * p2;
+    }
+    (prod1, prod2)
+}
