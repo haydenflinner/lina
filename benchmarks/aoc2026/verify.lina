@@ -1,0 +1,10 @@
+// From benchmarks/aoc2026, run with lina run verify.lina -- /path/to/lina
+use std::process;
+use std::sys;
+
+let cli = sys::arg(1) ?? "lina";
+for suite in ["examples.lina", "examples-04-06.lina", "examples-07-09.lina", "examples-10-12.lina"] {
+    print(f"Checking {suite}");
+    let status = process::run_attached(cli, ["test", suite])!;
+    if status != 0 { sys::exit(status); }
+}

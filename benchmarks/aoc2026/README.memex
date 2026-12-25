@@ -1,7 +1,8 @@
 = Advent of Code 2026 in Lina
 
-This pilot covers Days 1–9. No timing has been recorded. Each driver reads
-one puzzle from standard input and prints both answers in order. The
+All 12 days have solvers. No timing has been recorded. Each driver reads
+one puzzle from standard input. Days 1–11 print two answers in order.
+Day 12 prints one answer. The
 examples live outside the timed entry points.
 
 == Correctness before timing
@@ -12,15 +13,17 @@ known answers if the original input is unavailable. Keep input and answer
 files out of git.
 
 ```text
-lina test examples.lina
-lina test examples-04-06.lina
-lina test examples-07-09.lina
+lina run verify.lina -- "$(command -v lina)"
 lina run run01.lina < "$INPUT_DIR/01.txt"
 lina run run02.lina < "$INPUT_DIR/02.txt"
 lina run run03.lina < "$INPUT_DIR/03.txt"
 ```
 
-Validate the two output lines on two different inputs per day before
+The four suites contain 13, 26, 24 and 33 checks respectively. Run
+a single suite with `lina test examples-10-12.lina`, for example.
+The stdin drivers are named `run01.lina` through `run12.lina`.
+
+Validate all expected output lines on two different inputs per day before
 timing. Reject extra output and failed exits. Day 1 assumes canonical
 decimal IDs and unambiguous frequency cutoffs. Day 2 accepts a single
 line of waypoint letters. Day 3 expects a rectangular grid of trees and
@@ -36,6 +39,11 @@ Day 7 uses floating-point elimination for cycles. Check ill-conditioned
 cases separately. Day 8 requires at least two seed characters for a
 nonempty password. Day 9 checks that the solution has one loop. Its
 search can take many branches on ambiguous boards.
+
+Day 10 expects one robot and one shelter per occupied component.
+Day 12 searches the graph of boundary doors. Dense door layouts can
+increase memory use. The driver prints `unreachable` for disconnected
+rooms. Exclude this diagnostic from numeric timing results.
 
 == Comparison
 
