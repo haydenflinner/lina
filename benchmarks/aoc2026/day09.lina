@@ -1,0 +1,451 @@
+// Advent of Code 2026 Day 9: Peaceful Parlor
+// Part 1 sums the print times of traces uniquely fixed by local deductions.
+// Part 2 completes the board into a single closed loop through every trace.
+
+// Shape bits in each cell's 6-bit candidate mask:
+//   bit 0: | (N, S), cost 2
+//   bit 1: - (E, W), cost 3
+//   bit 2: F (S, E), cost 5
+//   bit 3: 7 (S, W), cost 7
+//   bit 4: L (N, E), cost 11
+//   bit 5: J (N, W), cost 13
+const ALL_SHAPES: int = 63;
+const HAS_N: int = 49; // |, L, J
+const HAS_E: int = 22; // -, F, L
+const HAS_S: int = 13; // |, F, 7
+const HAS_W: int = 42; // -, 7, J
+const NO_N: int = 14;
+const NO_E: int = 41;
+const NO_S: int = 50;
+const NO_W: int = 21;
+
+struct Board {
+    w: int,
+    h: int,
+    cand: [int],
+    factor: [int],
+    traces: int,
+}
+
+fn shape_cost(bit: int) -> int {
+    match bit {
+        1 => 2,
+        2 => 3,
+        4 => 5,
+        8 => 7,
+        16 => 11,
+        32 => 13,
+        _ => panic("Invalid shape bit"),
+    }
+}
+
+fn is_singleton(mask: int) -> bool {
+    mask != 0 and (mask & (mask - 1)) == 0
+}
+
+fn popcount6(mask: int) -> int {
+    let n = 0;
+    let m = mask;
+    while m != 0 {
+        m = m & (m - 1);
+        n += 1;
+    }
+    n
+}
+
+fn parse_board(input: str) -> Board {
+    let rows: [str] = [];
+    for raw in input.split("\n") {
+        let line = raw.trim();
+        if line != "" {
+            rows.push(line);
+        }
+    }
+    if rows.len() == 0 { panic("Empty board"); }
+    let h = rows.len();
+    let w = rows[0].len();
+    let cand: [int] = [];
+    let factor: [int] = [];
+    let traces = 0;
+    for r in 0..h {
+        let row = rows[r];
+        if row.len() != w { panic("Ragged board"); }
+        let chars = row.chars();
+        for c in 0..w {
+            let ch = chars[c];
+            let mask = match ch {
+                "#" => 0,
+                "." => ALL_SHAPES,
+                "|" => 1,
+                "-" => 2,
+                "F" => 4,
+                "7" => 8,
+                "L" => 16,
+                "J" => 32,
+                _ => panic("Unknown tile: " + ch),
+            };
+            if mask != 0 { traces += 1; }
+            cand.push(mask);
+            factor.push(1 + r + 1000 * c);
+        }
+    }
+    Board { w, h, cand, factor, traces }
+}
+
+fn has_dir(d: int) -> int {
+    match d {
+        0 => HAS_N,
+        1 => HAS_E,
+        2 => HAS_S,
+        _ => HAS_W,
+    }
+}
+
+fn no_dir(d: int) -> int {
+    match d {
+        0 => NO_N,
+        1 => NO_E,
+        2 => NO_S,
+        _ => NO_W,
+    }
+}
+
+fn neighbor_idx(idx: int, d: int, w: int, h: int) -> int {
+    let r = (idx / w).to_int();
+    let c = idx mod w;
+    if d == 0 {
+        if r == 0 { -1 } else { idx - w }
+    } else if d == 1 {
+        if c + 1 == w { -1 } else { idx + 1 }
+    } else if d == 2 {
+        if r + 1 == h { -1 } else { idx + w }
+    } else {
+        if c == 0 { -1 } else { idx - 1 }
+    }
+}
+
+fn set_mask(cand: inout [int], trail_idx: inout [int], trail_val: inout [int], q: inout [int], in_q: inout [bool], u: int, next: int) -> bool {
+    let cur = cand[u];
+    if next == cur { return true; }
+    if next == 0 { return false; }
+    trail_idx.push(u);
+    trail_val.push(cur);
+    cand[u] = next;
+    if not in_q[u] {
+        in_q[u] = true;
+        q.push(u);
+    }
+    true
+}
+
+fn propagate(
+    cand: inout [int],
+    w: int,
+    h: int,
+    seeds: [int],
+    trail_idx: inout [int],
+    trail_val: inout [int]
+) -> bool {
+    let n = w * h;
+    let q: [int] = [];
+    let in_q: [bool] = [];
+    for _ in 0..n {
+        in_q.push(false);
+    }
+    for u in seeds {
+        if cand[u] != 0 and not in_q[u] {
+            in_q[u] = true;
+            q.push(u);
+        }
+    }
+    let head = 0;
+    while head < q.len() {
+        let u = q[head];
+        head += 1;
+        in_q[u] = false;
+        let mu = cand[u];
+        for d in 0..4 {
+            let v = neighbor_idx(u, d, w, h);
+            let hd = has_dir(d);
+            let nd = no_dir(d);
+            if v == -1 or cand[v] == 0 {
+                // Edge or obstruction: u cannot connect in direction d.
+                let next_u = cand[u] & nd;
+                if not set_mask(&cand, &trail_idx, &trail_val, &q, &in_q, u, next_u) {
+                    return false;
+                }
+                mu = cand[u];
+                continue;
+            }
+            let opp = (d + 2) & 3;
+            let ho = has_dir(opp);
+            let no = no_dir(opp);
+            // Push u's constraints to v.
+            let u_can = (mu & hd) != 0;
+            let u_must = (mu & hd) == mu;
+            if not u_can {
+                if not set_mask(&cand, &trail_idx, &trail_val, &q, &in_q, v, cand[v] & no) {
+                    return false;
+                }
+            } else if u_must {
+                if not set_mask(&cand, &trail_idx, &trail_val, &q, &in_q, v, cand[v] & ho) {
+                    return false;
+                }
+            }
+            // Pull v's constraints into u.
+            let mv = cand[v];
+            let v_can = (mv & ho) != 0;
+            let v_must = (mv & ho) == mv;
+            if not v_can {
+                if not set_mask(&cand, &trail_idx, &trail_val, &q, &in_q, u, cand[u] & nd) {
+                    return false;
+                }
+                mu = cand[u];
+            } else if v_must {
+                if not set_mask(&cand, &trail_idx, &trail_val, &q, &in_q, u, cand[u] & hd) {
+                    return false;
+                }
+                mu = cand[u];
+            }
+        }
+    }
+    true
+}
+
+fn undo_to(cand: inout [int], trail_idx: inout [int], trail_val: inout [int], mark: int) {
+    while trail_idx.len() > mark {
+        let u = trail_idx.pop()!;
+        let v = trail_val.pop()!;
+        cand[u] = v;
+    }
+}
+
+fn score_board(cand: [int], factor: [int]) -> int {
+    let total = 0;
+    for i in 0..cand.len() {
+        let m = cand[i];
+        if is_singleton(m) {
+            total += shape_cost(m) * factor[i];
+        }
+    }
+    total
+}
+
+fn next_must(cand: [int], u: int, prev: int, w: int, h: int) -> int {
+    let m = cand[u];
+    for d in 0..4 {
+        let hd = has_dir(d);
+        if (m & hd) == m {
+            let v = neighbor_idx(u, d, w, h);
+            if v != -1 and v != prev {
+                return v;
+            }
+        }
+    }
+    -1
+}
+
+// Returns: 0 = invalid (premature sub-loop), 1 = valid partial, 2 = complete single loop.
+fn check_loops(cand: [int], w: int, h: int, traces: int) -> int {
+    let n = cand.len();
+    let deg: [int] = [];
+    let visited: [bool] = [];
+    for u in 0..n {
+        let m = cand[u];
+        let k = 0;
+        if m != 0 {
+            for d in 0..4 {
+                let hd = has_dir(d);
+                if (m & hd) == m {
+                    k += 1;
+                }
+            }
+        }
+        deg.push(k);
+        visited.push(false);
+    }
+    // Walk all open paths (starting at degree-1 endpoints) first.
+    for s in 0..n {
+        if deg[s] == 1 and not visited[s] {
+            visited[s] = true;
+            let prev = s;
+            let cur = next_must(cand, s, -1, w, h);
+            while cur != -1 and not visited[cur] {
+                visited[cur] = true;
+                let nxt = next_must(cand, cur, prev, w, h);
+                prev = cur;
+                cur = nxt;
+            }
+        }
+    }
+    // Any remaining unvisited vertex with degree 2 lies on a closed cycle.
+    let cycle_count = 0;
+    for s in 0..n {
+        if deg[s] == 2 and not visited[s] {
+            let len = 0;
+            let prev = -1;
+            let cur = s;
+            while true {
+                if cur == -1 { return 0; }
+                if cur == s and len > 0 { break; }
+                if visited[cur] { return 0; }
+                visited[cur] = true;
+                len += 1;
+                let nxt = next_must(cand, cur, prev, w, h);
+                prev = cur;
+                cur = nxt;
+            }
+            if len != traces { return 0; }
+            cycle_count += 1;
+        }
+    }
+    if cycle_count == 1 { 2 } else { 1 }
+}
+
+fn verify_grid_connected(cand: [int], w: int, h: int, traces: int) -> bool {
+    let start = -1;
+    for i in 0..cand.len() {
+        if cand[i] != 0 {
+            start = i;
+            break;
+        }
+    }
+    if start == -1 { return false; }
+    let seen: [bool] = [];
+    for _ in 0..cand.len() {
+        seen.push(false);
+    }
+    let q: [int] = [start];
+    seen[start] = true;
+    let head = 0;
+    while head < q.len() {
+        let u = q[head];
+        head += 1;
+        for d in 0..4 {
+            let v = neighbor_idx(u, d, w, h);
+            if v != -1 and cand[v] != 0 and not seen[v] {
+                seen[v] = true;
+                q.push(v);
+            }
+        }
+    }
+    q.len() == traces
+}
+
+fn choose_branch(cand: [int], w: int, h: int) -> int {
+    let best = -1;
+    let best_count = 7;
+    let best_must = -1;
+    for u in 0..cand.len() {
+        let m = cand[u];
+        if m == 0 or is_singleton(m) { continue; }
+        let cnt = popcount6(m);
+        let must_nb = 0;
+        for d in 0..4 {
+            let v = neighbor_idx(u, d, w, h);
+            if v != -1 and cand[v] != 0 {
+                let opp = (d + 2) & 3;
+                let ho = has_dir(opp);
+                if (cand[v] & ho) == cand[v] {
+                    must_nb += 1;
+                }
+            }
+        }
+        if cnt < best_count or (cnt == best_count and must_nb > best_must) {
+            best = u;
+            best_count = cnt;
+            best_must = must_nb;
+            if cnt == 2 and must_nb == 1 {
+                return u;
+            }
+        }
+    }
+    best
+}
+
+fn search_loop(cand: inout [int], w: int, h: int, traces: int, trail_idx: inout [int], trail_val: inout [int]) -> bool {
+    let status = check_loops(cand, w, h, traces);
+    if status == 0 { return false; }
+    if status == 2 { return true; }
+    let u = choose_branch(cand, w, h);
+    if u == -1 { return false; }
+    let mask = cand[u];
+    for k in 0..6 {
+        let bit = 1 << k;
+        if (mask & bit) == 0 { continue; }
+        let mark = trail_idx.len();
+        trail_idx.push(u);
+        trail_val.push(cand[u]);
+        cand[u] = bit;
+        if propagate(&cand, w, h, [u], &trail_idx, &trail_val) {
+            if search_loop(&cand, w, h, traces, &trail_idx, &trail_val) {
+                return true;
+            }
+        }
+        undo_to(&cand, &trail_idx, &trail_val, mark);
+    }
+    false
+}
+
+pub fn parlor(input: str) -> (int, int) {
+    let board = parse_board(input);
+    let cand = board.cand;
+    let trail_idx: [int] = [];
+    let trail_val: [int] = [];
+    let all_cells: [int] = [];
+    for i in 0..cand.len() {
+        if cand[i] != 0 {
+            all_cells.push(i);
+        }
+    }
+    if not propagate(&cand, board.w, board.h, all_cells, &trail_idx, &trail_val) {
+        panic("Inconsistent board");
+    }
+    let part1 = score_board(cand, board.factor);
+    if board.traces == 0 or (board.traces & 1) == 1 {
+        panic("No single loop possible");
+    }
+    if not verify_grid_connected(cand, board.w, board.h, board.traces) {
+        panic("Disconnected trace cells");
+    }
+    let search_idx: [int] = [];
+    let search_val: [int] = [];
+    if not search_loop(&cand, board.w, board.h, board.traces, &search_idx, &search_val) {
+        panic("No single loop exists");
+    }
+    let part2 = score_board(cand, board.factor);
+    (part1, part2)
+}
+
+// Verify that a concrete completed board string matches the input and forms one loop.
+pub fn verify_solution(input: str, solved: str) -> int {
+    let orig = parse_board(input);
+    let done = parse_board(solved);
+    if orig.w != done.w or orig.h != done.h { panic("Dimension mismatch"); }
+    for i in 0..orig.cand.len() {
+        let mo = orig.cand[i];
+        let md = done.cand[i];
+        if mo == 0 {
+            if md != 0 { panic("Expected obstruction"); }
+        } else {
+            if not is_singleton(md) { panic("Incomplete tile"); }
+            if (mo & md) == 0 { panic("Changed fixed tile"); }
+        }
+    }
+    for u in 0..done.cand.len() {
+        let m = done.cand[u];
+        if m == 0 { continue; }
+        for d in 0..4 {
+            if (m & has_dir(d)) != 0 {
+                let v = neighbor_idx(u, d, done.w, done.h);
+                if v == -1 or (done.cand[v] & has_dir((d + 2) & 3)) == 0 {
+                    panic("Broken connection");
+                }
+            }
+        }
+    }
+    if check_loops(done.cand, done.w, done.h, done.traces) != 2 {
+        panic("Solution is not a single loop");
+    }
+    score_board(done.cand, done.factor)
+}

@@ -1,0 +1,5 @@
+use std::sys;
+use "./day07.lina";
+let (first, second) = lava(sys::stdin()!);
+print(first);
+print(second);

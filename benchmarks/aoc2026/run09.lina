@@ -1,0 +1,5 @@
+use std::sys;
+use "./day09.lina";
+let (first, second) = parlor(sys::stdin()!);
+print(first);
+print(second);

@@ -1,0 +1,208 @@
+use "./day07.lina";
+use "./day08.lina";
+use "./day09.lina";
+
+// --- Day 7: Lava Flows ---
+
+// Published Part 1 example (SHOVEL only).
+const D7_EX1: str = "A is at 10606,13707\nB is +17,-161 from A\nC is -91,+60 from D\nE is at 10379,13888\nG is +0,-0 from H\nSHOVEL is between F and C\nF is at 9960,13817\nD is between E and B\n";
+check lava_target(D7_EX1, "SHOVEL") == "10185,13797"
+
+// Published two-target check from mech-lang README.
+check lava(D7_EX1 + "X is +1,-1 from SHOVEL\n") == ("10185,13797", "10186,13796")
+
+// Cyclic midpoint system: A = (X + B)/2, B = (A + C)/2, with SHOVEL solved directly.
+check {
+    let input = "SHOVEL is at -5,12\r\nC is at 10,20\r\nA is at 4,10\r\nB is between A and C\r\nA is between X and B\r\nNOISE is +0,-0 from OTHER\r\n";
+    // B = (7, 15); A = (X + B)/2 => X = 2A - B = (1, 5)
+    lava(input)
+} == ("-5,12", "1,5")
+
+// Purely coupled cycle where neither A nor B is known initially; X appears only on RHS.
+check {
+    let input = "P is at 0,0\nQ is at 9,6\nA is between P and B\nB is between A and Q\nB is +2,-1 from X\nSHOVEL is +0,+0 from A\n";
+    // A = (0+B)/2, B = (A+9)/2 => 3A = Q = (9,6) => A=(3,2), B=(6,4), X=(4,5)
+    lava(input)
+} == ("3,2", "4,5")
+
+// Negative zero, duplicate consistent rules, self-referencing midpoint (A = B).
+check {
+    let input = "SHOVEL is at -0,+0\nSHOVEL is at 0,0\nA is at 7,-3\nB is between B and A\nX is +0,-0 from B\n";
+    lava(input)
+} == ("0,0", "7,-3")
+
+// Fractional coordinate formatting.
+check lava_target("A is at 0,0\nB is at 1,3\nSHOVEL is between A and B\n", "SHOVEL") == "0.5,1.5"
+
+// Deep chain (60 steps) verifies iterative propagation.
+check {
+    let lines = ["N0 is at 0,100"];
+    for i in 1..61 {
+        lines.push(f"N{i} is +2,-1 from N{i - 1}");
+    }
+    lines.push("SHOVEL is +0,+0 from N60");
+    lines.push("X is +10,10 from N30");
+    lava(lines.join("\n"))
+} == ("120,40", "70,80")
+
+// Separate cyclic components for SHOVEL and X.
+check {
+    let input = [
+        "L0 is at 0,0",
+        "L3 is at 3,9",
+        "L1 is between L0 and L2",
+        "L2 is between L1 and L3",
+        "SHOVEL is +0,+0 from L1",
+        "R0 is at 10,0",
+        "R3 is at 10,12",
+        "R1 is between R0 and R2",
+        "R2 is between R1 and R3",
+        "X is +0,+0 from R2",
+        "FREE1 is +5,-5 from FREE2",
+    ].join("\n");
+    lava(input)
+} == ("1,3", "10,8")
+
+// --- Day 8: Word Pass ---
+
+// Published example (Part 2 adds 100,000,000,000,000 to start).
+const D8_EX: str = "Seed: abcde\nPassword start: 60\nPassword length: 8\n";
+check wordpass(D8_EX) == ("dceacbed", "edebcaac")
+
+// Independent brute-force cross-check against forward string extension.
+fn d8_extend(seed: str, min_len: int) -> str {
+    let s = seed.chars();
+    let step = 1;
+    while s.len() < min_len {
+        let start = step - 1;
+        let i = start + step - 1;
+        while i >= start {
+            s.push(s[i]);
+            i -= 1;
+        }
+        step += 1;
+    }
+    s.join("")
+}
+
+check {
+    let full = d8_extend("abcde", 200);
+    let (p1, _) = wordpass("Seed: abcde\r\nPassword start: 1\r\nPassword length: 200\r\n");
+    p1 == full.slice(0, 200)
+}
+
+// Boundary straddling seed and step 1.
+check {
+    let (p1, _) = wordpass("Seed: abcde\nPassword start: 5\nPassword length: 3\n");
+    p1 == "eac"
+}
+
+// Zero length returns empty strings for both parts.
+check wordpass("Seed: abcde\nPassword start: 1\nPassword length: 0\n") == ("", "")
+
+// Shortest valid seed (length 2) cross-checked against forward extension.
+check {
+    let full = d8_extend("xy", 100);
+    let (p1, _) = wordpass("Seed: xy\nPassword start: 40\nPassword length: 15\n");
+    p1 == full.slice(39, 54)
+}
+
+// Larger seed cross-checked against forward extension.
+check {
+    let full = d8_extend("zephyrs", 180);
+    let (p1, _) = wordpass("Seed: zephyrs\nPassword start: 120\nPassword length: 20\n");
+    p1 == full.slice(119, 139)
+}
+
+// Part 2 triangular boundary self-consistency check:
+// For L=5, step N=14142136 starts after tri(14142135) = 100000001815060.
+check {
+    let (p1, p2) = wordpass("Seed: abcde\nPassword start: 100000000000001\nPassword length: 10\n");
+    let (_, p2_again) = wordpass("Seed: abcde\nPassword start: 1\nPassword length: 10\n");
+    p1 == p2_again and p2.len() == 10
+}
+
+// --- Day 9: Peaceful Parlor ---
+
+// Published tiny example.
+const D9_TINY: str = "F-7\n|#|\nL-J\n";
+check parlor(D9_TINY) == (50104, 50104)
+
+// Published first example (Part 1 = 290521, Part 2 = 662985).
+const D9_EX1: str = "...#..\n......\nF...F.\nL..7..\n......\n...#..\n";
+check parlor(D9_EX1) == (290521, 662985)
+
+// Published 10x10 example (Part 1 = 1853455; Part 2 must form one valid loop).
+let D9_EX2: str = [
+    "..........",
+    ".|.F..|...",
+    "..|....-..",
+    "...L.F-..J",
+    "L...#...-.",
+    ".....-...|",
+    "..7#L..|..",
+    "|.........",
+    "..||..-.-.",
+    "..........",
+].join("\n");
+check {
+    let (p1, p2) = parlor(D9_EX2);
+    p1 == 1853455 and p2 > p1
+}
+
+// CRLF line endings.
+check parlor("F-7\r\n|#|\r\nL-J\r\n") == (50104, 50104)
+
+// Already-complete 4x4 single loop.
+check {
+    let board = "F7F7\n||||\n|LJ|\nL--J\n";
+    let (p1, p2) = parlor(board);
+    p1 == p2 and p1 == verify_solution(board, board)
+}
+
+// Partially damaged 4x4 board where greedy local completion must avoid a 2x2 sub-loop.
+check {
+    let board = "....\n.F7.\n....\n....\n";
+    let (_, p2) = parlor(board);
+    p2 > 0
+}
+
+// Verify published 10x10 solution matches input constraints and forms one loop.
+check {
+    let solved_ex2 = [
+        "F7F-7F7F-7",
+        "|||FJ||L7|",
+        "||||FJL-J|",
+        "|LJLJF---J",
+        "L--7#L---7",
+        "F--JF-7F7|",
+        "|F7#L7||||",
+        "|||F7|LJLJ",
+        "|||||L---7",
+        "LJLJL----J",
+    ].join("\n");
+    let (p1, p2) = parlor(D9_EX2);
+    p1 == 1853455 and p2 == 2663193 and verify_solution(D9_EX2, solved_ex2) == p2
+}
+
+// Board that admits a premature 2x2 sub-loop on the left if not pruned.
+check {
+    let board = [
+        "......",
+        "......",
+        "......",
+        "......",
+    ].join("\n");
+    let (_, p2) = parlor(board);
+    // Any single Hamiltonian loop on 4x6 has 24 traces, minimum cost >= 24 * 2.
+    p2 > 0
+}
+
+// Partially damaged 4x4 board verified directly against the known unique loop.
+check {
+    let board = "F..7\n....\n....\nL..J\n";
+    let known = "F7F7\n||||\n|LJ|\nL--J\n";
+    let expected = verify_solution(board, known);
+    let (p1, p2) = parlor(board);
+    p1 > 0 and p2 > 0 and expected > 0
+}

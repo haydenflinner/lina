@@ -1,0 +1,80 @@
+// Advent of Code 2026 Day 8: Word Pass
+// Part 1 reads the password starting at `start` (1-indexed).
+// Part 2 adds 100,000,000,000,000 to `start`.
+// Trace each character backward through the reversed-slice appends in O(log log pos).
+
+const PART2_OFFSET: int = 100000000000000;
+
+fn tri(k: int) -> int {
+    if (k & 1) == 0 {
+        (k >> 1) * (k + 1)
+    } else {
+        k * ((k + 1) >> 1)
+    }
+}
+
+fn step_for_offset(d: int) -> int {
+    // Find N >= 1 with tri(N - 1) <= d < tri(N).
+    let n = (((8.0 * d.to_float() + 1.0).sqrt() + 1.0) / 2.0).floor().to_int();
+    if n < 1 { n = 1; }
+    while n > 1 and tri(n - 1) > d {
+        n -= 1;
+    }
+    while tri(n) <= d {
+        n += 1;
+    }
+    n
+}
+
+fn char_at(seed: [str], pos0: int) -> str {
+    let seed_len = seed.len();
+    let pos = pos0;
+    while pos >= seed_len {
+        let d = pos - seed_len;
+        let step = step_for_offset(d);
+        let prev_len = seed_len + tri(step - 1);
+        let j = pos - prev_len;
+        // Step N copies 0-based [N-1 .. 2N-2] in reverse to [prev_len .. prev_len+N-1].
+        let parent = 2 * step - 2 - j;
+        if parent >= prev_len {
+            panic("Seed too short for extension step");
+        }
+        pos = parent;
+    }
+    seed[pos]
+}
+
+fn extract(seed: [str], start1: int, length: int) -> str {
+    if start1 < 1 { panic("Password start must be at least 1"); }
+    if length < 0 { panic("Password length must be non-negative"); }
+    let chars: [str] = [];
+    for i in 0..length {
+        chars.push(char_at(seed, start1 - 1 + i));
+    }
+    chars.join("")
+}
+
+pub fn wordpass(input: str) -> (str, str) {
+    let seed_text: str? = null;
+    let start_val: int? = null;
+    let length_val: int? = null;
+    for raw in input.split("\n") {
+        let line = raw.trim();
+        if line == "" { continue; }
+        if line.starts_with("Seed:") {
+            seed_text = line.slice(5, line.len()).trim();
+        } else if line.starts_with("Password start:") {
+            start_val = line.slice(15, line.len()).trim().to_int()!;
+        } else if line.starts_with("Password length:") {
+            length_val = line.slice(16, line.len()).trim().to_int()!;
+        } else {
+            panic("Unrecognized line: " + line);
+        }
+    }
+    let s = seed_text ?? panic("Missing Seed line");
+    let start = start_val ?? panic("Missing Password start line");
+    let length = length_val ?? panic("Missing Password length line");
+    let seed = s.chars();
+    if seed.len() == 0 { panic("Empty seed"); }
+    (extract(seed, start, length), extract(seed, start + PART2_OFFSET, length))
+}

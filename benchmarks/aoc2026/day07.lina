@@ -1,0 +1,393 @@
+// Advent of Code 2026 Day 7: Lava Flows
+// Part 1 solves for SHOVEL; Part 2 solves for X.
+// Every instruction is a linear equation shared across the X and Y coordinates.
+
+struct Eq {
+    vars: [int],
+    coeffs: [float],
+    rx: float,
+    ry: float,
+}
+
+fn intern_var(name: str, ids: inout {int}, names: inout [str]) -> int {
+    let existing = ids[name];
+    if existing != null {
+        return existing;
+    }
+    let id = names.len();
+    ids[name] = id;
+    names.push(name);
+    id
+}
+
+fn add_term(vars: inout [int], coeffs: inout [float], v: int, c: float) {
+    let n = vars.len();
+    for i in 0..n {
+        if vars[i] == v {
+            coeffs[i] = coeffs[i] + c;
+            return;
+        }
+    }
+    vars.push(v);
+    coeffs.push(c);
+}
+
+fn parse_pair(text: str) -> (float, float) {
+    let parts = text.split(",");
+    if parts.len() != 2 { panic("Expected coordinate pair"); }
+    let x = parts[0].trim().to_int()!;
+    let y = parts[1].trim().to_int()!;
+    (x.to_float(), y.to_float())
+}
+
+fn parse_system(input: str) -> ([Eq], {int}, int) {
+    let ids: {int} = dict::new();
+    let names: [str] = [];
+    let eqs: [Eq] = [];
+    for raw in input.split("\n") {
+        let line = raw.trim();
+        if line == "" { continue; }
+        let parts = line.split(" ");
+        if parts.len() == 4 and parts[1] == "is" and parts[2] == "at" {
+            let a = intern_var(parts[0], &ids, &names);
+            let (x, y) = parse_pair(parts[3]);
+            eqs.push(Eq { vars = [a], coeffs = [1.0], rx = x, ry = y });
+        } else if parts.len() == 5 and parts[1] == "is" and parts[3] == "from" {
+            let a = intern_var(parts[0], &ids, &names);
+            let b = intern_var(parts[4], &ids, &names);
+            let (dx, dy) = parse_pair(parts[2]);
+            let vars: [int] = [];
+            let coeffs: [float] = [];
+            add_term(&vars, &coeffs, a, 1.0);
+            add_term(&vars, &coeffs, b, -1.0);
+            eqs.push(Eq { vars, coeffs, rx = dx, ry = dy });
+        } else if parts.len() == 6 and parts[1] == "is" and parts[2] == "between" and parts[4] == "and" {
+            let a = intern_var(parts[0], &ids, &names);
+            let b = intern_var(parts[3], &ids, &names);
+            let c = intern_var(parts[5], &ids, &names);
+            let vars: [int] = [];
+            let coeffs: [float] = [];
+            add_term(&vars, &coeffs, a, 2.0);
+            add_term(&vars, &coeffs, b, -1.0);
+            add_term(&vars, &coeffs, c, -1.0);
+            eqs.push(Eq { vars, coeffs, rx = 0.0, ry = 0.0 });
+        } else {
+            panic("Unrecognized instruction: " + line);
+        }
+    }
+    (eqs, ids, names.len())
+}
+
+fn format_coord(v: float) -> str {
+    let r = v.round();
+    if (v - r).abs() < 1e-6 {
+        let i = r.to_int();
+        if i == 0 { "0" } else { f"{i}" }
+    } else {
+        f"{v}"
+    }
+}
+
+fn format_pair(x: float, y: float) -> str {
+    format_coord(x) + "," + format_coord(y)
+}
+
+fn build_var_eqs(eqs: [Eq], var_count: int) -> [[int]] {
+    let adj: [[int]] = [];
+    for _ in 0..var_count {
+        adj.push([]);
+    }
+    for ei in 0..eqs.len() {
+        let eq = eqs[ei];
+        for k in 0..eq.vars.len() {
+            if eq.coeffs[k].abs() > 1e-12 {
+                adj[eq.vars[k]].push(ei);
+            }
+        }
+    }
+    adj
+}
+
+fn solve_component(
+    eqs: [Eq],
+    adj: [[int]],
+    known: [bool],
+    val_x: [float],
+    val_y: [float],
+    active_base: [bool],
+    var_count: int,
+    target: int
+) -> (float, float) {
+    // Copy active flags so multiple targets can be queried independently.
+    let active: [bool] = [];
+    for ei in 0..eqs.len() {
+        active.push(active_base[ei]);
+    }
+    // Count how many active equations reference each unknown variable.
+    let deg: [int] = [];
+    for _ in 0..var_count {
+        deg.push(0);
+    }
+    for ei in 0..eqs.len() {
+        if not active[ei] { continue; }
+        let eq = eqs[ei];
+        for k in 0..eq.vars.len() {
+            let v = eq.vars[k];
+            if not known[v] and eq.coeffs[k].abs() > 1e-12 {
+                deg[v] = deg[v] + 1;
+            }
+        }
+    }
+    // Iteratively drop equations containing a degree-1 non-target unknown.
+    let prune: [int] = [];
+    for v in 0..var_count {
+        if v != target and not known[v] and deg[v] == 1 {
+            prune.push(v);
+        }
+    }
+    let phead = 0;
+    while phead < prune.len() {
+        let u = prune[phead];
+        phead += 1;
+        if deg[u] != 1 { continue; }
+        for ei in adj[u] {
+            if not active[ei] { continue; }
+            active[ei] = false;
+            let eq = eqs[ei];
+            for k in 0..eq.vars.len() {
+                let w = eq.vars[k];
+                if not known[w] and eq.coeffs[k].abs() > 1e-12 {
+                    deg[w] = deg[w] - 1;
+                    if w != target and deg[w] == 1 {
+                        prune.push(w);
+                    }
+                }
+            }
+        }
+    }
+    // BFS from target over remaining active equations to isolate its component.
+    let var_col: [int] = [];
+    for _ in 0..var_count {
+        var_col.push(-1);
+    }
+    let seen_eq: [bool] = [];
+    for _ in 0..eqs.len() {
+        seen_eq.push(false);
+    }
+    let q_vars: [int] = [target];
+    var_col[target] = 0;
+    let comp_eqs: [int] = [];
+    let qhead = 0;
+    while qhead < q_vars.len() {
+        let u = q_vars[qhead];
+        qhead += 1;
+        for ei in adj[u] {
+            if not active[ei] or seen_eq[ei] { continue; }
+            seen_eq[ei] = true;
+            comp_eqs.push(ei);
+            let eq = eqs[ei];
+            for k in 0..eq.vars.len() {
+                let w = eq.vars[k];
+                if not known[w] and eq.coeffs[k].abs() > 1e-12 and var_col[w] == -1 {
+                    var_col[w] = q_vars.len();
+                    q_vars.push(w);
+                }
+            }
+        }
+    }
+    let m = q_vars.len();
+    let r = comp_eqs.len();
+    if r == 0 {
+        panic("Target is underdetermined");
+    }
+    // Build dense augmented matrix [A | rx | ry] and reduce to RREF.
+    let mat: [float] = [];
+    let rhs_x: [float] = [];
+    let rhs_y: [float] = [];
+    for row in 0..r {
+        for _ in 0..m {
+            mat.push(0.0);
+        }
+        let eq = eqs[comp_eqs[row]];
+        let rx = eq.rx;
+        let ry = eq.ry;
+        for k in 0..eq.vars.len() {
+            let v = eq.vars[k];
+            let c = eq.coeffs[k];
+            if c.abs() <= 1e-12 { continue; }
+            if known[v] {
+                rx = rx - c * val_x[v];
+                ry = ry - c * val_y[v];
+            } else {
+                let col = var_col[v];
+                mat[row * m + col] = mat[row * m + col] + c;
+            }
+        }
+        rhs_x.push(rx);
+        rhs_y.push(ry);
+    }
+    let pivot_row = 0;
+    let target_row = -1;
+    for col in 0..m {
+        if pivot_row >= r { break; }
+        let best = pivot_row;
+        let best_abs = mat[pivot_row * m + col].abs();
+        for row in (pivot_row + 1)..r {
+            let cand = mat[row * m + col].abs();
+            if cand > best_abs {
+                best_abs = cand;
+                best = row;
+            }
+        }
+        if best_abs < 1e-9 { continue; }
+        if best != pivot_row {
+            for j in col..m {
+                let tmp = mat[pivot_row * m + j];
+                mat[pivot_row * m + j] = mat[best * m + j];
+                mat[best * m + j] = tmp;
+            }
+            let tx = rhs_x[pivot_row];
+            rhs_x[pivot_row] = rhs_x[best];
+            rhs_x[best] = tx;
+            let ty = rhs_y[pivot_row];
+            rhs_y[pivot_row] = rhs_y[best];
+            rhs_y[best] = ty;
+        }
+        let piv = mat[pivot_row * m + col];
+        for j in col..m {
+            mat[pivot_row * m + j] = mat[pivot_row * m + j] / piv;
+        }
+        rhs_x[pivot_row] = rhs_x[pivot_row] / piv;
+        rhs_y[pivot_row] = rhs_y[pivot_row] / piv;
+        for row in 0..r {
+            if row == pivot_row { continue; }
+            let factor = mat[row * m + col];
+            if factor.abs() <= 1e-12 { continue; }
+            for j in col..m {
+                mat[row * m + j] = mat[row * m + j] - factor * mat[pivot_row * m + j];
+            }
+            rhs_x[row] = rhs_x[row] - factor * rhs_x[pivot_row];
+            rhs_y[row] = rhs_y[row] - factor * rhs_y[pivot_row];
+        }
+        if col == 0 {
+            target_row = pivot_row;
+        }
+        pivot_row += 1;
+    }
+    for row in pivot_row..r {
+        if rhs_x[row].abs() > 1e-6 or rhs_y[row].abs() > 1e-6 {
+            panic("Inconsistent system");
+        }
+    }
+    if target_row == -1 {
+        panic("Target is underdetermined");
+    }
+    for col in 1..m {
+        if mat[target_row * m + col].abs() > 1e-9 {
+            panic("Target is underdetermined");
+        }
+    }
+    (rhs_x[target_row], rhs_y[target_row])
+}
+
+fn solve_targets(input: str, targets: [str]) -> [str] {
+    let (eqs, ids, var_count) = parse_system(input);
+    let target_ids: [int] = [];
+    for name in targets {
+        let id = ids[name];
+        if id == null {
+            panic("Missing target: " + name);
+        }
+        target_ids.push(id);
+    }
+    let adj = build_var_eqs(eqs, var_count);
+    let known: [bool] = [];
+    let val_x: [float] = [];
+    let val_y: [float] = [];
+    for _ in 0..var_count {
+        known.push(false);
+        val_x.push(0.0);
+        val_y.push(0.0);
+    }
+    let active: [bool] = [];
+    let queue: [int] = [];
+    for ei in 0..eqs.len() {
+        active.push(true);
+        let eq = eqs[ei];
+        let nonzero = 0;
+        for k in 0..eq.vars.len() {
+            if eq.coeffs[k].abs() > 1e-12 {
+                nonzero += 1;
+            }
+        }
+        if nonzero == 0 {
+            if eq.rx.abs() > 1e-6 or eq.ry.abs() > 1e-6 {
+                panic("Inconsistent instruction");
+            }
+            active[ei] = false;
+        } else if nonzero == 1 {
+            queue.push(ei);
+        }
+    }
+    // Phase 1: Iterative substitution for single-unknown equations.
+    let head = 0;
+    while head < queue.len() {
+        let ei = queue[head];
+        head += 1;
+        if not active[ei] { continue; }
+        let eq = eqs[ei];
+        let unknown_idx = -1;
+        let unknown_coeff = 0.0;
+        let unknown_count = 0;
+        let rx = eq.rx;
+        let ry = eq.ry;
+        for k in 0..eq.vars.len() {
+            let v = eq.vars[k];
+            let c = eq.coeffs[k];
+            if c.abs() <= 1e-12 { continue; }
+            if known[v] {
+                rx = rx - c * val_x[v];
+                ry = ry - c * val_y[v];
+            } else {
+                unknown_count += 1;
+                unknown_idx = v;
+                unknown_coeff = c;
+            }
+        }
+        if unknown_count == 0 {
+            active[ei] = false;
+            if rx.abs() > 1e-6 or ry.abs() > 1e-6 {
+                panic("Inconsistent system");
+            }
+        } else if unknown_count == 1 {
+            active[ei] = false;
+            known[unknown_idx] = true;
+            val_x[unknown_idx] = rx / unknown_coeff;
+            val_y[unknown_idx] = ry / unknown_coeff;
+            for next_ei in adj[unknown_idx] {
+                if active[next_ei] {
+                    queue.push(next_ei);
+                }
+            }
+        }
+    }
+    let out: [str] = [];
+    for tid in target_ids {
+        if known[tid] {
+            out.push(format_pair(val_x[tid], val_y[tid]));
+        } else {
+            let (tx, ty) = solve_component(eqs, adj, known, val_x, val_y, active, var_count, tid);
+            out.push(format_pair(tx, ty));
+        }
+    }
+    out
+}
+
+pub fn lava_target(input: str, target: str) -> str {
+    solve_targets(input, [target])[0]
+}
+
+pub fn lava(input: str) -> (str, str) {
+    let ans = solve_targets(input, ["SHOVEL", "X"]);
+    (ans[0], ans[1])
+}

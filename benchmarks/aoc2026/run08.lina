@@ -1,0 +1,5 @@
+use std::sys;
+use "./day08.lina";
+let (first, second) = wordpass(sys::stdin()!);
+print(first);
+print(second);
