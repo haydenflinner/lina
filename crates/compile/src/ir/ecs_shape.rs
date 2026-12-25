@@ -111,6 +111,9 @@ pub(super) fn collect<S: Borrow<Stmt>>(ir: &mut Ir, stmts: &[S]) {
         let Some(d) = ir.try_node_dec(item.id()) else {
             continue;
         };
+        if ir.resolutions.skipped_std_bodies.contains(&d) {
+            continue;
+        }
         let mut marks = Vec::new();
         for a in item.attrs() {
             if matches!(

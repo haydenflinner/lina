@@ -63,7 +63,10 @@ impl Ir {
         match item.kind() {
             parse::ItemKind::Function(f) if is_generic_law(&f.name.lexeme) => {}
             parse::ItemKind::Function(_) => {
-                self.item_body_for(self.node_dec(item.id()));
+                let dec = self.node_dec(item.id());
+                if !self.resolutions.skipped_std_bodies.contains(&dec) {
+                    self.item_body_for(dec);
+                }
             }
             parse::ItemKind::Const(con) => {
                 if let Some(&dec) = self.resolutions.node_decs.get(&item.id()) {
@@ -82,7 +85,10 @@ impl Ir {
             parse::ItemKind::Impl(imp) => {
                 for inner in &imp.items {
                     if matches!(inner.kind(), parse::ItemKind::Function(_)) {
-                        self.item_body_for(self.node_dec(inner.id()));
+                        let dec = self.node_dec(inner.id());
+                        if !self.resolutions.skipped_std_bodies.contains(&dec) {
+                            self.item_body_for(dec);
+                        }
                     }
                 }
             }
@@ -93,7 +99,10 @@ impl Ir {
                         ..
                     } = inner
                     {
-                        self.item_body_for(self.node_dec(body.id()));
+                        let dec = self.node_dec(body.id());
+                        if !self.resolutions.skipped_std_bodies.contains(&dec) {
+                            self.item_body_for(dec);
+                        }
                     }
                 }
             }
@@ -188,12 +197,15 @@ impl Ir {
                     // (`__law_impl_…`), so nothing calls it and it needs no body
                     parse::ItemKind::Function(f) if is_generic_law(&f.name.lexeme) => {}
                     parse::ItemKind::Function(f) => {
+                        let dec = ir.node_dec(item.id());
+                        if ir.resolutions.skipped_std_bodies.contains(&dec) {
+                            return Some(());
+                        }
                         if item.attrs().is_empty()
                             && f.ensures.is_empty()
                             && f.role == parse::FnRole::Fn
                             && fresh_result(&f.body)
                         {
-                            let dec = ir.node_dec(item.id());
                             ir.fresh_results.insert(dec);
                         }
                         if item.is_test() {
@@ -258,6 +270,9 @@ impl Ir {
                             } = item
                             {
                                 let dec = ir.node_dec(body.id());
+                                if ir.resolutions.skipped_std_bodies.contains(&dec) {
+                                    continue;
+                                }
                                 let bid = ir.item_body_for(dec);
                                 ir.in_body(bid, |ir| ir.lower_fn_body(parameters, &[], body));
                             }
@@ -2384,6 +2399,10 @@ impl Emit for parse::Impl {
         for item in &self.items {
             match item.kind() {
                 parse::ItemKind::Function(f) => {
+                    let dec = ir.node_dec(item.id());
+                    if ir.resolutions.skipped_std_bodies.contains(&dec) {
+                        continue;
+                    }
                     // r[impl check.test.impl] `#[test]` on a self-less
                     // member registers under the qualified `Type::name`
                     // the items map flattens it to

@@ -570,6 +570,11 @@ impl Ir {
         if let Some(&bid) = self.item_bodies.get(&dec) {
             return bid;
         }
+        assert!(
+            !self.resolutions.skipped_std_bodies.contains(&dec),
+            "skipped stdlib body `{}` was referenced during IR lowering",
+            self.resolutions.decs[dec].name
+        );
         let bid = self.bodies.push(Body::new());
         self.item_bodies.insert(dec, bid);
         if let solve::ResolvedDeclKind::Item {

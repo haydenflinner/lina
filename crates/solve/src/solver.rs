@@ -267,6 +267,11 @@ pub struct Solver {
     // Check-only queries can reuse a validated body after hoisting its signature.
     pub(crate) cached_bodies: FxHashSet<(usize, usize)>,
     pub(crate) checked_bodies: Option<FxHashSet<(usize, usize)>>,
+    pub(crate) lazy_prepare: Option<crate::lazy_std::LazyPrepareState>,
+    pub(crate) lazy_std: Shared<crate::lazy_std::LazyStdIndex>,
+    pub(crate) materialized_std_bodies: FxHashSet<DecId>,
+    pub(crate) reached_eager_std_bodies: FxHashSet<DecId>,
+    pub(crate) shipped_asts: Option<Rc<Vec<Ast>>>,
     pub(crate) decs: IdVec<DecId, Dec>,
     pub(crate) adts: Shared<IdVec<AdtId, Adt>>,
     pub(crate) pacts: Shared<IdVec<PactId, shared::Pact>>,
@@ -836,6 +841,11 @@ impl Solver {
         let mut solver = Self {
             cached_bodies: Default::default(),
             checked_bodies: None,
+            lazy_prepare: None,
+            lazy_std: Shared::default(),
+            materialized_std_bodies: FxHashSet::default(),
+            reached_eager_std_bodies: FxHashSet::default(),
+            shipped_asts: None,
             vids: IdVec::new(),
             subs: Subs::default(),
             frozen_node_tys: None,
@@ -1477,6 +1487,9 @@ impl Solver {
         lap("solve_types");
         let bodies_res = run_phase(self, Self::solve_bodies, &mut saved_ribs);
         lap("solve_bodies");
+        if let Some(prep) = self.lazy_prepare.as_mut() {
+            prep.active = false;
+        }
         // a bare name two included pages define, used where neither is the
         // use's own: name both spellings. r[impl lina.region.bare]
         // Flush before propagating a cascading body error (e.g. a missing field
@@ -1505,10 +1518,35 @@ impl Solver {
         }
         bodies_res?;
 
+        // Materialize transitively reachable deferred stdlib bodies before
+        // deferred consts and post-body checkers run.
+        let owned_post_asts: Vec<Ast>;
+        let post_asts: Vec<&Ast> = if let Some(prep) = self.lazy_prepare.as_ref() {
+            let owned: Vec<Ast> = asts.iter().map(|a| (*a).clone()).collect();
+            owned_post_asts =
+                crate::lazy_std::filter_eager_asts(&owned, &prep.index.item_ids);
+            owned_post_asts.iter().collect()
+        } else if !self.in_prelude && !self.lazy_std.is_empty() {
+            owned_post_asts = self.materialize_lazy_std(&asts)?;
+            lap("lazy_std_materialize");
+            let mut combined = asts.clone();
+            combined.extend(owned_post_asts.iter());
+            combined
+        } else {
+            asts.clone()
+        };
+        let asts = post_asts;
+
         // a `const` that deferred on a Mimas-fn call now has the callee bodies
         // it needs — retry (r[lina.const.eval]); anything still unresolvable
         // errors for real this time
-        run_phase(self, Self::solve_consts, &mut saved_ribs)?;
+        if self
+            .decs
+            .iter()
+            .any(|(_, d)| matches!(d.kind, DecKind::Constant(None)))
+        {
+            run_phase(self, Self::solve_consts, &mut saved_ribs)?;
+        }
         lap("solve_consts (deferred)");
 
         // body solving is the last chance for an impl-associated or block-scoped const to gain
@@ -1709,6 +1747,41 @@ impl Solver {
     }
 
     fn solve_bodies(&mut self, ast: &Ast) -> Result<()> {
+        if let Some(prep) = self.lazy_prepare.as_mut()
+            && prep.active
+        {
+            let file_id = ast
+                .own_stmts()
+                .first()
+                .map(|s| s.location().file_id())
+                .unwrap_or(FileId::MAX);
+            if prep.lazy_files.contains(&file_id) {
+                let ast_idx = prep.file_ast_idx[&file_id];
+                let prelude = ast.stmts().len().saturating_sub(ast.own_stmts().len());
+                prep.cur_file_id = file_id;
+                prep.cur_ast_idx = ast_idx;
+                prep.cur_prelude = prelude;
+                prep.index.file_ribs.insert(file_id, self.ribs.clone());
+                for (i, stmt) in ast.stmts().iter().enumerate() {
+                    if let Some(p) = self.lazy_prepare.as_mut() {
+                        p.cur_stmt_idx = i;
+                    }
+                    self.visit_stmt(stmt)?;
+                    if matches!(
+                        stmt.kind(),
+                        StmtKind::Item(it) if matches!(it.kind(), ItemKind::Use(_))
+                    ) && let Some(p) = self.lazy_prepare.as_mut()
+                    {
+                        p.index.file_ribs.insert(file_id, self.ribs.clone());
+                    }
+                }
+                if let Some(p) = self.lazy_prepare.as_mut() {
+                    p.cur_file_id = FileId::MAX;
+                }
+                return Ok(());
+            }
+            prep.cur_file_id = FileId::MAX;
+        }
         // A partially checked solver must never enter the codegen checkpoint.
         if self.checked_bodies.is_some() {
             return ast.stmts().iter().try_for_each(|v| self.visit_stmt(v));
@@ -3554,6 +3627,11 @@ impl Solver {
 
     pub(crate) fn std_substitutions_dirty(&self) -> bool {
         self.subs.base_dirty()
+    }
+
+    /// Trap-free operations proven by octagon analysis during solving.
+    pub fn proved_traps(&self) -> &[shared::ProvedTrap] {
+        &self.proved_traps
     }
 
     pub(crate) fn dec_id(&mut self, ident: &Ident, ty: Ty, kind: DecKind, vis: Vis) -> DecId {
@@ -6043,7 +6121,12 @@ impl Solver {
                         // type
                         self.hint_records(body, &expected);
                         self.hint_returned_constructor(body, &expected);
+                        let edge_mark = self.lazy_eager_mark();
                         let body_ty = body.query(self)?;
+                        if let Some(mark) = edge_mark {
+                            let caller = self.node_decs.get(&body.id()).copied();
+                            self.lazy_eager_finish(caller, mark);
+                        }
                         self.fn_stack.pop();
                         self.control_flow.exit();
                         if body_ty != Ty::Unit {
@@ -6084,7 +6167,17 @@ impl Solver {
                 | ItemKind::Struct(_)
                 | ItemKind::Enum(_)
                 | ItemKind::Impl(_) => {
+                    if let ItemKind::Function(f) = item.kind()
+                        && self.maybe_defer_lazy_std_fn(item, f, None, None)
+                    {
+                        return Ok(());
+                    }
                     if self.touch_node(item.id()) {
+                        let edge_mark = if matches!(item.kind(), ItemKind::Function(_)) {
+                            self.lazy_eager_mark()
+                        } else {
+                            None
+                        };
                         let ty = match item.kind() {
                             ItemKind::Function(f) => f.solve(item.id(), item.location(), self)?,
                             ItemKind::Struct(s) => s.solve(item.id(), item.location(), self)?,
@@ -6093,6 +6186,10 @@ impl Solver {
                             // narrowed by the outer arm -- inner exhaustiveness can't see it
                             _ => unreachable!("outer match restricts to Function/Struct/Enum/Impl"),
                         };
+                        if let Some(mark) = edge_mark {
+                            let caller = self.node_decs.get(&item.id()).copied();
+                            self.lazy_eager_finish(caller, mark);
+                        }
                         let vid = self.node_vid(item.id());
                         self.register_sub(vid, ty)
                             .map_err(|e| e.into_type_mismatch(self, item.location()))?;

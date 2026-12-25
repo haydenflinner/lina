@@ -305,30 +305,30 @@ fn install_noting<'gc>(
     spans: &mut Vec<std::ops::Range<usize>>,
 ) {
     let first = api.library.natives().count();
-    api.library.add_source("<std::opp>", OPP_SRC);
-    api.library.add_source("<std::approx>", APPROX_SRC);
-    api.library.add_source("<std::protocols>", PROTOCOLS_SRC);
-    api.library.add_source("<std::template>", TEMPLATE_SRC);
+    api.library.add_stdlib_source("<std::opp>", OPP_SRC);
+    api.library.add_stdlib_source("<std::approx>", APPROX_SRC);
+    api.library.add_stdlib_source("<std::protocols>", PROTOCOLS_SRC);
+    api.library.add_stdlib_source("<std::template>", TEMPLATE_SRC);
     if !child {
-        api.library.add_source("<std::path>", PATH_SRC);
-        api.library.add_source("<std::moment>", include_str!("moment.lina"));
-        api.library.add_source("<std::log>", LOG_SRC);
+        api.library.add_stdlib_source("<std::path>", PATH_SRC);
+        api.library.add_stdlib_source("<std::moment>", include_str!("moment.lina"));
+        api.library.add_stdlib_source("<std::log>", LOG_SRC);
         #[cfg(feature = "sqlite")]
-        api.library.add_source("<std::sqlite>", SQLITE_SRC);
+        api.library.add_stdlib_source("<std::sqlite>", SQLITE_SRC);
     }
-    api.library.add_source("<std::arb>", ARB_SRC);
-    api.library.add_source("<std::group>", GROUP_SRC);
-    api.library.add_source("<std::incremental>", INCREMENTAL_SRC);
-    api.library.add_source("<std::autodiff>", AUTODIFF_SRC);
-    api.library.add_source("<std::array_ops>", ARRAY_OPS_SRC);
-    api.library.add_source("<ui>", UI_SRC);
+    api.library.add_stdlib_source("<std::arb>", ARB_SRC);
+    api.library.add_stdlib_source("<std::group>", GROUP_SRC);
+    api.library.add_stdlib_source("<std::incremental>", INCREMENTAL_SRC);
+    api.library.add_stdlib_source("<std::autodiff>", AUTODIFF_SRC);
+    api.library.add_stdlib_source("<std::array_ops>", ARRAY_OPS_SRC);
+    api.library.add_stdlib_source("<ui>", UI_SRC);
     if ecs {
-        api.library.add_source("<std::ecs>", include_str!("ecs.lina"));
+        api.library.add_stdlib_source("<std::ecs>", include_str!("ecs.lina"));
     }
     // The compiler tables as rows, and the lint rules over them.
-    api.library.add_source("<std::meta>", include_str!("meta.lina"));
-    api.library.add_source("<std::vocab>", VOCAB_SRC);
-    api.library.add_source("<std::vocab_impls>", VOCAB_IMPLS_SRC);
+    api.library.add_stdlib_source("<std::meta>", include_str!("meta.lina"));
+    api.library.add_stdlib_source("<std::vocab>", VOCAB_SRC);
+    api.library.add_stdlib_source("<std::vocab_impls>", VOCAB_IMPLS_SRC);
     std_lib::vocab::install(api);
     if ecs {
         std_lib::ecs::install(api);

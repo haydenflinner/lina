@@ -90,6 +90,13 @@ impl Item {
         self
     }
 
+    /// Replace this item's inner kind while preserving its `NodeId`, location,
+    /// visibility, and attributes.
+    pub fn with_kind(mut self, kind: ItemKind) -> Self {
+        self.kind = Box::new(kind);
+        self
+    }
+
     /// Get a reference to the inner ItemKind.
     pub fn kind(&self) -> &ItemKind {
         self.kind.as_ref()

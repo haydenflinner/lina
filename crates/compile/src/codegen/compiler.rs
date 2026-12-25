@@ -187,6 +187,9 @@ impl Compiler {
                 }
                 match ir.resolutions.decs[dec].kind.clone() {
                     ResolvedDeclKind::Item { .. } => {
+                        if ir.resolutions.skipped_std_bodies.contains(&dec) {
+                            continue;
+                        }
                         let f = exported_fn(ir, signatures, dec)
                             .unwrap_or_else(|| unreachable!("item `{name}` is not a callable fn"));
                         out.functions.insert(name, f);

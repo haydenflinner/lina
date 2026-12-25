@@ -131,6 +131,25 @@ impl Ast {
         self.quantity_units.iter().map(|(id, u)| (*id, u.as_str()))
     }
 
+    /// Clone this file's AST metadata with a replacement statement list
+    /// (preserving `src`, `name`, spans, and per-node tables).
+    pub fn with_stmts(&self, stmts: Vec<Stmt>, prelude: usize) -> Self {
+        Self {
+            name: self.name.clone(),
+            src: self.src.clone(),
+            stmts,
+            prelude: prelude.min(self.stmts.len()),
+            docs: self.docs.clone(),
+            quantities: self.quantities.clone(),
+            quantity_units: self.quantity_units.clone(),
+            exact_literals: self.exact_literals.clone(),
+            directions: self.directions.clone(),
+            region_blocks: self.region_blocks.clone(),
+            linear_meta: self.linear_meta.clone(),
+            echo_meta: self.echo_meta.clone(),
+        }
+    }
+
     /// Two parses of adjacent slices of one source, joined back into the
     /// file's AST. The pieces must already carry whole-source byte spans;
     /// metadata keyed by node or byte offset simply unions.

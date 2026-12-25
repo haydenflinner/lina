@@ -684,7 +684,7 @@ fn inline_small_calls(
         .collect();
     let cyclic = cyclic_bodies(&calls, ir.bodies.len());
 
-    let checkpoint = checkpoint_cache
+    let checkpoint = (checkpoint_cache && !ir.resolutions.lazy_std_active)
         .then(|| {
             ir.checkpoint_key.zip(ir.std_body_end).map(|(key, end)| {
                 (key ^ implementer_fingerprint(&ir.resolutions).rotate_left(1), end)

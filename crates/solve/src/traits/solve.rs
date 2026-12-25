@@ -6061,7 +6061,14 @@ impl SolvePlain for Impl {
         }
 
         // Run again to fire off fn impls
-        let result: Result<()> = self.items.iter().try_for_each(|item| {
+        let has_const = self
+            .items
+            .iter()
+            .any(|it| matches!(it.kind(), ItemKind::Const(_)));
+        if let Some(prep) = solver.lazy_prepare.as_mut() {
+            prep.cur_impl_has_const = has_const;
+        }
+        let result: Result<()> = self.items.iter().enumerate().try_for_each(|(mi, item)| {
             let ItemKind::Function(function) = item.kind() else {
                 return Ok(());
             };
@@ -6069,7 +6076,9 @@ impl SolvePlain for Impl {
             // memoized solve, mirrors `Query for Expr`. top-level fns get this for free via
             // visit_stmt, but impl method items only flow through here so we have to do it
             // ourselves.
-            if solver.touch_node(item.id()) {
+            let deferred =
+                solver.maybe_defer_lazy_std_fn(item, function, Some(mi), Some((aid, impl_shows)));
+            if !deferred && solver.touch_node(item.id()) {
                 // inside `impl Show for T`'s `show`, a `T` displays in its
                 // built-in form, never through `show` again
                 // (r[impl lina.show.self])
@@ -6077,7 +6086,12 @@ impl SolvePlain for Impl {
                 if impl_shows && function.name.lexeme == "show" {
                     solver.show_self = Some(aid);
                 }
+                let edge_mark = solver.lazy_eager_mark();
                 let solved = function.solve(item.id(), item.location(), solver);
+                if let Some(mark) = edge_mark {
+                    let caller = solver.node_decs.get(&item.id()).copied();
+                    solver.lazy_eager_finish(caller, mark);
+                }
                 solver.show_self = outer_show;
                 let ty = solved?;
                 let vid = solver.node_vid(item.id());
@@ -6184,6 +6198,9 @@ impl SolvePlain for Impl {
 
         solver.assoc_scope.pop();
         solver.impl_shape = None;
+        if let Some(prep) = solver.lazy_prepare.as_mut() {
+            prep.cur_impl_has_const = false;
+        }
         if let Some(prev) = prev_impl_overrides {
             solver.impl_param_overrides = prev;
         }
@@ -8148,4 +8165,109 @@ fn is_unit_result(ty: &Ty, solver: &mut Solver) -> bool {
         Ty::Result(inner) => inner.as_ref().clone().normalized(solver) == Ty::Unit,
         _ => false,
     }
+}
+
+/// Solve one deferred stdlib `impl` method body inside its parent `impl`'s
+/// exact type/bound/assoc/show context, without re-checking sibling methods.
+pub(crate) fn solve_lazy_impl_method(
+    this: &Impl,
+    item: &Item,
+    solver: &mut Solver,
+) -> Result<()> {
+    let ItemKind::Function(function) = item.kind() else {
+        return Ok(());
+    };
+    let has_generics = !this.generics.is_empty();
+    if has_generics {
+        solver.push_type_params(&this.generics);
+    }
+    let res = solve_lazy_impl_method_inner(this, item, function, solver);
+    if has_generics {
+        solver.pop_type_params();
+    }
+    res
+}
+
+fn solve_lazy_impl_method_inner(
+    this: &Impl,
+    item: &Item,
+    function: &parse::Function,
+    solver: &mut Solver,
+) -> Result<()> {
+    let primitive = match this.target.lexeme.as_str() {
+        "bool" | "int" | "float" if this.pact.is_some() => {
+            solver.library.get(this.target.lexeme.as_str()).copied()
+        }
+        _ => None,
+    };
+    let resolved = match primitive {
+        Some(aid) => Some(aid),
+        None => solver
+            .resolve_name(&this.target, this.target.location())?
+            .as_adt()
+            .copied(),
+    };
+    let Some(aid) = resolved else {
+        return Ok(());
+    };
+    let pact = solver
+        .impl_pact(this, aid)?
+        .map(|pid| (solver.pacts[pid].clone(), pid));
+    let impl_shows = pact.as_ref().is_some_and(|(p, _)| p.name == "Show");
+    solver.ribs.push_impl(aid);
+    let generic = solver.adts[aid].is_generic() || this.shape.is_some();
+    let mut prev_impl_overrides = None;
+    if generic {
+        solver.push_adt_params(aid);
+        prev_impl_overrides = Some(solver.enter_impl_bounds(
+            aid,
+            &this.target.lexeme,
+            &this.bounds,
+            false,
+        )?);
+    }
+    solver.enter_impl_shape(&this.shape)?;
+    let fixed: crate::FxHashMap<String, Ty> = match &pact {
+        Some((_, pid)) => this
+            .assoc
+            .iter()
+            .filter_map(|(name, _)| {
+                let key = (*pid, aid, name.lexeme.clone());
+                solver
+                    .assoc_bindings
+                    .get(&key)
+                    .map(|t| (name.lexeme.clone(), t.clone()))
+            })
+            .collect(),
+        None => Default::default(),
+    };
+    solver.assoc_scope.push(fixed);
+
+    let res = if solver.touch_node(item.id()) {
+        let outer_show = solver.show_self;
+        if impl_shows && function.name.lexeme == "show" {
+            solver.show_self = Some(aid);
+        }
+        let solved = function.solve(item.id(), item.location(), solver);
+        solver.show_self = outer_show;
+        solved.and_then(|ty| {
+            let vid = solver.node_vid(item.id());
+            solver
+                .register_sub(vid, ty)
+                .map_err(|e| e.into_type_mismatch(solver, item.location()))
+        })
+    } else {
+        Ok(())
+    };
+
+    solver.assoc_scope.pop();
+    solver.impl_shape = None;
+    if let Some(prev) = prev_impl_overrides {
+        solver.impl_param_overrides = prev;
+    }
+    if generic {
+        solver.pop_type_params();
+    }
+    solver.ribs.pop();
+    res
 }
