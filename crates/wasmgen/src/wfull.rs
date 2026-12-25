@@ -1334,6 +1334,7 @@ impl<'a> WFx<'a> {
             | Inst::GetField { .. }
             | Inst::Len(_)
             | Inst::ToFloat(_)
+            | Inst::ToInt(_)
             | Inst::Sqrt(_)
             | Inst::In(..)
             | Inst::Format(_)
@@ -1849,6 +1850,11 @@ impl<'a> WFx<'a> {
                 let x = self.get(v, K::Int)?;
                 let f = self.emit(WOp::F64ConvertI64S, &[x], &[WTy::F64]);
                 self.store_dst(iid, f, K::Float)?;
+            }
+            Inst::ToInt(v) => {
+                let x = self.get(v, K::Float)?;
+                let i = self.emit(WOp::I64TruncF64S, &[x], &[WTy::I64]);
+                self.store_dst(iid, i, K::Int)?;
             }
             Inst::Sqrt(v) => {
                 let x = self.get(v, K::Float)?;

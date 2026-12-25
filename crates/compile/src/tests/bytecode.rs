@@ -183,6 +183,10 @@ fn decode_op(d: &mut Decoder) -> Op {
             dst: Reg::decode(d),
             src: Reg::decode(d),
         },
+        OpCode::ToInt => Op::ToInt {
+            dst: Reg::decode(d),
+            src: Reg::decode(d),
+        },
         OpCode::Sqrt => Op::Sqrt {
             dst: Reg::decode(d),
             src: Reg::decode(d),

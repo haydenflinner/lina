@@ -325,6 +325,7 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>]) -> Result<AnaI, Bai
                 }
                 Inst::SetLocal(..) => {}
                 Inst::ToFloat(v) => need[v.index()] |= K_INT,
+                Inst::ToInt(v) => need[v.index()] |= K_FLOAT,
                 Inst::Sqrt(v) => need[v.index()] |= K_FLOAT,
                 // heap ops traffic in raw words — an index is a word too:
                 // dict keys are str words, array indices coerce from int
@@ -522,7 +523,7 @@ pub(crate) fn analyze_body(body: &IrBody, ret: &[Option<K>]) -> Result<AnaI, Bai
                         .fold(0u8, |m, (_, v)| m | snap_mask[v.index()]),
                     Inst::Unwrap(v) => snap_mask[v.index()] | K_WORD,
                     Inst::ToFloat(_) | Inst::Sqrt(_) => K_FLOAT | K_WORD,
-                    Inst::Len(_) => K_INT | K_WORD,
+                    Inst::ToInt(_) | Inst::Len(_) => K_INT | K_WORD,
                     Inst::IsRaised(_) | Inst::IsInstance { .. } | Inst::In(..) => K_BOOL | K_WORD,
                     Inst::NewArray
                     | Inst::NewDict

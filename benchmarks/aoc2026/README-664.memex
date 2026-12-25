@@ -1,0 +1,192 @@
+= Day 3 forest grid search optimization (lane #664)
+
+Target: beat stock CPython 3.15.2 on Day 3 (`forest`, 20x20 grid, 160,000
+ordered tree pairs) in steady state without puzzle-specific shortcuts,
+algorithm changes, or weakened safety semantics.
+
+All existing `.jsonl` files and `README.memex` are preserved untouched.
+Raw samples from this lane live in `m3-max-steady-state-664.jsonl`.
+
+== Root causes found by profiling `3bdb209`
+
+Baseline `sample` profiling of the read-only `3bdb209` `lina-tier-runner`
+(`sha256 244418c6d39c3cd8f73825a42e7c07667302d84e34eb9152c089d812c59ff0c4`)
+on `forest` showed the inner loop bouncing out of native code on almost
+every iteration:
+
+1. `vm::get_index` (155) + `jit::get_index` (53): `ArrayStore::push` stores
+   small ints as `U8`/`U16`/`U32` and bools as packed `Bits`, while
+   `crates/jit/src/emit.rs` only inlined `Ints` and `Floats`. Every
+   `trees[j]` (`U16`) and `occupied[...]` (`Bits`) read flushed shadows,
+   called `mj_get_index`, and reloaded shadows.
+2. `vm::step_one` (89) + `val::bin` (45) + `bin_cold` (19) + `int_bin` (17)
+   + `jit::step_at` (11): `Op::DivFloat` only accepted `Val::Float` operands,
+   so `a / width` and `b / width` (`(Int, Int)`) bailed to `estep`.
+3. `jit::len` (63): `Op::Len` always flushed shadows and called `mj_len`,
+   firing every iteration for the `for` loop's concurrent-modification check.
+4. `Fixtures::get::<DebugInfo>` (13) + `float::to_int` (11): `.to_int()`
+   invoked `Op::CallNative` with full shadow flush/reload and debug stack copy.
+5. `analyze()` did not propagate `int_reads` backward through `Op::Move`, so
+   `GetIndex` destinations copied into loop locals (like `r56` in `for b in
+   trees`) were never `int`-shadowed.
+
+== Evaluation of `rustc_codegen_pliron` (`de6227f7`, read-only)
+
+Direct crate integration of `pliron-clif-opt` into Lina is unsuitable under
+the current offline/locked workspace: `pliron-clif-opt/Cargo.toml` pins
+`cranelift-* = "=0.138.0"` (plus `pliron`, `pliron-cfg`, `ascent`, `serde`,
+`postcard`, `sha2`), whereas Lina uses `cranelift-* = "0.135.2"` (resolved
+`0.135.8`). Additionally, `pliron-clif-opt`'s loop passes cannot see across
+Lina's `dispatch` jump-table back-edges without loop restructuring in the
+emitter.
+
+Relevant docs inspected at `de6227f7`:
+
+- `vendor/cranelift-jit/PLIRON_PATCH.md`: contains only x64 Windows call
+  veneers (`Reloc::X86CallPCRel4` beyond ±2 GB); not applicable to ARM64 macOS.
+- `vendor/cranelift-codegen/PLIRON_PATCH.md`:
+  - `PLIRON_UNCHECKDIV`: skip duplicate zero/`INT_MIN%-1` traps when a
+    dominating check already guards division. Adapted via `udiv`+`msub`
+    and `udiv` fast paths guarded by non-negative/in-range checks.
+  - `PLIRON_TBZ_SHL1`: `(x & (1 << b)) != 0` -> `lsr; tbz/tbnz`. Our
+    `ArrayStore::Bits` emitter already uses `(word >> (idx & 63)) & 1`.
+  - `PLIRON_EXTCLEAN` / `PLIRON_UEXT32_CLEAN`: avoid redundant extends after
+    narrow unsigned loads (`uload8`/`uload16`/`uload32`).
+- `pliron-clif-opt/src/{bcheck,licm,ivsr,indvars,divconst,looprot,ranges,vrp,clifpeep,armhoist,armmerge}.rs`:
+  adapted the `bcheck` + `licm` loop-versioning pattern directly into
+  Lina's CLIF emitter (`emit_pure_loop`), keeping `dispatch` targeting the
+  original unspecialized loop for OSR, fuel, pause, and trap exactness.
+
+== Changes made (general, safety-preserving)
+
+- `crates/vm/src/bc.rs`: probed `ArrayStore::{Empty, U8, U16, U32, I32,
+  F32, Bits}` discriminants and payload offsets in `jit::Layout` and
+  `layout_fields!`.
+- `crates/api/src/lib.rs`, `crates/library/src/methods/float.rs`,
+  `crates/compile/`, `crates/vm/src/vm.rs`, `crates/bcgen/src/lib.rs`,
+  `crates/plgen/src/lib.rs`, `crates/wasmgen/src/`: added `Intrinsic::ToInt`
+  and `Op::ToInt` mirroring `ToFloat` (`f64 as i64`, saturating via
+  Cranelift `fcvt_to_sint_sat`).
+- `crates/jit/src/emit.rs`:
+  - Layer 1: inlined `ArrayStore::{U8, U16, U32, I32, F32, Bits}` in
+    `read_seq_elem`; inlined `Op::Len` for `Val::Array` and compact
+    `ArrayStore` variants (removing `Op::Len` from
+    `syncs_on_every_continuation` after Day 2 exposed dirty-shadow loss);
+    inlined `(Int, Int)`, `(Int, Float)`, and `(Float, Int)` `Op::DivFloat`.
+  - Layer 2: lowered `Op::ToInt` directly to `fcvt_to_sint_sat`.
+  - Layer 3a: non-negative `ModInt` `udiv`+`msub` fast path (avoiding
+    duplicate `srem` traps); straight-line single-use `DivFloat`+`ToInt`
+    fusion to `udiv` when `0 <= a < 2^52 && 0 < b < 2^52` (mathematically
+    exact since `a + b < 2^53`), decrementing `bcn` for the fused op;
+    intra-run `last_bool` forwarding for `int_*` compares and `Move`.
+  - Layer 3b: `int_reads` backward propagation across `Op::Move`; versioned
+    pure inner `ForNext` loops (`find_pure_loops` + `emit_pure_loop`)
+    hoisting and validating loop-invariant compact sequences in the
+    preheader, eliminating `ForNext` bounds checks when `bound == vl &&
+    idx < bound`, shadow-only inner-loop `GetIndex` writes with flush-on-exit
+    and `bcn`-restoring retry trampolines, `Bits` `last_bool` forwarding
+    inside the fast clone, and shared `udiv` quotient reuse between
+    `ModInt` and fused `DivFloat+ToInt`.
+
+== Reproduction commands
+
+```text
+# Build (under build-lock with requested flags)
+cargo build --release --locked --offline -j3 --no-default-features -p lina-tier-runner -p lina-cli
+
+# Unit tests
+cargo test --release --locked --offline -j3 --no-default-features -p lina-jit -p lina-vm --lib
+
+# Parity & tier verification
+python3 -B benchmarks/aoc2026/verify_664.py target/release/lina-tier-runner
+python3 -B benchmarks/aoc2026/verify_tier.py target/release/lina-tier-runner
+(cd benchmarks/aoc2026 && ../../target/release/lina run verify.lina -- "$PWD/../../target/release/lina")
+
+# 8-round rotated benchmark (holds /tmp/lina-658-660-timing.lock)
+python3 -B benchmarks/aoc2026/bench_664.py \
+  <stock-3bdb209-lina-tier-runner> \
+  target/release/lina-tier-runner \
+  8 benchmarks/aoc2026/m3-max-steady-state-664.jsonl
+```
+
+== Verification
+
+- `lina-jit --lib`: 10 passed, 0 failed (includes 3 new regression tests).
+- `lina-vm --lib`: 3 passed, 0 failed.
+- `verify_664.py` (8 parity/edge cases with `LINA_JIT_ENABLE_VERIFIER=1` on
+  both `opt=none` and `opt=speed`, covering all `ArrayStore` kinds, `Len`,
+  mixed `DivFloat`, `ToInt` saturation, `1<<52`/`1<<53` rounding boundaries,
+  `mod` by zero, pure-loop OOB retry backtrace, small `U8` and sparse grids,
+  and dict/Unicode `len`): all passed.
+- `verify_tier.py`: all 5 checks passed (`inert=false`, generators inert).
+- `verify.lina` (all 4 AoC answer suites via `lina-cli`): passed.
+- Note: `cargo test -p lina-jit-test --test it` was cancelled because its
+  dev-dependency on `lina` pulls default features (`polars`/`gemm`) when
+  run without changing `Cargo.toml`.
+
+== Results (`m3-max-steady-state-664.jsonl`, M3 Max, 8 rotated rounds)
+
+Verified stock `3bdb209` runner sha256
+`244418c6d39c3cd8f73825a42e7c07667302d84e34eb9152c089d812c59ff0c4`,
+optimized `664` runner sha256
+`45148548b0079329f0418a097c446fa87be0f9e4ae8d3af614b52eff7fd844c1`,
+CPython 3.15.2 sha256
+`0f407a0ac747337b659538c9560e4fdd48b354dbdbe0a143276b56ee23899fb7`.
+Every trial verified exact answers, unchanged input SHA-256, `compiled=1`,
+`failed=0`, `inert=false`, `inert_bodies=[b678]`, and exact `native_ops`.
+
+Separate startup CPU medians (`W=0, M=0`, ms):
+- Day 1: stock `425.79`, opt_664 `418.91`, python `35.02`
+- Day 2: stock `428.93`, opt_664 `430.88`, python `38.98`
+- Day 3: stock `435.23`, opt_664 `435.55`, python `36.61`
+
+Warmup compilation (`LINA_JIT_PASS_TIMING=1` pre-timing check, ms / code bytes):
+- Day 1 (`shed`): stock `33.78 / 32044`, opt_none `49.35 / 40924`, opt_speed `54.94 / 39800`
+- Day 2 (`waypoints`): stock `21.80 / 18956`, opt_none `39.09 / 19796`, opt_speed `29.32 / 18804`
+- Day 3 (`forest`): stock `68.34 / 35352`, opt_none `111.33 / 45008`, opt_speed `154.54 / 46860`, opt_speed_c64 `181.40 / 48964`
+
+Steady-state barrier ms/solve median `[min..max]`, IQR, stdev, CPU total ms,
+and ratios (Day 3 `forest`, answer `2470 13300`, `W=2 / M=16`, load median `64.5`):
+
+```data
+day3_664_steady
+variant,median_ms,min_max,iqr,stdev,cpu_total_ms,vs_stock,vs_python
+stock_3bdb209_jit_default,38.606,33.660..40.936,2.522,2.280,856.7,1.00x,3.39x
+opt_664_interp,52.918,50.650..59.059,5.826,3.036,960.1,0.73x,4.65x
+opt_664_jit_default,6.282,3.913..7.331,1.266,1.130,552.8,6.15x,0.55x
+opt_664_jit_speed,7.374,5.691..8.041,1.520,0.854,564.3,5.24x,0.65x
+opt_664_jit_speed_c64,6.925,5.952..8.766,1.387,0.916,579.2,5.57x,0.61x
+python,11.372,10.288..12.545,1.336,0.818,221.7,3.39x,1.00x
+```
+
+All eight `opt_664_jit_default` rounds (`3.913..7.331 ms`) beat every
+CPython round (`10.288..12.545 ms`) with zero overlap: **1.81x faster than
+CPython 3.15.2** and **6.15x faster than stock `3bdb209`**. A separate
+steady-state CPU delta check (`m=0` vs `m=40`) measured `3.44 ms` CPU/solve
+for `opt_664_jit_default` vs `10.32 ms` CPU/solve for CPython (`3.00x` less
+steady-state CPU per solve).
+
+Other days in the same rotated run:
+
+- Day 2 (`waypoints`, answer `12005 71995`, load `52.0`): stock `1.971 ms`,
+  `opt_664_jit_default` `1.828 ms` (`1.08x` vs stock, `0.97x` vs CPython),
+  `opt_664_jit_speed` `1.703 ms` (`1.16x` vs stock, `0.91x` vs CPython),
+  CPython `1.880 ms`.
+- Day 1 (`shed`, answer `2685480 6`, load `33.6`): stock `13.095 ms`,
+  `opt_664_interp` `7.650 ms`, `opt_664_jit_default` `13.691 ms`, CPython
+  `1.836 ms` (dict/string/split-heavy; owned by #663).
+
+== Tradeoffs and remaining limitations
+
+- Warmup compile time and generated code size grew on `forest` (`68.3 ->
+  111.3 ms`, `35.4 -> 45.0 KB`), `shed` (`33.8 -> 49.4 ms`, `32.0 -> 40.9
+  KB`), and `waypoints` (`21.8 -> 39.1 ms`, `18.9 -> 19.8 KB`) because the
+  inline `ArrayStore` tag chains, `Op::Len` slow paths, and pure-loop fast
+  clone expand IR and regalloc work.
+- Single-solve launch latency is still dominated by startup/library checking
+  (~420–435 ms CPU, owned by #658/#662).
+- `step_one` (41 samples) remains in Day 3's outer grid-building phase
+  (`trim`/`split`/`chars`/`str_eq`).
+- `benchmarks/aoc2026/bench_664.py` uses `steady_state.py`'s exact protocol
+  under `/tmp/lina-658-660-timing.lock` on a busy host (load 33.6–64.5 on
+  14 logical CPUs).

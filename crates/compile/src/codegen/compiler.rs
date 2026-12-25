@@ -1438,7 +1438,7 @@ fn fixed_kind(body: &Body, iid: InstId, locals: &IdVec<Local, OperandKind>) -> O
             op: UnaryOp::Not, ..
         } => Some(K::Bool),
         Inst::ToFloat(_) | Inst::Sqrt(_) => Some(K::Float),
-        Inst::Len(_) => Some(K::Int),
+        Inst::ToInt(_) | Inst::Len(_) => Some(K::Int),
         Inst::In(..) | Inst::IsInstance { .. } | Inst::IsRaised(_) => Some(K::Bool),
         Inst::GetLocal(l) => Some(locals[*l]),
         Inst::Phi(_) => None,

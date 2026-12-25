@@ -170,6 +170,7 @@ impl std::fmt::Display for Op {
 
             Op::Len { dst, src: value } => write!(f, "{}{}{}", OpName("len"), dst, value),
             Op::ToFloat { dst, src: value } => write!(f, "{}{}{}", OpName("to_float"), dst, value),
+            Op::ToInt { dst, src: value } => write!(f, "{}{}{}", OpName("to_int"), dst, value),
             Op::Sqrt { dst, src: value } => write!(f, "{}{}{}", OpName("sqrt"), dst, value),
             Op::Unwrap { dst, src: value } => write!(f, "{}{}{}", OpName("unwrap"), dst, value),
             Op::UnwrapUnit { dst, src: value } => {

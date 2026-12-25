@@ -30,8 +30,8 @@ use compile::{AccessKind, BlockTarget, Constant, Decode, Op, Reg};
 use cranelift_codegen::{
     Context,
     ir::{
-        self, Block, FuncRef, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature,
-        StackSlot, StackSlotData, StackSlotKind, Value,
+        self, Block, BlockArg, FuncRef, InstBuilder, JumpTableData, MemFlagsData, SigRef,
+        Signature, StackSlot, StackSlotData, StackSlotKind, Type, Value,
         condcodes::{FloatCC, IntCC},
         types,
     },
@@ -186,6 +186,10 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
                 iread(*src);
                 put(*dst, W::Float);
             }
+            Op::ToInt { dst, src } => {
+                fread(*src);
+                put(*dst, W::Int);
+            }
             Op::Sqrt { dst, src } => {
                 fread(*src);
                 put(*dst, W::Float);
@@ -272,6 +276,25 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
         }
     }
 
+    // Propagate int reads backward through `Move` so `GetIndex` destinations
+    // copied straight into an int-shadowed local (e.g. `for a in trees`) get
+    // shadowed too, avoiding a memory store + tag-check reload per iteration.
+    loop {
+        let mut changed = false;
+        for (_, op) in ops {
+            if let Op::Move { dst, src } = op {
+                let d = dst.index() as u32;
+                let s = src.index() as u32;
+                if int_reads.contains(&d) && !int_reads.contains(&s) {
+                    int_reads.insert(s);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     let mut int: HashSet<u32> = HashSet::new();
     let mut float: HashSet<u32> = HashSet::new();
     for r in 0..nregs {
@@ -408,6 +431,7 @@ fn dirty_writes(op: &Op, sh: &Sh) -> Dirty {
         Op::Move { dst, .. }
         | Op::Len { dst, .. }
         | Op::ToFloat { dst, .. }
+        | Op::ToInt { dst, .. }
         | Op::Sqrt { dst, .. }
         | Op::Call { dst, .. }
         | Op::CallDirect { dst, .. }
@@ -460,7 +484,6 @@ fn syncs_on_every_continuation(op: &Op) -> bool {
         | Op::UnwrapRaised { .. }
         | Op::Unwrap { .. }
         | Op::UnwrapUnit { .. }
-        | Op::Len { .. }
         | Op::Bin { .. }
         | Op::Unary { .. }
         | Op::CallNative { .. }
@@ -650,6 +673,422 @@ struct Em<'a> {
     run_len: &'a [usize],
     /// Current body id, for querying `CheckedOp::Proved` octagon metadata.
     body_id: BodyId,
+    /// Single-register bool forwarding inside a straight-line quota run
+    /// (cleared at every run head and on any write to that register).
+    /// Avoids reloading `Val::Bool` immediately after `int_*` compares or
+    /// `ArrayStore::Bits` reads.
+    last_bool: Option<(u32, Value)>,
+    /// Registers read at most once (only by the immediately following op),
+    /// for fusing `DivFloat` + `ToInt` safely when the intermediate float is dead.
+    single_use_div_to_int: HashSet<usize>,
+    /// Preheader guard blocks redirecting external edges of pure inner loops
+    /// to their hoisted/versioned fast clones (never entered from `dispatch`).
+    loop_guards: HashMap<usize, Block>,
+    /// Active pure-loop clone state while emitting a versioned fast loop body.
+    fast_loop: Option<FastLoopState>,
+}
+
+const FAST_SEQ_U8: i64 = 0;
+const FAST_SEQ_U16: i64 = 1;
+const FAST_SEQ_U32: i64 = 2;
+const FAST_SEQ_INTS: i64 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FastSeqExpect {
+    BitsOnly,
+    IntOrLen,
+}
+
+#[derive(Clone)]
+struct PureLoop {
+    header: usize,
+    body: HashSet<usize>,
+    body_sorted: Vec<usize>,
+    seqs: Vec<(u32, FastSeqExpect)>,
+    /// `(for_idx_reg, for_bound_reg, arr_reg)` when the loop's single `ForNext`
+    /// index stays within `arr`'s hoisted length (preheader verifies `bound == vl`
+    /// and `idx < bound`).
+    bound_check: Option<(u32, u32, u32)>,
+    /// `(left_reg, right_reg)` if a `ModInt` and a fused `DivFloat+ToInt` in
+    /// the loop share identical loop-body operands so one `udiv` feeds both.
+    shared_div_pair: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy)]
+struct HoistedSeq {
+    vl: Value,
+    vp: Value,
+    /// `None` when statically guaranteed `ArrayStore::Bits`.
+    int_kind: Option<Value>,
+}
+
+struct FastLoopState {
+    blocks: HashMap<usize, Block>,
+    exit_tramps: HashMap<usize, Block>,
+    retry_tramps: HashMap<usize, Block>,
+    seqs: HashMap<u32, HoistedSeq>,
+    bound_check: Option<(u32, u32, u32)>,
+    q_cache: Option<(u32, u32, Variable, Variable, Variable, Variable)>,
+}
+
+fn is_pure_loop_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Move { .. }
+            | Op::Jump { .. }
+            | Op::JumpIf { .. }
+            | Op::ForNext { .. }
+            | Op::LoadConst {
+                constant: Constant::Int(_) | Constant::Float(_) | Constant::Bool(_) | Constant::Null,
+                ..
+            }
+            | Op::AddInt { .. }
+            | Op::SubInt { .. }
+            | Op::MultInt { .. }
+            | Op::ModInt { .. }
+            | Op::AddIntImm { .. }
+            | Op::SubIntImm { .. }
+            | Op::MultIntImm { .. }
+            | Op::ModIntImm { .. }
+            | Op::IntLt { .. }
+            | Op::IntLe { .. }
+            | Op::IntGt { .. }
+            | Op::IntGe { .. }
+            | Op::IntEq { .. }
+            | Op::IntNe { .. }
+            | Op::IntLtImm { .. }
+            | Op::IntLeImm { .. }
+            | Op::IntGtImm { .. }
+            | Op::IntGeImm { .. }
+            | Op::IntEqImm { .. }
+            | Op::IntNeImm { .. }
+            | Op::AddFloat { .. }
+            | Op::SubFloat { .. }
+            | Op::MultFloat { .. }
+            | Op::DivFloat { .. }
+            | Op::AddFloatImm { .. }
+            | Op::SubFloatImm { .. }
+            | Op::MultFloatImm { .. }
+            | Op::ModFloatImm { .. }
+            | Op::FloatLt { .. }
+            | Op::FloatLe { .. }
+            | Op::FloatGt { .. }
+            | Op::FloatGe { .. }
+            | Op::FloatEq { .. }
+            | Op::FloatNe { .. }
+            | Op::FloatLtImm { .. }
+            | Op::FloatLeImm { .. }
+            | Op::FloatGtImm { .. }
+            | Op::FloatGeImm { .. }
+            | Op::FloatEqImm { .. }
+            | Op::FloatNeImm { .. }
+            | Op::ToFloat { .. }
+            | Op::ToInt { .. }
+            | Op::Sqrt { .. }
+            | Op::BoolEq { .. }
+            | Op::BoolNe { .. }
+            | Op::Len { .. }
+            | Op::GetIndex {
+                kind: AccessKind::Direct,
+                ..
+            }
+    )
+}
+
+fn op_written_reg(op: &Op) -> Option<u32> {
+    let r = match op {
+        Op::Move { dst, .. }
+        | Op::LoadConst { dst, .. }
+        | Op::AddInt { dst, .. }
+        | Op::SubInt { dst, .. }
+        | Op::MultInt { dst, .. }
+        | Op::ModInt { dst, .. }
+        | Op::AddIntImm { dst, .. }
+        | Op::SubIntImm { dst, .. }
+        | Op::MultIntImm { dst, .. }
+        | Op::ModIntImm { dst, .. }
+        | Op::IntLt { dst, .. }
+        | Op::IntLe { dst, .. }
+        | Op::IntGt { dst, .. }
+        | Op::IntGe { dst, .. }
+        | Op::IntEq { dst, .. }
+        | Op::IntNe { dst, .. }
+        | Op::IntLtImm { dst, .. }
+        | Op::IntLeImm { dst, .. }
+        | Op::IntGtImm { dst, .. }
+        | Op::IntGeImm { dst, .. }
+        | Op::IntEqImm { dst, .. }
+        | Op::IntNeImm { dst, .. }
+        | Op::AddFloat { dst, .. }
+        | Op::SubFloat { dst, .. }
+        | Op::MultFloat { dst, .. }
+        | Op::DivFloat { dst, .. }
+        | Op::AddFloatImm { dst, .. }
+        | Op::SubFloatImm { dst, .. }
+        | Op::MultFloatImm { dst, .. }
+        | Op::ModFloatImm { dst, .. }
+        | Op::FloatLt { dst, .. }
+        | Op::FloatLe { dst, .. }
+        | Op::FloatGt { dst, .. }
+        | Op::FloatGe { dst, .. }
+        | Op::FloatEq { dst, .. }
+        | Op::FloatNe { dst, .. }
+        | Op::FloatLtImm { dst, .. }
+        | Op::FloatLeImm { dst, .. }
+        | Op::FloatGtImm { dst, .. }
+        | Op::FloatGeImm { dst, .. }
+        | Op::FloatEqImm { dst, .. }
+        | Op::FloatNeImm { dst, .. }
+        | Op::ToFloat { dst, .. }
+        | Op::ToInt { dst, .. }
+        | Op::Sqrt { dst, .. }
+        | Op::BoolEq { dst, .. }
+        | Op::BoolNe { dst, .. }
+        | Op::Len { dst, .. }
+        | Op::GetIndex { dst, .. } => *dst,
+        Op::ForNext { idx, .. } => *idx,
+        _ => return None,
+    };
+    Some(r.index() as u32)
+}
+
+/// Discover single-header pure inner `ForNext` loops with 1..=4 loop-invariant
+/// sequence registers (`bcheck` + `licm` pattern).
+fn find_pure_loops(
+    ops: &[(usize, Op)],
+    off2idx: &HashMap<usize, usize>,
+    single_use_div_to_int: &HashSet<usize>,
+    sh: &Sh,
+) -> Vec<PureLoop> {
+    let n = ops.len();
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, (_, op)) in ops.iter().enumerate() {
+        if falls_through(op) && i + 1 < n {
+            succs[i].push(i + 1);
+            preds[i + 1].push(i);
+        }
+        for t in op.targets() {
+            if let BlockTarget::ByteOffset(off) = t
+                && let Some(&j) = off2idx.get(&off)
+            {
+                succs[i].push(j);
+                preds[j].push(i);
+            }
+        }
+    }
+
+    let mut found: Vec<PureLoop> = Vec::new();
+    let mut claimed: HashSet<usize> = HashSet::new();
+    for (latch, (_, op)) in ops.iter().enumerate() {
+        let Op::ForNext {
+            idx: for_idx,
+            bound: for_bound,
+            target: BlockTarget::ByteOffset(hdr_off),
+        } = op
+        else {
+            continue;
+        };
+        let Some(&header) = off2idx.get(hdr_off) else {
+            continue;
+        };
+        if header >= latch {
+            continue;
+        }
+        // Natural loop body via backward walk from latch stopping at header.
+        let mut body: HashSet<usize> = HashSet::new();
+        let mut work = vec![latch];
+        body.insert(header);
+        while let Some(x) = work.pop() {
+            if body.insert(x) {
+                if x == header {
+                    continue;
+                }
+                for &p in &preds[x] {
+                    if !body.contains(&p) {
+                        work.push(p);
+                    }
+                }
+            }
+        }
+        if body.len() < 3 || body.len() > 64 {
+            continue;
+        }
+        if body.iter().any(|x| claimed.contains(x)) {
+            continue;
+        }
+        // Every op must be pure, no nested ForNext targeting another header.
+        let mut ok = true;
+        let mut written: HashSet<u32> = HashSet::new();
+        for &x in &body {
+            let ox = &ops[x].1;
+            if !is_pure_loop_op(ox) {
+                ok = false;
+                break;
+            }
+            if let Op::ForNext { target, .. } = ox
+                && !matches!(target, BlockTarget::ByteOffset(o) if o == hdr_off)
+            {
+                ok = false;
+                break;
+            }
+            if x != latch
+                && matches!(ox, Op::ForNext { .. })
+            {
+                ok = false;
+                break;
+            }
+            if let Some(w) = op_written_reg(ox) {
+                written.insert(w);
+            }
+        }
+        if !ok {
+            continue;
+        }
+        // Single external entry at header (and at least one external pred).
+        let mut has_ext_entry = false;
+        for &x in &body {
+            for &p in &preds[x] {
+                if !body.contains(&p) {
+                    if x != header {
+                        ok = false;
+                        break;
+                    }
+                    has_ext_entry = true;
+                }
+            }
+            if !ok {
+                break;
+            }
+        }
+        if !ok || !has_ext_entry {
+            continue;
+        }
+        // Collect loop-invariant sequence registers used by GetIndex / Len.
+        let mut seq_map: HashMap<u32, FastSeqExpect> = HashMap::new();
+        let mut seq_order: Vec<u32> = Vec::new();
+        for &x in &body {
+            match &ops[x].1 {
+                Op::Len { src, .. } => {
+                    let r = src.index() as u32;
+                    if written.contains(&r) {
+                        ok = false;
+                        break;
+                    }
+                    if let std::collections::hash_map::Entry::Vacant(e) = seq_map.entry(r) {
+                        e.insert(FastSeqExpect::IntOrLen);
+                        seq_order.push(r);
+                    }
+                }
+                Op::GetIndex { dst, set, .. } => {
+                    let r = set.index() as u32;
+                    if written.contains(&r) {
+                        ok = false;
+                        break;
+                    }
+                    let d = dst.index() as u32;
+                    let mut is_scalar = sh.int.contains(&d) || sh.float.contains(&d);
+                    if !is_scalar {
+                        for &y in &body {
+                            if let Op::Move { dst: d2, src: s2 } = ops[y].1
+                                && s2.index() as u32 == d
+                                && (sh.int.contains(&(d2.index() as u32))
+                                    || sh.float.contains(&(d2.index() as u32)))
+                            {
+                                is_scalar = true;
+                                break;
+                            }
+                        }
+                    }
+                    let exp = if is_scalar {
+                        FastSeqExpect::IntOrLen
+                    } else {
+                        FastSeqExpect::BitsOnly
+                    };
+                    match seq_map.get_mut(&r) {
+                        Some(prev) => {
+                            if *prev != exp {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        None => {
+                            seq_map.insert(r, exp);
+                            seq_order.push(r);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !ok || seq_order.is_empty() || seq_order.len() > 4 {
+            continue;
+        }
+        let seqs: Vec<(u32, FastSeqExpect)> =
+            seq_order.into_iter().map(|r| (r, seq_map[&r])).collect();
+
+        // Check if `for_idx` is only written by `ForNext` and `for_bound` is invariant;
+        // if a `GetIndex` uses `for_idx` on an `IntOrLen` array, verify `bound == vl`
+        // and `idx < bound` once in the preheader (`bcheck`).
+        let fidx = for_idx.index() as u32;
+        let fbound = for_bound.index() as u32;
+        let idx_only_latch = body.iter().all(|&x| {
+            x == latch || op_written_reg(&ops[x].1) != Some(fidx)
+        });
+        let bound_arr = if idx_only_latch && !written.contains(&fbound) {
+            seqs.iter().find_map(|&(arr, exp)| {
+                if exp == FastSeqExpect::IntOrLen
+                    && body.iter().any(|&x| {
+                        matches!(
+                            ops[x].1,
+                            Op::GetIndex { set, index, .. }
+                                if set.index() as u32 == arr && index.index() as u32 == fidx
+                        )
+                    })
+                {
+                    Some((fidx, fbound, arr))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+        // Check for a shared `(left, right)` between a `ModInt` and a fused
+        // `DivFloat+ToInt` inside this loop.
+        let mut shared_div_pair = None;
+        for &x in &body {
+            if let Op::ModInt { left, right, .. } = ops[x].1 {
+                let (lr, rr) = (left.index() as u32, right.index() as u32);
+                let has_div = body.iter().any(|&y| {
+                    single_use_div_to_int.contains(&y)
+                        && matches!(
+                            ops[y].1,
+                            Op::DivFloat { left: l2, right: r2, .. }
+                                if l2.index() as u32 == lr && r2.index() as u32 == rr
+                        )
+                });
+                if has_div {
+                    shared_div_pair = Some((lr, rr));
+                    break;
+                }
+            }
+        }
+
+        let mut body_sorted: Vec<usize> = body.iter().copied().collect();
+        body_sorted.sort_unstable();
+        claimed.extend(&body);
+        found.push(PureLoop {
+            header,
+            body,
+            body_sorted,
+            seqs,
+            bound_check: bound_arr,
+            shared_div_pair,
+        });
+    }
+    found
 }
 
 impl Em<'_> {
@@ -805,13 +1244,36 @@ impl Em<'_> {
         let BlockTarget::ByteOffset(o) = t else {
             panic!("unresolved BlockTarget in compiled program")
         };
-        self.blocks[self.off2idx[o]]
+        let j = self.off2idx[o];
+        if let Some(fl) = &self.fast_loop {
+            if let Some(&fb) = fl.blocks.get(&j) {
+                return fb;
+            }
+            return fl.exit_tramps[&j];
+        }
+        if let Some(&gb) = self.loop_guards.get(&j) {
+            return gb;
+        }
+        self.blocks[j]
     }
 
     /// Successor block for fallthrough (`next` op, or `eend` off the end).
     fn next_blk(&self, i: usize) -> Block {
-        if i + 1 < self.ops.len() {
-            self.blocks[i + 1]
+        let j = i + 1;
+        if let Some(fl) = &self.fast_loop {
+            if j < self.ops.len() {
+                if let Some(&fb) = fl.blocks.get(&j) {
+                    return fb;
+                }
+                return fl.exit_tramps[&j];
+            }
+            return fl.exit_tramps[&usize::MAX];
+        }
+        if j < self.ops.len() {
+            if let Some(&gb) = self.loop_guards.get(&j) {
+                return gb;
+            }
+            self.blocks[j]
         } else {
             self.ex.eend
         }
@@ -1342,6 +1804,168 @@ pub(crate) struct EmitShape {
     pub(crate) flush_entries: usize,
 }
 
+/// Find `ops[i]` indices where `Op::DivFloat { dst: fd, .. }` is followed
+/// straight-line (`run_len[i + 1] == 0`) by `Op::ToInt { src: fd, .. }` and
+/// `fd` is never referenced anywhere else in `ops` (so skipping the intermediate
+/// float write on the fast exact-integer path is unobservable).
+fn find_div_to_int_pairs(ops: &[(usize, Op)], run_len: &[usize]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut use_counts: HashMap<u32, usize> = HashMap::new();
+    for (_, op) in ops {
+        let mut saw_dynamic = false;
+        let mut bump = |r: Reg| {
+            *use_counts.entry(r.index() as u32).or_default() += 1;
+        };
+        match op {
+            Op::Move { src, .. }
+            | Op::JumpIf { cond: src, .. }
+            | Op::Return { val: src }
+            | Op::Raise { val: src }
+            | Op::StoreEntry { src, .. }
+            | Op::AddIntImm { left: src, .. }
+            | Op::SubIntImm { left: src, .. }
+            | Op::MultIntImm { left: src, .. }
+            | Op::ModIntImm { left: src, .. }
+            | Op::IntLtImm { left: src, .. }
+            | Op::IntLeImm { left: src, .. }
+            | Op::IntGtImm { left: src, .. }
+            | Op::IntGeImm { left: src, .. }
+            | Op::IntEqImm { left: src, .. }
+            | Op::IntNeImm { left: src, .. }
+            | Op::AddFloatImm { left: src, .. }
+            | Op::SubFloatImm { left: src, .. }
+            | Op::MultFloatImm { left: src, .. }
+            | Op::ModFloatImm { left: src, .. }
+            | Op::FloatLtImm { left: src, .. }
+            | Op::FloatLeImm { left: src, .. }
+            | Op::FloatGtImm { left: src, .. }
+            | Op::FloatGeImm { left: src, .. }
+            | Op::FloatEqImm { left: src, .. }
+            | Op::FloatNeImm { left: src, .. }
+            | Op::BIntLtImm { left: src, .. }
+            | Op::BIntLeImm { left: src, .. }
+            | Op::BIntGtImm { left: src, .. }
+            | Op::BIntGeImm { left: src, .. }
+            | Op::BIntEqImm { left: src, .. }
+            | Op::BIntNeImm { left: src, .. }
+            | Op::BFloatLtImm { left: src, .. }
+            | Op::BFloatLeImm { left: src, .. }
+            | Op::BFloatGtImm { left: src, .. }
+            | Op::BFloatGeImm { left: src, .. }
+            | Op::BFloatEqImm { left: src, .. }
+            | Op::BFloatNeImm { left: src, .. }
+            | Op::ToFloat { src, .. }
+            | Op::ToInt { src, .. }
+            | Op::Sqrt { src, .. }
+            | Op::Len { src, .. }
+            | Op::GetField { src, .. }
+            | Op::IsInstance { src, .. }
+            | Op::IsRaised { src, .. }
+            | Op::UnwrapRaised { src, .. }
+            | Op::Unwrap { src, .. }
+            | Op::UnwrapUnit { src, .. }
+            | Op::Unary { src, .. } => bump(*src),
+            Op::ForNext { idx: a, bound: b, .. }
+            | Op::BoolEq { left: a, right: b, .. }
+            | Op::BoolNe { left: a, right: b, .. }
+            | Op::AddInt { left: a, right: b, .. }
+            | Op::SubInt { left: a, right: b, .. }
+            | Op::MultInt { left: a, right: b, .. }
+            | Op::ModInt { left: a, right: b, .. }
+            | Op::IntLt { left: a, right: b, .. }
+            | Op::IntLe { left: a, right: b, .. }
+            | Op::IntGt { left: a, right: b, .. }
+            | Op::IntGe { left: a, right: b, .. }
+            | Op::IntEq { left: a, right: b, .. }
+            | Op::IntNe { left: a, right: b, .. }
+            | Op::AddFloat { left: a, right: b, .. }
+            | Op::SubFloat { left: a, right: b, .. }
+            | Op::MultFloat { left: a, right: b, .. }
+            | Op::DivFloat { left: a, right: b, .. }
+            | Op::FloatLt { left: a, right: b, .. }
+            | Op::FloatLe { left: a, right: b, .. }
+            | Op::FloatGt { left: a, right: b, .. }
+            | Op::FloatGe { left: a, right: b, .. }
+            | Op::FloatEq { left: a, right: b, .. }
+            | Op::FloatNe { left: a, right: b, .. }
+            | Op::StrEq { left: a, right: b, .. }
+            | Op::StrNe { left: a, right: b, .. }
+            | Op::BIntLt { left: a, right: b, .. }
+            | Op::BIntLe { left: a, right: b, .. }
+            | Op::BIntGt { left: a, right: b, .. }
+            | Op::BIntGe { left: a, right: b, .. }
+            | Op::BIntEq { left: a, right: b, .. }
+            | Op::BIntNe { left: a, right: b, .. }
+            | Op::BFloatLt { left: a, right: b, .. }
+            | Op::BFloatLe { left: a, right: b, .. }
+            | Op::BFloatGt { left: a, right: b, .. }
+            | Op::BFloatGe { left: a, right: b, .. }
+            | Op::BFloatEq { left: a, right: b, .. }
+            | Op::BFloatNe { left: a, right: b, .. }
+            | Op::Push { array: a, value: b }
+            | Op::Insert { dict: a, value: b, .. }
+            | Op::GetIndex { set: a, index: b, .. }
+            | Op::SetField { receiver: a, value: b, .. }
+            | Op::In { needle: a, haystack: b, .. }
+            | Op::Bin { left: a, right: b, .. } => {
+                bump(*a);
+                bump(*b);
+            }
+            Op::SetIndex { set, index, value } => {
+                bump(*set);
+                bump(*index);
+                bump(*value);
+            }
+            Op::NewInstance { fields: list, .. }
+            | Op::NewClosure { captures: list, .. }
+            | Op::CallNative { args: list, .. }
+            | Op::CallDirect { args: list, .. } => {
+                for r in list {
+                    bump(*r);
+                }
+            }
+            Op::Call { callee, args, .. } => {
+                bump(*callee);
+                for r in args {
+                    bump(*r);
+                }
+            }
+            Op::Format { .. } | Op::Switch { .. } | Op::CallPact { .. } => {
+                saw_dynamic = true;
+            }
+            Op::Jump { .. }
+            | Op::Panic {}
+            | Op::TraceEdge { .. }
+            | Op::Shadow { .. }
+            | Op::EnterRegion {}
+            | Op::ExitRegion {}
+            | Op::LoadConst { .. }
+            | Op::LoadBody { .. }
+            | Op::LoadEntry { .. }
+            | Op::NewArray { .. }
+            | Op::NewDict { .. } => {}
+        }
+        if saw_dynamic {
+            return out;
+        }
+    }
+    for i in 0..ops.len().saturating_sub(1) {
+        if run_len[i + 1] != 0 {
+            continue;
+        }
+        if let (
+            Op::DivFloat { dst: fd, .. },
+            Op::ToInt { src, .. },
+        ) = (&ops[i].1, &ops[i + 1].1)
+            && fd == src
+            && use_counts.get(&(fd.index() as u32)).copied().unwrap_or(0) == 1
+        {
+            out.insert(i);
+        }
+    }
+    out
+}
+
 /// Compile `chunks[body]` into `ctx.func` and define it as `own_id`.
 ///
 /// `direct` is the set of `CallDirect` targets the inline fast path may
@@ -1385,6 +2009,8 @@ pub(crate) fn emit_body(
     let off2idx: HashMap<usize, usize> =
         ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
     let run_len = compute_quota_runs(&ops, &off2idx);
+    let single_use_div_to_int = find_div_to_int_pairs(&ops, &run_len);
+    let pure_loops = find_pure_loops(&ops, &off2idx, &single_use_div_to_int, &sh);
 
     // ip2idx blob: dense run-head index per byte of this chunk's span, MAX
     // elsewhere (including interior ops of coalesced runs, which step through
@@ -1523,6 +2149,10 @@ pub(crate) fn emit_body(
         bodies_tbl: envf!(bodies),
         tier_counts: envf!(tier_native_counts),
     };
+    let loop_guards: HashMap<usize, Block> = pure_loops
+        .iter()
+        .map(|pl| (pl.header, fb.create_block()))
+        .collect();
     let mut em = Em {
         fb,
         hrefs,
@@ -1567,6 +2197,10 @@ pub(crate) fn emit_body(
         cur_op: 0,
         run_len: &run_len,
         body_id,
+        last_bool: None,
+        single_use_div_to_int,
+        loop_guards,
+        fast_loop: None,
     };
     let mk_slot = |fb: &mut FunctionBuilder, size: u32| {
         fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3))
@@ -1775,6 +2409,11 @@ pub(crate) fn emit_body(
         em.emit_op(i, *off, next, op);
     }
 
+    // ---- versioned pure inner loops (bcheck + hoisted ArrayStore + shared udiv) ----
+    for pl in &pure_loops {
+        em.emit_pure_loop(pl);
+    }
+
     let (flush_sites, flush_entries) = (em.flush_sites, em.flush_entries);
     em.fb.seal_all_blocks();
     let fe_cfg = module.isa().frontend_config();
@@ -1808,9 +2447,15 @@ impl Em<'_> {
     /// interior ops skip the quota branch and only update `cur_ip` and `bcn`.
     fn emit_op(&mut self, i: usize, off: usize, next: usize, op: &Op) {
         self.cur_op = i;
-        self.fb.switch_to_block(self.blocks[i]);
+        let blk = self
+            .fast_loop
+            .as_ref()
+            .and_then(|fl| fl.blocks.get(&i).copied())
+            .unwrap_or(self.blocks[i]);
+        self.fb.switch_to_block(blk);
         let k = self.run_len[i];
         if k > 0 {
+            self.last_bool = None;
             self.gate_head(i, off, k);
         } else {
             let o = self.iconst(off as i64);
@@ -1822,10 +2467,220 @@ impl Em<'_> {
         self.semantics(i, off, next, op);
     }
 
+    fn emit_pure_loop(&mut self, pl: &PureLoop) {
+        let orig_hdr = self.blocks[pl.header];
+        let guard_blk = self.loop_guards[&pl.header];
+        self.fb.switch_to_block(guard_blk);
+
+        // Hoist and validate every loop-invariant compact sequence.
+        let mut hoisted_seqs: HashMap<u32, HoistedSeq> = HashMap::new();
+        for &(arr, exp) in &pl.seqs {
+            let sa = self.val_ptr(arr);
+            let st = self.ld_tag(sa);
+            let tf_ = self.tconst(self.lyt.t_floatarray);
+            let ti_ = self.tconst(self.lyt.t_intarray);
+            let isf = self.fb.ins().icmp(IntCC::Equal, st, tf_);
+            let isi = self.fb.ins().icmp(IntCC::Equal, st, ti_);
+            let isseq = self.fb.ins().bor(isf, isi);
+            let seqb = self.fb.create_block();
+            self.fb.ins().brif(isseq, seqb, &[], orig_hdr, &[]);
+            self.fb.switch_to_block(seqb);
+            let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.seq_pay as i32);
+            let fok = self.borrow_ok(gc, self.lyt.rl_flag_s, false);
+            let okb = self.fb.create_block();
+            self.fb.ins().brif(fok, okb, &[], orig_hdr, &[]);
+            self.fb.switch_to_block(okb);
+            let store = self.fb.ins().iadd_imm_s(gc, self.lyt.rl_seq as i64);
+            let ty = self.seq_tag_ty();
+            let tag = self.fb.ins().load(ty, tf(), store, self.lyt.as_tag as i32);
+
+            match exp {
+                FastSeqExpect::BitsOnly => {
+                    let want = self.fb.ins().iconst(ty, self.lyt.as_bits as i64);
+                    let eq = self.fb.ins().icmp(IntCC::Equal, tag, want);
+                    let hit = self.fb.create_block();
+                    self.fb.ins().brif(eq, hit, &[], orig_hdr, &[]);
+                    self.fb.switch_to_block(hit);
+                    let vl = self
+                        .fb
+                        .ins()
+                        .load(I64, tf(), store, self.lyt.as_bits_len as i32);
+                    let vp = self.fb.ins().load(
+                        I64,
+                        tf(),
+                        store,
+                        (self.lyt.as_bits_vec + self.lyt.vec_ptr) as i32,
+                    );
+                    hoisted_seqs.insert(
+                        arr,
+                        HoistedSeq {
+                            vl,
+                            vp,
+                            int_kind: None,
+                        },
+                    );
+                }
+                FastSeqExpect::IntOrLen => {
+                    let merged = self.fb.create_block();
+                    self.fb.append_block_param(merged, I64); // vl
+                    self.fb.append_block_param(merged, I64); // vp
+                    self.fb.append_block_param(merged, I8); // kind
+                    for (disc, vec_off, kind_id) in [
+                        (self.lyt.as_u16, self.lyt.as_u16_vec, FAST_SEQ_U16),
+                        (self.lyt.as_u8, self.lyt.as_u8_vec, FAST_SEQ_U8),
+                        (self.lyt.as_u32, self.lyt.as_u32_vec, FAST_SEQ_U32),
+                        (self.lyt.as_ints, self.lyt.as_ints_vec, FAST_SEQ_INTS),
+                    ] {
+                        let want = self.fb.ins().iconst(ty, disc as i64);
+                        let eq = self.fb.ins().icmp(IntCC::Equal, tag, want);
+                        let hit = self.fb.create_block();
+                        let miss = self.fb.create_block();
+                        self.fb.ins().brif(eq, hit, &[], miss, &[]);
+                        self.fb.switch_to_block(hit);
+                        let (vl, vp) = self.seq_vec(store, vec_off);
+                        let kv = self.iconst8(kind_id);
+                        self.fb.ins().jump(
+                            merged,
+                            &[BlockArg::Value(vl), BlockArg::Value(vp), BlockArg::Value(kv)],
+                        );
+                        self.fb.switch_to_block(miss);
+                    }
+                    self.fb.ins().jump(orig_hdr, &[]);
+                    self.fb.switch_to_block(merged);
+                    let params = self.fb.block_params(merged);
+                    hoisted_seqs.insert(
+                        arr,
+                        HoistedSeq {
+                            vl: params[0],
+                            vp: params[1],
+                            int_kind: Some(params[2]),
+                        },
+                    );
+                }
+            }
+        }
+
+        // Preheader bounds proof (`bcheck`): if `for_bound == vl` and
+        // `for_idx < for_bound` (unsigned), then every `arr[for_idx]` inside
+        // the loop is guaranteed in-bounds without a per-iteration check.
+        let mut verified_bound = None;
+        if let Some((fidx, fbound, arr)) = pl.bound_check {
+            let idx_v = self.try_int_shadow_val(fidx, orig_hdr);
+            let bnd_v = self.try_int_shadow_val(fbound, orig_hdr);
+            let vl = hoisted_seqs[&arr].vl;
+            let eq_len = self.fb.ins().icmp(IntCC::Equal, bnd_v, vl);
+            let in_rng = self.fb.ins().icmp(IntCC::UnsignedLessThan, idx_v, bnd_v);
+            let ok = self.fb.ins().band(eq_len, in_rng);
+            let next_g = self.fb.create_block();
+            self.fb.ins().brif(ok, next_g, &[], orig_hdr, &[]);
+            self.fb.switch_to_block(next_g);
+            verified_bound = Some((fidx, fbound, arr));
+        }
+
+        // Optional shared `udiv` cache between `ModInt` and fused `DivFloat+ToInt`.
+        let q_cache = pl.shared_div_pair.map(|(lr, rr)| {
+            let v_q = self.fb.declare_var(I64);
+            let v_qa = self.fb.declare_var(I64);
+            let v_qb = self.fb.declare_var(I64);
+            let v_qok = self.fb.declare_var(I8);
+            let z64 = self.iconst(0);
+            let z8 = self.iconst8(0);
+            self.fb.def_var(v_q, z64);
+            self.fb.def_var(v_qa, z64);
+            self.fb.def_var(v_qb, z64);
+            self.fb.def_var(v_qok, z8);
+            (lr, rr, v_q, v_qa, v_qb, v_qok)
+        });
+
+        let mut fast_blocks: HashMap<usize, Block> = HashMap::new();
+        for &i in &pl.body_sorted {
+            fast_blocks.insert(i, self.fb.create_block());
+        }
+        let mut exit_tramps: HashMap<usize, Block> = HashMap::new();
+        let mut retry_tramps: HashMap<usize, Block> = HashMap::new();
+        for &i in &pl.body_sorted {
+            let op = &self.ops[i].1;
+            if falls_through(op) {
+                let j = i + 1;
+                if j < self.ops.len() {
+                    if !pl.body.contains(&j) {
+                        exit_tramps.entry(j).or_insert_with(|| self.fb.create_block());
+                    }
+                } else {
+                    exit_tramps
+                        .entry(usize::MAX)
+                        .or_insert_with(|| self.fb.create_block());
+                }
+            }
+            for t in op.targets() {
+                if let BlockTarget::ByteOffset(off) = t {
+                    let j = self.off2idx[&off];
+                    if !pl.body.contains(&j) {
+                        exit_tramps.entry(j).or_insert_with(|| self.fb.create_block());
+                    }
+                }
+            }
+            if matches!(op, Op::GetIndex { kind: AccessKind::Direct, .. }) {
+                retry_tramps.insert(i, self.fb.create_block());
+            }
+        }
+
+        // Jump from preheader guard into fast loop header.
+        self.fb.ins().jump(fast_blocks[&pl.header], &[]);
+
+        self.fast_loop = Some(FastLoopState {
+            blocks: fast_blocks,
+            exit_tramps,
+            retry_tramps,
+            seqs: hoisted_seqs,
+            bound_check: verified_bound,
+            q_cache,
+        });
+
+        for &i in &pl.body_sorted {
+            let (off, op) = &self.ops[i];
+            let next = self.ops.get(i + 1).map(|(o, _)| *o).unwrap_or(usize::MAX);
+            // Clone op locally to keep borrow checker happy without unsafe.
+            let op_clone = op.clone();
+            self.emit_op(i, *off, next, &op_clone);
+        }
+
+        let fl = self.fast_loop.take().unwrap();
+        let mut exits: Vec<(usize, Block)> = fl.exit_tramps.into_iter().collect();
+        exits.sort_unstable_by_key(|(j, _)| *j);
+        for (j, tb) in exits {
+            self.fb.switch_to_block(tb);
+            self.flush_all_seq();
+            let dst = if j == usize::MAX {
+                self.ex.eend
+            } else {
+                self.blocks[j]
+            };
+            self.fb.ins().jump(dst, &[]);
+        }
+        let mut retries: Vec<(usize, Block)> = fl.retry_tramps.into_iter().collect();
+        retries.sort_unstable_by_key(|(i, _)| *i);
+        for (i, rb) in retries {
+            self.fb.switch_to_block(rb);
+            // Undo the `bcn -= 1` taken at entry to the fast op block before
+            // retrying the original op (which decrements `bcn` once).
+            let cur = self.fb.use_var(self.v.bcn);
+            let b_plus = self.fb.ins().iadd_imm_s(cur, 1);
+            self.fb.def_var(self.v.bcn, b_plus);
+            self.flush_all_seq();
+            self.fb.ins().jump(self.blocks[i], &[]);
+        }
+    }
+
     fn semantics(&mut self, i: usize, off: usize, next: usize, op: &Op) {
+        let prev_bool = self.last_bool.take();
         match op {
             Op::Move { dst, src } => {
+                let fwd = prev_bool
+                    .filter(|(r, _)| *r == src.index() as u32)
+                    .map(|(_, v)| v);
                 self.emit_move(*dst, *src);
+                self.last_bool = fwd.map(|v| (dst.index() as u32, v));
                 {
                     let nb = self.next_blk(i);
                     self.fb.ins().jump(nb, &[]);
@@ -1840,17 +2695,28 @@ impl Em<'_> {
                 target,
                 is_true,
             } => {
-                // `regs[cond] == Val::Bool(is_true)` — tag + payload byte.
-                let regs = self.regs();
-                let a = self.vaddr(regs, cond.index() as u32);
-                let t = self.ld_tag(a);
-                let want = self.tconst(self.lyt.t_bool);
-                let tb2 = self.fb.ins().icmp(IntCC::Equal, t, want);
-                let pb = self.fb.ins().load(I8, tf(), a, self.lyt.bool_pay as i32);
-                let bv = self.iconst8(*is_true as i64);
-                let peq = self.fb.ins().icmp(IntCC::Equal, pb, bv);
-                let k = self.fb.ins().band(tb2, peq);
-                let hit = self.mask_by_shadow(*cond, k);
+                let hit = if let Some((r, b8)) = prev_bool
+                    && r == cond.index() as u32
+                {
+                    if *is_true {
+                        b8
+                    } else {
+                        let z8 = self.iconst8(0);
+                        self.fb.ins().icmp(IntCC::Equal, b8, z8)
+                    }
+                } else {
+                    // `regs[cond] == Val::Bool(is_true)` — tag + payload byte.
+                    let regs = self.regs();
+                    let a = self.vaddr(regs, cond.index() as u32);
+                    let t = self.ld_tag(a);
+                    let want = self.tconst(self.lyt.t_bool);
+                    let tb2 = self.fb.ins().icmp(IntCC::Equal, t, want);
+                    let pb = self.fb.ins().load(I8, tf(), a, self.lyt.bool_pay as i32);
+                    let bv = self.iconst8(*is_true as i64);
+                    let peq = self.fb.ins().icmp(IntCC::Equal, pb, bv);
+                    let k = self.fb.ins().band(tb2, peq);
+                    self.mask_by_shadow(*cond, k)
+                };
                 let (tb, fb) = (self.tgt_blk(target), self.next_blk(i));
                 self.fb.ins().brif(hit, tb, &[], fb, &[]);
             }
@@ -2099,7 +2965,7 @@ impl Em<'_> {
                     let nb = self.next_blk(i);
                     self.fb.ins().jump(nb, &[]);
                 } else {
-                    self.emit_mod_int(i, *dst, a, b);
+                    self.emit_mod_int(i, *dst, a, b, Some((left.index() as u32, right.index() as u32)));
                 }
             }
             Op::IntLt { dst, left, right } => {
@@ -2175,7 +3041,7 @@ impl Em<'_> {
                     let nb = self.next_blk(i);
                     self.fb.ins().jump(nb, &[]);
                 } else {
-                    self.emit_mod_int(i, *dst, a, b);
+                    self.emit_mod_int(i, *dst, a, b, None);
                 }
             }
             Op::IntLtImm { dst, left, val } => {
@@ -2199,7 +3065,15 @@ impl Em<'_> {
             Op::AddFloat { dst, left, right } => self.emit_farit(i, *dst, *left, *right, FOp::Add),
             Op::SubFloat { dst, left, right } => self.emit_farit(i, *dst, *left, *right, FOp::Sub),
             Op::MultFloat { dst, left, right } => self.emit_farit(i, *dst, *left, *right, FOp::Mul),
-            Op::DivFloat { dst, left, right } => self.emit_farit(i, *dst, *left, *right, FOp::Div),
+            Op::DivFloat { dst, left, right } => {
+                if self.single_use_div_to_int.contains(&i)
+                    && let Op::ToInt { dst: idst, .. } = self.ops[i + 1].1
+                {
+                    self.emit_div_float_to_int(i, *dst, idst, *left, *right);
+                } else {
+                    self.emit_div_float(i, *dst, *left, *right);
+                }
+            }
             Op::FloatLt { dst, left, right } => {
                 self.emit_eval_f(i, *dst, *left, *right, FloatCC::LessThan)
             }
@@ -2575,6 +3449,15 @@ impl Em<'_> {
                     self.fb.ins().jump(nb, &[]);
                 }
             }
+            Op::ToInt { dst, src } => {
+                let f = self.float_opnd(src.index() as u32);
+                let iv = self.fb.ins().fcvt_to_sint_sat(I64, f);
+                self.wr_int_dst(dst.index() as u32, iv);
+                {
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                }
+            }
             Op::Sqrt { dst, src } => {
                 let f = self.float_opnd(src.index() as u32);
                 let r = self.fb.ins().sqrt(f);
@@ -2771,23 +3654,7 @@ impl Em<'_> {
                 );
             }
             Op::Len { dst, src } => {
-                self.flush_seq();
-                self.mark_op(off, next);
-                let (regs, s, v) = (
-                    self.regs(),
-                    self.iconst(src.index() as i64),
-                    self.fb.ins().stack_addr(I64, self.slot_i, 0),
-                );
-                let k = self.hcall(H::Len, &[regs, s, v, self.env.out]).unwrap();
-                let w = self.fb.create_block();
-                self.fb.ins().brif(k, self.ex.eret, &[], w, &[]);
-                self.fb.switch_to_block(w);
-                let v = self.fb.ins().stack_load(I64, I64, self.slot_i, 0);
-                self.wr_int_dst(dst.index() as u32, v);
-                {
-                    let nb = self.next_blk(i);
-                    self.fb.ins().jump(nb, &[]);
-                }
+                self.emit_len(i, off, next, *dst, *src);
             }
             Op::Bin {
                 dst,
@@ -2939,10 +3806,49 @@ impl Em<'_> {
         self.fb.ins().load(I8, tf(), a, self.lyt.bool_pay as i32)
     }
 
-    fn emit_mod_int(&mut self, i: usize, dst: Reg, a: Value, b: Value) {
+    fn emit_mod_int(
+        &mut self,
+        i: usize,
+        dst: Reg,
+        a: Value,
+        b: Value,
+        reg_pair: Option<(u32, u32)>,
+    ) {
+        // Fast path for non-negative `a` and positive `b`: `udiv` + `msub`
+        // avoids Cranelift's `srem` zero/MIN%-1 traps completely.
+        let ab = self.fb.ins().bor(a, b);
+        let z = self.iconst(0);
+        let nonneg = self.fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, ab, z);
+        let bnz = self.fb.ins().icmp(IntCC::NotEqual, b, z);
+        let fast_ok = self.fb.ins().band(nonneg, bnz);
+        let fast = self.fb.create_block();
+        let slow = self.fb.create_block();
+        let done = self.fb.create_block();
+        self.fb.append_block_param(done, I64);
+        self.fb.set_cold_block(slow);
+        self.fb.ins().brif(fast_ok, fast, &[], slow, &[]);
+
+        self.fb.switch_to_block(fast);
+        let q = self.fb.ins().udiv(a, b);
+        if let Some((lr, rr)) = reg_pair
+            && let Some(fl) = &self.fast_loop
+            && let Some((cl, cr, v_q, v_qa, v_qb, v_qok)) = fl.q_cache
+            && cl == lr
+            && cr == rr
+        {
+            self.fb.def_var(v_q, q);
+            self.fb.def_var(v_qa, a);
+            self.fb.def_var(v_qb, b);
+            let one8 = self.iconst8(1);
+            self.fb.def_var(v_qok, one8);
+        }
+        let p = self.fb.ins().imul(q, b);
+        let rem = self.fb.ins().isub(a, p);
+        self.fb.ins().jump(done, &[BlockArg::Value(rem)]);
+
         // b == 0 → Err(ModByZero); i64::MIN % -1 panics in the interpreter —
         // route that pair to `estep` so `step` hits the identical panic.
-        let z = self.iconst(0);
+        self.fb.switch_to_block(slow);
         let bz = self.fb.ins().icmp(IntCC::Equal, b, z);
         let run = self.fb.create_block();
         let tramp = self.err_tramp();
@@ -2957,7 +3863,11 @@ impl Em<'_> {
         self.fb.ins().brif(bad, self.ex.estep, &[], run2, &[]);
         self.fb.switch_to_block(run2);
         let v = self.fb.ins().srem(a, b);
-        self.wr_int_dst(dst.index() as u32, v);
+        self.fb.ins().jump(done, &[BlockArg::Value(v)]);
+
+        self.fb.switch_to_block(done);
+        let res = self.fb.block_params(done)[0];
+        self.wr_int_dst(dst.index() as u32, res);
         {
             let nb = self.next_blk(i);
             self.fb.ins().jump(nb, &[]);
@@ -2970,6 +3880,7 @@ impl Em<'_> {
         let b = self.int_opnd(right.index() as u32);
         let c = self.fb.ins().icmp(cc, a, b);
         self.wr_bool_dst(dst.index() as u32, c);
+        self.last_bool = Some((dst.index() as u32, c));
         {
             let nb = self.next_blk(i);
             self.fb.ins().jump(nb, &[]);
@@ -2981,6 +3892,7 @@ impl Em<'_> {
         let b = self.iconst(val);
         let c = self.fb.ins().icmp(cc, a, b);
         self.wr_bool_dst(dst.index() as u32, c);
+        self.last_bool = Some((dst.index() as u32, c));
         {
             let nb = self.next_blk(i);
             self.fb.ins().jump(nb, &[]);
@@ -3007,6 +3919,194 @@ impl Em<'_> {
             let nb = self.next_blk(i);
             self.fb.ins().jump(nb, &[]);
         }
+    }
+
+    fn num_as_f64_opnd(&mut self, r: u32) -> Value {
+        let done = self.fb.create_block();
+        self.fb.append_block_param(done, F64);
+        match (self.v.float.get(&r).copied(), self.v.int.get(&r).copied()) {
+            (Some((fsv, fok)), Some((isv, iok))) => {
+                let notf = self.fb.create_block();
+                let isf = self.fb.create_block();
+                let fokv = self.fb.use_var(fok);
+                self.fb.ins().brif(fokv, isf, &[], notf, &[]);
+                self.fb.switch_to_block(isf);
+                let fv = self.fb.use_var(fsv);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+                self.fb.switch_to_block(notf);
+                let isi = self.fb.create_block();
+                let iokv = self.fb.use_var(iok);
+                self.fb.ins().brif(iokv, isi, &[], self.ex.estep, &[]);
+                self.fb.switch_to_block(isi);
+                let iv = self.fb.use_var(isv);
+                let fv = self.fb.ins().fcvt_from_sint(F64, iv);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+            }
+            (Some((fsv, fok)), None) => {
+                let isf = self.fb.create_block();
+                let notf = self.fb.create_block();
+                let fokv = self.fb.use_var(fok);
+                self.fb.ins().brif(fokv, isf, &[], notf, &[]);
+                self.fb.switch_to_block(isf);
+                let fv = self.fb.use_var(fsv);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+                self.fb.switch_to_block(notf);
+                let regs = self.regs();
+                let a = self.vaddr(regs, r);
+                let t = self.ld_tag(a);
+                let ti = self.tconst(self.lyt.t_int);
+                let isi_k = self.fb.ins().icmp(IntCC::Equal, t, ti);
+                let isi = self.fb.create_block();
+                self.fb.ins().brif(isi_k, isi, &[], self.ex.estep, &[]);
+                self.fb.switch_to_block(isi);
+                let iv = self.fb.ins().load(I64, tf(), a, self.lyt.val_pay as i32);
+                let fv = self.fb.ins().fcvt_from_sint(F64, iv);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+            }
+            (None, Some((isv, iok))) => {
+                let isi = self.fb.create_block();
+                let noti = self.fb.create_block();
+                let iokv = self.fb.use_var(iok);
+                self.fb.ins().brif(iokv, isi, &[], noti, &[]);
+                self.fb.switch_to_block(isi);
+                let iv = self.fb.use_var(isv);
+                let fv = self.fb.ins().fcvt_from_sint(F64, iv);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+                self.fb.switch_to_block(noti);
+                let regs = self.regs();
+                let a = self.vaddr(regs, r);
+                let t = self.ld_tag(a);
+                let tf_ = self.tconst(self.lyt.t_float);
+                let isf_k = self.fb.ins().icmp(IntCC::Equal, t, tf_);
+                let isf = self.fb.create_block();
+                self.fb.ins().brif(isf_k, isf, &[], self.ex.estep, &[]);
+                self.fb.switch_to_block(isf);
+                let fv = self.fb.ins().load(F64, tf(), a, self.lyt.val_pay as i32);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+            }
+            (None, None) => {
+                let regs = self.regs();
+                let a = self.vaddr(regs, r);
+                let t = self.ld_tag(a);
+                let tf_ = self.tconst(self.lyt.t_float);
+                let isf_k = self.fb.ins().icmp(IntCC::Equal, t, tf_);
+                let isf = self.fb.create_block();
+                let notf = self.fb.create_block();
+                self.fb.ins().brif(isf_k, isf, &[], notf, &[]);
+                self.fb.switch_to_block(isf);
+                let fv = self.fb.ins().load(F64, tf(), a, self.lyt.val_pay as i32);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+                self.fb.switch_to_block(notf);
+                let ti = self.tconst(self.lyt.t_int);
+                let isi_k = self.fb.ins().icmp(IntCC::Equal, t, ti);
+                let isi = self.fb.create_block();
+                self.fb.ins().brif(isi_k, isi, &[], self.ex.estep, &[]);
+                self.fb.switch_to_block(isi);
+                let iv = self.fb.ins().load(I64, tf(), a, self.lyt.val_pay as i32);
+                let fv = self.fb.ins().fcvt_from_sint(F64, iv);
+                self.fb.ins().jump(done, &[BlockArg::Value(fv)]);
+            }
+        }
+        self.fb.switch_to_block(done);
+        self.fb.block_params(done)[0]
+    }
+
+    fn try_int_shadow_val(&mut self, r: u32, miss: Block) -> Value {
+        if let Some(&(isv, iok)) = self.v.int.get(&r) {
+            let ok = self.fb.create_block();
+            let iokv = self.fb.use_var(iok);
+            self.fb.ins().brif(iokv, ok, &[], miss, &[]);
+            self.fb.switch_to_block(ok);
+            self.fb.use_var(isv)
+        } else {
+            let regs = self.regs();
+            let a = self.vaddr(regs, r);
+            let t = self.ld_tag(a);
+            let ti = self.tconst(self.lyt.t_int);
+            let isi = self.fb.ins().icmp(IntCC::Equal, t, ti);
+            let ok = self.fb.create_block();
+            self.fb.ins().brif(isi, ok, &[], miss, &[]);
+            self.fb.switch_to_block(ok);
+            self.fb.ins().load(I64, tf(), a, self.lyt.val_pay as i32)
+        }
+    }
+
+    /// Exact fusion of `DivFloat(a, b)` followed straight-line by `ToInt`:
+    /// for integers with `0 <= a < 2^52` and `0 < b < 2^52`, `a + b < 2^53`
+    /// guarantees `(a as f64 / b as f64) as i64 == a / b` bit-for-bit.
+    fn emit_div_float_to_int(
+        &mut self,
+        i: usize,
+        fdst: Reg,
+        idst: Reg,
+        left: Reg,
+        right: Reg,
+    ) {
+        let slow = self.fb.create_block();
+        self.fb.set_cold_block(slow);
+
+        let a = self.try_int_shadow_val(left.index() as u32, slow);
+        let b = self.try_int_shadow_val(right.index() as u32, slow);
+        let ab = self.fb.ins().bor(a, b);
+        let lim = self.iconst(1i64 << 52);
+        let inr = self.fb.ins().icmp(IntCC::UnsignedLessThan, ab, lim);
+        let z = self.iconst(0);
+        let bnz = self.fb.ins().icmp(IntCC::NotEqual, b, z);
+        let fast_ok = self.fb.ins().band(inr, bnz);
+        let fast = self.fb.create_block();
+        self.fb.ins().brif(fast_ok, fast, &[], slow, &[]);
+
+        self.fb.switch_to_block(fast);
+        let q = if let Some(fl) = &self.fast_loop
+            && let Some((cl, cr, v_q, v_qa, v_qb, v_qok)) = fl.q_cache
+            && cl == left.index() as u32
+            && cr == right.index() as u32
+        {
+            let qok = self.fb.use_var(v_qok);
+            let qa = self.fb.use_var(v_qa);
+            let qb = self.fb.use_var(v_qb);
+            let ea = self.fb.ins().icmp(IntCC::Equal, qa, a);
+            let eb = self.fb.ins().icmp(IntCC::Equal, qb, b);
+            let em = self.fb.ins().band(ea, eb);
+            let z8 = self.iconst8(0);
+            let qok_b = self.fb.ins().icmp(IntCC::NotEqual, qok, z8);
+            let hit_k = self.fb.ins().band(qok_b, em);
+            let hit = self.fb.create_block();
+            let miss = self.fb.create_block();
+            let qm = self.fb.create_block();
+            self.fb.append_block_param(qm, I64);
+            self.fb.ins().brif(hit_k, hit, &[], miss, &[]);
+            self.fb.switch_to_block(hit);
+            let qv = self.fb.use_var(v_q);
+            self.fb.ins().jump(qm, &[BlockArg::Value(qv)]);
+            self.fb.switch_to_block(miss);
+            let qv = self.fb.ins().udiv(a, b);
+            self.fb.ins().jump(qm, &[BlockArg::Value(qv)]);
+            self.fb.switch_to_block(qm);
+            self.fb.block_params(qm)[0]
+        } else {
+            self.fb.ins().udiv(a, b)
+        };
+        self.wr_int_dst(idst.index() as u32, q);
+        // Account for the fused `ToInt` op in the batched quota so fuel,
+        // `ops_left`, and `native_ops` stay bit-exact.
+        let cur = self.fb.use_var(self.v.bcn);
+        let b1 = self.fb.ins().iadd_imm_s(cur, -1);
+        self.fb.def_var(self.v.bcn, b1);
+        let nb2 = self.next_blk(i + 1);
+        self.fb.ins().jump(nb2, &[]);
+
+        self.fb.switch_to_block(slow);
+        self.emit_div_float(i, fdst, left, right);
+    }
+
+    fn emit_div_float(&mut self, i: usize, dst: Reg, left: Reg, right: Reg) {
+        let a = self.num_as_f64_opnd(left.index() as u32);
+        let b = self.num_as_f64_opnd(right.index() as u32);
+        let v = self.fb.ins().fdiv(a, b);
+        self.wr_float_dst(dst.index() as u32, v);
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
     }
 
     fn emit_farit(&mut self, i: usize, dst: Reg, left: Reg, right: Reg, o: FOp) {
@@ -3302,22 +4402,124 @@ impl Em<'_> {
         self.fb.ins().iadd_imm_s(gc, self.lyt.rl_seq as i64)
     }
 
-    /// The `ArrayStore` discriminant at `store`, and the probed constants
-    /// for `Ints` and `Floats` at the same width.
-    fn seq_kind(&mut self, store: Value) -> (Value, Value, Value) {
-        let ty = match self.lyt.as_tsz {
+    /// The `ArrayStore` discriminant type matching `as_tsz`.
+    fn seq_tag_ty(&self) -> Type {
+        match self.lyt.as_tsz {
             1 => I8,
             2 => types::I16,
             4 => I32,
             8 => I64,
             d => unreachable!("bad ArrayStore tag width {d}"),
-        };
+        }
+    }
+
+    /// The `ArrayStore` discriminant at `store`, and the probed constants
+    /// for `Ints` and `Floats` at the same width.
+    fn seq_kind(&mut self, store: Value) -> (Value, Value, Value) {
+        let ty = self.seq_tag_ty();
         let tag = self.fb.ins().load(ty, tf(), store, self.lyt.as_tag as i32);
         let ints = self.fb.ins().iconst(ty, self.lyt.as_ints as i64);
         let floats = self.fb.ins().iconst(ty, self.lyt.as_floats as i64);
         let isi = self.fb.ins().icmp(IntCC::Equal, tag, ints);
         let isf = self.fb.ins().icmp(IntCC::Equal, tag, floats);
         (tag, isi, isf)
+    }
+
+    /// Inline `Op::Len` for `Val::Array` and compact `ArrayStore` sequences
+    /// (`Empty`, `Ints`, `Floats`, `U8`, `U16`, `U32`, `I32`, `F32`, `Bits`).
+    /// Everything else (`Vals`, `Range`, `View`, `Dict`, `Str`, `Int`, borrow
+    /// contention) goes through the cold `H::Len` helper verbatim.
+    fn emit_len(&mut self, i: usize, off: usize, next: usize, dst: Reg, src: Reg) {
+        if let Some(fl) = &self.fast_loop
+            && let Some(hs) = fl.seqs.get(&(src.index() as u32)).copied()
+        {
+            self.wr_int_dst(dst.index() as u32, hs.vl);
+            let nb = self.next_blk(i);
+            self.fb.ins().jump(nb, &[]);
+            return;
+        }
+        let slow = self.fb.create_block();
+        self.fb.set_cold_block(slow);
+        let done = self.fb.create_block();
+        self.fb.append_block_param(done, I64);
+
+        let sa = self.val_ptr(src.index() as u32);
+        let st = self.ld_tag(sa);
+        let tarr = self.tconst(self.lyt.t_array);
+        let isarr = self.fb.ins().icmp(IntCC::Equal, st, tarr);
+        let arrb = self.fb.create_block();
+        let notarr = self.fb.create_block();
+        self.fb.ins().brif(isarr, arrb, &[], notarr, &[]);
+
+        self.fb.switch_to_block(arrb);
+        let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.arr_pay as i32);
+        let fok = self.borrow_ok(gc, self.lyt.rl_flag, false);
+        let arr_ok = self.fb.create_block();
+        self.fb.ins().brif(fok, arr_ok, &[], slow, &[]);
+        self.fb.switch_to_block(arr_ok);
+        let vl = self
+            .fb
+            .ins()
+            .load(I64, tf(), gc, (self.lyt.rl_vec + self.lyt.vec_len) as i32);
+        self.fb.ins().jump(done, &[BlockArg::Value(vl)]);
+
+        self.fb.switch_to_block(notarr);
+        let store = self.seq_store(st, sa, false, slow);
+        let ty = self.seq_tag_ty();
+        let tag = self.fb.ins().load(ty, tf(), store, self.lyt.as_tag as i32);
+
+        let cases = [
+            (self.lyt.as_u16, Some(self.lyt.as_u16_vec + self.lyt.vec_len)),
+            (self.lyt.as_bits, Some(self.lyt.as_bits_len)),
+            (self.lyt.as_ints, Some(self.lyt.as_ints_vec + self.lyt.vec_len)),
+            (
+                self.lyt.as_floats,
+                Some(self.lyt.as_floats_vec + self.lyt.vec_len),
+            ),
+            (self.lyt.as_u8, Some(self.lyt.as_u8_vec + self.lyt.vec_len)),
+            (self.lyt.as_u32, Some(self.lyt.as_u32_vec + self.lyt.vec_len)),
+            (self.lyt.as_i32, Some(self.lyt.as_i32_vec + self.lyt.vec_len)),
+            (self.lyt.as_f32, Some(self.lyt.as_f32_vec + self.lyt.vec_len)),
+            (self.lyt.as_empty, None),
+        ];
+        for (disc, len_off) in cases {
+            let want = self.fb.ins().iconst(ty, disc as i64);
+            let eq = self.fb.ins().icmp(IntCC::Equal, tag, want);
+            let hit = self.fb.create_block();
+            let miss = self.fb.create_block();
+            self.fb.ins().brif(eq, hit, &[], miss, &[]);
+            self.fb.switch_to_block(hit);
+            let vl = match len_off {
+                Some(lo) => self.fb.ins().load(I64, tf(), store, lo as i32),
+                None => self.iconst(0),
+            };
+            self.fb.ins().jump(done, &[BlockArg::Value(vl)]);
+            self.fb.switch_to_block(miss);
+        }
+        self.fb.ins().jump(slow, &[]);
+
+        self.fb.switch_to_block(done);
+        let vl = self.fb.block_params(done)[0];
+        self.wr_int_dst(dst.index() as u32, vl);
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
+
+        self.fb.switch_to_block(slow);
+        self.flush_seq();
+        self.mark_op(off, next);
+        let (regs, s, v) = (
+            self.regs(),
+            self.iconst(src.index() as i64),
+            self.fb.ins().stack_addr(I64, self.slot_i, 0),
+        );
+        let k = self.hcall(H::Len, &[regs, s, v, self.env.out]).unwrap();
+        let w = self.fb.create_block();
+        self.fb.ins().brif(k, self.ex.eret, &[], w, &[]);
+        self.fb.switch_to_block(w);
+        let v = self.fb.ins().stack_load(I64, I64, self.slot_i, 0);
+        self.wr_int_dst(dst.index() as u32, v);
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
     }
 
     /// `(len, data)` of the `Vec<i64>`/`Vec<f64>` at `store + vec_off`.
@@ -3333,26 +4535,109 @@ impl Em<'_> {
         (vl, vp)
     }
 
-    /// `regs[dst] = list[idx]` for a typed list holding `Ints`/`Floats`: the
-    /// raw element is loaded and boxed straight into `dst` (and into its
-    /// scalar shadow, when it has one). Any other store kind, a borrowed
-    /// list or an index out of range goes to `slow`, where the helper
-    /// raises or demotes exactly as the interpreter does.
+    /// `regs[dst] = list[idx]` for a typed list holding `Ints`/`Floats`/
+    /// `U8`/`U16`/`U32`/`I32`/`F32`/`Bits`: the raw element is loaded and
+    /// boxed straight into `dst` (and into its scalar shadow, when it has
+    /// one). Any other store kind, a borrowed list or an index out of range
+    /// goes to `slow`, where the helper raises or demotes exactly as the
+    /// interpreter does.
     fn read_seq_elem(&mut self, i: usize, dst: Reg, st: Value, sa: Value, iv: Value, slow: Block) {
         let store = self.seq_store(st, sa, false, slow);
-        let (_tag, isi, isf) = self.seq_kind(store);
+        let ty = self.seq_tag_ty();
+        let tag = self.fb.ins().load(ty, tf(), store, self.lyt.as_tag as i32);
+        let d = dst.index() as u32;
+
+        // ---- Bits (packed bools) ----
+        let c_bits = self.fb.ins().iconst(ty, self.lyt.as_bits as i64);
+        let is_bits = self.fb.ins().icmp(IntCC::Equal, tag, c_bits);
+        let b_blk = self.fb.create_block();
+        let not_bits = self.fb.create_block();
+        self.fb.ins().brif(is_bits, b_blk, &[], not_bits, &[]);
+        self.fb.switch_to_block(b_blk);
+        let vl = self
+            .fb
+            .ins()
+            .load(I64, tf(), store, self.lyt.as_bits_len as i32);
+        let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
+        let bgood = self.fb.create_block();
+        self.fb.ins().brif(inb, bgood, &[], slow, &[]);
+        self.fb.switch_to_block(bgood);
+        let vp = self
+            .fb
+            .ins()
+            .load(I64, tf(), store, (self.lyt.as_bits_vec + self.lyt.vec_ptr) as i32);
+        let widx = self.fb.ins().ushr_imm_u(iv, 6);
+        let woff = self.fb.ins().ishl_imm_s(widx, 3);
+        let wa = self.fb.ins().iadd(vp, woff);
+        let word = self.fb.ins().load(I64, tf(), wa, 0);
+        let bit_pos = self.fb.ins().band_imm_u(iv, 63);
+        let shifted = self.fb.ins().ushr(word, bit_pos);
+        let bit64 = self.fb.ins().band_imm_u(shifted, 1);
+        let bit8 = self.fb.ins().ireduce(I8, bit64);
+        let regs = self.regs();
+        let da = self.vaddr(regs, d);
+        self.st_bool(da, bit8);
+        self.seq_shadows(d, None, None);
+        let nb = self.next_blk(i);
+        self.fb.ins().jump(nb, &[]);
+
+        // ---- Compact unsigned/signed integer arrays ----
+        self.fb.switch_to_block(not_bits);
+        let int_cases = [
+            (self.lyt.as_u16, self.lyt.as_u16_vec, 1u32, false, 16u32),
+            (self.lyt.as_u8, self.lyt.as_u8_vec, 0u32, false, 8u32),
+            (self.lyt.as_u32, self.lyt.as_u32_vec, 2u32, false, 32u32),
+            (self.lyt.as_ints, self.lyt.as_ints_vec, 3u32, false, 64u32),
+            (self.lyt.as_i32, self.lyt.as_i32_vec, 2u32, true, 32u32),
+        ];
+        for (disc, vec_off, shift, signed, bits) in int_cases {
+            let want = self.fb.ins().iconst(ty, disc as i64);
+            let eq = self.fb.ins().icmp(IntCC::Equal, tag, want);
+            let hit = self.fb.create_block();
+            let miss = self.fb.create_block();
+            self.fb.ins().brif(eq, hit, &[], miss, &[]);
+            self.fb.switch_to_block(hit);
+            let (vl, vp) = self.seq_vec(store, vec_off);
+            let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
+            let good = self.fb.create_block();
+            self.fb.ins().brif(inb, good, &[], slow, &[]);
+            self.fb.switch_to_block(good);
+            let off = if shift == 0 {
+                iv
+            } else {
+                self.fb.ins().ishl_imm_s(iv, shift as i64)
+            };
+            let ea = self.fb.ins().iadd(vp, off);
+            let ivl = match (bits, signed) {
+                (8, false) => self.fb.ins().uload8(I64, tf(), ea, 0),
+                (16, false) => self.fb.ins().uload16(I64, tf(), ea, 0),
+                (32, false) => self.fb.ins().uload32(tf(), ea, 0),
+                (32, true) => self.fb.ins().sload32(tf(), ea, 0),
+                (64, _) => self.fb.ins().load(I64, tf(), ea, 0),
+                _ => unreachable!(),
+            };
+            let regs = self.regs();
+            let da = self.vaddr(regs, d);
+            self.st_int(da, ivl);
+            self.seq_shadows(d, None, Some(ivl));
+            let nb = self.next_blk(i);
+            self.fb.ins().jump(nb, &[]);
+            self.fb.switch_to_block(miss);
+        }
+
+        // ---- Floats ----
+        let c_f64 = self.fb.ins().iconst(ty, self.lyt.as_floats as i64);
+        let isf = self.fb.ins().icmp(IntCC::Equal, tag, c_f64);
         let fb_ = self.fb.create_block();
         let notf = self.fb.create_block();
         self.fb.ins().brif(isf, fb_, &[], notf, &[]);
-        let d = dst.index() as u32;
-        // ---- Floats ----
         self.fb.switch_to_block(fb_);
         let (vl, vp) = self.seq_vec(store, self.lyt.as_floats_vec);
         let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
         let fgood = self.fb.create_block();
         self.fb.ins().brif(inb, fgood, &[], slow, &[]);
         self.fb.switch_to_block(fgood);
-        let off = self.fb.ins().imul_imm_s(iv, 8);
+        let off = self.fb.ins().ishl_imm_s(iv, 3);
         let ea = self.fb.ins().iadd(vp, off);
         let fv = self.fb.ins().load(F64, tf(), ea, 0);
         let regs = self.regs();
@@ -3361,23 +4646,27 @@ impl Em<'_> {
         self.seq_shadows(d, Some(fv), None);
         let nb = self.next_blk(i);
         self.fb.ins().jump(nb, &[]);
-        // ---- Ints ----
+
+        // ---- F32 ----
         self.fb.switch_to_block(notf);
-        let ib_ = self.fb.create_block();
-        self.fb.ins().brif(isi, ib_, &[], slow, &[]);
-        self.fb.switch_to_block(ib_);
-        let (vl, vp) = self.seq_vec(store, self.lyt.as_ints_vec);
+        let c_f32 = self.fb.ins().iconst(ty, self.lyt.as_f32 as i64);
+        let isf32 = self.fb.ins().icmp(IntCC::Equal, tag, c_f32);
+        let f32b = self.fb.create_block();
+        self.fb.ins().brif(isf32, f32b, &[], slow, &[]);
+        self.fb.switch_to_block(f32b);
+        let (vl, vp) = self.seq_vec(store, self.lyt.as_f32_vec);
         let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, vl);
-        let igood = self.fb.create_block();
-        self.fb.ins().brif(inb, igood, &[], slow, &[]);
-        self.fb.switch_to_block(igood);
-        let off = self.fb.ins().imul_imm_s(iv, 8);
+        let f32good = self.fb.create_block();
+        self.fb.ins().brif(inb, f32good, &[], slow, &[]);
+        self.fb.switch_to_block(f32good);
+        let off = self.fb.ins().ishl_imm_s(iv, 2);
         let ea = self.fb.ins().iadd(vp, off);
-        let ivl = self.fb.ins().load(I64, tf(), ea, 0);
+        let fv32 = self.fb.ins().load(types::F32, tf(), ea, 0);
+        let fv = self.fb.ins().fpromote(F64, fv32);
         let regs = self.regs();
         let da = self.vaddr(regs, d);
-        self.st_int(da, ivl);
-        self.seq_shadows(d, None, Some(ivl));
+        self.st_float(da, fv);
+        self.seq_shadows(d, Some(fv), None);
         let nb = self.next_blk(i);
         self.fb.ins().jump(nb, &[]);
     }
@@ -3499,6 +4788,93 @@ impl Em<'_> {
         index: Reg,
         kind: AccessKind,
     ) {
+        if kind == AccessKind::Direct
+            && let Some((hs, skip_bounds, retry_blk)) = self.fast_loop.as_ref().and_then(|fl| {
+                fl.seqs.get(&(set.index() as u32)).copied().map(|hs| {
+                    let skip = fl.bound_check.is_some_and(|(fidx, _, farr)| {
+                        farr == set.index() as u32 && fidx == index.index() as u32
+                    });
+                    (hs, skip, fl.retry_tramps[&i])
+                })
+            })
+        {
+            let iv = self.int_opnd(index.index() as u32);
+            if !skip_bounds {
+                let inb = self.fb.ins().icmp(IntCC::UnsignedLessThan, iv, hs.vl);
+                let okb = self.fb.create_block();
+                self.fb.ins().brif(inb, okb, &[], retry_blk, &[]);
+                self.fb.switch_to_block(okb);
+            }
+            let d = dst.index() as u32;
+            match hs.int_kind {
+                None => {
+                    // Statically verified `ArrayStore::Bits`.
+                    let widx = self.fb.ins().ushr_imm_u(iv, 6);
+                    let woff = self.fb.ins().ishl_imm_s(widx, 3);
+                    let wa = self.fb.ins().iadd(hs.vp, woff);
+                    let word = self.fb.ins().load(I64, tf(), wa, 0);
+                    let bit_pos = self.fb.ins().band_imm_u(iv, 63);
+                    let shifted = self.fb.ins().ushr(word, bit_pos);
+                    let bit64 = self.fb.ins().band_imm_u(shifted, 1);
+                    let bit8 = self.fb.ins().ireduce(I8, bit64);
+                    let regs = self.regs();
+                    let da = self.vaddr(regs, d);
+                    self.st_bool(da, bit8);
+                    self.seq_shadows(d, None, None);
+                    self.last_bool = Some((d, bit8));
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                }
+                Some(kind_v) => {
+                    let done = self.fb.create_block();
+                    self.fb.append_block_param(done, I64);
+                    for (kid, shift, bits) in [
+                        (FAST_SEQ_U16, 1i64, 16u32),
+                        (FAST_SEQ_U8, 0i64, 8u32),
+                        (FAST_SEQ_U32, 2i64, 32u32),
+                        (FAST_SEQ_INTS, 3i64, 64u32),
+                    ] {
+                        let is_last = kid == FAST_SEQ_INTS;
+                        let hit = if is_last {
+                            None
+                        } else {
+                            let kv = self.iconst8(kid);
+                            let eq = self.fb.ins().icmp(IntCC::Equal, kind_v, kv);
+                            let h = self.fb.create_block();
+                            let m = self.fb.create_block();
+                            self.fb.ins().brif(eq, h, &[], m, &[]);
+                            self.fb.switch_to_block(h);
+                            Some(m)
+                        };
+                        let off_b = if shift == 0 {
+                            iv
+                        } else {
+                            self.fb.ins().ishl_imm_s(iv, shift)
+                        };
+                        let ea = self.fb.ins().iadd(hs.vp, off_b);
+                        let ivl = match bits {
+                            8 => self.fb.ins().uload8(I64, tf(), ea, 0),
+                            16 => self.fb.ins().uload16(I64, tf(), ea, 0),
+                            32 => self.fb.ins().uload32(tf(), ea, 0),
+                            64 => self.fb.ins().load(I64, tf(), ea, 0),
+                            _ => unreachable!(),
+                        };
+                        self.fb.ins().jump(done, &[BlockArg::Value(ivl)]);
+                        if let Some(m) = hit {
+                            self.fb.switch_to_block(m);
+                        }
+                    }
+                    self.fb.switch_to_block(done);
+                    let ivl = self.fb.block_params(done)[0];
+                    // Shadow-only write inside the hoisted fast loop; exit and
+                    // retry trampolines flush all shadows back to `regs`.
+                    self.wr_int_dst(d, ivl);
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                }
+            }
+            return;
+        }
         if kind != AccessKind::Direct {
             let (regs, d, s, ii, kk) = (
                 self.regs(),
@@ -4450,7 +5826,6 @@ enum FOp {
     Add,
     Sub,
     Mul,
-    Div,
     Mod,
 }
 
@@ -4460,7 +5835,6 @@ impl FOp {
             FOp::Add => fb.ins().fadd(a, b),
             FOp::Sub => fb.ins().fsub(a, b),
             FOp::Mul => fb.ins().fmul(a, b),
-            FOp::Div => fb.ins().fdiv(a, b),
             FOp::Mod => {
                 // Rust `%` on f64 → `a - trunc(a/b)*b` (fmod semantics)
                 let q = fb.ins().fdiv(a, b);
@@ -4602,5 +5976,151 @@ mod dirty_tests {
         // 4..=5 coalesce into a 2-op run (CallDirect ends the run);
         // 6..=7 coalesce into a 2-op run (branch target starts a new run).
         assert_eq!(runs, vec![4, 0, 0, 0, 2, 0, 2, 0]);
+    }
+
+    #[test]
+    fn inline_len_does_not_clear_dirty_shadows() {
+        assert!(!syncs_on_every_continuation(&Op::Len {
+            dst: Reg::from(1),
+            src: Reg::from(0),
+        }));
+        let ops = vec![
+            (0, int_const(2)),
+            (
+                1,
+                Op::Len {
+                    dst: Reg::from(3),
+                    src: Reg::from(0),
+                },
+            ),
+            (2, push()),
+        ];
+        let sh = sh(&[2, 3]);
+        let dirty = dirty_analysis(&ops, &sh);
+        assert!(
+            dirty[2].contains(2),
+            "Op::Len fast path must not clear prior dirty shadows"
+        );
+        assert!(dirty[2].contains(3));
+    }
+
+    #[test]
+    fn div_to_int_pairs_requires_straight_line_single_use() {
+        let pair = |extra_read: bool| {
+            let mut ops = vec![
+                (
+                    0,
+                    Op::DivFloat {
+                        dst: Reg::from(10),
+                        left: Reg::from(1),
+                        right: Reg::from(2),
+                    },
+                ),
+                (
+                    1,
+                    Op::ToInt {
+                        dst: Reg::from(11),
+                        src: Reg::from(10),
+                    },
+                ),
+            ];
+            if extra_read {
+                ops.push((
+                    2,
+                    Op::Return {
+                        val: Reg::from(10),
+                    },
+                ));
+            }
+            let off2idx: HashMap<usize, usize> =
+                ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
+            let runs = compute_quota_runs(&ops, &off2idx);
+            find_div_to_int_pairs(&ops, &runs)
+        };
+        assert!(pair(false).contains(&0));
+        assert!(!pair(true).contains(&0));
+    }
+
+    #[test]
+    fn pure_loop_detects_move_aliased_seq_and_rejects_impure() {
+        let build = |with_push: bool| {
+            let mut ops = vec![
+                (
+                    0,
+                    Op::Len {
+                        dst: Reg::from(53),
+                        src: Reg::from(4),
+                    },
+                ),
+                (
+                    1,
+                    Op::GetIndex {
+                        dst: Reg::from(56),
+                        set: Reg::from(4),
+                        index: Reg::from(17),
+                        kind: AccessKind::Direct,
+                    },
+                ),
+                (
+                    2,
+                    Op::Move {
+                        dst: Reg::from(18),
+                        src: Reg::from(56),
+                    },
+                ),
+                (
+                    3,
+                    Op::ModInt {
+                        dst: Reg::from(19),
+                        left: Reg::from(18),
+                        right: Reg::from(2),
+                    },
+                ),
+                (
+                    4,
+                    Op::DivFloat {
+                        dst: Reg::from(67),
+                        left: Reg::from(18),
+                        right: Reg::from(2),
+                    },
+                ),
+                (
+                    5,
+                    Op::ToInt {
+                        dst: Reg::from(68),
+                        src: Reg::from(67),
+                    },
+                ),
+                (
+                    6,
+                    Op::Len {
+                        dst: Reg::from(58),
+                        src: Reg::from(4),
+                    },
+                ),
+            ];
+            if with_push {
+                ops.push((7, push()));
+            }
+            ops.push((
+                8,
+                Op::ForNext {
+                    idx: Reg::from(17),
+                    bound: Reg::from(53),
+                    target: BlockTarget::ByteOffset(1),
+                },
+            ));
+            let off2idx: HashMap<usize, usize> =
+                ops.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
+            let runs = compute_quota_runs(&ops, &off2idx);
+            let fused = find_div_to_int_pairs(&ops, &runs);
+            let sh = analyze(&ops, 70);
+            find_pure_loops(&ops, &off2idx, &fused, &sh)
+        };
+        let loops = build(false);
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].bound_check, Some((17, 53, 4)));
+        assert_eq!(loops[0].shared_div_pair, Some((18, 2)));
+        assert!(build(true).is_empty());
     }
 }
