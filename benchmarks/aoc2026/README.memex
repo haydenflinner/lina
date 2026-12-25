@@ -1,6 +1,6 @@
 = Advent of Code 2026 in Lina
 
-All 12 days have solvers. No timing has been recorded. Each driver reads
+All 12 days have solvers and local timing fixtures. Each driver reads
 one puzzle from standard input. Days 1–11 print two answers in order.
 Day 12 prints one answer. The
 examples live outside the timed entry points.
@@ -83,3 +83,66 @@ different input, machine or subset of days cannot give an official rank.
 - #link("https://adventofcode.com/2026/day/3")[Day 3]
 - #link("https://github.com/mech-lang/advent-of-code/tree/2026")[Two-part descriptions and example answers]
 - #link("https://github.com/mech-lang/advent-of-code/tree/b38763cd6b7a03c10e0855915d3789a0f41499e8/benchmarks/post-advent/retiming/survey-v1")[Measurement protocol]
+
+== Local timing protocol
+
+Build the core VM CLI at the repository root under the build lock.
+
+```text
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 cargo build -j6 --release --locked --offline -p lina-cli --no-default-features
+cd benchmarks/aoc2026
+cli="$PWD/../../target/release/lina"
+"$cli" run verify.lina -- "$cli"
+python3 measure.py "$cli" 5 > /tmp/aoc-local.jsonl
+```
+
+The runner uses the example checks and three synthetic scale cases. Before
+each measurement pair it checks both a primary and a second fixture.
+It compares exact stdout and checks the exit status on every invocation.
+One warmup precedes each set of five measurements. The programs alternate
+first place across rounds. Each invocation starts a fresh process with
+ordinary warm filesystem caches.
+
+Launch uses the original source driver. For the ready window, the runner
+copies the driver and module to a temporary directory and inserts a line
+that prints READY just before reading stdin. The clock starts when the
+parent has received the marker and is about to write the input. It stops
+at the last answer line. The marker approximates input readiness. Pipe
+and scheduling delays matter on small examples. The process_cpu_ms field
+always covers the whole child including startup and exit in either window.
+
+The Python baseline covers valid inputs on days 1 through 3. It follows
+the same algorithms and uses ordinary CPython startup. The larger cases
+are 9,870 IDs across 140 frequency groups, 12,000 waypoint characters,
+and a full 20 by 20 grid with 160,000 ordered pairs to visit. These
+examples and generated cases are local regression workloads. They do
+not reproduce the size distribution or contents of the private survey.
+
+== Apple M3 Max, 2026-12-25
+
+The files m3-max-first.jsonl and m3-max-second.jsonl hold the raw samples.
+The first run used the working copy of the harness before CPU accounting.
+The second used 553c2a4. Both used the same release core VM binary and
+inputs. CPython was 3.15.2. Other jobs ran concurrently. The second
+pass sampled one-minute load averages from 58 to 84 on 14 logical CPUs.
+
+Across the 12 examples the medians of day medians were 408 and 445 ms
+for launch and 4.74 and 2.51 ms from readiness. Whole-child CPU time
+for launch in the second pass had a median of 396 ms.
+
+Scale case medians from readiness, in milliseconds:
+
+```data
+local_scale
+case,lina_first,python_first,lina_second,python_second
+IDs,13.248,3.835,14.384,1.807
+Waypoints,8.010,1.772,19.730,1.689
+Grid,42.133,10.515,40.883,9.467
+```
+
+A separate control used the same CLI, one warmup and five rounds
+alternating forward and reverse order, with obbvb on stdin. Median child
+CPU times from getrusage in milliseconds were 5.48 for --version,
+345.60 for run -e 'print(1);', 352.04 for check run02.lina, 352.77 for
+build run02.lina and 344.98 for run run02.lina. These independent samples
+have noise. The shared work through checking is the first place to profile.
