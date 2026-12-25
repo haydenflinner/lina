@@ -562,6 +562,13 @@ impl Ir {
         local
     }
 
+    /// Exposed solely for regression tests asserting skipped stdlib bodies
+    /// fail loudly instead of allocating empty stub bodies.
+    #[doc(hidden)]
+    pub fn lower_single_item_body_for_test(&mut self, dec: DecId) -> BodyId {
+        self.item_body_for(dec)
+    }
+
     // allocate-or-fetch the body associated with this dec. A native has no lowered
     // body, but `ref_body` still needs one when the native is used as a value
     // (`let f = from_json`) -- synthesize a trampoline that forwards its params to

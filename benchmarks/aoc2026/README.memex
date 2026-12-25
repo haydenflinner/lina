@@ -631,3 +631,88 @@ raised compile time (`54.3 -> 68.7`, `14.0 -> 16.8`, `52.5 -> 98.5 ms`)
 without consistently beating `opt_level=none` on Days 2 and 3. Startup
 and library-check cost still dominate single-solve launch latency vs
 CPython.
+
+== Combined #658 + #659 + #660, 2026-12-25
+
+Branch `haydenflinner/lina-perf-all` merges `3bdb209` (`#659` selective
+JIT + `#660` randomized-HashMap collection fast paths) onto `12af1c3`
+(`#658` demand-driven bundled stdlib preparation, preserving
+`haydenflinner/lina-perf-658` at `12af1c3`). All previous raw `.jsonl`
+files are preserved untouched; new raw samples live in
+`m3-max-all-launch.jsonl` and `m3-max-all-steady-state.jsonl`.
+
+Verification under `build-lock` (`cargo -j3 --offline --locked
+--release --no-default-features`, `CARGO_PROFILE_RELEASE_LTO=false`,
+`CARGO_PROFILE_RELEASE_DEBUG=0`):
+
+- `crates/library/tests/it/lazy_std.rs` (using `Prepared::new_lazy` and
+  `Prepared::new_eager` with no env-var races): 9 passed, 0 failed
+  (covers prior `log` `Log::emit` failure, prior `reflect`
+  `force_all`/`INLINE_CHECKPOINTS` panic, shadowing, edited sibling
+  module, indirect `lazy->eager->eager->lazy` + `Use`-rib + pact
+  default + bounded `Ord::cmp` + implicit `Show`, reachable
+  `std::ecs::Column::live` generator, no empty stubs via
+  `Ir::lower_single_item_body_for_test`, diagnostics parity, and eager
+  custom `add_source`).
+- `lina-vm --lib`: 3 passed, 0 failed.
+- `lina-jit --lib`: 7 passed, 0 failed.
+- `verify_tier.py`: all 9 checks passed (unused ECS generators absent
+  with `inert_bodies=[]` under lazy mode, guarded under
+  `LINA_LAZY_STD=0`, uncalled/called user generators guarded, and
+  reachable `std::ecs::Column::live` generator guarded under both lazy
+  `inert_bodies=[b51]` and eager `inert_bodies=[b681]` with
+  `native_ops=383075`, `failed=0`, `inert=false`).
+- `verify.lina` (all 4 AoC answer suites): passed.
+- Gap: `lina-jit-test --test it` was stopped after it began compiling
+  `polars`/`cubecl` dev-dependencies, respecting the no-broad-builds
+  constraint.
+
+Fresh launch medians (`m3-max-all-launch.jsonl`, 1 warmup + 5
+alternating rounds, load `46.22 -> 48.52`, CPython `3.15.2`, base
+SHA-256 `371b449b...`, new CLI SHA-256 `d597b39f...`, tier runner
+SHA-256 `a0173527...`):
+
+```data
+all_launch_medians
+command,orig_wall_cpu_ms,all_eager_wall_cpu_ms,all_lazy_wall_cpu_ms,python_wall_cpu_ms,speedup_wall_cpu
+--version,9.66 / 6.59,—,12.21 / 6.38,—,0.79x / 1.03x
+run -e 'print(1);',494.62 / 421.94,476.78 / 420.04,103.65 / 97.78,53.51 / 36.33,4.77x / 4.32x
+check run02.lina,490.99 / 418.21,—,98.91 / 93.17,—,4.96x / 4.49x
+run run02.lina,488.21 / 424.94,484.81 / 428.72,113.80 / 100.15,44.09 / 38.41,4.29x / 4.24x
+```
+
+`run02.lina` ready-window medians (`obbvb` -> `16\n25\n`): baseline
+`0.164 ms` (CPU `426.14 ms`), combined lazy `0.165 ms` (CPU
+`103.60 ms`), CPython `0.102 ms` (CPU `38.84 ms`).
+
+Matched steady-state medians (`steady_state.py --combined`, 8 rotated
+rounds after 1 warmup rotation, `m3-max-all-steady-state.jsonl`,
+`inert_bodies=[]` on all three non-ECS days under lazy stdlib,
+`failed=0`, `inert=false`, zero post-warmup compiles):
+
+```data
+all_steady_medians
+day,load_med,variant,median_ms,min_max,iqr,stdev,vs_interp,vs_python,cpu_total_ms
+1 (W=4/M=60),44.8,combined_interp,4.080,2.673..4.301,1.278,0.706,1.00x,2.52x,353.25
+1 (W=4/M=60),44.8,jit_default,5.537,3.420..7.072,2.635,1.510,0.74x,3.42x,461.49
+1 (W=4/M=60),44.8,jit_speed,5.788,3.759..7.537,2.969,1.702,0.70x,3.58x,472.79
+1 (W=4/M=60),44.8,python,1.617,0.939..1.863,0.683,0.389,2.52x,1.00x,134.43
+2 (W=4/M=80),41.9,combined_interp,2.622,2.398..3.392,0.659,0.366,1.00x,2.89x,277.39
+2 (W=4/M=80),41.9,jit_default,0.545,0.478..0.790,0.179,0.109,4.82x,0.60x,112.64
+2 (W=4/M=80),41.9,jit_speed,0.505,0.484..0.685,0.178,0.084,5.19x,0.56x,106.71
+2 (W=4/M=80),41.9,python,0.907,0.864..1.214,0.246,0.133,2.89x,1.00x,98.02
+3 (W=2/M=16),40.4,combined_interp,15.780,15.710..16.039,0.140,0.108,1.00x,3.04x,336.05
+3 (W=2/M=16),40.4,jit_default,11.340,11.263..22.465,0.297,3.933,1.39x,2.18x,276.74
+3 (W=2/M=16),40.4,jit_speed,11.934,11.873..11.998,0.041,0.040,1.32x,2.30x,289.17
+3 (W=2/M=16),40.4,python,5.199,5.149..5.227,0.032,0.025,3.04x,1.00x,113.02
+```
+
+Limitations and gaps: host load was 40–49 on 14 logical CPUs (notice
+the earlier uncontested `run -e 'print(1);'` window hit `53.40 ms`,
+while here it was `103.65 ms` due to P/E-core scheduling); Day 1 JIT
+remains slower than `combined_interp` due to unspecialized dict/string
+ops bouncing out of JIT; `lina-jit-test --test it` requires `polars`
+dev-dependencies so it was not re-run on the merged tree; and the
+remaining ~50–100 ms launch floor is stdlib parsing, declaration
+hoisting, 14 unannotated unit methods, `builtin`/`prelude` eager
+solving, and `Resolutions::adts`.

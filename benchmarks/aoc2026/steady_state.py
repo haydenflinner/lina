@@ -299,7 +299,7 @@ def main(old_cli, tier_runner, rounds, out_path):
                 warmup_rep["compiled"] != 1
                 or warmup_rep["failed"] != 0
                 or warmup_rep["inert"]
-                or not warmup_rep["inert_bodies"]
+                or (os.environ.get("LINA_LAZY_STD") == "0" and not warmup_rep["inert_bodies"])
                 or warmup_rep["native_ops"] == 0
                 or len(warmup_rep["bodies"]) != 1
             ):
@@ -522,7 +522,7 @@ def main_combined(tier_runner, rounds, out_path):
                     or wrep["compiled"] != 1
                     or wrep["failed"] != 0
                     or wrep["inert"]
-                    or not wrep["inert_bodies"]
+                    or (os.environ.get("LINA_LAZY_STD") == "0" and not wrep["inert_bodies"])
                     or wrep["native_ops"] == 0
                 ):
                     raise RuntimeError(f"day {day} {variant} warmup check failed: {wrep} {wpt}")

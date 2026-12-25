@@ -135,6 +135,24 @@ impl Prepared {
     /// Take in `library` and its shipped sources. `Err` carries the shipped
     /// sources' own parse or solve errors — a broken prelude has no program.
     pub fn new(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, crate::lazy_std::enabled())
+    }
+
+    /// Like [`new`](Self::new), always checking all shipped stdlib bodies eagerly.
+    pub fn new_eager(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, false)
+    }
+
+    /// Like [`new`](Self::new), deferring eligible bundled stdlib bodies until
+    /// transitively reached by each program.
+    pub fn new_lazy(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, true)
+    }
+
+    fn new_with_mode(
+        library: &Library<()>,
+        lazy: bool,
+    ) -> std::result::Result<Self, Vec<Error>> {
         shared::units::clear();
         parse::clear_macros();
         let shipped: Vec<(String, String)> = std::iter::once((BUILTIN_NAME, BUILTIN_SRC))
@@ -171,7 +189,7 @@ impl Prepared {
         let mut solver = Solver::new();
         solver.install_library(library);
         solver.set_sources(sources.clone());
-        if crate::lazy_std::enabled() {
+        if lazy {
             let mut prep = crate::lazy_std::LazyPrepareState {
                 active: true,
                 ..Default::default()

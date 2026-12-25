@@ -53,6 +53,7 @@ mod laws;
 mod let_else;
 mod lists;
 mod literals;
+mod lazy_std;
 mod log;
 mod macros;
 mod math;
