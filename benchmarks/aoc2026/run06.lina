@@ -1,0 +1,5 @@
+use std::sys;
+use "./day06.lina";
+let (first, second) = airfield(sys::stdin()!);
+print(first);
+print(second);

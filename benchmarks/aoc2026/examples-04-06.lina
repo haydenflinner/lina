@@ -1,0 +1,100 @@
+use "./day04.lina";
+use "./day05.lina";
+use "./day06.lina";
+
+// Day 4: published example and Part 2 example, plus edge cases.
+check barcodes("rgbrgbrgbr\n?rv\no??v???y\n??bg?v??\n??b?????\n???\n") == (16, 29)
+check barcodes("rro??\n?g\n?g???\n??r?????\n??g?\n??\nyy?v?o\n???v\nb?g??\n?y??v?or\n????r?o\n??\n?????\n?r??v?r\n") == (31, 16)
+check barcodes("???\r\n?b?\r\n\r\n") == (2, 1)
+check barcodes("rg\nrg\n") == (4, 2)
+check barcodes("r?g\ng?r\n") == (6, 4)
+check barcodes("r?r?g\n") == (3, 3)
+check barcodes("r") == (1, 1)
+check barcodes("?") == (1, 1)
+check barcodes("rrrg\n") == (4, 4)
+check barcodes("r\ng\n") == (2, 2)
+
+// Day 5: published example, overflow-return separation, and multi-digit replace.
+check microwave("[9] [*9] [/2] [1->9] [oct] [bksp]\n") == (4268, 35332647)
+check microwave("[123] [*99] [/10] [bksp]\n") == (148857222, 589091)
+check microwave("[0] [5] [0->12] [12->3] [*2]\n") == (10449, 6151602)
+check microwave("[1] [bksp]\r\n") == (123, 1234)
+check microwave("[oct] [*3]\n") == (0, 0)
+check microwave("[4095] [4096] [oct]\n") == (3278183878551, 15968)
+check microwave("[9]\t[*9]\n  [/2]\n") == (3758, 13162651)
+check microwave("[100] [0->9] [oct]\n") == (110198119, 200993)
+check microwave("[0] [7] [0->0]\n") == (3108, 62216)
+
+// Day 6: published example, 1x1 u64::MAX ID, and anchored D4 orientation checks.
+let ex6 = "7-8\n6-9,8\n1-4,6\n5-7,6,2\n9-2,4\n3-1\n8-3\n"
+check airfield_part1(ex6) == "6"
+check airfield_part1("18446744073709551615-\n") == "18446744073709551615"
+
+// Published example grid:
+// 4--9--2
+// |  |  |
+// 1--6--5
+// |  |  |
+// 3--8--7
+// Check Part 2 with a 90-degree CW rotation + translation: (x, y) -> (10 - y, x - 3)
+// where origin (0,0) = 4, (1,0) = 9, (2,0) = 2, (0,1) = 1, (1,1) = 6, (2,1) = 5, (0,2) = 3, (1,2) = 8, (2,2) = 7.
+check airfield_both(
+    ex6,
+    Anchor { id = "4", x = 10, y = -3 },
+    Anchor { id = "2", x = 10, y = -1 },
+    Anchor { id = "1", x = 9, y = -3 },
+    "7",
+) == ("6", "8,-1")
+
+// Check reflection + duplicate edges + CRLF + sparse large IDs on a 3x3 grid.
+// Layout:
+// 100--200--300
+//  |    |    |
+// 400--500--600
+//  |    |    |
+// 700--800--900
+let sparse3 = "100-200,400,200\r\n200-100,300,500\r\n300-200,600\r\n400-100,500,700\r\n500-200,400,600,800,400\r\n600-300,500,900\r\n700-400,800\r\n800-500,700,900\r\n900-600,800\r\n"
+// Transform: (x, y) -> (y - 5, x + 10)
+check airfield_both(
+    sparse3,
+    Anchor { id = "100", x = -5, y = 10 },
+    Anchor { id = "300", x = -5, y = 12 },
+    Anchor { id = "400", x = -4, y = 10 },
+    "900",
+) == ("500", "-3,12")
+
+// Check leading zero normalization on the published example IDs.
+check airfield_part1("007-008\n06-09,8\n01-04,6\n5-7,6,2\n9-2,4\n3-1\n8-3\n") == "6"
+
+// Check default AoC-style contract on a 3x3 grid using IDs 1, 2, 3, and 2026:
+//   1--4--2
+//   |  |  |
+//   3--5--6
+//   |  |  |
+//   7--8--2026
+// Translation: light 1=(0,0)->(47,30), 2=(2,0)->(49,30), 3=(0,1)->(47,31), 2026=(2,2)->(49,32).
+let default_shape = "1-4,3\n4-2,5\n2-6\n3-5,7\n5-6,8\n6-2026\n7-8\n8-2026\n"
+check airfield_both(
+    default_shape,
+    Anchor { id = "1", x = 47, y = 30 },
+    Anchor { id = "2", x = 49, y = 30 },
+    Anchor { id = "3", x = 47, y = 31 },
+    "2026",
+) == ("5", "49,32")
+
+// Check 5x5 grid with arbitrary IDs, 180-degree rotation, and negative coordinates.
+// Grid (x in 0..5, y in 0..5), id = 1000 + y*10 + x:
+//   1000--1001--1002--1003--1004
+//   1010--1011--1012--1013--1014
+//   1020--1021--1022--1023--1024
+//   1030--1031--1032--1033--1034
+//   1040--1041--1042--1043--1044
+// Transform: (x, y) -> (-x + 2, -y - 10)
+let grid5 = "1000-1001,1010\n1001-1002,1011\n1002-1003,1012\n1003-1004,1013\n1004-1014\n1010-1011,1020\n1011-1012,1021\n1012-1013,1022\n1013-1014,1023\n1014-1024\n1020-1021,1030\n1021-1022,1031\n1022-1023,1032\n1023-1024,1033\n1024-1034\n1030-1031,1040\n1031-1032,1041\n1032-1033,1042\n1033-1034,1043\n1034-1044\n1040-1041\n1041-1042\n1042-1043\n1043-1044\n"
+check airfield_both(
+    grid5,
+    Anchor { id = "1000", x = 2, y = -10 },
+    Anchor { id = "1004", x = -2, y = -10 },
+    Anchor { id = "1031", x = 1, y = -13 },
+    "1043",
+) == ("1022", "-1,-14")

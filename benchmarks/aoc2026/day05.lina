@@ -1,0 +1,172 @@
+enum Op {
+    Append(int, int),
+    Mul(int),
+    Div(int),
+    ReplaceDigit(int, int),
+    ReplaceText(str, str),
+    Octal,
+    Backspace,
+}
+
+fn is_digits(s: str) -> bool {
+    if s.len() == 0 { return false; }
+    for ch in s.chars() {
+        let ok = match ch {
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => true,
+            _ => false,
+        };
+        if !ok { return false; }
+    }
+    true
+}
+
+fn pow10(n: int) -> int {
+    let out = 1;
+    for _ in 0..n { out *= 10; }
+    out
+}
+
+fn parse_uint(s: str) -> int {
+    if !is_digits(s) { panic(f"Expected digits, got: {s}"); }
+    s.to_int()!
+}
+
+fn parse_button(token: str) -> Op {
+    if token.len() < 3 or !token.starts_with("[") or !token.ends_with("]") {
+        panic(f"Invalid button token: {token}");
+    }
+    let body = token.slice(1, token.len() - 1);
+    if body == "oct" {
+        Op::Octal
+    } else if body == "bksp" {
+        Op::Backspace
+    } else if body.starts_with("*") {
+        let factor = parse_uint(body.slice(1, body.len()));
+        Op::Mul(factor)
+    } else if body.starts_with("/") {
+        let divisor = parse_uint(body.slice(1, body.len()));
+        if divisor == 0 { panic("Division by zero button"); }
+        Op::Div(divisor)
+    } else if body.contains("->") {
+        let parts = body.split("->");
+        if parts.len() != 2 or !is_digits(parts[0]) or !is_digits(parts[1]) {
+            panic(f"Invalid replace button: {token}");
+        }
+        let from_s = parts[0];
+        let to_s = parts[1];
+        if from_s.len() == 1 and to_s.len() == 1 {
+            Op::ReplaceDigit(from_s.to_int()!, to_s.to_int()!)
+        } else {
+            Op::ReplaceText(from_s, to_s)
+        }
+    } else {
+        let add = parse_uint(body);
+        Op::Append(pow10(body.len()), add)
+    }
+}
+
+fn parse_buttons(input: str) -> [Op] {
+    let ops: [Op] = [];
+    for raw_line in input.split("\n") {
+        for raw_tok in raw_line.trim().split(" ") {
+            let tok = raw_tok.trim();
+            if tok.len() == 0 { continue; }
+            for sub in tok.split("\t") {
+                let s = sub.trim();
+                if s.len() > 0 { ops.push(parse_button(s)); }
+            }
+        }
+    }
+    ops
+}
+
+fn replace_digit(v: int, from: int, to: int) -> int {
+    if v == 0 {
+        return if from == 0 { to } else { 0 };
+    }
+    let out = 0;
+    let place = 1;
+    let cur = v;
+    while cur > 0 {
+        let d = cur mod 10;
+        if d == from { d = to; }
+        out += d * place;
+        place *= 10;
+        cur = (cur / 10).to_int();
+    }
+    out
+}
+
+fn to_octal_digits(v: int) -> int {
+    let out = 0;
+    let place = 1;
+    let cur = v;
+    while cur > 0 {
+        out += (cur mod 8) * place;
+        place *= 10;
+        cur = (cur / 8).to_int();
+    }
+    out
+}
+
+fn apply_op(v: int, op: Op) -> int {
+    match op {
+        Op::Append(mul, add) => if v == 0 { add } else { v * mul + add },
+        Op::Mul(factor) => v * factor,
+        Op::Div(divisor) => (v / divisor).to_int(),
+        Op::ReplaceDigit(from, to) => replace_digit(v, from, to),
+        Op::ReplaceText(from, to) => f"{v}".replace(from, to).to_int()!,
+        Op::Octal => to_octal_digits(v),
+        Op::Backspace => (v / 10).to_int(),
+    }
+}
+
+pub fn microwave(input: str) -> (int, int) {
+    let ops = parse_buttons(input);
+
+    // Part 1: distinct values reachable in at most 3 presses, unbounded display.
+    let seen1: {bool} = dict::new();
+    seen1["0"] = true;
+    let frontier1: [int] = [0];
+    let sum1 = 0;
+    for _ in 0..3 {
+        let next: [int] = [];
+        for v in frontier1 {
+            for op in ops {
+                let nv = apply_op(v, op);
+                let key = f"{nv}";
+                if seen1[key] == null {
+                    seen1[key] = true;
+                    sum1 += nv;
+                    next.push(nv);
+                }
+            }
+        }
+        frontier1 = next;
+    }
+
+    // Part 2: unbounded presses, every intermediate display stays in 0..=9999.
+    let limit = 10000;
+    let seen2 = for _ in 0..limit collect false;
+    seen2[0] = true;
+    let frontier2: [int] = [0];
+    let sum2 = 0;
+    let count2 = 1;
+    while frontier2.len() > 0 and count2 < limit {
+        let next: [int] = [];
+        for v in frontier2 {
+            for op in ops {
+                let nv = apply_op(v, op);
+                if nv >= 0 and nv < limit and !seen2[nv] {
+                    seen2[nv] = true;
+                    sum2 += nv;
+                    count2 += 1;
+                    next.push(nv);
+                }
+            }
+        }
+        frontier2 = next;
+    }
+
+    (sum1, sum2)
+}

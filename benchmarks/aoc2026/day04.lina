@@ -1,0 +1,79 @@
+fn color_code(ch: str) -> int {
+    match ch {
+        "?" => 0,
+        "r" => 1,
+        "o" => 2,
+        "y" => 3,
+        "g" => 4,
+        "b" => 5,
+        "v" => 6,
+        _ => panic(f"Unknown barcode color: {ch}"),
+    }
+}
+
+fn parse_barcode(line: str) -> [int] {
+    let out: [int] = [];
+    for ch in line.chars() {
+        out.push(color_code(ch));
+    }
+    out
+}
+
+fn shortest_period(codes: [int]) -> int {
+    let n = codes.len();
+    if n == 0 { panic("Empty barcode"); }
+    let known_pos: [int] = [];
+    let known_col: [int] = [];
+    let first_col = 0;
+    let all_same = true;
+    for i in 0..n {
+        let c = codes[i];
+        if c != 0 {
+            if first_col == 0 {
+                first_col = c;
+            } else if c != first_col {
+                all_same = false;
+            }
+            known_pos.push(i);
+            known_col.push(c);
+        }
+    }
+    if all_same { return 1; }
+    let m = known_pos.len();
+    let seen_stamp = for _ in 0..n collect 0;
+    let seen_col = for _ in 0..n collect 0;
+    for p in 1..n {
+        let ok = true;
+        for k in 0..m {
+            let slot = known_pos[k] mod p;
+            let c = known_col[k];
+            if seen_stamp[slot] != p {
+                seen_stamp[slot] = p;
+                seen_col[slot] = c;
+            } else if seen_col[slot] != c {
+                ok = false;
+                break;
+            }
+        }
+        if ok { return p; }
+    }
+    n
+}
+
+pub fn barcodes(input: str) -> (int, int) {
+    let total = 0;
+    let joined: [int] = [];
+    let lines = 0;
+    for raw in input.split("\n") {
+        let line = raw.trim();
+        if line.len() == 0 { continue; }
+        let row = parse_barcode(line);
+        total += shortest_period(row);
+        for c in row {
+            joined.push(c);
+        }
+        lines += 1;
+    }
+    if lines == 0 { panic("Empty barcode input"); }
+    (total, shortest_period(joined))
+}

@@ -1,0 +1,5 @@
+use std::sys;
+use "./day05.lina";
+let (first, second) = microwave(sys::stdin()!);
+print(first);
+print(second);

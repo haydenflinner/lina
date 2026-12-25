@@ -1,0 +1,263 @@
+pub struct Anchor { id: str, x: int, y: int }
+
+struct Grid {
+    ids: [str],
+    index: {int},
+    side: int,
+    xs: [int],
+    ys: [int],
+}
+
+fn norm_id(raw: str) -> str {
+    let s = raw.trim();
+    if s.len() == 0 { panic("Empty light ID"); }
+    let i = 0;
+    let chars = s.chars();
+    for ch in chars {
+        let ok = match ch {
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => true,
+            _ => false,
+        };
+        if !ok { panic(f"Invalid light ID: {s}"); }
+    }
+    while i + 1 < s.len() and s.slice(i, i + 1) == "0" {
+        i += 1;
+    }
+    s.slice(i, s.len())
+}
+
+fn add_neighbor(adj: [[int]], u: int, v: int) -> [[int]] {
+    let nbs = adj[u];
+    let deg = nbs.len();
+    if (deg >= 1 and nbs[0] == v)
+        or (deg >= 2 and nbs[1] == v)
+        or (deg >= 3 and nbs[2] == v)
+        or (deg >= 4 and nbs[3] == v) {
+        return adj;
+    }
+    if deg >= 4 { panic("Light has more than 4 neighbors"); }
+    nbs.push(v);
+    adj
+}
+
+fn isqrt_exact(n: int) -> int {
+    if n <= 0 { panic("Empty light graph"); }
+    let lo = 1;
+    let hi = n;
+    while lo <= hi {
+        let mid = lo + ((hi - lo) / 2).to_int();
+        let sq = mid * mid;
+        if sq == n { return mid; }
+        if sq < n { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    panic(f"Light count {n} is not a square")
+}
+
+fn bfs_distances(adj: [[int]], start: int) -> [int] {
+    let n = adj.len();
+    let visited = for _ in 0..n collect false;
+    let dist = for _ in 0..n collect 0;
+    let queue: [int] = [start];
+    visited[start] = true;
+    let head = 0;
+    while head < queue.len() {
+        let u = queue[head];
+        head += 1;
+        let next_d = dist[u] + 1;
+        for v in adj[u] {
+            if !visited[v] {
+                visited[v] = true;
+                dist[v] = next_d;
+                queue.push(v);
+            }
+        }
+    }
+    for ok in visited {
+        if !ok { panic("Disconnected airfield graph"); }
+    }
+    dist
+}
+
+fn intern_id(ids: [str], index: {int}, adj: [[int]], raw: str) -> int {
+    let key = norm_id(raw);
+    let found = index[key];
+    if found != null { return found; }
+    let id = ids.len();
+    ids.push(key);
+    index[key] = id;
+    adj.push([]);
+    id
+}
+
+fn parse_grid(input: str) -> Grid {
+    let ids: [str] = [];
+    let index: {int} = dict::new();
+    let adj: [[int]] = [];
+
+    for raw_line in input.split("\n") {
+        let line = raw_line.trim();
+        if line.len() == 0 { continue; }
+        let parts = line.split("-");
+        if parts.len() != 2 { panic(f"Invalid wiring line: {line}"); }
+        let u = intern_id(ids, index, adj, parts[0]);
+        let rhs = parts[1].trim();
+        if rhs.len() == 0 { continue; }
+        for raw_nb in rhs.split(",") {
+            let v = intern_id(ids, index, adj, raw_nb);
+            if u == v { panic(f"Self-loop on light {ids[u]}"); }
+            adj = add_neighbor(adj, u, v);
+            adj = add_neighbor(adj, v, u);
+        }
+    }
+
+    let n = ids.len();
+    let side = isqrt_exact(n);
+    if side == 1 {
+        return Grid { ids, index, side = 1, xs = [0], ys = [0] };
+    }
+
+    let corners: [int] = [];
+    let edge_count = 0;
+    let inner_count = 0;
+    for u in 0..n {
+        let deg = adj[u].len();
+        if deg == 2 {
+            corners.push(u);
+        } else if deg == 3 {
+            edge_count += 1;
+        } else if deg == 4 {
+            inner_count += 1;
+        } else {
+            panic(f"Invalid light degree {deg} for light {ids[u]}");
+        }
+    }
+    let expected_edges = 4 * (side - 2);
+    let expected_inner = (side - 2) * (side - 2);
+    if corners.len() != 4 or edge_count != expected_edges or inner_count != expected_inner {
+        panic("Wiring does not match a square grid");
+    }
+
+    let c0 = corners[0];
+    let d0 = bfs_distances(adj, c0);
+    let s1 = side - 1;
+    let adjacent_corners: [int] = [];
+    for c in corners {
+        if c != c0 and d0[c] == s1 {
+            adjacent_corners.push(c);
+        }
+    }
+    if adjacent_corners.len() != 2 {
+        panic("Expected two corners adjacent to starting corner");
+    }
+    let c1 = adjacent_corners[0];
+    let d1 = bfs_distances(adj, c1);
+
+    let xs = for _ in 0..n collect 0;
+    let ys = for _ in 0..n collect 0;
+    let occupied = for _ in 0..n collect false;
+    for u in 0..n {
+        let sum_xy = d0[u] + d1[u] - s1;
+        let diff_xy = d0[u] - d1[u] + s1;
+        if sum_xy < 0 or diff_xy < 0 or sum_xy mod 2 != 0 or diff_xy mod 2 != 0 {
+            panic("Non-grid distance relation");
+        }
+        let x = (diff_xy / 2).to_int();
+        let y = (sum_xy / 2).to_int();
+        if x >= side or y >= side {
+            panic("Coordinate out of grid bounds");
+        }
+        let cell = y * side + x;
+        if occupied[cell] { panic("Duplicate grid coordinate"); }
+        occupied[cell] = true;
+        xs[u] = x;
+        ys[u] = y;
+    }
+
+    Grid { ids, index, side, xs, ys }
+}
+
+fn center_id(grid: Grid) -> str {
+    if grid.side mod 2 == 0 {
+        panic("Even-sized grid has no unique center");
+    }
+    let half = ((grid.side - 1) / 2).to_int();
+    for u in 0..grid.ids.len() {
+        if grid.xs[u] == half and grid.ys[u] == half {
+            return grid.ids[u];
+        }
+    }
+    panic("Center light not found")
+}
+
+fn apply_sym(sym: int, x: int, y: int) -> (int, int) {
+    match sym {
+        0 => (x, y),
+        1 => (x, -y),
+        2 => (-x, y),
+        3 => (-x, -y),
+        4 => (y, x),
+        5 => (y, -x),
+        6 => (-y, x),
+        _ => (-y, -x),
+    }
+}
+
+fn lookup_node(grid: Grid, raw_id: str) -> int {
+    let key = norm_id(raw_id);
+    let idx = grid.index[key];
+    if idx == null { panic(f"Light ID not found in grid: {key}"); }
+    idx
+}
+
+fn locate_in_grid(grid: Grid, a1: Anchor, a2: Anchor, a3: Anchor, target: str) -> (int, int) {
+    let u1 = lookup_node(grid, a1.id);
+    let u2 = lookup_node(grid, a2.id);
+    let u3 = lookup_node(grid, a3.id);
+    let ut = lookup_node(grid, target);
+    let lx1 = grid.xs[u1];
+    let ly1 = grid.ys[u1];
+    let lx2 = grid.xs[u2];
+    let ly2 = grid.ys[u2];
+    let lx3 = grid.xs[u3];
+    let ly3 = grid.ys[u3];
+    let lxt = grid.xs[ut];
+    let lyt = grid.ys[ut];
+
+    let matches = 0;
+    let out_x = 0;
+    let out_y = 0;
+    for sym in 0..8 {
+        let (t1x, t1y) = apply_sym(sym, lx1, ly1);
+        let sx = a1.x - t1x;
+        let sy = a1.y - t1y;
+        let (t2x, t2y) = apply_sym(sym, lx2, ly2);
+        let (t3x, t3y) = apply_sym(sym, lx3, ly3);
+        if t2x + sx == a2.x and t2y + sy == a2.y and t3x + sx == a3.x and t3y + sy == a3.y {
+            let (ttx, tty) = apply_sym(sym, lxt, lyt);
+            out_x = ttx + sx;
+            out_y = tty + sy;
+            matches += 1;
+        }
+    }
+    if matches == 0 { panic("Anchors do not match any grid orientation"); }
+    if matches > 1 { panic("Ambiguous anchors match multiple orientations"); }
+    (out_x, out_y)
+}
+
+pub fn airfield_part1(input: str) -> str {
+    center_id(parse_grid(input))
+}
+
+pub fn airfield_both(input: str, a1: Anchor, a2: Anchor, a3: Anchor, target: str) -> (str, str) {
+    let grid = parse_grid(input);
+    let first = center_id(grid);
+    let (tx, ty) = locate_in_grid(grid, a1, a2, a3, target);
+    (first, f"{tx},{ty}")
+}
+
+pub fn airfield(input: str) -> (str, str) {
+    let a1 = Anchor { id = "1", x = 47, y = 30 };
+    let a2 = Anchor { id = "2", x = 29, y = 59 };
+    let a3 = Anchor { id = "3", x = 56, y = 35 };
+    airfield_both(input, a1, a2, a3, "2026")
+}

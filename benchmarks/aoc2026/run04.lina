@@ -1,0 +1,5 @@
+use std::sys;
+use "./day04.lina";
+let (first, second) = barcodes(sys::stdin()!);
+print(first);
+print(second);
