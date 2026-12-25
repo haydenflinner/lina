@@ -2584,6 +2584,12 @@ pub mod jit {
                 }
                 Val::Closure(c) => {
                     let d = Gc::as_ref(c.0);
+                    if d.generator.is_some() {
+                        *out = Err(RtErr::Custom(
+                            "call_target cannot resolve a generator closure".into(),
+                        ));
+                        return 1;
+                    }
                     *body = d.function.index() as u32;
                     *caps = d.captures.as_ptr();
                     *ncaps = d.captures.len();
@@ -2756,7 +2762,11 @@ pub mod jit {
             let t = &mut *e.thread;
             // SAFETY: `tbl` is the dispatch entry's installed-body word table,
             // indexed by body; `install_bc` pads it to every BodyId.
-            let entry = *tbl.add(body as usize);
+            let entry = if tbl.is_null() {
+                0
+            } else {
+                *tbl.add(body as usize)
+            };
             if t.frames.len() >= JIT_INLINE_CALL_DEPTH || entry == 0 {
                 let caller_base = t.frames.last().unwrap().base;
                 let mut args = SmallVec::<[Val; 8]>::new();
@@ -2804,6 +2814,22 @@ pub mod jit {
                 }
                 Val::Closure(c) => {
                     let d = Gc::as_ref(c.0);
+                    if d.generator.is_some() {
+                        // A suspended generator owns a separate register stack
+                        // and must resume through `run_dispatch`'s interpreted
+                        // generator arm, never via `enter_run`.
+                        let mut args = SmallVec::<[Val; 8]>::new();
+                        for i in 0..nargs {
+                            args.push(*regs.add(*args_idx.add(i) as usize));
+                        }
+                        *e.out = Ok(Flow::Call {
+                            target: CallTarget::Closure(c),
+                            dst: Reg::from(dst),
+                            args,
+                        });
+                        flow_probe(FLOW_PROBE_CALL);
+                        return BODYRET_MEMORY;
+                    }
                     (d.function, d.captures.as_slice())
                 }
                 other => {
@@ -2813,7 +2839,11 @@ pub mod jit {
             };
             // SAFETY: `tbl` is the dispatch entry's installed-body word table,
             // indexed by body; `install_bc` pads it to every BodyId.
-            let entry = *tbl.add(body.index());
+            let entry = if tbl.is_null() {
+                0
+            } else {
+                *tbl.add(body.index())
+            };
             // a zero entry (a callee with no installed compiled body)
             // takes the same driver path as the depth cap — see `call_body`
             if t.frames.len() >= JIT_INLINE_CALL_DEPTH || entry == 0 {

@@ -149,9 +149,20 @@ fn mixed_parity() {
 #[test]
 fn subscripts_parity() {
     let source = include_str!("../../fixtures/subscripts.lina");
+    let (program, _) =
+        Vm::compile_parts(&[("main", source)], natives::install).expect("fixture compiles");
     let j = jit_bodies(source);
-    assert!(j.bodies().iter().all(|b| b.is_some()));
-    let (v, k, e) = run(source, Some(j.bodies()));
+    let bodies = j.bodies();
+    assert_eq!(bodies.len(), program.chunks.len());
+    for (id, chunk) in program.chunks.iter() {
+        assert_eq!(
+            bodies[id.index()].is_some(),
+            !vm::is_generator_chunk(chunk),
+            "unexpected jit slot state for body {}",
+            id.index()
+        );
+    }
+    let (v, k, e) = run(source, Some(bodies));
     assert!(e.is_none(), "jit subscripts run errored: {e:?}");
     assert_eq!(run(source, None), (v, k, e));
 }

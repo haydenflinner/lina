@@ -201,3 +201,69 @@ Only the grid showed a lower interpreter median in both passes. Load
 varied substantially. Recheck on an idle host before attributing small
 differences to a change. These measurements do not establish a general
 speed advantage over CPython.
+
+== Selective JIT tiering with standard ECS, 2026-12-25
+
+Generator safety is now selective per chunk instead of disabling tiering
+and `install_bc` globally. Generator body chunks (`__generator_type` in
+`chunk.locals`) are marked `SlotState::Inert`, listed in
+`Report::inert_bodies`, masked to zero in `install_bc`, skipped by
+`jit::compile`, and refused by `compile_batch_owned`. At runtime,
+`bc::jit::call_dyn` bounces closures with `generator.is_some()` back to
+`run_dispatch`'s interpreted generator path, `bc::jit::call_target` and
+`Vm::call_value_then` reject direct generator calls explicitly, and
+`run_dispatch_inner` filters `bc` to `None` on non-root (generator)
+threads.
+
+```text
+python3 -B verify_tier.py ../../target/release/lina-tier-runner
+```
+
+All five checks in `verify_tier.py` pass with `failed=0` and
+`native_ops > 0`, including standard ECS loaded (`inert=false`,
+`inert_bodies=[b678]`), `--without-ecs` (`inert_bodies=[]`), a user
+generator under standard ECS (`inert_bodies=[b660,b680]`) and without
+ECS (`inert_bodies=[b573]`), and a hot caller iterating a user generator
+with standard ECS loaded (`native_ops=382601`, `inert_bodies=[b660,b681]`).
+Real `std::ecs` `Column::live` / `inout` sweeps also match `--mode off`
+bit-for-bit with `b681` kept inert and `sweep` running natively
+(`native_ops=38189`).
+
+The file `m3-max-tier-ecs.jsonl` records raw samples from running
+`lina-tier-runner --mode sync --report` **with standard ECS loaded (no
+`--without-ecs`)** against the read-only baseline interpreter
+(`aoc-2026/target/release/lina`, sha256 `371b449b...`) and CPython
+3.15.2 on the same `measure.large` inputs under the shared advisory lock
+`/tmp/lina-658-660-timing.lock` and `build-lock`. Release flags were
+`cargo -j3 --offline --locked --release --no-default-features` with
+`CARGO_PROFILE_RELEASE_LTO=false` and `CARGO_PROFILE_RELEASE_DEBUG=0`.
+Host load averages ranged from 60.9 to 72.2 on 14 logical CPUs.
+
+Per-day `tier-report` results (standard ECS loaded):
+
+```data
+tier_ecs_reports
+day,hot_body,compile_ms,native_ops,interpreted_ops,inert_bodies
+1,shed,28.750,2219447,17610,[b678]
+2,waypoints,36.158,9103477,17710,[b678]
+3,forest,20.583,14282967,17490,[b678]
+```
+
+Median wall milliseconds, ready window (`ms/solve`, repeats 20/30/8, 6
+measured rounds after 1 warmup) vs isolated single-solve launch window
+(5 measured rounds after 1 warmup):
+
+```data
+tier_ecs_comparison
+case,ready_interp,ready_jit_ecs,ready_python,launch_interp,launch_jit_ecs,launch_python
+Trivial,-,-,-,394.15,418.30,36.59
+IDs,4.97,7.01,1.42,339.64,388.70,32.30
+Waypoints,3.11,1.22,0.87,548.63,573.60,48.12
+Grid,45.93,40.70,10.42,243.19,263.02,27.94
+```
+
+Limitations: synchronous tier compilation occurs inside the timed ready
+and launch windows (20.6–36.2 ms per hot body), background host load was
+high (60.9–72.2), and startup/check cost (~240–570 ms) still dominates
+single-solve launch latency relative to CPython. Earlier `.jsonl` files
+are preserved unchanged.

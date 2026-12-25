@@ -53,7 +53,8 @@ pub struct Jit {
 }
 
 impl Jit {
-    /// The `install_bc` table — one `BodyFn` per `BodyId`, all `Some`.
+    /// The `install_bc` table — one `BodyFn` per `BodyId` (`None` for
+    /// generator chunks, which remain interpreted).
     pub fn bodies(&self) -> Vec<Option<BodyFn>> {
         self.bodies.clone()
     }
@@ -396,17 +397,25 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
     let (mut module, body_sig, helper_ids) = module_with_helpers("speed")?;
 
     // Body decls — anonymous (called by FuncId/pointer, never by name).
+    // Generator chunks remain interpreted so they never enter a native body.
     let nbodies = program.chunks.len();
-    let body_ids: Vec<FuncId> = (0..nbodies)
-        .map(|_| module.declare_anonymous_function(&body_sig))
+    let body_ids: Vec<Option<FuncId>> = (0..nbodies)
+        .map(|i| {
+            let chunk = &program.chunks[BodyId::from(i as u32)];
+            if vm::is_generator_chunk(chunk) {
+                Ok(None)
+            } else {
+                module.declare_anonymous_function(&body_sig).map(Some)
+            }
+        })
         .collect::<Result<_, _>>()?;
 
-    // every body is in this module, so every `CallDirect` target may use
-    // the direct-call fast path
+    // every compiled body is in this module, so every `CallDirect` target may
+    // use the direct-call fast path
     let direct: HashMap<u32, FuncId> = body_ids
         .iter()
         .enumerate()
-        .map(|(i, id)| (i as u32, *id))
+        .filter_map(|(i, id)| id.map(|id| (i as u32, id)))
         .collect();
 
     let mut fbc = cranelift_frontend::FunctionBuilderContext::new();
@@ -414,7 +423,10 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
     // Probed layouts (`Val` tag/payload, `ThreadState`/`Frame`/`Decoder`
     // fields, `Vec` header order) — emitted code reads/writes these inline.
     let lyt = jit::layout();
-    for body in 0..nbodies {
+    for (body, id) in body_ids.iter().enumerate() {
+        let Some(own_id) = id else {
+            continue;
+        };
         // emit_body defines the function itself (so it can map verifier
         // errors to the offending chunk's CLIF).
         emit::emit_body(
@@ -424,7 +436,7 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
             body,
             &body_sig,
             &helper_ids,
-            body_ids[body],
+            *own_id,
             &direct,
             &lyt,
             &mut fbc,
@@ -438,6 +450,9 @@ pub fn compile(program: &Program) -> Result<Jit, Error> {
     let bodies = body_ids
         .iter()
         .map(|id| {
+            let Some(id) = id else {
+                return None;
+            };
             let p = module.get_finalized_function(*id);
             debug_assert!(!p.is_null());
             // SAFETY: the emitted function implements exactly the extern "C"
@@ -713,6 +728,14 @@ fn compile_batch_owned(
         return Err(Error(
             "compile_batch_owned requires at least one body".into(),
         ));
+    }
+    for body in bodies {
+        if vm::is_generator_chunk(&chunks[*body]) {
+            return Err(Error(format!(
+                "body {} is a generator and cannot be compiled",
+                body.index()
+            )));
+        }
     }
     let phase0 = std::time::Instant::now();
     let (mut module, body_sig, helper_ids) = module_with_helpers(&knobs.opt_level)?;
