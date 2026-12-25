@@ -75,8 +75,14 @@ fn print_report(vm: &Vm) {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let inert_bodies = report
+        .inert_bodies
+        .iter()
+        .map(|b| format!("b{}", b.index()))
+        .collect::<Vec<_>>()
+        .join(",");
     eprintln!(
-        "tier-report compiled={} failed={} requests={} inflight={} compile_ms={:.3} interpreted_ops={} native_ops={} total_ops={} bodies=[{}] failures={:?} inert={}",
+        "tier-report compiled={} failed={} requests={} inflight={} compile_ms={:.3} interpreted_ops={} native_ops={} total_ops={} bodies=[{}] failures={:?} inert={} inert_bodies=[{}]",
         report.compiled.len(),
         report.failed.len(),
         report.requests,
@@ -88,6 +94,7 @@ fn print_report(vm: &Vm) {
         bodies,
         report.failed,
         report.inert,
+        inert_bodies,
     );
 }
 

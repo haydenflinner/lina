@@ -802,7 +802,7 @@ impl Rng {
 /// host code installs `&mut T` borrows into during mimas execution.
 #[derive(Default)]
 pub struct Fixtures {
-    cells: RefCell<HashMap<TypeId, Box<dyn Any>>>,
+    cells: RefCell<rustc_hash::FxHashMap<TypeId, Box<dyn Any>>>,
 }
 
 // SAFETY: Fixtures holds only `'static` heap-boxed values, none containing Gc handles.
@@ -811,15 +811,28 @@ unsafe impl<'gc> gc_arena::Collect<'gc> for Fixtures {
 }
 
 impl Fixtures {
+    #[inline]
     pub fn get<T: Fixture>(&self) -> &T {
         let tid = TypeId::of::<T>();
-        let ptr: *const T = {
-            let mut cells = self.cells.borrow_mut();
-            let entry = cells.entry(tid).or_insert_with(|| Box::new(T::default()));
-            entry
+        if let Some(entry) = self.cells.borrow().get(&tid) {
+            let ptr = entry
                 .downcast_ref::<T>()
-                .expect("fixture type mismatch (TypeId collision?)") as *const T
-        };
+                .expect("fixture type mismatch (TypeId collision?)") as *const T;
+            // SAFETY: entries are never removed; Box's heap address is stable for the
+            // lifetime of self. The returned reference is tied to &self via inference.
+            return unsafe { &*ptr };
+        }
+        self.get_or_insert::<T>(tid)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_or_insert<T: Fixture>(&self, tid: TypeId) -> &T {
+        let mut cells = self.cells.borrow_mut();
+        let entry = cells.entry(tid).or_insert_with(|| Box::new(T::default()));
+        let ptr = entry
+            .downcast_ref::<T>()
+            .expect("fixture type mismatch (TypeId collision?)") as *const T;
         // SAFETY: entries are never removed; Box's heap address is stable for the
         // lifetime of self. The returned reference is tied to &self via inference.
         unsafe { &*ptr }

@@ -83,6 +83,12 @@ fn insert<'gc>(
     key: anon::K<'gc>,
     val: anon::T<'gc>,
 ) -> Result<Option<anon::T<'gc>>, RtErr> {
+    if matches!(
+        key.0,
+        Val::Str(_) | Val::Int(_) | Val::Bool(_) | Val::Dec(_) | Val::Null
+    ) {
+        return Ok(d.insert_key(key.0, val));
+    }
     if let Some(slot) = d.get_key_mut(key.0) {
         return Ok(Some(std::mem::replace(slot, val)));
     }

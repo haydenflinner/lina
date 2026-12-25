@@ -44,9 +44,10 @@
 //! inline compiler, [`Vm::enable_tiering_sink`](crate::Vm::enable_tiering_sink)
 //! for a host compile mechanism). With no compiler installed the counter
 //! pointer is null, so no interpreted op pays hotness work. Programs
-//! containing generators are inert: `install_bc` refuses them (the compiled
-//! dynamic-call cache cannot tell a generator's register stack apart), so
-//! the controller never starts.
+//! containing generators remain selectively safe: generator body chunks are
+//! marked inert and refused by `install_bc`, while non-generator chunks may
+//! still compile and run natively. Dynamic calls bounce generator closures
+//! back to `run_dispatch`'s interpreted generator resume path.
 //!
 //! # Epochs and staleness
 //!
@@ -400,9 +401,13 @@ pub struct CompiledRecord {
 /// tests, benches and the devlog.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
-    /// Generator use made tiering inert for this program. In that state
-    /// the op totals are zero because dispatch deliberately skips counting.
+    /// True when no chunk in this program is eligible for tiering. In that
+    /// state the op totals are zero because dispatch deliberately skips
+    /// counting. Programs containing generators are normally only partially
+    /// inert; their excluded chunks appear in `inert_bodies`.
     pub inert: bool,
+    /// Chunks excluded from tiering (for example generator bodies).
+    pub inert_bodies: Vec<BodyId>,
     /// Chunks compiled so far, in compile order.
     pub compiled: Vec<CompiledRecord>,
     /// Chunks whose compile failed (they stay interpreted; not retried).
@@ -451,9 +456,10 @@ pub(crate) struct Ctl {
     pub(crate) compiled: Vec<CompiledRecord>,
     pub(crate) failed: Vec<(BodyId, String)>,
     pub(crate) compile_time_total: Duration,
-    /// Chunks contain a generator — tiering inert for this program, the
-    /// same refusal `install_bc` makes.
+    /// True when no chunk in this program is eligible for tiering.
     pub(crate) inert: bool,
+    /// Chunks excluded from tiering (for example generator bodies).
+    pub(crate) inert_bodies: Vec<BodyId>,
     /// Program generation for staleness. Incremented by every program load.
     pub(crate) program_epoch: u64,
     /// Immutable compile input for the current program.
@@ -472,6 +478,7 @@ pub(crate) struct Ctl {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotState {
     Cold,
+    Inert,
     Compiling,
     Compiled,
     Failed,
@@ -489,6 +496,7 @@ impl Ctl {
             failed: Vec::new(),
             compile_time_total: Duration::ZERO,
             inert: false,
+            inert_bodies: Vec::new(),
             program_epoch: 0,
             input: None,
             next_request: 1,

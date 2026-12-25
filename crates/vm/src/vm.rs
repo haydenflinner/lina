@@ -18,6 +18,13 @@ use crate::{
 
 const FUEL: usize = 1024;
 
+/// Whether `chunk` is a generator body (`__generator(|__generator_type| ...)`).
+/// Generator bodies own a separate register stack and rely on `run_dispatch`'s
+/// interpreted resume path, so compiled tiers must leave them interpreted.
+pub fn is_generator_chunk(chunk: &Chunk) -> bool {
+    chunk.locals.contains_key("__generator_type")
+}
+
 #[cfg(feature = "op-count")]
 mod op_count {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -385,23 +392,27 @@ impl Vm {
     /// generated code still produces the same `Flow`s, so calls, returns, fuel,
     /// pauses and snapshots ride the usual machinery.
     pub fn install_bc(&mut self, mut bodies: Vec<Option<crate::bc::BodyFn>>) {
-        // A suspended generator owns a separate register stack. Compiled dynamic-call
-        // caches do not yet distinguish it from an ordinary closure.
         // Compiled callees index this table raw from generated code, so it must
         // cover every BodyId even when a host hands in a sparse/shorter vector.
+        // Generator bodies own a separate register stack and rely on
+        // `run_dispatch`'s interpreted resume path, so keep their slots empty
+        // while allowing non-generator bodies in the same program to install.
         bodies.resize(self.chunks.len(), None);
         let words = bodies
             .into_iter()
-            .map(|f| f.map_or(0, |f| f as usize))
+            .enumerate()
+            .map(|(i, f)| {
+                if is_generator_chunk(&self.chunks[BodyId::from(i as u32)]) {
+                    0
+                } else {
+                    f.map_or(0, |f| f as usize)
+                }
+            })
             .collect::<Vec<_>>();
-        self.bc = if self
-            .chunks
-            .iter()
-            .any(|(_, c)| c.locals.contains_key("__generator_type"))
-        {
-            None
-        } else {
+        self.bc = if words.iter().any(|&w| w != 0) {
             Some(words)
+        } else {
+            None
         };
     }
 
@@ -412,8 +423,8 @@ impl Vm {
     /// compiles inline for backward compatibility. Hosts with a real compile
     /// mechanism should use [`Vm::enable_tiering_sink`]. The tier controller
     /// owns the `bc` table from here on: a host must not mix its own
-    /// `install_bc` with tiering on one Vm. Programs containing generators
-    /// are inert, the same refusal `install_bc` makes.
+    /// `install_bc` with tiering on one Vm. Generator body chunks are marked
+    /// inert and never compiled or installed; other chunks remain eligible.
     pub fn enable_tiering(
         &mut self,
         compiler: Box<dyn crate::tier::Compiler>,
@@ -452,6 +463,7 @@ impl Vm {
         let native_ops = native_counts.iter().sum();
         Some(crate::tier::Report {
             inert: ctl.inert,
+            inert_bodies: ctl.inert_bodies.clone(),
             compiled: ctl.compiled.clone(),
             failed: ctl.failed.clone(),
             counts,
@@ -479,8 +491,20 @@ impl Vm {
             self.bc = None;
         }
         let n = self.chunks.len();
+        let mut inert_bodies = Vec::new();
         ctl.table = vec![None; n];
-        ctl.state = vec![crate::tier::SlotState::Cold; n];
+        ctl.state = self
+            .chunks
+            .iter()
+            .map(|(id, c)| {
+                if is_generator_chunk(c) {
+                    inert_bodies.push(id);
+                    crate::tier::SlotState::Inert
+                } else {
+                    crate::tier::SlotState::Cold
+                }
+            })
+            .collect();
         ctl.keepalives.clear();
         ctl.compiled.clear();
         ctl.failed.clear();
@@ -495,10 +519,8 @@ impl Vm {
         ctl.dropped_completions = 0;
         ctl.backpressure_boundaries = 0;
         ctl.armed_at = std::time::Instant::now();
-        ctl.inert = self
-            .chunks
-            .iter()
-            .any(|(_, c)| c.locals.contains_key("__generator_type"));
+        ctl.inert = n > 0 && inert_bodies.len() == n;
+        ctl.inert_bodies = inert_bodies;
         let threshold = ctl.config.threshold;
         let inert = ctl.inert;
         self.arena.mutate(|_, state| {
@@ -576,7 +598,9 @@ impl Vm {
             let remainder = completion.compile_time - share * n;
             for ((ix, result), bid) in completion.results.into_iter().enumerate().zip(bodies) {
                 let body = bid.index();
-                if ctl.state.get(body) != Some(&crate::tier::SlotState::Compiling) {
+                if ctl.state.get(body) != Some(&crate::tier::SlotState::Compiling)
+                    || is_generator_chunk(&self.chunks[bid])
+                {
                     ctl.dropped_completions += 1;
                     continue;
                 }
@@ -676,8 +700,12 @@ impl Vm {
         let mut ready = Vec::new();
         for (ops, body) in pending {
             let bid = BodyId::from(body as u32);
-            let chunk_ops = Self::chunk_op_count(&self.chunks, &self.code.bytes, bid);
             let chunk = &self.chunks[bid];
+            if is_generator_chunk(chunk) {
+                ctl.state[body] = crate::tier::SlotState::Inert;
+                continue;
+            }
+            let chunk_ops = Self::chunk_op_count(&self.chunks, &self.code.bytes, bid);
             let mut refuse = Vec::new();
             if let Some(max) = ctl.config.admission.max_chunk_ops {
                 if chunk_ops > max {
@@ -2129,6 +2157,7 @@ fn run_dispatch_inner<'gc>(
     mut fuel: usize,
     stop_depth: usize,
 ) -> Result<bool, Error> {
+    let bc = bc.filter(|_| Gc::ptr_eq(ctx.thread(), ctx.state().thread));
     let (mut regs_ptr, mut regs_len) = window(thread, chunks);
     let trace = ctx.state().fixtures.get::<crate::fixtures::Trace>();
     // The compiled-body dispatch bundle is constant for this whole dispatch
@@ -4655,10 +4684,17 @@ impl Vm {
             }
             let (body, captures) = match ctx.fetch(f) {
                 Val::Fn(body) => (body, &[] as &[_]),
-                Val::Closure(closure) => (
-                    closure.0.function,
-                    Gc::as_ref(closure.0).captures.as_slice(),
-                ),
+                Val::Closure(closure) => {
+                    if closure.0.generator.is_some() {
+                        return Err(miette::miette!(
+                            "the host cannot call a generator closure directly"
+                        ));
+                    }
+                    (
+                        closure.0.function,
+                        Gc::as_ref(closure.0).captures.as_slice(),
+                    )
+                }
                 other => {
                     return Err(miette::miette!(
                         "the host called `{}`, which isn't a function",

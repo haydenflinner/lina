@@ -694,10 +694,11 @@ fn cpu_profile_detected() {
     assert!(cpu.features.iter().any(|f| f == "neon"), "{cpu:?}");
 }
 
-/// Generators make tiering inert for the whole program — the same
-/// refusal `install_bc` makes, because the compiled dynamic-call cache
-/// cannot tell a generator's register stack apart. Nothing compiles,
-/// nothing counts, the result is still correct.
+/// Generators stay interpreted while non-generator chunks remain eligible
+/// for selective tiering and `install_bc`: generator bodies are recorded in
+/// `inert_bodies`, never compiled, and never reported as failures. Dynamic
+/// calls bounce generator closures back to `run_dispatch`'s interpreted path,
+/// so results remain bit-identical to the interpreter.
 #[test]
 fn tier_inert_with_generators() {
     let source = include_str!("../../fixtures/subscripts.lina");
@@ -710,19 +711,328 @@ fn tier_inert_with_generators() {
     assert_eq!(*vm.fixture::<natives::Kept>().0.borrow(), want_kept);
     let report = vm.tier_report().unwrap();
     assert!(
-        report.compiled.is_empty() && report.failed.is_empty(),
-        "generator program must stay fully interpreted: {:?}",
-        report.compiled
+        !report.inert,
+        "non-generator chunks remain eligible for selective tiering"
     );
     assert!(
-        report.inert,
-        "generator program must report tiering as inert"
+        !report.inert_bodies.is_empty(),
+        "expected generator bodies in inert_bodies"
     );
+    assert!(report.failed.is_empty(), "failures: {:?}", report.failed);
+    for body in &report.inert_bodies {
+        assert!(
+            vm::is_generator_chunk(&program.chunks[*body]),
+            "inert body {} is not a generator chunk",
+            body.index()
+        );
+        assert!(
+            report.compiled.iter().all(|r| r.body != *body),
+            "generator body {} must never compile",
+            body.index()
+        );
+    }
     assert!(
-        report.counts.is_empty() && report.native_counts.is_empty(),
-        "inert tiering must not even count — the dispatch loop pays one branch"
+        report.compiled.iter().all(|r| !report.inert_bodies.contains(&r.body)),
+        "compiled body overlaps inert_bodies"
     );
-    assert_eq!(report.total_ops, 0, "an inert program has no counted work");
+}
+
+#[test]
+fn tier_selective_with_generator_hot_caller() {
+    let source = "
+subscript upto(n: int) -> int {
+    let c = 0;
+    while c < n {
+        yield c;
+        c += 1;
+    }
+}
+fn burn(n: int) -> int {
+    let total = 0;
+    for i in 0..n { total += i; }
+    total
+}
+fn interleave(n: int) -> int {
+    let a = upto(n);
+    let b = upto(n);
+    let s = 0;
+    let i = 0;
+    while i < n {
+        let x = a();
+        let y = b();
+        if x != null { s += x!; }
+        if y != null { s += y! * 2; }
+        i += 1;
+    }
+    s
+}
+let TEST_VALUE = burn(50000) + interleave(30);
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+
+    let mut vm = tiered_vm(&program, &sources, 64);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(!report.inert);
+    assert!(!report.inert_bodies.is_empty());
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(
+        report.native_ops > 10_000,
+        "expected hot non-generator work to execute natively, got {}",
+        report.native_ops
+    );
+    for r in &report.compiled {
+        assert!(!report.inert_bodies.contains(&r.body));
+    }
+}
+
+#[test]
+fn tier_generator_indirect_call_and_wrong_arity() {
+    let source = "
+subscript pair() -> int {
+    yield 10;
+    yield 20;
+}
+fn call_dyn(f: () -> int?) -> int? {
+    f()
+}
+fn drive(n: int) -> int {
+    let s = 0;
+    for i in 0..n {
+        let g = pair();
+        let a = call_dyn(g);
+        if a != null { s += a!; }
+        let b = call_dyn(g);
+        if b != null { s += b!; }
+        let c = call_dyn(g);
+        if c != null { s += c!; }
+    }
+    s
+}
+let TEST_VALUE = drive(2000);
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+    let mut vm = tiered_vm(&program, &sources, 64);
+    assert!(vm.run().is_ok());
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(!report.inert_bodies.is_empty());
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(report.native_ops > 1000, "native_ops={}", report.native_ops);
+
+    let reenter = "
+struct Hold { f: (() -> int?)? }
+let h = Hold { f = null };
+subscript reenter() -> int {
+    let g = h.f!;
+    let x = g();
+    yield x ?? 1;
+}
+fn run_hot(n: int) -> int {
+    let s = 0;
+    for i in 0..n { s += i; }
+    s
+}
+let warm = run_hot(2000);
+let g = reenter();
+h.f = g;
+let TEST_VALUE = g();
+";
+    let (bad_prog, bad_src) = parts(reenter);
+    let mut plain = Vm::new();
+    plain.load_prebuilt(bad_prog.clone(), bad_src.clone(), natives::install);
+    let want_err = plain.run().unwrap_err().to_string();
+    assert!(want_err.contains("resume itself"), "{want_err}");
+    let mut tiered = tiered_vm(&bad_prog, &bad_src, 64);
+    let got_err = tiered.run().unwrap_err().to_string();
+    assert_eq!(got_err, want_err);
+    assert!(tiered.tier_report().unwrap().native_ops > 0);
+}
+
+#[test]
+fn tier_generator_entry_globals_and_pause() {
+    let source = "
+let global_acc = 0;
+subscript step_gen(n: int) -> int {
+    let i = 0;
+    while i < n {
+        global_acc += i;
+        if i == 5 { pause(); }
+        yield global_acc;
+        i += 1;
+    }
+}
+fn run_all(n: int) -> int {
+    let s = 0;
+    for v in step_gen(n) {
+        s += v;
+    }
+    s
+}
+let warm = 0;
+for i in 0..5000 { warm += i; }
+let TEST_VALUE = warm + run_all(12) + global_acc;
+";
+    let (program, sources) = parts(source);
+    let mut plain = Vm::new();
+    plain.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    while !plain.run_frame().unwrap() {}
+    let want = plain.resolve_name("TEST_VALUE");
+
+    let mut vm = tiered_vm(&program, &sources, 64);
+    let mut pauses = 0;
+    while !vm.run_frame().unwrap() {
+        pauses += 1;
+        assert!(pauses < 100, "too many pauses");
+    }
+    assert!(pauses >= 1, "expected pause inside generator");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(!report.inert_bodies.is_empty());
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(report.native_ops > 1000, "native_ops={}", report.native_ops);
+}
+
+#[test]
+fn tier_generator_fuel_and_trap_parity() {
+    let trap_src = "
+subscript boom(limit: int) -> int {
+    let i = 0;
+    while i < limit {
+        yield i;
+        i += 1;
+    }
+    let z = 0;
+    yield 1 ~/ z;
+}
+fn drive(n: int) -> int {
+    let s = 0;
+    for x in boom(n) { s += x; }
+    s
+}
+let TEST_VALUE = drive(500);
+";
+    let (prog, src) = parts(trap_src);
+    let mut plain = Vm::new();
+    plain.load_prebuilt(prog.clone(), src.clone(), natives::install);
+    let want_err = plain.run().unwrap_err().to_string();
+    let mut tiered = tiered_vm(&prog, &src, 64);
+    let got_err = tiered.run().unwrap_err().to_string();
+    assert_eq!(got_err, want_err);
+    assert!(tiered.tier_report().unwrap().native_ops > 0);
+
+    let fuel_src = "
+subscript spin() -> int {
+    let i = 0;
+    while true {
+        yield i;
+        i += 1;
+    }
+}
+fn drive() -> int {
+    let s = 0;
+    for x in spin() { s += x; }
+    s
+}
+let TEST_VALUE = drive();
+";
+    let (fprog, fsrc) = parts(fuel_src);
+    let mut plain = Vm::new();
+    plain.load_prebuilt(fprog.clone(), fsrc.clone(), natives::install);
+    plain.set_op_budget(20_000);
+    let want_fuel_err = plain.run().unwrap_err().to_string();
+    let mut tiered = tiered_vm(&fprog, &fsrc, 64);
+    tiered.set_op_budget(20_000);
+    let got_fuel_err = tiered.run().unwrap_err().to_string();
+    assert_eq!(got_fuel_err, want_fuel_err);
+    assert!(got_fuel_err.contains("budget") || got_fuel_err.contains("fuel") || got_fuel_err.contains("limit"), "{got_fuel_err}");
+}
+
+#[test]
+fn tier_generator_host_callback_and_masking() {
+    #[derive(Default)]
+    struct StashedVals(std::cell::RefCell<Vec<vm::Stashed>>);
+    fn stash<'gc>(ctx: vm::Ctx<'gc>, v: vm::Val<'gc>) {
+        let s = ctx.stash(v);
+        ctx.fixture::<StashedVals>().0.borrow_mut().push(s);
+    }
+    fn install_with_stash<'gc>(api: &mut vm::api::Api<'_, 'gc>) {
+        natives::install(api);
+        api.add_named("stash", stash);
+    }
+
+    let source = "
+subscript gen() -> int { yield 7; }
+fn normal(x: int) -> int { x + 1 }
+let g = gen();
+let f = normal;
+stash(g);
+stash(f);
+let TEST_VALUE = normal(10);
+";
+    let (program, sources) =
+        Vm::compile_parts(&[("main", source)], install_with_stash).expect("fixture compiles");
+
+    // Whole-program jit::compile must leave generator slots None.
+    let jitted = jit::compile(&program).expect("jit compile with generator");
+    let gen_ids: Vec<vm::BodyId> = program
+        .chunks
+        .iter()
+        .filter(|(_, c)| vm::is_generator_chunk(c))
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!gen_ids.is_empty());
+    for gid in &gen_ids {
+        assert!(
+            jitted.bodies()[gid.index()].is_none(),
+            "jit::compile must skip generator body {}",
+            gid.index()
+        );
+    }
+
+    // Direct batch compile must refuse a generator chunk.
+    let mut compiler = jit::Compiler::new();
+    let err = tier::Compiler::compile_chunk(
+        &mut compiler,
+        &program.chunks,
+        &program.bytes,
+        gen_ids[0],
+        &[],
+        &tier::Knobs::default(),
+    )
+    .err()
+    .expect("compiler must refuse generator chunk");
+    assert!(err.contains("generator"), "{err}");
+
+    // install_bc masks generator slots even if a caller supplies a non-None fn.
+    let non_gen_id = program
+        .chunks
+        .iter()
+        .find(|(_, c)| !vm::is_generator_chunk(c))
+        .map(|(id, _)| id)
+        .expect("non-generator chunk");
+    let mut masked_table = jitted.bodies();
+    let dummy = masked_table[non_gen_id.index()].expect("non-generator body compiled");
+    masked_table[gen_ids[0].index()] = Some(dummy);
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), install_with_stash);
+    vm.install_bc(masked_table);
+    assert!(vm.run().is_ok());
+
+    // Host callback must reject a generator closure directly while allowing a normal fn.
+    let stashed = std::mem::take(&mut *vm.fixture::<StashedVals>().0.borrow_mut());
+    assert_eq!(stashed.len(), 2);
+    let g_handle = &stashed[0];
+    let f_handle = &stashed[1];
+    let err = vm
+        .call_value::<i64>(g_handle, ())
+        .err()
+        .expect("host call into generator closure must fail");
+    assert!(err.to_string().contains("generator"), "{err}");
+    assert_eq!(vm.call_value::<i64>(f_handle, (41i64,)).unwrap(), 42);
 }
 
 /// Without `enable_tiering` nothing counts and nothing compiles — the

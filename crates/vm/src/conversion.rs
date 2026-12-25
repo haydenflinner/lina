@@ -117,9 +117,11 @@ impl<'gc> LinaType<'gc> for bool {
     fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Bool)
     }
+    #[inline]
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         v.as_bool().ok_or_else(|| ty_error("bool", v))
     }
+    #[inline]
     fn into_value(self, _ctx: Ctx<'gc>) -> Val<'gc> {
         Val::Bool(self)
     }
@@ -144,11 +146,13 @@ macro_rules! impl_int {
     ($($t:ty),+) => { $(
         impl<'gc> LinaType<'gc> for $t {
             fn lina_ty(_: &Registry) -> Option<Ty> { Some(Ty::Int) }
+            #[inline]
             fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
                 v.as_int()
                     .and_then(|n| <$t>::try_from(n).ok())
                     .ok_or_else(|| ty_error(stringify!($t), v))
             }
+            #[inline]
             fn into_value(self, _ctx: Ctx<'gc>) -> Val<'gc> { Val::Int(self as i64) }
         }
     )+ }
@@ -159,9 +163,11 @@ macro_rules! impl_float {
     ($($t:ty),+) => { $(
         impl<'gc> LinaType<'gc> for $t {
             fn lina_ty(_: &Registry) -> Option<Ty> { Some(Ty::Float) }
+            #[inline]
             fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
                 v.as_float().map(|f| f as $t).ok_or_else(|| ty_error(stringify!($t), v))
             }
+            #[inline]
             fn into_value(self, _ctx: Ctx<'gc>) -> Val<'gc> { Val::Float(self as f64) }
         }
     )+ }
@@ -184,9 +190,11 @@ impl<'gc> LinaType<'gc> for Str<'gc> {
     fn lina_ty(_: &Registry) -> Option<Ty> {
         Some(Ty::Str)
     }
+    #[inline]
     fn from_value(_ctx: Ctx<'gc>, v: Val<'gc>) -> Result<Self, TypeError> {
         v.as_str().ok_or_else(|| ty_error("str", v))
     }
+    #[inline]
     fn into_value(self, _ctx: Ctx<'gc>) -> Val<'gc> {
         Val::Str(self)
     }
