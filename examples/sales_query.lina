@@ -1,144 +1,57 @@
 module @;
-// Opt-in adapter for sales totals. Keep these query lowering hooks private
-// to this module so ordinary Polars queries elsewhere keep their semantics.
 use std::polars::*;
 use std::Sqlite;
-use std::sqlite::SqlValue;
+use std::rel::*;
 
 pub enum Source { Frame(DataFrame), Database(Sqlite) }
 pub enum By { Region, Product }
 pub enum Filter { Product(str), AtLeast(int) }
 pub struct Total { label: str, total: int }
 
-struct Sales { source: Source, account: int, filters: [Filter] }
-enum Term { Key(By), Column(str), Sum(str), Unsupported }
-struct Named { term: Term, name: str }
-struct Projection { sales: Sales, keys: [Named] }
-struct Groups { projection: Projection, names: [str] }
-struct Summary { groups: Groups, values: [Named] }
-struct Plan { summary: Summary, order: [str], descending: [bool] }
-
-fn __q_filter(sales: Sales, keep: Filter) -> Sales {
-    Sales { source = sales.source, account = sales.account, filters = sales.filters + [keep] }
-}
-fn __q_named(term: Term, name: str) -> Named { Named { term, name } }
-fn __q_mutate(sales: Sales, keys: [Named]) -> Projection { Projection { sales, keys } }
-fn __q_group(projection: Projection, names: [str]) -> Groups { Groups { projection, names } }
-fn __q_col(name: str) -> Term { Term::Column(name) }
-fn __q_apply(term: Term, op: str, arg: int?) -> Term {
-    match term {
-        Term::Column(name) => {
-            if op == "sum" and arg == null { Term::Sum(name) } else { Term::Unsupported }
-        },
-        _ => Term::Unsupported,
-    }
-}
-fn __q_agg(groups: Groups, values: [Named]) -> Summary { Summary { groups, values } }
-fn __q_sort(summary: Summary, order: [str], descending: [bool]) -> Plan {
-    Plan { summary, order, descending }
-}
-
-// The account comes from the authenticated session. Both executors enforce
-// it independently of the optional UI choices.
-pub fn report(source: Source, account: int, keep: Filter, by: By) -> [Total]! {
-    let sales = Sales { source, account, filters = [] };
-    let key = Term::Key(by);
-    let plan = query {
-        sales
-        filter $keep
-        derive label = $key
-        group label { aggregate { total = sum(amount) } }
-        sort label
+// Bind the account from the authenticated session before applying UI choices.
+fn scoped(source: Source, account: int) -> Scoped {
+    let data = match source {
+        Source::Frame(frame) => Relation::Frame(frame),
+        Source::Database(db) => Relation::Database(db, "sales"),
     };
-    collect_totals(plan)?
+    Scoped { source = data, scope = Predicate::IntEq("owner", account) }
 }
 
-fn collect_totals(plan: Plan) -> [Total]! {
-    let groups = plan.summary.groups;
-    let keys = groups.projection.keys;
-    let values = plan.summary.values;
-    if keys.len() != 1 or values.len() != 1 or groups.names != ["label"]
-        or plan.order != ["label"] or plan.descending.len() != 1
-        or keys[0].name != "label" or values[0].name != "total"
-        or values[0].term != Term::Sum("amount") {
-        raise "Unsupported sales query";
-    }
-    let by = match keys[0].term {
-        Term::Key(k) => k,
-        _ => raise "Unsupported grouping key",
+fn totals(rows: DataFrame) -> [Total]! {
+    let labels = rows.pull("label")?;
+    let amounts = rows.pull("total")?;
+    for i in labels.len() collect Total { label = labels[i], total = amounts[i] }
+}
+
+pub fn report(source: Source, account: int, pick: Filter, by: By) -> [Total]! {
+    let sales = scoped(source, account);
+    let keep = match pick {
+        Filter::Product(p) => Predicate::TextEq("product", p),
+        Filter::AtLeast(n) => Predicate::AtLeast("amount", n),
     };
-    let sales = groups.projection.sales;
-    let account = sales.account;
     let key = match by {
         By::Region => "region",
         By::Product => "product",
     };
-    let out: [Total] = [];
-    match sales.source {
-        Source::Frame(frame) => {
-            let selected = frame.filter(col("owner") == account)?;
-            for keep in sales.filters {
-                let predicate = match keep {
-                    Filter::Product(p) => col("product") == p,
-                    Filter::AtLeast(n) => col("amount") >= n,
-                };
-                selected = selected.filter(predicate)?;
-            }
-            let rows = selected.group_by([key]).agg([col("amount").sum().alias("total")])?.sort([key])?;
-            let labels = rows.pull(key)?;
-            let totals = rows.pull("total")?;
-            for i in labels.len() {
-                out.push(Total { label = labels[i], total = totals[i] });
-            }
-        },
-        Source::Database(db) => {
-            // Only compiler-owned fragments become SQL. No argument,
-            // identifier from the UI, or literal value enters this string.
-            let sql = f"SELECT {key} AS label, SUM(amount) AS total FROM sales WHERE owner = ?";
-            let args = [SqlValue::Int(account)];
-            for keep in sales.filters {
-                match keep {
-                    Filter::Product(p) => {
-                        sql += " AND product = ?";
-                        args.push(SqlValue::Text(p));
-                    },
-                    Filter::AtLeast(n) => {
-                        sql += " AND amount >= ?";
-                        args.push(SqlValue::Int(n));
-                    },
-                };
-            }
-            sql += " GROUP BY 1 ORDER BY 1";
-            let rows = db.query(sql, args)?;
-            for row in rows {
-                let label = match row["label"]! {
-                    SqlValue::Text(v) => v,
-                    _ => raise "Expected text label",
-                };
-                let total = match row["total"]! {
-                    SqlValue::Int(v) => v,
-                    _ => raise "Expected integer sum",
-                };
-                out.push(Total { label, total });
-            }
-        },
-    };
-    if plan.descending[0] { out.reversed() } else { out }
+    let rows = query rel {
+        sales
+        filter $keep
+        group label = $key { aggregate { total = sum(amount) } }
+        sort label
+    }?;
+    totals(rows)?
 }
 
-// A second shape exercises composition and descending order on both stores.
 pub fn product_minimum(source: Source, account: int, product: str, minimum: int) -> [Total]! {
-    let sales = Sales { source, account, filters = [] };
-    let item = Filter::Product(product);
-    let keep = Filter::AtLeast(minimum);
-    let key = Term::Key(By::Region);
-    let plan = query {
+    let sales = scoped(source, account);
+    let item = Predicate::TextEq("product", product);
+    let keep = Predicate::AtLeast("amount", minimum);
+    let rows = query rel {
         sales
         filter $item
         filter $keep
-        derive label = $key
-        group label { aggregate { total = sum(amount) } }
+        group label = region { aggregate { total = sum(amount) } }
         sort -label
-    };
-    collect_totals(plan)?
+    }?;
+    totals(rows)?
 }

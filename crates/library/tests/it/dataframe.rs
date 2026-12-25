@@ -13,6 +13,14 @@
 
 use crate::test_runner;
 
+#[cfg(feature = "sqlite")]
+#[test]
+fn relational_grouping_parity_and_injection() {
+    let mut vm = vm::Vm::compile(include_str!("../fixtures/rel.lina"), library::std).unwrap();
+    let results = vm.run_tests();
+    assert!(!results.is_empty() && results.iter().all(|r| r.passed()), "{results:?}");
+}
+
 const EMPLOYEES: &str = "use std::polars::*;
      struct Employee { name: str, age: int, dept: str }
      let rows = [

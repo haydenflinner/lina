@@ -2,6 +2,59 @@
 
 Memorable additions to mimas beyond what the changelog tracks. Newest first.
 
+## Grouped queries on Polars and SQLite
+
+Run `lina run examples/query-controls.lina -- region product Tea` with the
+`dataframe` and `sqlite` features enabled. Both stores return East 12 and
+West 15. Try `-- product minimum 15` to change both controls at runtime.
+The example uses an in-memory database.
+
+Import `std::rel::*` for `query rel`. The block returns a fallible DataFrame
+with the group label followed by the named aggregate columns. For example,
+[the sales module](../examples/sales_query.lina) binds the account before
+applying the optional filters.
+
+```lina
+use std::rel::*;
+use std::polars::DataFrame;
+
+fn report(data: Relation, account: int, keep: Predicate, key: str) -> DataFrame! {
+    let sales = Scoped { source = data, scope = Predicate::IntEq("owner", account) };
+    query rel {
+        sales
+        filter $keep
+        group label = $key { aggregate { total = sum(amount), peak = max(amount) } }
+        sort -total label
+    }?
+}
+```
+
+Supply `Relation::Frame(frame)` or `Relation::Database(db, "sales")`.
+Choose the source, scope and permitted columns in trusted code. Map user
+choices to an allowlist as the example does. Identifier validation prevents
+SQL syntax injection but cannot decide which columns a user may read.
+
+* A scope is required. Zero or more `filter $predicate` steps add AND
+  conditions. Use `Predicate::TextEq(column, text)`, `IntEq(column, int)`
+  or `AtLeast(column, int)`.
+* Group by one text column. Write `group label = region` for a fixed
+  column or `group label = $key` for a string chosen at runtime.
+  Give each `sum`, `min` or `max` of an integer column a unique name
+  distinct from the group key and label. Separate aggregates with commas.
+* Optional `sort` takes output names on one line. Prefix descending
+  names with `-`. Include the label to break ties deterministically.
+  Without sorting, row order is unspecified.
+* Use matching non-null text and signed 64-bit integer columns, exact
+  column spelling and sums that fit in an integer. Text comparison uses
+  binary ordering. Other types, null handling, joins and arbitrary
+  expressions lie outside this subset.
+
+SQLite executes a single grouped SELECT, including filtering and ordering.
+Values use bound parameters. Table and column names must match
+`[A-Za-z_][A-Za-z0-9_]*` and are quoted. Only grouped rows cross into
+the DataFrame. The Polars path applies the same operations in memory.
+Ordinary `query` and `query z` blocks retain their own syntax and execution.
+
 ## `query z { }`: queries over Z-sets (`library/src/zset.rs`, spec `mimas.query.zset`)
 
 `query z { … }` takes the verbs of `query { … }`, but each frame is a

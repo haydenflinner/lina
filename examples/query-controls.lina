@@ -114,7 +114,7 @@ fixture.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, product TEXT,
 fixture.exec("INSERT INTO sales VALUES (1,'North',?,7),(1,'South','Tea',8),(2,'North',?,900)", (literal, literal))!;
 check verify_case(unusual, fixture, Filter::Product(literal), By::Product, ["Tea' OR 1=1 --=7"])
 
-// Importing the sales adapter must leave ordinary Polars queries alone.
+// Ordinary Polars queries still use their own column expressions.
 let ordinary = query {
     sales
     filter owner == 2

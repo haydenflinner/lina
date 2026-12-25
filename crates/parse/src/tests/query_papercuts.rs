@@ -3,6 +3,17 @@
 //! empty dict `{:}`. Each form parses to the tree its long spelling does.
 use crate::expr::{ExprKind, Literal};
 
+#[test]
+fn relational_query_keeps_runtime_inputs_and_rejects_unknown_operations() {
+    same(
+        "query rel { t filter $keep group city = $key { aggregate { total = sum(cost) } } sort -total city }",
+        r#"__rel_query(t, [keep], key, "city", [__rel_metric("total", "sum", "cost")], ["total", "city"], [true, false])"#,
+    );
+    assert!(errors("query rel { t group a = b { aggregate { x = raw(c) } } }") > 0);
+    assert!(errors("query rel { t filter keep group a = b { aggregate { x = min(c) } } }") > 0);
+    assert!(errors("query rel { t group a = b { aggregate { x = sum(c) } } take 1 }") > 0);
+}
+
 /// Parses `src` as one expression and fails on any parse error.
 fn parse(src: &str) -> crate::expr::Expr {
     let lexer = crate::lex::Lexer::new(src, 0, "test".into());
