@@ -614,13 +614,44 @@ impl<'gc> Str<'gc> {
     /// short strings: no table lookup, no allocation.
     #[inline]
     pub fn inline(s: &str) -> Option<Self> {
-        if !cfg!(target_endian = "little") || s.len() > Self::INLINE_MAX {
+        let bytes = s.as_bytes();
+        if !cfg!(target_endian = "little") || bytes.len() > Self::INLINE_MAX {
             return None;
         }
-        let mut b = [0u8; std::mem::size_of::<usize>()];
-        b[1..1 + s.len()].copy_from_slice(s.as_bytes());
-        let raw =
-            usize::from_le_bytes(b) | ((s.len() as usize) << 1) | Self::INLINE_TAG;
+        // Pack directly without `copy_from_slice` so short strings never call
+        // libc `memcpy` / `_platform_memmove`.
+        let n = bytes.len();
+        #[cfg(target_pointer_width = "64")]
+        let word = match n {
+            0 => 0usize,
+            1 => bytes[0] as usize,
+            2 => u16::from_le_bytes([bytes[0], bytes[1]]) as usize,
+            3 => {
+                u16::from_le_bytes([bytes[0], bytes[1]]) as usize | ((bytes[2] as usize) << 16)
+            }
+            4 => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize,
+            5 => {
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
+                    | ((bytes[4] as usize) << 32)
+            }
+            6 => {
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
+                    | ((u16::from_le_bytes([bytes[4], bytes[5]]) as usize) << 32)
+            }
+            7 => {
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
+                    | ((u16::from_le_bytes([bytes[4], bytes[5]]) as usize) << 32)
+                    | ((bytes[6] as usize) << 48)
+            }
+            _ => unreachable!("INLINE_MAX <= 7"),
+        };
+        #[cfg(not(target_pointer_width = "64"))]
+        let word = {
+            let mut b = [0u8; std::mem::size_of::<usize>()];
+            b[1..1 + n].copy_from_slice(bytes);
+            usize::from_le_bytes(b) >> 8
+        };
+        let raw = (word << 8) | (n << 1) | Self::INLINE_TAG;
         Some(Str {
             raw,
             _gc: std::marker::PhantomData,
@@ -1032,6 +1063,9 @@ pub struct DictMap<'gc, V = Val<'gc>> {
     // each key to its slot in entries. invariant: index[k] == position of k in entries.
     entries: Vec<(Val<'gc>, V)>,
     index: HashMap<Key<'gc>, usize>,
+    // One-slot read-modify-write hint (no GC pointer): avoids re-hashing the same string key
+    // across `d[k]` followed by `d[k] = ...` while preserving randomized HashMap hashing.
+    last_idx: std::cell::Cell<Option<u32>>,
 }
 
 /// A dict key in the index: a [`Val`] with the hash and equality of a key. Equality is
@@ -1231,6 +1265,7 @@ impl<'gc, V> Default for DictMap<'gc, V> {
         Self {
             entries: Vec::new(),
             index: HashMap::new(),
+            last_idx: std::cell::Cell::new(None),
         }
     }
 }
@@ -1263,13 +1298,29 @@ impl<'gc, V> DictMap<'gc, V> {
     /// The value at any key.
     #[inline]
     pub fn get_key(&self, key: Val<'gc>) -> Option<&V> {
-        self.index.get(&Key(key)).map(|&i| &self.entries[i].1)
+        if let Some(i) = self.last_idx.get()
+            && let Some((k, v)) = self.entries.get(i as usize)
+            && matches!((*k, key), (Val::Str(a), Val::Str(b)) if a == b)
+        {
+            return Some(v);
+        }
+        let &i = self.index.get(&Key(key))?;
+        self.last_idx.set(u32::try_from(i).ok());
+        Some(&self.entries[i].1)
     }
 
     /// The value at any key, to change in place.
     #[inline]
     pub fn get_key_mut(&mut self, key: Val<'gc>) -> Option<&mut V> {
-        self.index.get(&Key(key)).map(|&i| &mut self.entries[i].1)
+        if let Some(i) = self.last_idx.get()
+            && let Some((k, _)) = self.entries.get(i as usize)
+            && matches!((*k, key), (Val::Str(a), Val::Str(b)) if a == b)
+        {
+            return Some(&mut self.entries[i as usize].1);
+        }
+        let &i = self.index.get(&Key(key))?;
+        self.last_idx.set(u32::try_from(i).ok());
+        Some(&mut self.entries[i].1)
     }
 
     #[inline]
@@ -1294,15 +1345,24 @@ impl<'gc, V> DictMap<'gc, V> {
     /// copy of a tuple or struct. A replaced value keeps the key it was first stored under.
     #[inline]
     pub fn insert_key(&mut self, key: Val<'gc>, val: V) -> Option<V> {
+        if let Some(i) = self.last_idx.get()
+            && let Some((k, slot)) = self.entries.get_mut(i as usize)
+            && matches!((*k, key), (Val::Str(a), Val::Str(b)) if a == b)
+        {
+            return Some(std::mem::replace(slot, val));
+        }
         use std::collections::hash_map::Entry;
         match self.index.entry(Key(key)) {
             Entry::Occupied(e) => {
                 let i = *e.get();
+                self.last_idx.set(u32::try_from(i).ok());
                 Some(std::mem::replace(&mut self.entries[i].1, val))
             }
             Entry::Vacant(e) => {
-                e.insert(self.entries.len());
+                let i = self.entries.len();
+                e.insert(i);
                 self.entries.push((key, val));
+                self.last_idx.set(u32::try_from(i).ok());
                 None
             }
         }
@@ -1314,6 +1374,7 @@ impl<'gc, V> DictMap<'gc, V> {
     }
 
     pub fn remove_key(&mut self, key: Val<'gc>) -> Option<V> {
+        self.last_idx.set(None);
         let i = self.index.remove(&Key(key))?;
         let (_, val) = self.entries.remove(i);
         // the later entries moved down one: fix their slots without hashing them again
@@ -1350,6 +1411,7 @@ impl<'gc, V> DictMap<'gc, V> {
     /// Rebuild the index from the entries — after a restore filled the key objects the
     /// entries point at (their hashes were not known when they went in).
     pub fn reindex(&mut self) {
+        self.last_idx.set(None);
         self.index.clear();
         self.index.reserve(self.entries.len());
         for (i, (k, _)) in self.entries.iter().enumerate() {
@@ -2539,6 +2601,22 @@ fn instance_bin<'gc>(
 }
 
 pub fn bin<'gc>(this: Val<'gc>, ctx: Ctx<'gc>, other: Val<'gc>, op: BinOp) -> RtResult<Val<'gc>> {
+    #[cfg(not(any(feature = "dataframe", feature = "tensor")))]
+    if matches!(this, Val::Null) || matches!(other, Val::Null) {
+        match op {
+            BinOp::Identity => {
+                return Ok(Val::Bool(
+                    matches!(this, Val::Null) && matches!(other, Val::Null),
+                ));
+            }
+            BinOp::NotEqual => {
+                return Ok(Val::Bool(
+                    !(matches!(this, Val::Null) && matches!(other, Val::Null)),
+                ));
+            }
+            _ => {}
+        }
+    }
     // inner helpers rebuild the operand `Val`s from their primitives so the
     // `InvalidBinOperands` error gets concrete context. for coerced operands
     // (e.g. Float * Int, both lowered to f64) the rebuilt vals reflect the
@@ -2920,6 +2998,75 @@ mod inline_string_tests {
             assert_ne!(a, b);
             assert_ne!(Str::inline("a").unwrap(), Str::inline("a\0").unwrap());
         }
+        if cfg!(target_endian = "little") && Str::INLINE_MAX >= 7 {
+            for len in 0..=7 {
+                let s = &"abcdefg"[..len];
+                let packed = Str::inline(s).unwrap();
+                assert_eq!(packed.as_str(), s);
+                assert!(packed.gc().is_none());
+            }
+            assert!(Str::inline("abcdefgh").is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod dict_hint_tests {
+    use super::{DictMap, Str, Val};
+    use gc_arena::{Arena, Rootable};
+
+    #[test]
+    fn last_idx_hint_preserves_semantics_across_updates_removes_and_mixed_keys() {
+        let arena = Arena::<Rootable![()]>::new(|_| ());
+        arena.mutate(|mc, _| {
+            let strings = crate::heap::InternedStrings::new(mc);
+            let mut m: DictMap<'_, i64> = DictMap::new();
+            let k_a = Str::inline("a").unwrap();
+            let k_b = Str::inline("b").unwrap();
+            let k_1 = Str::inline("1").unwrap();
+            let (k_1_heap, _) = strings.intern_heap_pair(mc, "1");
+            let (k_heap, _) = strings.intern(mc, "日本語-longer-key");
+            let (k_heap_dup, _) = strings.intern(mc, "日本語-longer-key");
+            assert_eq!(k_heap, k_heap_dup);
+
+            // Read-modify-write across inline, heap UTF-8, mixed inline/heap, and numeric keys
+            for _ in 0..5 {
+                let n = m.get(&k_a).copied().unwrap_or(0);
+                m.insert(k_a, n + 1);
+                let n = m.get(&k_heap).copied().unwrap_or(0);
+                m.insert(k_heap_dup, n + 2);
+                let n = m.get(&k_1).copied().unwrap_or(0);
+                m.insert(k_1_heap, n + 3);
+                let n = m.get_key(Val::Int(1)).copied().unwrap_or(0);
+                m.insert_key(Val::Int(1), n + 10);
+            }
+            assert_eq!(m.get(&k_a), Some(&5));
+            assert_eq!(m.get(&k_heap), Some(&10));
+            assert_eq!(m.get(&k_1), Some(&15));
+            assert_eq!(m.get(&k_1_heap), Some(&15));
+            assert_eq!(m.get_key(Val::Int(1)), Some(&50));
+            assert_eq!(m.get_key(Val::Float(1.0)), Some(&50));
+            assert_eq!(m.len(), 4);
+
+            // Replace via float must keep original key, never match string "1"
+            assert_eq!(m.insert_key(Val::Float(1.0), 99), Some(50));
+            assert_eq!(m.get(&k_1), Some(&15));
+            assert_eq!(m.get_key(Val::Int(1)), Some(&99));
+
+            // Remove invalidates hint cleanly even when later entries shift down
+            assert_eq!(m.get(&k_heap), Some(&10));
+            assert_eq!(m.remove(&k_a), Some(5));
+            assert_eq!(m.get(&k_heap), Some(&10));
+            assert_eq!(m.insert(k_heap_dup, 42), Some(10));
+            assert_eq!(m.get(&k_heap), Some(&42));
+            assert_eq!(m.get(&k_b), None);
+
+            // Reindex clears hint cleanly
+            m.reindex();
+            assert_eq!(m.get(&k_heap), Some(&42));
+            assert_eq!(m.get(&k_1), Some(&15));
+            assert_eq!(m.get_key(Val::Int(1)), Some(&99));
+        });
     }
 }
 

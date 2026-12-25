@@ -544,3 +544,113 @@ let TEST_VALUE = [a, b];";
     );
     assert_eq!(plain, run(source, Some(j.bodies())));
 }
+
+// Direct JIT dict[str] get/set, inline Array len, and inline null equality
+// match the interpreter across inline ASCII, heap UTF-8, alternating keys,
+// DynCheck integer shadows, non-string keys, and frozen-dict write errors.
+#[test]
+fn dict_str_len_null_eq_parity() {
+    let source = r#"
+fn count_keys(keys: [str]) -> int {
+    let counts: {int} = {:};
+    let n = keys.len();
+    for i in 0..n {
+        let k = keys[i];
+        let prev = counts[k];
+        let cur: int = if prev != null { prev } else { 0 };
+        counts[k] = cur + 1;
+    }
+    let nulls = 0;
+    if counts["missing"] == null { nulls += 1; }
+    if null == counts["missing"] { nulls += 1; }
+    if counts["alpha"] != null { nulls += 1; }
+    if null != counts["alpha"] { nulls += 1; }
+    let sum = 0;
+    for (_, v) in counts { sum += v; }
+    let arr_len = keys.len();
+    let d_len = counts.len();
+    sum * 1000 + d_len * 100 + arr_len * 10 + nulls
+}
+let keys = ["a", "alpha", "long-utf8-日本語-key", "a", "1", "long-utf8-日本語-key", "🦀", "a", "1"];
+let TEST_VALUE = count_keys(keys);
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+#[test]
+fn dict_str_frozen_write_parity() {
+    let source = r#"
+fn put(d: {int}, k: str, v: int) -> int {
+    d[k] = v;
+    d[k] ?? 0
+}
+fn walk() -> int {
+    let d: {int} = {:};
+    d["a"] = 1;
+    freeze(d);
+    put(d, "a", 2)
+}
+let TEST_VALUE = walk();
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(
+        plain
+            .2
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot change a constant")),
+        "{plain:?}"
+    );
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+#[test]
+fn dict_mixed_key_and_dyn_check_parity() {
+    let source = r#"
+fn mix() -> int {
+    let d: {int: int} = {:};
+    d[1] = 10;
+    d[2] = 20;
+    let x: int = d[1] ?? 0;
+    let y: int = d[3] ?? 7;
+    let a = [1, 2, 3];
+    let n = a.len();
+    let z = if d[1] == null { 100 } else { 0 };
+    x + y + n + z + d.len()
+}
+let TEST_VALUE = mix();
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+// Regression test for dirty-shadow preservation across inline `Op::Len` and
+// `Op::Bin(Identity/NotEqual)` fast paths before `NewArray`/`Push` returns.
+#[test]
+fn inline_len_and_null_eq_preserve_dirty_shadow_before_return_tuple() {
+    let source = r#"
+fn run_loop(xs: [int]) -> (int, int) {
+    let dist = 0;
+    let count = 0;
+    let opt: int? = null;
+    for x in xs {
+        dist += x;
+        count += 1;
+    }
+    let _flag = opt != null;
+    (dist, count)
+}
+let xs: [int] = [];
+for i in 0..4000 { xs.push(i mod 6 + 1); }
+let TEST_VALUE = run_loop(xs);
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}

@@ -26,7 +26,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::H;
-use compile::{AccessKind, BlockTarget, Constant, Decode, Op, Reg};
+use compile::{AccessKind, BinOp, BlockTarget, Constant, Decode, Op, Reg};
 use cranelift_codegen::{
     Context,
     ir::{
@@ -460,14 +460,20 @@ fn syncs_on_every_continuation(op: &Op) -> bool {
         | Op::UnwrapRaised { .. }
         | Op::Unwrap { .. }
         | Op::UnwrapUnit { .. }
-        | Op::Len { .. }
-        | Op::Bin { .. }
         | Op::Unary { .. }
         | Op::CallNative { .. }
         | Op::Call { .. }
         | Op::CallDirect { .. }
         | Op::CallPact { .. }
         | Op::Switch { .. } => true,
+        // `Op::Len` (Array fast path) and `Op::Bin` (`==`/`!=` null fast path)
+        // bypass `flush_seq()` on their inline fast paths, so their merge may
+        // not clear dirty shadows.
+        Op::Len { .. } => false,
+        Op::Bin { op, .. } => {
+            !(matches!(op, BinOp::Identity | BinOp::NotEqual)
+                && vm::bc::jit::null_eq_is_tag_only())
+        }
         Op::LoadConst { constant, .. } => matches!(
             constant,
             Constant::Str(_) | Constant::Array(_) | Constant::Dec(_)
@@ -2771,6 +2777,30 @@ impl Em<'_> {
                 );
             }
             Op::Len { dst, src } => {
+                let slow = self.fb.create_block();
+                self.fb.set_cold_block(slow);
+                let sa = self.val_ptr(src.index() as u32);
+                let st = self.ld_tag(sa);
+                let tarr = self.tconst(self.lyt.t_array);
+                let isarr = self.fb.ins().icmp(IntCC::Equal, st, tarr);
+                let arrb = self.fb.create_block();
+                self.fb.ins().brif(isarr, arrb, &[], slow, &[]);
+                self.fb.switch_to_block(arrb);
+                let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.arr_pay as i32);
+                let fok = self.borrow_ok(gc, self.lyt.rl_flag, false);
+                let good = self.fb.create_block();
+                self.fb.ins().brif(fok, good, &[], slow, &[]);
+                self.fb.switch_to_block(good);
+                let vl = self
+                    .fb
+                    .ins()
+                    .load(I64, tf(), gc, (self.lyt.rl_vec + self.lyt.vec_len) as i32);
+                self.wr_int_dst(dst.index() as u32, vl);
+                {
+                    let nb = self.next_blk(i);
+                    self.fb.ins().jump(nb, &[]);
+                }
+                self.fb.switch_to_block(slow);
                 self.flush_seq();
                 self.mark_op(off, next);
                 let (regs, s, v) = (
@@ -2795,6 +2825,35 @@ impl Em<'_> {
                 op,
                 right,
             } => {
+                if matches!(op, BinOp::Identity | BinOp::NotEqual)
+                    && vm::bc::jit::null_eq_is_tag_only()
+                {
+                    let slow = self.fb.create_block();
+                    self.fb.set_cold_block(slow);
+                    let fast = self.fb.create_block();
+                    let la = self.val_ptr(left.index() as u32);
+                    let ra = self.val_ptr(right.index() as u32);
+                    let lt = self.ld_tag(la);
+                    let rt = self.ld_tag(ra);
+                    let tnull = self.tconst(self.lyt.t_null);
+                    let ln = self.fb.ins().icmp(IntCC::Equal, lt, tnull);
+                    let rn = self.fb.ins().icmp(IntCC::Equal, rt, tnull);
+                    let either = self.fb.ins().bor(ln, rn);
+                    self.fb.ins().brif(either, fast, &[], slow, &[]);
+                    self.fb.switch_to_block(fast);
+                    let cc = if *op == BinOp::Identity {
+                        IntCC::Equal
+                    } else {
+                        IntCC::NotEqual
+                    };
+                    let eq = self.fb.ins().icmp(cc, lt, rt);
+                    self.wr_bool_dst(dst.index() as u32, eq);
+                    {
+                        let nb = self.next_blk(i);
+                        self.fb.ins().jump(nb, &[]);
+                    }
+                    self.fb.switch_to_block(slow);
+                }
                 let (regs, d, l, o, r) = (
                     self.regs(),
                     self.iconst(dst.index() as i64),
@@ -3530,9 +3589,6 @@ impl Em<'_> {
         // `cur_ip` and re-flushes, and the `slow` helper re-marks anyway.
         let slow = self.fb.create_block();
         self.fb.set_cold_block(slow);
-        // index must be Int — a shadow/tag miss runs the op under `step`,
-        // which reaches the same `get_index` arm
-        let iv = self.int_opnd(index.index() as u32);
         let sa = self.val_ptr(set.index() as u32);
         let st = self.ld_tag(sa);
         let tarr = self.tconst(self.lyt.t_array);
@@ -3541,6 +3597,9 @@ impl Em<'_> {
         let notarr = self.fb.create_block();
         self.fb.ins().brif(isarr, arrb, &[], notarr, &[]);
         self.fb.switch_to_block(arrb);
+        // index must be Int — a shadow/tag miss runs the op under `step`,
+        // which reaches the same `get_index` arm
+        let iv = self.int_opnd(index.index() as u32);
         let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.arr_pay as i32);
         let fok = self.borrow_ok(gc, self.lyt.rl_flag, false);
         let vp = self
@@ -3552,9 +3611,45 @@ impl Em<'_> {
             .ins()
             .load(I64, tf(), gc, (self.lyt.rl_vec + self.lyt.vec_len) as i32);
         self.read_elem(i, dst, iv, vl, vp, fok, slow);
-        // ---- a typed list (`IntArray`/`FloatArray` over `Ints`/`Floats`) ----
+        // ---- dict[str] direct lookup (no flush_seq / estep / reload) ----
         self.fb.switch_to_block(notarr);
-        self.read_seq_elem(i, dst, st, sa, iv, slow);
+        let tdict = self.tconst(self.lyt.t_dict);
+        let isdict = self.fb.ins().icmp(IntCC::Equal, st, tdict);
+        let dictb = self.fb.create_block();
+        let notdict = self.fb.create_block();
+        self.fb.ins().brif(isdict, dictb, &[], notdict, &[]);
+        self.fb.switch_to_block(dictb);
+        let ia = self.val_ptr(index.index() as u32);
+        let it = self.ld_tag(ia);
+        let tstr = self.tconst(self.lyt.t_str);
+        let isstr = self.fb.ins().icmp(IntCC::Equal, it, tstr);
+        let dictstr = self.fb.create_block();
+        self.fb.ins().brif(isstr, dictstr, &[], slow, &[]);
+        self.fb.switch_to_block(dictstr);
+        {
+            let (regs, d, s, ii) = (
+                self.regs(),
+                self.iconst(dst.index() as i64),
+                self.iconst(set.index() as i64),
+                self.iconst(index.index() as i64),
+            );
+            self.hcall(H::DictGetStr, &[regs, d, s, ii]);
+            self.refresh_shadow(dst.index() as u32);
+            let nb = self.next_blk(i);
+            self.fb.ins().jump(nb, &[]);
+        }
+        // ---- a typed list (`IntArray`/`FloatArray` over `Ints`/`Floats`) ----
+        self.fb.switch_to_block(notdict);
+        let ti_ = self.tconst(self.lyt.t_intarray);
+        let tf_ = self.tconst(self.lyt.t_floatarray);
+        let isi = self.fb.ins().icmp(IntCC::Equal, st, ti_);
+        let isf = self.fb.ins().icmp(IntCC::Equal, st, tf_);
+        let isseq = self.fb.ins().bor(isi, isf);
+        let seqb = self.fb.create_block();
+        self.fb.ins().brif(isseq, seqb, &[], slow, &[]);
+        self.fb.switch_to_block(seqb);
+        let iv_seq = self.int_opnd(index.index() as u32);
+        self.read_seq_elem(i, dst, st, sa, iv_seq, slow);
         // ---- slow: verbatim helper + DynCheck shadow refresh ----
         self.fb.switch_to_block(slow);
         let (regs, d, s, ii) = (
@@ -3598,7 +3693,6 @@ impl Em<'_> {
         // `emit_get_index`.
         let slow = self.fb.create_block();
         self.fb.set_cold_block(slow);
-        let iv = self.int_opnd(index.index() as u32);
         let sa = self.val_ptr(set.index() as u32);
         let st = self.ld_tag(sa);
         let tarr = self.tconst(self.lyt.t_array);
@@ -3608,10 +3702,57 @@ impl Em<'_> {
         // the value is read on both paths; materialize it before the split
         let va = self.val_ptr(value.index() as u32);
         self.fb.ins().brif(isarr, arrb, &[], notarr, &[]);
-        // ---- a typed list: a raw `i64`/`f64` store of a same-kind scalar ----
+        // ---- dict[str] direct update (no flush_seq / estep / reload) ----
         self.fb.switch_to_block(notarr);
-        self.write_seq_elem(i, st, sa, iv, va, slow);
+        let tdict = self.tconst(self.lyt.t_dict);
+        let isdict = self.fb.ins().icmp(IntCC::Equal, st, tdict);
+        let dictb = self.fb.create_block();
+        let notdict = self.fb.create_block();
+        self.fb.ins().brif(isdict, dictb, &[], notdict, &[]);
+        self.fb.switch_to_block(dictb);
+        let ia = self.val_ptr(index.index() as u32);
+        let it = self.ld_tag(ia);
+        let tstr = self.tconst(self.lyt.t_str);
+        let isstr = self.fb.ins().icmp(IntCC::Equal, it, tstr);
+        let dictstr = self.fb.create_block();
+        self.fb.ins().brif(isstr, dictstr, &[], slow, &[]);
+        self.fb.switch_to_block(dictstr);
+        {
+            self.mark_op(off, next);
+            let (regs, s, ii, v) = (
+                self.regs(),
+                self.iconst(set.index() as i64),
+                self.iconst(index.index() as i64),
+                self.iconst(value.index() as i64),
+            );
+            let k = self
+                .hcall(
+                    H::DictSetStr,
+                    &[regs, s, ii, v, self.env.ctx0, self.env.ctx1, self.env.out],
+                )
+                .unwrap();
+            let errb = self.fb.create_block();
+            self.fb.set_cold_block(errb);
+            let nb = self.next_blk(i);
+            self.fb.ins().brif(k, errb, &[], nb, &[]);
+            self.fb.switch_to_block(errb);
+            self.flush_all_seq();
+            self.fb.ins().jump(self.ex.eret, &[]);
+        }
+        // ---- a typed list: a raw `i64`/`f64` store of a same-kind scalar ----
+        self.fb.switch_to_block(notdict);
+        let ti_ = self.tconst(self.lyt.t_intarray);
+        let tf_ = self.tconst(self.lyt.t_floatarray);
+        let isi = self.fb.ins().icmp(IntCC::Equal, st, ti_);
+        let isf = self.fb.ins().icmp(IntCC::Equal, st, tf_);
+        let isseq = self.fb.ins().bor(isi, isf);
+        let seqb = self.fb.create_block();
+        self.fb.ins().brif(isseq, seqb, &[], slow, &[]);
+        self.fb.switch_to_block(seqb);
+        let iv_seq = self.int_opnd(index.index() as u32);
+        self.write_seq_elem(i, st, sa, iv_seq, va, slow);
         self.fb.switch_to_block(arrb);
+        let iv = self.int_opnd(index.index() as u32);
         let gc = self.fb.ins().load(I64, tf(), sa, self.lyt.arr_pay as i32);
         let fok = self.borrow_ok(gc, self.lyt.rl_flag, true);
         // value must adopt no Gc pointer → the write barrier is a no-op
@@ -4505,6 +4646,35 @@ mod dirty_tests {
         assert!(dirty[1].contains(0));
         assert!(!dirty[2].contains(0));
         assert!(!dirty[2].contains(1));
+    }
+
+    #[test]
+    fn inline_len_and_null_eq_do_not_clear_dirty_shadows() {
+        let ops = vec![
+            (0, int_const(0)),
+            (
+                1,
+                Op::Len {
+                    dst: Reg::from(2),
+                    src: Reg::from(3),
+                },
+            ),
+            (
+                2,
+                Op::Bin {
+                    dst: Reg::from(4),
+                    left: Reg::from(0),
+                    op: BinOp::NotEqual,
+                    right: Reg::from(5),
+                },
+            ),
+            (3, push()),
+        ];
+        let sh = sh(&[0, 2]);
+        let dirty = dirty_analysis(&ops, &sh);
+        assert!(dirty[2].contains(0));
+        assert!(dirty[3].contains(0));
+        assert!(dirty[3].contains(2));
     }
 
     #[test]

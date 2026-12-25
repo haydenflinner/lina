@@ -1779,9 +1779,15 @@ pub mod jit {
             // from the caller that built it exactly like `run_dispatch`'s
             // `window()`; `&t.frames` borrows a disjoint field.
             let window = std::slice::from_raw_parts_mut(regs, nregs);
-            *out = step(window, &mut *code, ctx, &*strs, &t.frames);
-            // 0 = Flow::Next (caller continues dispatching), 1 = propagate.
-            (!matches!(&*out, Ok(Flow::Next))) as u8
+            // `step` returns a wide `RtResult<Flow>`; skip copying `Ok(Flow::Next)`
+            // into `*out` since callers only read `*out` when we return `1`.
+            let res = step(window, &mut *code, ctx, &*strs, &t.frames);
+            if matches!(res, Ok(Flow::Next)) {
+                0
+            } else {
+                *out = res;
+                1
+            }
         }
     }
 
@@ -2124,6 +2130,59 @@ pub mod jit {
                 }
             }
         }
+    }
+
+    /// `Op::GetIndex` on a verified `(Val::Dict, Val::Str)` pair — no `ctx`,
+    /// no `out`, no shadow flush.
+    pub unsafe extern "C" fn dict_get_str<'gc>(
+        regs: *mut Val<'gc>,
+        d: usize,
+        s: usize,
+        i: usize,
+    ) {
+        unsafe {
+            let (Val::Dict(dict), Val::Str(key)) = (*regs.add(s), *regs.add(i)) else {
+                unreachable!("dict_get_str requires (Dict, Str)")
+            };
+            *regs.add(d) = dict.0.borrow().get(&key).copied().unwrap_or(Val::Null);
+        }
+    }
+
+    /// `Op::SetIndex` on a verified `(Val::Dict, Val::Str)` pair — carries the
+    /// write barrier via `ctx`, returns 1 only on `const_write` error.
+    pub unsafe extern "C" fn dict_set_str<'gc>(
+        regs: *mut Val<'gc>,
+        s: usize,
+        i: usize,
+        v: usize,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
+        out: *mut RtResult<Flow<'gc>>,
+    ) -> u8 {
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
+        unsafe {
+            let (Val::Dict(dict), Val::Str(key)) = (*regs.add(s), *regs.add(i)) else {
+                unreachable!("dict_set_str requires (Dict, Str)")
+            };
+            let value = *regs.add(v);
+            match dict.0.try_borrow_mut(&ctx) {
+                Ok(mut map) => {
+                    map.insert(key, value);
+                    0
+                }
+                Err(_) => {
+                    *out = Err(RtErr::const_write());
+                    1
+                }
+            }
+        }
+    }
+
+    /// Whether `Val::Null` equality is pure tag comparison (no `PlExpr`/`Tensor`
+    /// operator overrides compiled into `vm`).
+    #[inline]
+    pub fn null_eq_is_tag_only() -> bool {
+        !cfg!(any(feature = "dataframe", feature = "tensor"))
     }
 
     /// `Op::SetIndex`.
@@ -2520,10 +2579,6 @@ pub mod jit {
         unsafe {
             let ctx = Ctx::from_parts(mc, st);
             let t = &mut *thread;
-            let mut args = SmallVec::<[Val; 8]>::new();
-            for i in 0..nargs {
-                args.push(*regs.add(*args_idx.add(i) as usize));
-            }
             let native = {
                 let table = ctx.state().natives.borrow();
                 *table
@@ -2531,18 +2586,32 @@ pub mod jit {
                     .and_then(|o| o.as_ref())
                     .expect("native id has no installed entry")
             };
-            {
+            if native.needs_debug_stack() {
                 let mut stack = ctx.fixture::<DebugInfo>().stack.borrow_mut();
                 stack.clear();
                 stack.extend(t.frames.iter().map(|f| (f.chunk, f.ip as u32)));
                 if let Some(top) = stack.last_mut() {
                     top.1 = (*code).ip as u32;
                 }
+                drop(stack);
+                ctx.fixture::<crate::DispatchLimits>()
+                    .remaining
+                    .set(t.ops_left);
             }
-            ctx.fixture::<crate::DispatchLimits>()
-                .remaining
-                .set(t.ops_left);
-            match native.call(ctx, &args) {
+            let res = if nargs <= 4 {
+                let mut buf = [Val::Null; 4];
+                for i in 0..nargs {
+                    buf[i] = *regs.add(*args_idx.add(i) as usize);
+                }
+                native.call(ctx, &buf[..nargs])
+            } else {
+                let mut args = SmallVec::<[Val; 8]>::with_capacity(nargs);
+                for i in 0..nargs {
+                    args.push(*regs.add(*args_idx.add(i) as usize));
+                }
+                native.call(ctx, &args)
+            };
+            match res {
                 Ok(v) => {
                     *regs.add(d) = v;
                     0
@@ -2929,6 +2998,8 @@ pub mod nat {
         mj_unary = unary(regs: *mut Val<'gc>, d: usize, op: u8, s: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_get_index = get_index(regs: *mut Val<'gc>, d: usize, s: usize, i: usize, kind: u8, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_set_index = set_index(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_dict_get_str = dict_get_str(regs: *mut Val<'gc>, d: usize, s: usize, i: usize);
+        mj_dict_set_str = dict_set_str(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_get_field = get_field(regs: *mut Val<'gc>, d: usize, src: usize, slot: usize, kind: u8, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_set_field = set_field(regs: *mut Val<'gc>, receiver: usize, slot: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;

@@ -2993,7 +2993,7 @@ pub(crate) fn step_one<'gc>(
             // refresh the debug mirror before the native runs: natives can't borrow `thread`
             // (dispatch holds it for the whole run), so `std::dbg` reads this copy -- the top
             // entry's ip sits just past this call op, which loc_at maps to the call's span
-            {
+            if native.needs_debug_stack() {
                 let mut stack = ctx.fixture::<DebugInfo>().stack.borrow_mut();
                 stack.clear();
                 stack.extend(
