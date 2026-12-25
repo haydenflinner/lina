@@ -135,6 +135,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 }
 
 #[native]
+#[effects()]
 /// Creates an empty array. This is the same as writing `[]`, and like `[]` it needs a type
 /// annotation if nothing else tells the compiler what it will hold.
 ///
@@ -147,6 +148,7 @@ fn new<'gc>() -> Vec<anon::T<'gc>> {
 }
 
 #[native]
+#[effects()]
 /// Creates an array of `len` elements, each a copy of `value`. The copies are deep, so filling
 /// with an array gives each slot its own array.
 ///
@@ -164,6 +166,7 @@ fn new_filled<'gc>(ctx: Ctx<'gc>, val: anon::T<'gc>, len: i64) -> Result<Vec<ano
 }
 
 #[native]
+#[effects()]
 /// Returns the number of elements.
 ///
 /// ```lina
@@ -174,6 +177,7 @@ fn len(_arr: &[Val<'gc>]) -> usize {
 }
 
 #[native]
+#[effects()]
 /// Returns whether any element equals `value`. This is the same check as the
 /// [`in` operator](../reference/collections/in-expressions.md).
 ///
@@ -187,6 +191,7 @@ fn contains(_arr: &[anon::T<'gc>], _val: anon::T<'gc>) -> bool {
 }
 
 #[native]
+#[effects()]
 /// Appends `value` to the end of the array.
 ///
 /// ```lina
@@ -198,6 +203,7 @@ fn push(_arr: &mut Vec<anon::T<'gc>>, _val: anon::T<'gc>) {
 }
 
 #[native]
+#[effects()]
 /// Removes the last element and returns it, or returns `null` if the array is empty.
 ///
 /// ```lina
@@ -226,6 +232,7 @@ fn shuffle<'gc>(ctx: Ctx<'gc>, arr: &mut Vec<anon::T<'gc>>) {
 }
 
 #[native]
+#[effects()]
 /// `xs + x` — one more `x`, as a new array (`xs.push` is the in-place
 /// form). This is the Z-set's +1 weight spelled arithmetically; `xs +
 /// ys` below is the union.
@@ -248,6 +255,7 @@ fn add<'gc>(
 // `other` stays as the gc handle like `extend` — `xs + xs` would
 // double-borrow otherwise, and unioning a list with itself just doubles it.
 #[native]
+#[effects()]
 /// `xs + ys` — the union: every `y` after every `x`, one new array.
 ///
 /// ```lina
@@ -273,6 +281,7 @@ fn union<'gc>(
 }
 
 #[native]
+#[effects()]
 /// `xs - x` — the Z-set's -1: drops the first element `== x` (a quiet
 /// no-op when `x` isn't there; `{int}` Z-sets can go negative, arrays
 /// can't). `xs - ys` below removes each `y` in turn.
@@ -289,6 +298,7 @@ fn sub<'gc>(_ctx: Ctx<'gc>, arr: &[anon::T<'gc>], val: anon::T<'gc>) -> Vec<anon
 }
 
 #[native]
+#[effects()]
 /// `xs - ys` — drops the first `==` match of each `y`, in order.
 /// `xs - xs` empties.
 ///
@@ -315,6 +325,7 @@ fn minus<'gc>(_ctx: Ctx<'gc>, arr: &[anon::T<'gc>], other: Array<'gc>) -> Vec<an
 // also went through auto-borrow we'd hold two borrows on the same RefLock if the user
 // happens to call `arr.extend(arr)`
 #[native]
+#[effects()]
 /// Appends every element of `other`, in order. `other` is unchanged.
 ///
 /// ```lina
@@ -340,6 +351,7 @@ fn extend<'gc>(ctx: Ctx<'gc>, arr: &mut Vec<Val<'gc>>, other: Array<'gc>) -> Res
 }
 
 #[native]
+#[effects()]
 /// Returns a new array pairing each element with its index.
 ///
 /// ```lina
@@ -353,6 +365,7 @@ fn enumerate(arr: &[anon::T<'gc>]) -> Vec<(usize, anon::T<'gc>)> {
 
 // todo, should be "flat" or "flattened"
 #[native]
+#[effects()]
 /// Returns a new array with the elements of each inner array, in order. Only one level is
 /// removed: a `[[[int]]]` flattens to a `[[int]]`.
 ///
@@ -380,6 +393,7 @@ fn choose<'gc>(ctx: Ctx<'gc>, arr: &[Val<'gc>]) -> Option<anon::T<'gc>> {
 }
 
 #[native]
+#[effects()]
 /// Returns the strings joined together with `separator` between each one. Only `[str]` has
 /// `join`, so convert other arrays first:
 ///
@@ -393,6 +407,7 @@ fn join(arr: &[&str], sep: &str) -> String {
 }
 
 #[native]
+#[effects()]
 /// Keeps every string in the list that matches the regular expression `pattern`.
 ///
 /// ```lina
@@ -412,6 +427,7 @@ fn grep(arr: &[&str], pattern: &str) -> Raisable<Vec<String>> {
 }
 
 #[native]
+#[effects()]
 /// Replaces every match of regular expression `pattern` in each string with `replacement`
 /// (supports `$1`, `$2`, `${name}` capture groups).
 ///
@@ -431,6 +447,7 @@ fn sed(arr: &[&str], pattern: &str, replacement: &str) -> Raisable<Vec<String>> 
 }
 
 #[native]
+#[effects()]
 /// Replaces the first match of regular expression `pattern` in each string with `replacement`
 /// (supports `$1`, `$2`, `${name}` capture groups).
 ///
@@ -471,6 +488,7 @@ vm::inventory::submit! {
 }
 
 #[native]
+#[effects()]
 /// Returns whether the array has no elements.
 ///
 /// ```lina
@@ -482,6 +500,7 @@ fn is_empty(arr: &[Val<'gc>]) -> bool {
 }
 
 #[native]
+#[effects()]
 /// Returns the maximum value present in the array.
 ///
 /// ```lina
@@ -496,6 +515,7 @@ fn max_int(arr: &[i64]) -> Option<i64> {
 }
 
 #[native]
+#[effects()]
 /// Returns the minimum value present in the array.
 ///
 /// ```lina
@@ -510,6 +530,7 @@ fn min_int(arr: &[i64]) -> Option<i64> {
 }
 
 #[native]
+#[effects()]
 /// Returns the maximum value present in the array.
 ///
 /// ```lina
@@ -524,6 +545,7 @@ fn max_float(arr: &[f64]) -> Option<f64> {
 }
 
 #[native]
+#[effects()]
 /// Returns the minimum value present in the array.
 ///
 /// ```lina
@@ -538,6 +560,7 @@ fn min_float(arr: &[f64]) -> Option<f64> {
 }
 
 #[native]
+#[effects()]
 /// Returns the sum of all values in the array.
 ///
 /// ```lina
@@ -552,6 +575,7 @@ fn sum_int(arr: &[i64]) -> i64 {
 }
 
 #[native]
+#[effects()]
 /// Returns the sum of all values in the array.
 ///
 /// ```lina
@@ -569,6 +593,7 @@ fn sum_float(arr: &[f64]) -> f64 {
 // the indices that would sort `keys` ascending. dispatched on the receiver (int/float key array),
 // so each arm is its own typed overload; always returns `[int]` positions.
 #[native]
+#[effects()]
 /// Compares all elements in the array and returns a new array with the indicies sorted. For
 /// example, if the maximum value in this array is at index 3, the first element of the returned
 /// array will be `3`.
@@ -587,6 +612,7 @@ fn argsort_int(keys: &[i64]) -> Vec<i64> {
 }
 
 #[native]
+#[effects()]
 /// Compares all elements in the array and returns a new array with the indicies sorted. For
 /// example, if the maximum value in this array is at index 3, the first element of the returned
 /// array will be `3`.
@@ -606,6 +632,7 @@ fn argsort_float(keys: &[f64]) -> Vec<i64> {
 
 /// `xs.map(f)` -> `[U]` -- `f: (T) -> U` applied element-wise.
 #[native]
+#[effects()]
 fn map<'gc>(
     _arr: &[anon::T<'gc>],
     _f: anon::Fn1<'gc, anon::T<'gc>, anon::U<'gc>>,
@@ -615,6 +642,7 @@ fn map<'gc>(
 
 /// `xs.each(f)` -> `[U]` -- terse pipeline alias of `map`; applies `f: (T) -> U` to each item.
 #[native]
+#[effects()]
 fn each<'gc>(
     _arr: &[anon::T<'gc>],
     _f: anon::Fn1<'gc, anon::T<'gc>, anon::U<'gc>>,
@@ -624,12 +652,14 @@ fn each<'gc>(
 
 /// `xs.filter(f)` -> `[T]` -- keeps the elements `f` returns `true` for.
 #[native]
+#[effects()]
 fn filter<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> Vec<anon::T<'gc>> {
     unreachable!("intrinsics cannot be reached")
 }
 
 /// `xs.where(p)` -> `[T]` -- terse pipeline alias of `filter`; keeps elements `p` returns `true` for.
 #[native]
+#[effects()]
 fn array_where<'gc>(
     _arr: &[anon::T<'gc>],
     _f: anon::Fn1<'gc, anon::T<'gc>, bool>,
@@ -639,6 +669,7 @@ fn array_where<'gc>(
 
 /// `xs.fold(init, f)` -> `U` -- `f: (U, T) -> U` threads an accumulator left to right.
 #[native]
+#[effects()]
 fn fold<'gc>(
     _arr: &[anon::T<'gc>],
     _init: anon::U<'gc>,
@@ -649,6 +680,7 @@ fn fold<'gc>(
 
 /// `xs.find(f)` -> `T?` -- the first element `f` returns `true` for, else `null`.
 #[native]
+#[effects()]
 fn find<'gc>(
     _arr: &[anon::T<'gc>],
     _f: anon::Fn1<'gc, anon::T<'gc>, bool>,
@@ -658,18 +690,21 @@ fn find<'gc>(
 
 /// `xs.any(f)` -> `bool` -- whether `f` returns `true` for any element.
 #[native]
+#[effects()]
 fn any<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> bool {
     unreachable!("intrinsics cannot be reached")
 }
 
 /// `xs.all(f)` -> `bool` -- whether `f` returns `true` for every element.
 #[native]
+#[effects()]
 fn all<'gc>(_arr: &[anon::T<'gc>], _f: anon::Fn1<'gc, anon::T<'gc>, bool>) -> bool {
     unreachable!("intrinsics cannot be reached")
 }
 
 /// `xs.flat_map(f)` -> `[U]` -- `f: (T) -> [U]`, each element of each result appended in order.
 #[native]
+#[effects()]
 fn flat_map<'gc>(
     _arr: &[anon::T<'gc>],
     _f: anon::Fn1<'gc, anon::T<'gc>, Vec<anon::U<'gc>>>,
@@ -679,6 +714,7 @@ fn flat_map<'gc>(
 
 /// `xs.mapi(f)` -> `[U]` -- `f: (int, T) -> U` gets each element's index.
 #[native]
+#[effects()]
 fn mapi<'gc>(
     _arr: &[anon::T<'gc>],
     _f: anon::Fn2<'gc, i64, anon::T<'gc>, anon::U<'gc>>,
@@ -688,6 +724,7 @@ fn mapi<'gc>(
 
 /// `xs.foldi(init, f)` -> `U` -- `f: (int, U, T) -> U` threads an accumulator with the index.
 #[native]
+#[effects()]
 fn foldi<'gc>(
     _arr: &[anon::T<'gc>],
     _init: anon::U<'gc>,
@@ -701,6 +738,7 @@ fn foldi<'gc>(
 /// inputs.
 // r[impl lina.zip.no-silent-truncation]
 #[native]
+#[effects()]
 fn zip<'gc>(
     a: &[anon::T<'gc>],
     b: &[anon::U<'gc>],
@@ -717,6 +755,7 @@ fn zip<'gc>(
 }
 
 #[native]
+#[effects()]
 /// Replaces the array's contents with the elements at `indices`, in that order. The indices don't
 /// have to cover every element once: the array ends up as long as `indices`, and an index can
 /// repeat.
@@ -758,11 +797,13 @@ vm::inventory::submit! {
 
 // r[impl lina.array.mask]
 #[native]
+#[effects()]
 fn __list_where(mask: Vec<bool>) -> Vec<i64> {
     mask.into_iter().enumerate().filter_map(|(i,b)| b.then_some(i as i64)).collect()
 }
 
 #[native]
+#[effects()]
 fn replicate<'gc>(ctx: Ctx<'gc>, xs: anon::SeqOf<'gc,0>, counts: Vec<i64>) -> Result<anon::SeqOf<'gc,0>,RtErr> {
     if xs.0.seq_len() != Some(counts.len()) { return Err(RtErr::Custom("one count per element".into())); }
     let mut idx = Vec::new();
@@ -777,11 +818,13 @@ fn replicate<'gc>(ctx: Ctx<'gc>, xs: anon::SeqOf<'gc,0>, counts: Vec<i64>) -> Re
 
 // r[impl lina.array.prefix]
 #[native]
+#[effects()]
 fn prefix_int(xs: Vec<i64>) -> Vec<i64> {
     xs.into_iter().scan(0i64, |s,x| { *s = s.wrapping_add(x); Some(*s) }).collect()
 }
 
 #[native]
+#[effects()]
 fn exclusive_int(xs: Vec<i64>) -> Vec<i64> {
     std::iter::once(0).chain(xs.into_iter().scan(0i64, |s,x| { *s = s.wrapping_add(x); Some(*s) })).collect()
 }
@@ -792,6 +835,7 @@ fn clamp_index(n: i64, len: usize) -> usize {
 }
 
 #[native]
+#[effects()]
 /// The elements from position `a` up to, not including, `b`. `xs[a..b]`
 /// is this. Bounds past either end are clamped, so `[1, 2, 3].slice(1, 99)`
 /// is `[2, 3]`, and a slice that runs backward is empty.
@@ -833,6 +877,7 @@ fn __index_range<'gc>(ctx: Ctx<'gc>, n:i64) -> Result<anon::SeqOf<'gc,0>,RtErr> 
 }
 
 #[native]
+#[effects()]
 /// The elements from position `a` to the end. `xs[a..]` is this.
 ///
 /// ```lina
@@ -844,6 +889,7 @@ fn slice_from<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc,0>, a: i64) -> anon::SeqO
 }
 
 #[native]
+#[effects()]
 /// A copy of the list, last item first. The list itself is unchanged.
 ///
 /// ```lina
@@ -857,6 +903,7 @@ fn reversed(arr: Vec<anon::T<'gc>>) -> Vec<anon::T<'gc>> {
 }
 
 #[native]
+#[effects()]
 /// Reverses the list in place, last item first.
 ///
 /// ```lina
@@ -869,6 +916,7 @@ fn reverse(arr: &mut Vec<anon::T<'gc>>) {
 }
 
 #[native]
+#[effects()]
 /// A sorted copy of the list, smallest first. The list itself is unchanged.
 ///
 /// ```lina
@@ -881,6 +929,7 @@ fn sorted_int(arr: &[i64]) -> Vec<i64> {
 }
 
 #[native]
+#[effects()]
 /// A sorted copy of the list, smallest first, `NaN` last.
 fn sorted_float(arr: &[f64]) -> Vec<f64> {
     let mut out = arr.to_vec();
@@ -889,6 +938,7 @@ fn sorted_float(arr: &[f64]) -> Vec<f64> {
 }
 
 #[native]
+#[effects()]
 /// A sorted copy of the list, in dictionary order.
 fn sorted_str(arr: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = arr.iter().map(|s| s.to_string()).collect();
@@ -897,6 +947,7 @@ fn sorted_str(arr: &[&str]) -> Vec<String> {
 }
 
 #[native]
+#[effects()]
 /// The product of every value in the array (`∏ xs`); `1` for an empty one.
 fn product_int(arr: &[i64]) -> Result<i64, RtErr> {
     arr.iter()
@@ -905,6 +956,7 @@ fn product_int(arr: &[i64]) -> Result<i64, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// The dot product of two lists of one length, `a ⋅ b`: the sum of the
 /// products of matching items. Lists of different lengths are an error.
 ///
@@ -923,6 +975,7 @@ fn dot_float(arr: &[f64], other: Vec<f64>) -> Result<f64, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// The dot product of two int lists of one length, `a ⋅ b`.
 fn dot_int(arr: &[i64], other: Vec<i64>) -> Result<i64, RtErr> {
     if arr.len() != other.len() {
@@ -939,60 +992,70 @@ fn dot_int(arr: &[i64], other: Vec<i64>) -> Result<i64, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// The product of every value in the array (`∏ xs`); `1.0` for an empty one.
 fn product_float(arr: &[f64]) -> f64 {
     arr.iter().product()
 }
 
 #[native]
+#[effects()]
 /// `⨅ xs` on bools -- the meet: every value is `true` (`true` for an empty list).
 fn inf_bool(arr: &[bool]) -> bool {
     arr.iter().all(|&b| b)
 }
 
 #[native]
+#[effects()]
 /// `⨅ xs` on ints -- the meet: the minimum, `null` for an empty list.
 fn inf_int(arr: &[i64]) -> Option<i64> {
     arr.iter().min().copied()
 }
 
 #[native]
+#[effects()]
 /// `⨅ xs` on floats -- the meet: the minimum, `null` for an empty list.
 fn inf_float(arr: &[f64]) -> Option<f64> {
     arr.iter().copied().reduce(f64::min)
 }
 
 #[native]
+#[effects()]
 /// `⨆ xs` on bools -- the join: some value is `true` (`false` for an empty list).
 fn sup_bool(arr: &[bool]) -> bool {
     arr.iter().any(|&b| b)
 }
 
 #[native]
+#[effects()]
 /// `⨆ xs` on ints -- the join: the maximum, `null` for an empty list.
 fn sup_int(arr: &[i64]) -> Option<i64> {
     arr.iter().max().copied()
 }
 
 #[native]
+#[effects()]
 /// `⨆ xs` on floats -- the join: the maximum, `null` for an empty list.
 fn sup_float(arr: &[f64]) -> Option<f64> {
     arr.iter().copied().reduce(f64::max)
 }
 
 #[native]
+#[effects()]
 /// `∑ xss` on a list of lists -- each row's sum.
 fn sum_int_rows(arr: Vec<Vec<i64>>) -> Vec<i64> {
     arr.iter().map(|r| r.iter().sum()).collect()
 }
 
 #[native]
+#[effects()]
 /// `∑ xss` on a list of float lists -- each row's sum.
 fn sum_float_rows(arr: Vec<Vec<f64>>) -> Vec<f64> {
     arr.iter().map(|r| r.iter().sum()).collect()
 }
 
 #[native]
+#[effects()]
 /// `∏ xss` on a list of lists -- each row's product.
 fn product_int_rows(arr: Vec<Vec<i64>>) -> Result<Vec<i64>, RtErr> {
     arr.iter()
@@ -1005,42 +1068,49 @@ fn product_int_rows(arr: Vec<Vec<i64>>) -> Result<Vec<i64>, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// `∏ xss` on a list of float lists -- each row's product.
 fn product_float_rows(arr: Vec<Vec<f64>>) -> Vec<f64> {
     arr.iter().map(|r| r.iter().product()).collect()
 }
 
 #[native]
+#[effects()]
 /// `⨅ xss` on bool rows -- each row's meet (all).
 fn inf_bool_rows(arr: Vec<Vec<bool>>) -> Vec<bool> {
     arr.iter().map(|r| r.iter().all(|&b| b)).collect()
 }
 
 #[native]
+#[effects()]
 /// `⨅ xss` on int rows -- each row's minimum (`null` for an empty row).
 fn inf_int_rows(arr: Vec<Vec<i64>>) -> Vec<Option<i64>> {
     arr.iter().map(|r| r.iter().min().copied()).collect()
 }
 
 #[native]
+#[effects()]
 /// `⨅ xss` on float rows -- each row's minimum (`null` for an empty row).
 fn inf_float_rows(arr: Vec<Vec<f64>>) -> Vec<Option<f64>> {
     arr.iter().map(|r| r.iter().copied().reduce(f64::min)).collect()
 }
 
 #[native]
+#[effects()]
 /// `⨆ xss` on bool rows -- each row's join (any).
 fn sup_bool_rows(arr: Vec<Vec<bool>>) -> Vec<bool> {
     arr.iter().map(|r| r.iter().any(|&b| b)).collect()
 }
 
 #[native]
+#[effects()]
 /// `⨆ xss` on int rows -- each row's maximum (`null` for an empty row).
 fn sup_int_rows(arr: Vec<Vec<i64>>) -> Vec<Option<i64>> {
     arr.iter().map(|r| r.iter().max().copied()).collect()
 }
 
 #[native]
+#[effects()]
 /// `⨆ xss` on float rows -- each row's maximum (`null` for an empty row).
 fn sup_float_rows(arr: Vec<Vec<f64>>) -> Vec<Option<f64>> {
     arr.iter().map(|r| r.iter().copied().reduce(f64::max)).collect()
@@ -1049,6 +1119,7 @@ fn sup_float_rows(arr: Vec<Vec<f64>>) -> Vec<Option<f64>> {
 /// Removes one slot and shifts the following elements left.
 // r[impl lina.place.list-remove]
 #[native]
+#[effects()]
 fn remove<'gc>(ctx: Ctx<'gc>, arr: anon::SeqOf<'gc, 0>, index: i64) -> Result<anon::T<'gc>, RtErr> {
     let index = usize::try_from(index).map_err(|_| RtErr::IndexOutOfBounds)?;
     arr.0.seq_remove(ctx, index).map(anon::Anon)
@@ -1064,6 +1135,7 @@ vm::inventory::submit! {
 /// `xs.push(v)` — shifting the following elements right.
 // r[impl lina.place.list-insert]
 #[native]
+#[effects()]
 fn insert<'gc>(
     ctx: Ctx<'gc>,
     arr: anon::SeqOf<'gc, 0>,

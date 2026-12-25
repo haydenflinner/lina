@@ -18,6 +18,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 }
 
 #[native]
+#[effects()]
 /// Creates an empty dictionary. It needs a type annotation if nothing else
 /// tells the compiler what it will hold.
 ///
@@ -32,6 +33,7 @@ fn new<'gc>(ctx: Ctx<'gc>) -> anon::DictOf<'gc, 0> {
 }
 
 #[native]
+#[effects()]
 /// Returns the number of entries.
 ///
 /// ```lina
@@ -42,6 +44,7 @@ fn len(d: &DictMap<'gc>) -> usize {
 }
 
 #[native]
+#[effects()]
 /// Returns whether the dictionary has an entry for `key`. Unlike indexing, this tells a missing
 /// key apart from one whose value is `null`.
 ///
@@ -56,12 +59,14 @@ fn contains_key<'gc>(d: &DictMap<'gc>, key: anon::K<'gc>) -> bool {
 }
 
 #[native]
+#[effects()]
 /// Returns the value for `key`, or `null` if the key is not in the dictionary.
 fn get<'gc>(d: &DictMap<'gc, anon::T<'gc>>, key: anon::K<'gc>) -> Option<anon::T<'gc>> {
     d.get_key(key.0).copied()
 }
 
 #[native]
+#[effects()]
 /// Sets `key` to `value` and returns the value it replaced, or `null` if the key is new. A new key
 /// is added at the end of the iteration order. Replacing a value doesn't move its key.
 ///
@@ -91,6 +96,7 @@ fn dict_key<'gc>(ctx: Ctx<'gc>, key: Val<'gc>) -> Result<Val<'gc>, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// Removes the entry for `key` and returns its value, or returns `null` if there was no such
 /// entry. The remaining entries keep their order.
 ///
@@ -104,6 +110,7 @@ fn remove(d: &mut DictMap<'gc, anon::T<'gc>>, key: anon::K<'gc>) -> Option<anon:
 }
 
 #[native]
+#[effects()]
 /// Returns every entry as a `(key, value)` tuple, in the order the keys were first inserted.
 ///
 /// ```lina
@@ -123,6 +130,7 @@ fn pairs(d: &DictMap<'gc, anon::T<'gc>>) -> Vec<(anon::K<'gc>, anon::T<'gc>)> {
 }
 
 #[native]
+#[effects()]
 /// The keys, in the order they were added.
 ///
 /// ```lina
@@ -134,12 +142,14 @@ fn keys(d: &DictMap<'gc, anon::T<'gc>>) -> Vec<anon::K<'gc>> {
 }
 
 #[native]
+#[effects()]
 /// The values, in the order their keys were added.
 fn values(d: &DictMap<'gc, anon::T<'gc>>) -> Vec<anon::T<'gc>> {
     d.iter().map(|(_, &v)| v).collect()
 }
 
 #[native]
+#[effects()]
 /// Whether the dictionary has no entries. r[impl lina.dict.is-empty]
 fn is_empty(d: &DictMap<'gc>) -> bool {
     d.len() == 0

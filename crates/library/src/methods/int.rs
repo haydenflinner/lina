@@ -33,6 +33,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 }
 
 #[native]
+#[effects()]
 /// The number wrapped into `0..n` (floored modulo): `(-1).wrap(4)` is 3, where
 /// `-1 mod 4` keeps the sign and is -1. A negative `n` wraps into `n+1..=0`.
 ///
@@ -50,6 +51,7 @@ fn wrap<'gc>(n: i64, m: i64) -> Result<i64, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// Returns the absolute value.
 ///
 /// ```lina
@@ -60,6 +62,7 @@ fn abs<'gc>(n: i64) -> i64 {
 }
 
 #[native]
+#[effects()]
 /// Returns the smaller of the number and `other`.
 ///
 /// ```lina
@@ -70,6 +73,7 @@ fn min<'gc>(a: i64, b: i64) -> i64 {
 }
 
 #[native]
+#[effects()]
 /// Returns the larger of the number and `other`.
 ///
 /// ```lina
@@ -81,6 +85,7 @@ fn max<'gc>(a: i64, b: i64) -> i64 {
 }
 
 #[native]
+#[effects()]
 /// Returns the number raised to the power `exponent`, an int. The exponent must not be
 /// negative (`2.pow(-1)` is a half: write `2.0.pow(-1.0)`), and a power past `int::MAX`
 /// is an error rather than a wrapped number.
@@ -98,6 +103,7 @@ fn pow<'gc>(n: i64, exponent: i64) -> Result<i64, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// Returns the number moved into the range from `low` to `high`, inclusive. A number already in
 /// the range comes back unchanged.
 ///
@@ -114,6 +120,7 @@ fn clamp<'gc>(n: i64, lo: i64, hi: i64) -> Result<i64, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// Returns the number written out in base 10, with a leading `-` if it's negative. An f-string
 /// does the same inside a larger string.
 ///
@@ -145,6 +152,7 @@ fn random<'gc>(ctx: Ctx<'gc>, len: i64) -> Result<i64, RtErr> {
 }
 
 #[native]
+#[effects()]
 /// Returns the number as a `float`. Arithmetic that mixes `int` and `float` converts on its own,
 /// but passing an `int` where a `float` is expected doesn't, and needs this first:
 ///
@@ -168,6 +176,7 @@ fn to_float<'gc>(v: i64) -> f64 {
 /// so the sig is honest `float!`; literal units are proven at solve time and keep a
 /// plain `float` return (see `frame_method_call`).
 #[native]
+#[effects()]
 fn to<'gc>(n: i64, unit: Val<'gc>) -> Raisable<f64> {
     match unit {
         Val::Float(u) => Raisable::Ok(n as f64 / u),

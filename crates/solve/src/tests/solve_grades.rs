@@ -352,6 +352,43 @@ fn closure_call_site_is_unknown() {
     assert!(fn_fx("f").contains(Fx::UNAUDITED));
 }
 
+// r[verify lina.fx.infer]
+#[test]
+fn higher_order_native_propagates_non_closure_callback_effects() {
+    let _t = TestResetter;
+    native("net_get", Some(Fx::NET));
+    TEST_SESSION.with(|s| {
+        s.borrow_mut().0.declare_native_fn(
+            "apply_cb".to_string(),
+            vec![Some(Ty::Fn(crate::components::FnHeader::new(
+                vec![],
+                Ty::Unit,
+                false,
+            )))],
+            vec![None],
+            Some(Ty::Unit),
+            None,
+            NativeId::from(998),
+            None,
+            None,
+            String::new(),
+            Some(Fx::pure()),
+            vec![false],
+            false,
+        );
+    });
+    run(
+        "fn pure_cb() {} \
+         fn impure_cb() { net_get() } \
+         fn calls_pure() { apply_cb(pure_cb) } \
+         fn calls_impure() { apply_cb(impure_cb) } \
+         fn calls_opaque(cb: () -> ()) { apply_cb(cb) }",
+    );
+    assert_eq!(fn_fx("calls_pure"), Fx::pure());
+    assert_eq!(fn_fx("calls_impure"), Fx::NET);
+    assert!(fn_fx("calls_opaque").contains(Fx::UNAUDITED));
+}
+
 #[test]
 fn bare_use_member_gets_the_glob_hint() {
     let _t = TestResetter;

@@ -2739,6 +2739,25 @@ impl<'a> Pass<'a> {
                 {
                     self.call_effect(&action.value);
                 }
+                // Higher-order natives (e.g. `map`, `filter`, `fold`) declare
+                // `#[effects()]` for themselves while invoking their `Ty::Fn`
+                // argument(s). Propagate each non-closure callback's effects
+                // transitively into the caller (named fns add a call edge;
+                // opaque fn-typed params/locals fail closed to `Fx::unknown()`).
+                if let Some(b) = binding {
+                    for (i, arg) in c.arguments.iter().enumerate() {
+                        if matches!(arg.value.kind(), ExprKind::Closure(_)) {
+                            continue;
+                        }
+                        if matches!(b.sig.params.get(i), Some(Some(crate::components::Ty::Fn(_)))) {
+                            let mut target = &arg.value;
+                            while let ExprKind::Grouping(g) = target.kind() {
+                                target = &g.inner;
+                            }
+                            self.call_effect(target);
+                        }
+                    }
+                }
                 self.call_effect(&c.left);
                 // A call under an enclosing loop is quadratic iff the
                 // callee iterates a shared place — a verdict that needs
