@@ -1,6 +1,6 @@
 use heck::{ToLowerCamelCase, ToSnakeCase};
 use macros::native;
-use vm::{Ctx, RtErr, api::Api, conversion::Raisable};
+use vm::{Ctx, RtErr, Str, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     // r[impl lina.slice]
@@ -63,8 +63,13 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
 /// ```lina
 /// let n = "hello".len(); // 5
 /// ```
-fn len(s: &str) -> usize {
-    s.chars().count()
+fn len<'gc>(s: Str<'gc>) -> usize {
+    let raw = s.as_str();
+    if raw.is_ascii() {
+        raw.len()
+    } else {
+        raw.chars().count()
+    }
 }
 
 #[native]
@@ -76,8 +81,8 @@ fn len(s: &str) -> usize {
 /// let a = "hello".contains("ell"); // true
 /// let b = "ell" in "hello";        // true
 /// ```
-fn contains(s: &str, needle: &str) -> bool {
-    s.contains(needle)
+fn contains<'gc>(s: Str<'gc>, needle: Str<'gc>) -> bool {
+    s.as_str().contains(needle.as_str())
 }
 
 /// `ch` repeated to fill `width - len(s)` characters (`ch` empty counts as a space).
@@ -121,8 +126,8 @@ fn pad_end(s: &str, width: i64, ch: &str) -> String {
 /// ```lina
 /// let a = "mimas".starts_with("mi"); // true
 /// ```
-fn starts_with(s: &str, prefix: &str) -> bool {
-    s.starts_with(prefix)
+fn starts_with<'gc>(s: Str<'gc>, prefix: Str<'gc>) -> bool {
+    s.as_str().starts_with(prefix.as_str())
 }
 
 #[native]
@@ -132,8 +137,8 @@ fn starts_with(s: &str, prefix: &str) -> bool {
 /// ```lina
 /// let a = "readme.md".ends_with(".md"); // true
 /// ```
-fn ends_with(s: &str, suffix: &str) -> bool {
-    s.ends_with(suffix)
+fn ends_with<'gc>(s: Str<'gc>, suffix: Str<'gc>) -> bool {
+    s.as_str().ends_with(suffix.as_str())
 }
 
 #[native]
@@ -168,8 +173,21 @@ fn to_lower(s: &str) -> String {
 /// ```lina
 /// let a = "  two words \n".trim(); // "two words"
 /// ```
-fn trim(s: &str) -> String {
-    s.trim().to_string()
+fn trim<'gc>(ctx: Ctx<'gc>, s: Str<'gc>) -> Str<'gc> {
+    let raw = s.as_str();
+    let bytes = raw.as_bytes();
+    let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
+        return s;
+    };
+    if first > b' ' && first < 128 && last > b' ' && last < 128 {
+        return s;
+    }
+    let trimmed = raw.trim();
+    if trimmed.len() == raw.len() {
+        s
+    } else {
+        ctx.intern(trimmed)
+    }
 }
 
 #[native]
@@ -205,15 +223,33 @@ fn to_camel(s: &str) -> String {
 /// let c = "no commas".split(","); // ["no commas"]
 /// let d = "abc".split("");        // ["a", "b", "c"]
 /// ```
-fn split(s: &str, delim: &str) -> Vec<String> {
-    if delim.is_empty() {
-        return chars_of(s);
+fn split<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, delim: Str<'gc>) -> Vec<Str<'gc>> {
+    let raw = s.as_str();
+    let d = delim.as_str();
+    if d.is_empty() {
+        return chars_of(ctx, raw);
     }
-    s.split(&delim).map(|v| v.to_string()).collect()
+    let mut it = d.chars();
+    if let (Some(ch), None) = (it.next(), it.next()) {
+        return raw.split(ch).map(|v| ctx.intern(v)).collect();
+    }
+    raw.split(d).map(|v| ctx.intern(v)).collect()
 }
 
-fn chars_of(s: &str) -> Vec<String> {
-    s.chars().map(|c| c.to_string()).collect()
+fn chars_of<'gc>(ctx: Ctx<'gc>, s: &str) -> Vec<Str<'gc>> {
+    if s.is_ascii() {
+        let mut out = Vec::with_capacity(s.len());
+        for b in s.bytes() {
+            if let Some(ch) = Str::inline_ascii(b) {
+                out.push(ch);
+            } else {
+                out.push(ctx.intern(std::str::from_utf8(std::slice::from_ref(&b)).unwrap()));
+            }
+        }
+        return out;
+    }
+    let mut buf = [0u8; 4];
+    s.chars().map(|c| ctx.intern(c.encode_utf8(&mut buf))).collect()
 }
 
 #[native]
@@ -226,8 +262,8 @@ fn chars_of(s: &str) -> Vec<String> {
 /// let b = "café".chars();   // ["c", "a", "f", "é"]
 /// let n = "banana".chars().filter(|c| c == "a").len(); // 3
 /// ```
-fn chars(s: &str) -> Vec<String> {
-    chars_of(s)
+fn chars<'gc>(ctx: Ctx<'gc>, s: Str<'gc>) -> Vec<Str<'gc>> {
+    chars_of(ctx, s.as_str())
 }
 
 #[native]
@@ -238,8 +274,8 @@ fn chars(s: &str) -> Vec<String> {
 /// ```lina
 /// let a = "one\ntwo\r\nthree\n".lines(); // ["one", "two", "three"]
 /// ```
-fn lines(s: &str) -> Vec<String> {
-    s.lines().map(From::from).collect()
+fn lines<'gc>(ctx: Ctx<'gc>, s: Str<'gc>) -> Vec<Str<'gc>> {
+    s.as_str().lines().map(|line| ctx.intern(line)).collect()
 }
 
 // r[impl lina.std.records]
@@ -247,10 +283,14 @@ fn lines(s: &str) -> Vec<String> {
 /// between delimiters, with no extra record after the final NUL.
 #[native]
 #[effects()]
-fn split_nul(s: &str) -> Vec<String> {
-    nul_records(s)
+fn split_nul<'gc>(ctx: Ctx<'gc>, s: Str<'gc>) -> Vec<Str<'gc>> {
+    s.as_str()
+        .split_terminator('\0')
+        .map(|part| ctx.intern(part))
+        .collect()
 }
 
+#[cfg(test)]
 fn nul_records(s: &str) -> Vec<String> {
     s.split_terminator('\0').map(String::from).collect()
 }
@@ -446,8 +486,8 @@ fn capitalize(s: &str) -> String {
 /// let b = "12px".to_int();  // null
 /// let c = "4.2".to_int();   // null
 /// ```
-fn to_int(s: &str) -> Option<i64> {
-    s.trim().parse::<i64>().ok()
+fn to_int<'gc>(s: Str<'gc>) -> Option<i64> {
+    s.as_str().trim().parse::<i64>().ok()
 }
 
 #[native]
@@ -458,8 +498,8 @@ fn to_int(s: &str) -> Option<i64> {
 /// let a = "A".ord(); // 65
 /// let b = "".ord();  // null
 /// ```
-fn ord(s: &str) -> Option<i64> {
-    s.chars().next().map(|c| c as i64)
+fn ord<'gc>(s: Str<'gc>) -> Option<i64> {
+    s.as_str().chars().next().map(|c| c as i64)
 }
 
 #[native]
@@ -470,8 +510,8 @@ fn ord(s: &str) -> Option<i64> {
 /// let a = "".is_empty();  // true
 /// let b = " ".is_empty(); // false
 /// ```
-fn is_empty(s: &str) -> bool {
-    s.is_empty()
+fn is_empty<'gc>(s: Str<'gc>) -> bool {
+    s.as_str().is_empty()
 }
 
 #[native]
@@ -511,18 +551,68 @@ fn repeat<'gc>(ctx: Ctx<'gc>, s: &str, count: i64) -> Result<String, RtErr> {
 /// ```lina
 /// let word = "lina script"[0..4]; // "lina"
 /// ```
-fn str_slice(s: &str, a: i64, b: i64) -> String {
-    let n = s.chars().count() as i64;
-    let (a, b) = (a.clamp(0, n), b.clamp(0, n));
-    if a >= b { String::new() } else { s.chars().skip(a as usize).take((b - a) as usize).collect() }
+fn str_slice<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, a: i64, b: i64) -> Str<'gc> {
+    let raw = s.as_str();
+    if b <= 0 || a >= b {
+        return ctx.intern("");
+    }
+    let a = usize::try_from(a.max(0)).unwrap_or(usize::MAX);
+    let b = usize::try_from(b).unwrap_or(usize::MAX);
+    if raw.is_ascii() {
+        let len = raw.len();
+        let (a, b) = (a.min(len), b.min(len));
+        if a >= b {
+            return ctx.intern("");
+        }
+        return if a == 0 && b == len {
+            s
+        } else {
+            ctx.intern(&raw[a..b])
+        };
+    }
+    let mut start = None;
+    let mut end = raw.len();
+    for (ci, (bi, _)) in raw.char_indices().enumerate() {
+        if ci == a {
+            start = Some(bi);
+        }
+        if ci == b {
+            end = bi;
+            break;
+        }
+    }
+    let Some(start) = start else {
+        return ctx.intern("");
+    };
+    if start >= end {
+        ctx.intern("")
+    } else if start == 0 && end == raw.len() {
+        s
+    } else {
+        ctx.intern(&raw[start..end])
+    }
 }
 
 #[native]
 #[effects()]
 /// The characters from position `a` to the end. `s[a..]` is this.
-fn str_slice_from(s: &str, a: i64) -> String {
-    let n = s.chars().count() as i64;
-    s.chars().skip(a.clamp(0, n) as usize).collect()
+fn str_slice_from<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, a: i64) -> Str<'gc> {
+    let raw = s.as_str();
+    if a <= 0 {
+        return s;
+    }
+    let a = usize::try_from(a).unwrap_or(usize::MAX);
+    if raw.is_ascii() {
+        return if a >= raw.len() {
+            ctx.intern("")
+        } else {
+            ctx.intern(&raw[a..])
+        };
+    }
+    match raw.char_indices().nth(a) {
+        Some((bi, _)) => ctx.intern(&raw[bi..]),
+        None => ctx.intern(""),
+    }
 }
 
 #[native]
@@ -546,8 +636,8 @@ fn str_reversed(s: &str) -> String {
 /// let b = "two".to_float();   // null
 /// ```
 // r[impl lina.str.parse-option]
-fn str_to_float(s: &str) -> Option<f64> {
-    s.trim().parse::<f64>().ok()
+fn str_to_float<'gc>(s: Str<'gc>) -> Option<f64> {
+    s.as_str().trim().parse::<f64>().ok()
 }
 
 #[native]
@@ -558,8 +648,8 @@ fn str_to_float(s: &str) -> Option<f64> {
 /// let b = "hé".bytes(); // [104, 195, 169]
 /// ```
 // r[impl lina.str.bytes]
-fn bytes(s: &str) -> Vec<i64> {
-    s.bytes().map(i64::from).collect()
+fn bytes<'gc>(s: Str<'gc>) -> Vec<i64> {
+    s.as_str().bytes().map(i64::from).collect()
 }
 
 #[native]
@@ -581,8 +671,11 @@ fn from_bytes(bytes: Vec<i64>) -> Option<String> {
 /// let title = "## hero".strip_prefix("## "); // "hero"
 /// let miss = "hero".strip_prefix("## ");     // null
 /// ```
-fn strip_prefix(s: &str, prefix: &str) -> Option<String> {
-    s.strip_prefix(prefix).map(str::to_string)
+fn strip_prefix<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, prefix: Str<'gc>) -> Option<Str<'gc>> {
+    let raw = s.as_str();
+    raw.strip_prefix(prefix.as_str()).map(|rest| {
+        if rest.len() == raw.len() { s } else { ctx.intern(rest) }
+    })
 }
 
 #[native]
@@ -593,8 +686,11 @@ fn strip_prefix(s: &str, prefix: &str) -> Option<String> {
 /// ```lina
 /// let stem = "page.lit".strip_suffix(".lit"); // "page"
 /// ```
-fn strip_suffix(s: &str, suffix: &str) -> Option<String> {
-    s.strip_suffix(suffix).map(str::to_string)
+fn strip_suffix<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, suffix: Str<'gc>) -> Option<Str<'gc>> {
+    let raw = s.as_str();
+    raw.strip_suffix(suffix.as_str()).map(|rest| {
+        if rest.len() == raw.len() { s } else { ctx.intern(rest) }
+    })
 }
 
 // r[impl lina.str.trim-end-matches]
@@ -608,11 +704,14 @@ fn strip_suffix(s: &str, suffix: &str) -> Option<String> {
 /// let a = "a.txt.txt".trim_end_matches(".txt"); // "a"
 /// let b = "1.500".trim_end_matches("0");        // "1.5"
 /// ```
-fn trim_end_matches(s: &str, pat: &str) -> String {
-    if pat.is_empty() {
-        return s.to_string();
+fn trim_end_matches<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, pat: Str<'gc>) -> Str<'gc> {
+    let p = pat.as_str();
+    if p.is_empty() {
+        return s;
     }
-    s.trim_end_matches(pat).to_string()
+    let raw = s.as_str();
+    let rest = raw.trim_end_matches(p);
+    if rest.len() == raw.len() { s } else { ctx.intern(rest) }
 }
 
 // r[impl lina.str.index-of]
@@ -626,9 +725,15 @@ fn trim_end_matches(s: &str, pat: &str) -> String {
 /// let b = "héllo".index_of("l");  // 2
 /// let c = "hello".index_of("z");  // null
 /// ```
-fn index_of(s: &str, needle: &str) -> Option<i64> {
-    let at = s.find(needle)?;
-    Some(s[..at].chars().count() as i64)
+fn index_of<'gc>(s: Str<'gc>, needle: Str<'gc>) -> Option<i64> {
+    let raw = s.as_str();
+    let at = raw.find(needle.as_str())?;
+    let prefix = &raw[..at];
+    Some(if prefix.is_ascii() {
+        prefix.len() as i64
+    } else {
+        prefix.chars().count() as i64
+    })
 }
 
 #[native]
@@ -639,9 +744,10 @@ fn index_of(s: &str, needle: &str) -> Option<i64> {
 /// ```lina
 /// let pair = "key: a:b".split_once(": "); // ("key", "a:b")
 /// ```
-fn split_once(s: &str, delim: &str) -> Option<(String, String)> {
-    s.split_once(delim)
-        .map(|(a, b)| (a.to_string(), b.to_string()))
+fn split_once<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, delim: Str<'gc>) -> Option<(Str<'gc>, Str<'gc>)> {
+    s.as_str()
+        .split_once(delim.as_str())
+        .map(|(a, b)| (ctx.intern(a), ctx.intern(b)))
 }
 
 #[native]
@@ -652,7 +758,8 @@ fn split_once(s: &str, delim: &str) -> Option<(String, String)> {
 /// ```lina
 /// let pair = "a::b::c".rsplit_once("::"); // ("a::b", "c")
 /// ```
-fn rsplit_once(s: &str, delim: &str) -> Option<(String, String)> {
-    s.rsplit_once(delim)
-        .map(|(a, b)| (a.to_string(), b.to_string()))
+fn rsplit_once<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, delim: Str<'gc>) -> Option<(Str<'gc>, Str<'gc>)> {
+    s.as_str()
+        .rsplit_once(delim.as_str())
+        .map(|(a, b)| (ctx.intern(a), ctx.intern(b)))
 }

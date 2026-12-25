@@ -1,7 +1,7 @@
 use api::Intrinsic;
 use macros::native;
 use shared::Ty;
-use vm::{Array, Ctx, RtErr, Val, anon, api::Api, conversion::Raisable};
+use vm::{Array, Ctx, RtErr, Str, Val, anon, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_assoc(Ty::array(Ty::Anon(0)), new);
@@ -402,9 +402,24 @@ fn choose<'gc>(ctx: Ctx<'gc>, arr: &[Val<'gc>]) -> Result<Option<anon::T<'gc>>, 
 /// let a = ["a", "b", "c"].join(", "); // "a, b, c"
 /// let b = (for n in [1, 2, 3] collect n.to_str()).join("-"); // "1-2-3"
 /// ```
-fn join(arr: &[&str], sep: &str) -> String {
-    let parts: Vec<String> = arr.iter().map(|v| v.to_string()).collect();
-    parts.join(sep)
+fn join<'gc>(ctx: Ctx<'gc>, arr: Vec<Str<'gc>>, sep: Str<'gc>) -> Str<'gc> {
+    if arr.is_empty() {
+        return ctx.intern("");
+    }
+    if arr.len() == 1 {
+        return arr[0];
+    }
+    let sep_s = sep.as_str();
+    let total = arr.iter().map(|s| s.as_str().len()).sum::<usize>()
+        + sep_s.len() * (arr.len() - 1);
+    let mut out = String::with_capacity(total);
+    for (i, s) in arr.iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep_s);
+        }
+        out.push_str(s.as_str());
+    }
+    ctx.intern(&out)
 }
 
 #[native]
@@ -925,28 +940,25 @@ fn reverse(arr: &mut Vec<anon::T<'gc>>) {
 /// ```lina
 /// let xs = [3, 1, 2].sorted(); // [1, 2, 3]
 /// ```
-fn sorted_int(arr: &[i64]) -> Vec<i64> {
-    let mut out = arr.to_vec();
-    out.sort();
-    out
+fn sorted_int(mut arr: Vec<i64>) -> Vec<i64> {
+    arr.sort();
+    arr
 }
 
 #[native]
 #[effects()]
 /// A sorted copy of the list, smallest first, `NaN` last.
-fn sorted_float(arr: &[f64]) -> Vec<f64> {
-    let mut out = arr.to_vec();
-    out.sort_by(|a, b| a.total_cmp(b));
-    out
+fn sorted_float(mut arr: Vec<f64>) -> Vec<f64> {
+    arr.sort_by(|a, b| a.total_cmp(b));
+    arr
 }
 
 #[native]
 #[effects()]
 /// A sorted copy of the list, in dictionary order.
-fn sorted_str(arr: &[&str]) -> Vec<String> {
-    let mut out: Vec<String> = arr.iter().map(|s| s.to_string()).collect();
-    out.sort();
-    out
+fn sorted_str<'gc>(mut arr: Vec<Str<'gc>>) -> Vec<Str<'gc>> {
+    arr.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    arr
 }
 
 #[native]

@@ -201,3 +201,111 @@ Only the grid showed a lower interpreter median in both passes. Load
 varied substantially. Recheck on an idle host before attributing small
 differences to a change. These measurements do not establish a general
 speed advantage over CPython.
+
+== Collections, strings and dictionary fast paths, 2026-12-25
+
+Baseline CLI is the read-only release binary at
+`~/orca/workspaces/lina/aoc-2026/target/release/lina` (commit `6e92e63`,
+sha256 `371b449b411d24582a6a89eef90028ad4f78ec1cb40a7da4025362ac146c7879`).
+The updated release CLI (sha256
+`c4a37fc34b6e3e5e39f7dfd3f1c29760f3311f0cb69d5426c1445dfe9a58fffe`) was
+built from branch `haydenflinner/lina-perf-660` with:
+
+```text
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 \
+  cargo build -j3 --offline --locked --release --no-default-features -p lina-cli
+```
+
+No edits were made to `vm.rs` dispatch, `tier.rs`, solver algorithms, or
+benchmarks. Changes are general VM/library fast paths:
+
+- `crates/vm/src/val.rs`: `Str::eq` compares raw bits for both-heap and
+  both-inline pairs (canonical zero-padded inline words), falling back
+  to byte comparison only for mixed inline/heap pairs; added
+  `Str::inline_ascii`; switched `DictMap::index` from SipHash `HashMap`
+  to `FxHashMap` (matching `InternedStrings` and `solve`) and used
+  `entry()` to avoid double hashing/probing on new inserts; reserved
+  capacity in `reindex()`; split `Val::eq`, `hash_key`, `ArrayStore::len`,
+  and `ArrayStore::get` into `#[inline(always)]` scalar/compact hot paths
+  with outlined `#[inline(never)]` slow paths; removed the double match
+  inside `ArrayStore::get` for `U8`/`U16`/`U32` and added direct
+  `store_eq` arms for `U8`/`U16`/`U32`/`I32`/`F32`.
+- `crates/vm/src/indices.rs`: inlined `detach` fast path (outlining
+  `detach_slow`) plus `integer`, `real`, `push_int`, and `write_int`.
+- `crates/vm/src/fixtures.rs`: switched `Fixtures::cells` to `FxHashMap`
+  with a read-only `borrow().get()` fast path before `borrow_mut()`.
+- `crates/vm/src/conversion.rs`: marked `LinaType::{from_value,into_value}`
+  `#[inline]` for `bool`, integers, floats, and `Str`.
+- `crates/library/src/methods/dict.rs`: fast-pathed scalar keys in
+  `dict.insert` directly through `DictMap::insert_key`.
+- `crates/library/src/methods/str.rs`: switched hot methods from `&str`
+  (which triggered `ctx.intern_heap` on every inline `Str`) to `Str<'gc>`,
+  eliminated temporary `String` / `Vec<String>` heap allocations in
+  `trim`, `split`, `chars`, `lines`, `split_nul`, `slice`, `slice_from`,
+  `strip_prefix`, `strip_suffix`, `trim_end_matches`, `split_once`, and
+  `rsplit_once`; added ASCII no-whitespace boundary check in `trim`,
+  single-char delimiter dispatch in `split`, `Str::inline_ascii` fast
+  path in `chars`, and `is_ascii()` fast paths in `len`, `index_of`,
+  `slice`, and `slice_from`.
+- `crates/library/src/methods/array.rs`: `sorted_int`, `sorted_float`,
+  and `sorted_str` take owned `Vec` to avoid a redundant `to_vec()` copy,
+  and `sorted_str` / `join` take `Str<'gc>` to avoid `intern_heap` and
+  per-element `String` allocations.
+
+Exact inputs, SHA-256 digests and verified answers (same fixtures as
+`measure.py`):
+
+- Day 1 (IDs): 9,870 lines (`"".join((str(i)+"\n")*i for i in range(1,141))`),
+  sha256 `1f9bbde74e3817eee7efd203598fab139b8f857bff47674534feb52c029052d1`,
+  answers `2685480 6`.
+- Day 2 (Waypoints): 12,000 chars (`"roygbv"*2000`),
+  sha256 `75460dcd74216cf3e0d0bb87d98e9931f34f5eb8f31c266a5d3ae9c3a3546042`,
+  answers `12005 71995`.
+- Day 3 (Grid): 20x20 `#` grid (`("#"*20+"\n")*20`),
+  sha256 `1c7b4e791137163485927e5b26c19a0ae258c7f69112e0a6574d3f949978a6dc`,
+  answers `2470 13300`.
+
+Raw samples live in `m3-max-collections-660.jsonl` (`compare_vm.py`,
+6 rotated rounds after 1 warmup, CPython sha256
+`0f407a0ac747337b659538c9560e4fdd48b354dbdbe0a143276b56ee23899fb7`) and
+`m3-max-collections-660-cpu.jsonl` (5 alternating rounds subtracting a
+`count=0` startup process from `count=N` via `getrusage`). All timings
+held `/tmp/lina-658-660-timing.lock` exclusively.
+
+Median wall milliseconds per solve (`compare_vm.py`, load 51.9–56.7 on
+14 logical CPUs):
+
+```data
+collections_660_wall
+case,before_vm,after_vm,speedup,cpython,after_vs_cpython
+IDs,4.529,3.250,1.39x,1.541,2.11x
+Waypoints,7.842,6.434,1.22x,1.692,3.80x
+Grid,50.713,43.474,1.17x,10.360,4.20x
+```
+
+Isolated startup vs per-solve CPU milliseconds (`getrusage`, load
+49.2–63.5):
+
+```data
+collections_660_cpu
+case,startup_before,startup_after,solve_before,solve_after,speedup
+IDs (n=250),434.14,425.58,5.522,3.565,1.55x
+Waypoints (n=250),326.62,366.09,5.210,3.459,1.51x
+Grid (n=60),343.04,371.86,33.569,26.885,1.25x
+```
+
+Limitations:
+
+- The Mac was heavily loaded (load average 49–63 on 14 logical CPUs),
+  mixing P-core and E-core scheduling across processes. Startup CPU was
+  unchanged within noise; re-measure on an idle host for final numbers.
+- `DictMap` now uses deterministic `FxHashMap` instead of SipHash 1-3,
+  matching `InternedStrings` and `solve`. This is fast and deterministic
+  but not hardened against adversarial hash-flooding keys.
+- In macOS `sample`, Day 2 is now ~96% `step_one` / `run_dispatch_inner`
+  / `get_index` and Day 3 is ~86% `step_one` / `run_dispatch_inner`;
+  further gains require #659 dispatch/tier work, which this branch
+  intentionally avoided.
+- `compare_vm.py` was run without `TIER_RUNNER` (core VM only).
+- The `verify.lina` suite, Unicode/bounds/overflow/dict edge checks, and
+  `lina-vm` unit tests passed.
