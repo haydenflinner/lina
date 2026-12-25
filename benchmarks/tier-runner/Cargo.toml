@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
-lina = { path = "../../crates/lina" }
+lina = { path = "../../crates/lina", default-features = false }
 lina-jit = { path = "../../crates/jit", features = ["async-compile"] }
 
+
+[features]
+default = ["lina/default"]

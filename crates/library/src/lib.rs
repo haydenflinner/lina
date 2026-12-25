@@ -274,7 +274,7 @@ impl SealAllow {
 /// grant: the host sets [`sealed_grants`] as the ceiling.
 pub fn std_sealed<'gc>(api: &mut Api<'_, 'gc>) -> SealAllow {
     let mut allow = SealAllow::default();
-    install_noting(api, false, &mut allow.spans);
+    install_noting(api, false, true, &mut allow.spans);
     allow
 }
 
@@ -287,7 +287,13 @@ pub fn sealed_grants() -> ChildGrants {
 }
 
 fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
-    install_noting(api, child, &mut Vec::new());
+    install_noting(api, child, true, &mut Vec::new());
+}
+
+/// For hosts that do not offer ECS. Its iterators ship generator bodies,
+/// which make the entire program ineligible for native tiering.
+pub fn std_without_ecs<'gc>(api: &mut Api<'_, 'gc>) {
+    install_noting(api, false, false, &mut Vec::new());
 }
 
 /// Install the library. `spans` gets the index range of each group of
@@ -295,6 +301,7 @@ fn install<'gc>(api: &mut Api<'_, 'gc>, child: bool) {
 fn install_noting<'gc>(
     api: &mut Api<'_, 'gc>,
     child: bool,
+    ecs: bool,
     spans: &mut Vec<std::ops::Range<usize>>,
 ) {
     let first = api.library.natives().count();
@@ -315,13 +322,17 @@ fn install_noting<'gc>(
     api.library.add_source("<std::autodiff>", AUTODIFF_SRC);
     api.library.add_source("<std::array_ops>", ARRAY_OPS_SRC);
     api.library.add_source("<ui>", UI_SRC);
-    api.library.add_source("<std::ecs>", include_str!("ecs.lina"));
+    if ecs {
+        api.library.add_source("<std::ecs>", include_str!("ecs.lina"));
+    }
     // The compiler tables as rows, and the lint rules over them.
     api.library.add_source("<std::meta>", include_str!("meta.lina"));
     api.library.add_source("<std::vocab>", VOCAB_SRC);
     api.library.add_source("<std::vocab_impls>", VOCAB_IMPLS_SRC);
     std_lib::vocab::install(api);
-    std_lib::ecs::install(api);
+    if ecs {
+        std_lib::ecs::install(api);
+    }
     std_lib::group::install(api);
     methods::dec::install(api);
     prelude::install(api);

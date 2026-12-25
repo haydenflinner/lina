@@ -8,7 +8,7 @@ fn run_vm(mut vm: Vm) -> Result<Vm, ExecuteError> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: mimas-tier-run [--mode async|sync|upfront|off] [--report] <script.mim>");
+    eprintln!("usage: lina-tier-runner [--without-ecs] [--mode async|sync|upfront|off] [--report] <script.mim>");
     std::process::exit(2)
 }
 
@@ -76,7 +76,7 @@ fn print_report(vm: &Vm) {
         .collect::<Vec<_>>()
         .join(",");
     eprintln!(
-        "tier-report compiled={} failed={} requests={} inflight={} compile_ms={:.3} interpreted_ops={} native_ops={} total_ops={} bodies=[{}] failures={:?}",
+        "tier-report compiled={} failed={} requests={} inflight={} compile_ms={:.3} interpreted_ops={} native_ops={} total_ops={} bodies=[{}] failures={:?} inert={}",
         report.compiled.len(),
         report.failed.len(),
         report.requests,
@@ -87,6 +87,7 @@ fn print_report(vm: &Vm) {
         report.total_ops,
         bodies,
         report.failed,
+        report.inert,
     );
 }
 
@@ -94,10 +95,12 @@ fn main() {
     let mut mode = "async".to_string();
     let mut report = std::env::var("LINA_TIER_REPORT").or_else(|_| std::env::var("MIMAS_TIER_REPORT")).is_ok();
     let mut path = None;
+    let mut without_ecs = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--mode" => mode = args.next().unwrap_or_else(|| usage()),
+            "--without-ecs" => without_ecs = true,
             "--report" => report = true,
             _ if arg.starts_with("--mode=") => mode = arg["--mode=".len()..].to_string(),
             _ if path.is_none() && !arg.starts_with("--") => path = Some(arg),
@@ -106,9 +109,14 @@ fn main() {
     }
     let path = path.unwrap_or_else(|| usage());
     let source = fs::read_to_string(&path).expect("failed to read script");
+    let library = if without_ecs {
+        lina::library::std_without_ecs
+    } else {
+        lina::library::std
+    };
     let result = match mode.as_str() {
-        "off" => Vm::compile(&source, lina::library::std).and_then(run_vm),
-        "async" | "sync" => Vm::compile(&source, lina::library::std).and_then(|mut vm| {
+        "off" => Vm::compile(&source, library).and_then(run_vm),
+        "async" | "sync" => Vm::compile(&source, library).and_then(|mut vm| {
             let config = config();
             if mode == "sync" {
                 vm.enable_tiering(Box::new(lina_jit::Compiler::new()), config);
@@ -118,7 +126,7 @@ fn main() {
             run_vm(vm)
         }),
         "upfront" => {
-            let (program, sources) = match Vm::compile_parts(&[("<bench>", &source)], lina::library::std) {
+            let (program, sources) = match Vm::compile_parts(&[("<bench>", &source)], library) {
                 Ok(parts) => parts,
                 Err(e) => {
                     eprintln!("mimas error: {e}");
@@ -136,7 +144,7 @@ fn main() {
             };
             let compile_ms = t.elapsed().as_secs_f64() * 1000.0;
             let mut vm = Vm::new();
-            vm.load_prebuilt(program, sources, lina::library::std);
+            vm.load_prebuilt(program, sources, library);
             vm.install_bc(jitted.bodies());
             let out = run_vm(vm);
             if report {
