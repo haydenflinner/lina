@@ -1074,6 +1074,7 @@ fn remap(inst: &Inst, im: &[InstId], lm: &[Local], bm: &[BlockId]) -> Inst {
         },
         Inst::Len(v) => Inst::Len(i(v)),
         Inst::ToFloat(v) => Inst::ToFloat(i(v)),
+        Inst::ToInt(v) => Inst::ToInt(i(v)),
         Inst::Sqrt(v) => Inst::Sqrt(i(v)),
         Inst::Unwrap(v) => Inst::Unwrap(i(v)),
         Inst::UnwrapUnit(v) => Inst::UnwrapUnit(i(v)),
@@ -2017,6 +2018,7 @@ fn map_operands(inst: &mut Inst, f: &dyn Fn(InstId) -> InstId) {
         Inst::Insert { value, .. } => *value = f(*value),
         Inst::Len(v)
         | Inst::ToFloat(v)
+        | Inst::ToInt(v)
         | Inst::Sqrt(v)
         | Inst::Unwrap(v)
         | Inst::UnwrapUnit(v)
@@ -2503,6 +2505,7 @@ fn ty_of(
         Inst::BinOp { .. }
         | Inst::UnaryOp { .. }
         | Inst::ToFloat(_)
+        | Inst::ToInt(_)
         | Inst::Sqrt(_)
         | Inst::Len(_)
         | Inst::In(..)

@@ -10,7 +10,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(to_str);
     api.add_method(ceil);
     api.add_method(round);
-    api.add_method(to_int);
+    let to_int_id = api.add_method(to_int);
+    api.mark_intrinsic(to_int_id, Intrinsic::ToInt);
     api.add_method(abs);
     api.add_method(max);
     api.add_method(min);

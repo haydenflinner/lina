@@ -83,6 +83,7 @@ pub enum Inst {
     },
     Len(InstId),
     ToFloat(InstId),
+    ToInt(InstId),
     Sqrt(InstId),
     Unwrap(InstId),
     /// `expr!` on a `()!` — `()`'s runtime repr is `Null`, so the Null check
@@ -214,6 +215,7 @@ impl Inst {
             | Inst::GetField { .. }
             | Inst::Len(..)
             | Inst::ToFloat(..)
+            | Inst::ToInt(..)
             | Inst::Sqrt(..)
             | Inst::Unwrap(..)
             | Inst::UnwrapUnit(..)
@@ -265,6 +267,7 @@ impl Inst {
             | Inst::Insert { .. }
             | Inst::Len(..)
             | Inst::ToFloat(..)
+            | Inst::ToInt(..)
             | Inst::Sqrt(..)
             | Inst::In(..)
             | Inst::Format(..)
@@ -359,6 +362,7 @@ impl IrDisplay for Inst {
             }
             Inst::Len(inst_id) => format!("len {inst_id}"),
             Inst::ToFloat(inst_id) => format!("to_float {inst_id}"),
+        Inst::ToInt(inst_id) => format!("to_int {inst_id}"),
             Inst::Sqrt(inst_id) => format!("sqrt {inst_id}"),
             Inst::Unwrap(inst_id) => format!("unwrap {inst_id}"),
             Inst::UnwrapUnit(inst_id) => format!("unwrap_unit {inst_id}"),
@@ -760,6 +764,11 @@ impl BlockWriter<'_> {
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_float(&mut self, value: InstId) -> InstId {
         self.instruct(Inst::ToFloat(value))
+    }
+
+    #[allow(clippy::wrong_self_convention)]
+    pub(crate) fn to_int(&mut self, value: InstId) -> InstId {
+        self.instruct(Inst::ToInt(value))
     }
 
     pub(crate) fn sqrt(&mut self, value: InstId) -> InstId {

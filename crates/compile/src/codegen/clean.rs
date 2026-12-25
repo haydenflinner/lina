@@ -119,6 +119,7 @@ pub(crate) fn uses(inst: &Inst) -> Vec<InstId> {
         Inst::Insert { value, .. } => vec![*value],
         Inst::Len(v)
         | Inst::ToFloat(v)
+        | Inst::ToInt(v)
         | Inst::Sqrt(v)
         | Inst::Unwrap(v)
         | Inst::UnwrapUnit(v)

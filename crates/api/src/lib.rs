@@ -14,6 +14,7 @@ pub enum Intrinsic {
     In,
     Push,
     ToFloat,
+    ToInt,
     Sqrt,
     File,
     /// `Path::here()` — canonical directory of the executing source file,

@@ -2907,6 +2907,13 @@ pub(crate) fn step_one<'gc>(
             };
             wr!(regs, dst, Val::Float(i as f64));
         }
+        OpCode::ToInt => {
+            let dst = Reg::decode(code);
+            let Val::Float(f) = rd!(regs, Reg::decode(code)) else {
+                unreachable!("to_int can only be placed on a float by the compiler!")
+            };
+            wr!(regs, dst, Val::Int(f as i64));
+        }
         OpCode::Sqrt => {
             let dst = Reg::decode(code);
             let Val::Float(f) = rd!(regs, Reg::decode(code)) else {

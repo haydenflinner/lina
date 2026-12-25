@@ -273,6 +273,7 @@ fn operands_of(inst: &Inst) -> Vec<(InstId, Option<&'static str>)> {
         Inst::Insert { dict, value, .. } => vec![(*dict, Some("dict")), (*value, Some("value"))],
         Inst::Len(v)
         | Inst::ToFloat(v)
+        | Inst::ToInt(v)
         | Inst::Sqrt(v)
         | Inst::Unwrap(v)
         | Inst::UnwrapUnit(v)
@@ -321,6 +322,7 @@ fn node_label(ir: &Ir, inst: &Inst, body_names: &HashMap<BodyId, &str>) -> Strin
         Inst::Insert { key, .. } => format!("insert .{}", ir.str(*key)),
         Inst::Len(_) => "len".to_string(),
         Inst::ToFloat(_) => "to_float".to_string(),
+        Inst::ToInt(_) => "to_int".to_string(),
         Inst::Sqrt(_) => "sqrt".to_string(),
         Inst::Unwrap(_) => "unwrap".to_string(),
         Inst::UnwrapUnit(_) => "unwrap_unit".to_string(),
