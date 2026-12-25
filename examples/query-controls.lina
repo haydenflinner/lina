@@ -1,0 +1,132 @@
+// Run with lina run examples/query-controls.lina. No database file is created.
+//   lina run examples/query-controls.lina -- region product Tea
+//   lina run examples/query-controls.lina -- product minimum 15
+use std::sys;
+use std::polars::*;
+use std::Sqlite;
+use std::sqlite::SqlValue;
+
+enum By { Region, Product }
+enum Filter { Product(str), AtLeast(int) }
+
+// Decode a UI choice at the boundary. Never accept an arbitrary column.
+fn grouping(raw: str) -> By! {
+    match raw {
+        "region" => By::Region,
+        "product" => By::Product,
+        _ => raise "Unknown grouping",
+    }
+}
+
+// The account comes from the authenticated session, outside the UI controls.
+fn report(sales: DataFrame, account: int, pick: Filter, by: By) -> DataFrame {
+    let keep = match pick {
+        Filter::Product(p) => col("product") == p,
+        Filter::AtLeast(n) => col("amount") >= n,
+    };
+    let key = match by {
+        By::Region => col("region"),
+        By::Product => col("product"),
+    };
+    query {
+        sales
+        filter owner == $account
+        filter $keep
+        derive label = $key
+        group label { aggregate { total = sum(amount) } }
+        sort label
+    }
+}
+
+// SQLite can bind values, including the selector in a CASE expression.
+// The column references and comparisons are fixed in the statement.
+fn sql_report(db: Sqlite, account: int, pick: Filter, by: By) -> [{SqlValue}]! {
+    let region = by == By::Region;
+    let sql = "
+        SELECT CASE WHEN ?1 THEN region ELSE product END AS label, SUM(amount) AS total
+        FROM sales
+        WHERE owner = ?2 AND CASE WHEN ?3 THEN product = ?4 ELSE amount >= ?4 END
+        GROUP BY 1 ORDER BY 1";
+    match pick {
+        Filter::Product(p) => db.query(sql, (region, account, true, p))?,
+        Filter::AtLeast(n) => db.query(sql, (region, account, false, n))?,
+    }
+}
+
+let sales = table {
+    owner region product amount
+    1 "East" "Tea" 10
+    1 "West" "Tea" 15
+    1 "East" "Coffee" 20
+    1 "East" "Tea" 2
+    2 "East" "Tea" 900
+};
+let db = Sqlite::memory()!;
+db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, product TEXT, amount INTEGER);
+    INSERT INTO sales VALUES (1,'East','Tea',10),(1,'West','Tea',15),
+    (1,'East','Coffee',20),(1,'East','Tea',2),(2,'East','Tea',900);")!;
+
+let tea = Filter::Product("Tea");
+let big = Filter::AtLeast(15);
+fn controls(group: str, field: str, value: str) -> (By, Filter)! {
+    let by = grouping(group)?;
+    let pick = match field {
+        "product" => Filter::Product(value),
+        "minimum" => {
+            let n? = value.to_int() else { raise "Expected an integer minimum" };
+            Filter::AtLeast(n)
+        },
+        _ => raise "Unknown filter",
+    };
+    (by, pick)
+}
+
+fn show_report(data: DataFrame, store: Sqlite, args: [str]) -> ()! {
+    if args.len() != 0 and args.len() != 3 {
+        raise "Expected region|product and product|minimum followed by a value";
+    }
+    let (by, pick) = if args.len() == 0 {
+        (By::Region, Filter::Product("Tea"))
+    } else {
+        controls(args[0], args[1], args[2])?
+    };
+    print(report(data, 1, pick, by));
+    print(sql_report(store, 1, pick, by)?);
+}
+
+show_report(sales, db, sys::args()) absolve |e| {
+    sys::eprint(f"{e}");
+    sys::exit(2);
+};
+
+fn verify_case(data: DataFrame, store: Sqlite, pick: Filter, by: By, expected: [str]) -> bool {
+    let frame = report(data, 1, pick, by);
+    let labels = frame.pull("label")!;
+    let totals = frame.pull("total")!;
+    let rows = sql_report(store, 1, pick, by)!;
+    if labels.len() != expected.len() or rows.len() != expected.len() { return false; }
+    for i in expected.len() {
+        let label = rows[i]["label"]!.str_or("");
+        let total = rows[i]["total"]!.int_or(-1);
+        if f"{label}={total}" != expected[i] or labels[i] != label or totals[i] != total { return false; }
+    }
+    true
+}
+
+check verify_case(sales, db, tea, By::Region, ["East=12", "West=15"])
+check verify_case(sales, db, tea, By::Product, ["Tea=27"])
+check verify_case(sales, db, big, By::Region, ["East=20", "West=15"])
+check verify_case(sales, db, big, By::Product, ["Coffee=20", "Tea=15"])
+check verify_case(sales, db, Filter::Product("Tea' OR 1=1 --"), By::Region, [])
+check verify_case(sales, db, Filter::Product("'; DROP TABLE sales; --"), By::Region, [])
+check db.scalar("SELECT COUNT(*) FROM sales")!.int_or(-1) == 5
+fn accepted(group: str, field: str, value: str) -> bool! {
+    controls(group, field, value)?;
+    true
+}
+fn rejected(group: str, field: str, value: str) -> bool {
+    !(accepted(group, field, value) absolve |_| false)
+}
+check rejected("region; DROP TABLE sales", "product", "Tea")
+check rejected("product", "owner", "2")
+check rejected("region", "minimum", "0 OR 1=1")
