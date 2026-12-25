@@ -1,0 +1,126 @@
+= Combined `#667` + `#668` fresh-process startup measurement
+
+This branch (`haydenflinner/lina-start-667-668`) merges `#668`
+(`15b2f50`, single-lexer skip-cursor + ASCII fast path) onto standalone
+`#667` (`a7e0417`, solve/hoist/lazy-std/resolutions/octagon/native-install
+optimizations) at `f3b1f4b`. Zero file conflicts occurred; original
+branches remain untouched.
+
+== Combined binary and reproduction
+
+```sh
+env CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 \
+  cargo build --release --locked --offline -j2 --no-default-features -p lina-cli
+
+lockf -k -w /tmp/lina-658-660-timing.lock \
+  python3 -B benchmarks/aoc2026/startup_bench_668.py \
+    --lina ./target/release/lina \
+    --julia /tmp/lina-julia-668/julia-1.13.5/bin/julia \
+    --julia-depot /tmp/lina-julia-668/depot \
+    --rounds 12 --mode both --label combined-667-668 \
+    --out-first benchmarks/aoc2026/m3-max-startup-667-668-first.jsonl \
+    --out-warm benchmarks/aoc2026/m3-max-startup-667-668-warm.jsonl
+```
+
+Combined binary: `target/release/lina`, `32,913,792` bytes,
+`sha256: f8561cfd98c17a366f57484e4f608c4417d6f59f3fb867c3f7d9769ffa9afcc0`,
+revision `f3b1f4b4772fb0aa1e94024f4f64b0f08c92a5d8`, `--seed 668`,
+Day 2 stdin `obbvb\n` -> `16\n25\n` (SHA-256
+`efe26332272546be3684521bf47eac9247473d24c07fd9e2a9c366dcfb6039bb`).
+
+== Measured results (Apple M3 Max, 12 rotated rounds, `loadavg` 27.12 -> 25.27)
+
+Raw JSONL records:
+- `benchmarks/aoc2026/m3-max-startup-667-668-first.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-667-668-warm.jsonl`
+
+```data
+startup_667_668_warm_ms
+workload,runtime,wall_median_ms,wall_min_ms,wall_max_ms,cpu_median_ms,user_median_ms,sys_median_ms
+print1,baseline_20c70da,40.152,39.019,42.200,37.907,33.846,4.045
+print1,only_668_15b2f50,37.570,,,35.000,,
+print1,only_667_a7e0417,29.718,28.677,31.221,27.405,23.675,3.667
+print1,combined_667_668,26.419,25.242,27.087,24.138,20.569,3.486
+print1,cpython_3_15_2,21.432,20.381,22.225,18.763,13.566,5.186
+print1,julia_1_13_5,116.510,114.987,119.435,351.978,302.156,46.375
+day02,baseline_20c70da,40.384,39.871,41.169,38.272,34.252,3.970
+day02,only_668_15b2f50,37.590,,,35.280,,
+day02,only_667_a7e0417,30.623,29.970,31.606,28.483,24.655,3.745
+day02,combined_667_668,26.977,26.363,27.526,24.833,21.252,3.534
+day02,cpython_3_15_2,21.166,19.616,22.432,18.694,13.648,5.052
+day02,julia_1_13_5,131.683,128.732,135.032,500.496,271.014,223.398
+```
+
+First-ever execution of the newly linked combined binary (`loadavg` 27.12):
+- `print1`: Lina `955.300 ms` wall / `33.509 ms` CPU (`20.303 ms` user,
+  `13.206 ms` sys — macOS Gatekeeper/signature scan on first exec),
+  CPython `22.070 ms` / `19.453 ms`, Julia `267.441 ms` / `442.793 ms`.
+- `day02`: Lina `26.561 ms` wall / `24.617 ms` CPU (`21.034 ms` user,
+  `3.583 ms` sys), CPython `22.075 ms` / `19.253 ms`,
+  Julia `133.320 ms` / `504.699 ms`.
+
+== Phase breakdown (`LINA_SOLVE_TIMING=1 LINA_COMPILE_TIMING=1`, `run02.lina`)
+
+```data
+startup_667_668_phases_ms
+phase,baseline_20c70da_ms,standalone_667_ms,combined_667_668_ms
+vm_install_library,1.62,1.16,1.07
+shadows,0.41,0.40,0.10
+parse_shipped,6.71,6.10,3.31
+solver_install_library,1.22,0.71,0.76
+hoist_types,0.84,0.75,0.75
+hoist_callables,2.76,2.65,2.59
+settle_type_members,0.59,0.57,0.56
+solve_types,0.55,0.57,0.54
+solve_bodies,6.14,1.82,1.78
+filter_eager_asts,1.42,0.22,0.22
+dims,0.45,0.16,0.15
+grades,1.19,0.63,0.63
+exact_grades,0.30,0.10,0.10
+octagon,0.31,0.02,0.02
+zip_check,0.32,0.02,0.02
+solve_all_shipped,16.15,8.16,8.01
+finalize_lazy_std_index,0.23,0.07,0.06
+freeze_checkpoint,0.74,0.55,0.54
+clone_solver,0.35,0.24,0.23
+load_files_total,28.98,18.12,14.78
+unpack_stmts,,0.58,0.57
+resolutions_adts,2.06,0.53,0.52
+resolutions_owners_natives,0.24,0.24,0.24
+resolutions_dec_tys,0.27,0.28,0.26
+resolutions_resolved_decs,0.27,0.25,0.28
+```
+
+== Verification
+
+- `lina-library --test built_decls_parity`: 3 passed, 0 failed.
+- `lina-library --test it -- log reflect prepared std_fs ecs incremental`:
+  94 passed, 0 failed.
+- `lina-solve --lib`: 1,178 passed, 0 failed.
+- `benchmarks/aoc2026/verify.lina`: passed (`examples.lina`,
+  `examples-04-06.lina`, `examples-07-09.lina`, `examples-10-12.lina` at
+  168,769,426 ops).
+- Differential CLI parity across `built`, `lazy` (`LINA_BUILT_DECLS=0`),
+  and `eager` (`LINA_LAZY_STD=0`): exact match on `print1`, `day02`,
+  user shadowing, ECS, `meta::lint`, `tally::put_all`, `sig!` reflection,
+  type errors, and `--json check` diagnostics (note: ECS stderr op-count
+  was `552 ops` built/lazy vs `564 ops` eager, stdout identical `false\n`).
+
+== Remaining gap to CPython 3.15.2
+
+Combined `#667` + `#668` beats Julia 1.13.5 by *4.41× wall / 14.58× CPU*
+(`print1`) and *4.88× wall / 20.15× CPU* (`day02`), beats CPython 3.15.2's
+kernel/sys time (`3.49 ms` vs `5.19 ms`), and cuts the total wall gap vs
+CPython 3.15.2 from *+18.9 ms* down to *+4.99 ms* (`print1`) and
+*+5.81 ms* (`day02`). Closing the final ~5–6 ms without a daemon or
+weakened semantics targets:
+
+1. `parse_shipped` (*3.31 ms* — would need serialized declaration ASTs
+   or lazy declaration parsing).
+2. `hoist_callables` (*2.59 ms*), `hoist_types` (*0.75 ms*),
+   `settle_type_members` (*0.56 ms*), and `solve_types` (*0.54 ms*).
+3. `solve_bodies` (*1.78 ms*, remaining: `pact Iter` defaults,
+   `<builtin>`, `<std::group>`).
+4. `vm_install_library` (*1.07 ms*) + `solver_install_library` (*0.76 ms*).
+5. `RESOLUTIONS` (*1.30 ms*) + `unpack_stmts` (*0.57 ms*) +
+   `OPT`/`CODEGEN` (*~1.3 ms*).
