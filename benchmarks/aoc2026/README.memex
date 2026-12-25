@@ -146,3 +146,58 @@ CPU times from getrusage in milliseconds were 5.48 for --version,
 345.60 for run -e 'print(1);', 352.04 for check run02.lina, 352.77 for
 build run02.lina and 344.98 for run run02.lina. These independent samples
 have noise. The shared work through checking is the first place to profile.
+
+== VM and native tier profile, 2026-12-25
+
+Use the release flags above for all binaries. Save the CLI from 6842de7
+as OLD_CLI and build the CLI with a41a56c and the runner with fbbc7c4.
+Under the usual build lock run from the repository root:
+
+```text
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release --locked --offline -p lina-tier-runner --no-default-features
+LINA_SOLVE_TIMING=1 target/release/lina run --time -e 'print(1);'
+cd benchmarks/aoc2026
+python3 -B verify_tier.py ../../target/release/lina-tier-runner
+python3 -B compare_vm.py "$OLD_CLI" ../../target/release/lina ../../target/release/lina-tier-runner
+```
+
+The check of the bundled library dominates the user program's own check
+for the one-line program. In one instrumented run solve_bodies took
+95 ms for the library and 0.070 ms for user code. Dimension checking
+took 28 ms and cloning the prepared solver took 15 ms. These are wall
+times from a busy machine. The prepared solver cache is process-local.
+
+On a full 60 by 60 grid macOS sample attributed 535 of 1447 leaf samples
+to step_one and 416 to run_dispatch_inner. The interpreter patch moves
+proof lookups off the normal arithmetic path, caches the dispatch limits
+reference and skips recomputing the register window for interpreter
+steps that continue in the same frame.
+
+With the standard library, ECS brings generator code into the program.
+The generator safety check disables the native tier for the entire VM.
+The benchmark runner's explicit --without-ecs omits this module. It
+preserves the check for any other generator. verify_tier.py checks both
+inert cases and verifies native work in the generator-free loop.
+
+The two m3-max-tier files record independent passes on the same busy Mac.
+Each case starts a fresh process per round. After READY, send one input
+and solve it 20, 30 or 8 times, respectively. Verify every output. Rotate
+the four programs over eight measured rounds after one warmup. The
+synchronous tier window includes compilation after readiness. The runner
+inlines the solver source into its driver because it accepts one file.
+The reports come from separate admission runs. No CLI default changed.
+
+Median wall milliseconds per solve, first and second pass:
+
+```data
+vm_comparison
+case,old_vm,new_vm,jit_without_ecs,cpython
+IDs,5.10 / 5.15,5.56 / 5.00,7.23 / 8.48,1.22 / 1.40
+Waypoints,4.55 / 4.53,4.69 / 4.03,1.68 / 1.94,1.22 / 1.21
+Grid,28.93 / 52.70,25.73 / 36.69,22.10 / 35.84,7.56 / 8.10
+```
+
+Only the grid showed a lower interpreter median in both passes. Load
+varied substantially. Recheck on an idle host before attributing small
+differences to a change. These measurements do not establish a general
+speed advantage over CPython.
