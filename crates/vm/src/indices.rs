@@ -84,14 +84,21 @@ impl Val<'_> {
 }
 
 impl<'gc> Store<'gc> {
+    #[inline]
     pub(crate) fn detach(&mut self, ctx: Ctx<'gc>) {
         if matches!(self, Self::I32(_) | Self::F32(_) | Self::Range(_) | Self::View(..)) {
-            let copy = ctx.array_val(self.to_vals());
-            let (Val::IntArray(a) | Val::FloatArray(a)) = copy else {
-                unreachable!()
-            };
-            *self = std::mem::replace(&mut *a.0.borrow_mut(&ctx), Self::Empty);
+            self.detach_slow(ctx);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn detach_slow(&mut self, ctx: Ctx<'gc>) {
+        let copy = ctx.array_val(self.to_vals());
+        let (Val::IntArray(a) | Val::FloatArray(a)) = copy else {
+            unreachable!()
+        };
+        *self = std::mem::replace(&mut *a.0.borrow_mut(&ctx), Self::Empty);
     }
     pub fn integers(v: Vec<i64>) -> Self {
         let max = v
@@ -108,6 +115,7 @@ impl<'gc> Store<'gc> {
         }
     }
 
+    #[inline]
     pub fn integer(&self, i: usize) -> Option<i64> {
         match self {
             Self::Range(n) if i < *n => Some(i as i64),
@@ -121,6 +129,7 @@ impl<'gc> Store<'gc> {
         }
     }
 
+    #[inline]
     fn real(&self, i: usize) -> Option<f64> {
         match self {
             Self::F32(v) => v.get(i).copied().map(f64::from),
@@ -130,6 +139,7 @@ impl<'gc> Store<'gc> {
         }
     }
 
+    #[inline]
     pub(crate) fn push_int(&mut self, x: i64) {
         match self {
             Self::U8(v) if u8::try_from(x).is_ok() => v.push(x as u8),
@@ -152,6 +162,7 @@ impl<'gc> Store<'gc> {
         }
     }
 
+    #[inline]
     pub(crate) fn write_int(&mut self, i: usize, x: i64) {
         match self {
             Self::U8(v) if u8::try_from(x).is_ok() => v[i] = x as u8,

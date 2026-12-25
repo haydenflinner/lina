@@ -100,98 +100,109 @@ pub static FRAME_EQ: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 impl<'gc> PartialEq for Val<'gc> {
+    #[inline(always)]
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Val::Null, Val::Null) => true,
             (Val::Bool(a), Val::Bool(b)) => a == b,
             (Val::Int(a), Val::Int(b)) => a == b,
             (Val::Float(a), Val::Float(b)) => a == b,
-            // `0 == 0.0` — ordering ops already compare int/float through
-            // `float_bin`; equality answers the same question numerically
-            (Val::Int(a), Val::Float(b)) | (Val::Float(b), Val::Int(a)) => (*a as f64) == *b,
-            // numeric: `1.0 == 1.00`, and a whole `dec` equals its `int`
-            (Val::Dec(a), Val::Dec(b)) => a == b,
-            (Val::Dec(a), Val::Int(b)) | (Val::Int(b), Val::Dec(a)) => {
-                shared::dec::Dec::from_int(*b).is_ok_and(|b| *a == b)
-            }
-            // a `dec` with a `float` is a `float` (spec mimas.dec), so `==`
-            // asks it as floats: `2.5dec == 2.5`. Without this arm the pair
-            // fell through to `false`, and `dec == -2.68` (a negative literal
-            // stays a float) was false while `!=` was true.
-            (Val::Dec(a), Val::Float(b)) | (Val::Float(b), Val::Dec(a)) => a.to_f64() == *b,
-            (Val::Fn(a), Val::Fn(b)) => a == b,
             (Val::Str(a), Val::Str(b)) => a == b,
-            (Val::Array(a), Val::Array(b)) => {
-                Gc::ptr_eq(a.0, b.0) || *a.0.borrow() == *b.0.borrow()
-            }
-            // typed arrays compare element-wise against everything array-like --
-            // `[1, 2] == [1, 2]` regardless of which side stores raw `i64`s
-            (Val::IntArray(a), Val::IntArray(b))
-            | (Val::IntArray(a), Val::FloatArray(b))
-            | (Val::FloatArray(a), Val::IntArray(b))
-            | (Val::FloatArray(a), Val::FloatArray(b)) => {
-                Gc::ptr_eq(a.0, b.0) || a.0.borrow().store_eq(&b.0.borrow())
-            }
-            (Val::Array(a), Val::IntArray(b)) | (Val::Array(a), Val::FloatArray(b)) => {
-                b.0.borrow().eq_slice(&a.0.borrow())
-            }
-            (Val::IntArray(b), Val::Array(a)) | (Val::FloatArray(b), Val::Array(a)) => {
-                b.0.borrow().eq_slice(&a.0.borrow())
-            }
-            (Val::Dict(a), Val::Dict(b)) => Gc::ptr_eq(a.0, b.0) || *a.0.borrow() == *b.0.borrow(),
-            (Val::Instance(a), Val::Instance(b)) => {
-                Gc::ptr_eq(a.0, b.0) || {
-                    let (a, b) = (a.0.borrow(), b.0.borrow());
-                    a.struct_id == b.struct_id && a.fields.as_slice() == b.fields.as_slice()
-                }
-            }
-            (Val::InlineStruct(a), Val::InlineStruct(b)) => a.eq_values(*b),
-            (Val::InlineStruct(a), Val::Instance(b)) => {
-                let b = b.0.borrow();
-                a.struct_id() == b.struct_id
-                    && a.len() == b.fields.len()
-                    && (0..a.len()).all(|i| a.get_field(i) == b.fields[i])
-            }
-            (Val::Instance(a), Val::InlineStruct(b)) => {
-                let a = a.0.borrow();
-                a.struct_id == b.struct_id()
-                    && a.fields.len() == b.len()
-                    && (0..b.len()).all(|i| a.fields[i] == b.get_field(i))
-            }
-            (Val::RegionInstance(a), Val::RegionInstance(b)) => a == b,
-            (Val::Closure(a), Val::Closure(b)) => Gc::ptr_eq(a.0, b.0),
-            (Val::Raised(a), Val::Raised(b)) => *a == *b,
-            (Val::Bytes(a), Val::Bytes(b)) => Gc::ptr_eq(a.0, b.0) || a.as_slice() == b.as_slice(),
-            // an in-progress Expr tree has no structural equality -- same handle only, like
-            // Closure. (A DataFrame compares by content, below.)
-            #[cfg(feature = "dataframe")]
-            (Val::DataFrame(a), Val::DataFrame(b)) => {
-                // two Z-set frames compare as Z-sets (`FRAME_EQ`); any other
-                // pair has the same columns, in order, holding the same cells
-                // (nulls equal nulls)
-                Gc::ptr_eq(a.0, b.0) || {
-                    let (a, b) = (&a.0.borrow().0, &b.0.borrow().0);
-                    match FRAME_EQ.get().map(|eq| eq(a, b)) {
-                        Some(Ok(Some(same))) => same,
-                        Some(Err(_)) => false,
-                        _ => a.equals_missing(b),
-                    }
-                }
-            }
-            #[cfg(feature = "dataframe")]
-            (Val::PlExpr(a), Val::PlExpr(b)) => Gc::ptr_eq(a.0, b.0),
-            #[cfg(feature = "dataframe")]
-            (Val::GroupBy(a), Val::GroupBy(b)) => Gc::ptr_eq(a.0, b.0),
-            #[cfg(feature = "darkly")]
-            (Val::DarklyImage(a), Val::DarklyImage(b)) => Gc::ptr_eq(a.0, b.0),
-            #[cfg(feature = "tensor")]
-            // structural like Array: `tensor([[1]]) == tensor([[1]])`. bitwise-compare the
-            // flat f32 payload (a DataFrame compares by content the same way).
-            (Val::Tensor(a), Val::Tensor(b)) => {
-                Gc::ptr_eq(a.0, b.0) || crate::tensor::all_equal(&a.0.0, &b.0.0)
-            }
-            _ => false,
+            (Val::Null, _) | (_, Val::Null) => false,
+            (Val::Bool(_), _) | (_, Val::Bool(_)) => false,
+            (Val::Str(_), _) | (_, Val::Str(_)) => false,
+            _ => val_eq_slow(self, other),
         }
+    }
+}
+
+#[inline(never)]
+fn val_eq_slow<'gc>(lhs: &Val<'gc>, rhs: &Val<'gc>) -> bool {
+    match (lhs, rhs) {
+        // `0 == 0.0` — ordering ops already compare int/float through
+        // `float_bin`; equality answers the same question numerically
+        (Val::Int(a), Val::Float(b)) | (Val::Float(b), Val::Int(a)) => (*a as f64) == *b,
+        // numeric: `1.0 == 1.00`, and a whole `dec` equals its `int`
+        (Val::Dec(a), Val::Dec(b)) => a == b,
+        (Val::Dec(a), Val::Int(b)) | (Val::Int(b), Val::Dec(a)) => {
+            shared::dec::Dec::from_int(*b).is_ok_and(|b| *a == b)
+        }
+        // a `dec` with a `float` is a `float` (spec mimas.dec), so `==`
+        // asks it as floats: `2.5dec == 2.5`. Without this arm the pair
+        // fell through to `false`, and `dec == -2.68` (a negative literal
+        // stays a float) was false while `!=` was true.
+        (Val::Dec(a), Val::Float(b)) | (Val::Float(b), Val::Dec(a)) => a.to_f64() == *b,
+        (Val::Fn(a), Val::Fn(b)) => a == b,
+        (Val::Array(a), Val::Array(b)) => {
+            Gc::ptr_eq(a.0, b.0) || *a.0.borrow() == *b.0.borrow()
+        }
+        // typed arrays compare element-wise against everything array-like --
+        // `[1, 2] == [1, 2]` regardless of which side stores raw `i64`s
+        (Val::IntArray(a), Val::IntArray(b))
+        | (Val::IntArray(a), Val::FloatArray(b))
+        | (Val::FloatArray(a), Val::IntArray(b))
+        | (Val::FloatArray(a), Val::FloatArray(b)) => {
+            Gc::ptr_eq(a.0, b.0) || a.0.borrow().store_eq(&b.0.borrow())
+        }
+        (Val::Array(a), Val::IntArray(b)) | (Val::Array(a), Val::FloatArray(b)) => {
+            b.0.borrow().eq_slice(&a.0.borrow())
+        }
+        (Val::IntArray(b), Val::Array(a)) | (Val::FloatArray(b), Val::Array(a)) => {
+            b.0.borrow().eq_slice(&a.0.borrow())
+        }
+        (Val::Dict(a), Val::Dict(b)) => Gc::ptr_eq(a.0, b.0) || *a.0.borrow() == *b.0.borrow(),
+        (Val::Instance(a), Val::Instance(b)) => {
+            Gc::ptr_eq(a.0, b.0) || {
+                let (a, b) = (a.0.borrow(), b.0.borrow());
+                a.struct_id == b.struct_id && a.fields.as_slice() == b.fields.as_slice()
+            }
+        }
+        (Val::InlineStruct(a), Val::InlineStruct(b)) => a.eq_values(*b),
+        (Val::InlineStruct(a), Val::Instance(b)) => {
+            let b = b.0.borrow();
+            a.struct_id() == b.struct_id
+                && a.len() == b.fields.len()
+                && (0..a.len()).all(|i| a.get_field(i) == b.fields[i])
+        }
+        (Val::Instance(a), Val::InlineStruct(b)) => {
+            let a = a.0.borrow();
+            a.struct_id == b.struct_id()
+                && a.fields.len() == b.len()
+                && (0..b.len()).all(|i| a.fields[i] == b.get_field(i))
+        }
+        (Val::RegionInstance(a), Val::RegionInstance(b)) => a == b,
+        (Val::Closure(a), Val::Closure(b)) => Gc::ptr_eq(a.0, b.0),
+        (Val::Raised(a), Val::Raised(b)) => *a == *b,
+        (Val::Bytes(a), Val::Bytes(b)) => Gc::ptr_eq(a.0, b.0) || a.as_slice() == b.as_slice(),
+        // an in-progress Expr tree has no structural equality -- same handle only, like
+        // Closure. (A DataFrame compares by content, below.)
+        #[cfg(feature = "dataframe")]
+        (Val::DataFrame(a), Val::DataFrame(b)) => {
+            // two Z-set frames compare as Z-sets (`FRAME_EQ`); any other
+            // pair has the same columns, in order, holding the same cells
+            // (nulls equal nulls)
+            Gc::ptr_eq(a.0, b.0) || {
+                let (a, b) = (&a.0.borrow().0, &b.0.borrow().0);
+                match FRAME_EQ.get().map(|eq| eq(a, b)) {
+                    Some(Ok(Some(same))) => same,
+                    Some(Err(_)) => false,
+                    _ => a.equals_missing(b),
+                }
+            }
+        }
+        #[cfg(feature = "dataframe")]
+        (Val::PlExpr(a), Val::PlExpr(b)) => Gc::ptr_eq(a.0, b.0),
+        #[cfg(feature = "dataframe")]
+        (Val::GroupBy(a), Val::GroupBy(b)) => Gc::ptr_eq(a.0, b.0),
+        #[cfg(feature = "darkly")]
+        (Val::DarklyImage(a), Val::DarklyImage(b)) => Gc::ptr_eq(a.0, b.0),
+        #[cfg(feature = "tensor")]
+        // structural like Array: `tensor([[1]]) == tensor([[1]])`. bitwise-compare the
+        // flat f32 payload (a DataFrame compares by content the same way).
+        (Val::Tensor(a), Val::Tensor(b)) => {
+            Gc::ptr_eq(a.0, b.0) || crate::tensor::all_equal(&a.0.0, &b.0.0)
+        }
+        _ => false,
     }
 }
 
@@ -601,6 +612,7 @@ impl<'gc> Str<'gc> {
     /// Pack `s` into the word — `Some` iff little-endian and
     /// `s.len() <= INLINE_MAX`. The fast path `Ctx::intern` takes for
     /// short strings: no table lookup, no allocation.
+    #[inline]
     pub fn inline(s: &str) -> Option<Self> {
         if !cfg!(target_endian = "little") || s.len() > Self::INLINE_MAX {
             return None;
@@ -615,7 +627,21 @@ impl<'gc> Str<'gc> {
         })
     }
 
+    /// Pack a single ASCII byte into the inline word without a slice copy.
+    #[inline]
+    pub fn inline_ascii(b: u8) -> Option<Self> {
+        if !cfg!(target_endian = "little") || !b.is_ascii() || Self::INLINE_MAX < 1 {
+            return None;
+        }
+        let raw = ((b as usize) << 8) | (1usize << 1) | Self::INLINE_TAG;
+        Some(Str {
+            raw,
+            _gc: std::marker::PhantomData,
+        })
+    }
+
     /// The interned `Gc`, or `None` for an inline string.
+    #[inline]
     pub fn gc(self) -> Option<Gc<'gc, SharedStr>> {
         if self.raw & Self::INLINE_TAG == 0 {
             // SAFETY: an untagged `raw` is a `Gc::as_ptr` result — only
@@ -643,6 +669,7 @@ impl<'gc> Str<'gc> {
     /// The string's bytes. Borrows `self`: for an interned string that is
     /// arena memory; for an inline string it is the word itself — either
     /// way the result lives as long as the borrow, never `'gc`.
+    #[inline]
     pub fn as_str(&self) -> &str {
         if self.raw & Self::INLINE_TAG != 0 {
             let len = ((self.raw >> 1) & 0x7) as usize;
@@ -784,7 +811,14 @@ unsafe impl<'gc> Collect<'gc> for ArrayStore<'gc> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn len_vals(a: Array<'_>) -> usize {
+    a.0.borrow().len()
+}
+
 impl<'gc> ArrayStore<'gc> {
+    #[inline(always)]
     pub fn len(&self) -> usize {
         match self {
             ArrayStore::Empty => 0,
@@ -796,32 +830,50 @@ impl<'gc> ArrayStore<'gc> {
             ArrayStore::U32(v) => v.len(),
             ArrayStore::Ints(v) => v.len(),
             ArrayStore::Floats(v) => v.len(),
-            ArrayStore::Vals(a) => a.0.borrow().len(),
+            ArrayStore::Vals(a) => len_vals(*a),
         }
     }
 
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Element `i` boxed to a `Val`, `None` out of bounds.
+    #[inline(always)]
     pub fn get(&self, i: usize) -> Option<Val<'gc>> {
+        match self {
+            ArrayStore::Bits(v, n) => {
+                (i < *n).then(|| Val::Bool((v[i >> 6] >> (i & 63)) & 1 != 0))
+            }
+            ArrayStore::U8(v) => v.get(i).map(|&x| Val::Int(i64::from(x))),
+            ArrayStore::U16(v) => v.get(i).map(|&x| Val::Int(i64::from(x))),
+            ArrayStore::U32(v) => v.get(i).map(|&x| Val::Int(i64::from(x))),
+            ArrayStore::Ints(v) => v.get(i).map(|&x| Val::Int(x)),
+            ArrayStore::Floats(v) => v.get(i).map(|&x| Val::Float(x)),
+            _ => self.get_slow(i),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_slow(&self, i: usize) -> Option<Val<'gc>> {
         match self {
             ArrayStore::Empty => None,
             ArrayStore::Range(n) => (i < *n).then_some(Val::Int(i as i64)),
-            ArrayStore::Bits(v,n) => (i < *n).then(|| Val::Bool(v[i/64] & (1 << (i%64)) != 0)),
-            ArrayStore::View(base,start,step,n) => (i < *n).then(|| base.0.borrow().at(start + i*step)),
-            ArrayStore::U8(_) | ArrayStore::U16(_) | ArrayStore::U32(_) => self.integer(i).map(Val::Int),
-            Self::I32(v) => v.get(i).map(|x| Val::Int((*x).into())),
-            Self::F32(v) => v.get(i).map(|x| Val::Float((*x).into())),
-            ArrayStore::Ints(v) => v.get(i).map(|&x| Val::Int(x)),
-            ArrayStore::Floats(v) => v.get(i).map(|&x| Val::Float(x)),
+            ArrayStore::View(base, start, step, n) => {
+                (i < *n).then(|| base.0.borrow().at(start + i * step))
+            }
+            Self::I32(v) => v.get(i).map(|&x| Val::Int(i64::from(x))),
+            Self::F32(v) => v.get(i).map(|&x| Val::Float(f64::from(x))),
             ArrayStore::Vals(a) => a.0.borrow().get(i).copied(),
+            _ => unreachable!(),
         }
     }
 
     /// Element `i` boxed to a `Val`, panicking out of bounds exactly like
     /// indexing a `Vec<Val>` does (this replaces `a.0.borrow()[i]` sites).
+    #[inline]
     pub fn at(&self, i: usize) -> Val<'gc> {
         self.get(i).expect("index out of bounds on typed array")
     }
@@ -949,6 +1001,11 @@ impl<'gc> ArrayStore<'gc> {
         match (self, other) {
             (ArrayStore::Ints(a), ArrayStore::Ints(b)) => a == b,
             (ArrayStore::Floats(a), ArrayStore::Floats(b)) => a == b,
+            (ArrayStore::U8(a), ArrayStore::U8(b)) => a == b,
+            (ArrayStore::U16(a), ArrayStore::U16(b)) => a == b,
+            (ArrayStore::U32(a), ArrayStore::U32(b)) => a == b,
+            (ArrayStore::I32(a), ArrayStore::I32(b)) => a == b,
+            (ArrayStore::F32(a), ArrayStore::F32(b)) => a == b,
             _ => self.len() == other.len() && (0..self.len()).all(|i| self.at(i) == other.at(i)),
         }
     }
@@ -985,7 +1042,7 @@ pub struct DictMap<'gc, V = Val<'gc>> {
 pub struct Key<'gc>(pub Val<'gc>);
 
 impl PartialEq for Key<'_> {
-    #[inline]
+    #[inline(always)]
     fn eq(&self, other: &Self) -> bool {
         match (self.0, other.0) {
             (Val::Str(a), Val::Str(b)) => a == b,
@@ -998,7 +1055,7 @@ impl PartialEq for Key<'_> {
 impl Eq for Key<'_> {}
 
 impl std::hash::Hash for Key<'_> {
-    #[inline]
+    #[inline(always)]
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         hash_key(&self.0, h)
     }
@@ -1015,11 +1072,22 @@ impl std::hash::Hash for Key<'_> {
 /// A value that cannot be a key (a dict, a function) hashes as a constant: lookups with
 /// one only miss, since nothing like it is ever stored.
 /// r[impl lina.dict.key.hash]
+#[inline(always)]
 pub fn hash_key<H: std::hash::Hasher>(v: &Val<'_>, h: &mut H) {
     use std::hash::Hash;
     match v {
         Val::Str(s) => s.as_str().hash(h),
         Val::Int(i) => hash_int(*i, h),
+        Val::Bool(b) => h.write_u8(0xB0 | *b as u8),
+        Val::Null => h.write_u8(0xA0),
+        _ => hash_key_slow(v, h),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn hash_key_slow<H: std::hash::Hasher>(v: &Val<'_>, h: &mut H) {
+    match v {
         Val::Float(f) => hash_float(*f, h),
         Val::Dec(d) => {
             let n = d.normalized();
@@ -1031,8 +1099,6 @@ pub fn hash_key<H: std::hash::Hasher>(v: &Val<'_>, h: &mut H) {
                 _ => hash_float(d.to_f64(), h),
             }
         }
-        Val::Bool(b) => h.write_u8(0xB0 | *b as u8),
-        Val::Null => h.write_u8(0xA0),
         Val::Array(a) => {
             let a = a.0.borrow();
             h.write_usize(a.len());
@@ -1226,13 +1292,19 @@ impl<'gc, V> DictMap<'gc, V> {
     /// Set any key. The key must already be one a dict can hold: a value from
     /// [`Ctx::dict_key`](crate::Ctx::dict_key), which refuses the others and stores a frozen
     /// copy of a tuple or struct. A replaced value keeps the key it was first stored under.
+    #[inline]
     pub fn insert_key(&mut self, key: Val<'gc>, val: V) -> Option<V> {
-        if let Some(&i) = self.index.get(&Key(key)) {
-            Some(std::mem::replace(&mut self.entries[i].1, val))
-        } else {
-            self.index.insert(Key(key), self.entries.len());
-            self.entries.push((key, val));
-            None
+        use std::collections::hash_map::Entry;
+        match self.index.entry(Key(key)) {
+            Entry::Occupied(e) => {
+                let i = *e.get();
+                Some(std::mem::replace(&mut self.entries[i].1, val))
+            }
+            Entry::Vacant(e) => {
+                e.insert(self.entries.len());
+                self.entries.push((key, val));
+                None
+            }
         }
     }
 
@@ -1279,6 +1351,7 @@ impl<'gc, V> DictMap<'gc, V> {
     /// entries point at (their hashes were not known when they went in).
     pub fn reindex(&mut self) {
         self.index.clear();
+        self.index.reserve(self.entries.len());
         for (i, (k, _)) in self.entries.iter().enumerate() {
             self.index.insert(Key(*k), i);
         }
@@ -1599,14 +1672,15 @@ pub struct RawImage {
 }
 
 impl PartialEq for Str<'_> {
+    #[inline(always)]
     fn eq(&self, other: &Self) -> bool {
         if self.raw == other.raw {
             return true;
         }
-        // both interned: dedup makes distinct `Gc`s distinct content —
-        // settle without a byte compare. Only an inline-involved pair
-        // (≤7 bytes) pays a content compare.
-        if (self.raw | other.raw) & Str::INLINE_TAG == 0 {
+        // Both heap (deduped pointers) or both inline (canonical zero-padded
+        // words): unequal raw bits imply unequal content. Only a mixed pair
+        // (inline vs heap-materialized short string) needs a byte compare.
+        if (self.raw ^ other.raw) & Str::INLINE_TAG == 0 {
             return false;
         }
         self.as_str() == other.as_str()
@@ -2831,6 +2905,20 @@ mod inline_string_tests {
                 }
                 None => assert!(!cfg!(target_endian = "little") || text.len() > Str::INLINE_MAX),
             }
+        }
+        for b in 0u8..=127 {
+            let buf = [b];
+            let s = std::str::from_utf8(&buf).unwrap();
+            assert_eq!(Str::inline_ascii(b), Str::inline(s));
+        }
+        assert!(Str::inline_ascii(128).is_none());
+        let _ = std::mem::size_of::<usize>();
+        if cfg!(target_endian = "little") && Str::INLINE_MAX >= 1 {
+            let a = Str::inline("a").unwrap();
+            let b = Str::inline("b").unwrap();
+            assert_eq!(a, Str::inline_ascii(b'a').unwrap());
+            assert_ne!(a, b);
+            assert_ne!(Str::inline("a").unwrap(), Str::inline("a\0").unwrap());
         }
     }
 }
