@@ -56,6 +56,7 @@ pub use exhaustion::missing_patterns;
 mod frames;
 mod enum_text;
 pub mod file_uses;
+mod lazy_std;
 #[cfg(any(test, feature = "capillary"))]
 pub mod query;
 mod lens;

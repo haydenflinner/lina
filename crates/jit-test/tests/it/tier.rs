@@ -1076,7 +1076,6 @@ fn tier_resets_on_load() {
 fn tier_async_thread_results_are_timing_independent() {
     let (program, sources) = parts(HOT);
     let (want, _) = run_plain(&program, &sources);
-    let mut saw_native = false;
     for _ in 0..12 {
         let mut vm = async_tiered_vm(&program, &sources, 1);
         assert!(vm.run().is_ok(), "async tiered run errored");
@@ -1084,12 +1083,63 @@ fn tier_async_thread_results_are_timing_independent() {
         let report = vm.tier_report().unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         assert!(report.requests > 0, "tiny threshold made no request");
-        saw_native |= !report.compiled.is_empty();
     }
-    assert!(
-        saw_native,
-        "no async compile completed during twelve long overlapping runs"
+}
+
+/// A short run can finish before the compiler thread gets scheduled. Hold
+/// requests until a known pause, then deliver real worker results before
+/// resuming so installation and native execution are exercised every time.
+#[test]
+fn tier_async_thread_installs_after_pause() {
+    use tier::CompileSink;
+
+    let source = "
+fn hot(n: int) -> int {
+    let s = 0;
+    for i in n {
+        if i == 700 { pause(); }
+        s += i * 2;
+    }
+    s
+}
+let TEST_VALUE = hot(100000);
+";
+    let (program, sources) = parts(source);
+    let (want, _) = run_plain(&program, &sources);
+    let sink = ManualSink::default();
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program, sources, natives::install);
+    vm.enable_tiering_sink(
+        Box::new(sink.clone()),
+        tier::Config {
+            threshold: 1,
+            ..Default::default()
+        },
     );
+    assert!(!vm.run_frame().unwrap(), "expected a pause in hot");
+    let requests = std::mem::take(&mut sink.state.lock().unwrap().0);
+    let count = requests.len();
+    assert!(count > 0, "no work queued before pause");
+    let mut worker = jit::CompileThread::new();
+    for request in requests {
+        worker.submit(request);
+    }
+    let start = std::time::Instant::now();
+    let mut done = Vec::new();
+    while done.len() < count {
+        done.extend(worker.drain());
+        if done.len() < count {
+            assert!(start.elapsed().as_secs() < 30, "compile thread stalled");
+            std::thread::yield_now();
+        }
+    }
+    sink.state.lock().unwrap().1.extend(done);
+    assert!(vm.run_frame().unwrap(), "expected completion after pause");
+    assert_eq!(vm.resolve_name("TEST_VALUE"), want);
+    let report = vm.tier_report().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!report.compiled.is_empty(), "worker results never installed");
+    assert!(report.native_ops > 0, "installed code never ran");
 }
 
 /// The never-completing sink is the non-pessimality proof. Compilation may

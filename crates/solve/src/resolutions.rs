@@ -221,6 +221,14 @@ pub struct Resolutions {
     pub dec_aliases: FxHashMap<DecId, Vec<String>>,
     /// Recorded weak `@alias` use sites (for LSP quick-fix and `lina fmt --fix`).
     pub alias_uses: Vec<crate::AliasUse>,
+    /// Deferred standard library function/method declarations that were never
+    /// reached by this solve; IR lowering skips them without allocating bodies.
+    pub skipped_std_bodies: rustc_hash::FxHashSet<DecId>,
+    /// True when the solver prepared bundled stdlib bodies lazily (even if
+    /// `force_all` materialized all of them for reflection), disabling
+    /// fixed-prefix `INLINE_CHECKPOINTS` whose `BodyId`/`DecId` numbering
+    /// assumes eager preparation order.
+    pub lazy_std_active: bool,
 }
 
 /// A solved `a <op> b` → method call: `dec` is the `fn` inside the operand's
@@ -883,6 +891,22 @@ impl From<Solver> for Resolutions {
                     .join(" | ")
             );
         }
+        let lazy_std_active = !solver.lazy_std.is_empty();
+        let skipped_std_bodies: rustc_hash::FxHashSet<DecId> = solver
+            .lazy_std
+            .entries
+            .keys()
+            .copied()
+            .filter(|dec| !solver.materialized_std_bodies.contains(dec))
+            .chain(
+                solver
+                    .lazy_std
+                    .eager_std_bodies
+                    .iter()
+                    .copied()
+                    .filter(|dec| !solver.reached_eager_std_bodies.contains(dec)),
+            )
+            .collect();
         Self {
             node_tys,
             std_node_tys: clean_std_types,
@@ -988,6 +1012,8 @@ impl From<Solver> for Resolutions {
             dec_glyphs: solver.dec_glyphs,
             dec_aliases: solver.dec_aliases,
             alias_uses: solver.alias_uses,
+            skipped_std_bodies,
+            lazy_std_active,
         }
     }
 }

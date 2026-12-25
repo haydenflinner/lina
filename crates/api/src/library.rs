@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use shared::{AdtId, IdVec};
 
@@ -13,6 +13,11 @@ pub struct Library<C> {
     /// library written in mimas itself, which every program that installs
     /// the library compiles alongside its own files.
     sources: Vec<(&'static str, &'static str)>,
+    /// Subset of `sources` known to be bundled standard library modules whose
+    /// function bodies are eligible for demand-driven checking and lowering.
+    /// Custom `add_source` entries stay eager so `Prepared::new` always reports
+    /// their errors immediately.
+    lazy_sources: HashSet<&'static str>,
     /// Weak `@alias("...")` and peer `@glyph("...")` links targeting canonical
     /// library functions, methods, and constants (zero wrapper functions).
     name_links: Vec<NameLink>,
@@ -32,6 +37,7 @@ impl<C> Library<C> {
             adts: Vec::new(),
             registry: Registry::new(),
             sources: Vec::new(),
+            lazy_sources: HashSet::new(),
             name_links: Vec::new(),
             install_span: None,
         }
@@ -40,6 +46,20 @@ impl<C> Library<C> {
     /// Ship `src` with the library: programs that install it compile it too.
     pub fn add_source(&mut self, name: &'static str, src: &'static str) {
         self.sources.push((name, src));
+    }
+
+    /// Ship a bundled standard library source whose function/method bodies may
+    /// be checked and lowered on demand when reachable from user code.
+    /// Declarations, types, pact impls, and signatures are still prepared
+    /// eagerly.
+    pub fn add_stdlib_source(&mut self, name: &'static str, src: &'static str) {
+        self.sources.push((name, src));
+        self.lazy_sources.insert(name);
+    }
+
+    /// Whether `name` was registered via [`Self::add_stdlib_source`].
+    pub fn is_lazy_source(&self, name: &str) -> bool {
+        self.lazy_sources.contains(name)
     }
 
     /// A hash of what the checker takes from this library — every native's

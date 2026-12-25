@@ -265,6 +265,25 @@ fn deny(path: &Option<PathBuf>, eval: Option<&str>, json: bool) -> Option<i32> {
     }
 }
 
+fn needs_check_compile(stmts: &[parse::Stmt]) -> bool {
+    fn item_needs_compile(item: &parse::Item) -> bool {
+        match item.kind() {
+            parse::ItemKind::Function(f) => !f.ensures.is_empty(),
+            parse::ItemKind::Impl(imp) => imp.items.iter().any(item_needs_compile),
+            parse::ItemKind::Tests(t) => t
+                .cases
+                .iter()
+                .any(|c| c.name.lexeme.starts_with("ensures ")),
+            parse::ItemKind::Machine(_) | parse::ItemKind::Refines(_) => true,
+            _ => false,
+        }
+    }
+    stmts.iter().any(|s| match s.kind() {
+        parse::StmtKind::Item(item) => item_needs_compile(item),
+        _ => false,
+    })
+}
+
 fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
     let timer = std::time::Instant::now();
     let path = resolve_path(path);
@@ -278,37 +297,64 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
         };
     let total_duration = timer.elapsed();
 
-    // When static solve succeeded, also run pure `ensures` property-test checks under a
-    // tight op budget so `mimas check` catches counterexamples automatically.
+    // When static solve succeeded, only lower and compile if the program has
+    // runtime check obligations (`ensures` property tests, `machine`, or
+    // `refines`). `proved_traps` are already available on the solver.
     let mut ensures_failures: Vec<(String, miette::Report)> = Vec::new();
     let lines_parsed = summary.lines_parsed;
     if !summary.had_errors() {
         let warnings_saved = summary.warnings;
         let errors_saved = summary.errors;
         let io_saved = summary.io_errors;
-        let (stmts, solver, sources, intrinsics) = (
-            summary.stmts,
-            summary.solver,
-            summary.sources,
-            summary.intrinsics,
-        );
-        let compiled = ice::catch("ensures-check-compile", || {
-            let resolutions = solve::Resolutions::from(solver);
-            let mut ir = compile::Ir::new(resolutions, intrinsics);
-            ir.lower(&stmts);
-            compile::Compiler::new().compile(&mut ir)
-        });
-        if json && let Err(report) = &compiled {
-            report.emit(true);
-            return ICE_EXIT_CODE;
-        }
         let mut proved_traps_json: Vec<serde_json::Value> = Vec::new();
         let mut machine_failures = 0usize;
         let mut machine_diags: Vec<shared::AgentDiagnostic> = Vec::new();
         let mut refines_failures = 0usize;
         let mut refines_diags: Vec<shared::AgentDiagnostic> = Vec::new();
-        if let Ok(program) = compiled {
-            for trap in &program.proved_traps {
+        if needs_check_compile(&summary.stmts) {
+            let (stmts, solver, sources, intrinsics) = (
+                summary.stmts,
+                summary.solver,
+                summary.sources,
+                summary.intrinsics,
+            );
+            let compiled = ice::catch("ensures-check-compile", || {
+                let resolutions = solve::Resolutions::from(solver);
+                let mut ir = compile::Ir::new(resolutions, intrinsics);
+                ir.lower(&stmts);
+                compile::Compiler::new().compile(&mut ir)
+            });
+            if json && let Err(report) = &compiled {
+                report.emit(true);
+                return ICE_EXIT_CODE;
+            }
+            if let Ok(program) = compiled {
+                for trap in &program.proved_traps {
+                    proved_traps_json.push(json!({
+                        "file": trap.span.file_id,
+                        "start": trap.span.span.start,
+                        "end": trap.span.span.end,
+                        "kind": trap.kind.as_str(),
+                        "reason": trap.reason,
+                    }));
+                }
+                let needs_run = program.tests.iter().any(|n| n.starts_with("ensures "))
+                    || !program.machines.is_empty()
+                    || !program.refines.is_empty();
+                if needs_run {
+                    vm.load_program(program);
+                    vm.set_sources(sources);
+                    ensures_failures = vm.run_ensures_checks(500_000);
+                    let (mf, md, _) = machine::run_all(&mut vm, None, json);
+                    machine_failures = mf;
+                    machine_diags = md;
+                    let (rf, rd) = refines::run_all(&mut vm, None, json);
+                    refines_failures = rf;
+                    refines_diags = rd;
+                }
+            }
+        } else {
+            for trap in summary.solver.proved_traps() {
                 proved_traps_json.push(json!({
                     "file": trap.span.file_id,
                     "start": trap.span.span.start,
@@ -316,20 +362,6 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
                     "kind": trap.kind.as_str(),
                     "reason": trap.reason,
                 }));
-            }
-            let needs_run = program.tests.iter().any(|n| n.starts_with("ensures "))
-                || !program.machines.is_empty()
-                || !program.refines.is_empty();
-            if needs_run {
-                vm.load_program(program);
-                vm.set_sources(sources);
-                ensures_failures = vm.run_ensures_checks(500_000);
-                let (mf, md, _) = machine::run_all(&mut vm, None, json);
-                machine_failures = mf;
-                machine_diags = md;
-                let (rf, rd) = refines::run_all(&mut vm, None, json);
-                refines_failures = rf;
-                refines_diags = rd;
             }
         }
         if json {

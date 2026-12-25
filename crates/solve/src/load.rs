@@ -104,6 +104,9 @@ pub struct Prepared {
     solver: Solver,
     /// `(name, text)` of each shipped file, in id order from `SHIPPED_FILE_BASE`.
     shipped: Vec<(String, String)>,
+    /// Precomputed operator-word shadow sets for `shipped` so user compiles
+    /// never rescan the bundled standard library text.
+    shipped_shadows: Vec<[bool; 3]>,
     shipped_asts: std::rc::Rc<Vec<Ast>>,
     shipped_sources: HashMap<FileId, NamedSource<Arc<str>>>,
     /// The unit table as the shipped sources left it; a solve starts from
@@ -132,6 +135,24 @@ impl Prepared {
     /// Take in `library` and its shipped sources. `Err` carries the shipped
     /// sources' own parse or solve errors — a broken prelude has no program.
     pub fn new(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, crate::lazy_std::enabled())
+    }
+
+    /// Like [`new`](Self::new), always checking all shipped stdlib bodies eagerly.
+    pub fn new_eager(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, false)
+    }
+
+    /// Like [`new`](Self::new), deferring eligible bundled stdlib bodies until
+    /// transitively reached by each program.
+    pub fn new_lazy(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, true)
+    }
+
+    fn new_with_mode(
+        library: &Library<()>,
+        lazy: bool,
+    ) -> std::result::Result<Self, Vec<Error>> {
         shared::units::clear();
         parse::clear_macros();
         let shipped: Vec<(String, String)> = std::iter::once((BUILTIN_NAME, BUILTIN_SRC))
@@ -143,6 +164,7 @@ impl Prepared {
             .map(|(n, t)| (n.as_str(), t.as_str()))
             .collect();
         let inherited = parse::lex::inherited_shadow(&files);
+        let shipped_shadows = parse::lex::shadow_sets(&files);
         let mut asts = Vec::new();
         let mut sources = HashMap::new();
         let mut errors = Vec::new();
@@ -167,6 +189,22 @@ impl Prepared {
         let mut solver = Solver::new();
         solver.install_library(library);
         solver.set_sources(sources.clone());
+        if lazy {
+            let mut prep = crate::lazy_std::LazyPrepareState {
+                active: true,
+                ..Default::default()
+            };
+            for (i, (name, _)) in files.iter().enumerate() {
+                if library.is_lazy_source(name) && crate::lazy_std::file_is_lazy_safe(&asts[i]) {
+                    let fid = SHIPPED_FILE_BASE + i;
+                    prep.lazy_files.insert(fid);
+                    prep.file_ast_idx.insert(fid, i);
+                }
+            }
+            if !prep.lazy_files.is_empty() {
+                solver.lazy_prepare = Some(prep);
+            }
+        }
         // r[impl lina.prelude.shadow]
         // the built-in and library sources solve first, to completion: their
         // impls bind to their own types before a program is even hoisted, so
@@ -176,12 +214,14 @@ impl Prepared {
         let prelude = solver.solve_all(asts.iter());
         solver.in_prelude = false;
         prelude.map_err(|e| vec![e])?;
+        solver.finalize_lazy_std_index();
         solver.freeze_checkpoint();
         solver.library_fingerprint = Some(library.fingerprint());
         let shipped_warnings = std::mem::take(&mut solver.warnings);
         Ok(Self {
             solver,
             shipped,
+            shipped_shadows,
             shipped_asts: std::rc::Rc::new(asts),
             shipped_sources: sources,
             units: shared::units::snapshot(),
@@ -271,12 +311,13 @@ impl Prepared {
         // shadowed operator words: a kit's `fn not` makes `not` a name in the
         // kit and in the files that `use` it, never upstream — computed over
         // the program and the shipped files together, as a page may `use` one
-        let all: Vec<(&str, &str)> = user
+        let shipped_refs: Vec<(&str, &str)> = self
+            .shipped
             .iter()
-            .copied()
-            .chain(self.shipped.iter().map(|(n, t)| (n.as_str(), t.as_str())))
+            .map(|(n, t)| (n.as_str(), t.as_str()))
             .collect();
-        let inherited = parse::lex::inherited_shadow(&all);
+        let inherited =
+            parse::lex::inherited_shadow_with_shipped(&user, &shipped_refs, &self.shipped_shadows);
         let mut asts = Vec::with_capacity(user.len() + self.shipped_asts.len());
         let mut sources = self.shipped_sources.clone();
         let mut errors = Vec::new();
@@ -307,6 +348,7 @@ impl Prepared {
         }
         lap("parse");
         let mut solver = self.solver.clone();
+        solver.shipped_asts = Some(self.shipped_asts.clone());
         if let Some(regions) = file_regions {
             for (file_id, region) in regions.iter().enumerate() {
                 if let Some(name) = region {
@@ -357,15 +399,15 @@ pub(crate) fn unwrap_warnings(warnings: Vec<std::rc::Rc<miette::Report>>) -> Vec
 }
 
 thread_local! {
-    /// The solvers prepared on this thread, by library fingerprint — one
-    /// per distinct library (a host has one or two), built on first use.
-    static PREPARED: std::cell::RefCell<HashMap<u64, std::rc::Rc<Prepared>>> =
+    /// The solvers prepared on this thread, by `(library fingerprint, lazy)` —
+    /// one per distinct library and checking mode, built on first use.
+    static PREPARED: std::cell::RefCell<HashMap<(u64, bool), std::rc::Rc<Prepared>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
 /// The thread's prepared solver for `library`, built on first use.
 pub fn prepared(library: &Library<()>) -> std::result::Result<std::rc::Rc<Prepared>, Vec<Error>> {
-    let key = library.fingerprint();
+    let key = (library.fingerprint(), crate::lazy_std::enabled());
     if let Some(p) = PREPARED.with(|m| m.borrow().get(&key).cloned()) {
         return Ok(p);
     }

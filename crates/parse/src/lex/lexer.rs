@@ -290,6 +290,48 @@ pub fn inherited_shadow(files: &[(&str, &str)]) -> Vec<[bool; 3]> {
         .collect()
 }
 
+/// Like [`inherited_shadow`], but reuses precomputed shadow sets for the
+/// trailing `shipped` files whenever no shipped file `use`s a `user` file.
+/// Falls back to scanning the combined slice if a shipped file imports a user
+/// file name (which cannot happen for the bundled standard library).
+pub fn inherited_shadow_with_shipped(
+    user: &[(&str, &str)],
+    shipped: &[(&str, &str)],
+    shipped_sets: &[[bool; 3]],
+) -> Vec<[bool; 3]> {
+    if shipped_sets.len() != shipped.len() {
+        let all: Vec<(&str, &str)> = user.iter().copied().chain(shipped.iter().copied()).collect();
+        return inherited_shadow(&all);
+    }
+    let user_touches_shipped = shipped.iter().any(|(parent, text)| {
+        uses(text)
+            .iter()
+            .any(|name| import_index(user, parent, name).is_some())
+    });
+    if user_touches_shipped {
+        let all: Vec<(&str, &str)> = user.iter().copied().chain(shipped.iter().copied()).collect();
+        return inherited_shadow(&all);
+    }
+    let user_sets = shadow_sets(user);
+    let mut out = Vec::with_capacity(user.len());
+    for (parent, text) in user {
+        let mut s = [false; 3];
+        for name in uses(text) {
+            if let Some(j) = import_index(user, parent, &name) {
+                for k in 0..3 {
+                    s[k] |= user_sets[j][k];
+                }
+            } else if let Some(j) = import_index(shipped, parent, &name) {
+                for k in 0..3 {
+                    s[k] |= shipped_sets[j][k];
+                }
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
 /// `source` split at its `PAGE_MARK` lines into pages, each with its
 /// shadow set (`shadow_sets`), as `(byte start, set)`. A source without
 /// marks is one page.
