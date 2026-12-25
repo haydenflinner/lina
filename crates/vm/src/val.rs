@@ -4,7 +4,6 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-use rustc_hash::FxHashMap;
 
 use compile::{BinFault, BinOp, Scalar, UnaryOp};
 #[cfg(any(feature = "dataframe", feature = "darkly", feature = "tensor"))]
@@ -1032,7 +1031,7 @@ pub struct DictMap<'gc, V = Val<'gc>> {
     // entries holds (key, value) in insertion order for stable positional iteration; index maps
     // each key to its slot in entries. invariant: index[k] == position of k in entries.
     entries: Vec<(Val<'gc>, V)>,
-    index: FxHashMap<Key<'gc>, usize>,
+    index: HashMap<Key<'gc>, usize>,
 }
 
 /// A dict key in the index: a [`Val`] with the hash and equality of a key. Equality is
@@ -1231,7 +1230,7 @@ impl<'gc, V> Default for DictMap<'gc, V> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            index: FxHashMap::default(),
+            index: HashMap::new(),
         }
     }
 }
