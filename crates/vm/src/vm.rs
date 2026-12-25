@@ -1699,13 +1699,11 @@ macro_rules! int_arith {
         let right = Reg::decode($code);
         match (rd!($regs, left), rd!($regs, right)) {
             (Val::Int(a), Val::Int(b)) => {
-                let v = if is_proved_ip($ctx, $op_ip) {
-                    a.$wrapping(b)
-                } else {
-                    let Some(v) = a.$checked(b) else {
-                        return Err(RtErr::IntegerOverflow);
-                    };
-                    v
+                // Checked and wrapping arithmetic agree unless the result overflows.
+                let v = match a.$checked(b) {
+                    Some(v) => v,
+                    None if is_proved_ip($ctx, $op_ip) => a.$wrapping(b),
+                    None => return Err(RtErr::IntegerOverflow),
                 };
                 wr!($regs, dst, Val::Int(v));
             }
@@ -1801,13 +1799,11 @@ macro_rules! int_arith_imm {
         let val = $code.i64();
         match rd!($regs, left) {
             Val::Int(a) => {
-                let v = if is_proved_ip($ctx, $op_ip) {
-                    a.$wrapping(val)
-                } else {
-                    let Some(v) = a.$checked(val) else {
-                        return Err(RtErr::IntegerOverflow);
-                    };
-                    v
+                // Checked and wrapping arithmetic agree unless the result overflows.
+                let v = match a.$checked(val) {
+                    Some(v) => v,
+                    None if is_proved_ip($ctx, $op_ip) => a.$wrapping(val),
+                    None => return Err(RtErr::IntegerOverflow),
                 };
                 wr!($regs, dst, Val::Int(v));
             }
@@ -2166,6 +2162,7 @@ fn run_dispatch_inner<'gc>(
         bodies: bc.map(|t| t.as_ptr()).unwrap_or(std::ptr::null()),
         tier_native_counts,
     };
+    let limits = ctx.fixture::<crate::DispatchLimits>();
     let mut hot = HotSegment::new(
         &ctx.state().tier_hot,
         thread.frames.last().unwrap().chunk.index(),
@@ -2293,9 +2290,7 @@ fn run_dispatch_inner<'gc>(
                 // below. The pointer is the only live reference into the window.
                 let regs = unsafe { std::slice::from_raw_parts_mut(regs_ptr, regs_len) };
                 if code.bytes[op_ip] == OpCode::CallNative as u8 {
-                    ctx.fixture::<crate::DispatchLimits>()
-                        .remaining
-                        .set(thread.ops_left);
+                    limits.remaining.set(thread.ops_left);
                 }
                 // r[impl lina.show.runtime] in this lane an op that displays a
                 // `Show` value may stop, have its `show`s run, and run again
@@ -2303,9 +2298,8 @@ fn run_dispatch_inner<'gc>(
             }
         };
         match res {
-            // a body that ran inline calls resized and re-truncated `thread.regs`
-            // mid-turn — the window pointer may dangle, so refresh it unconditionally
-            // before the next dispatch, whichever lane it lands in
+            // Compiled bodies can resize and re-truncate registers mid-turn.
+            // The interpreter only receives a fixed slice on Flow::Next.
             Ok(Flow::Next) => {
                 // r[impl app.console.ws]
                 // A native may ask to be called again after a pause (`ws` ops
@@ -2322,7 +2316,9 @@ fn run_dispatch_inner<'gc>(
                     ctx.state().paused.set(true);
                     return Ok(false);
                 }
-                (regs_ptr, regs_len) = window(thread, chunks);
+                if step.is_some() {
+                    (regs_ptr, regs_len) = window(thread, chunks);
+                }
             }
             Ok(Flow::Call { target, dst, args }) => {
                 // r[impl lina.generator.pull]
