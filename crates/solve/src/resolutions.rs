@@ -648,6 +648,9 @@ impl From<Solver> for Resolutions {
             for field in adt.impls.values() {
                 owners.insert(field.dec, aid);
             }
+            for field in adt.native_overloads.values().flatten() {
+                owners.insert(field.dec, aid);
+            }
             if let Some(Variant::Struct(variant)) = adt.variants.values().next() {
                 for field in variant.fields.values() {
                     owners.insert(field.dec, aid);

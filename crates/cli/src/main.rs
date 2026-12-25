@@ -765,6 +765,7 @@ fn build(
     }
     let warning_count = diagnostics.len();
     let disasm = disasm && !json;
+    let std_stmt_count = summary.std_stmt_count;
     let (stmts, solver, sources, intrinsics) = summary.into_compilation();
     let mut srcs: std::collections::HashMap<usize, std::sync::Arc<str>> =
         if disasm || output.is_some() {
@@ -775,18 +776,32 @@ fn build(
         } else {
             std::collections::HashMap::new()
         };
-    let program = match ice::catch("compilation", || {
+    let (program, dumped_ir_json) = match ice::catch("compilation", || {
         let resolutions = solve::Resolutions::from(solver);
         let mut ir = compile::Ir::new(resolutions, intrinsics);
         ir.structured_output = output.map(|native| (native, std::mem::take(&mut srcs)));
-        ir.lower(&stmts);
-        if dump_ir && !json {
-            println!("{ir}");
+        if dump_ir && json {
+            let (std_stmts, user_stmts) = stmts.split_at(std_stmt_count.min(stmts.len()));
+            ir.reserve_item_bodies(std_stmts);
+            ir.std_body_end = Some(ir.bodies.len());
+            let ordered: Vec<_> = user_stmts.iter().chain(std_stmts.iter()).cloned().collect();
+            ir.lower(&ordered);
+        } else {
+            ir.lower(&stmts);
         }
-        compile::Compiler::new()
+        let ir_json = if dump_ir && json {
+            Some(ir.to_json())
+        } else {
+            if dump_ir {
+                println!("{ir}");
+            }
+            None
+        };
+        let compiled = compile::Compiler::new()
             .with_disasm(disasm)
             .with_sources(srcs)
-            .compile(&mut ir)
+            .compile(&mut ir);
+        (compiled, ir_json)
     }) {
         Ok(p) => p,
         Err(report) => {
@@ -794,6 +809,13 @@ fn build(
             return ICE_EXIT_CODE;
         }
     };
+    if let Some(ir_json) = &dumped_ir_json {
+        if !execute {
+            println!("{ir_json}");
+            return 0;
+        }
+        println!("{{\"kind\":\"ir\",\"data\":{ir_json}}}");
+    }
     // r[impl lina.cli.run-jsonl]
     if execute {
         let mut resolved_args = Vec::with_capacity(script_args.len() + 1);

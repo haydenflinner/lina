@@ -115,12 +115,16 @@ pub fn solve_input(
             .map(|(name, text)| (name.as_str(), text.as_str())),
         &library,
     );
-    let stmts = loaded
+    let shipped_stmts: Vec<Stmt> = loaded
         .shipped_asts
         .iter()
         .cloned()
-        .chain(loaded.asts.into_iter())
         .flat_map(Ast::unpack)
+        .collect();
+    let std_stmt_count = shipped_stmts.len();
+    let stmts = shipped_stmts
+        .into_iter()
+        .chain(loaded.asts.into_iter().flat_map(Ast::unpack))
         .collect();
 
     let summary = SolveSummary {
@@ -131,6 +135,7 @@ pub fn solve_input(
         io_errors,
         lines_parsed,
         stmts,
+        std_stmt_count,
         solver: loaded.solver,
         intrinsics: library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
     };
@@ -147,6 +152,7 @@ pub struct SolveSummary {
     pub io_errors: Vec<std::io::Error>,
     pub lines_parsed: usize,
     pub stmts: Vec<Stmt>,
+    pub std_stmt_count: usize,
     pub solver: Solver,
     pub intrinsics: HashMap<NativeId, Intrinsic>,
 }

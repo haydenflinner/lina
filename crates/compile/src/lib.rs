@@ -15,11 +15,13 @@ mod ir {
     mod ids;
     mod inst;
     mod ops;
+    mod reflect;
     pub use body::*;
     pub use constant::*;
     pub use ids::*;
     pub use inst::*;
     pub use ops::*;
+    pub use reflect::*;
 
     // rexport this
     pub use parse::AccessKind;
@@ -100,6 +102,7 @@ mod tests {
     mod ir_tests;
     mod opt_tests;
     mod paths_literals_tests;
+    mod reflect_tests;
     mod with_mono_tests;
     mod zip_policy_tests;
 }
