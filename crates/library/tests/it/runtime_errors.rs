@@ -17,6 +17,16 @@ test_fail!(
      print(b);"
 );
 
+// r[verify lina.int.checked]
+test_fail!(
+    array_sum_int_overflow_faults_cleanly,
+    "print([int::MAX, 1].sum());",
+    "print([int::MAX, 1, -1].sum());",
+    "print([int::MIN, -1, 1].sum());",
+    "print([[int::MAX, 1, -1]].sum());",
+    "print([[int::MIN, -1, 1]].sum());",
+);
+
 // divide / modulo by zero (the integer floor-div operator is ~/)
 test_fail!(
     div_mod_by_zero_faults,

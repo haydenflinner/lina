@@ -570,8 +570,10 @@ fn min_float(arr: &[f64]) -> Option<f64> {
 /// let b: [float] = [0.0, 1.0, 2.0];
 /// let float_sum = b.sum(); // 3.0
 /// ```
-fn sum_int(arr: &[i64]) -> i64 {
-    arr.iter().sum()
+fn sum_int(arr: &[i64]) -> Result<i64, RtErr> {
+    arr.iter()
+        .try_fold(0i64, |acc, &x| acc.checked_add(x))
+        .ok_or(RtErr::IntegerOverflow)
 }
 
 #[native]
@@ -1043,8 +1045,14 @@ fn sup_float(arr: &[f64]) -> Option<f64> {
 #[native]
 #[effects()]
 /// `∑ xss` on a list of lists -- each row's sum.
-fn sum_int_rows(arr: Vec<Vec<i64>>) -> Vec<i64> {
-    arr.iter().map(|r| r.iter().sum()).collect()
+fn sum_int_rows(arr: Vec<Vec<i64>>) -> Result<Vec<i64>, RtErr> {
+    arr.iter()
+        .map(|r| {
+            r.iter()
+                .try_fold(0i64, |acc, &x| acc.checked_add(x))
+                .ok_or(RtErr::IntegerOverflow)
+        })
+        .collect()
 }
 
 #[native]
