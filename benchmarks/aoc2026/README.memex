@@ -267,3 +267,70 @@ and launch windows (20.6–36.2 ms per hot body), background host load was
 high (60.9–72.2), and startup/check cost (~240–570 ms) still dominates
 single-solve launch latency relative to CPython. Earlier `.jsonl` files
 are preserved unchanged.
+
+== Checked steady-state comparison, 2026-12-25
+
+`steady_state.py` measures steady-state solve time on `measure.large`
+after verifying an identical warmup batch (`W = 4, 4, 2` solves) inside
+the same process before timing starts. Each child reads the input file
+once via `fs::read` (SHA-256 verified unchanged before and after each
+day), runs `W` warmup solves printing every answer pair plus
+`WARMUP_DONE`, and blocks on `sys::stdin` EOF (no sleeps). Only after
+verifying every warmup answer line does the parent start
+`perf_counter_ns()`, write `GO\n`, and close `stdin`. The child also
+records an in-process timer (`std::time::now_ms()` in Lina,
+`time.perf_counter_ns()` in CPython) around `M = 60, 80, 16` solves,
+printing every answer pair and `ELAPSED_MS=...`.
+
+Run at `6953bb5` with standard ECS loaded (no `--without-ecs`) under
+`/tmp/lina-658-660-timing.lock` and `build-lock` (8 rotated measured
+rounds after 1 warmup rotation). Raw samples live in
+`m3-max-steady-state.jsonl`. Earlier cold and ready `.jsonl` files are
+preserved intact.
+
+```text
+python3 -B steady_state.py \
+  "$HOME/orca/workspaces/lina/aoc-2026/target/release/lina" \
+  ../../target/release/lina-tier-runner 8 m3-max-steady-state.jsonl
+```
+
+Separate warmup compilation and op-equivalence verification (comparing
+warmup-only vs full `W + M` runs; zero extra compiles occurred during
+the measured window, and `baseline_cli_total_ops - jit_total_ops == 0`
+on all three days):
+
+```data
+steady_state_compile_ops
+day,solver,compile_ms,install_ms,code_bytes,native_ops_per_solve,native_share,inert_bodies
+1,shed,57.234,61.233,32044,111842,0.99991,[b678]
+2,waypoints,77.757,78.952,18956,304029,0.99997,[b678]
+3,forest,34.201,34.903,35352,1787545,0.99999,[b678]
+```
+
+Median steady-state milliseconds per solve (barrier clock / in-process
+clock), with `interp_runner` running the exact same inlined source and
+`lina-tier-runner --mode off` binary as `jit_ecs_sync`:
+
+```data
+steady_state_medians
+day,warmup_measured,load_med,baseline_interp,interp_runner,jit_ecs_sync,python
+1 (IDs),4 / 60,87.9,14.50 / 14.34,11.93 / 11.88,20.02 / 19.90,1.88 / 1.88
+2 (Waypoints),4 / 80,79.2,14.54 / 14.18,15.76 / 15.47,4.21 / 4.08,2.43 / 2.43
+3 (Grid),2 / 16,65.1,21.78 / 21.75,21.53 / 21.53,14.76 / 14.75,5.95 / 5.94
+```
+
+Whole-child median CPU milliseconds (`warmup + compile + measured`,
+including startup and exit): Day 1 `794.4 / 796.7 / 992.2 / 151.7`,
+Day 2 `925.4 / 926.0 / 594.2 / 178.5`, Day 3
+`629.8 / 671.5 / 548.8 / 128.8`.
+
+Caveats: host load remained high (65.1–87.9 on 14 logical CPUs) during
+collection, `std::time::now_ms()` in Lina has integer wall-clock ms
+resolution (vs monotonic ns in CPython; the parent barrier clock uses
+identical `perf_counter_ns()` for all four programs and agrees closely),
+and the JIT compiles with default tier-1 knobs (`opt_level=none`). Even
+excluding compile time, Day 1 (`shed`, dict/string/split-heavy) is
+slower than the interpreter (20.02 vs 11.93–14.50 ms/solve), while
+Days 2 and 3 are faster than the interpreter (3.46x and 1.48x vs
+`baseline_interp`) and still slower than CPython (1.73x and 2.48x).
+All earlier results remain unchanged.
