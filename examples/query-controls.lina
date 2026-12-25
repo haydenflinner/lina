@@ -4,10 +4,8 @@
 use std::sys;
 use std::polars::*;
 use std::Sqlite;
-use std::sqlite::SqlValue;
-
-enum By { Region, Product }
-enum Filter { Product(str), AtLeast(int) }
+use "./sales_query.lina";
+use sales_query::*;
 
 // Decode a UI choice at the boundary. Never accept an arbitrary column.
 fn grouping(raw: str) -> By! {
@@ -15,41 +13,6 @@ fn grouping(raw: str) -> By! {
         "region" => By::Region,
         "product" => By::Product,
         _ => raise "Unknown grouping",
-    }
-}
-
-// The account comes from the authenticated session, outside the UI controls.
-fn report(sales: DataFrame, account: int, pick: Filter, by: By) -> DataFrame {
-    let keep = match pick {
-        Filter::Product(p) => col("product") == p,
-        Filter::AtLeast(n) => col("amount") >= n,
-    };
-    let key = match by {
-        By::Region => col("region"),
-        By::Product => col("product"),
-    };
-    query {
-        sales
-        filter owner == $account
-        filter $keep
-        derive label = $key
-        group label { aggregate { total = sum(amount) } }
-        sort label
-    }
-}
-
-// SQLite can bind values, including the selector in a CASE expression.
-// The column references and comparisons are fixed in the statement.
-fn sql_report(db: Sqlite, account: int, pick: Filter, by: By) -> [{SqlValue}]! {
-    let region = by == By::Region;
-    let sql = "
-        SELECT CASE WHEN ?1 THEN region ELSE product END AS label, SUM(amount) AS total
-        FROM sales
-        WHERE owner = ?2 AND CASE WHEN ?3 THEN product = ?4 ELSE amount >= ?4 END
-        GROUP BY 1 ORDER BY 1";
-    match pick {
-        Filter::Product(p) => db.query(sql, (region, account, true, p))?,
-        Filter::AtLeast(n) => db.query(sql, (region, account, false, n))?,
     }
 }
 
@@ -90,8 +53,8 @@ fn show_report(data: DataFrame, store: Sqlite, args: [str]) -> ()! {
     } else {
         controls(args[0], args[1], args[2])?
     };
-    print(report(data, 1, pick, by));
-    print(sql_report(store, 1, pick, by)?);
+    print(report(Source::Frame(data), 1, pick, by)?);
+    print(report(Source::Database(store), 1, pick, by)?);
 }
 
 show_report(sales, db, sys::args()) absolve |e| {
@@ -100,15 +63,12 @@ show_report(sales, db, sys::args()) absolve |e| {
 };
 
 fn verify_case(data: DataFrame, store: Sqlite, pick: Filter, by: By, expected: [str]) -> bool {
-    let frame = report(data, 1, pick, by);
-    let labels = frame.pull("label")!;
-    let totals = frame.pull("total")!;
-    let rows = sql_report(store, 1, pick, by)!;
-    if labels.len() != expected.len() or rows.len() != expected.len() { return false; }
+    let frame = report(Source::Frame(data), 1, pick, by)!;
+    let rows = report(Source::Database(store), 1, pick, by)!;
+    if frame != rows or rows.len() != expected.len() { return false; }
     for i in expected.len() {
-        let label = rows[i]["label"]!.str_or("");
-        let total = rows[i]["total"]!.int_or(-1);
-        if f"{label}={total}" != expected[i] or labels[i] != label or totals[i] != total { return false; }
+        let row = rows[i];
+        if f"{row.label}={row.total}" != expected[i] { return false; }
     }
     true
 }
@@ -130,3 +90,34 @@ fn rejected(group: str, field: str, value: str) -> bool {
 check rejected("region; DROP TABLE sales", "product", "Tea")
 check rejected("product", "owner", "2")
 check rejected("region", "minimum", "0 OR 1=1")
+
+let other = [Total { label = "East", total = 900 }];
+check report(Source::Frame(sales), 2, tea, By::Region)! == other
+check report(Source::Database(db), 2, tea, By::Region)! == other
+check report(Source::Database(db), 3, big, By::Product)! == []
+check report(Source::Frame(sales), 3, big, By::Product)! == []
+
+let desc = [Total { label = "West", total = 15 }, Total { label = "East", total = 10 }];
+check product_minimum(Source::Frame(sales), 1, "Tea", 10)! == desc
+check product_minimum(Source::Database(db), 1, "Tea", 10)! == desc
+
+// Matching an actual SQL-looking string also detects accidental escaping.
+let literal = "Tea' OR 1=1 --";
+let unusual = table {
+    owner region product amount
+    1 "North" "Tea' OR 1=1 --" 7
+    1 "South" "Tea" 8
+    2 "North" "Tea' OR 1=1 --" 900
+};
+let fixture = Sqlite::memory()!;
+fixture.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, product TEXT, amount INTEGER);")!;
+fixture.exec("INSERT INTO sales VALUES (1,'North',?,7),(1,'South','Tea',8),(2,'North',?,900)", (literal, literal))!;
+check verify_case(unusual, fixture, Filter::Product(literal), By::Product, ["Tea' OR 1=1 --=7"])
+
+// Importing the sales adapter must leave ordinary Polars queries alone.
+let ordinary = query {
+    sales
+    filter owner == 2
+    select product
+};
+check ordinary.pull("product")! == ["Tea"]
