@@ -1,0 +1,19 @@
+use "./day01.lina";
+use "./day02.lina";
+use "./day03.lina";
+
+check shed("7\n3\n2\n") == (42, 42)
+check shed("2\n3\n3\n5\n5\n5\n7\n7\n7\n7\n") == (105, 30)
+check shed("57\n57\n55\n57\n76\n78\n57\n45\n43\n78\n43\n76\n43\n78\n57\n45\n57\n76\n43\n43\n76\n") == (186276, 193050)
+
+check waypoints("r") == (6, 6)
+check waypoints("obbvb") == (16, 25)
+check waypoints("roygbv") == (11, 31)
+check waypoints("vbgyor") == (30, 31)
+check waypoints("vvvvvv") == (35, 35)
+
+check forest("##\n##") == (1, 1)
+check forest(".#.\n#.#\n.#.") == (0, 1)
+check forest("###\r\n###\r\n###\r\n") == (5, 6)
+check forest("###\n###") == (2, 2)
+check forest("#..\n..#\n...") == (0, 0)

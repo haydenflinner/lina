@@ -1,0 +1,37 @@
+pub fn forest(input: str) -> (int, int) {
+    let rows = input.trim().split("\n");
+    let width = rows[0].trim().len();
+    let height = rows.len();
+    let trees: [int] = [];
+    let occupied: [bool] = [];
+    for row in rows {
+        let cells = row.trim();
+        if cells.len() != width { panic("Ragged forest"); }
+        for cell in cells.chars() {
+            if cell == "#" { trees.push(occupied.len()); }
+            occupied.push(cell == "#");
+        }
+    }
+    let aligned = 0;
+    let total = 0;
+    // A is the leftmost of the highest corners. B is its clockwise
+    // neighbor. Rotating AB by 90 degrees gives the other two corners.
+    for a in trees {
+        let x = a mod width;
+        let y = (a / width).to_int();
+        for b in trees {
+            if b <= a { continue; }
+            let bx = b mod width;
+            let dx = bx - x;
+            if dx <= 0 { continue; }
+            let dy = (b / width).to_int() - y;
+            if dy > x or y + dy + dx >= height { continue; }
+            let offset = dx * width - dy;
+            if occupied[a + offset] and occupied[b + offset] {
+                total += 1;
+                if dy == 0 { aligned += 1; }
+            }
+        }
+    }
+    (aligned, total)
+}

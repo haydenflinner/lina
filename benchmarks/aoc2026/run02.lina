@@ -1,0 +1,5 @@
+use std::sys;
+use "./day02.lina";
+let (first, second) = waypoints(sys::stdin()!);
+print(first);
+print(second);

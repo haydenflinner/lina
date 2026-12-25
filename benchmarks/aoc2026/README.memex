@@ -1,0 +1,65 @@
+= Advent of Code 2026 in Lina
+
+This pilot covers Days 1 to 3. No run has been recorded. Each driver reads
+one puzzle from standard input and prints both answers in order. The
+examples live outside the timed entry points.
+
+== Correctness before timing
+
+From this directory, run the checks with the pinned Lina CLI. Supply
+private inputs by path outside the repository. Use synthetic inputs with
+known answers if the original input is unavailable. Keep input and answer
+files out of git.
+
+```text
+lina test examples.lina
+lina run run01.lina < "$INPUT_DIR/01.txt"
+lina run run02.lina < "$INPUT_DIR/02.txt"
+lina run run03.lina < "$INPUT_DIR/03.txt"
+```
+
+Validate the two output lines on two different inputs per day before
+timing. Reject extra output and failed exits. Day 1 assumes canonical
+decimal IDs and unambiguous frequency cutoffs. Day 2 accepts a single
+line of waypoint letters. Day 3 expects a rectangular grid of trees and
+empty cells. The square search considers every ordered pair of trees
+and uses constant-time corner lookups.
+
+== Comparison
+
+The #link("https://mech-lang.org/benchmarks/advent-of-code-2026/")[Mech survey]
+uses an Apple M1 and private inputs. Its
+#link("https://mech-lang.org/benchmarks/advent-of-code-2026/survey-08957695ccea.json")[snapshot]
+has 2,391 paired records. For each strategy below, group the timed
+entries by day. Take the median across submissions for each day, then
+the median of those 12 numbers. Use each row's strategy when present
+and the explorer's execution group for its language otherwise.
+
+```data
+survey_reference
+strategy,submissions,launch_ms,resident_ms
+AOT,871,10.6687,5.8277
+JIT / VM,591,134.1612,84.2169
+Interpreted,929,233.7665,153.7309
+```
+
+On one machine run a local baseline and Lina on identical bytes. Record
+the machine, toolchain revision, backend, commands, input digest, trial
+count, cache state and raw times. Alternate the order of the programs.
+Keep VM, JIT and standalone native runs separate. Check which backend
+actually ran. Include both the driver and its solution in source counts.
+
+Launch timing starts before spawning and ends after exit. For resident
+timing, wait for the process to block on its first input read, then time
+delivery through receipt of both answers. Use a fresh process per trial.
+Leave the resident field empty if readiness cannot be observed. Report
+median times for each day and ratios to a same-machine baseline. A
+different input, machine or subset of days cannot give an official rank.
+
+== Sources
+
+- #link("https://adventofcode.com/2026/day/1")[Day 1]
+- #link("https://adventofcode.com/2026/day/2")[Day 2]
+- #link("https://adventofcode.com/2026/day/3")[Day 3]
+- #link("https://github.com/mech-lang/advent-of-code/tree/2026")[Two-part descriptions and example answers]
+- #link("https://github.com/mech-lang/advent-of-code/tree/b38763cd6b7a03c10e0855915d3789a0f41499e8/benchmarks/post-advent/retiming/survey-v1")[Measurement protocol]

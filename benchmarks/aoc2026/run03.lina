@@ -1,0 +1,5 @@
+use std::sys;
+use "./day03.lina";
+let (first, second) = forest(sys::stdin()!);
+print(first);
+print(second);

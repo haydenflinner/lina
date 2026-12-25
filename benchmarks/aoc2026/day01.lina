@@ -1,0 +1,25 @@
+// The puzzle has unique cutoffs. Equal frequencies inside a selected trio
+// do not affect its product. Reject ambiguous cutoffs on custom inputs.
+pub fn shed(input: str) -> (int, int) {
+    let counts: {int} = dict::new();
+    for line in input.trim().split("\n") {
+        let key = line.trim();
+        counts[key] = (counts[key] ?? 0) + 1;
+    }
+    let frequencies: [int] = [];
+    for (_, count) in counts { frequencies.push(count); }
+    let n = frequencies.len();
+    if n < 3 { panic("Expected at least three distinct IDs"); }
+    let ranks = frequencies.sorted();
+    if n > 3 and (ranks[2] == ranks[3] or ranks[n-4] == ranks[n-3]) {
+        panic("Ambiguous frequency cutoff");
+    }
+    let common = 1;
+    let rare = 1;
+    for (key, count) in counts {
+        let id = key.to_int()!;
+        if count >= ranks[n-3] { common = common * id; }
+        if count <= ranks[2] { rare = rare * id; }
+    }
+    (common, rare)
+}

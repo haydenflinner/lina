@@ -1,0 +1,25 @@
+pub fn waypoints(input: str) -> (int, int) {
+    let previous = 0;
+    let distance = 0;
+    let length = 0;
+    let last = 6;
+    for color in input.trim().chars() {
+        let next = match color {
+            "r" => 0,
+            "o" => 1,
+            "y" => 2,
+            "g" => 3,
+            "b" => 4,
+            "v" => 5,
+            _ => panic("Unknown waypoint"),
+        };
+        let delta = next - previous;
+        distance += if delta > 0 { delta } else { delta + 6 };
+        previous = next;
+        length += 1;
+        if next > 0 and next < last { last = next; }
+    }
+    // Visit colors in descending order, grouping repeats. Each move then
+    // wraps except the initial move to a non-red color.
+    (distance, length * 6 - (6 - last))
+}
