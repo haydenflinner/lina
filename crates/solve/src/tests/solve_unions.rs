@@ -324,12 +324,10 @@ test_fail!(
     }"
 );
 
-// Known gap: two arms narrowed to *different* variants still do not join —
-// neither fits the other, and the join does not form `T::New | T::Old`
-// (which `-> T` would accept through member injection). The swap retry
-// only closes the cases where one arm is already a supertype of the other.
-test_fail!(
-    match_join_of_two_variant_arms_still_fails,
+// Two arms narrowed to different variants of one enum meet at the enum
+// (`variant_join`), matching `if` and `absolve`. r[verify lina.variant.join]
+test_success!(
+    match_joins_two_variant_arms_to_enum,
     "enum T { New { x: int }, Old { x: int }, Mid { x: int } }
     fn f(t: T) -> T {
         match t {
