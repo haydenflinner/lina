@@ -76,5 +76,8 @@ pub fn wordpass(input: str) -> (str, str) {
     let length = length_val ?? panic("Missing Password length line");
     let seed = s.chars();
     if seed.len() == 0 { panic("Empty seed"); }
+    // Step two needs three characters after the first append. Reject
+    // invalid seeds even when a lookup skips that step on its way back.
+    if seed.len() < 2 and length > 0 { panic("Expected at least two seed characters"); }
     (extract(seed, start, length), extract(seed, start + PART2_OFFSET, length))
 }
