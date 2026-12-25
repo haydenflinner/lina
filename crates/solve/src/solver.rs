@@ -94,6 +94,10 @@ impl NodeVids {
         if self.local.is_empty() {
             return;
         }
+        if self.base.is_empty() {
+            self.base = Arc::new(std::mem::take(&mut self.local));
+            return;
+        }
         let mut merged = (*self.base).clone();
         for (node, vid) in std::mem::take(&mut self.local) {
             merged.insert(node, vid);
@@ -210,6 +214,11 @@ impl Subs {
     /// base. Runs once per prepared library, before user solves clone it.
     pub(crate) fn freeze(&mut self) {
         if self.local.is_empty() && self.overlay.is_empty() {
+            return;
+        }
+        if self.base.is_empty() && self.overlay.is_empty() {
+            self.base = Arc::new(std::mem::take(&mut self.local));
+            self.base_dirty = false;
             return;
         }
         let mut merged = (*self.base).clone();
@@ -2038,11 +2047,15 @@ impl Solver {
             if generic {
                 self.push_adt_params(adt);
             }
+            let mut all_settled = true;
             for (mut member_ty, annotation) in members {
                 let Ok(mut ty) = Ty::from_annotation(annotation, self) else {
+                    all_settled = false;
                     continue;
                 };
-                let _ = member_ty.fulfill_ty(&mut ty, self);
+                if member_ty.fulfill_ty(&mut ty, self).is_err() {
+                    all_settled = false;
+                }
             }
             if generic {
                 self.pop_type_params();
@@ -2056,7 +2069,32 @@ impl Solver {
             // the use site meets the rigid param head-on
             let mut normalized = self.adts[adt].clone();
             normalized.normalize_members(self);
-            self.adts[adt] = normalized;
+            if all_settled && matches!(item.kind(), ItemKind::Enum(_)) {
+                let layouts: Vec<_> = normalized
+                    .variants
+                    .values()
+                    .filter_map(|variant| {
+                        variant.layout().map(|layout| {
+                            let name = self.adts[layout].name.clone();
+                            (layout, Adt::new_variant_layout(name, variant))
+                        })
+                    })
+                    .collect();
+                self.adts[adt] = normalized;
+                for (layout, mut layout_adt) in layouts {
+                    layout_adt.enum_of = Some(adt);
+                    self.adts[layout] = layout_adt;
+                }
+            } else {
+                self.adts[adt] = normalized;
+            }
+            // When every member annotation resolved and unified cleanly, mark
+            // the item settled so `solve_types` does not redo the same work.
+            if all_settled && self.touch_node(item.id()) {
+                let vid = self.node_vid(item.id());
+                self.register_sub(vid, Ty::adt(adt))
+                    .map_err(|e| e.into_type_mismatch(self, item.location()))?;
+            }
             Ok(())
         })
     }
@@ -3749,6 +3787,23 @@ impl Solver {
         &self.proved_traps
     }
 
+    /// True when demand-driven stdlib deferral is active on this solver.
+    pub fn has_lazy_std(&self) -> bool {
+        !self.lazy_std.is_empty()
+    }
+
+    /// True when `node_id` belongs to a deferred/unreached stdlib body that
+    /// lowering will skip.
+    pub fn is_skipped_std_node(&self, node_id: NodeId) -> bool {
+        let Some(&dec) = self.node_decs.get(&node_id) else {
+            return false;
+        };
+        (self.lazy_std.entries.contains_key(&dec)
+            && !self.materialized_std_bodies.contains(&dec))
+            || (self.lazy_std.eager_std_bodies.contains(&dec)
+                && !self.reached_eager_std_bodies.contains(&dec))
+    }
+
     pub(crate) fn dec_id(&mut self, ident: &Ident, ty: Ty, kind: DecKind, vis: Vis) -> DecId {
         let (dec, vid) = self.push_dec(ident.lexeme.clone(), ident.location, ty, kind, vis);
         self.note(ident, Ty::Vid(vid), Some(dec));
@@ -3843,6 +3898,10 @@ impl Solver {
     /// decl resolve `T` to the *same* id -- that's what lets a signature written once carry
     /// rigid params through both phases.
     pub(crate) fn push_type_params(&mut self, params: &[TypeParam]) {
+        if params.is_empty() {
+            self.type_params.push(FxHashMap::default());
+            return;
+        }
         let scope: FxHashMap<String, ParamId> =
             self.declare_type_params(params).into_iter().collect();
         self.type_params.push(scope);
@@ -7959,6 +8018,45 @@ impl Solver {
             ..
         } = binding;
         let ident = left.as_ident().unwrap();
+
+        // Fast path for `self` with no annotation and no default inside an impl:
+        // resolve directly to the impl target instead of minting a throwaway vid
+        // and running `fulfill_ty` / `occurs` / `subs.set_logged`.
+        if ident.is_receiver()
+            && annotation.is_none()
+            && right.is_none()
+            && let Some(target) = self.impl_target_ty()
+        {
+            let target = target.normalized(self);
+            let target = match self.impl_target() {
+                Some(impl_target) => target.filter_adt(impl_target),
+                None => target,
+            };
+            return Ok(FnParam::new(Some(ident.lexeme.clone()), target, false));
+        }
+
+        // Fast path for non-receiver parameters with an explicit annotation and
+        // no default value (the vast majority of stdlib and user signatures).
+        if !ident.is_receiver()
+            && right.is_none()
+            && let Some(ann) = annotation.as_ref()
+        {
+            let resolved_ann = match ann {
+                Annotation::Inout(_, inner) => {
+                    self.inout_params.insert(left.id());
+                    let place = Ident::new("__Place".to_string(), left.location());
+                    Annotation::Applied(vec![place], vec![(**inner).clone()])
+                }
+                other => other.clone(),
+            };
+            let target = Ty::from_annotation(resolved_ann, self)?.normalized(self);
+            let target = match self.impl_target() {
+                Some(impl_target) => target.filter_adt(impl_target),
+                None => target,
+            };
+            return Ok(FnParam::new(Some(ident.lexeme.clone()), target, false));
+        }
+
         let vid = self.vid();
         let mut ty = Ty::Vid(vid);
 

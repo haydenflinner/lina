@@ -1,5 +1,6 @@
 use api::{Intrinsic, NativeId};
 use parse::{Ast, Stmt};
+use shared::Located;
 use solve::{Error as SolveError, Solver};
 use std::{collections::HashMap, path::Path};
 
@@ -158,12 +159,59 @@ pub fn solve_input_in(
         &library,
     );
     lap("load_files_total");
-    let shipped_stmts: Vec<Stmt> = loaded
-        .shipped_asts
-        .iter()
-        .cloned()
-        .flat_map(Ast::unpack)
-        .collect();
+    let has_lazy = loaded.solver.has_lazy_std();
+    let shipped_stmts: Vec<Stmt> = if !has_lazy {
+        loaded
+            .shipped_asts
+            .iter()
+            .cloned()
+            .flat_map(Ast::unpack)
+            .collect()
+    } else {
+        let mut out = Vec::new();
+        for ast in loaded.shipped_asts.iter() {
+            for stmt in ast.stmts() {
+                if let parse::StmtKind::Item(item) = stmt.kind() {
+                    if let parse::ItemKind::Function(_) = item.kind()
+                        && loaded.solver.is_skipped_std_node(item.id())
+                    {
+                        continue;
+                    }
+                    if let parse::ItemKind::Impl(imp) = item.kind() {
+                        if imp.items.iter().any(|m| {
+                            matches!(m.kind(), parse::ItemKind::Function(_))
+                                && loaded.solver.is_skipped_std_node(m.id())
+                        }) {
+                            let mut kept: Vec<parse::Item> = Vec::new();
+                            for m in &imp.items {
+                                if matches!(m.kind(), parse::ItemKind::Function(_))
+                                    && loaded.solver.is_skipped_std_node(m.id())
+                                {
+                                    continue;
+                                }
+                                kept.push(m.clone());
+                            }
+                            if !kept.is_empty() {
+                                let mut filtered = imp.clone();
+                                filtered.items = kept;
+                                out.push(Stmt::new(
+                                    parse::StmtKind::Item(
+                                        item.clone()
+                                            .with_kind(parse::ItemKind::Impl(filtered)),
+                                    ),
+                                    stmt.id(),
+                                    stmt.location(),
+                                ));
+                            }
+                            continue;
+                        }
+                    }
+                }
+                out.push(stmt.clone());
+            }
+        }
+        out
+    };
     let std_stmt_count = shipped_stmts.len();
     let stmts = shipped_stmts
         .into_iter()

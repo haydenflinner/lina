@@ -1,0 +1,244 @@
+= Startup optimization pass `#669` (from `cbbc080`)
+
+This branch (`haydenflinner/lina-start-669`) starts from the combined
+`#667` + `#668` checkpoint `cbbc080` (`haydenflinner/lina-start-667-668`).
+All earlier branches (`haydenflinner/lina-perf-664` at `37b6c64`,
+`haydenflinner/lina-built-decls` at `20c70da`,
+`haydenflinner/lina-start-667` at `a7e0417`,
+`haydenflinner/lina-start-668` at `15b2f50`, and
+`haydenflinner/lina-start-667-668` at `cbbc080`) remain untouched.
+
+== Changes
+
+No benchmark-specific shortcuts, daemons, parser changes, or weakened
+semantics were introduced. All five edits target general execution:
+
+1. *Skip pure in-memory teardown in single-shot CLI exit*
+   (`crates/cli/src/main.rs`):
+   - Added `LINA_SOLVE_TIMING` / `MIMAS_SOLVE_TIMING`-gated lifecycle
+     prints: `MAIN resolutions_from`, `MAIN ir_lower`, `MAIN compile`,
+     `MAIN drop_ir`, `MAIN vm_load`, `MAIN vm_run`, `MAIN drop_vm`, and
+     `MAIN drop_stmts` (zero overhead when unset).
+   - Replaced `drop(ir)` and `drop(stmts)` with `std::mem::forget(ir)`
+     and `std::mem::forget(stmts)` in `cli::build()`, which is called
+     only once per CLI invocation (`Commands::Build`, `Commands::Run`,
+     `Commands::Test`, `run_sealed`) right before exiting. Kept
+     `drop(vm)` intact for `HotSegment` drop safety.
+
+2. *Skip cloning deferred/unreached stdlib functions in `unpack_stmts`*
+   (`crates/cli/src/build.rs`, `crates/solve/src/solver.rs`):
+   - Added `Solver::has_lazy_std()` and `Solver::is_skipped_std_node(id)`.
+   - When lazy stdlib deferral is active, skipped cloning top-level
+     and `impl`-member `ItemKind::Function` items whose bodies lowering
+     already skips. Non-function `impl` members (such as `const`) are
+     preserved, and `impl` blocks whose members are all skipped are
+     dropped.
+
+3. *Avoid redundant work in `freeze`, `settle_type_members`,
+   `push_type_params`, and `bind_parameter`*
+   (`crates/solve/src/solver.rs`):
+   - `NodeVids::freeze()` and `Subs::freeze()` now move `self.local`
+     directly into `Arc::new(...)` when `self.base.is_empty()` (and
+     `self.overlay.is_empty()` for `Subs`), avoiding an extra clone.
+   - `settle_type_members` tracks `all_settled: bool` across member
+     annotation resolution and unification. When `true`, it rebuilds
+     enum variant layout ADTs with `enum_of = Some(adt)` (matching
+     `Enum::solve`), calls `touch_node(item.id())`, and registers
+     `Ty::adt(adt)` so `solve_types` skips already-settled structs and
+     enums.
+   - `push_type_params` pushes an empty `FxHashMap` immediately when
+     `params.is_empty()`, bypassing `declare_type_params`.
+   - `bind_parameter` adds fast paths for (a) unannotated `self` with
+     no default inside an `impl` and (b) non-receiver parameters with an
+     explicit annotation and no default, resolving directly via
+     `normalized` + `filter_adt(impl_target)` without minting a
+     throwaway `vid` or calling `fulfill_ty`, `occurs`, or
+     `subs.set_logged`.
+
+4. *Trim redundant allocations in `ResolvedAdt::new`*
+   (`crates/solve/src/resolutions.rs`):
+   - Skips `(adt.name.clone(), f.clone())` / `(aid, name.clone())`
+     map lookups when `member_shapes`, `member_units`, or `member_tags`
+     are empty, filling default slices directly.
+   - Inserts `methods` directly into `FxIndexMap<String, DecId>` via an
+     `insert_slots` closure instead of allocating a temporary
+     `Vec<(String, DecId)>` per method and overload.
+
+5. *Static argument names for small native arities*
+   (`crates/vm/src/api.rs`):
+   - Added `ARG_NAMES: [&str; 16]` (`"arg0"`..`"arg15"`) in
+     `meta_from_info` to avoid `format!("arg{i}")` when `i < 16`.
+
+== Build, binary, and reproduction
+
+Disk stayed just above the 20 GiB floor (`20.22 GiB` free at finish),
+so the existing `target/` directory was reused with no pruning, no
+concurrent heavy jobs, and normal offline/locked release flags:
+
+```sh
+env CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0 \
+  cargo build --release --locked --offline -j2 --no-default-features -p lina-cli
+
+lockf -k -w /tmp/lina-658-660-timing.lock \
+  python3 -B benchmarks/aoc2026/startup_bench_668.py \
+    --lina ./target/release/lina \
+    --julia /tmp/lina-julia-668/julia-1.13.5/bin/julia \
+    --julia-depot /tmp/lina-julia-668/depot \
+    --rounds 12 --mode both --label start-669-final \
+    --out-first benchmarks/aoc2026/m3-max-startup-669-final-first.jsonl \
+    --out-warm benchmarks/aoc2026/m3-max-startup-669-final-warm.jsonl
+```
+
+Binaries compared:
+- Baseline `cbbc080`: `32,913,792` bytes,
+  `sha256: f8561cfd98c17a366f57484e4f608c4417d6f59f3fb867c3f7d9769ffa9afcc0`
+- Round 2 (`main.rs` + `build.rs` + `freeze` + `settle_type_members` +
+  `resolutions.rs` + `vm/api.rs`): `32,941,888` bytes,
+  `sha256: 01624e4c44b2c314a8596d0b050deedb33440390f0f2f5d5e506831b9e85eef8`
+- Round 3 final (Round 2 plus `push_type_params` and `bind_parameter`
+  fast paths): `32,941,888` bytes,
+  `sha256: 92dca13a3f8118068f4c4c14bf957bfcf648429e92d8a63c1413b670f59abddb`
+
+Harness: `benchmarks/aoc2026/startup_bench_668.py`, `--seed 668`,
+`--rounds 12`, Python `3.15.2`, Julia `1.13.5`, Day 2 stdin `obbvb\n` ->
+`16\n25\n` (SHA-256
+`efe26332272546be3684521bf47eac9247473d24c07fd9e2a9c366dcfb6039bb`).
+
+== Phase breakdown (`LINA_SOLVE_TIMING=1`, `run02.lina`)
+
+Quiet-ish `cbbc080` baseline (pre-`forget`, with `MAIN` teardown laps
+added; prior `loadavg` ~26):
+
+```data
+startup_669_quiet_baseline_us
+workload,resolutions_from_us,ir_lower_us,compile_us,drop_ir_us,vm_load_us,vm_run_us,drop_vm_us,drop_stmts_us
+print1,1344.5,140.9,817.9,350.0,132.6,22.0,110.4,262.3
+day02,1360.8,195.1,1053.8,350.4,127.7,66.3,129.4,266.2
+```
+
+Back-to-back paired phase comparisons (under heavy external host load —
+absolute times are inflated and noisy, so compare only within each pair):
+
+```data
+startup_669_phase_pairs
+pair,phase,cbbc080,candidate
+r2_vs_cbbc080,solve_types,942.666us,66.042us
+r2_vs_cbbc080,unpack_stmts,1260.208us,474.375us
+r2_vs_cbbc080,freeze_checkpoint,1137.291us,735.917us
+r2_vs_cbbc080,resolutions_adts,1047.250us,665.292us
+r2_vs_cbbc080,solve_all_shipped,19.304ms,14.367ms
+r2_vs_cbbc080,load_files_total,33.105ms,26.969ms
+r2_vs_cbbc080,drop_ir_and_stmts,~616us_quiet,0ns_and_42ns
+r3_vs_cbbc080,solve_types,38.997ms,88.750us
+r3_vs_cbbc080,unpack_stmts,1828.666us,648.958us
+r3_vs_cbbc080,freeze_checkpoint,1589.208us,1013.791us
+r3_vs_cbbc080,resolutions_adts,1451.666us,1152.209us
+r3_vs_cbbc080,drop_ir_and_stmts,~616us_quiet,42ns_and_42ns
+```
+
+Anomalies recorded honestly in the Round 3 phase run (external load
+~100+):
+- `SOLVE solve_types` on the user program spiked once to `15.014 ms`
+  (vs `7.292 µs` in Round 2).
+- `MAIN drop_vm` spiked once to `4.945 ms` (vs `110–184 µs` normal).
+- `CLI load_files_total` on `cbbc080` itself spiked to `235.414 ms` in
+  that same contended window (`hoist_callables` `66.555 ms`), showing
+  severe host scheduling noise.
+
+== End-to-end startup results (12 rotated rounds)
+
+Raw JSONL records:
+- `benchmarks/aoc2026/m3-max-startup-669-baseline-warm.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-669-r2-first.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-669-r2-warm.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-669-final-first.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-669-final-warm.jsonl`
+
+```data
+startup_669_warm_ms
+run,loadavg_range,workload,runtime,wall_med_ms,wall_min_ms,wall_max_ms,cpu_med_ms,user_med_ms,sys_med_ms
+cbbc080_prior_quiet,27.1->25.3,print1,lina,26.419,25.242,27.087,24.138,20.569,3.486
+cbbc080_prior_quiet,27.1->25.3,print1,python,21.432,20.381,22.225,18.763,13.566,5.186
+cbbc080_prior_quiet,27.1->25.3,print1,julia,116.510,114.987,119.435,351.978,302.156,46.375
+cbbc080_prior_quiet,27.1->25.3,day02,lina,26.977,26.363,27.526,24.833,21.252,3.534
+cbbc080_prior_quiet,27.1->25.3,day02,python,21.166,19.616,22.432,18.694,13.648,5.052
+cbbc080_prior_quiet,27.1->25.3,day02,julia,131.683,128.732,135.032,500.496,271.014,223.398
+cbbc080_669_contended,67.9->62.9->64.0,print1,lina,43.796,35.013,130.524,40.934,34.534,6.271
+cbbc080_669_contended,67.9->62.9->64.0,print1,python,35.028,27.926,65.850,31.233,21.880,8.350
+cbbc080_669_contended,67.9->62.9->64.0,print1,julia,187.425,162.187,678.684,579.346,332.963,282.257
+cbbc080_669_contended,67.9->62.9->64.0,day02,lina,64.475,49.631,211.371,46.053,38.626,7.357
+cbbc080_669_contended,67.9->62.9->64.0,day02,python,44.837,40.197,107.783,33.657,22.840,10.950
+cbbc080_669_contended,67.9->62.9->64.0,day02,julia,822.969,631.731,1274.535,1076.405,879.648,189.519
+r2_669,80.7->75.9->77.8,print1,lina,46.081,44.378,73.049,41.362,34.430,6.180
+r2_669,80.7->75.9->77.8,print1,python,43.113,35.365,126.914,34.863,25.483,9.768
+r2_669,80.7->75.9->77.8,print1,julia,325.859,230.576,496.877,855.872,517.229,213.343
+r2_669,80.7->75.9->77.8,day02,lina,46.812,35.846,52.845,43.256,36.951,6.190
+r2_669,80.7->75.9->77.8,day02,python,39.463,31.477,46.670,35.096,25.385,8.909
+r2_669,80.7->75.9->77.8,day02,julia,232.202,185.848,572.402,935.032,321.668,521.693
+r3_final_669,105.9->100.2->98.3,print1,lina,137.398,78.515,187.466,66.143,44.731,21.995
+r3_final_669,105.9->100.2->98.3,print1,python,157.876,73.943,239.965,58.784,29.224,29.532
+r3_final_669,105.9->100.2->98.3,print1,julia,785.189,684.271,1095.573,859.582,737.487,125.653
+r3_final_669,105.9->100.2->98.3,day02,lina,151.022,69.319,168.114,67.325,44.986,22.045
+r3_final_669,105.9->100.2->98.3,day02,python,151.591,76.085,202.889,60.075,30.288,30.026
+r3_final_669,105.9->100.2->98.3,day02,julia,816.413,726.681,956.676,970.420,835.988,134.432
+```
+
+First-ever execution samples:
+- Round 2 (`loadavg` 80.66): `print1` Lina `3938.166 ms` wall /
+  `55.158 ms` CPU, Python `43.002` / `33.576`, Julia `1380.926` /
+  `1709.766`; `day02` Lina `73.647` / `41.208`, Python `42.774` /
+  `33.159`, Julia `578.042` / `1211.063`.
+- Round 3 final (`loadavg` 105.94): `print1` Lina `1542.833 ms` wall /
+  `85.467 ms` CPU, Python `205.972` / `66.899`, Julia `2788.981` /
+  `1257.282`; `day02` Lina `255.653` / `74.676`, Python `262.495` /
+  `63.301`, Julia `994.558` / `947.909`.
+
+Interpretation caveat: external host `loadavg` rose from ~25–27 during
+the earlier `cbbc080` run to 63–81 during baseline/Round 2 and 98–106
+during Round 3 final. Although Round 3 final beat CPython 3.15.2 on
+*wall* median under `loadavg` ~100 (`137.398` vs `157.876 ms` on
+`print1`, `151.022` vs `151.591 ms` on `day02`) because of lower `sys`
+time (`22.0` vs `29.5–30.0 ms`), it still trailed CPython on *CPU*
+median by *+7.359 ms* (`print1`) and *+7.250 ms* (`day02`). Do *not*
+treat the contended wall median as a quiet-machine win over CPython;
+re-run `startup_bench_668.py --mode warm --rounds 12` against `cbbc080`
+once host `loadavg` returns near ~25–30 to quantify the quiet delta
+cleanly.
+
+== Verification (Round 3 final binary)
+
+- `cargo build --release --locked --offline -j2 --no-default-features -p lina-cli`:
+  succeeded.
+- `cargo test ... -p lina-library --test built_decls_parity -- --test-threads=2`:
+  3 passed, 0 failed (3.22s).
+- `cargo test ... -p lina-library --test it -- log reflect prepared std_fs ecs incremental --test-threads=2`:
+  94 passed, 0 failed (92.86s).
+- `cargo test ... -p lina-solve --lib -- --test-threads=2`:
+  1,178 passed, 0 failed (1.06s).
+- `benchmarks/aoc2026/verify.lina`: passed (`examples.lina`,
+  `examples-04-06.lina`, `examples-07-09.lina`, `examples-10-12.lina` at
+  168,769,426 ops).
+- Differential CLI parity across `built`, `lazy`, and `eager`: passed
+  all 10 checks (`print1`, `day02`, `shadow`, `ecs`, `meta`, `tally`,
+  `reflect`, `type_err`, `json_err`, `inout_fn`).
+
+== Remaining gap and next targets
+
+The `#669` changes eliminate substantial repeatable work in
+`solve_types`, `unpack_stmts`, `freeze_checkpoint`, `RESOLUTIONS adts`,
+`drop_ir`, and `drop_stmts` (~2–3 ms estimated quiet savings, pending
+re-measurement under low load). Reaching or beating CPython 3.15.2's
+~21 ms quiet wall / ~18.7 ms CPU still requires cutting another ~3–4 ms
+from the largest remaining phases (quiet `cbbc080` baseline):
+
+1. `parse_shipped` (*3.31 ms*) — serialized declaration ASTs or lazy
+   declaration parsing.
+2. `hoist_callables` (*2.59 ms*) and `hoist_types` (*0.75 ms*) —
+   precompute reusable stdlib declaration/signature facts.
+3. `solve_bodies` (*1.78 ms*, remaining: `pact Iter` defaults,
+   `<builtin>`, `<std::group>`).
+4. `vm_install_library` (*1.07–1.21 ms*) and `solver_install_library`
+   (*0.76 ms*).
+5. `RESOLUTIONS` (*~1.35 ms* baseline before `adts` trimming) and
+   `settle_type_members` (*0.56 ms*, avoid cloning the full `Adt`).
+6. `MAIN compile` (*0.82–1.05 ms*) + `MAIN ir_lower` (*0.14–0.20 ms*).

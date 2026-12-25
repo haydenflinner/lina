@@ -903,8 +903,16 @@ fn build(
         } else {
             std::collections::HashMap::new()
         };
+    let timing = std::env::var_os("LINA_SOLVE_TIMING")
+        .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
+        .is_some();
+    let t_res = timing.then(std::time::Instant::now);
     let (program, dumped_ir_json) = match ice::catch("compilation", || {
         let resolutions = solve::Resolutions::from(solver);
+        if let Some(t) = t_res {
+            eprintln!("MAIN resolutions_from: {:?}", t.elapsed());
+        }
+        let t_ir = timing.then(std::time::Instant::now);
         let mut ir = compile::Ir::new(resolutions, intrinsics);
         ir.structured_output = output.map(|native| (native, std::mem::take(&mut srcs)));
         if dump_ir && json {
@@ -916,6 +924,9 @@ fn build(
         } else {
             ir.lower(&stmts);
         }
+        if let Some(t) = t_ir {
+            eprintln!("MAIN ir_lower: {:?}", t.elapsed());
+        }
         let ir_json = if dump_ir && json {
             Some(ir.to_json())
         } else {
@@ -924,10 +935,21 @@ fn build(
             }
             None
         };
+        let t_comp = timing.then(std::time::Instant::now);
         let compiled = compile::Compiler::new()
             .with_disasm(disasm)
             .with_sources(srcs)
             .compile(&mut ir);
+        if let Some(t) = t_comp {
+            eprintln!("MAIN compile: {:?}", t.elapsed());
+        }
+        let t_drop_ir = timing.then(std::time::Instant::now);
+        // `cli::build` runs once per process right before `std::process::exit`;
+        // `compile::Ir` holds only in-memory tables, so skip pure deallocation churn.
+        std::mem::forget(ir);
+        if let Some(t) = t_drop_ir {
+            eprintln!("MAIN drop_ir: {:?}", t.elapsed());
+        }
         (compiled, ir_json)
     }) {
         Ok(p) => p,
@@ -963,6 +985,7 @@ fn build(
         // (r[impl check.run.fails])
         let only_filter = only_fn.clone();
         let result = ice::catch("execution", move || {
+            let t_load = timing.then(std::time::Instant::now);
             vm.load_program(program);
             if !skip.is_empty() {
                 vm.retain_tests(|name| !skip.contains(name));
@@ -971,15 +994,34 @@ fn build(
                 vm.retain_tests(|name| keep.contains(name));
             }
             vm.set_sources(sources);
+            if let Some(t) = t_load {
+                eprintln!("MAIN vm_load: {:?}", t.elapsed());
+            }
+            let t_run = timing.then(std::time::Instant::now);
             // the run's whole spend, top level + checks: no budget armed,
             // so the count falls out of `ops_left` (r[impl check.ops])
-            vm.run().map(|()| {
+            let r = vm.run().map(|()| {
                 let checks = vm.run_tests();
                 let (mf, md, records) = machine::run_all(&mut vm, only_filter.as_deref(), json);
                 let (rf, rd) = refines::run_all(&mut vm, only_filter.as_deref(), json);
                 (u64::MAX - vm.ops_left(), checks, (mf, rf), md, rd, records)
-            })
+            });
+            if let Some(t) = t_run {
+                eprintln!("MAIN vm_run: {:?}", t.elapsed());
+            }
+            let t_drop_vm = timing.then(std::time::Instant::now);
+            drop(vm);
+            if let Some(t) = t_drop_vm {
+                eprintln!("MAIN drop_vm: {:?}", t.elapsed());
+            }
+            r
         });
+        let t_drop_stmts = timing.then(std::time::Instant::now);
+        // `stmts` is pure in-memory AST nodes and this process exits right after `build`.
+        std::mem::forget(stmts);
+        if let Some(t) = t_drop_stmts {
+            eprintln!("MAIN drop_stmts: {:?}", t.elapsed());
+        }
         match result {
             Err(report) => {
                 report.emit(json);

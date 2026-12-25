@@ -445,24 +445,32 @@ impl ResolvedAdt {
                 .collect(),
             _ => Vec::new(),
         };
-        let member_shapes = fields
-            .iter()
-            .map(|f| {
-                solver
-                    .member_shapes
-                    .get(&(adt.name.clone(), f.clone()))
-                    .cloned()
-            })
-            .collect();
-        let member_dims = fields
-            .iter()
-            .map(|f| {
-                solver
-                    .member_units
-                    .get(&(adt.name.clone(), f.clone()))
-                    .copied()
-            })
-            .collect();
+        let member_shapes = if solver.member_shapes.is_empty() {
+            vec![None; fields.len()]
+        } else {
+            fields
+                .iter()
+                .map(|f| {
+                    solver
+                        .member_shapes
+                        .get(&(adt.name.clone(), f.clone()))
+                        .cloned()
+                })
+                .collect()
+        };
+        let member_dims = if solver.member_units.is_empty() {
+            vec![None; fields.len()]
+        } else {
+            fields
+                .iter()
+                .map(|f| {
+                    solver
+                        .member_units
+                        .get(&(adt.name.clone(), f.clone()))
+                        .copied()
+                })
+                .collect()
+        };
         let type_params = adt.type_params.iter().map(|(_, pid)| *pid).collect();
 
         let mut implements: Vec<PactId> = pact_impls_by_adt
@@ -498,35 +506,35 @@ impl ResolvedAdt {
         // a fn that implements a pact member sits under the member's key (an
         // overload's `mul#1`), which is the name runtime dispatch looks up;
         // everything else under its own name. r[impl lina.pact.overload]
-        let slots = |name: &str, dec: DecId| -> Vec<(String, DecId)> {
-            match solver.impl_member.get(&dec) {
-                Some(members) if !members.is_empty() => members
-                    .iter()
-                    .map(|m| (solver.decs[*m].name.clone(), dec))
-                    .collect(),
-                _ => vec![(name.to_string(), dec)],
+        let mut methods: FxIndexMap<String, DecId> = FxIndexMap::default();
+        let insert_slots = |methods: &mut FxIndexMap<String, DecId>, name: &str, dec: DecId| {
+            if let Some(members) = solver.impl_member.get(&dec)
+                && !members.is_empty()
+            {
+                for m in members {
+                    methods.insert(solver.decs[*m].name.clone(), dec);
+                }
+            } else {
+                methods.insert(name.to_string(), dec);
             }
         };
-        let mut methods: FxIndexMap<String, DecId> = adt
-            .impls
-            .iter()
-            .filter(|(_, field)| matches!(solver.decs[field.dec].kind, DecKind::Item { .. }))
-            .flat_map(|(name, field)| {
-                // `label@B` (C3) dispatches by its own key, never collapsing onto
-                // another pact's `label`
-                if name.contains('@') {
-                    vec![(name.clone(), field.dec)]
-                } else {
-                    slots(name, field.dec)
-                }
-            })
-            .chain(
-                adt.overloads
-                    .iter()
-                    .flat_map(|(name, fields)| fields.iter().map(move |f| (name, f.dec)))
-                    .flat_map(|(name, dec)| slots(name, dec)),
-            )
-            .collect();
+        for (name, field) in &adt.impls {
+            if !matches!(solver.decs[field.dec].kind, DecKind::Item { .. }) {
+                continue;
+            }
+            // `label@B` (C3) dispatches by its own key, never collapsing onto
+            // another pact's `label`
+            if name.contains('@') {
+                methods.insert(name.clone(), field.dec);
+            } else {
+                insert_slots(&mut methods, name, field.dec);
+            }
+        }
+        for (name, overloads) in &adt.overloads {
+            for field in overloads {
+                insert_slots(&mut methods, name, field.dec);
+            }
+        }
         for (j, i) in aliased {
             for k in solver.pacts[j].functions.keys() {
                 let (Some(mj), Some(mi)) = (
@@ -552,12 +560,24 @@ impl ResolvedAdt {
             .copied()
             .unwrap_or(AdtId::DANGLING);
 
+        let member_tags = if solver.member_tags.is_empty() {
+            vec![Vec::new(); fields.len()]
+        } else {
+            fields
+                .iter()
+                .map(|name| {
+                    solver
+                        .member_tags
+                        .get(&(aid, name.clone()))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
         Self {
             name: adt.name.clone(),
             module,
-            member_tags: fields.iter().map(|name| {
-                solver.member_tags.get(&(aid, name.clone())).cloned().unwrap_or_default()
-            }).collect(),
+            member_tags,
             fields,
             member_tys,
             member_dims,

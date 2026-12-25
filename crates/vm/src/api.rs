@@ -247,12 +247,26 @@ fn lookup_native_info_with_stripped<T>(
     }
 }
 
+const ARG_NAMES: [&str; 16] = [
+    "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "arg6", "arg7",
+    "arg8", "arg9", "arg10", "arg11", "arg12", "arg13", "arg14", "arg15",
+];
+
 fn meta_from_info(meta: Option<&'static NativeMeta>, skip: usize, arity: usize) -> (String, Vec<String>) {
     let names = meta
         .and_then(|m| m.parameters.get(skip..))
         .filter(|names| names.len() == arity);
     let param_names = (0..arity)
-        .map(|i| names.map_or_else(|| format!("arg{i}"), |names| names[i].to_string()))
+        .map(|i| {
+            names.map_or_else(
+                || {
+                    ARG_NAMES
+                        .get(i)
+                        .map_or_else(|| format!("arg{i}"), |&s| s.to_string())
+                },
+                |names| names[i].to_string(),
+            )
+        })
         .collect();
     let doc = meta.map(|m| m.doc.to_string()).unwrap_or_default();
     (doc, param_names)
