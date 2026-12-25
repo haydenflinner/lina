@@ -87,16 +87,19 @@ impl PactFx {
     pub(super) fn scan(tokens: &[Tok<TokKind<'_>>]) -> Self {
         let mut out = Self::default();
         // `<std::log>` (`log.lina`) is parsed separately from user files, so
-        // pre-seed `log_fallback`'s `needs { Log }` contract here unless this
-        // source defines its own `fn log_fallback` without `needs`.
-        out.fns
-            .insert("log_fallback".to_string(), vec!["Log".to_string()]);
+        // pre-seed `log_fallback`'s `needs { Log }` contract when this source
+        // mentions `log_fallback` (unless it defines its own without `needs`).
+        let mut saw_log_fallback = false;
         let kind = |i: usize| tokens.get(i).map(|t| t.kind());
         let mut depth: i32 = 0;
         let mut impl_bodies: Vec<i32> = vec![];
         let mut impl_head = false;
+        let mut defined_log_fallback = false;
         for i in 0..tokens.len() {
             match tokens[i].kind() {
+                TokKind::Ident("log_fallback") => {
+                    saw_log_fallback = true;
+                }
                 TokKind::Pact => {
                     if let Some(TokKind::Ident(name)) = kind(i + 1) {
                         out.pacts.insert(name.to_string());
@@ -128,15 +131,23 @@ impl PactFx {
                         };
                         if pacts.is_empty() {
                             if !in_impl && name == "log_fallback" {
+                                defined_log_fallback = true;
                                 table.remove(name);
                             }
                         } else {
+                            if !in_impl && name == "log_fallback" {
+                                defined_log_fallback = true;
+                            }
                             table.insert(name.to_string(), pacts);
                         }
                     }
                 }
                 _ => {}
             }
+        }
+        if saw_log_fallback && !defined_log_fallback {
+            out.fns
+                .insert("log_fallback".to_string(), vec!["Log".to_string()]);
         }
         out
     }

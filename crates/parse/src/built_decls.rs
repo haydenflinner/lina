@@ -25,7 +25,7 @@ use crate::{
 
 /// File magic + schema version. Bump whenever the binary layout or indexing
 /// invariants change.
-pub const MAGIC: &[u8; 8] = b"LINABD02";
+pub const MAGIC: &[u8; 8] = b"LINABD03";
 
 /// Whether build-time declaration/body-span indexing is enabled at runtime.
 pub fn enabled() -> bool {
@@ -36,16 +36,29 @@ pub fn enabled() -> bool {
 }
 
 /// Deterministic, target-independent 128-bit content hash (two independent
-/// 64-bit FNV-1a + finalizer lanes over the raw bytes plus length).
+/// 64-bit word-chunked mixing lanes over the raw bytes plus length).
 pub fn hash_bytes_128(bytes: &[u8]) -> [u64; 2] {
     let mut h1: u64 = 0xcbf29ce484222325;
     let mut h2: u64 = 0x84222325cbf29ce4;
-    for &b in bytes {
-        h1 ^= b as u64;
-        h1 = h1.wrapping_mul(0x100000001b3);
-        h2 ^= (b as u64).wrapping_add(0x9e);
-        h2 = h2.wrapping_mul(0x00000100000001b3);
-        h2 = h2.rotate_left(7);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let w = u64::from_le_bytes(chunk.try_into().unwrap());
+        h1 ^= w;
+        h1 = h1.wrapping_mul(0x9e3779b97f4a7c15);
+        h1 = h1.rotate_left(27);
+        h2 ^= w.wrapping_add(0x517cc1b727220a95);
+        h2 = h2.wrapping_mul(0xbf58476d1ce4e5b9);
+        h2 = h2.rotate_left(31);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        let w = u64::from_le_bytes(tail);
+        h1 ^= w;
+        h1 = h1.wrapping_mul(0x9e3779b97f4a7c15);
+        h2 ^= w.wrapping_add(rem.len() as u64);
+        h2 = h2.wrapping_mul(0xbf58476d1ce4e5b9);
     }
     let len = bytes.len() as u64;
     h1 ^= len;

@@ -56,6 +56,11 @@ define_error!(
 pub struct Lexer<'s> {
     source: &'s str,
     char_stream: CharStream<'s>,
+    /// Byte offset of `char_stream` inside `source` (0 unless jumped or synced
+    /// from the byte-level fast path).
+    base: usize,
+    /// Byte cursor used by the ASCII fast path in `next()` / `next_with_newline()`.
+    fast_pos: usize,
     file_id: FileId,
     file_name: String,
     offset: usize,
@@ -493,6 +498,9 @@ pub fn scan_template_notations(source: &str) -> HashSet<String> {
 }
 
 pub fn shadow_table(source: &str) -> Vec<(usize, [bool; 3])> {
+    if !source.contains(PAGE_MARK) && !source.contains("fn ") {
+        return vec![(0, [false; 3])];
+    }
     let mut starts: Vec<(usize, &str)> = vec![(0, "")];
     let mut at = 0;
     let mut in_island = false;
@@ -530,6 +538,9 @@ pub fn shadow_at(table: &[(usize, [bool; 3])], pos: usize) -> [bool; 3] {
 }
 
 fn shadowed_words_into(source: &str, out: &mut [bool; 3]) {
+    if !source.contains("fn ") {
+        return;
+    }
     let mut in_island = false;
     for line in source.lines() {
         if line_in_island(line, &mut in_island) {
@@ -562,11 +573,24 @@ fn shadowed_words_into(source: &str, out: &mut [bool; 3]) {
 }
 
 impl<'s> Lexer<'s> {
+    #[inline]
+    fn cur_pos(&self) -> usize {
+        self.base + self.char_stream.position()
+    }
+
+    #[inline]
+    fn sync_stream(&mut self, pos: usize) {
+        if self.cur_pos() != pos {
+            self.base = pos;
+            self.char_stream = CharStream::new(&self.source[pos..]);
+        }
+    }
+
     /// A number directly followed by a unit (`25kW`, `0.14usd/kWh`) is a quantity: consume the
     /// suffix and say so. Anything else after a number is left for the parser, as before.
     fn with_unit(&mut self, plain: TokKind<'s>, value: f64) -> TokKind<'s> {
         let source = self.source;
-        let pos = self.char_stream.position();
+        let pos = self.cur_pos();
         let rest = &source[pos..];
         if let Some(len) = shared::units::scan_suffix(rest) {
             let unit = &rest[..len];
@@ -623,7 +647,8 @@ impl<'s> Lexer<'s> {
         match exp {
             Ok(exp) => {
                 stream.chomp_peeks();
-                let text = source[start..stream.position()].replace('_', "");
+                let end = self.base + stream.position();
+                let text = source[start..end].replace('_', "");
                 Some(text.parse::<f64>().unwrap_or(mantissa * 10f64.powi(exp)))
             }
             Err(_) => {
@@ -638,6 +663,8 @@ impl<'s> Lexer<'s> {
         Self {
             source,
             char_stream: CharStream::new(source),
+            base: 0,
+            fast_pos: 0,
             file_id,
             file_name,
             offset: 0,
@@ -646,6 +673,350 @@ impl<'s> Lexer<'s> {
             shadow: shadow_table(source),
             template_notations: scan_template_notations(source),
         }
+    }
+
+    /// Creates a new Lexer reusing caller-verified shadow and template-notation
+    /// metadata (used by `parse_with_skip_ranges` to avoid redundant full-file
+    /// scans).
+    pub(crate) fn new_with_metadata(
+        source: &'s str,
+        file_id: FileId,
+        file_name: String,
+        shadow: Vec<(usize, [bool; 3])>,
+        template_notations: HashSet<String>,
+    ) -> Self {
+        Self {
+            source,
+            char_stream: CharStream::new(source),
+            base: 0,
+            fast_pos: 0,
+            file_id,
+            file_name,
+            offset: 0,
+            errors: vec![],
+            cut_short: false,
+            shadow,
+            template_notations,
+        }
+    }
+
+    /// Lex the next token using the byte-level ASCII fast path, falling back
+    /// to canonical `self.lex()` for any non-trivial or non-ASCII construct.
+    /// Returns `(token, saw_newline_before)`.
+    #[inline]
+    pub(crate) fn next_with_newline(&mut self) -> Option<(Tok<TokKind<'s>>, bool)> {
+        let bytes = self.source.as_bytes();
+        let mut pos = self.fast_pos;
+        let ws_start = pos;
+        let mut saw_newline = false;
+        while pos < bytes.len() {
+            match bytes[pos] {
+                b' ' | b'\t' | b'\r' => pos += 1,
+                b'\n' => {
+                    saw_newline = true;
+                    pos += 1;
+                }
+                _ => break,
+            }
+        }
+        if pos >= bytes.len() {
+            self.fast_pos = pos;
+            return None;
+        }
+        let start = pos;
+        let b = bytes[start];
+        let fast: Option<(TokKind<'s>, usize)> = match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let mut i = start + 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                {
+                    i += 1;
+                }
+                let next_ok = match bytes.get(i).copied() {
+                    None => true,
+                    Some(nb) => nb < 0x80 && nb != b'-' && nb != b'^' && nb != b'"',
+                };
+                if !next_ok {
+                    None
+                } else {
+                    let ident = &self.source[start..i];
+                    let kind = match ident {
+                        "self" => TokKind::SelfKeyword,
+                        "let" => TokKind::Let,
+                        "return" => TokKind::Return,
+                        "raise" => TokKind::Raise,
+                        "absolve" => TokKind::Absolve,
+                        "catch" => TokKind::Catch,
+                        "try" => TokKind::Try,
+                        "if" => TokKind::If,
+                        "else" => TokKind::Else,
+                        "null" => TokKind::Null,
+                        "struct" => TokKind::Struct,
+                        "pact" => TokKind::Pact,
+                        "impl" => TokKind::Impl,
+                        "const" => TokKind::Const,
+                        "pub" => TokKind::Pub,
+                        "module" => TokKind::Module,
+                        "break" => TokKind::Break,
+                        "collect" => TokKind::Collect,
+                        "fn" => TokKind::Fn,
+                        "true" => TokKind::True,
+                        "false" => TokKind::False,
+                        "for" => TokKind::For,
+                        "in" => TokKind::In,
+                        "match" => TokKind::Match,
+                        "continue" => TokKind::Continue,
+                        "enum" => TokKind::Enum,
+                        "loop" => TokKind::Loop,
+                        "while" => TokKind::While,
+                        "use" => TokKind::Use,
+                        "and" if self.shadow.is_empty() || !self.shadowed_at(start)[0] => {
+                            TokKind::DoubleAmpersand
+                        }
+                        "or" if self.shadow.is_empty() || !self.shadowed_at(start)[1] => {
+                            TokKind::DoublePipe
+                        }
+                        "not" if self.shadow.is_empty() || !self.shadowed_at(start)[2] => {
+                            TokKind::NotWord
+                        }
+                        "int" => TokKind::TyKw(TyKw::Int),
+                        "float" => TokKind::TyKw(TyKw::Float),
+                        "str" => TokKind::TyKw(TyKw::Str),
+                        "bool" => TokKind::TyKw(TyKw::Bool),
+                        _ => TokKind::Ident(ident),
+                    };
+                    Some((kind, i))
+                }
+            }
+            b'0'..=b'9' => {
+                let mut i = start + 1;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let next_ok = match bytes.get(i).copied() {
+                    None => true,
+                    Some(nb) => {
+                        nb < 0x80
+                            && !matches!(
+                                nb,
+                                b'.' | b'e' | b'E' | b'_' | b',' | b'a'..=b'z' | b'A'..=b'Z'
+                            )
+                    }
+                };
+                if next_ok {
+                    match self.source[start..i].parse::<i64>() {
+                        Ok(n) => Some((TokKind::Int(n), i)),
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            b'/' => match bytes.get(start + 1).copied() {
+                Some(b'/') => {
+                    let kind = line_comment_kind_bytes(
+                        bytes.get(start + 2).copied(),
+                        bytes.get(start + 3).copied(),
+                    );
+                    let mut i = start + 2;
+                    loop {
+                        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                            i += 1;
+                        }
+                        let mut p = i;
+                        if bytes.get(p) == Some(&b'\r') {
+                            p += 1;
+                        }
+                        if bytes.get(p) == Some(&b'\n') {
+                            p += 1;
+                        }
+                        while matches!(bytes.get(p), Some(b' ' | b'\t')) {
+                            p += 1;
+                        }
+                        if bytes.get(p) == Some(&b'/')
+                            && bytes.get(p + 1) == Some(&b'/')
+                            && line_comment_kind_bytes(
+                                bytes.get(p + 2).copied(),
+                                bytes.get(p + 3).copied(),
+                            ) == kind
+                        {
+                            i = p + 2;
+                        } else {
+                            break;
+                        }
+                    }
+                    let text = &self.source[start..i];
+                    let tk = match kind {
+                        CommentKind::Plain => TokKind::Comment(text),
+                        CommentKind::OuterDoc => TokKind::DocComment(text),
+                        CommentKind::InnerDoc => TokKind::InnerDocComment(text),
+                        CommentKind::Literal => TokKind::LiteralComment(text),
+                    };
+                    Some((tk, i))
+                }
+                Some(b'*') => {
+                    let kind = block_comment_kind_bytes(
+                        bytes.get(start + 2).copied(),
+                        bytes.get(start + 3).copied(),
+                    );
+                    let mut i = start + 2;
+                    let mut depth = 1usize;
+                    let mut prev = 0u8;
+                    while depth > 0 && i < bytes.len() {
+                        let c = bytes[i];
+                        i += 1;
+                        if prev == b'/' && c == b'*' {
+                            depth += 1;
+                            prev = 0;
+                        } else if prev == b'*' && c == b'/' {
+                            depth -= 1;
+                            prev = 0;
+                        } else {
+                            prev = c;
+                        }
+                    }
+                    if depth == 0 {
+                        let text = &self.source[start..i];
+                        let tk = match kind {
+                            CommentKind::Plain => TokKind::Comment(text),
+                            CommentKind::OuterDoc => TokKind::DocComment(text),
+                            CommentKind::InnerDoc => TokKind::InnerDocComment(text),
+                            CommentKind::Literal => TokKind::LiteralComment(text),
+                        };
+                        Some((tk, i))
+                    } else {
+                        None
+                    }
+                }
+                Some(b'=') => Some((TokKind::SlashEqual, start + 2)),
+                _ => Some((TokKind::Slash, start + 1)),
+            },
+            b'"' => {
+                if bytes.get(start + 1) == Some(&b'"') && bytes.get(start + 2) == Some(&b'"') {
+                    None
+                } else {
+                    let mut i = start + 1;
+                    while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\\' {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b'"' {
+                        Some((TokKind::String(&self.source[start + 1..i]), i + 1))
+                    } else {
+                        None
+                    }
+                }
+            }
+            b',' => Some((TokKind::Comma, start + 1)),
+            b';' => Some((TokKind::SemiColon, start + 1)),
+            b'(' => Some((TokKind::LeftParenthesis, start + 1)),
+            b')' => Some((TokKind::RightParenthesis, start + 1)),
+            b'{' => Some((TokKind::LeftBrace, start + 1)),
+            b'}' => Some((TokKind::RightBrace, start + 1)),
+            b'[' => Some((TokKind::LeftSquare, start + 1)),
+            b']' => Some((TokKind::RightSquare, start + 1)),
+            b'@' => Some((TokKind::At, start + 1)),
+            b'$' => Some((TokKind::Dollar, start + 1)),
+            b'.' if bytes.get(start + 1) != Some(&b'.') => Some((TokKind::Dot, start + 1)),
+            b':' => match bytes.get(start + 1) {
+                Some(b':') => Some((TokKind::DoubleColon, start + 2)),
+                _ => Some((TokKind::Colon, start + 1)),
+            },
+            b'=' => match bytes.get(start + 1) {
+                Some(b'=') => Some((TokKind::DoubleEqual, start + 2)),
+                Some(b'>') => Some((TokKind::FatArrow, start + 2)),
+                _ => Some((TokKind::Equal, start + 1)),
+            },
+            b'-' => match bytes.get(start + 1) {
+                Some(b'=') => Some((TokKind::MinusEqual, start + 2)),
+                Some(b'>') => Some((TokKind::Arrow, start + 2)),
+                _ => Some((TokKind::Minus, start + 1)),
+            },
+            b'+' => match bytes.get(start + 1) {
+                Some(b'=') => Some((TokKind::PlusEqual, start + 2)),
+                _ => Some((TokKind::Plus, start + 1)),
+            },
+            b'*' => match bytes.get(start + 1) {
+                Some(b'=') => Some((TokKind::StarEqual, start + 2)),
+                _ => Some((TokKind::Star, start + 1)),
+            },
+            b'<' => match bytes.get(start + 1) {
+                Some(b'=') => Some((TokKind::LessEqual, start + 2)),
+                Some(b'<') => Some((TokKind::DoubleLeftCaret, start + 2)),
+                _ => Some((TokKind::Less, start + 1)),
+            },
+            b'>' => match bytes.get(start + 1) {
+                Some(b'=') => Some((TokKind::GreaterEqual, start + 2)),
+                Some(b'>') => Some((TokKind::DoubleRightCaret, start + 2)),
+                _ => Some((TokKind::Greater, start + 1)),
+            },
+            b'&' => match bytes.get(start + 1) {
+                Some(b'&') => Some((TokKind::DoubleAmpersand, start + 2)),
+                Some(b'=') => Some((TokKind::AmpersandEqual, start + 2)),
+                _ => Some((TokKind::Ampersand, start + 1)),
+            },
+            b'|' => match bytes.get(start + 1) {
+                Some(b'|') => Some((TokKind::DoublePipe, start + 2)),
+                Some(b'=') => Some((TokKind::PipeEqual, start + 2)),
+                _ => Some((TokKind::Pipe, start + 1)),
+            },
+            b'%' => match bytes.get(start + 1) {
+                Some(b'=') => Some((TokKind::PercentEqual, start + 2)),
+                _ => Some((TokKind::Percent, start + 1)),
+            },
+            b'?' => match bytes.get(start + 1) {
+                Some(b'?') if bytes.get(start + 2) == Some(&b'=') => {
+                    Some((TokKind::DoubleHookEqual, start + 3))
+                }
+                Some(b'?') => Some((TokKind::DoubleHook, start + 2)),
+                Some(b'.') => Some((TokKind::HookDot, start + 2)),
+                Some(b'[') => Some((TokKind::HookLeftSquare, start + 2)),
+                _ => Some((TokKind::Hook, start + 1)),
+            },
+            b'!' => match bytes.get(start + 1).copied() {
+                Some(b'=') => Some((TokKind::BangEqual, start + 2)),
+                Some(b'i') => None,
+                _ => Some((TokKind::Bang, start + 1)),
+            },
+            b'^' => match bytes.get(start + 1).copied() {
+                Some(b'=') => Some((TokKind::CaretEqual, start + 2)),
+                Some(nb) if nb >= 0x80 => None,
+                _ => Some((TokKind::Caret, start + 1)),
+            },
+            b'~' => match bytes.get(start + 1).copied() {
+                Some(b'/') if bytes.get(start + 2) == Some(&b'=') => {
+                    Some((TokKind::TildeSlashEqual, start + 3))
+                }
+                Some(b'/') => Some((TokKind::TildeSlash, start + 2)),
+                Some(b'=') => Some((TokKind::Approx, start + 2)),
+                _ => Some((TokKind::Tilde, start + 1)),
+            },
+            _ => None,
+        };
+        if let Some((kind, end)) = fast {
+            self.fast_pos = end;
+            let loc = self.location(start, end);
+            return Some((Tok::new(kind, loc), saw_newline));
+        }
+        self.sync_stream(start);
+        let tok = self.lex().ok().flatten();
+        let end = self.cur_pos();
+        self.fast_pos = end;
+        if let Some(ref t) = tok {
+            let tok_start = t.span().start() - self.offset;
+            if tok_start > start {
+                saw_newline |= bytes[ws_start..tok_start].contains(&b'\n');
+            }
+        }
+        tok.map(|t| (t, saw_newline))
+    }
+
+    /// Jump the single lexer cursor to `pos` (a byte offset into `self.source`).
+    #[inline]
+    pub(crate) fn jump_to(&mut self, pos: usize) {
+        self.fast_pos = pos;
+        self.base = pos;
+        self.char_stream = CharStream::new(&self.source[pos..]);
     }
 
     /// Override or extend the set of `Template`-taking notation tags (for
@@ -746,22 +1117,22 @@ impl<'s> Lexer<'s> {
     /// quote, and `end` is where in it the closing quote is (when there is one). Returns what's
     /// between the quotes.
     fn construct_quoted(&mut self, start: usize, body: &'s str, end: Option<usize>) -> &'s str {
-        fn chomp_to(stream: &mut CharStream, end: usize) {
-            while stream.position() < end {
-                stream.chomp();
-            }
-        }
         let body_start = self.source.len() - body.len();
         match end {
             Some(end) => {
-                chomp_to(&mut self.char_stream, body_start + end + 1);
+                let close = body_start + end + 1;
+                while self.cur_pos() < close {
+                    self.char_stream.chomp();
+                }
                 &body[..end]
             }
             None => {
                 self.unterminated(start, body_start, |location| {
                     UnterminatedString(location).into()
                 });
-                chomp_to(&mut self.char_stream, self.source.len());
+                while self.cur_pos() < self.source.len() {
+                    self.char_stream.chomp();
+                }
                 body
             }
         }
@@ -775,7 +1146,7 @@ impl<'s> Lexer<'s> {
         match body.find("\"\"\"") {
             Some(end) => {
                 let close = body_start + end + 3;
-                while self.char_stream.position() < close {
+                while self.cur_pos() < close {
                     self.char_stream.chomp();
                 }
                 &body[..end]
@@ -784,7 +1155,7 @@ impl<'s> Lexer<'s> {
                 self.unterminated(start, body_start, |location| {
                     UnterminatedString(location).into()
                 });
-                while self.char_stream.position() < self.source.len() {
+                while self.cur_pos() < self.source.len() {
                     self.char_stream.chomp();
                 }
                 body
@@ -819,7 +1190,7 @@ impl<'s> Lexer<'s> {
                 _ => prev = Some(c),
             }
         }
-        &self.source[start..self.char_stream.position()]
+        &self.source[start..self.cur_pos()]
     }
 
     /// Whether `start` is the first non-blank char of its line — where a
@@ -867,10 +1238,10 @@ impl<'s> Lexer<'s> {
                 self.source.len()
             }
         };
-        while self.char_stream.position() < end {
+        while self.cur_pos() < end {
             self.char_stream.chomp();
         }
-        &self.source[start..self.char_stream.position()]
+        &self.source[start..self.cur_pos()]
     }
 }
 
@@ -878,8 +1249,7 @@ impl<'s> Iterator for Lexer<'s> {
     type Item = Tok<TokKind<'s>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // chompy's trait makes `lex` a result, but ours has no way to fail
-        self.lex().ok().flatten()
+        self.next_with_newline().map(|(tok, _)| tok)
     }
 }
 
@@ -915,16 +1285,17 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
         let is_continue =
             |c: char| (c.is_alphanumeric() && c != 'ᵀ') || c == '_' || is_symbol_ident(c);
         let src = self.source;
+        let base = self.base;
         let stream = self.char_stream();
-        let start = stream.position();
+        let start = base + stream.position();
         loop {
             while stream.match_peek_with(is_continue) {}
             stream.chomp_peeks();
-            let can_extend = stream.position() > start;
+            let can_extend = base + stream.position() > start;
             // `q^Δ` is `q` then the incremental-version postfix, not one name:
             // a `^Δ` that ends the name stays out of it
             // r[impl lina.query.zset.incremental]
-            let at = stream.position();
+            let at = base + stream.position();
             if can_extend && ends_incremental(&src[at..]) {
                 stream.reset_peeks();
                 break;
@@ -940,21 +1311,21 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
             stream.reset_peeks();
             break;
         }
-        let end = stream.position();
-        (end > start).then(|| stream.slice(start..end))
+        let end = base + stream.position();
+        (end > start).then(|| &src[start..end])
     }
 
     fn lex(&mut self) -> ChompyResult<Option<Tok<TokKind<'s>>>> {
         // whitespace in one go -- massive amounts of whitespace can cause enormously deep stacks
         while self.char_stream.match_chomp_with(|c| c.is_whitespace()) {}
-        let start = self.char_stream.position();
+        let start = self.cur_pos();
         let rest = &self.source[start..];
         let kind = if let Some(hex) = self.construct_hex("0x") {
             match hex {
                 Ok(hex) => TokKind::Hex(hex),
                 // a `0x` with no digits after it is still a hex literal, just an empty one
                 Err(diag) => {
-                    let location = self.location(start, self.char_stream.position());
+                    let location = self.location(start, self.cur_pos());
                     self.errors.push((diag, location));
                     TokKind::Hex("")
                 }
@@ -978,7 +1349,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 match text.parse::<i64>() {
                     Ok(int) => self.with_unit(TokKind::Int(int), int as f64),
                     Err(_) => {
-                        let location = self.location(start, self.char_stream.position());
+                        let location = self.location(start, self.cur_pos());
                         self.errors.push((IntegerOutOfRange(location).into(), location));
                         TokKind::Int(0)
                     }
@@ -998,7 +1369,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 },
                 // on a digit, the only way for that to fail is a number too big to hold
                 None => {
-                    let location = self.location(start, self.char_stream.position());
+                    let location = self.location(start, self.cur_pos());
                     self.errors
                         .push((IntegerOutOfRange(location).into(), location));
                     TokKind::Int(0)
@@ -1081,10 +1452,10 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
             // never tag (`f"…"` was taken above as the f-string).
             match kind {
                 TokKind::Ident(tag)
-                    if self.source[self.char_stream.position()..].starts_with('"') =>
+                    if self.source[self.cur_pos()..].starts_with('"') =>
                 {
                     self.match_chomp('"');
-                    let body = &self.source[self.char_stream.position()..];
+                    let body = &self.source[self.cur_pos()..];
                     if self.template_notations.contains(tag) {
                         TokKind::TaggedTemplate(
                             tag,
@@ -1129,14 +1500,14 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                     // sub-heading. `#[` keeps lexing as an attribute,
                     // `//#` pragmas already matched inside `//`, and
                     // `#name` stays Hash for whatever syntax claims it.
-                    let rest = &self.source[self.char_stream.position()..];
+                    let rest = &self.source[self.cur_pos()..];
                     let extra = rest.chars().take_while(|c| *c == '#').count();
                     let after = rest.chars().nth(extra);
                     if matches!(after, Some(' ') | Some('\t') | Some('\n') | Some('\r') | None) {
                         let stream = &mut self.char_stream;
                         while stream.match_chomp_with(|c| c == '#') {}
                         while stream.match_chomp_with(|c| c != '\n' && c != '\r') {}
-                        TokKind::Comment(&self.source[start..self.char_stream.position()])
+                        TokKind::Comment(&self.source[start..self.cur_pos()])
                     } else {
                         TokKind::Hash
                     }
@@ -1336,7 +1707,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 '!' => {
                     // `!in` is the operator only when the `in` ends there: `!inside` is `!`
                     // `inside`
-                    let rest = &self.source()[self.char_stream().peek_position()..];
+                    let rest = &self.source()[self.base + self.char_stream().peek_position()..];
                     let not_in = rest.starts_with("in")
                         && !rest[2..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
                     if self.match_chomp('=') {
@@ -1350,7 +1721,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                 '/' => {
                     if self.match_chomp('/') {
                         // `//`, `///` doc, `//!` inner doc, `////` literal
-                        let mut chars = self.source[self.char_stream.position()..].chars();
+                        let mut chars = self.source[self.cur_pos()..].chars();
                         let kind = line_comment_kind(chars.next(), chars.next());
                         let stream = &mut self.char_stream;
                         loop {
@@ -1369,7 +1740,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                                 break;
                             }
                         }
-                        let text = &self.source[start..self.char_stream.position()];
+                        let text = &self.source[start..self.cur_pos()];
                         match kind {
                             CommentKind::Plain => TokKind::Comment(text),
                             CommentKind::OuterDoc => TokKind::DocComment(text),
@@ -1378,7 +1749,7 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                         }
                     } else if self.match_chomp('*') {
                         // `/*`, `/**` doc, `/*!` inner doc, `/***` literal
-                        let mut chars = self.source[self.char_stream.position()..].chars();
+                        let mut chars = self.source[self.cur_pos()..].chars();
                         let kind = block_comment_kind(chars.next(), chars.next());
                         let text = self.construct_block_comment(start);
                         match kind {
@@ -1393,11 +1764,11 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
                         TokKind::Slash
                     }
                 }
-                _ => TokKind::Invalid(&self.source[start..self.char_stream.position()]),
+                _ => TokKind::Invalid(&self.source[start..self.cur_pos()]),
             }
         };
 
-        let location = self.location(start, self.char_stream.position());
+        let location = self.location(start, self.cur_pos());
         Ok(Some(Tok::new(kind, location)))
     }
 }
@@ -1502,6 +1873,17 @@ fn line_comment_kind(first: Option<char>, second: Option<char>) -> CommentKind {
     }
 }
 
+/// Which comment a `//` opens, by the two bytes that could follow it.
+#[inline]
+fn line_comment_kind_bytes(first: Option<u8>, second: Option<u8>) -> CommentKind {
+    match (first, second) {
+        (Some(b'!'), _) => CommentKind::InnerDoc,
+        (Some(b'/'), Some(b'/')) => CommentKind::Literal,
+        (Some(b'/'), _) => CommentKind::OuterDoc,
+        _ => CommentKind::Plain,
+    }
+}
+
 /// Which comment a `/*` opens, by the two chars that could follow it.
 /// `/**/` reads as the empty block — the `/` closes it before the doc
 /// rule sees the star — and `/***/` is `/***` then `*/`, a literal.
@@ -1511,6 +1893,18 @@ fn block_comment_kind(first: Option<char>, second: Option<char>) -> CommentKind 
         (Some('*'), Some('/')) => CommentKind::Plain,
         (Some('*'), Some('*')) => CommentKind::Literal,
         (Some('*'), _) => CommentKind::OuterDoc,
+        _ => CommentKind::Plain,
+    }
+}
+
+/// Which comment a `/*` opens, by the two bytes that could follow it.
+#[inline]
+fn block_comment_kind_bytes(first: Option<u8>, second: Option<u8>) -> CommentKind {
+    match (first, second) {
+        (Some(b'!'), _) => CommentKind::InnerDoc,
+        (Some(b'*'), Some(b'/')) => CommentKind::Plain,
+        (Some(b'*'), Some(b'*')) => CommentKind::Literal,
+        (Some(b'*'), _) => CommentKind::OuterDoc,
         _ => CommentKind::Plain,
     }
 }
@@ -1650,4 +2044,104 @@ fn grouped_number(rest: &str) -> Option<(usize, String, bool)> {
     }
     let text: String = rest[..i].chars().filter(|c| *c != ',' && *c != '_').collect();
     Some((i, text, is_float))
+}
+
+#[cfg(test)]
+mod fast_path_tests {
+    use super::*;
+    use crate::Parser;
+    use chompy::lex::Token;
+
+    fn collect_canonical(src: &str, shadowed: [bool; 3]) -> (Vec<(TokKind<'_>, Span)>, usize) {
+        let mut lx = Lexer::new(src, 0, "t".into()).with_shadowed(shadowed);
+        let mut out = Vec::new();
+        while let Ok(Some(tok)) = lx.lex() {
+            out.push((tok.kind(), tok.span()));
+        }
+        let errs = lx.take_errors().len();
+        (out, errs)
+    }
+
+    fn collect_fast(src: &str, shadowed: [bool; 3]) -> (Vec<(TokKind<'_>, Span, bool)>, usize) {
+        let mut lx = Lexer::new(src, 0, "t".into()).with_shadowed(shadowed);
+        let mut out = Vec::new();
+        while let Some((tok, nl)) = lx.next_with_newline() {
+            out.push((tok.kind(), tok.span(), nl));
+        }
+        let errs = lx.take_errors().len();
+        (out, errs)
+    }
+
+    #[test]
+    fn fast_path_matches_canonical_lexer_and_newlines() {
+        let sample = r#"
+/// outer doc
+/// * bullet
+fn foo(a: int, b: str = "hello") -> int {
+    let my-var = 1_000 + 1,234 + 0xFF + 1.5e2+1 + 10px + 0;
+    let s = f"hi {a} {b}";
+    let t = t"tpl {a}";
+    let p = pat"bd sd";
+    let d = """multi
+line "quote" doc""";
+    let u = a != b && !in xs && !inside && x^2 && q^Δ && xᵀ && z⁻¹;
+    let c = a/*c*/b;
+    let r = 0..10;
+    let r2 = 0..=10;
+    let r3 = ...rest;
+    let o = x?.y ??= z?[0] ~= w ~/= 2;
+    // plain comment
+    // continued plain
+    //! inner doc
+    //// literal comment
+    /* outer /* nested */ block */
+    /** block doc */
+    # heading comment
+    #[attr]
+    let bad = 99999999999999999999999999;
+    and or not
+}
+"#;
+        for shadowed in [[false, false, false], [true, true, true], [true, false, true]] {
+            let (canon, cerrs) = collect_canonical(sample, shadowed);
+            let (fast, ferrs) = collect_fast(sample, shadowed);
+            assert_eq!(ferrs, cerrs, "error count mismatch for shadowed={shadowed:?}");
+            assert_eq!(fast.len(), canon.len(), "token count mismatch for shadowed={shadowed:?}");
+            for (i, ((fk, fsp, fnl), (ck, csp))) in fast.iter().zip(&canon).enumerate() {
+                assert_eq!(fk, ck, "kind mismatch at token {i} (shadowed={shadowed:?})");
+                assert_eq!(fsp, csp, "span mismatch at token {i} (shadowed={shadowed:?})");
+                if i > 0 {
+                    let prev_end = canon[i - 1].1.end();
+                    let expect_nl = sample[prev_end..csp.start()].as_bytes().contains(&b'\n');
+                    assert_eq!(*fnl, expect_nl, "newline mismatch before token {i}: {fk:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_path_unterminated_block_comment_and_string_preserve_errors() {
+        for bad in ["let x = 1; /* never closed", "let s = \"unterminated", "let b = /* a /* b */"] {
+            let (canon, cerrs) = collect_canonical(bad, [false; 3]);
+            let (fast, ferrs) = collect_fast(bad, [false; 3]);
+            assert_eq!(ferrs, cerrs, "err count mismatch on {bad:?}");
+            assert_eq!(ferrs, 1, "expected 1 error on {bad:?}");
+            let fast_stripped: Vec<_> = fast.into_iter().map(|(k, s, _)| (k, s)).collect();
+            assert_eq!(fast_stripped, canon, "tokens mismatch on {bad:?}");
+        }
+    }
+
+    #[test]
+    fn skip_cursor_preserves_docs_and_comment_glued_meta() {
+        let src = "/// Doc line 1\n/// * bullet\npub fn f(x: int) -> int { x + 1 }\n\npub fn g() -> int { let a = 1/*c*/; a }\n";
+        let open_f = src.find('{').unwrap();
+        let close_f = src[open_f..].find('}').unwrap() + open_f + 1;
+        let skip = vec![(open_f, close_f)];
+        let named = miette::NamedSource::new("t.lina", std::sync::Arc::<str>::from(src));
+        let (ast, errs) = Parser::parse_with_skip_ranges(src, named, 0, "t.lina", [false; 3], &skip, &[]);
+        assert!(errs.is_empty(), "{errs:?}");
+        let fn_f_start = src.find("pub fn f").unwrap();
+        assert_eq!(ast.docs_for(fn_f_start), Some("Doc line 1\n* bullet"));
+        assert_eq!(ast.own_stmts().len(), 2);
+    }
 }

@@ -1,0 +1,189 @@
+= Fresh-process startup: single lexer skip-cursor & ASCII fast path (#668)
+
+This lane profiles and reduces Lina's `crates/parse` and build-time index
+startup cost on branch `haydenflinner/lina-start-668` (branched from `20c70da`,
+no DSA edits, no daemon, no benchmark special cases, no weakened semantics).
+It also provisions official Apple Silicon Julia 1.13.5 in private temp and
+adds the shared fresh-process startup benchmark harness used by #667 and #668.
+
+== Changes in `crates/parse`
+
+1. **Single canonical lexer skip-cursor (`crates/parse/src/lex/lexer.rs`,
+   `crates/parse/src/parser.rs`)**:
+   - Added `base` + `fast_pos` + `jump_to(pos)` + `new_with_metadata(...)` to
+     the canonical `Lexer` so `Parser::parse_with_skip_ranges` runs **one**
+     `Lexer` across each bundled stdlib file instead of allocating a new
+     `Lexer` per non-skipped gap (507 lexers across 17 files, 112 in
+     `<std::group>`).
+   - Skips redundant `shadow_table`, `scan_template_notations`, `file_name`
+     clones, per-chunk token/meta vectors, `retain()`, and the second
+     `token_meta()` pass.
+   - Tracks `pending_newline` and `prev_end` across comments in a single pass
+     (leaving `prev_end` unchanged on comments so `a/*c*/b` keeps
+     `glued = false`, matching `token_meta`).
+2. **Byte-level ASCII fast path in canonical `Lexer::next_with_newline`**:
+   - Dispatches ASCII whitespace, ASCII identifiers/keywords, plain `i64`
+     integers, `//` and nested `/* */` comments (including multi-line
+     continuation rules), plain unescaped `"..."` strings, and ASCII
+     punctuation directly on `&[u8]` without touching `chompy::CharStream`'s
+     `PeekMoreIterator`.
+   - Falls back cleanly to canonical `Lexer::lex()` for kebab-case (`foo-bar`),
+     `q^Δ`, tagged/f-/t-/docstrings, floats, exponents, hex, digit separators,
+     comma-grouped numbers, unit suffixes, `#` comments, prose islands,
+     non-ASCII UTF-8, `!in`, and unterminated literals/comments.
+3. **Additional parse/index cleanups**:
+   - Fast substring pre-checks in `shadow_table`, `shadowed_words_into`, and
+     `page_regions`.
+   - Zero-clone `Reach` borrowing `prelude_index()` directly in
+     `prelude_token_use` and `prelude_for_use`.
+   - Conditional `log_fallback` seeding in `PactFx::scan` (only when the file
+     mentions `log_fallback` and does not define its own), keeping
+     `pact_fx.idle() == true` for unrelated files.
+   - Single pre-sized `String` buffer when stripping doc comment margins in
+     `into_ast_inner_with_prelude`.
+   - Word-chunked, target-independent `hash_bytes_128` in
+     `crates/parse/src/built_decls.rs` (index magic bumped to `LINABD03`).
+
+== Julia 1.13.5 provisioning (shared by #667 and #668)
+
+- Official archive:
+  `https://julialang-s3.julialang.org/bin/mac/aarch64/1.13/julia-1.13.5-macaarch64.tar.gz`
+- Verified SHA256:
+  `4ec8cf34338493557905ac1c64b2901b7c143293fa8fb8adb9e5531cf7fcb98f`
+- Extracted into `/tmp/lina-julia-668/julia-1.13.5` (tarball removed, 784 MiB
+  total, 22+ GiB free throughout, no Juliaup config changes).
+- Executable: `/tmp/lina-julia-668/julia-1.13.5/bin/julia`
+- Private depot: `JULIA_DEPOT_PATH=/tmp/lina-julia-668/depot`
+- Flags: `--startup-file=no` (no custom sysimage).
+
+== Reproducing the shared benchmark
+
+Files:
+- `benchmarks/aoc2026/startup_bench_668.py` (measures wall via
+  `perf_counter_ns` and child user+sys CPU via `RUSAGE_CHILDREN`, verifies
+  exact stdout, separates first-ever from 12 randomized interleaved warm
+  rounds, defers `--version` queries until after the first-ever pass).
+- `benchmarks/aoc2026/day02_668.py` and `benchmarks/aoc2026/day02_668.jl`
+  (matched `waypoints` solvers for `benchmarks/aoc2026/run02.lina`).
+
+Command (coordinated via `/tmp/lina-658-660-timing.lock` and `build-lock`):
+
+```sh
+lockf -k -w /tmp/lina-658-660-timing.lock \
+  env LINA_BIN=/Users/wow/.cache/memex/toolchains/lina-9453310e-preflight/lina \
+      DSA_LOCK_DISKPRUNE=/usr/bin/false \
+  ~/orca/workspaces/dsa/lina-design-land/tools/build-lock --mem 4G --cpus 2 -- \
+  python3 -B benchmarks/aoc2026/startup_bench_668.py \
+    --lina ./target/release/lina \
+    --python /opt/homebrew/bin/python3.15 \
+    --julia /tmp/lina-julia-668/julia-1.13.5/bin/julia \
+    --julia-depot /tmp/lina-julia-668/depot \
+    --rounds 12 --mode both --fresh-julia-depot-for-first
+```
+
+Raw JSONL logs:
+- `benchmarks/aoc2026/m3-max-startup-668-baseline-first.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-668-baseline-warm.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-668-skip-v1-warm.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-668-final-first.jsonl`
+- `benchmarks/aoc2026/m3-max-startup-668-final-warm.jsonl`
+
+== Measured results (Apple M3 Max, `macOS-26.4-arm64`)
+
+Built with `--release --locked --offline -j2 --no-default-features`,
+`CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=0`, existing
+target dir, `DSA_LOCK_DISKPRUNE=/usr/bin/false`, 20 GiB disk floor honored.
+
+- Baseline (`20c70da`): `target/release/lina` 32,320,208 B,
+  `sha256: 49f5693c245570b38110856d85cbb8cce29f06722545ce1de6a964f0786bea47`
+  (`loadavg` 29.29).
+- Final (`final_668`): `target/release/lina` 32,335,888 B,
+  `sha256: a9b3e526a9fea5593b4460f046262572a7fdca9682865341b4d8546fc7b8cc50`
+  (`loadavg` 26.76–28.92 warm; 41.51–44.6 first-ever).
+
+```data
+startup_668_warm_medians
+workload,runtime,run,wall_median_ms,wall_min_ms,cpu_median_ms,user_median_ms,sys_median_ms
+print1,lina,baseline_20c70da,39.617,38.757,37.486,33.552,3.805
+print1,lina,skip_cursor_v1,36.854,35.514,34.669,30.600,4.049
+print1,lina,final_668,37.567,36.282,35.002,30.709,4.188
+print1,python,final_668,21.825,20.991,19.152,13.732,5.282
+print1,julia,final_668,121.330,113.955,392.952,362.022,50.908
+day02,lina,baseline_20c70da,40.103,39.369,38.013,34.213,3.858
+day02,lina,skip_cursor_v1,37.040,36.504,35.012,31.081,3.900
+day02,lina,final_668,37.593,36.739,35.275,31.146,4.071
+day02,python,final_668,21.139,19.741,18.456,13.582,4.918
+day02,julia,final_668,132.668,128.901,502.125,293.948,236.897
+```
+
+First-ever invocations (separate from warm medians):
+- Baseline (`20c70da`, fresh empty Julia depot):
+  - `print1`: Julia 6566.42 ms wall / 1092.76 ms CPU, Lina 91.69 ms wall /
+    50.67 ms CPU, CPython 21.83 ms wall / 18.94 ms CPU.
+  - `day02`: Julia 133.05 ms wall / 518.52 ms CPU, Lina 42.44 ms wall /
+    39.75 ms CPU, CPython 21.42 ms wall / 18.77 ms CPU.
+- Final (`final_668`, freshly linked Mach-O binary + fresh empty Julia depot):
+  - `print1`: Julia 125.39 ms wall / 433.35 ms CPU, Lina 849.25 ms wall /
+    46.20 ms CPU (first-launch OS scan on new binary), CPython 21.84 ms wall /
+    19.24 ms CPU.
+  - `day02`: Julia 134.26 ms wall / 537.21 ms CPU, Lina 38.41 ms wall /
+    36.23 ms CPU, CPython 22.42 ms wall / 19.68 ms CPU.
+
+Phase breakdown (`LINA_SOLVE_TIMING=1`, `print(1)`, quiet):
+
+```data
+startup_668_phases
+phase,before_ms,after_ms,delta
+shadows,0.438,0.135,-69.2%
+parse_shipped,6.967,4.018,-42.3%
+solver_install_library,1.129,1.125,-0.4%
+solve_all_shipped,15.433,15.524,+0.6%
+finalize_lazy_std_index,0.219,0.220,+0.5%
+freeze_checkpoint,0.721,0.667,-7.5%
+fingerprint,0.138,0.118,-14.5%
+vm_install_library,1.655,1.573,-5.0%
+load_files_total,26.335,22.897,-13.1%
+```
+
+Across all 17 bundled stdlib files, total `lex_skip` dropped from **2.94 ms**
+to **0.46 ms** (**6.4× faster**). Notable files: `<std::group>` 610 µs → 83 µs,
+`<std::incremental>` 283 µs → 35 µs, `<std::array_ops>` 252 µs → 32 µs,
+`<std::protocols>` 349 µs → 56 µs, `<std::ecs>` 405 µs → 75 µs,
+`<std::meta>` 367 µs → 64 µs.
+
+== Verification
+
+- `cargo test --release --locked --offline -j2 --no-default-features -p lina-parse --lib`:
+  **1,027 passed, 0 failed** (including 3 new `fast_path_tests`: canonical
+  token/span/newline parity across shadowed modes, unterminated block-comment
+  and string diagnostics parity, and skip-cursor `docs_for`/comment-glued
+  metadata preservation).
+- `cargo test --release --locked --offline -j2 --no-default-features -p lina-library --test built_decls_parity`:
+  **3 passed, 0 failed** (bundled index canonical match on all 490 skipped
+  bodies, tampered-source/corrupt-index fallback, differential execution across
+  `built` / `lazy` / `eager`).
+- CLI parity across `LINA_LAZY_STD=1 LINA_BUILT_DECLS=1`, `1/0`, and `0/0`:
+  exact stdout match on `print(1)` (`1\n`), `run02.lina` (`16\n25\n`), user
+  shadowing `fn not(x: bool) -> bool { !x }` (`false\ntrue\n`), type error
+  (`rc=1`, mentions `int` and `str`), and unterminated string (`rc=1`,
+  `never terminated`).
+
+== Strategy verdict and remaining gap
+
+- **vs Julia 1.13.5 (`--startup-file=no`, no custom sysimage)**: Lina already
+  beats Julia by **3.2× wall / 11.2× CPU** on `print1` and **3.5× wall / 14.2×
+  CPU** on `day02`.
+- **vs CPython 3.15.2**: Remaining warm median gap under lock is **+15.7 ms
+  wall / +15.9 ms CPU** on `print1` and **+16.5 ms wall / +16.8 ms CPU** on
+  `day02` (down from +18.6–18.8 ms at `20c70da`).
+- **Where the remaining gap lives**:
+  1. `solve_all_shipped`: **15.52 ms** (67.8% of `load_files_total`; owned by
+     the #667 solver startup lane).
+  2. `parse_shipped`: **4.02 ms** remaining (~2.70 ms parsing declaration
+     signatures/types + ~0.22 ms `<builtin>` + ~1.1 ms `NamedSource` copies,
+     `PactFx::scan`, second `hash_bytes_128` verification, and cross-checks).
+     Binary-serializing the canonical stubbed ASTs in `crates/parse` could
+     recover another ~2–2.5 ms at the cost of a ~1,500–2,000-line manual AST
+     codec, so it was deferred pending #667's `solve_all_shipped` cut.
+  3. `vm_install_library` + `solver_install_library` + `freeze_checkpoint`:
+     **~3.36 ms** combined.

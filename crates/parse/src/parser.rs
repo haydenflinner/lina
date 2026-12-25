@@ -95,6 +95,9 @@ fn declare_glyphs(tokens: &[Tok<TokKind<'_>>]) {
 /// The `//# page: NAME` marks of `source` as `(byte start, name)`, the same
 /// scan `Ast::page_marks` makes. Empty when there is no named mark.
 fn page_regions(source: &str) -> Vec<(usize, String)> {
+    if !source.contains(crate::lex::PAGE_MARK) {
+        return Vec::new();
+    }
     let mut marks = vec![(0, String::new())];
     let mut at = 0;
     let mut in_island = false;
@@ -918,57 +921,88 @@ impl<'s> Parser<'s> {
             .is_some();
         let lex_start = timing.then(std::time::Instant::now);
 
-        let mut tokens: Vec<Tok<TokKind<'s>>> = Vec::new();
+        let skipped_bytes: usize = skip_ranges.iter().map(|(s, e)| e.saturating_sub(*s + 2)).sum();
+        let est_tokens = text.len().saturating_sub(skipped_bytes) / 6 + 4;
+        let mut tokens: Vec<Tok<TokKind<'s>>> = Vec::with_capacity(est_tokens);
         let mut docs: HashMap<usize, &'s str> = HashMap::new();
-        let mut meta: Vec<TokMeta> = Vec::new();
-        let mut lex_errors: Vec<shared::Error> = Vec::new();
+        let mut meta: Vec<TokMeta> = Vec::with_capacity(est_tokens);
 
-        let mut push_chunk = |chunk: &'s str, chunk_offset: usize, after_skip: bool| {
-            let mut lexer = Lexer::new(chunk, file_id, file_name.to_string())
-                .with_inherited(inherited)
-                .with_offset(chunk_offset);
-            let mut chunk_tokens: Vec<_> = lexer.by_ref().collect();
-            for (diag, location) in lexer.take_errors() {
-                lex_errors.push(
-                    LexError {
-                        src: src.clone(),
-                        diag,
-                        at: Location::from(location).into(),
-                    }
-                    .into(),
-                );
-            }
-            let base = tokens.len();
-            let mut removed = 0usize;
-            for (i, tok) in chunk_tokens.iter().enumerate() {
-                if tok.kind().is_comment() {
-                    if let TokKind::DocComment(doc) = tok.kind() {
-                        docs.insert(base + i - removed, doc);
-                    }
-                    removed += 1;
+        // Single canonical lexer with verified empty shadow/notation metadata
+        // (`stub_safe` guarantees `own_shadow == [false; 3]`, `inherited == [false; 3]`,
+        // and no `notation` / `__lit_` declarations anywhere in the file).
+        let mut lexer = Lexer::new_with_metadata(
+            text,
+            file_id,
+            file_name.to_string(),
+            Vec::new(),
+            std::collections::HashSet::new(),
+        );
+        let mut skip_idx = 0usize;
+        let mut prev_end: Option<usize> = None;
+        let mut after_skip = false;
+        let mut pending_newline = false;
+        let bytes = text.as_bytes();
+
+        while let Some((tok, saw_nl)) = lexer.next_with_newline() {
+            if tok.kind().is_comment() {
+                if let TokKind::DocComment(doc) = tok.kind() {
+                    docs.insert(tokens.len(), doc);
                 }
+                pending_newline |= saw_nl || bytes[tok.span().start()..tok.span().end()].contains(&b'\n');
+                continue;
             }
-            chunk_tokens.retain(|tok| !tok.kind().is_comment());
-            let mut chunk_meta = token_meta(chunk, chunk_offset, &chunk_tokens);
-            if after_skip && let Some(first) = chunk_meta.first_mut() {
-                *first = TokMeta {
+            let start = tok.span().start();
+            let end = tok.span().end();
+            let entry = if after_skip {
+                after_skip = false;
+                TokMeta {
                     glued: false,
                     newline: false,
                     mark: 0,
-                };
+                }
+            } else {
+                match prev_end {
+                    None => TokMeta {
+                        glued: true,
+                        newline: false,
+                        mark: 0,
+                    },
+                    Some(pe) => TokMeta {
+                        glued: pe == start,
+                        newline: pending_newline || saw_nl,
+                        mark: 0,
+                    },
+                }
+            };
+            pending_newline = false;
+            prev_end = Some(end);
+            let is_skipped_open = tok.kind() == TokKind::LeftBrace
+                && skip_idx < skip_ranges.len()
+                && start == skip_ranges[skip_idx].0;
+            tokens.push(tok);
+            meta.push(entry);
+            if is_skipped_open {
+                let body_end = skip_ranges[skip_idx].1;
+                skip_idx += 1;
+                // Jump straight to the closing `}` at `body_end - 1`.
+                lexer.jump_to(body_end - 1);
+                prev_end = None;
+                after_skip = true;
             }
-            tokens.extend(chunk_tokens);
-            meta.extend(chunk_meta);
-        };
-
-        let mut cursor = 0usize;
-        for &(body_start, body_end) in skip_ranges {
-            // Chunk ends right after the opening `{` at `body_start`.
-            push_chunk(&text[cursor..body_start + 1], cursor, cursor > 0);
-            // Next chunk starts right at the closing `}` at `body_end - 1`.
-            cursor = body_end - 1;
         }
-        push_chunk(&text[cursor..], cursor, cursor > 0);
+
+        let lex_errors: Vec<shared::Error> = lexer
+            .take_errors()
+            .into_iter()
+            .map(|(diag, location)| {
+                LexError {
+                    src: src.clone(),
+                    diag,
+                    at: Location::from(location).into(),
+                }
+                .into()
+            })
+            .collect();
 
         let eof_loc = Location::new(file_id, Span::new(text.len(), text.len()));
         tokens.push(Tok::new(TokKind::Eof, eof_loc.into()));
@@ -1180,19 +1214,20 @@ impl<'s> Parser<'s> {
                     }
                     None => (*doc, false),
                 };
-                let lines: Vec<_> = body
-                    .lines()
-                    .map(|line| {
-                        let line = line.trim_start();
-                        let line = if block {
-                            line.trim_start_matches('*')
-                        } else {
-                            line.trim_start_matches('/')
-                        };
-                        line.strip_prefix(' ').unwrap_or(line).trim_end()
-                    })
-                    .collect();
-                (self.tokens[at].span().start(), lines.join("\n"))
+                let mut out = String::with_capacity(body.len());
+                for (i, line) in body.lines().enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    let line = line.trim_start();
+                    let line = if block {
+                        line.trim_start_matches('*')
+                    } else {
+                        line.trim_start_matches('/')
+                    };
+                    out.push_str(line.strip_prefix(' ').unwrap_or(line).trim_end());
+                }
+                (self.tokens[at].span().start(), out)
             })
             .collect();
         if let Some(start) = finish_start {
@@ -10383,11 +10418,14 @@ fn prelude_index() -> &'static [(String, Vec<String>)] {
     static INDEX: std::sync::OnceLock<Vec<(String, Vec<String>)>> = std::sync::OnceLock::new();
     INDEX.get_or_init(|| {
         let stmts = prelude_stmts(usize::MAX);
-        let names: Vec<String> = stmts.iter().map(|s| prelude_item_name(s).to_string()).collect();
+        let names: Vec<(String, Vec<String>)> = stmts
+            .iter()
+            .map(|s| (prelude_item_name(s).to_string(), Vec::new()))
+            .collect();
         stmts
             .iter()
             .zip(&names)
-            .map(|(stmt, name)| {
+            .map(|(stmt, (name, _))| {
                 let mut reach = Reach::new(&names);
                 crate::visit::walk_stmt(stmt, &mut reach);
                 (name.clone(), reach.found.into_iter().filter(|n| n != name).collect())
@@ -10413,17 +10451,17 @@ fn prelude_item_name(stmt: &Stmt) -> &str {
 /// desugar like `÷`'s `quot_rem`), or through the one operator the solver
 /// resolves to a prelude fn by name, `f ∘ g`'s `compose`.
 struct Reach<'n> {
-    names: &'n [String],
+    index: &'n [(String, Vec<String>)],
     found: Vec<String>,
 }
 
 impl<'n> Reach<'n> {
-    fn new(names: &'n [String]) -> Self {
-        Self { names, found: vec![] }
+    fn new(index: &'n [(String, Vec<String>)]) -> Self {
+        Self { index, found: vec![] }
     }
 
     fn note(&mut self, name: &str) {
-        if self.names.iter().any(|n| n == name) && !self.found.iter().any(|n| n == name) {
+        if self.index.iter().any(|(n, _)| n == name) && !self.found.iter().any(|n| n == name) {
             self.found.push(name.to_string());
         }
     }
@@ -10451,8 +10489,7 @@ impl crate::visit::Visitor for Reach<'_> {
 // r[impl lina.prelude.shake]
 fn prelude_token_use(tokens: &[Tok<TokKind<'_>>]) -> Vec<String> {
     let index = prelude_index();
-    let names: Vec<String> = index.iter().map(|(n, _)| n.clone()).collect();
-    let mut reach = Reach::new(&names);
+    let mut reach = Reach::new(index);
     for tok in tokens {
         match tok.kind() {
             TokKind::Ident(name) => reach.note(name),
@@ -10465,8 +10502,7 @@ fn prelude_token_use(tokens: &[Tok<TokKind<'_>>]) -> Vec<String> {
 
 fn prelude_for_use(statements: &[Stmt], token_use: &[String], file_id: FileId) -> Vec<Stmt> {
     let index = prelude_index();
-    let names: Vec<String> = index.iter().map(|(n, _)| n.clone()).collect();
-    let mut reach = Reach::new(&names);
+    let mut reach = Reach::new(index);
     crate::visit::walk_stmts(statements, &mut reach);
     for name in token_use {
         reach.note(name);
