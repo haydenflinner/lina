@@ -101,6 +101,16 @@ impl LocatedRtErr {
     }
 }
 
+/// Internal fault attribution carrying the faulting [`compile::BulkPlan`]
+/// index and step PC from `OpCode::BulkEval` to `locate()`, which unwraps
+/// `kind` before building [`LocatedRtErr`].
+#[derive(Debug)]
+pub struct BulkFault {
+    pub kind: RtErr,
+    pub plan_idx: usize,
+    pub step: u16,
+}
+
 /// All possible runtime faults. Span-less by design -- `step()` doesn't have a span at the
 /// throw site, only the data describing what went wrong.
 #[derive(Error, Debug)]
@@ -150,6 +160,13 @@ pub enum RtErr {
     /// op; it never reaches a user (r[impl lina.show.runtime]).
     #[error("a display needs `show` results first")]
     ShowPending,
+
+    /// Internal: a [`compile::BulkPlan`] step faulted with known source
+    /// attribution (`plan_idx`, `step`). Unwrapped by `locate()` before
+    /// constructing [`LocatedRtErr`]; never reaches a user.
+    #[doc(hidden)]
+    #[error("{}", .0.kind)]
+    BulkFault(Box<BulkFault>),
 
     #[error("user-triggered panic")]
     UserPanic,
@@ -250,6 +267,7 @@ impl RtErr {
             Self::IntegerOverflow => "this arithmetic overflows a 64 bit integer".to_string(),
             Self::DisplayTooDeep => "nesting exceeds the display depth limit here".to_string(),
             Self::ShowPending => "a display waits on `show` here".to_string(),
+            Self::BulkFault(bf) => bf.kind.tag(),
             Self::UserPanic => "panicked here".to_string(),
             Self::OutOfFuel => "ran out of steps here".to_string(),
             Self::OutOfMemory { .. } => "memory ran out here".to_string(),
@@ -278,6 +296,7 @@ impl RtErr {
             Self::OutOfMemory { .. } | Self::TooLarge { .. } => "R0202",
             Self::RecursionTooDeep { .. } => "R0203",
             Self::MatchPanicReached => "R0105",
+            Self::BulkFault(bf) => bf.kind.code(),
             _ => "R0001",
         }
     }
@@ -291,6 +310,7 @@ impl RtErr {
             Self::DivByZero | Self::ModByZero => Some("lina.num.div"),
             Self::DisplayTooDeep => Some("lina.display.cycle"),
             Self::InvalidArgument(msg) if msg.contains("inference") => Some("lina.fx.inference"),
+            Self::BulkFault(bf) => bf.kind.spec_ref(),
             _ => None,
         }
     }
@@ -323,6 +343,7 @@ impl RtErr {
                 "Division or remainder by zero traps at runtime; guard the divisor with a `where` clause or check."
                     .into()
             }
+            Self::BulkFault(bf) => bf.kind.rationale(),
             other => other.to_string(),
         }
     }
@@ -343,6 +364,7 @@ impl RtErr {
                 replacement: String::new(),
                 span,
             }),
+            Self::BulkFault(bf) => bf.kind.suggested_fix(span),
             _ => None,
         }
     }

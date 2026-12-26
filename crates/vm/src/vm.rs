@@ -2283,6 +2283,7 @@ fn run_dispatch_inner<'gc>(
                     chunks,
                     sources,
                     &ctx.state().chunk_names.borrow(),
+                    None,
                 ));
             }
         }
@@ -2296,6 +2297,7 @@ fn run_dispatch_inner<'gc>(
                     chunks,
                     sources,
                     &ctx.state().chunk_names.borrow(),
+                    None,
                 ));
             }
             if let Some(top) = thread.frames.last_mut() {
@@ -2313,6 +2315,7 @@ fn run_dispatch_inner<'gc>(
                 chunks,
                 sources,
                 &ctx.state().chunk_names.borrow(),
+                None,
             ));
         }
         // a body with a bcgen-generated fn runs it instead of `step_one` -- same
@@ -2537,6 +2540,7 @@ fn run_dispatch_inner<'gc>(
                                 chunks,
                                 sources,
                                 &ctx.state().chunk_names.borrow(),
+                                None,
                             ));
                         }
                         (*b, &[])
@@ -2557,6 +2561,7 @@ fn run_dispatch_inner<'gc>(
                         chunks,
                         sources,
                         &ctx.state().chunk_names.borrow(),
+                        None,
                     ));
                 }
                 hot.rearm(body.index(), fuel);
@@ -2592,6 +2597,21 @@ fn run_dispatch_inner<'gc>(
                 }
                 return Ok(false);
             }
+            Err(RtErr::BulkFault(bf)) => {
+                let plans = ctx.state().bulk_plans.borrow();
+                let site = plans
+                    .get(bf.plan_idx)
+                    .and_then(|plan| plan.step_site(bf.step));
+                return Err(locate(
+                    bf.kind,
+                    op_ip,
+                    thread,
+                    chunks,
+                    sources,
+                    &ctx.state().chunk_names.borrow(),
+                    site,
+                ));
+            }
             Err(kind) => {
                 return Err(locate(
                     kind,
@@ -2600,6 +2620,7 @@ fn run_dispatch_inner<'gc>(
                     chunks,
                     sources,
                     &ctx.state().chunk_names.borrow(),
+                    None,
                 ));
             }
         }
@@ -3083,7 +3104,17 @@ pub(crate) fn step_one<'gc>(
             let plan = plans
                 .get(plan_idx)
                 .ok_or_else(|| RtErr::Custom(format!("missing bulk plan #{plan_idx}")))?;
-            let v = crate::bulk::exec(ctx, plan, &args)?;
+            let v = match crate::bulk::exec(ctx, plan, &args) {
+                Ok(v) => v,
+                Err(crate::bulk::BulkExecErr::Op(err)) => return Err(err),
+                Err(crate::bulk::BulkExecErr::Step { kind, step }) => {
+                    return Err(RtErr::BulkFault(Box::new(crate::errors::BulkFault {
+                        kind,
+                        plan_idx,
+                        step,
+                    })));
+                }
+            };
             wr!(regs, dst, v);
         }
         OpCode::CallPact => {
@@ -3744,9 +3775,41 @@ fn byte_offset_to_line_col(text: &str, byte_off: usize) -> (usize, usize) {
     (line, col)
 }
 
+fn loc_to_stack_frame(
+    function: Option<String>,
+    loc: shared::Location,
+    sources: &Sources,
+) -> StackFrame {
+    if loc.is_synthetic() {
+        StackFrame {
+            function,
+            file: "<synthetic>".to_string(),
+            line: 0,
+            col: 0,
+        }
+    } else if let Some(named) = sources.get(&loc.file_id) {
+        let (line, col) = byte_offset_to_line_col(named.inner(), loc.span().start());
+        StackFrame {
+            function,
+            file: named.name().to_string(),
+            line,
+            col,
+        }
+    } else {
+        StackFrame {
+            function,
+            file: "<unknown>".to_string(),
+            line: 0,
+            col: 0,
+        }
+    }
+}
+
 /// Attach a source location and full Mimas call-stack backtrace to a runtime fault.
 /// `op_ip` is the byte the faulting op was decoded from; the current top frame is
-/// still the one that faulted.
+/// still the one that faulted. When `bulk_site` is present, its exact step location
+/// and statically inlined helper call chain refine the primary span and prepend the
+/// inlined helper frames without replaying effects or fabricating frames.
 #[cold]
 fn locate(
     kind: RtErr,
@@ -3755,72 +3818,84 @@ fn locate(
     chunks: &IdVec<BodyId, Chunk>,
     sources: &Sources,
     chunk_names: &HashMap<BodyId, String>,
+    bulk_site: Option<&compile::BulkStepSite>,
 ) -> Error {
     let frame_chunk = thread.frames.last().unwrap().chunk;
     let chunk = &chunks[frame_chunk];
     let rel = u32::try_from(op_ip.saturating_sub(chunk.offset)).unwrap_or(0);
-    let loc = chunk.loc_at(rel);
+    let op_loc = chunk.loc_at(rel);
+    let primary_loc = bulk_site
+        .map(|s| s.loc)
+        .filter(|l| !l.is_synthetic())
+        .unwrap_or(op_loc);
     // synthetic locs (no real source) point at an empty stub source -- nothing meaningful to
     // highlight, but the kind's title still renders.
-    let (src, at) = if loc.is_synthetic() {
+    let (src, at) = if primary_loc.is_synthetic() {
         (
             miette::NamedSource::new("<synthetic>", Arc::<str>::from("")),
             miette::SourceSpan::from(0..0),
         )
     } else {
         let source = sources
-            .get(&loc.file_id)
+            .get(&primary_loc.file_id)
             .cloned()
             .unwrap_or_else(|| miette::NamedSource::new("<unknown>", Arc::<str>::from("")));
-        (source, loc.into())
+        (source, primary_loc.into())
     };
 
     // Capture the full Mimas call stack, innermost (faulting) frame first.
-    let top_idx = thread.frames.len().saturating_sub(1);
-    let backtrace: Vec<StackFrame> = thread
-        .frames
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(idx, frame)| {
-            let fchunk = &chunks[frame.chunk];
-            let frel = if idx == top_idx {
-                u32::try_from(op_ip.saturating_sub(fchunk.offset)).unwrap_or(0)
+    let mut backtrace: Vec<StackFrame> = Vec::with_capacity(
+        thread.frames.len() + bulk_site.map_or(0, |s| s.inline_stack.len()),
+    );
+    if let Some(site) = bulk_site {
+        for i in (0..site.inline_stack.len()).rev() {
+            let frame_loc = if i + 1 == site.inline_stack.len() {
+                primary_loc
             } else {
-                // Caller frames saved `code.ip` after decoding their call op; stepping back
-                // one byte lands inside the call instruction's loc entry.
-                u32::try_from(frame.ip.saturating_sub(fchunk.offset).saturating_sub(1)).unwrap_or(0)
+                let next_call = site.inline_stack[i + 1].call_loc;
+                if next_call.is_synthetic() {
+                    op_loc
+                } else {
+                    next_call
+                }
             };
-            let floc = fchunk.loc_at(frel);
-            let function = chunk_names
-                .get(&frame.chunk)
-                .cloned()
-                .or_else(|| (idx == 0).then(|| "<entry>".to_string()));
-            if floc.is_synthetic() {
-                StackFrame {
-                    function,
-                    file: "<synthetic>".to_string(),
-                    line: 0,
-                    col: 0,
-                }
-            } else if let Some(named) = sources.get(&floc.file_id) {
-                let (line, col) = byte_offset_to_line_col(named.inner(), floc.span().start());
-                StackFrame {
-                    function,
-                    file: named.name().to_string(),
-                    line,
-                    col,
+            backtrace.push(loc_to_stack_frame(
+                Some(site.inline_stack[i].function.clone()),
+                frame_loc,
+                sources,
+            ));
+        }
+    }
+    let top_idx = thread.frames.len().saturating_sub(1);
+    for (idx, frame) in thread.frames.iter().enumerate().rev() {
+        let fchunk = &chunks[frame.chunk];
+        let floc = if idx == top_idx {
+            if let Some(site) = bulk_site {
+                if let Some(outermost) = site.inline_stack.first() {
+                    if outermost.call_loc.is_synthetic() {
+                        op_loc
+                    } else {
+                        outermost.call_loc
+                    }
+                } else {
+                    primary_loc
                 }
             } else {
-                StackFrame {
-                    function,
-                    file: "<unknown>".to_string(),
-                    line: 0,
-                    col: 0,
-                }
+                op_loc
             }
-        })
-        .collect();
+        } else {
+            // Caller frames saved `code.ip` after decoding their call op; stepping back
+            // one byte lands inside the call instruction's loc entry.
+            let frel = u32::try_from(frame.ip.saturating_sub(fchunk.offset).saturating_sub(1))
+                .unwrap_or(0);
+            fchunk.loc_at(frel)
+        };
+        let function = chunk_names
+            .get(&frame.chunk)
+            .cloned()
+            .or_else(|| (idx == 0).then(|| "<entry>".to_string()));
+        backtrace.push(loc_to_stack_frame(function, floc, sources));
+    }
     let backtrace_text = LocatedRtErr::format_backtrace(&backtrace);
     LocatedRtErr {
         src,

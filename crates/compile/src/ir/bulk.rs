@@ -24,6 +24,7 @@ use parse::{
     Literal, LogicalOp, NodeId, Range, Stmt, StmtKind, UnaryOp as ParseUnaryOp,
     components::PatKind,
 };
+use shared::{Located, Location};
 use solve::{
     ResolvedDeclKind,
     components::{DecId, Ty},
@@ -193,6 +194,53 @@ pub enum BulkStep {
     Move { dst: u16, src: u16 },
 }
 
+impl BulkStep {
+    /// Whether this step can raise a per-lane runtime fault (checked integer
+    /// arithmetic/overflow, div/mod by zero, invalid shift, or array bounds).
+    pub const fn can_fault(&self) -> bool {
+        match self {
+            Self::IndexArray { .. } => true,
+            Self::IntBin { op, .. } => matches!(
+                op,
+                BulkIntBin::Add
+                    | BulkIntBin::Sub
+                    | BulkIntBin::Mul
+                    | BulkIntBin::IDiv
+                    | BulkIntBin::Mod
+                    | BulkIntBin::Shl
+                    | BulkIntBin::Shr
+            ),
+            Self::IntUnary { op, .. } => matches!(op, BulkIntUnary::Neg | BulkIntUnary::Pos),
+            _ => false,
+        }
+    }
+}
+
+/// One statically inlined user helper call frame along a [`BulkStep`]'s source
+/// attribution chain.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BulkInlineFrame {
+    /// Canonical display name of the inlined helper (matching `Vm::chunk_names`,
+    /// e.g. `"inv"` or `"mod::inv"`).
+    pub function: String,
+    /// Source location of the call expression that entered this helper.
+    pub call_loc: Location,
+}
+
+/// Exact source attribution for one potentially faulting [`BulkStep`] inside a
+/// [`BulkPlan`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BulkStepSite {
+    /// Index into [`BulkPlan::steps`] of the faulting step.
+    pub step: u16,
+    /// Source location of the expression that lowered to this step.
+    pub loc: Location,
+    /// Statically inlined call stack enclosing this step, outermost call first
+    /// (innermost inlined helper last). Empty when the step originated directly
+    /// in the enclosing body without passing through an inlined helper.
+    pub inline_stack: Vec<BulkInlineFrame>,
+}
+
 /// Compiled bulk-execution kernel stored on [`crate::Program::bulk_plans`] and
 /// executed by `OpCode::BulkEval` in O(1) VM dispatch ops.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -206,9 +254,19 @@ pub struct BulkPlan {
     pub result_reg: u16,
     pub steps: Vec<BulkStep>,
     pub has_branch: bool,
+    /// Sorted (by `step`) source-attribution records for potentially faulting
+    /// steps, used strictly on the cold fault path (`locate`) with zero
+    /// hot-path overhead.
+    pub step_sites: Vec<BulkStepSite>,
 }
 
 impl BulkPlan {
+    /// Look up the source attribution record for faulting step `step`, if any.
+    pub fn step_site(&self, step: u16) -> Option<&BulkStepSite> {
+        let idx = self.step_sites.binary_search_by_key(&step, |s| s.step).ok()?;
+        self.step_sites.get(idx)
+    }
+
     /// Number of flat VM argument registers `Op::BulkEval` passes for this plan.
     pub fn runtime_arg_count(&self) -> usize {
         self.inputs
@@ -229,9 +287,36 @@ impl BulkPlan {
 /// Pre-scanned pure scalar user function eligible for bulk lowering.
 #[derive(Clone)]
 pub(crate) struct BulkScalarFn {
+    pub name: String,
     pub params: Vec<(DecId, BulkType)>,
     pub ret: BulkType,
     pub body: Expr,
+}
+
+/// Collect canonical shortest display names for exported functions from the
+/// resolved module tree, mirroring `Vm::load_program`'s `chunk_names` rule.
+fn collect_exported_fn_names(
+    module: &solve::ResolvedModule,
+    prefix: &str,
+    out: &mut HashMap<DecId, String>,
+) {
+    for (name, &dec) in &module.items {
+        let full = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}{name}")
+        };
+        match out.get(&dec) {
+            Some(have) if (have.len(), have.as_str()) <= (full.len(), full.as_str()) => {}
+            _ => {
+                out.insert(dec, full);
+            }
+        }
+    }
+    for (name, sub) in &module.modules {
+        let next = format!("{prefix}{name}::");
+        collect_exported_fn_names(sub, &next, out);
+    }
 }
 
 /// Pre-scan all eligible pure scalar functions in `stmts` before lowering bodies so
@@ -240,58 +325,65 @@ pub(crate) fn collect<S: Borrow<Stmt>>(ir: &mut Ir, stmts: &[S]) {
     if ir.debug {
         return;
     }
+    let mut exported_names = HashMap::new();
+    collect_exported_fn_names(&ir.resolutions.root, "", &mut exported_names);
     for stmt in stmts {
-        collect_stmt(ir, stmt.borrow());
+        collect_stmt(ir, stmt.borrow(), &exported_names);
     }
 }
 
-fn collect_stmt(ir: &mut Ir, stmt: &Stmt) {
+fn collect_stmt(ir: &mut Ir, stmt: &Stmt, exported_names: &HashMap<DecId, String>) {
     match stmt.kind() {
         StmtKind::Item(item) => match item.kind() {
             ItemKind::Function(f) => {
-                register_fn(ir, item, f);
-                collect_expr(ir, &f.body);
+                register_fn(ir, item, f, exported_names);
+                collect_expr(ir, &f.body, exported_names);
             }
             ItemKind::Tests(tests) => {
                 for case in &tests.cases {
-                    collect_expr(ir, &case.expr);
+                    collect_expr(ir, &case.expr, exported_names);
                 }
             }
             _ => {}
         },
-        StmtKind::Expr(e) => collect_expr(ir, e),
+        StmtKind::Expr(e) => collect_expr(ir, e, exported_names),
         StmtKind::Let(l) => {
-            collect_expr(ir, &l.right);
+            collect_expr(ir, &l.right, exported_names);
             if let Some(el) = &l.else_branch {
-                collect_expr(ir, el);
+                collect_expr(ir, el, exported_names);
             }
         }
         _ => {}
     }
 }
 
-fn collect_expr(ir: &mut Ir, expr: &Expr) {
+fn collect_expr(ir: &mut Ir, expr: &Expr, exported_names: &HashMap<DecId, String>) {
     match expr.kind() {
         ExprKind::Block(b) => {
             for s in &b.body {
-                collect_stmt(ir, s);
+                collect_stmt(ir, s, exported_names);
             }
             if let Some(y) = &b.yielded_expr {
-                collect_expr(ir, y);
+                collect_expr(ir, y, exported_names);
             }
         }
         ExprKind::If(i) => {
-            collect_expr(ir, &i.main_body);
+            collect_expr(ir, &i.main_body, exported_names);
             if let Some(el) = &i.else_expr {
-                collect_expr(ir, el);
+                collect_expr(ir, el, exported_names);
             }
         }
-        ExprKind::Closure(c) => collect_expr(ir, &c.body),
+        ExprKind::Closure(c) => collect_expr(ir, &c.body, exported_names),
         _ => {}
     }
 }
 
-fn register_fn(ir: &mut Ir, item: &parse::Item, f: &parse::Function) {
+fn register_fn(
+    ir: &mut Ir,
+    item: &parse::Item,
+    f: &parse::Function,
+    exported_names: &HashMap<DecId, String>,
+) {
     if super::is_generic_law(&f.name.lexeme)
         || f.role != parse::FnRole::Fn
         || !f.type_params.is_empty()
@@ -351,9 +443,14 @@ fn register_fn(ir: &mut Ir, item: &parse::Item, f: &parse::Function) {
     if !body_structurally_pure(&f.body) {
         return;
     }
+    let name = exported_names
+        .get(&dec)
+        .cloned()
+        .unwrap_or_else(|| ir.resolutions.decs[dec].name.clone());
     ir.bulk_fns.insert(
         dec,
         BulkScalarFn {
+            name,
             params,
             ret,
             body: f.body.clone(),
@@ -429,6 +526,8 @@ struct BulkBuilder<'a> {
     inputs: Vec<BulkInputKind>,
     runtime_args: Vec<Expr>,
     steps: Vec<BulkStep>,
+    step_sites: Vec<BulkStepSite>,
+    inline_stack: Vec<BulkInlineFrame>,
     next_reg: u16,
     has_branch: bool,
     allow_outer_scalars: bool,
@@ -453,6 +552,8 @@ impl<'a> BulkBuilder<'a> {
             inputs: Vec::new(),
             runtime_args: Vec::new(),
             steps: Vec::new(),
+            step_sites: Vec::new(),
+            inline_stack: Vec::new(),
             next_reg: 0,
             has_branch: false,
             allow_outer_scalars,
@@ -480,6 +581,19 @@ impl<'a> BulkBuilder<'a> {
         }
         let idx = self.steps.len() as u16;
         self.steps.push(step);
+        Some(idx)
+    }
+
+    fn push_step_at(&mut self, step: BulkStep, loc: Location) -> Option<u16> {
+        let can_fault = step.can_fault();
+        let idx = self.push_step(step)?;
+        if can_fault {
+            self.step_sites.push(BulkStepSite {
+                step: idx,
+                loc,
+                inline_stack: self.inline_stack.clone(),
+            });
+        }
         Some(idx)
     }
 
@@ -636,12 +750,18 @@ impl<'a> BulkBuilder<'a> {
         expr: &Expr,
         env: &HashMap<DecId, (u16, BulkType)>,
         depth: usize,
+        cur_loc: Location,
     ) -> Option<(u16, BulkType)> {
         if depth > MAX_BULK_INLINE_DEPTH || self.steps.len() >= MAX_BULK_STEPS {
             return None;
         }
         let ir = self.ir;
         let id = expr.id();
+        let loc = if expr.location().is_synthetic() {
+            cur_loc
+        } else {
+            expr.location()
+        };
         if ir.resolutions.sign_negs.contains(&id)
             || ir.resolutions.dec_literals.contains(&id)
             || ir.resolutions.dec_scales.contains_key(&id)
@@ -653,10 +773,10 @@ impl<'a> BulkBuilder<'a> {
             return None;
         }
         if let Some(rewritten) = ir.resolutions.rewrites.get(&id) {
-            return self.lower_expr(rewritten, env, depth + 1);
+            return self.lower_expr(rewritten, env, depth + 1, loc);
         }
         match expr.kind() {
-            ExprKind::Grouping(g) => self.lower_expr(&g.inner, env, depth),
+            ExprKind::Grouping(g) => self.lower_expr(&g.inner, env, depth, loc),
             ExprKind::Literal(Literal::Int(val)) if ir.resolutions.int_as_float.contains(&id) => {
                 let dst = self.alloc_reg()?;
                 self.push_step(BulkStep::ConstFloat {
@@ -711,31 +831,37 @@ impl<'a> BulkBuilder<'a> {
                         return None;
                     }
                     self.scoped_decs.insert(dec);
-                    let val = self.lower_expr(&l.right, &local_env, depth)?;
+                    let val = self.lower_expr(&l.right, &local_env, depth, loc)?;
                     local_env.insert(dec, val);
                 }
                 let yielded = b.yielded_expr.as_ref()?;
-                self.lower_expr(yielded, &local_env, depth)
+                self.lower_expr(yielded, &local_env, depth, loc)
             }
             ExprKind::Unary(u) => {
-                let (src, ty) = self.lower_expr(&u.right, env, depth)?;
+                let (src, ty) = self.lower_expr(&u.right, env, depth, loc)?;
                 match (u.op, ty) {
                     (ParseUnaryOp::Negative, BulkType::Int) => {
                         let dst = self.alloc_reg()?;
-                        self.push_step(BulkStep::IntUnary {
-                            dst,
-                            op: BulkIntUnary::Neg,
-                            src,
-                        })?;
+                        self.push_step_at(
+                            BulkStep::IntUnary {
+                                dst,
+                                op: BulkIntUnary::Neg,
+                                src,
+                            },
+                            loc,
+                        )?;
                         Some((dst, BulkType::Int))
                     }
                     (ParseUnaryOp::Positive, BulkType::Int) => {
                         let dst = self.alloc_reg()?;
-                        self.push_step(BulkStep::IntUnary {
-                            dst,
-                            op: BulkIntUnary::Pos,
-                            src,
-                        })?;
+                        self.push_step_at(
+                            BulkStep::IntUnary {
+                                dst,
+                                op: BulkIntUnary::Pos,
+                                src,
+                            },
+                            loc,
+                        )?;
                         Some((dst, BulkType::Int))
                     }
                     (ParseUnaryOp::BitwiseNot, BulkType::Int) => {
@@ -767,8 +893,8 @@ impl<'a> BulkBuilder<'a> {
                 }
             }
             ExprKind::Evaluation(ev) => {
-                let (lr, lt) = self.lower_expr(&ev.left, env, depth)?;
-                let (rr, rt) = self.lower_expr(&ev.right, env, depth)?;
+                let (lr, lt) = self.lower_expr(&ev.left, env, depth, loc)?;
+                let (rr, rt) = self.lower_expr(&ev.right, env, depth, loc)?;
                 match (lt, rt) {
                     (BulkType::Int, BulkType::Int) => {
                         if ev.op == EvaluationOp::Divide {
@@ -796,12 +922,15 @@ impl<'a> BulkBuilder<'a> {
                             _ => return None,
                         };
                         let dst = self.alloc_reg()?;
-                        self.push_step(BulkStep::IntBin {
-                            dst,
-                            op,
-                            lhs: lr,
-                            rhs: rr,
-                        })?;
+                        self.push_step_at(
+                            BulkStep::IntBin {
+                                dst,
+                                op,
+                                lhs: lr,
+                                rhs: rr,
+                            },
+                            loc,
+                        )?;
                         Some((dst, BulkType::Int))
                     }
                     (BulkType::Float, BulkType::Float)
@@ -850,8 +979,8 @@ impl<'a> BulkBuilder<'a> {
                 }
             }
             ExprKind::Equality(eq) => {
-                let (lr, lt) = self.lower_expr(&eq.left, env, depth)?;
-                let (rr, rt) = self.lower_expr(&eq.right, env, depth)?;
+                let (lr, lt) = self.lower_expr(&eq.left, env, depth, loc)?;
+                let (rr, rt) = self.lower_expr(&eq.right, env, depth, loc)?;
                 let cmp = match eq.op {
                     EqualityOp::Equal => BulkCmp::Eq,
                     EqualityOp::NotEqual => BulkCmp::Ne,
@@ -905,7 +1034,7 @@ impl<'a> BulkBuilder<'a> {
             }
             ExprKind::Logical(log) => {
                 self.has_branch = true;
-                let (lr, lt) = self.lower_expr(&log.left, env, depth)?;
+                let (lr, lt) = self.lower_expr(&log.left, env, depth, loc)?;
                 if lt != BulkType::Bool {
                     return None;
                 }
@@ -916,7 +1045,7 @@ impl<'a> BulkBuilder<'a> {
                             cond: lr,
                             target: 0,
                         })?;
-                        let (rr, rt) = self.lower_expr(&log.right, env, depth)?;
+                        let (rr, rt) = self.lower_expr(&log.right, env, depth, loc)?;
                         if rt != BulkType::Bool {
                             return None;
                         }
@@ -946,7 +1075,7 @@ impl<'a> BulkBuilder<'a> {
                         })?;
                         let j_end = self.push_step(BulkStep::Jump { target: 0 })?;
                         let rhs_pc = self.steps.len() as u16;
-                        let (rr, rt) = self.lower_expr(&log.right, env, depth)?;
+                        let (rr, rt) = self.lower_expr(&log.right, env, depth, loc)?;
                         if rt != BulkType::Bool {
                             return None;
                         }
@@ -967,17 +1096,17 @@ impl<'a> BulkBuilder<'a> {
                 }
                 let else_e = if_e.else_expr.as_ref()?;
                 self.has_branch = true;
-                let (cond, cty) = self.lower_expr(&if_e.condition, env, depth)?;
+                let (cond, cty) = self.lower_expr(&if_e.condition, env, depth, loc)?;
                 if cty != BulkType::Bool {
                     return None;
                 }
                 let out = self.alloc_reg()?;
                 let j_else = self.push_step(BulkStep::JumpIfFalse { cond, target: 0 })?;
-                let (tr, tt) = self.lower_expr(&if_e.main_body, env, depth)?;
+                let (tr, tt) = self.lower_expr(&if_e.main_body, env, depth, loc)?;
                 self.push_step(BulkStep::Move { dst: out, src: tr })?;
                 let j_end = self.push_step(BulkStep::Jump { target: 0 })?;
                 let else_pc = self.steps.len() as u16;
-                let (er, et) = self.lower_expr(else_e, env, depth)?;
+                let (er, et) = self.lower_expr(else_e, env, depth, loc)?;
                 if tt != et {
                     return None;
                 }
@@ -1019,19 +1148,22 @@ impl<'a> BulkBuilder<'a> {
                 // Direct bounds-checked read from an outer local/global 1D numeric/bool array:
                 // `arr[idx_expr]` where `idx_expr: int`.
                 let (inp, elem_ty) = self.get_or_add_outer_array(left, env)?;
-                let (idx_reg, idx_ty) = self.lower_expr(key, env, depth)?;
+                let (idx_reg, idx_ty) = self.lower_expr(key, env, depth, loc)?;
                 if idx_ty != BulkType::Int {
                     return None;
                 }
                 let dst = self.alloc_reg()?;
-                self.push_step(BulkStep::IndexArray {
-                    dst,
-                    input: inp,
-                    idx: idx_reg,
-                })?;
+                self.push_step_at(
+                    BulkStep::IndexArray {
+                        dst,
+                        input: inp,
+                        idx: idx_reg,
+                    },
+                    loc,
+                )?;
                 Some((dst, elem_ty))
             }
-            ExprKind::Call(call) => self.lower_call(id, call, env, depth),
+            ExprKind::Call(call) => self.lower_call(id, call, env, depth, loc),
             _ => None,
         }
     }
@@ -1042,6 +1174,7 @@ impl<'a> BulkBuilder<'a> {
         call: &Call,
         env: &HashMap<DecId, (u16, BulkType)>,
         depth: usize,
+        call_loc: Location,
     ) -> Option<(u16, BulkType)> {
         let ir = self.ir;
         if ir.resolutions.multi_calls.contains_key(&call_id)
@@ -1077,7 +1210,7 @@ impl<'a> BulkBuilder<'a> {
                 self.push_step(BulkStep::ArrayLen { dst, input: inp })?;
                 return Some((dst, BulkType::Int));
             }
-            let (recv, rty) = self.lower_expr(left, env, depth)?;
+            let (recv, rty) = self.lower_expr(left, env, depth, call_loc)?;
             if let Some(&intrinsic) = ir.intrinsics.get(&nid) {
                 if !call.arguments.is_empty() {
                     return None;
@@ -1110,11 +1243,14 @@ impl<'a> BulkBuilder<'a> {
             match (rty, name, call.arguments.as_slice()) {
                 (BulkType::Int, "abs", []) => {
                     let dst = self.alloc_reg()?;
-                    self.push_step(BulkStep::IntUnary {
-                        dst,
-                        op: BulkIntUnary::Pos,
-                        src: recv,
-                    })?;
+                    self.push_step_at(
+                        BulkStep::IntUnary {
+                            dst,
+                            op: BulkIntUnary::Pos,
+                            src: recv,
+                        },
+                        call_loc,
+                    )?;
                     return Some((dst, BulkType::Int));
                 }
                 (BulkType::Float, "abs", []) => {
@@ -1208,7 +1344,7 @@ impl<'a> BulkBuilder<'a> {
                     return Some((dst, BulkType::Float));
                 }
                 (BulkType::Float, "pow", [arg]) => {
-                    let (ar, at) = self.lower_expr(&arg.value, env, depth)?;
+                    let (ar, at) = self.lower_expr(&arg.value, env, depth, call_loc)?;
                     let fa = self.promote_to_float(ar, at)?;
                     let dst = self.alloc_reg()?;
                     self.push_step(BulkStep::FloatBin {
@@ -1221,7 +1357,7 @@ impl<'a> BulkBuilder<'a> {
                     return Some((dst, BulkType::Float));
                 }
                 (BulkType::Float, "min" | "max", [arg]) => {
-                    let (ar, at) = self.lower_expr(&arg.value, env, depth)?;
+                    let (ar, at) = self.lower_expr(&arg.value, env, depth, call_loc)?;
                     let fa = self.promote_to_float(ar, at)?;
                     let op = if name == "min" {
                         BulkFloatBin::Min
@@ -1239,7 +1375,7 @@ impl<'a> BulkBuilder<'a> {
                     return Some((dst, BulkType::Float));
                 }
                 (BulkType::Int, "min" | "max", [arg]) => {
-                    let (ar, at) = self.lower_expr(&arg.value, env, depth)?;
+                    let (ar, at) = self.lower_expr(&arg.value, env, depth, call_loc)?;
                     if at != BulkType::Int {
                         return None;
                     }
@@ -1276,7 +1412,7 @@ impl<'a> BulkBuilder<'a> {
         self.inlined_user_call = true;
         let mut callee_env = HashMap::with_capacity(callee.params.len());
         for (arg, &(pdec, pty)) in call.arguments.iter().zip(&callee.params) {
-            let (areg, aty) = self.lower_expr(&arg.value, env, depth)?;
+            let (areg, aty) = self.lower_expr(&arg.value, env, depth, call_loc)?;
             if aty != pty {
                 return None;
             }
@@ -1287,7 +1423,12 @@ impl<'a> BulkBuilder<'a> {
         // Inside a named top-level function body, only its own parameters, local lets,
         // and compile-time constants are in scope (never caller locals or axis indices).
         self.allow_outer_scalars = false;
-        let out = self.lower_expr(&callee.body, &callee_env, depth + 1);
+        self.inline_stack.push(BulkInlineFrame {
+            function: callee.name.clone(),
+            call_loc,
+        });
+        let out = self.lower_expr(&callee.body, &callee_env, depth + 1, call_loc);
+        self.inline_stack.pop();
         self.allow_outer_scalars = saved_allow;
         self.axis_ctx = saved_axis;
         let (rreg, rty) = out?;
@@ -1301,11 +1442,22 @@ impl<'a> BulkBuilder<'a> {
         &mut self,
         cb: &Expr,
         arg_regs: &[(u16, BulkType)],
+        cur_loc: Location,
     ) -> Option<(u16, BulkType)> {
         let ir = self.ir;
+        let cb_loc = if cb.location().is_synthetic() {
+            cur_loc
+        } else {
+            cb.location()
+        };
         let cb = ir.resolutions.rewrites.get(&cb.id()).unwrap_or(cb);
+        let cb_loc = if cb.location().is_synthetic() {
+            cb_loc
+        } else {
+            cb.location()
+        };
         match cb.kind() {
-            ExprKind::Closure(cl) => self.lower_closure(cl, arg_regs),
+            ExprKind::Closure(cl) => self.lower_closure(cl, arg_regs, cb_loc),
             ExprKind::Ident(_) | ExprKind::Access(Access::DoubleColon { .. }) => {
                 let dec = ir.try_node_dec(cb.id())?;
                 let callee = ir.bulk_fns.get(&dec)?;
@@ -1321,7 +1473,12 @@ impl<'a> BulkBuilder<'a> {
                 }
                 let saved_allow = self.allow_outer_scalars;
                 self.allow_outer_scalars = false;
-                let out = self.lower_expr(&callee.body, &callee_env, 1);
+                self.inline_stack.push(BulkInlineFrame {
+                    function: callee.name.clone(),
+                    call_loc: cb_loc,
+                });
+                let out = self.lower_expr(&callee.body, &callee_env, 1, cb_loc);
+                self.inline_stack.pop();
                 self.allow_outer_scalars = saved_allow;
                 let (rreg, rty) = out?;
                 if rty != callee.ret {
@@ -1337,6 +1494,7 @@ impl<'a> BulkBuilder<'a> {
         &mut self,
         cl: &Closure,
         arg_regs: &[(u16, BulkType)],
+        cur_loc: Location,
     ) -> Option<(u16, BulkType)> {
         if cl.parameters.len() != arg_regs.len() {
             return None;
@@ -1358,16 +1516,22 @@ impl<'a> BulkBuilder<'a> {
             self.scoped_decs.insert(pdec);
             env.insert(pdec, (areg, aty));
         }
-        self.lower_expr(&cl.body, &env, 0)
+        self.lower_expr(&cl.body, &env, 0, cur_loc)
     }
 
     fn lower_collect_body(
         &mut self,
         expr: &Expr,
         env: &HashMap<DecId, (u16, BulkType)>,
+        cur_loc: Location,
     ) -> Option<(u16, BulkType)> {
         let ir = self.ir;
         let id = expr.id();
+        let loc = if expr.location().is_synthetic() {
+            cur_loc
+        } else {
+            expr.location()
+        };
         if ir.resolutions.sign_negs.contains(&id)
             || ir.resolutions.dec_literals.contains(&id)
             || ir.resolutions.dec_scales.contains_key(&id)
@@ -1379,11 +1543,11 @@ impl<'a> BulkBuilder<'a> {
             return None;
         }
         if let Some(rewritten) = ir.resolutions.rewrites.get(&id) {
-            return self.lower_collect_body(rewritten, env);
+            return self.lower_collect_body(rewritten, env, loc);
         }
         match expr.kind() {
-            ExprKind::Grouping(g) => self.lower_collect_body(&g.inner, env),
-            ExprKind::Collect(c) => self.lower_expr(&c.value, env, 0),
+            ExprKind::Grouping(g) => self.lower_collect_body(&g.inner, env, loc),
+            ExprKind::Collect(c) => self.lower_expr(&c.value, env, 0, loc),
             ExprKind::Block(b) => {
                 let mut local_env = env.clone();
                 let (lets, tail) = match &b.yielded_expr {
@@ -1408,10 +1572,10 @@ impl<'a> BulkBuilder<'a> {
                         return None;
                     }
                     self.scoped_decs.insert(dec);
-                    let val = self.lower_expr(&l.right, &local_env, 0)?;
+                    let val = self.lower_expr(&l.right, &local_env, 0, loc)?;
                     local_env.insert(dec, val);
                 }
-                self.lower_collect_body(tail, &local_env)
+                self.lower_collect_body(tail, &local_env, loc)
             }
             ExprKind::If(if_e) => {
                 // Guarded/filtered `for ... if cond collect ...` (`else_expr.is_none()`) has
@@ -1423,17 +1587,17 @@ impl<'a> BulkBuilder<'a> {
                 }
                 let else_e = if_e.else_expr.as_ref()?;
                 self.has_branch = true;
-                let (cond, cty) = self.lower_expr(&if_e.condition, env, 0)?;
+                let (cond, cty) = self.lower_expr(&if_e.condition, env, 0, loc)?;
                 if cty != BulkType::Bool {
                     return None;
                 }
                 let out = self.alloc_reg()?;
                 let j_else = self.push_step(BulkStep::JumpIfFalse { cond, target: 0 })?;
-                let (tr, tt) = self.lower_collect_body(&if_e.main_body, env)?;
+                let (tr, tt) = self.lower_collect_body(&if_e.main_body, env, loc)?;
                 self.push_step(BulkStep::Move { dst: out, src: tr })?;
                 let j_end = self.push_step(BulkStep::Jump { target: 0 })?;
                 let else_pc = self.steps.len() as u16;
-                let (er, et) = self.lower_collect_body(else_e, env)?;
+                let (er, et) = self.lower_collect_body(else_e, env, loc)?;
                 if tt != et {
                     return None;
                 }
@@ -1460,6 +1624,7 @@ impl<'a> BulkBuilder<'a> {
                 result_reg,
                 steps: self.steps,
                 has_branch: self.has_branch,
+                step_sites: self.step_sites,
             },
             self.runtime_args,
         )
@@ -1530,14 +1695,15 @@ pub(crate) fn try_lower_bulk_map(
     if !src_ty.is_numeric() {
         return None;
     }
+    let root_loc = ir.current_loc;
     let built = {
         let mut b = BulkBuilder::new(ir, true);
         let inp = b.add_input(BulkInputKind::Array(src_ty), std::slice::from_ref(src_expr))?;
         let mut cur = (b.emit_load_input(inp)?, src_ty);
         for cb in stage_cbs {
-            cur = b.lower_callback(cb, &[cur])?;
+            cur = b.lower_callback(cb, &[cur], root_loc)?;
         }
-        let (res_reg, out_ty) = b.lower_callback(consumer_cb, &[cur])?;
+        let (res_reg, out_ty) = b.lower_callback(consumer_cb, &[cur], root_loc)?;
         if !out_ty.is_numeric() {
             return None;
         }
@@ -1638,13 +1804,14 @@ pub(crate) fn try_lower_bulk_broadcast(
         ),
     };
 
+    let root_loc = ir.current_loc;
     let built = {
         let mut b = BulkBuilder::new(ir, true);
         let ia = b.add_input(kind_a, std::slice::from_ref(expr_a))?;
         let ib = b.add_input(kind_b, std::slice::from_ref(expr_b))?;
         let ra = b.emit_load_input(ia)?;
         let rb = b.emit_load_input(ib)?;
-        let (res_reg, res_ty) = b.lower_callback(arg_f, &[(ra, ta), (rb, tb)])?;
+        let (res_reg, res_ty) = b.lower_callback(arg_f, &[(ra, ta), (rb, tb)], root_loc)?;
         if res_ty != out_ty {
             return None;
         }
@@ -1821,7 +1988,7 @@ pub(crate) fn try_lower_bulk_axis(
             gathers,
         });
         let empty_env = HashMap::new();
-        let (res_reg, res_ty) = b.lower_expr(&cl.body, &empty_env, 0)?;
+        let (res_reg, res_ty) = b.lower_expr(&cl.body, &empty_env, 0, ir.current_loc)?;
         if res_ty != out_ty {
             return None;
         }
@@ -2028,7 +2195,7 @@ pub(crate) fn try_lower_bulk_for_collect(
             env.insert(dec, (r, et));
         }
 
-        let (res_reg, res_ty) = b.lower_collect_body(&for_expr.body, &env)?;
+        let (res_reg, res_ty) = b.lower_collect_body(&for_expr.body, &env, ir.current_loc)?;
         if res_ty != out_ty {
             return None;
         }
@@ -3032,6 +3199,7 @@ mod tests {
             num_regs: 5,
             result_reg: 4,
             has_branch: true,
+            step_sites: Vec::new(),
             steps: vec![
                 BulkStep::LoadInput { dst: 0, input: 0 },
                 BulkStep::ConstInt { dst: 1, val: 2 },
@@ -3135,6 +3303,7 @@ mod tests {
             num_regs: 1,
             result_reg: 0,
             has_branch: false,
+            step_sites: Vec::new(),
             steps: vec![BulkStep::LoadInput { dst: 0, input: 0 }],
         };
         let expanded = expand_bulk_eval_body(&body, &[plan]).expect("should expand");
@@ -3163,6 +3332,7 @@ mod tests {
             num_regs: 1,
             result_reg: 0,
             has_branch: false,
+            step_sites: Vec::new(),
             steps: vec![BulkStep::LoadInput { dst: 0, input: 0 }],
         };
         let (body, plans) =
@@ -3179,6 +3349,7 @@ mod tests {
             num_regs: 3,
             result_reg: 2,
             has_branch: false,
+            step_sites: Vec::new(),
             steps: vec![
                 BulkStep::LoadInput { dst: 0, input: 0 },
                 BulkStep::LoadInput { dst: 1, input: 1 },
@@ -3241,6 +3412,7 @@ mod tests {
             num_regs: 1,
             result_reg: 0,
             has_branch: false,
+            step_sites: Vec::new(),
             steps: vec![BulkStep::LoadInput { dst: 0, input: 0 }],
         };
         let expanded = expand_bulk_eval_body(&body, &[plan]).expect("should expand");
@@ -3251,5 +3423,94 @@ mod tests {
         };
         assert_eq!(entries.len(), 1, "dead cold phi arm must be stripped: {entries:?}");
         assert_ne!(entries[0].0, cold);
+    }
+
+    fn lower_bulk_plans(src: &str) -> Vec<BulkPlan> {
+        let lexer = parse::lex::Lexer::new(src, 0, "test.lina".into());
+        let ast = parse::Parser::new(lexer).try_into_ast().expect("parse");
+        let mut solver = solve::Solver::new();
+        solver.solve(&ast).expect("solve");
+        let resolutions = solver.into();
+        let mut ir = Ir::new(resolutions, Default::default());
+        ir.lower(&ast.unpack());
+        ir.bulk_plans
+    }
+
+    #[test]
+    fn bulk_plan_step_sites_track_exact_inline_stack_and_keep_non_faulting_empty() {
+        // Non-faulting helper (`keep_in`) produces zero step_sites.
+        let keep_in_plans = lower_bulk_plans(
+            "fn keep_in(x: int, lo: int, hi: int) -> int { if x < lo { lo } else if x > hi { hi } else { x } }\n\
+             let ys = for x in -5..5 collect keep_in(x, 0, 10);\n",
+        );
+        assert_eq!(keep_in_plans.len(), 1);
+        assert!(
+            keep_in_plans[0].step_sites.is_empty(),
+            "non-faulting keep_in must have empty step_sites, got: {:?}",
+            keep_in_plans[0].step_sites
+        );
+
+        // Nested helpers (`wrap` -> `inv`) record exact outermost-to-innermost inline chain.
+        let nested_src = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+fn wrap(x: int) -> int {
+    inv(x)
+}
+let ys = for i in 0..4 collect wrap(i);
+";
+        let nested_plans = lower_bulk_plans(nested_src);
+        assert_eq!(nested_plans.len(), 1);
+        assert_eq!(nested_plans[0].step_sites.len(), 1);
+        let site = &nested_plans[0].step_sites[0];
+        let names: Vec<&str> = site
+            .inline_stack
+            .iter()
+            .map(|f| f.function.as_str())
+            .collect();
+        assert_eq!(names, vec!["wrap", "inv"]);
+        assert_eq!(&nested_src[site.loc.span().start()..site.loc.span().end()], "10 div x");
+        assert_eq!(
+            &nested_src[site.inline_stack[0].call_loc.span().start()
+                ..site.inline_stack[0].call_loc.span().end()],
+            "wrap(i)"
+        );
+        assert_eq!(
+            &nested_src[site.inline_stack[1].call_loc.span().start()
+                ..site.inline_stack[1].call_loc.span().end()],
+            "inv(x)"
+        );
+
+        // Faulting argument evaluated in caller before entering `safe` must NOT carry `safe` in inline_stack.
+        let arg_fault_src = "\
+fn safe(x: int) -> int { x }
+let ys = for i in 0..4 collect safe(10 div i);
+";
+        let arg_plans = lower_bulk_plans(arg_fault_src);
+        assert_eq!(arg_plans.len(), 1);
+        assert_eq!(arg_plans[0].step_sites.len(), 1);
+        assert!(
+            arg_plans[0].step_sites[0].inline_stack.is_empty(),
+            "caller argument fault must not attribute callee frame: {:?}",
+            arg_plans[0].step_sites[0].inline_stack
+        );
+
+        // Two distinct call sites must not collapse into one interned plan with a stale call_loc.
+        let two_sites_src = "\
+fn inv(x: int) -> int { 10 div x }
+let a = for i in 1..4 collect inv(i);
+let b = for i in 0..4 collect inv(i);
+";
+        let two_plans = lower_bulk_plans(two_sites_src);
+        assert_eq!(
+            two_plans.len(),
+            2,
+            "distinct faulting helper call sites must not share one plan"
+        );
+        assert_ne!(
+            two_plans[0].step_sites[0].inline_stack[0].call_loc,
+            two_plans[1].step_sites[0].inline_stack[0].call_loc
+        );
     }
 }

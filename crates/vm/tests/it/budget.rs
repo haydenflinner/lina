@@ -271,3 +271,264 @@ fn single_frame_fault_omits_backtrace_help() {
     assert_eq!(loc.backtrace[0].function.as_deref(), Some("<entry>"));
     assert!(loc.backtrace_text.is_none());
 }
+
+fn compile_and_fault(src: &str, mem_budget: Option<usize>) -> (vm::Error, usize) {
+    let (program, sources) = Vm::compile_parts(&[("repro.lina", src)], |_| {}).expect("compile");
+    let plans = program.bulk_plans.len();
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program, sources, |_| {});
+    if let Some(b) = mem_budget {
+        vm.set_mem_budget(b);
+    }
+    let err = vm.run().expect_err("expected runtime fault");
+    (err, plans)
+}
+
+#[test]
+fn bulk_eval_toplevel_helper_preserves_backtrace_and_json_contract() {
+    // Exact shape of repro-w5-toplevel-helper-backtrace.lina:
+    // BulkEval at BodyId::ZERO inlining `inv(x)` must preserve `inv` frame,
+    // exact `10 div x` span, R0101 code, and `lina.num.div` spec_ref without
+    // replaying iterator effects.
+    let bulk_src = "\
+let iter_calls = 0;
+fn mk_end() -> int { iter_calls += 1; 4 }
+fn inv(x: int) -> int {
+    10 div x
+}
+let out = for i in 0..mk_end() collect inv(i);
+";
+    let (program, sources) =
+        Vm::compile_parts(&[("repro.lina", bulk_src)], |_| {}).expect("compile");
+    assert!(
+        program.bulk_plans.len() >= 1,
+        "expected BulkEval plan for top-level helper for..collect"
+    );
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program, sources, |_| {});
+    let err = vm.run().expect_err("expected DivByZero");
+    // Iterator side effect must execute exactly once (no replay on fault).
+    assert_eq!(vm.resolve_name("iter_calls"), Some(vm::Captured::Int(1)));
+
+    let loc = err
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("fault should be LocatedRtErr");
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    let frames: Vec<(Option<&str>, usize, usize)> = loc
+        .backtrace
+        .iter()
+        .map(|f| (f.function.as_deref(), f.line, f.col))
+        .collect();
+    assert_eq!(
+        frames,
+        vec![(Some("inv"), 4, 5), (Some("<entry>"), 6, 40)],
+        "unexpected BulkEval backtrace frames: {:?}",
+        loc.backtrace
+    );
+    let diag = loc.to_agent_diagnostic();
+    assert_eq!(diag.code, "R0101");
+    assert_eq!(diag.spec_ref.as_deref(), Some("lina.num.div"));
+    let span = diag.span.as_ref().expect("span");
+    assert_eq!((span.line, span.col, span.end_line, span.end_col), (4, 5, 4, 13));
+    assert!(diag.rationale.contains("stack backtrace:"), "{}", diag.rationale);
+    assert!(diag.rationale.contains("0: inv (repro.lina:4:5)"), "{}", diag.rationale);
+    assert!(
+        diag.rationale.contains("1: <entry> (repro.lina:6:40)"),
+        "{}",
+        diag.rationale
+    );
+
+    // Compare against explicit scalar loop: same code, spec_ref, fault span, and frame names.
+    let scalar_src = "\
+let iter_calls = 0;
+fn mk_end() -> int { iter_calls += 1; 4 }
+fn inv(x: int) -> int {
+    10 div x
+}
+let acc = 0;
+for i in 0..mk_end() { acc += inv(i); }
+";
+    let (serr, _) = compile_and_fault(scalar_src, None);
+    let sloc = serr.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    let sdiag = sloc.to_agent_diagnostic();
+    assert_eq!(diag.code, sdiag.code);
+    assert_eq!(diag.spec_ref, sdiag.spec_ref);
+    assert_eq!(diag.span, sdiag.span);
+    assert_eq!(loc.backtrace[0], sloc.backtrace[0]);
+    assert_eq!(loc.backtrace[1].function, sloc.backtrace[1].function);
+}
+
+#[test]
+fn bulk_eval_nested_and_array_fast_path_helper_backtraces() {
+    // Nested helper chain inside a non-entry function: inv -> wrap -> run -> <entry>.
+    let nested_src = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+fn wrap(x: int) -> int {
+    inv(x)
+}
+fn run() -> [int] {
+    for i in 0..4 collect wrap(i)
+}
+let ys = run();
+";
+    let (err, plans) = compile_and_fault(nested_src, None);
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    let frames: Vec<(Option<&str>, usize)> = loc
+        .backtrace
+        .iter()
+        .map(|f| (f.function.as_deref(), f.line))
+        .collect();
+    assert_eq!(
+        frames,
+        vec![
+            (Some("inv"), 2),
+            (Some("wrap"), 5),
+            (Some("run"), 8),
+            (Some("<entry>"), 10),
+        ]
+    );
+
+    // Array-backed `for x in xs collect inv(x)` exercises `try_fast_int_slice_op`.
+    let array_fast_src = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+let xs = [2, 1, 0, 4];
+let ys = for x in xs collect inv(x);
+";
+    let (err, plans) = compile_and_fault(array_fast_src, None);
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    let frames: Vec<(Option<&str>, usize)> = loc
+        .backtrace
+        .iter()
+        .map(|f| (f.function.as_deref(), f.line))
+        .collect();
+    assert_eq!(frames, vec![(Some("inv"), 2), (Some("<entry>"), 5)]);
+
+    // Two distinct call sites report the second (actually faulting) call site.
+    let two_sites_src = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+let ok = for i in 1..4 collect inv(i);
+let bad = for i in 0..4 collect inv(i);
+";
+    let (err, plans) = compile_and_fault(two_sites_src, None);
+    assert!(plans >= 2);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    let frames: Vec<(Option<&str>, usize)> = loc
+        .backtrace
+        .iter()
+        .map(|f| (f.function.as_deref(), f.line))
+        .collect();
+    assert_eq!(frames, vec![(Some("inv"), 2), (Some("<entry>"), 5)]);
+}
+
+#[test]
+fn bulk_eval_never_emits_misleading_synthetic_frames_and_keeps_first_fault_order() {
+    // 1. Caller fault before helper call in same expression must NOT blame `inv`.
+    let caller_first = "\
+fn inv(x: int) -> int { 10 div x }
+let ys = for i in 0..4 collect (10 div i) + inv(i + 1);
+";
+    let (err, plans) = compile_and_fault(caller_first, None);
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    assert_eq!(loc.backtrace.len(), 1);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("<entry>"));
+    assert_eq!(loc.backtrace[0].line, 2);
+    assert!(loc.backtrace_text.is_none());
+
+    // 2. Faulting argument expression before entering `safe` must NOT blame `safe`.
+    let arg_fault = "\
+fn safe(x: int) -> int { x + 1 }
+let ys = for i in 0..4 collect safe(10 div i);
+";
+    let (err, plans) = compile_and_fault(arg_fault, None);
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    assert_eq!(loc.backtrace.len(), 1);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("<entry>"));
+    assert!(loc.backtrace_text.is_none());
+
+    // 3. Untaken helper branch must NOT blame `inv` when taken branch faults in caller.
+    let branch_caller = "\
+fn inv(x: int) -> int { 10 div x }
+let ys = for i in 0..4 collect if i == 0 { 10 div i } else { inv(i) };
+";
+    let (err, plans) = compile_and_fault(branch_caller, None);
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert_eq!(loc.backtrace.len(), 1);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("<entry>"));
+    assert!(loc.backtrace_text.is_none());
+
+    // 4. Inclusive range `end + 1` overflow happens before any lane runs -> NOT in `inv`.
+    let range_overflow = "\
+fn inv(x: int) -> int { 10 div x }
+let ys = for i in 5..=9223372036854775807 collect inv(i);
+";
+    let (err, plans) = compile_and_fault(range_overflow, Some(1 << 20));
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::IntegerOverflow));
+    assert_eq!(loc.backtrace.len(), 1);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("<entry>"));
+    assert!(loc.backtrace_text.is_none());
+
+    // 5. Tight memory budget + non-faulting helper -> TooLarge in `<entry>`, NOT in `inv`.
+    let too_large = "\
+fn inv(x: int) -> int { 10 div x }
+let ys = for i in 0..1048576 collect inv(1);
+";
+    let (err, plans) = compile_and_fault(too_large, Some(1 << 20));
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::TooLarge { .. }));
+    assert_eq!(loc.backtrace.len(), 1);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("<entry>"));
+    assert!(loc.backtrace_text.is_none());
+
+    // 6. Tight memory budget + early-lane helper fault -> first-fault DivByZero wins
+    //    over TooLarge AND preserves `inv` backtrace.
+    let fault_before_oom = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+let ys = for i in 0..1048576 collect inv(i);
+";
+    let (err, plans) = compile_and_fault(fault_before_oom, Some(1 << 20));
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    let frames: Vec<(Option<&str>, usize)> = loc
+        .backtrace
+        .iter()
+        .map(|f| (f.function.as_deref(), f.line))
+        .collect();
+    assert_eq!(frames, vec![(Some("inv"), 2), (Some("<entry>"), 4)]);
+
+    // 7. Helper overflow / invalid shift / direct bulk index-out-of-bounds.
+    let shift_helper = "\
+fn shl_bad(x: int) -> int {
+    1 << x
+}
+let ys = for i in 62..65 collect shl_bad(i);
+";
+    let (err, plans) = compile_and_fault(shift_helper, None);
+    assert!(plans >= 1);
+    let loc = err.downcast_ref::<vm::LocatedRtErr>().unwrap();
+    assert!(matches!(loc.kind, vm::RtErr::InvalidShift));
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("shl_bad"));
+    assert_eq!(loc.backtrace[0].line, 2);
+    assert_eq!(loc.backtrace[1].function.as_deref(), Some("<entry>"));
+    assert_eq!(loc.backtrace[1].line, 4);
+}
