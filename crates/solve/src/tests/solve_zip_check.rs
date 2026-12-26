@@ -193,3 +193,52 @@ fn mismatched_literal_list_zip_rejected_without_policy() {
     let msg = format!("{err:?}");
     assert!(msg.contains("ZipPolicy"), "{msg}");
 }
+
+#[test]
+fn compose_library_indices() {
+    let api = "
+        fn copy_ids(xs: [int]) -> [int] ensures result.len() == xs.len() { xs }
+        fn pair_ids(xs: [int]) -> int where xs.len() == 2 { xs[0] }
+    ";
+    solve_zip_src(&format!("{api} let _ = pair_ids(copy_ids([1, 2]));")).unwrap();
+    for stmt in ["let _ = pair_ids(copy_ids([1]));", "let bad: [int; 2] = copy_ids([1]);"] {
+        let err = solve_zip_src(&format!("{api} {stmt}")).unwrap_err();
+        assert!(format!("{err:?}").contains("indexed result"), "{err:?}");
+    }
+}
+
+#[test]
+fn result_index_composition_and_dynamic_fallback() {
+    let api = "
+        fn copy_ids(xs: [int]) -> [int] ensures result.len() == xs.len() { xs }
+        fn pack(a: int, b: int) -> [int] ensures result.len() == a * b { [1, 2, 3, 4] }
+        fn read(xs: [int], i: int) -> int where i >= 0 && i < xs.len() { xs[i] }
+    ";
+    for stmt in [
+        "let ids: [int; 4] = copy_ids(pack(2, 2));",
+        "fn dynamic(xs: [int]) -> int { read(copy_ids(xs), 99) }",
+        "let _ = read(copy_ids(pack(2, 2)), 3);",
+    ] {
+        solve_zip_src(&format!("{api} {stmt}")).unwrap();
+    }
+    for stmt in [
+        "let _ = read(copy_ids(pack(2, 2)), 4);",
+        "let ids: [int; 3] = copy_ids(pack(2, 2));",
+    ] {
+        let err = solve_zip_src(&format!("{api} {stmt}")).unwrap_err();
+        assert!(format!("{err:?}").contains("indexed result"), "{err:?}");
+    }
+}
+
+#[test]
+fn contextual_size_is_scoped_to_the_callers_guard() {
+    let api = "fn make(n: int) -> [int] ensures result.len() == n { [1, 2] }";
+    let bad = "fn guarded(n: int) where n == 2 { let xs: [int; 3] = make(n); }";
+    let err = solve_zip_src(&format!("{api} {bad}")).unwrap_err();
+    assert!(format!("{err:?}").contains("indexed result"), "{err:?}");
+    solve_zip_src(&format!("{api}
+        fn unguarded(n: int) {{ let xs: [int; 3] = make(n); }}
+        fn changed(n: int) -> [int] ensures result.len() == n {{ n = 2; [1, 2] }}
+        let ys: [int; 2] = changed(3);
+    ")).unwrap();
+}

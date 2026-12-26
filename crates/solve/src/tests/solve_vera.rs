@@ -251,3 +251,14 @@ fn inference_effect_rejected_by_pure_needs_and_const() {
     assert_eq!(dd.code, "E0306");
     assert_eq!(dd.spec_ref.as_deref(), Some("lina.fx.inference"));
 }
+
+#[test]
+fn contextual_closure_tail_checks_expected_result() {
+    let (_, errors, _) = solve_plain("
+        enum Direction { Left, Right }
+        let choose: (bool) -> Direction = |b| if b { Left } else { Right };
+        let scale: (int) -> float = |n| if n == 0 { 0 } else { 1 };
+        let plain = |n: int| n + 1;
+    ");
+    assert!(errors.is_empty(), "{errors:?}");
+}

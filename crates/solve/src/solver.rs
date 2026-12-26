@@ -545,7 +545,7 @@ pub struct Solver {
     /// cell)` pairs whose write-backs emit after the call returns.
     /// r[impl lina.inout.param]
     pub(crate) inout_writebacks: FxIndexMap<NodeId, Vec<(DecId, DecId)>>,
-    pub(crate) expected_closures: FxIndexMap<NodeId, Vec<FnParam>>,
+    pub(crate) expected_closures: FxIndexMap<NodeId, FnHeader>,
     vids: IdVec<Vid, ()>,
     subs: Subs,
     /// Normalized shipped-prefix node types, computed once at freeze time.
@@ -7099,7 +7099,7 @@ impl Solver {
                 if let Ty::Fn(header) = want {
                     self.expected_closures
                         .entry(expr.id())
-                        .or_insert(header.parameters);
+                        .or_insert(header);
                 }
             }
             _ => {}

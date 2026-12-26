@@ -124,3 +124,48 @@ export DSA_LOCK_DISKPRUNE=/usr/bin/false
 /Users/wow/orca/workspaces/dsa/lina-perf-664/tools/build-lock --try \
   cargo run -p lina-cli -- run examples/dependent/relational_schema.lina
 ```
+
+## Library-defined lengths and contextual checking
+
+The checker uses existing Lina contracts to pass size information between
+ordinary functions. The name of the library and the name of the function
+play no role. For example, a library can describe a size-preserving pass:
+
+```lina
+fn keep(xs: [int]) -> [int] ensures result.len() == xs.len() { xs }
+
+fn read(xs: [int], i: int) -> int where i >= 0 && i < xs.len() { xs[i] }
+
+let pair: [int; 2] = keep([10, 20]);
+let second = read(keep(pair), 1);
+```
+
+Changing the index to 2 makes the consumer precondition false. Changing
+the annotation on pair to three elements contradicts the producer's
+postcondition. Both errors point at the call. A postcondition describes
+successful returns. The VM still checks the producer, even if its caller
+expects precisely the promised length.
+
+The pass recognizes an outer array length equality in either order.
+It substitutes complete direct arguments, including known lengths of
+nested calls, and consults the dependent kernel for scoped integer facts.
+It deliberately leaves methods, omitted defaults and unresolved dimensions
+to existing checks. An unannotated growable variable does not gain a
+permanent size. A function can therefore still receive a size at runtime.
+This leaves general type families and first-class proofs as future work.
+
+A closure checked against a function type receives both the parameter
+types and the result slot. Explicit result annotations take precedence.
+Closures with no expected type still infer their result. For example:
+
+```lina
+enum Side { Left, Right }
+let choose: (bool) -> Side = |b| { if b { return Left; } Right };
+```
+
+Scalar and literal-member checking share the same integer widening step.
+An erased union injection prefers exact matches and then matches with no
+inference bindings. If competing branches would commit different binding
+sequences, the checker conservatively declines the injection. It never
+chooses a different inferred type just because two members were swapped.
+No user-defined implicit conversion search is enabled.

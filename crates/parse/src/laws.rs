@@ -1038,22 +1038,20 @@ pub fn expand_laws(user: &mut [Ast], shipped: &[Ast]) -> LawExpansion {
                     ),
                     _ if has_samples.contains(ty.as_str()) => (format!("{ty}::samples()"), false),
                     _ if g.generatable(ann, &mut vec![], false) => {
-                        if g.samples_done.insert(ty.clone()) {
-                            let draw = if arb.contains(ty.as_str()) {
-                                format!("{ty}::gen({DRAW_SIZE})")
-                            } else {
-                                g.gen_needed.push(ty.clone());
-                                format!("__arb_gen_{ty}_{here}({DRAW_SIZE})")
-                            };
-                            helpers.push_str(&format!(
-                                "fn __arb_samples_{ty}_{here}() -> [{ty}] {{
-                                    let __ss: [{ty}] = [];
-                                    for __i in {DRAWS} {{ __ss.push({draw}); }}
-                                    __ss
-                                }}\n"
-                            ));
-                        }
-                        (format!("__arb_samples_{ty}_{here}()"), true)
+                        // Composite annotations such as [int] are neither
+                        // declaration keys nor valid identifier suffixes.
+                        // Derive their draw structurally, as for nested fields.
+                        let draw = g.gen_expr(ann, &DRAW_SIZE.to_string());
+                        let id = g.fresh();
+                        let helper = format!("__arb_contract_samples_{here}_{id}");
+                        helpers.push_str(&format!(
+                            "fn {helper}() -> [{ty}] {{
+                                let __ss: [{ty}] = [];
+                                for __i in {DRAWS} {{ __ss.push({draw}); }}
+                                __ss
+                            }}\n"
+                        ));
+                        (format!("{helper}()"), true)
                     }
                     _ => {
                         all_ok = false;

@@ -3850,7 +3850,7 @@ fn solve_call(this: &Call, id: NodeId, location: Location, solver: &mut Solver) 
             {
                 solver
                     .expected_closures
-                    .insert(arg.value.id(), header.parameters);
+                    .insert(arg.value.id(), header);
             }
             let is_borrow = matches!(arg.value.kind(), ExprKind::Call(c) if c
                     .left
@@ -4050,22 +4050,22 @@ impl Solve for Closure {
         // a slot that states a fn type of another arity: say so in counts,
         // not as a mismatch of unresolved parameter types
         if let Some(e) = &expected
-            && e.len() != self.parameters.len()
+            && e.parameters.len() != self.parameters.len()
         {
             Err(crate::errors::ClosureArity {
                 src: solver.src(_location),
                 at: _location.into(),
                 got: self.parameters.len(),
-                want: e.len(),
+                want: e.parameters.len(),
             })?;
         }
-        let expected = expected.filter(|e| e.len() == self.parameters.len());
+        let expected = expected.filter(|e| e.parameters.len() == self.parameters.len());
 
         let mut parameters = vec![];
         for (i, binding) in self.parameters.iter().enumerate() {
             let mut param = solver.bind_parameter(binding)?;
             if let Some(expected) = &expected {
-                let mut want = expected[i].ty.clone();
+                let mut want = expected.parameters[i].ty.clone();
                 param
                     .ty
                     .fulfill_ty(&mut want, solver)
@@ -4092,7 +4092,12 @@ impl Solve for Closure {
         // the first return or the body's value settles the type.
         let expected_ty = match &self.return_type {
             Some(annotation) => Ty::from_annotation(annotation.clone(), solver)?,
-            None => Ty::Vid(solver.vid()),
+            None => match expected.map(|h| h.return_ty.normalized(solver)) {
+                // Contextual checking applies to early returns as well as the
+                // tail. Open and erased result slots still synthesize a type.
+                Some(Ty::Vid(_) | Ty::Anon(_) | Ty::Any) | None => Ty::Vid(solver.vid()),
+                Some(ty) => ty,
+            },
         };
         solver.fn_stack.push(FnRun {
             expected_ty: expected_ty.clone(),
@@ -6476,13 +6481,8 @@ impl Solve for Literal {
             solver.hint_constructor(v, want);
             let mut found = v.query(solver)?.normalized(solver);
             let mut want = want.clone().normalized(solver);
-            // an `int` entry in a `[float]` slot widens (r[impl lina.num.widen])
-            if (matches!(found, Ty::Int) && matches!(want, Ty::Float))
-                || solver.widened.contains(&v.id())
-            {
-                solver.widen_int(v)?;
-                found = Ty::Float;
-            }
+            // r[impl lina.num.widen]
+            found = solver.coerce_into(v, found, &want)?;
             Unification::unify(&mut found, &mut want, solver)
                 .and_then(|s| s.commit(solver))
                 .map_err(|e| e.into_type_mismatch(solver, v.location()))
@@ -7536,7 +7536,7 @@ impl Solve for parse::Absolve {
         {
             solver
                 .expected_closures
-                .insert(self.handler.id(), h.parameters.clone());
+                .insert(self.handler.id(), h.clone());
         }
         self.handler.fulfill_ty(handler_ty, solver)?;
         Ok(inner)

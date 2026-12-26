@@ -9,6 +9,26 @@ use shared::Located;
 
 use super::Solve;
 
+/// Select one representation change for a typed sink before structural
+/// unification. Optional injection is erased. Never search a union for a
+/// conversion or lift conversions through a mutable container.
+impl Solver {
+    pub(crate) fn coerce_into(&mut self, expr: &Expr, found: Ty, slot: &Ty) -> Result<Ty> {
+        if self.widened.contains(&expr.id()) {
+            return Ok(Ty::Float);
+        }
+        let base = match slot {
+            Ty::Option(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        if matches!((&found, base), (Ty::Int, Ty::Float)) {
+            self.widen_int(expr)?;
+            return Ok(Ty::Float);
+        }
+        Ok(found)
+    }
+}
+
 pub trait Query: Located {
     /// Enforces this item to fulfill the provided Ty, registering whatever subtitutions are
     /// discovered along the way.
@@ -24,23 +44,10 @@ pub trait Query: Located {
             solver.hint_constructor(expr, &ty);
         }
         let mut found = self.query(solver)?.normalized(solver);
-        if self.contract_expr().is_some_and(|e| solver.widened.contains(&e.id())) {
-            found = Ty::Float;
-        }
         let mut ty = ty.normalized(solver);
-        // an `int` filling a `float` slot widens to it: one rule for every typed sink
-        // (annotation, field, element, argument, return). A float never narrows.
         // r[impl lina.num.widen]
-        if let Some(expr) = self.contract_expr()
-            && matches!(found, Ty::Int)
-            && match &ty {
-                Ty::Float => true,
-                Ty::Option(inner) => matches!(**inner, Ty::Float),
-                _ => false,
-            }
-        {
-            solver.widen_int(expr)?;
-            found = Ty::Float;
+        if let Some(expr) = self.contract_expr() {
+            found = solver.coerce_into(expr, found, &ty)?;
         }
         Unification::unify(&mut found, &mut ty, solver)
             .and_then(|v| v.commit(solver))

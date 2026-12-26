@@ -17,6 +17,7 @@
 //! continue to require runtime validation; static evidence is never fabricated.
 
 pub mod core;
+mod indexed;
 pub mod dsu;
 pub(crate) mod rel;
 pub(crate) mod shape;
@@ -92,6 +93,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         nodes: FxHashMap::default(),
         sql_tables: SqlTableState::default(),
         fn_params: FxHashMap::default(),
+        result_lengths: FxHashMap::default(),
         std_tensor_decs,
         std_zc_decs,
         fn_outer_muts: FxHashMap::default(),
@@ -124,6 +126,7 @@ struct DependPass<'a> {
     sql_tables: SqlTableState,
     /// Declared parameter names per function dec, for positional `where` matching.
     fn_params: FxHashMap<DecId, Vec<String>>,
+    result_lengths: FxHashMap<parse::NodeId, usize>,
     /// Exact resolved `DecId -> canonical name` table for `std::tensor::*` free functions.
     std_tensor_decs: FxHashMap<DecId, String>,
     /// Exact resolved `DecId -> canonical name` table for `std::zc::*` free functions.
@@ -560,7 +563,11 @@ impl<'a> DependPass<'a> {
                 push_unique(root_dec);
             }
         }
-        if self.solver.self_place_mints.contains_key(&call_expr.id())
+        // Native collection mutators also change indices observed by ensures.
+        let mutates_receiver = self.callee_dec(call)
+            .and_then(|d| self.solver.dec_to_native.get(&d))
+            .is_some_and(|native| native.mutates_recv);
+        if (self.solver.self_place_mints.contains_key(&call_expr.id()) || mutates_receiver)
             && let ExprKind::Access(Access::Dot { left: recv, .. }) = call.left.kind()
             && let Some(dec) = self.root_dec_of_place(recv)
         {
@@ -1268,6 +1275,9 @@ impl<'a> DependPass<'a> {
             }
         };
 
+        if let ExprKind::Call(call) = expr.kind() {
+            self.check_indexed_call(expr, call)?;
+        }
         if let Some(ref t) = out {
             self.nodes.insert(expr.id(), t.clone());
         }

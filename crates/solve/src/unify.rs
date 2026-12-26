@@ -75,12 +75,38 @@ impl Unification {
         };
         let mut out = Substitution::None;
         for found in found_members {
-            let member = expected.iter().find_map(|e| {
-                let mut f = found.clone();
-                let mut e = e.clone();
-                Self::unify_mode(&mut f, &mut e, solver, Mode::Inject).ok()
-            })?;
-            out = out.combo(member);
+            // An erased injection must not infer different types when a
+            // union is reordered. Prefer a proof requiring no bindings. If
+            // all paths constrain inference, require agreement before commit.
+            if expected.contains(&found) {
+                continue;
+            }
+            let mut winner = None;
+            let mut ambiguous = false;
+            for target in expected {
+                let Ok(proof) = Self::unify_mode(
+                    &mut found.clone(), &mut target.clone(), solver, Mode::Inject,
+                ) else { continue };
+                let bindings = match proof {
+                    Substitution::None => vec![],
+                    Substitution::Single(v, ty) => vec![(v, ty)],
+                    Substitution::Multi(bs) => bs,
+                };
+                if bindings.is_empty() {
+                    winner = Some(bindings);
+                    ambiguous = false;
+                    break;
+                }
+                if let Some(previous) = &winner {
+                    ambiguous |= previous != &bindings;
+                } else {
+                    winner = Some(bindings);
+                }
+            }
+            if ambiguous {
+                return None;
+            }
+            out = out.combo(Substitution::Multi(winner?));
         }
         Some(out)
     }
@@ -480,5 +506,24 @@ impl UnificationError {
             found,
         }
         .into()
+    }
+}
+
+#[cfg(test)]
+mod coherence_tests {
+    use super::*;
+
+    #[test]
+    fn exact_injection_wins_in_both_orders_and_ambiguous_constraints_fail() {
+        let mut s = Solver::new();
+        let a = s.vid();
+        let b = s.vid();
+        for members in [[Ty::Int, Ty::Vid(a)], [Ty::Vid(a), Ty::Int]] {
+            Unification::union_fits(&Ty::Int, &members, &s).unwrap().commit(&mut s).unwrap();
+            assert!(s.sub(a).is_none());
+        }
+        for members in [[Ty::Vid(a), Ty::Vid(b)], [Ty::Vid(b), Ty::Vid(a)]] {
+            assert!(Unification::union_fits(&Ty::Int, &members, &s).is_none());
+        }
     }
 }

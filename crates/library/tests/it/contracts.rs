@@ -272,3 +272,41 @@ fn twice(x: int) -> int ensures result >= x {
     );
     assert!(msg.contains("got -2"), "{msg}");
 }
+
+test_run!(
+    dependent_library_output,
+    "fn keep(xs: [int]) -> [int] ensures result.len() == xs.len() { xs }
+     fn read(xs: [int], i: int) -> int where i >= 0 && i < xs.len() { xs[i] }
+     let pair: [int; 2] = keep([10, 20]);",
+    "read(keep(pair), 1)" => "20"
+);
+
+#[test]
+fn dependent_result_still_checked_at_runtime() {
+    let src = "fn incorrect(xs: [int]) -> [int] ensures result.len() == xs.len() { [] }
+               let pair: [int; 2] = incorrect([10, 20]);";
+    let Err(err) = vm::Vm::execute(src, library::std) else {
+        panic!("a false length guarantee must trap");
+    };
+    let fault = err.0.downcast_ref::<vm::LocatedRtErr>().expect("runtime postcondition");
+    assert_eq!(fault.spec_ref(), Some("lina.contract.ensures"));
+}
+
+test_run!(
+    contextual_closure_return,
+    "enum Side { Left, Right }
+     let choose: (bool) -> Side = |b| { if b { return Left; } Right };
+     let widen: (int) -> float = |x| x;",
+    "choose(true) == Side::Left" => "true",
+    "widen(7) == 7.0" => "true"
+);
+
+test_run!(
+    exit_length_may_differ_from_entry,
+    "fn grow(xs: [int]) -> [int] ensures result.len() == xs.len() {
+        xs.push(9);
+        xs
+     }
+     let pair: [int; 2] = grow([1]);",
+    "pair[1]" => "9"
+);
