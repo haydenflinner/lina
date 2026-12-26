@@ -14,7 +14,17 @@ test_fail!(
      print(b);",
     "let a = -9223372036854775807;
      let b = (a - 1) * -1;
-     print(b);"
+     print(b);",
+    "const X = int::MAX + 1; print(X);",
+    "const X = int::MIN - 1; print(X);",
+    "const X = -int::MIN; print(X);",
+    "const X = +int::MIN; print(X);",
+    "const X = int::MIN ~/ -1; print(X);",
+    "const X = int::MIN mod -1; print(X);",
+    "print(-int::MIN);",
+    "print(+int::MIN);",
+    "print(int::MIN ~/ -1);",
+    "print(int::MIN mod -1);"
 );
 
 // r[verify lina.int.checked]

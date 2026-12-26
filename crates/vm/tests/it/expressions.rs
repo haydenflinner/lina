@@ -704,3 +704,137 @@ fn const_and_runtime_logical_errors_and_invalid_shift_label() {
     let (msg, _) = run_err("let x = ((1 ~/ 0) == 0) && ((1 << 64) == 0);");
     assert!(msg.contains("divided by zero"), "got `{msg}`");
 }
+
+test_vm!(
+    const_and_runtime_int_boundaries_and_dead_branches,
+    "const C_MAX = 9223372036854775807;
+     const C_MIN = -9223372036854775807 - 1;
+     const C_NEG_MAX = -C_MAX;
+     const C_POS_NEG_MAX = +(-C_MAX);
+     const C_MIN_DIV1 = C_MIN ~/ 1;
+     const C_MIN_MOD1 = C_MIN mod 1;
+     const C_CMP_MAX = C_MAX > (C_MAX - 1);
+     const C_CMP_MIN = C_MIN < (C_MIN + 1);
+     const C_DEAD_ADD = if false { 9223372036854775807 + 1 } else { 7 };
+     const C_DEAD_NEG = if true { 7 } else { -C_MIN };
+     const C_DEAD_POS = if true { 7 } else { +C_MIN };
+     const C_DEAD_DIV = if false { C_MIN ~/ -1 } else { 7 };
+     const C_DEAD_MOD = if false { C_MIN mod -1 } else { 7 };
+     const C_DEAD_AND = false && ((C_MAX + 1) == 0);
+     const C_DEAD_OR = true || ((C_MIN mod -1) == 0);
+     fn pick(cond: bool, x: int) -> int { if cond { x + 1 } else { 7 } }
+     const C_DEAD_FN = pick(false, C_MAX);
+     fn pos_only(x: int) -> int where x > 0 { x }
+     fn branch_over(live: bool) -> int { if live { 9223372036854775807 + 1 } else { 10 } }
+     fn branch_neg_min(live: bool) -> int { if live { -(-9223372036854775807 - 1) } else { 11 } }
+     struct DefOver { x: int = 9223372036854775807 + 1 }
+     const C_DEF_OVERRIDE = DefOver { x = 9 };
+     let rt_max = 9223372036854775807;
+     let rt_min = -9223372036854775807 - 1;",
+    "C_MAX == rt_max && C_MIN == rt_min" => Bool(true),
+    "C_NEG_MAX == -rt_max && C_POS_NEG_MAX == +(-rt_max) && C_POS_NEG_MAX == C_MAX" => Bool(true),
+    "C_MIN_DIV1 == (rt_min ~/ 1) && C_MIN_MOD1 == (rt_min mod 1) && C_MIN_MOD1 == 0" => Bool(true),
+    "C_CMP_MAX && C_CMP_MIN && (rt_max > (rt_max - 1)) && (rt_min < (rt_min + 1))" => Bool(true),
+    "C_DEAD_ADD == 7 && C_DEAD_NEG == 7 && C_DEAD_POS == 7 && C_DEAD_DIV == 7 && C_DEAD_MOD == 7" => Bool(true),
+    "!C_DEAD_AND && C_DEAD_OR && C_DEAD_FN == 7" => Bool(true),
+    "branch_over(false) == 10 && branch_neg_min(false) == 11" => Bool(true),
+    "C_DEF_OVERRIDE.x == 9 && (if false { DefOver {}.x } else { 9 }) == 9" => Bool(true),
+    "if false { 9223372036854775807 + 1 } else { 42 }" => Int(42),
+    "if false { -rt_min } else { 42 }" => Int(42),
+    "if false { rt_min ~/ -1 } else { 42 }" => Int(42),
+    "if false { rt_min mod -1 } else { 42 }" => Int(42),
+    "if false { pos_only(9223372036854775807 + 1) } else { 42 }" => Int(42),
+    "false && ((9223372036854775807 + 1) == 0)" => Bool(false),
+    "true || ((rt_min mod -1) == 0)" => Bool(true),
+);
+
+#[test]
+fn const_and_runtime_int_overflow_parity_and_fault_order() {
+    use vm::Vm;
+    let check_err = |src: &str, needle: &str| {
+        let err = match Vm::execute(src, |_| {}) {
+            Ok(_) => panic!("expected failure for `{src}`"),
+            Err(err) => err,
+        };
+        let msg = err.0.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+
+    // Required const overflows fail at compile time with ConstOverflow.
+    for src in [
+        "const X = 9223372036854775807 + 1; let y = X;",
+        "const X = (-9223372036854775807 - 1) - 1; let y = X;",
+        "const X = 9223372036854775807 * 2; let y = X;",
+        "const X = (-9223372036854775807 - 1) * -1; let y = X;",
+        "const X = -(-9223372036854775807 - 1); let y = X;",
+        "const X = +(-9223372036854775807 - 1); let y = X;",
+        "const X = (-9223372036854775807 - 1) ~/ -1; let y = X;",
+        "const X = (-9223372036854775807 - 1) mod -1; let y = X;",
+        "fn add1(x: int) -> int { x + 1 } const X = add1(9223372036854775807); let y = X;",
+        "struct S { x: int } const S0 = S(9223372036854775807 + 1); let y = S0;",
+        "const (A, B) = (9223372036854775807 + 1, 2); let y = A;",
+        "fn f(x: int = 9223372036854775807 + 1) -> int { x } let y = f(1);",
+    ] {
+        check_err(src, "integer arithmetic overflows");
+    }
+
+    // Runtime literal and dynamic overflows fail cleanly with RtErr::IntegerOverflow (no panic).
+    for src in [
+        "let x = 9223372036854775807 + 1;",
+        "let x = (-9223372036854775807 - 1) - 1;",
+        "let x = 9223372036854775807 * 2;",
+        "let x = (-9223372036854775807 - 1) * -1;",
+        "let x = -(-9223372036854775807 - 1);",
+        "let x = +(-9223372036854775807 - 1);",
+        "let x = (-9223372036854775807 - 1) ~/ -1;",
+        "let x = (-9223372036854775807 - 1) mod -1;",
+        "const NEG1 = -1; let m = -9223372036854775807 - 1; let x = m mod NEG1;",
+        "let m = -9223372036854775807 - 1; let n = -1; let x = m mod n;",
+        "fn f(a: int, b: int) -> int { a + b } let x = f(9223372036854775807, 1);",
+        "fn f(a: int) -> int { -a } let x = f(-9223372036854775807 - 1);",
+        "fn f(a: int) -> int { +a } let x = f(-9223372036854775807 - 1);",
+        "fn f(a: int, b: int) -> int { a ~/ b } let x = f(-9223372036854775807 - 1, -1);",
+        "fn f(a: int, b: int) -> int { a mod b } let x = f(-9223372036854775807 - 1, -1);",
+        "fn branch_over(live: bool) -> int { if live { 9223372036854775807 + 1 } else { 10 } } let x = branch_over(true);",
+        "struct DefOver { x: int = 9223372036854775807 + 1 } let s = DefOver {};",
+    ] {
+        check_err(src, "integer arithmetic overflowed");
+    }
+
+    // Left-to-right fault order parity across const and runtime.
+    check_err(
+        "const X = (9223372036854775807 + 1) + (1 ~/ 0); let y = X;",
+        "integer arithmetic overflows",
+    );
+    check_err(
+        "const X = (1 ~/ 0) + (9223372036854775807 + 1); let y = X;",
+        "attempted to divide by zero",
+    );
+    check_err(
+        "const X = (9223372036854775807 + 1) + (1 << 64); let y = X;",
+        "integer arithmetic overflows",
+    );
+    check_err(
+        "const X = (1 << 64) + (9223372036854775807 + 1); let y = X;",
+        "attempted to shift by an invalid integer",
+    );
+    check_err(
+        "let x = (9223372036854775807 + 1) + (1 ~/ 0);",
+        "integer arithmetic overflowed",
+    );
+    check_err(
+        "let x = (1 ~/ 0) + (9223372036854775807 + 1);",
+        "divided by zero",
+    );
+    check_err(
+        "let x = (9223372036854775807 + 1) + (1 << 64);",
+        "integer arithmetic overflowed",
+    );
+    check_err(
+        "let x = (1 << 64) + (9223372036854775807 + 1);",
+        "shift amount out of range",
+    );
+}

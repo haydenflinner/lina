@@ -7160,34 +7160,28 @@ impl Solver {
             match e.kind() {
                 // a rewritten call folds through what it means
                 ExprKind::Call(_) if self.rewrites.contains_key(&e.id()) => {
-                    match self.reduce_const_in(e, env) {
-                        Ok(lit) => lit,
-                        Err(err) => {
-                            let mut slot = env.err.borrow_mut();
-                            if slot.is_none() {
-                                *slot = Some(err);
-                            }
-                            None
-                        }
-                    }
+                    self.reduce_const_nested(e, env)
                 }
                 ExprKind::Call(_) => self
                     .const_ctor_literal(e, env)
-                    .or_else(|| self.const_struct_call(e, env))
-                    .or_else(|| self.fold_mimas_call(e, env)),
+                    .or_else(|| {
+                        if env.err.borrow().is_some() {
+                            None
+                        } else {
+                            self.const_struct_call(e, env)
+                        }
+                    })
+                    .or_else(|| {
+                        if env.err.borrow().is_some() {
+                            None
+                        } else {
+                            self.fold_mimas_call(e, env)
+                        }
+                    }),
                 // the stock walker has no Block/If/Access arm — they decline to
                 // resolve and land here, where the env-aware walk folds them
                 ExprKind::Block(_) | ExprKind::If(_) | ExprKind::Access(_) => {
-                    match self.reduce_const_in(e, env) {
-                        Ok(lit) => lit,
-                        Err(err) => {
-                            let mut slot = env.err.borrow_mut();
-                            if slot.is_none() {
-                                *slot = Some(err);
-                            }
-                            None
-                        }
-                    }
+                    self.reduce_const_nested(e, env)
                 }
                 _ => None,
             }
@@ -7267,6 +7261,23 @@ impl Solver {
         }
     }
 
+    /// Reduces a nested const sub-expression from inside `reduce`'s leaf
+    /// callback, stashing the first `ReduceError` in `env.err` so the outer
+    /// `reduce_const_in` surfaces the real diagnostic instead of turning it
+    /// into `None` (`UnresolvedConst`).
+    fn reduce_const_nested(&self, expr: &Expr, env: &ConstEnv) -> Option<Literal> {
+        match self.reduce_const_in(expr, env) {
+            Ok(lit) => lit,
+            Err(err) => {
+                let mut slot = env.err.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(err);
+                }
+                None
+            }
+        }
+    }
+
     /// `f(args…)` / `recv.f(args…)` where `f` is a recorded Mimas fn: bind the
     /// params to the reduced args (defaults filling the tail) and fold the
     /// body. Anything non-const, a wrong arity, or a cycle declines to `None`
@@ -7291,7 +7302,7 @@ impl Solver {
         };
         let offset = match recv {
             Some(recv_expr) => {
-                let lit = self.reduce_const_in(recv_expr, env).ok()??;
+                let lit = self.reduce_const_nested(recv_expr, env)?;
                 inner.lits.insert(item.params[0], lit);
                 1
             }
@@ -7311,13 +7322,13 @@ impl Solver {
                     if arg.name.is_some() {
                         return None;
                     }
-                    self.reduce_const_in(&arg.value, env).ok()??
+                    self.reduce_const_nested(&arg.value, env)?
                 }
                 None => defaults.get(offset + i)?.clone()?,
             };
             inner.lits.insert(param, lit);
         }
-        self.reduce_const_in(&item.body, &inner).ok()?
+        self.reduce_const_nested(&item.body, &inner)
     }
 
     /// The recorded Mimas fn a call invokes, plus its receiver expr for a
@@ -7835,14 +7846,15 @@ impl Solver {
         if call.arguments.len() != arity || call.arguments.iter().any(|a| a.name.is_some()) {
             return None;
         }
+        let mut args = Vec::with_capacity(call.arguments.len());
+        for arg in &call.arguments {
+            args.push(self.reduce_const_nested(&arg.value, env)?);
+        }
         let mut fields = Vec::with_capacity(field_args.len());
         for (key, index) in field_args {
-            let lit = self
-                .reduce_const_in(&call.arguments[index as usize].value, env)
-                .ok()??;
             fields.push((
                 parse::FieldKey::Ident(Ident::synthetic(key)),
-                lit.into_expr(),
+                args[index as usize].clone().into_expr(),
             ));
         }
         Some(Literal::Struct(parse::StructLiteral {
@@ -7863,7 +7875,7 @@ impl Solver {
         let names = self.ctor_names.get(&expr.id())?;
         let mut fields = Vec::with_capacity(names.len());
         for (arg, name) in call.arguments.iter().zip(names) {
-            let lit = self.reduce_const_in(&arg.value, env).ok()??;
+            let lit = self.reduce_const_nested(&arg.value, env)?;
             let value = match lit {
                 // typed by its slot: keep the node the checker typed
                 l @ (Literal::Record(_) | Literal::Tuple(_)) => {

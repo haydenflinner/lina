@@ -519,11 +519,12 @@ test_fail!(
 );
 test_fail!(giant_hex_let, "let a = 0xffffffffffffffffff;");
 test_fail!(tuple_ident_index, "let a = (0, 1); let b = a.foo;");
-test_success!(
+// Matches runtime `BinOp::eval_int` / `lina.int.checked`: const int overflow is a compile error, not wrapped.
+test_fail!(
     add_overflow,
     "const ADD_OVER: int = 9223372036854775807 + 1;"
 );
-test_success!(
+test_fail!(
     mul_overflow,
     "const MUL_OVER: int = 9223372036854775807 * 2;"
 );
@@ -948,5 +949,111 @@ fn const_logical_evaluated_errors_and_left_to_right_diagnostics() {
     check_err(
         "fn g(x: bool) -> bool where x && ((1 << 64) == 0) { x } let r = g(false);",
         "`where` clause cannot hold",
+    );
+}
+
+// Const integer overflow parity (`lina.int.checked`): required const paths fail with
+// `ConstOverflow` while boundaries, dead branches, and optional folding remain accepted.
+test_success!(
+    const_overflow_boundaries_dead_branches_and_optional_folding,
+    "const MAX: int = 9223372036854775807;
+     const MIN: int = -9223372036854775807 - 1;
+     const MAX0: int = MAX + 0;
+     const MIN0: int = MIN - 0;
+     const MIN_P1: int = MIN + 1;
+     const NEG_MAX: int = -MAX;
+     const POS_NEG_MAX: int = +(-MAX);
+     const MIN_DIV1: int = MIN ~/ 1;
+     const MIN_MOD1: int = MIN mod 1;
+     const CMP_MAX: bool = MAX > (MAX - 1);
+     const CMP_MIN: bool = MIN < (MIN + 1);
+     const DEAD_ADD: int = if false { 9223372036854775807 + 1 } else { 7 };
+     const DEAD_NEG: int = if true { 7 } else { -MIN };
+     const DEAD_POS: int = if true { 7 } else { +MIN };
+     const DEAD_DIV: int = if false { MIN ~/ -1 } else { 7 };
+     const DEAD_MOD: int = if false { MIN mod -1 } else { 7 };
+     const DEAD_AND: bool = false && ((MAX + 1) == 0);
+     const DEAD_OR: bool = true || ((-MIN) == 0);
+     fn pick(c: bool, k: int) -> int { if c { k + 1 } else { 7 } }
+     const DEAD_FN: int = pick(false, MAX);
+     const OK_FN: int = pick(true, 6);
+     let rt_live = 9223372036854775807 + 1;
+     let rt_dead = if false { 9223372036854775807 + 1 } else { 0 };
+     let rt_dead_neg = if false { -MIN } else { 0 };
+     fn ensures_no_wrap() -> int ensures result > 0 { 9223372036854775807 + 1 }
+     fn pos_only(x: int) -> int where x > 0 { x }
+     let rt_dead_where = if false { pos_only(9223372036854775807 + 1) } else { 42 };
+     fn eq_over(x: int) -> int where x == (9223372036854775807 + 1) { x }
+     fn call_eq_over_dyn(n: int) -> int { eq_over(n) }
+     struct DefOver { x: int = 9223372036854775807 + 1 }
+     const DEF_OVERRIDE: DefOver = DefOver { x = 5 };
+     let rt_dead_def = if false { DefOver {} } else { DefOver { x = 1 } };"
+);
+
+#[test]
+fn const_overflow_diagnostics_and_fault_order() {
+    use super::solve_test_utils::*;
+    let check_err = |src: &str, needle: &str| {
+        let _t = TestResetter;
+        let err = TEST_SESSION
+            .with(|s| s.borrow_mut().run(src, "test"))
+            .expect_err(&format!("expected `{src}` to fail"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+
+    for src in [
+        "const X: int = 9223372036854775807 + 1;",
+        "const X: int = (-9223372036854775807 - 1) - 1;",
+        "const X: int = 9223372036854775807 - -1;",
+        "const X: int = 9223372036854775807 * 2;",
+        "const X: int = (-9223372036854775807 - 1) * -1;",
+        "const X: int = -(-9223372036854775807 - 1);",
+        "const X: int = +(-9223372036854775807 - 1);",
+        "const X: int = (-9223372036854775807 - 1) ~/ -1;",
+        "const X: int = (-9223372036854775807 - 1) mod -1;",
+        "const A: int = 9223372036854775807; const B: int = A + 1;",
+        "const MIN: int = -9223372036854775807 - 1; const NEG: int = -MIN;",
+        "const MIN: int = -9223372036854775807 - 1; const POS: int = +MIN;",
+        "const XS: [int] = [9223372036854775807 + 1];",
+        "const T: (int, int) = (9223372036854775807 * 2, 0);",
+        "struct S { x: int } const S0: S = S { x = 9223372036854775807 + 1 };",
+        "struct S { x: int } const S0: S = S(9223372036854775807 + 1);",
+        "const (A, B) = (9223372036854775807 + 1, 2);",
+        "const D: {int} = { a: 9223372036854775807 + 1 };",
+        "struct S {} impl S { const BAD: int = 9223372036854775807 + 1; }",
+        "fn f() -> int { const BAD: int = 9223372036854775807 + 1; BAD }",
+        "const ARR = [1, 2]; const X = ARR[9223372036854775807 + 1];",
+        "const ARR = [9223372036854775807, 1]; const X = ARR[0] + ARR[1];",
+        "const X: int = if true { 9223372036854775807 + 1 } else { 7 };",
+        "const X: int = if false { 7 } else { -(-9223372036854775807 - 1) };",
+        "const X: bool = true && ((9223372036854775807 + 1) == 0);",
+        "const X: bool = false || ((-(-9223372036854775807 - 1)) == 0);",
+        "fn f(x: int = 9223372036854775807 + 1) -> int { x }",
+        "fn add1(x: int) -> int { x + 1 } const X: int = add1(9223372036854775807);",
+        "fn neg1(x: int) -> int { -x } const X: int = neg1(-9223372036854775807 - 1);",
+        "fn f(x: int) -> int where x + 1 > 0 { x } let y = f(9223372036854775807);",
+        "const X = (9223372036854775807 + 1) + (1 ~/ 0);",
+        "const X = (9223372036854775807 + 1) + (1 << 64);",
+        "const X = ({ let a = 9223372036854775807 + 1; a }) + (1 ~/ 0);",
+        "fn add1(x: int) -> int { x + 1 } const X = add1(9223372036854775807) + (1 ~/ 0);",
+        "struct S { x: int, y: int } const S0 = S(9223372036854775807 + 1, 1 ~/ 0);",
+    ] {
+        check_err(src, "integer arithmetic overflows");
+    }
+
+    for src in [
+        "const X = (1 ~/ 0) + (9223372036854775807 + 1);",
+        "struct S { x: int, y: int } const S0 = S(1 ~/ 0, 9223372036854775807 + 1);",
+    ] {
+        check_err(src, "attempted to divide by zero");
+    }
+
+    check_err(
+        "const X = (1 << 64) + (9223372036854775807 + 1);",
+        "attempted to shift by an invalid integer",
     );
 }
