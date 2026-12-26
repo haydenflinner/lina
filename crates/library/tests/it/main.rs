@@ -33,6 +33,7 @@ mod derived_writes;
 mod dict;
 mod display;
 mod doc_examples;
+mod dsu;
 mod effects;
 mod ecs;
 mod ergo_finish;

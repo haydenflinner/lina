@@ -254,6 +254,33 @@ print(total);
 }
 
 #[test]
+fn lazy_matches_eager_dsu() {
+    let src = r#"
+use std::dsu;
+let s = dsu::new(6)!;
+print(dsu::union(s, 3, 1)!);
+print(dsu::union(s, 1, 3)!);
+print(dsu::union(s, 1, 5)!);
+print(dsu::find(s, 5)!);
+print(dsu::connected(s, 3, 5)!);
+print(dsu::size(s, 5)!);
+print(dsu::count(s));
+
+let r = dsu::rollback_new(4)!;
+let cp = dsu::checkpoint(r);
+print(dsu::rollback_union(r, 2, 0)!);
+print(dsu::rollback_count(r));
+dsu::rollback(r, cp)!;
+print(dsu::rollback_count(r));
+"#;
+    assert_lazy_eager_ok(
+        "std_dsu",
+        &[("dsu_use.lina", src)],
+        "true\nfalse\ntrue\n1\ntrue\n3\n4\ntrue\n3\n4\n",
+    );
+}
+
+#[test]
 fn lazy_skips_unused_bodies_and_emits_no_empty_stubs() {
     let (_, lib) = std_lib();
     let eager = solve::Prepared::new_eager(&lib).expect("eager prepare");

@@ -1,0 +1,112 @@
+// Disjoint set union-find (`std::dsu`):
+// 1. E-graph congruence closure on a one-generator monoid <f | f^a = id = f^b>
+//    using ordinary `Dsu` (union by size + path halving).
+// 2. Speculative territory-bridge evaluation (inspired by Meridian connectivity)
+//    using `RollbackDsu` with nested checkpoints and reusable branching.
+
+use std::dsu;
+
+// ── 1. E-graph congruence closure on <f | f^a = id = f^b> ────────────
+//
+// Two cycles glued at basepoint 0:
+//   loop A: 0 -> 1 -> ... -> (a - 1) -> 0
+//   loop B: 0 -> a -> ... -> (a + b - 2) -> 0
+// Repeatedly merge two sources whose targets already match (or two targets
+// whose sources match) until fixpoint. The surviving equivalence classes
+// always equal gcd(a, b).
+
+fn monoid_edges(a: int, b: int) -> [(int, int)] {
+    let es: [(int, int)] = []
+    for i in 0 .. a {
+        es.push((i, (i + 1) mod a))
+    }
+    let off = a - 1
+    for j in 0 .. b {
+        let u = if j == 0 { 0 } else { off + j }
+        let v = if j + 1 == b { 0 } else { off + j + 1 }
+        es.push((u, v))
+    }
+    es
+}
+
+fn congruence_classes(a: int, b: int) -> int! {
+    let n = a + b - 1
+    let es = monoid_edges(a, b)
+    let sets = dsu::new(n)?
+    let moved = true
+    while moved {
+        moved = false
+        for i in 0 .. es.len() {
+            let j = i + 1
+            while j < es.len() {
+                let e1 = es[i]
+                let e2 = es[j]
+                if dsu::connected(sets, e1.1, e2.1)? && !dsu::connected(sets, e1.0, e2.0)? {
+                    let _ = dsu::union(sets, e1.0, e2.0)?
+                    moved = true
+                } else if dsu::connected(sets, e1.0, e2.0)? && !dsu::connected(sets, e1.1, e2.1)? {
+                    let _ = dsu::union(sets, e1.1, e2.1)?
+                    moved = true
+                }
+                j += 1
+            }
+        }
+    }
+    dsu::count(sets)
+}
+
+let c35 = congruence_classes(3, 5)!
+let c46 = congruence_classes(4, 6)!
+let c69 = congruence_classes(6, 9)!
+print(f"monoid <f | f^3 = id = f^5>: {c35} class(es)")
+print(f"monoid <f | f^4 = id = f^6>: {c46} class(es)")
+print(f"monoid <f | f^6 = id = f^9>: {c69} class(es)")
+
+// ── 2. Speculative territory bridges with RollbackDsu ────────────────
+//
+// Six line segments form three initial clusters: {0, 1}, {2, 3}, {4, 5}.
+// Evaluate two competing candidate bridge moves from the same checkpoint
+// without copying the union-find arrays.
+
+let board = dsu::rollback_new(6)!
+let _ = dsu::rollback_union(board, 0, 1)!
+let _ = dsu::rollback_union(board, 2, 3)!
+let _ = dsu::rollback_union(board, 4, 5)!
+
+let base = dsu::checkpoint(board)
+
+// Candidate A: link {0, 1} to {2, 3}, then speculatively add {4, 5}
+let _ = dsu::rollback_union(board, 1, 2)!
+let mid = dsu::checkpoint(board)
+let _ = dsu::rollback_union(board, 3, 4)!
+let full_span = dsu::rollback_connected(board, 0, 5)!
+let full_size = dsu::rollback_size(board, 0)!
+
+// Unwind just the inner speculation back to `mid`
+dsu::rollback(board, mid)!
+let after_mid = dsu::rollback_count(board)
+
+// Unwind back to `base` (invalidating `mid`, keeping `base` reusable)
+dsu::rollback(board, base)!
+
+// Candidate B: from the same `base` checkpoint, bridge {0, 1} to {4, 5} instead
+let _ = dsu::rollback_union(board, 1, 4)!
+let branch_b_conn = dsu::rollback_connected(board, 0, 5)! && !dsu::rollback_connected(board, 0, 2)!
+let branch_b_size = dsu::rollback_size(board, 0)!
+
+// Restore the committed board state
+dsu::rollback(board, base)!
+
+print(f"speculative full span: connected={full_span}, size={full_size}, after_mid_count={after_mid}")
+print(f"branch B: connected_0_5={branch_b_conn}, size={branch_b_size}, restored_count={dsu::rollback_count(board)}")
+
+check c35 == 1
+check c46 == 2
+check c69 == 3
+check full_span
+check full_size == 6
+check after_mid == 2
+check branch_b_conn
+check branch_b_size == 4
+check dsu::rollback_count(board) == 3
+check dsu::history_len(board) == 3

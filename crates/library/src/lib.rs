@@ -155,6 +155,8 @@ pub const SQLITE_SRC: &str = include_str!("sqlite.lina");
 pub const AUTODIFF_SRC: &str = include_str!("autodiff.lina");
 /// APL / Vector Pascal array helpers (`ι`, `iota`, `scan`, `reduce`).
 pub const ARRAY_OPS_SRC: &str = include_str!("array_ops.lina");
+/// Disjoint set union-find (`std::dsu`: ordinary `Dsu` and `RollbackDsu`).
+pub const DSU_SRC: &str = include_str!("dsu.lina");
 pub const UI_SRC: &str = include_str!("ui.lina");
 
 /// `Arbitrary`, the pact a law's expansion uses to draw and shrink sample
@@ -331,6 +333,7 @@ fn install_noting<'gc>(
     api.library.add_stdlib_source("<std::incremental>", INCREMENTAL_SRC);
     api.library.add_stdlib_source("<std::autodiff>", AUTODIFF_SRC);
     api.library.add_stdlib_source("<std::array_ops>", ARRAY_OPS_SRC);
+    api.library.add_stdlib_source("<std::dsu>", DSU_SRC);
     api.library.add_stdlib_source("<ui>", UI_SRC);
     if ecs {
         api.library.add_stdlib_source("<std::ecs>", include_str!("ecs.lina"));

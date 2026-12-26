@@ -83,10 +83,23 @@ fn stdlib_image_encodes_and_decodes_and_matches_canonical() {
     tampered_shipped[0].1.push(' ');
     assert!(stdlib_image::decode_prepared(&bytes, &lib, tampered_shipped, build_fp, feat_mask).is_err());
 
-    // Solve parity: print(1) and day02-like code
+    // Solve parity: print(1), arith, std::dsu, and type error
     for (label, src) in [
         ("print1", r#"print(1)"#),
         ("arith", r#"fn f(x: int) -> int { x * 2 + 1 } let y = f(20); print(y);"#),
+        (
+            "std_dsu",
+            r#"
+            use std::dsu;
+            let s = dsu::new(4)!;
+            let _ = dsu::union(s, 0, 2)!;
+            let r = dsu::rollback_new(4)!;
+            let cp = dsu::checkpoint(r);
+            let _ = dsu::rollback_union(r, 1, 3)!;
+            dsu::rollback(r, cp)!;
+            print(dsu::count(s) + dsu::rollback_count(r));
+            "#,
+        ),
         ("type_err", r#"let x: int = "oops";"#),
     ] {
         let c = canonical.solve([("<test>", src)]);
