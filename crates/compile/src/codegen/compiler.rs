@@ -385,7 +385,9 @@ impl Compiler {
             // the entry body changes with nearly every edit, and its
             // registers are every other body's globals: always compiled
             let t = clock();
-            let cg_key = (cache != bodycache::Mode::Off && body_id != BodyId::ZERO)
+            let cg_key = (cache != bodycache::Mode::Off
+                && body_id != BodyId::ZERO
+                && !self.shadows)
                 .then(|| bodycache::active_codegen_key(body_id.index()))
                 .flatten();
             let key = (cache != bodycache::Mode::Off && body_id != BodyId::ZERO)
