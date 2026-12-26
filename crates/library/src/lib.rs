@@ -10,6 +10,7 @@
 mod methods {
     pub(crate) mod accessor_cleanup;
     pub(crate) mod array;
+    pub(crate) mod array_num;
     pub(crate) mod bool;
     pub(crate) mod dec;
     pub(crate) mod dict;
