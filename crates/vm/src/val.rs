@@ -197,11 +197,12 @@ fn val_eq_slow<'gc>(lhs: &Val<'gc>, rhs: &Val<'gc>) -> bool {
         #[cfg(feature = "darkly")]
         (Val::DarklyImage(a), Val::DarklyImage(b)) => Gc::ptr_eq(a.0, b.0),
         #[cfg(feature = "tensor")]
-        // structural like Array: `tensor([[1]]) == tensor([[1]])`. bitwise-compare the
-        // flat f32 payload (a DataFrame compares by content the same way).
-        (Val::Tensor(a), Val::Tensor(b)) => {
-            Gc::ptr_eq(a.0, b.0) || crate::tensor::all_equal(&a.0.0, &b.0.0)
-        }
+        // structural like Array: same shape and exact IEEE-754 f32 cell equality
+        // (`-0.0 == 0.0`, `NaN != NaN`), matching pervasive tensor `==`. Do not
+        // short-circuit on `Gc::ptr_eq`: tensors are immutable and cycle-free, and
+        // pointer equality would make aliased NaN tensors compare equal while copies
+        // compare unequal.
+        (Val::Tensor(a), Val::Tensor(b)) => crate::tensor::all_equal(&a.0.0, &b.0.0),
         _ => false,
     }
 }

@@ -116,11 +116,20 @@ pub fn to_flat(t: &Prim) -> Result<(Vec<f32>, Vec<usize>), String> {
     Ok((vals, d))
 }
 
-/// Structural equality: same shape and same cells. Bitwise on the flat f32
-/// payload, not `all_close`.
+/// Structural equality: same shape and exact IEEE-754 `f32` cell equality
+/// (`-0.0 == 0.0`, `NaN != NaN`), not `all_close` and not bitwise.
 pub fn all_equal(a: &Prim, b: &Prim) -> bool {
     if dims(a) != dims(b) {
         return false;
+    }
+    if numel(a) == 0 {
+        return true;
+    }
+    if std::ptr::eq(a, b) {
+        return match to_flat(a) {
+            Ok((x, _)) => x.iter().all(|v| !v.is_nan()),
+            Err(_) => false,
+        };
     }
     match (to_flat(a), to_flat(b)) {
         (Ok((x, _)), Ok((y, _))) => x == y,
@@ -803,6 +812,99 @@ mod tests {
                     let t3 = from_flat(vec![a, b, c], &[3]).unwrap();
                     assert_truth_matches_oracle("1d_3", &t3);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn all_equal_rejects_aliased_and_copied_nan_and_matches_pervasive_ieee() {
+        let nan_a = from_flat(vec![f32::NAN], &[1]).unwrap();
+        let nan_b = from_flat(vec![f32::NAN], &[1]).unwrap();
+        let neg_nan = from_flat(vec![-f32::NAN], &[1]).unwrap();
+        let payload_nan = from_flat(vec![f32::from_bits(0x7fc0_1234)], &[1]).unwrap();
+        let mixed_nan = from_flat(vec![1.0, f32::NAN, 2.0], &[3]).unwrap();
+        let r0_nan = from_flat(vec![f32::NAN], &[]).unwrap();
+
+        // Aliased (&x, &x) and copied (&x, &y) NaN tensors must both be false.
+        assert!(!all_equal(&nan_a, &nan_a));
+        assert!(!all_equal(&nan_a, &nan_b));
+        assert!(!all_equal(&neg_nan, &neg_nan));
+        assert!(!all_equal(&payload_nan, &payload_nan));
+        assert!(!all_equal(&mixed_nan, &mixed_nan));
+        assert!(!all_equal(&r0_nan, &r0_nan));
+
+        // Signed zeros compare equal under IEEE-754 f32 rules.
+        let z_pos = from_flat(vec![0.0], &[1]).unwrap();
+        let z_neg = from_flat(vec![-0.0], &[1]).unwrap();
+        assert!(all_equal(&z_pos, &z_pos));
+        assert!(all_equal(&z_neg, &z_neg));
+        assert!(all_equal(&z_pos, &z_neg));
+        assert!(all_equal(&z_neg, &z_pos));
+
+        // Finite, infinite, and subnormal values compare structurally.
+        let fin_a = from_flat(vec![1.0, -2.5, f32::INFINITY, f32::NEG_INFINITY, f32::from_bits(1)], &[5]).unwrap();
+        let fin_b = from_flat(vec![1.0, -2.5, f32::INFINITY, f32::NEG_INFINITY, f32::from_bits(1)], &[5]).unwrap();
+        let fin_c = from_flat(vec![1.0, -2.5, f32::INFINITY, f32::INFINITY, f32::from_bits(1)], &[5]).unwrap();
+        assert!(all_equal(&fin_a, &fin_a));
+        assert!(all_equal(&fin_a, &fin_b));
+        assert!(!all_equal(&fin_a, &fin_c));
+
+        // Non-contiguous views (transpose, slice, reverse, permute, expand).
+        let m = from_flat(vec![1.0, 2.0, 3.0, 4.0], &[2, 2]).unwrap();
+        let mt = t(m.clone()).unwrap();
+        let mt_contig = from_flat(vec![1.0, 3.0, 2.0, 4.0], &[2, 2]).unwrap();
+        assert!(all_equal(&mt, &mt));
+        assert!(all_equal(&mt, &mt_contig));
+
+        let m_nan = from_flat(vec![1.0, f32::NAN, 3.0, 4.0], &[2, 2]).unwrap();
+        let m_nan_t = t(m_nan.clone()).unwrap();
+        assert!(!all_equal(&m_nan_t, &m_nan_t));
+        assert!(!all_equal(&m_nan_t, &t(m_nan.clone()).unwrap()));
+
+        // Slice excluding vs including a NaN in the backing buffer.
+        let backing = from_flat(vec![1.0, f32::NAN, 2.0], &[3]).unwrap();
+        let clean_view = slice(backing.clone(), 0, 0, 1).unwrap();
+        let dirty_view = slice(backing.clone(), 0, 1, 2).unwrap();
+        let one = from_flat(vec![1.0], &[1]).unwrap();
+        assert!(all_equal(&clean_view, &clean_view));
+        assert!(all_equal(&clean_view, &one));
+        assert!(!all_equal(&dirty_view, &dirty_view));
+        assert!(!all_equal(&dirty_view, &nan_a));
+
+        // Zero-stride expanded views (finite vs NaN).
+        let exp_fin = expand(from_flat(vec![0.0], &[1, 1]).unwrap(), &[2, 3]).unwrap();
+        let neg_zeros = from_flat(vec![-0.0; 6], &[2, 3]).unwrap();
+        assert!(all_equal(&exp_fin, &exp_fin));
+        assert!(all_equal(&exp_fin, &neg_zeros));
+        let exp_nan = expand(from_flat(vec![f32::NAN], &[1, 1]).unwrap(), &[2, 3]).unwrap();
+        assert!(!all_equal(&exp_nan, &exp_nan));
+
+        // Shape sensitivity (no broadcasting; empty shapes compare by exact shape).
+        assert!(!all_equal(&from_flat(vec![1.0], &[]).unwrap(), &one));
+        assert!(!all_equal(&m, &flatten(m.clone()).unwrap()));
+        let b21 = from_flat(vec![1.0, 1.0], &[2, 1]).unwrap();
+        let b12 = from_flat(vec![1.0, 1.0], &[1, 2]).unwrap();
+        assert!(!all_equal(&b21, &b12));
+        let e0 = zeros(&[0]).unwrap();
+        let e0_slice = slice(backing, 0, 1, 1).unwrap();
+        let e20 = zeros(&[2, 0]).unwrap();
+        let e02 = zeros(&[0, 2]).unwrap();
+        assert!(all_equal(&e0, &e0));
+        assert!(all_equal(&e0, &e0_slice));
+        assert!(all_equal(&e20, &e20));
+        assert!(!all_equal(&e0, &e20));
+        assert!(!all_equal(&e20, &e02));
+
+        // Exact agreement with pervasive `a == b` reduced by `.all()` for same shapes.
+        let palette = [0.0_f32, -0.0_f32, 1.0_f32, -1.0_f32, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        for &x in &palette {
+            let tx = from_flat(vec![x], &[1]).unwrap();
+            let self_pervasive = all(&bin(tx.clone(), crate::BinOp::Identity, tx.clone()).unwrap()).unwrap();
+            assert_eq!(all_equal(&tx, &tx), self_pervasive, "self alias for {x:?}");
+            for &y in &palette {
+                let ty = from_flat(vec![y], &[1]).unwrap();
+                let pair_pervasive = all(&bin(tx.clone(), crate::BinOp::Identity, ty.clone()).unwrap()).unwrap();
+                assert_eq!(all_equal(&tx, &ty), pair_pervasive, "pair ({x:?}, {y:?})");
             }
         }
     }
