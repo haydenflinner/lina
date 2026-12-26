@@ -824,13 +824,18 @@ fn final_arrays(block: &Block, ir: &mut Ir) {
         let StmtKind::Let(binding) = stmt.kind() else {
             continue;
         };
-        let (_, pipeline) = peel_stream_chain(ir, &binding.right);
+        let rhs_eff = ir
+            .resolutions
+            .rewrites
+            .get(&binding.right.id())
+            .unwrap_or(&binding.right);
+        let (_, pipeline) = peel_stream_chain(ir, rhs_eff);
         let fresh = allocates_array(&binding.right)
             || (!pipeline.is_empty()
                 && pipeline.iter().all(|s| matches!(s, StreamStageAst::Map(_))))
             || matches!(ir.resolutions.rewrites.get(&binding.right.id()).map(Expr::kind),
                 Some(ExprKind::Call(c)) if c.left.as_ident().is_some_and(|n|
-                    matches!(n.lexeme.as_str(), "__axis_into" | "__axis_collect")))
+                    matches!(n.lexeme.as_str(), "__axis_into" | "__axis_collect" | "__broadcast_pair")))
             || matches!(binding.right.kind(), ExprKind::Call(c)
                 if c.left.as_ident().is_some() && !ir.resolutions.rewrites.contains_key(&binding.right.id())
                 && ir.try_node_dec(c.left.id()).is_some_and(|d| ir.fresh_results.contains(&d)));
@@ -885,7 +890,8 @@ fn final_arrays(block: &Block, ir: &mut Ir) {
             }
             continue;
         }
-        let (StreamSource::Array(source), stages) = peel_stream_chain(ir, next) else {
+        let next_eff = ir.resolutions.rewrites.get(&next.id()).unwrap_or(next);
+        let (StreamSource::Array(source), stages) = peel_stream_chain(ir, next_eff) else {
             continue;
         };
         if stages.is_empty()
@@ -1661,6 +1667,55 @@ impl Emit for Call {
             && let Some(fused) = try_emit_fused_rec_combinator(ir, id, dec, &fn_ty, &self.arguments)
         {
             return fused;
+        }
+
+        // Lower lifted pure scalar broadcast (`__broadcast_pair`) and fused `lane_tree`
+        // (`__axis_collect` / `__axis_into`) calls into a single typed `BulkEval` op.
+        if let Some(StaticCallee::Body(_)) = static_callee
+            && let Some(dec) = callee_dec
+            && {
+                let fid = ir.resolutions.decs[dec].location.file_id;
+                fid == shared::PRELUDE_FILE
+                    || ir
+                        .resolutions
+                        .sources
+                        .get(&fid)
+                        .is_some_and(|s| s.name().starts_with("<std"))
+            }
+            && self.arguments.iter().all(|a| a.name.is_none())
+        {
+            match (
+                ir.resolutions.decs[dec].name.as_str(),
+                self.arguments.as_slice(),
+            ) {
+                ("__broadcast_pair", [a, b, f]) => {
+                    if let Some(bulk) = super::bulk::try_lower_bulk_broadcast(
+                        ir, id, &a.value, &b.value, &f.value,
+                    ) {
+                        return Some(bulk);
+                    }
+                }
+                ("__axis_collect", [size_e, cl_e]) => {
+                    if let Some(bulk) =
+                        super::bulk::try_lower_bulk_axis(ir, id, None, &size_e.value, &cl_e.value)
+                    {
+                        return Some(bulk);
+                    }
+                }
+                ("__axis_into", [dst_e, flag_e, size_e, cl_e]) => {
+                    let reuse = ir.final_arrays.contains(&flag_e.value.id());
+                    if let Some(bulk) = super::bulk::try_lower_bulk_axis(
+                        ir,
+                        id,
+                        Some((&dst_e.value, reuse)),
+                        &size_e.value,
+                        &cl_e.value,
+                    ) {
+                        return Some(bulk);
+                    }
+                }
+                _ => {}
+            }
         }
 
         let defaults = dec_defaults(ir, callee_dec);
@@ -4395,6 +4450,29 @@ fn try_emit_fused_pipeline(
                 if matches!(**t, Ty::Int | Ty::Float | Ty::Bool)
                 && matches!(arg_exprs[cb_abs_slot].map(|e| e.kind()), Some(ExprKind::Closure(cl))
                     if ir.resolutions.node_ty(&cl.body.id()) == Some(t.as_ref()))));
+
+    // Lower unary lifted scalar calls (`add1(xs)`, `f(g(xs))`) and pure numeric `.map`
+    // chains into a single O(1)-dispatch `BulkEval` op when every stage is pure scalar math.
+    if matches!(consumer, api::Intrinsic::Map)
+        && ast_stages
+            .iter()
+            .all(|s| matches!(s, StreamStageAst::Map(_)))
+        && let StreamSource::Array(src_expr) = source
+        && let Some(consumer_cb) = arg_exprs.get(cb_abs_slot).and_then(|o| *o)
+    {
+        let stage_cbs: Vec<&Expr> = ast_stages
+            .iter()
+            .map(|s| match s {
+                StreamStageAst::Map(cb) => *cb,
+                _ => unreachable!(),
+            })
+            .collect();
+        if let Some(bulk) =
+            super::bulk::try_lower_bulk_map(ir, src_expr, &stage_cbs, consumer_cb, reuse)
+        {
+            return Some(Some(bulk));
+        }
+    }
 
     // Lower source, non-inlined stage closures, and consumer arguments once
     // before the fused loop in left-to-right source order.

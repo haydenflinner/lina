@@ -878,6 +878,7 @@ impl Vm {
             tests,
             units,
             pact_vtables,
+            bulk_plans,
             proved_traps,
             machines,
             refines,
@@ -960,6 +961,7 @@ impl Vm {
             *state.variant_ordinals.borrow_mut(mc) = variant_ordinals;
             *state.chunk_names.borrow_mut() = self.chunk_names.clone();
             *state.pact_vtables.borrow_mut() = pact_vtables;
+            *state.bulk_plans.borrow_mut() = bulk_plans;
             let mut proved_ips = std::collections::HashSet::new();
             for (_, chunk) in self.chunks.iter() {
                 for &rel in &chunk.proved_ops {
@@ -3066,6 +3068,22 @@ pub(crate) fn step_one<'gc>(
                 }
             }
             let v = native.call(ctx, &args)?;
+            wr!(regs, dst, v);
+        }
+        OpCode::BulkEval => {
+            let dst = Reg::decode(code);
+            let plan_idx = code.u32() as usize;
+            let len = code.u8() as usize;
+            let mut args = SmallVec::<[Val; 8]>::new();
+            for _ in 0..len {
+                let reg = Reg::decode(code);
+                args.push(rd!(regs, reg));
+            }
+            let plans = ctx.state().bulk_plans.borrow();
+            let plan = plans
+                .get(plan_idx)
+                .ok_or_else(|| RtErr::Custom(format!("missing bulk plan #{plan_idx}")))?;
+            let v = crate::bulk::exec(ctx, plan, &args)?;
             wr!(regs, dst, v);
         }
         OpCode::CallPact => {

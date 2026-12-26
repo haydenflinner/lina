@@ -1,0 +1,178 @@
+// Baseline scalar f64 benchmark harness runnable on frozen Lina 643719c CLI.
+// Measures 1 warmup + 9 repeated trials with std::time::now_ms() across the
+// four hot f64 array loops identified in vector-interpreters-workloads.memex:
+//   1. spectral_tv.rebuild(256x44, x20)  -- out[i] += coeff * row[i]
+//   2. ppr.combine_and_delta(256, x200)  -- r/deg, a*tele + b*next, L1 delta
+//   3. spc.imr_ranges(20k, x10)          -- sum |x[i] - x[i-1]|
+//   4. market.carrying_step(40x20, x20)  -- clamp(links)*trust*(bv - sv)*0.018
+
+use std::time;
+
+const TRIALS: int = 9;
+
+fn stats_line(name: str, samples: [int]) -> str {
+    let s = samples.sorted();
+    let k = s.len();
+    let med = s[k ~/ 2];
+    let iqr = s[(3 * k) ~/ 4] - s[k ~/ 4];
+    f"{name} | med={med}ms [{s[0]}..{s[k - 1]}] iqr={iqr}ms"
+}
+
+// Deterministic synthetic f64 data (no RNG / IO nondeterminism)
+fn make_vec(n: int, seed: int) -> [float] {
+    let out = array::new_filled(0.0, n);
+    let s = seed;
+    for i in 0..n {
+        s = (s * 1103515245 + 12345) mod 2147483648;
+        out[i] = (s.to_float() / 2147483648.0) * 2.0 - 1.0;
+    }
+    out
+}
+
+fn make_pos_vec(n: int, seed: int, lo: float, span: float) -> [float] {
+    let out = array::new_filled(0.0, n);
+    let s = seed;
+    for i in 0..n {
+        s = (s * 1103515245 + 12345) mod 2147483648;
+        out[i] = lo + (s.to_float() / 2147483648.0) * span;
+    }
+    out
+}
+
+fn rebuild_scalar(dc: [float], bands: [[float]], h: float, lo: int, hi: int, g: float) -> [float] @scans {
+    let n = dc.len();
+    let out = dc[0..];
+    if n == 0 || bands.len() == 0 { return out; }
+    let h2 = h * h;
+    for k in 1..(bands.len() + 1) {
+        let weight = if k >= lo && k <= hi { g } else { 1.0 };
+        if weight == 0.0 { continue; }
+        let coeff = weight * k.to_float() * h2;
+        let row = bands[k - 1];
+        for i in 0..n {
+            out[i] += coeff * row[i];
+        }
+    }
+    out
+}
+
+fn ppr_step_scalar(r: [float], deg_f: [float], tele: [float], next_in: [float], damping: float, dangling: float) -> (float, float) @scans {
+    let n = r.len();
+    let r_scaled = array::new_filled(0.0, n);
+    for i in 0..n {
+        r_scaled[i] = r[i] / deg_f[i];
+    }
+    let a = 1.0 - damping + damping * dangling;
+    let delta = 0.0;
+    let next = array::new_filled(0.0, n);
+    for i in 0..n {
+        let x = a * tele[i] + damping * next_in[i];
+        delta += (x - r[i]).abs();
+        next[i] = x;
+    }
+    (delta, r_scaled.sum() + next.sum())
+}
+
+fn imr_ranges_scalar(xs: [float]) -> float @scans {
+    let n = xs.len();
+    let ranges = 0.0;
+    let prev = xs[0];
+    for i in 1..n {
+        let x = xs[i];
+        ranges += (x - prev).abs();
+        prev = x;
+    }
+    ranges
+}
+
+fn carrying_scalar(sellers: int, buyers: int, links: [float], trust: [float], sv_all: [float], bv: [float]) -> [float] @scans {
+    let flow = array::new_filled(0.0, sellers + buyers);
+    for si in 0..sellers {
+        let sv = sv_all[si];
+        let row = si * buyers;
+        let sf = 0.0;
+        for bi in 0..buyers {
+            let ix = row + bi;
+            let w = links[ix].clamp(0.0, 3.0) * trust[ix];
+            let f = (bv[bi] - sv) * 0.018 * w;
+            sf += f;
+            flow[sellers + bi] -= f;
+        }
+        flow[si] = sf;
+    }
+    flow
+}
+
+// 1. Spectral TV rebuild(256x44, x20)
+let dc256 = array::new_filled(0.5, 256);
+let bands44: [[float]] = [];
+for k in 0..44 { bands44.push(make_vec(256, 100 + k * 37)); }
+let _w1 = rebuild_scalar(dc256, bands44, 0.05, 1, 10, 0.0);
+let t_spec: [int] = [];
+let chk_spec = 0.0;
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    let acc = 0.0;
+    for _rep in 0..20 {
+        acc += rebuild_scalar(dc256, bands44, 0.05, 1, 10, 0.0)[0];
+    }
+    t_spec.push(time::now_ms() - t0);
+    chk_spec = acc;
+}
+print(stats_line("spectral_tv.rebuild(256x44, x20) [scalar]", t_spec));
+
+// 2. PageRank combine + delta(256, x200)
+let r256 = make_pos_vec(256, 7, 0.001, 0.01);
+let deg256 = make_pos_vec(256, 13, 1.0, 16.0);
+let tele256 = make_pos_vec(256, 19, 0.001, 0.01);
+let next256 = make_pos_vec(256, 23, 0.001, 0.01);
+let _w2 = ppr_step_scalar(r256, deg256, tele256, next256, 0.85, 0.05);
+let t_ppr: [int] = [];
+let chk_ppr = 0.0;
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    let acc = 0.0;
+    for _rep in 0..200 {
+        let p = ppr_step_scalar(r256, deg256, tele256, next256, 0.85, 0.05);
+        acc += p.0 + p.1;
+    }
+    t_ppr.push(time::now_ms() - t0);
+    chk_ppr = acc;
+}
+print(stats_line("ppr.combine_delta(256, x200) [scalar]", t_ppr));
+
+// 3. SPC I-MR ranges(20k, x10)
+let spc20k = make_vec(20000, 41);
+let _w3 = imr_ranges_scalar(spc20k);
+let t_spc: [int] = [];
+let chk_spc = 0.0;
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    let acc = 0.0;
+    for _rep in 0..10 {
+        acc += imr_ranges_scalar(spc20k);
+    }
+    t_spc.push(time::now_ms() - t0);
+    chk_spc = acc;
+}
+print(stats_line("spc.imr_ranges(20k, x10) [scalar]", t_spc));
+
+// 4. Market carrying diffusion(40x20, x100)
+let links800 = make_pos_vec(800, 53, -0.5, 4.5);
+let trust800 = make_pos_vec(800, 59, 0.5, 0.5);
+let sv40 = make_pos_vec(40, 61, 0.0, 1.0);
+let bv20 = make_pos_vec(20, 67, 0.0, 1.0);
+let _w4 = carrying_scalar(40, 20, links800, trust800, sv40, bv20);
+let t_mkt: [int] = [];
+let chk_mkt = 0.0;
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    let acc = 0.0;
+    for _rep in 0..100 {
+        acc += carrying_scalar(40, 20, links800, trust800, sv40, bv20)[0];
+    }
+    t_mkt.push(time::now_ms() - t0);
+    chk_mkt = acc;
+}
+print(stats_line("market.carrying_step(40x20, x100) [scalar]", t_mkt));
+print(f"checksums: spec={chk_spec} ppr={chk_ppr} spc={chk_spc} mkt={chk_mkt}");

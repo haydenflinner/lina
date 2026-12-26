@@ -1,5 +1,6 @@
 mod utils;
 mod vm;
+mod bulk;
 mod indices;
 mod columns;
 pub use columns::ColumnVm;

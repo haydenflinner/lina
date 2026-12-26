@@ -258,6 +258,14 @@ impl std::fmt::Display for Op {
                 Ok(())
             }
 
+            Op::BulkEval { dst, plan, args } => {
+                write!(f, "{}{} #{plan}", OpName("bulk_eval"), dst)?;
+                for arg in args {
+                    write!(f, "{arg}")?;
+                }
+                Ok(())
+            }
+
             Op::GetField {
                 dst,
                 src,

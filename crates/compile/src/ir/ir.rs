@@ -91,6 +91,11 @@ pub struct Ir {
     /// `PactVtable`s at program link time (and in wasmgen).
     pub pact_slots: Vec<(Vec<solve::components::PactId>, String)>,
     pub(crate) pact_slot_map: HashMap<(Vec<solve::components::PactId>, String), u32>,
+    /// Compiled typed bulk-execution kernels indexed by `Inst::BulkEval::plan`.
+    pub bulk_plans: Vec<super::BulkPlan>,
+    pub(crate) bulk_plan_map: HashMap<super::BulkPlan, u32>,
+    /// Pure scalar user functions collected before body lowering for bulk execution.
+    pub(crate) bulk_fns: HashMap<DecId, super::BulkScalarFn>,
     /// Compiled `machine` declarations for bounded BFS model checking.
     pub machines: Vec<crate::MachineSpec>,
     /// Compiled `@refines` / `law refines` obligations for differential checks.
@@ -140,6 +145,9 @@ impl Ir {
             std_body_end: None,
             pact_slots: Vec::new(),
             pact_slot_map: HashMap::new(),
+            bulk_plans: Vec::new(),
+            bulk_plan_map: HashMap::new(),
+            bulk_fns: HashMap::new(),
             machines: Vec::new(),
             refines: Vec::new(),
         }
@@ -159,6 +167,17 @@ impl Ir {
         let idx = self.pact_slots.len() as u32;
         self.pact_slots.push(key.clone());
         self.pact_slot_map.insert(key, idx);
+        idx
+    }
+
+    /// Intern a [`super::BulkPlan`] into a dense `Inst::BulkEval` table slot.
+    pub(crate) fn intern_bulk_plan(&mut self, plan: super::BulkPlan) -> u32 {
+        if let Some(&idx) = self.bulk_plan_map.get(&plan) {
+            return idx;
+        }
+        let idx = self.bulk_plans.len() as u32;
+        self.bulk_plans.push(plan.clone());
+        self.bulk_plan_map.insert(plan, idx);
         idx
     }
 
@@ -275,6 +294,7 @@ impl Ir {
 
     pub fn lower<S: Borrow<parse::Stmt>>(&mut self, stmts: &[S]) {
         super::ecs_shape::collect(self, stmts);
+        super::bulk::collect(self, stmts);
         use super::Lower;
         use shared::Located;
         // r[impl lina.const.computed]

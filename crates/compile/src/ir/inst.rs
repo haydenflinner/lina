@@ -116,6 +116,12 @@ pub enum Inst {
         recv: InstId,
         args: Vec<InstId>,
     },
+    /// O(1)-dispatch typed bulk execution of a pure scalar kernel over numeric arrays
+    /// (`Program::bulk_plans[plan]`).
+    BulkEval {
+        plan: u32,
+        args: Vec<InstId>,
+    },
     Return(InstId),
     NewInstance {
         adt: AdtId,
@@ -191,6 +197,7 @@ impl Inst {
             | Inst::CallDirect { .. }
             | Inst::CallNative { .. }
             | Inst::CallPact { .. }
+            | Inst::BulkEval { .. }
             | Inst::Return(..)
             | Inst::Raise(..)
             | Inst::Panic
@@ -250,6 +257,7 @@ impl Inst {
             | Inst::CallDirect { .. }
             | Inst::CallNative { .. }
             | Inst::CallPact { .. }
+            | Inst::BulkEval { .. }
             | Inst::Panic => true,
             // never faults. field access is slot-checked by the solver; `raise` produces a
             // recoverable Raised value, not a fault.
@@ -403,6 +411,10 @@ impl IrDisplay for Inst {
             Inst::CallPact { table, recv, args } => {
                 let args = args.iter().map(|a| a.to_string()).join(", ");
                 format!("call_pact &{table}[{recv}]({args})")
+            }
+            Inst::BulkEval { plan, args } => {
+                let args = args.iter().map(|a| a.to_string()).join(", ");
+                format!("bulk_eval #{plan}({args})")
             }
             Inst::Return(value) => format!("return {value}"),
             Inst::NewInstance { adt, fields } => {
@@ -825,6 +837,10 @@ impl BlockWriter<'_> {
 
     pub(crate) fn call_pact(&mut self, table: u32, recv: InstId, args: Vec<InstId>) -> InstId {
         self.instruct(Inst::CallPact { table, recv, args })
+    }
+
+    pub(crate) fn bulk_eval(&mut self, plan: u32, args: Vec<InstId>) -> InstId {
+        self.instruct(Inst::BulkEval { plan, args })
     }
 
     pub(crate) fn ret(&mut self, value: InstId) -> InstId {

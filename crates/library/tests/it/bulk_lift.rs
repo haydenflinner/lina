@@ -1,0 +1,375 @@
+//! Tests for O(1)-dispatch typed bulk execution of idiomatic lifted pure scalar
+//! arithmetic on numeric arrays (`Inst::BulkEval` / `Op::BulkEval`).
+//!
+//! Covers:
+//! - Structural IR admission (`Inst::BulkEval` emitted for unary, binary, broadcast,
+//!   chained, and `lane_tree` lifted pure scalar kernels; NOT emitted for effects,
+//!   `raise`, contracts, or unsupported types).
+//! - VM op-count reduction (targeting the 7N unary / 15N binary / 31N lane-tree
+//!   dispatch wrapper cost) and sequence-store allocation budgets (`__sequence_stores()`).
+//! - Differential parity against scalar loop references across empty, singleton,
+//!   compact (`Range`, `U8`..`U32`, strided `View`), widening, 2D, gather, and
+//!   lazy-branch inputs.
+//! - Exact runtime exception parity (overflow, div/mod by zero, invalid shift,
+//!   incompatible broadcast lengths, leading gather OOB before empty, memory budget).
+
+use compile::Inst;
+use vm::Vm;
+
+fn count_bulk_eval(src: &str) -> usize {
+    let (_prog, ir, _sources) =
+        Vm::compile_parts_ir(&[("<test>", src)], library::std).expect("compile failed");
+    ir.bodies
+        .values()
+        .map(|b| {
+            b.blocks
+                .values()
+                .flat_map(|blk| blk.stream.iter().map(|&id| &b.instructions[id]))
+                .filter(|inst| matches!(inst, Inst::BulkEval { .. }))
+                .count()
+        })
+        .sum()
+}
+
+fn run_with_ops(src: &str) -> (Vm, u64) {
+    let mut vm = Vm::compile(src, |api| library::std(api)).expect("compile failed");
+    vm.set_op_budget(u64::MAX);
+    vm.run().expect("run failed");
+    let ops = u64::MAX - vm.ops_left();
+    (vm, ops)
+}
+
+#[test]
+fn unary_lifted_eliminates_7n_dispatch_cost() {
+    let src = "\
+fn add1(x: int) -> int { x + 1 }
+let xs = iota(1000)
+let s0 = __sequence_stores()
+let ys = add1(xs)
+let stores = __sequence_stores() - s0
+let total = ys.sum()
+";
+    assert!(
+        count_bulk_eval(src) >= 1,
+        "expected unary lifted add1(xs) to emit Inst::BulkEval"
+    );
+    let (mut vm, ops) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("total").unwrap().to_string(), "500500");
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "1");
+    assert!(
+        ops < 200,
+        "expected O(1) VM ops for unary lifted add1 at N=1000, got {ops}"
+    );
+}
+
+#[test]
+fn binary_lifted_and_scalar_broadcast_eliminate_15n_cost_and_wrapper_store() {
+    let src = "\
+fn add(x: int, y: int) -> int { x + y }
+fn mask_lo(w: int, m: int) -> int { w & m }
+fn shift_hi(w: int, b: int) -> int { w >> b }
+let xs = iota(1000)
+let ys = iota(1000)
+let s0 = __sequence_stores()
+let zs = add(xs, ys)
+let ks = mask_lo(xs, 63)
+let vs = shift_hi(xs, 6)
+let stores = __sequence_stores() - s0
+let zsum = zs.sum()
+let ksum = ks.sum()
+let vsum = vs.sum()
+";
+    assert!(
+        count_bulk_eval(src) >= 3,
+        "expected three Inst::BulkEval ops for add, mask_lo, shift_hi"
+    );
+    let (mut vm, ops) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("zsum").unwrap().to_string(), "999000");
+    assert_eq!(vm.resolve_name("ksum").unwrap().to_string(), "31020");
+    assert_eq!(vm.resolve_name("vsum").unwrap().to_string(), "7320");
+    // Unwrapping synthetic [63] and [6] saves 2 singleton stores: 3 outputs -> 3 stores.
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "3");
+    assert!(
+        ops < 250,
+        "expected O(1) VM ops for binary lifted calls at N=1000, got {ops}"
+    );
+}
+
+#[test]
+fn float_native_methods_lower_to_bulk_eval_despite_unaudited_effect() {
+    let src = "\
+fn abs_diff(a: float, b: float) -> float { (a - b).abs() }
+let xs = array::new_filled(1.5, 1000)
+let ys = array::new_filled(4.0, 1000)
+let s0 = __sequence_stores()
+let ds = abs_diff(xs, ys)
+let stores = __sequence_stores() - s0
+let total = ds.sum()
+";
+    assert!(
+        count_bulk_eval(src) >= 1,
+        "expected abs_diff((a - b).abs()) to emit Inst::BulkEval"
+    );
+    let (mut vm, ops) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("total").unwrap().to_string(), "2500.0");
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "1");
+    assert!(
+        ops < 150,
+        "expected O(1) VM ops for lifted float abs_diff at N=1000, got {ops}"
+    );
+}
+
+#[test]
+fn lane_tree_fused_and_leading_gather_emit_single_bulk_eval() {
+    let src = "\
+fn times(x: float, y: float) -> float { x * y }
+fn plus(x: float, y: float) -> float { x + y }
+fn half(x: float) -> float { x / 2.0 }
+let a = array::new_filled(2.0, 1000)
+let b = array::new_filled(4.0, 1000)
+let c = array::new_filled(2.0, 1000)
+let b2 = [2.0]
+let ids = iota(1000)
+let s0 = __sequence_stores()
+let out1 = half(plus(times(a, b), c))
+let out2 = half(plus(times(a[ids], b2), 1.0))
+let stores = __sequence_stores() - s0
+let sum1 = out1.sum()
+let sum2 = out2.sum()
+";
+    assert!(
+        count_bulk_eval(src) >= 2,
+        "expected fused lane_tree and gather lane_tree to emit Inst::BulkEval"
+    );
+    let (mut vm, ops) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("sum1").unwrap().to_string(), "5000.0");
+    assert_eq!(vm.resolve_name("sum2").unwrap().to_string(), "2500.0");
+    // out1 + out2 = 2 stores (zero intermediate stores for times/plus/gather).
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "2");
+    assert!(
+        ops < 250,
+        "expected O(1) VM ops for fused lane_tree at N=1000, got {ops}"
+    );
+}
+
+#[test]
+fn final_read_reuse_allocates_zero_stores_for_lifted_calls() {
+    let src = "\
+fn add1(x: int) -> int { x + 1 }
+fn times(x: float, y: float) -> float { x * y }
+fn plus(x: float, y: float) -> float { x + y }
+fn half(x: float) -> float { x / 2.0 }
+
+fn reuse_unary() -> (int, int) {
+    let a = for i in 0..256 collect i
+    let s0 = __sequence_stores()
+    let b = add1(a)
+    let ds = __sequence_stores() - s0
+    (ds, b[255])
+}
+
+fn reuse_widen() -> (int, [int]) {
+    let a = [255, 1]
+    let s0 = __sequence_stores()
+    let b = add1(a)
+    let ds = __sequence_stores() - s0
+    (ds, b)
+}
+
+fn reuse_lane_tree(b: [float], c: [float]) -> (int, float) {
+    let a = for i in 1..4 collect i * 1.0
+    let s0 = __sequence_stores()
+    let out = half(plus(times(a, b), c))
+    let ds = __sequence_stores() - s0
+    (ds, out[2])
+}
+
+let (u_stores, u_last) = reuse_unary()
+let (w_stores, w_vals) = reuse_widen()
+let (f_stores, f_last) = reuse_lane_tree([2.0], [4.0])
+";
+    let (mut vm, _) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("u_stores").unwrap().to_string(), "0");
+    assert_eq!(vm.resolve_name("u_last").unwrap().to_string(), "256");
+    assert_eq!(vm.resolve_name("w_stores").unwrap().to_string(), "0");
+    assert_eq!(vm.resolve_name("w_vals").unwrap().to_string(), "[256, 2]");
+    assert_eq!(vm.resolve_name("f_stores").unwrap().to_string(), "0");
+    assert_eq!(vm.resolve_name("f_last").unwrap().to_string(), "5.0");
+}
+
+#[test]
+fn impure_raising_and_contracted_functions_fall_back_without_bulk_eval() {
+    let impure = "\
+let log: [int] = []
+fn touch(x: int) -> int { log.push(x); x + 1 }
+let out = touch([1, 2, 3])
+";
+    assert_eq!(
+        count_bulk_eval(impure),
+        0,
+        "impure lifted function must fall back to scalar lowering"
+    );
+
+    let raising = "\
+fn checked(x: int) -> int! { if x < 0 { raise \"neg\" } else { x + 1 } }
+let out = checked([1, -2, 3])
+";
+    assert_eq!(
+        count_bulk_eval(raising),
+        0,
+        "raising lifted function must fall back to scalar lowering"
+    );
+
+    let contracted = "\
+fn guarded(x: int) -> int where x >= 0 { x + 1 }
+let out = guarded([0, 1, 2])
+";
+    assert_eq!(
+        count_bulk_eval(contracted),
+        0,
+        "contracted lifted function must fall back to scalar lowering"
+    );
+}
+
+test_run!(
+    bulk_lifted_numeric_parity,
+    "const SCALE = 3
+     const BIAS = 0.5
+     fn add1(x: int) -> int { x + 1 }
+     fn affine_i(x: int) -> int { let t = x * SCALE; t - 2 }
+     fn neg_i(x: int) -> int { -x }
+     fn pos_abs_i(x: int) -> int { +x }
+     fn bit_ops(x: int) -> int { ((~x) & 255) ⊕ 170 }
+     fn shift_left(x: int, k: int) -> int { x << k }
+     fn shift_right(x: int, k: int) -> int { x >> k }
+     fn idiv_fn(x: int, y: int) -> int { x ÷ y }
+     fn mod_fn(x: int, y: int) -> int { x mod y }
+     fn div_to_float(x: int, y: int) -> float { x / y }
+     fn to_f(x: int) -> float { x.to_float() + BIAS }
+     fn to_i(x: float) -> int { x.round().to_int() }
+     fn float_methods(x: float) -> float { x.abs().sqrt().floor() + x.ceil() }
+     fn clamp01(x: float) -> float { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+     fn safe_inv(x: int) -> int { if x == 0 { 0 } else { 100 ÷ x } }
+     fn short_and(x: int) -> int { if x != 0 && (100 ÷ x) > 10 { 1 } else { 0 } }
+     fn short_or(x: int) -> int { if x == 0 || (100 ÷ x) < 10 { 1 } else { 0 } }
+     fn helper_chain(x: int) -> int { add1(affine_i(x)) }
+     fn min_i(x: int, y: int) -> int { x.min(y) }
+     fn max_f(x: float, y: float) -> float { x.max(y) }
+     fn sub_i(x: int, y: int) -> int { x - y }
+     fn abs_diff(x: float, y: float) -> float { (x - y).abs() }
+     let empty_i: [int] = []
+     let empty_f: [float] = []
+     let base = [0, 1, 2, 3, 4, 5, 6, 7]
+     let strided = base.slice(1, 7, 2)",
+    "add1([1, 2, 3])" => "[2, 3, 4]",
+    "add1(empty_i)" => "[]",
+    "add1(strided)" => "[2, 4, 6]",
+    "affine_i([0, 1, 2])" => "[-2, 1, 4]",
+    "neg_i([0, 3, -5])" => "[0, -3, 5]",
+    "pos_abs_i([-4, 0, 7])" => "[4, 0, 7]",
+    "bit_ops([0, 255, 85])" => "[85, 170, 0]",
+    "shift_left([1, 2, 3], 3)" => "[8, 16, 24]",
+    "shift_right([8, 16, 25], 2)" => "[2, 4, 6]",
+    "idiv_fn([10, 20, 35], 3)" => "[3, 6, 11]",
+    "mod_fn([10, 20, 35], 3)" => "[1, 2, 2]",
+    "div_to_float([1, 3, 5], 2)" => "[0.5, 1.5, 2.5]",
+    "to_f([1, 2])" => "[1.5, 2.5]",
+    "to_i([1.2, 2.6, -1.7])" => "[1, 3, -2]",
+    "float_methods([-4.0, 9.0])" => "[-2.0, 12.0]",
+    "clamp01([-0.5, 0.25, 1.5])" => "[0.0, 0.25, 1.0]",
+    "safe_inv([0, 1, 2, 0, 5])" => "[0, 100, 50, 0, 20]",
+    "short_and([0, 2, 20])" => "[0, 1, 0]",
+    "short_or([0, 2, 20])" => "[1, 0, 1]",
+    "helper_chain([0, 1, 2])" => "[-1, 2, 5]",
+    "neg_i(add1([1, 2, 3]))" => "[-2, -3, -4]",
+    "min_i([5, 2, 8], [3, 6, 1])" => "[3, 2, 1]",
+    "max_f([1.0, 5.0], 3.0)" => "[3.0, 5.0]",
+    "sub_i(10, [1, 4, 10])" => "[9, 6, 0]",
+    "sub_i([10], [1, 4, 10])" => "[9, 6, 0]",
+    "sub_i(empty_i, [10])" => "[]",
+    "sub_i([10], empty_i)" => "[]",
+    "abs_diff([1.0, 4.0], [3.0, 1.5])" => "[2.0, 2.5]",
+    "abs_diff(empty_f, [1.0])" => "[]",
+    "add1([[1, 2], [3, 4]])" => "[[2, 3], [4, 5]]",
+    "sub_i([[7, 8], [3, 4]], [2, 3])" => "[[5, 5], [1, 1]]",
+);
+
+#[test]
+fn bulk_lifted_runtime_exceptions_match_scalar_semantics() {
+    let cases = [
+        (
+            "fn add1(x: int) -> int { x + 1 }; let v = add1([9223372036854775807]);",
+            "overflow",
+        ),
+        (
+            "fn neg(x: int) -> int { -x }; let v = neg([-9223372036854775807 - 1]);",
+            "overflow",
+        ),
+        (
+            "fn inv(x: int) -> int { 10 ÷ x }; let v = inv([2, 0, 5]);",
+            "zero",
+        ),
+        (
+            "fn rem(x: int) -> int { 10 mod x }; let v = rem([2, 0]);",
+            "zero",
+        ),
+        (
+            "fn sh(x: int, b: int) -> int { x >> b }; let v = sh([1, 2], 64);",
+            "shift",
+        ),
+        (
+            "fn sh(x: int, b: int) -> int { x << b }; let v = sh([1, 2], -1);",
+            "shift",
+        ),
+        (
+            "fn add(x: int, y: int) -> int { x + y }; let v = add([1, 2], [1, 2, 3]);",
+            "incompatible array lengths",
+        ),
+        (
+            "fn add(x: int, y: int) -> int { x + y }; let e: [int] = []; let v = add(e, [1, 2]);",
+            "incompatible array lengths",
+        ),
+        (
+            "fn twice(x: float) -> float { x * 2.0 }\nfn add(x: float, y: float) -> float { x + y }\nlet xs = [3.0]\nlet ids = [-1]\nlet empty: [float] = []\nlet out = add(twice(xs[ids]), empty);",
+            "bounds",
+        ),
+    ];
+    for (src, needle) in cases {
+        let mut vm = Vm::compile(src, |api| library::std(api)).expect("compile failed");
+        let err = vm
+            .run()
+            .expect_err(&format!("expected runtime error `{needle}` for `{src}`"))
+            .to_string();
+        assert!(
+            err.to_lowercase().contains(needle),
+            "expected `{needle}` in error `{err}` for `{src}`"
+        );
+    }
+}
+
+#[test]
+fn bulk_lifted_honors_memory_budget() {
+    let src = "fn add1(x: int) -> int { x + 1 }; let xs = iota(1048576); let ys = add1(xs);";
+    let mut vm = Vm::compile(src, |api| library::std(api)).expect("compile failed");
+    vm.set_mem_budget(1 << 20);
+    let err = vm.run().unwrap_err().to_string();
+    assert!(
+        err.contains("MB") || err.contains("memory") || err.contains("bigger than"),
+        "expected memory budget failure, got: {err}"
+    );
+}
+
+#[test]
+fn bulk_lift_bench_example_passes_all_checks() {
+    let mut vm = Vm::compile(
+        include_str!("../../../../examples/bulk_lift_bench.lina"),
+        |api| library::std(api),
+    )
+    .expect("compile failed");
+    vm.run().unwrap();
+    let checks = vm.run_tests();
+    assert!(!checks.is_empty());
+    for check in checks {
+        assert!(check.passed(), "{:?}", check.error);
+    }
+}
