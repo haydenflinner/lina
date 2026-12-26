@@ -11,12 +11,59 @@
 //!   and element count in `O(delta)` time proportional to the operations performed after the
 //!   checkpoint.
 
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::core::{EvalBudget, NormError};
 
+static NEXT_DSU_OWNER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_owner_id() -> u64 {
+    NEXT_DSU_OWNER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Error returned by [`RollbackDsu::try_rollback`] when a checkpoint token belongs to a different
+/// [`RollbackDsu`] instance (including clones) or was invalidated by an earlier rollback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DsuRollbackError {
+    ForeignCheckpoint {
+        expected_owner: u64,
+        actual_owner: u64,
+    },
+    StaleCheckpoint {
+        checkpoint_id: u64,
+    },
+}
+
+impl fmt::Display for DsuRollbackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ForeignCheckpoint {
+                expected_owner,
+                actual_owner,
+            } => write!(
+                f,
+                "checkpoint belongs to a different RollbackDsu (expected owner {expected_owner}, got {actual_owner})"
+            ),
+            Self::StaleCheckpoint { checkpoint_id } => {
+                write!(f, "stale or invalidated DSU checkpoint token {checkpoint_id}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DsuRollbackError {}
+
 /// Opaque snapshot marker returned by [`RollbackDsu::checkpoint`] and consumed by
-/// [`RollbackDsu::rollback`].
+/// [`RollbackDsu::try_rollback`] / [`RollbackDsu::rollback`].
+///
+/// Each checkpoint is bound to the exact [`RollbackDsu`] instance that created it and remains live
+/// until an earlier checkpoint on that instance is rolled back (matching `std::dsu::RollbackDsu`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DsuCheckpoint {
+    owner_id: u64,
+    cp_id: u64,
     history_len: usize,
     node_count: usize,
 }
@@ -29,18 +76,43 @@ struct UndoEntry {
 }
 
 /// Union-by-size disjoint set forest with exact O(1)-checkpoint / O(delta)-rollback semantics.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug)]
 pub struct RollbackDsu {
     parent: Vec<usize>,
     size: Vec<usize>,
     history: Vec<UndoEntry>,
     components: usize,
+    owner_id: u64,
+    next_cp_id: u64,
+    live_checkpoints: Vec<DsuCheckpoint>,
+}
+
+impl Default for RollbackDsu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for RollbackDsu {
+    fn clone(&self) -> Self {
+        // Clones receive a fresh owner identity and empty live-checkpoint stack so checkpoints
+        // created on the original instance can never be applied to the clone (or vice versa).
+        Self {
+            parent: self.parent.clone(),
+            size: self.size.clone(),
+            history: self.history.clone(),
+            components: self.components,
+            owner_id: next_owner_id(),
+            next_cp_id: 1,
+            live_checkpoints: Vec::new(),
+        }
+    }
 }
 
 impl RollbackDsu {
     /// Create an empty rollback DSU.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_elements(0)
     }
 
     /// Create a rollback DSU pre-populated with `n` singleton sets `0..n`.
@@ -50,6 +122,9 @@ impl RollbackDsu {
             size: vec![1; n],
             history: Vec::new(),
             components: n,
+            owner_id: next_owner_id(),
+            next_cp_id: 1,
+            live_checkpoints: Vec::new(),
         }
     }
 
@@ -165,24 +240,54 @@ impl RollbackDsu {
     }
 
     /// Capture an `O(1)` checkpoint of the current DSU state (both merges and element count).
+    ///
+    /// The returned token is bound to this [`RollbackDsu`] instance and remains valid until an
+    /// earlier checkpoint on this instance is rolled back.
     #[inline]
-    pub fn checkpoint(&self) -> DsuCheckpoint {
-        DsuCheckpoint {
+    pub fn checkpoint(&mut self) -> DsuCheckpoint {
+        let cp_id = self.next_cp_id;
+        self.next_cp_id += 1;
+        let cp = DsuCheckpoint {
+            owner_id: self.owner_id,
+            cp_id,
             history_len: self.history.len(),
             node_count: self.parent.len(),
-        }
+        };
+        self.live_checkpoints.push(cp);
+        cp
     }
 
-    /// Roll back all merges and `make_set` allocations performed after `cp`.
-    ///
-    /// Panics if `cp` is from a deeper state than the current DSU.
-    pub fn rollback(&mut self, cp: DsuCheckpoint) {
-        assert!(
-            cp.history_len <= self.history.len() && cp.node_count <= self.parent.len(),
-            "invalid DSU rollback checkpoint: {cp:?} vs history={}, nodes={}",
-            self.history.len(),
-            self.parent.len()
-        );
+    #[inline]
+    pub(crate) fn validate_checkpoint(&self, cp: DsuCheckpoint) -> Result<usize, DsuRollbackError> {
+        if cp.owner_id != self.owner_id {
+            return Err(DsuRollbackError::ForeignCheckpoint {
+                expected_owner: self.owner_id,
+                actual_owner: cp.owner_id,
+            });
+        }
+        let idx = match self.live_checkpoints.last() {
+            Some(last) if last.cp_id == cp.cp_id => self.live_checkpoints.len() - 1,
+            _ => self
+                .live_checkpoints
+                .binary_search_by_key(&cp.cp_id, |entry| entry.cp_id)
+                .map_err(|_| DsuRollbackError::StaleCheckpoint {
+                    checkpoint_id: cp.cp_id,
+                })?,
+        };
+        let live = self.live_checkpoints[idx];
+        if live != cp || cp.history_len > self.history.len() || cp.node_count > self.parent.len() {
+            return Err(DsuRollbackError::StaleCheckpoint {
+                checkpoint_id: cp.cp_id,
+            });
+        }
+        Ok(idx)
+    }
+
+    /// Fallible rollback matching `std::dsu::rollback`: validates instance ownership and liveness
+    /// before mutating any state, invalidates checkpoints created strictly after `cp`, and keeps
+    /// `cp` itself live so callers may branch repeatedly from the same checkpoint.
+    pub fn try_rollback(&mut self, cp: DsuCheckpoint) -> Result<(), DsuRollbackError> {
+        let idx = self.validate_checkpoint(cp)?;
         while self.history.len() > cp.history_len {
             let entry = self.history.pop().expect("history_len checked above");
             self.parent[entry.child] = entry.child;
@@ -195,6 +300,31 @@ impl RollbackDsu {
             self.size.truncate(cp.node_count);
             self.components -= removed;
         }
+        self.live_checkpoints.truncate(idx + 1);
+        Ok(())
+    }
+
+    /// Roll back all merges and `make_set` allocations performed after `cp`.
+    ///
+    /// Panics if `cp` is foreign or stale (invalidated by an earlier rollback), never silently
+    /// corrupting DSU state.
+    pub fn rollback(&mut self, cp: DsuCheckpoint) {
+        self.try_rollback(cp)
+            .unwrap_or_else(|err| panic!("invalid DSU rollback checkpoint: {err}"));
+    }
+
+    /// Release a private checkpoint at the top of the stack that will never be reused.
+    #[inline]
+    pub(crate) fn discard_checkpoint(&mut self, cp: DsuCheckpoint) {
+        if self.live_checkpoints.last().copied() == Some(cp) {
+            self.live_checkpoints.pop();
+        }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn live_checkpoint_count(&self) -> usize {
+        self.live_checkpoints.len()
     }
 }
 
@@ -547,9 +677,15 @@ mod tests {
                 } else if op < 9 {
                     let pick = next_rand(&mut st) % cps.len();
                     let (dcp, ocp) = cps[pick];
-                    rb.rollback(dcp);
+                    rb.try_rollback(dcp).expect("live checkpoint should roll back");
                     oracle.rollback(ocp);
-                    cps.truncate(pick + 1);
+                    while cps.len() > pick + 1 {
+                        let (stale, _) = cps.pop().expect("checked length");
+                        assert!(matches!(
+                            rb.try_rollback(stale),
+                            Err(DsuRollbackError::StaleCheckpoint { .. })
+                        ));
+                    }
                 } else {
                     assert_eq!(rb.try_find(n), None);
                 }
@@ -561,5 +697,144 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dsu_rejects_stale_checkpoint_even_when_history_and_nodes_regrow() {
+        let mut dsu = RollbackDsu::with_elements(8);
+        let cp0 = dsu.checkpoint();
+
+        assert!(dsu.union(0, 1));
+        assert!(dsu.union(1, 2));
+        let cp1 = dsu.checkpoint(); // history_len = 2, nodes = 8
+
+        assert!(dsu.union(3, 4));
+        let added = dsu.make_set(); // node 8
+        assert_eq!(added, 8);
+        assert!(dsu.union(2, added));
+        let cp2 = dsu.checkpoint(); // history_len = 4, nodes = 9
+
+        // Roll back to cp1: cp2 becomes stale while cp1 stays live.
+        dsu.try_rollback(cp1).unwrap();
+        assert_eq!(dsu.len(), 8);
+        assert_eq!(dsu.history_len(), 2);
+
+        // Regrow an alternative branch reaching the EXACT same (history_len=4, nodes=9) as cp2.
+        assert!(dsu.union(5, 6));
+        let added_alt = dsu.make_set();
+        assert_eq!(added_alt, 8);
+        assert!(dsu.union(6, 7));
+        assert_eq!(dsu.history_len(), 4);
+        assert_eq!(dsu.len(), 9);
+
+        // Stale cp2 MUST be rejected without mutating the alternative branch!
+        let err = dsu.try_rollback(cp2).unwrap_err();
+        assert!(matches!(err, DsuRollbackError::StaleCheckpoint { .. }));
+        assert!(dsu.connected(5, 7));
+        assert!(!dsu.connected(3, 4));
+        assert_eq!(dsu.history_len(), 4);
+        assert_eq!(dsu.len(), 9);
+
+        // cp1 is still reusable.
+        dsu.try_rollback(cp1).unwrap();
+        assert!(!dsu.connected(5, 6));
+        assert!(dsu.connected(0, 2));
+        assert_eq!(dsu.history_len(), 2);
+        assert_eq!(dsu.len(), 8);
+
+        // Rolling back to cp0 invalidates cp1 too.
+        dsu.try_rollback(cp0).unwrap();
+        assert_eq!(dsu.components(), 8);
+        assert!(matches!(
+            dsu.try_rollback(cp1),
+            Err(DsuRollbackError::StaleCheckpoint { .. })
+        ));
+    }
+
+    #[test]
+    fn dsu_rejects_stale_zero_merge_adjacent_checkpoint() {
+        let mut dsu = RollbackDsu::with_elements(4);
+        let cp_first = dsu.checkpoint();
+        let cp_second = dsu.checkpoint();
+        assert_ne!(cp_first, cp_second);
+
+        // Rolling back to cp_first invalidates strictly newer cp_second even with zero merges.
+        dsu.try_rollback(cp_first).unwrap();
+        assert!(matches!(
+            dsu.try_rollback(cp_second),
+            Err(DsuRollbackError::StaleCheckpoint { .. })
+        ));
+        // cp_first remains reusable.
+        assert!(dsu.union(0, 1));
+        dsu.try_rollback(cp_first).unwrap();
+        assert!(!dsu.connected(0, 1));
+    }
+
+    #[test]
+    fn dsu_rejects_foreign_and_cloned_checkpoints_without_mutation() {
+        let mut left = RollbackDsu::with_elements(6);
+        let mut right = RollbackDsu::with_elements(6);
+        assert!(left.union(0, 1));
+        assert!(left.union(1, 2));
+        let cp_left = left.checkpoint();
+
+        assert!(right.union(3, 4));
+        assert!(right.union(4, 5));
+        let cp_right = right.checkpoint();
+
+        // Cross-instance rollback rejected with zero mutation to either DSU.
+        assert!(matches!(
+            left.try_rollback(cp_right),
+            Err(DsuRollbackError::ForeignCheckpoint { .. })
+        ));
+        assert!(matches!(
+            right.try_rollback(cp_left),
+            Err(DsuRollbackError::ForeignCheckpoint { .. })
+        ));
+        assert!(left.connected(0, 2));
+        assert!(!left.connected(3, 5));
+        assert_eq!(left.history_len(), 2);
+        assert!(right.connected(3, 5));
+        assert!(!right.connected(0, 2));
+        assert_eq!(right.history_len(), 2);
+
+        // Cloned DSU gets a fresh owner identity so original tokens cannot mutate the clone.
+        let mut cloned = left.clone();
+        assert!(cloned.union(3, 4));
+        assert!(matches!(
+            cloned.try_rollback(cp_left),
+            Err(DsuRollbackError::ForeignCheckpoint { .. })
+        ));
+        assert!(cloned.connected(3, 4));
+        assert_eq!(cloned.history_len(), 3);
+
+        let cp_cloned = cloned.checkpoint();
+        assert!(matches!(
+            left.try_rollback(cp_cloned),
+            Err(DsuRollbackError::ForeignCheckpoint { .. })
+        ));
+        assert_eq!(left.history_len(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "stale or invalidated DSU checkpoint")]
+    fn dsu_rollback_panics_on_stale_checkpoint() {
+        let mut dsu = RollbackDsu::with_elements(4);
+        let cp0 = dsu.checkpoint();
+        dsu.union(0, 1);
+        let cp1 = dsu.checkpoint();
+        dsu.rollback(cp0);
+        dsu.union(2, 3);
+        dsu.rollback(cp1);
+    }
+
+    #[test]
+    #[should_panic(expected = "different RollbackDsu")]
+    fn dsu_rollback_panics_on_foreign_checkpoint() {
+        let mut a = RollbackDsu::with_elements(4);
+        let mut b = RollbackDsu::with_elements(4);
+        let cp_b = b.checkpoint();
+        a.union(0, 1);
+        a.rollback(cp_b);
     }
 }

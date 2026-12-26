@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::FxHashMap;
-use super::dsu::{DsuCheckpoint, RollbackDsu};
+use super::dsu::{DsuCheckpoint, DsuRollbackError, RollbackDsu};
 
 /// Default maximum reduction/comparison steps per elaboration query.
 pub const DEFAULT_STEP_BUDGET: usize = 1024;
@@ -407,9 +407,55 @@ impl std::fmt::Display for NormError {
 
 static NEXT_META_TABLE_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Snapshot marker for [`MetaTable::checkpoint`] / [`MetaTable::rollback`].
+/// Error returned by [`MetaTable::try_rollback`] or [`ElabCtx::try_rollback`] when a checkpoint
+/// token belongs to a different instance (including clones) or was invalidated by an earlier
+/// rollback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RollbackError {
+    ForeignCheckpoint {
+        kind: &'static str,
+        expected_owner: u64,
+        actual_owner: u64,
+    },
+    StaleCheckpoint {
+        kind: &'static str,
+        checkpoint_id: u64,
+    },
+}
+
+impl std::fmt::Display for RollbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ForeignCheckpoint {
+                kind,
+                expected_owner,
+                actual_owner,
+            } => write!(
+                f,
+                "checkpoint belongs to a different {kind} (expected owner {expected_owner}, got {actual_owner})"
+            ),
+            Self::StaleCheckpoint {
+                kind,
+                checkpoint_id,
+            } => write!(
+                f,
+                "stale or invalidated {kind} checkpoint token {checkpoint_id}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RollbackError {}
+
+/// Snapshot marker for [`MetaTable::checkpoint`] / [`MetaTable::try_rollback`] /
+/// [`MetaTable::rollback`].
+///
+/// Bound to the exact [`MetaTable`] instance that created it and tracked on its live checkpoint
+/// stack so foreign and stale tokens are rejected without mutating state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetaCheckpoint {
+    table_id: u64,
+    cp_id: u64,
     entries_len: usize,
     undo_len: usize,
 }
@@ -418,17 +464,32 @@ pub struct MetaCheckpoint {
 ///
 /// Tracks a `(table_id, revision)` stamp and an undo trail so callers can roll back speculative
 /// unification and detect when metavariable assignments invalidate cached equality classes.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct MetaTable {
     entries: Vec<Option<Val>>,
     undo: Vec<(usize, Option<Val>)>,
     table_id: u64,
     revision: u64,
+    next_cp_id: u64,
+    live_checkpoints: Vec<MetaCheckpoint>,
 }
 
 impl Default for MetaTable {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Clone for MetaTable {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            undo: self.undo.clone(),
+            table_id: NEXT_META_TABLE_ID.fetch_add(1, Ordering::Relaxed),
+            revision: self.revision,
+            next_cp_id: 1,
+            live_checkpoints: Vec::new(),
+        }
     }
 }
 
@@ -439,6 +500,8 @@ impl MetaTable {
             undo: Vec::new(),
             table_id: NEXT_META_TABLE_ID.fetch_add(1, Ordering::Relaxed),
             revision: 0,
+            next_cp_id: 1,
+            live_checkpoints: Vec::new(),
         }
     }
 
@@ -449,22 +512,53 @@ impl MetaTable {
         (self.table_id, self.revision)
     }
 
-    pub fn checkpoint(&self) -> MetaCheckpoint {
-        MetaCheckpoint {
+    pub fn checkpoint(&mut self) -> MetaCheckpoint {
+        let cp_id = self.next_cp_id;
+        self.next_cp_id += 1;
+        let cp = MetaCheckpoint {
+            table_id: self.table_id,
+            cp_id,
             entries_len: self.entries.len(),
             undo_len: self.undo.len(),
-        }
+        };
+        self.live_checkpoints.push(cp);
+        cp
     }
 
-    pub fn rollback(&mut self, cp: MetaCheckpoint) {
-        assert!(
-            cp.entries_len <= self.entries.len() && cp.undo_len <= self.undo.len(),
-            "invalid MetaTable rollback checkpoint"
-        );
+    pub(crate) fn validate_checkpoint(&self, cp: MetaCheckpoint) -> Result<usize, RollbackError> {
+        if cp.table_id != self.table_id {
+            return Err(RollbackError::ForeignCheckpoint {
+                kind: "MetaTable",
+                expected_owner: self.table_id,
+                actual_owner: cp.table_id,
+            });
+        }
+        let idx = match self.live_checkpoints.last() {
+            Some(last) if last.cp_id == cp.cp_id => self.live_checkpoints.len() - 1,
+            _ => self
+                .live_checkpoints
+                .binary_search_by_key(&cp.cp_id, |entry| entry.cp_id)
+                .map_err(|_| RollbackError::StaleCheckpoint {
+                    kind: "MetaTable",
+                    checkpoint_id: cp.cp_id,
+                })?,
+        };
+        let live = self.live_checkpoints[idx];
+        if live != cp || cp.entries_len > self.entries.len() || cp.undo_len > self.undo.len() {
+            return Err(RollbackError::StaleCheckpoint {
+                kind: "MetaTable",
+                checkpoint_id: cp.cp_id,
+            });
+        }
+        Ok(idx)
+    }
+
+    pub fn try_rollback(&mut self, cp: MetaCheckpoint) -> Result<(), RollbackError> {
+        let idx = self.validate_checkpoint(cp)?;
         let mut changed = false;
         while self.undo.len() > cp.undo_len {
-            let (idx, prev) = self.undo.pop().expect("undo_len checked above");
-            if let Some(slot) = self.entries.get_mut(idx) {
+            let (entry_idx, prev) = self.undo.pop().expect("undo_len checked above");
+            if let Some(slot) = self.entries.get_mut(entry_idx) {
                 *slot = prev;
                 changed = true;
             }
@@ -475,6 +569,20 @@ impl MetaTable {
         }
         if changed {
             self.revision = self.revision.wrapping_add(1);
+        }
+        self.live_checkpoints.truncate(idx + 1);
+        Ok(())
+    }
+
+    pub fn rollback(&mut self, cp: MetaCheckpoint) {
+        self.try_rollback(cp)
+            .unwrap_or_else(|err| panic!("invalid MetaTable rollback checkpoint: {err}"));
+    }
+
+    #[inline]
+    pub(crate) fn discard_checkpoint(&mut self, cp: MetaCheckpoint) {
+        if self.live_checkpoints.last().copied() == Some(cp) {
+            self.live_checkpoints.pop();
         }
     }
 
@@ -1934,24 +2042,104 @@ fn val_contains_meta(val: &Val, budget: &mut EvalBudget) -> Result<bool, NormErr
             if val_contains_meta(param_ty, budget)? {
                 Ok(true)
             } else {
-                env_contains_meta(&body_ty.env, budget)
+                clos_contains_meta(body_ty, budget)
             }
         }
         Val::Sigma { fst_ty, snd_ty, .. } => {
             if val_contains_meta(fst_ty, budget)? {
                 Ok(true)
             } else {
-                env_contains_meta(&snd_ty.env, budget)
+                clos_contains_meta(snd_ty, budget)
             }
         }
         Val::Refined { base, pred, .. } => {
             if val_contains_meta(base, budget)? {
                 Ok(true)
             } else {
-                env_contains_meta(&pred.env, budget)
+                clos_contains_meta(pred, budget)
             }
         }
-        Val::Lam { body, .. } => env_contains_meta(&body.env, budget),
+        Val::Lam { body, .. } => clos_contains_meta(body, budget),
+    };
+    budget.leave();
+    res
+}
+
+fn clos_contains_meta(clos: &Clos, budget: &mut EvalBudget) -> Result<bool, NormError> {
+    if env_contains_meta(&clos.env, budget)? {
+        return Ok(true);
+    }
+    core_term_contains_meta(&clos.body, budget)
+}
+
+fn core_term_contains_meta(tm: &CoreTerm, budget: &mut EvalBudget) -> Result<bool, NormError> {
+    budget.enter()?;
+    let res = match tm {
+        CoreTerm::Meta(_) => Ok(true),
+        CoreTerm::Var(_)
+        | CoreTerm::Sort(_)
+        | CoreTerm::IntLit(_)
+        | CoreTerm::BoolLit(_)
+        | CoreTerm::SymLit(_) => Ok(false),
+        CoreTerm::Let {
+            def_ty, def, body, ..
+        } => Ok(core_term_contains_meta(def_ty, budget)?
+            || core_term_contains_meta(def, budget)?
+            || core_term_contains_meta(body, budget)?),
+        CoreTerm::Ann { tm, ty } => {
+            Ok(core_term_contains_meta(tm, budget)? || core_term_contains_meta(ty, budget)?)
+        }
+        CoreTerm::Pi {
+            param_ty, body_ty, ..
+        } => Ok(core_term_contains_meta(param_ty, budget)?
+            || core_term_contains_meta(body_ty, budget)?),
+        CoreTerm::Lam { body, .. }
+        | CoreTerm::Fst(body)
+        | CoreTerm::Snd(body)
+        | CoreTerm::Proj { base: body, .. }
+        | CoreTerm::Unary { arg: body, .. } => core_term_contains_meta(body, budget),
+        CoreTerm::App { head, arg } => {
+            Ok(core_term_contains_meta(head, budget)? || core_term_contains_meta(arg, budget)?)
+        }
+        CoreTerm::Sigma { fst_ty, snd_ty, .. } => {
+            Ok(core_term_contains_meta(fst_ty, budget)? || core_term_contains_meta(snd_ty, budget)?)
+        }
+        CoreTerm::Pair { fst, snd } => {
+            Ok(core_term_contains_meta(fst, budget)? || core_term_contains_meta(snd, budget)?)
+        }
+        CoreTerm::Refined { base, pred, .. } => {
+            Ok(core_term_contains_meta(base, budget)? || core_term_contains_meta(pred, budget)?)
+        }
+        CoreTerm::SeqLit(xs) => {
+            let mut found = false;
+            for x in xs {
+                if core_term_contains_meta(x, budget)? {
+                    found = true;
+                    break;
+                }
+            }
+            Ok(found)
+        }
+        CoreTerm::RecordLit(fs) => {
+            let mut found = false;
+            for (_, v) in fs {
+                if core_term_contains_meta(v, budget)? {
+                    found = true;
+                    break;
+                }
+            }
+            Ok(found)
+        }
+        CoreTerm::Binary { lhs, rhs, .. } => {
+            Ok(core_term_contains_meta(lhs, budget)? || core_term_contains_meta(rhs, budget)?)
+        }
+        CoreTerm::If {
+            cond,
+            then_tm,
+            else_tm,
+        } => Ok(core_term_contains_meta(cond, budget)?
+            || core_term_contains_meta(then_tm, budget)?
+            || core_term_contains_meta(else_tm, budget)?),
     };
     budget.leave();
     res
@@ -2081,7 +2269,7 @@ impl EqStore {
         Self::default()
     }
 
-    fn checkpoint(&self) -> EqStoreCheckpoint {
+    fn checkpoint(&mut self) -> EqStoreCheckpoint {
         EqStoreCheckpoint {
             dsu: self.dsu.checkpoint(),
             node_count: self.id_to_key.len(),
@@ -2089,6 +2277,18 @@ impl EqStore {
             affine_base_undo_len: self.affine_base_undo.len(),
             diseq_len: self.diseq_pairs.len(),
         }
+    }
+
+    fn validate_checkpoint(&self, cp: EqStoreCheckpoint) -> Result<(), DsuRollbackError> {
+        self.dsu.validate_checkpoint(cp.dsu)?;
+        if cp.node_count > self.id_to_key.len()
+            || cp.ground_undo_len > self.ground_undo.len()
+            || cp.affine_base_undo_len > self.affine_base_undo.len()
+            || cp.diseq_len > self.diseq_pairs.len()
+        {
+            return Err(DsuRollbackError::StaleCheckpoint { checkpoint_id: 0 });
+        }
+        Ok(())
     }
 
     fn rollback(&mut self, cp: EqStoreCheckpoint) {
@@ -2115,6 +2315,11 @@ impl EqStore {
             }
         }
         self.diseq_pairs.truncate(cp.diseq_len);
+    }
+
+    #[inline]
+    fn discard_checkpoint(&mut self, cp: EqStoreCheckpoint) {
+        self.dsu.discard_checkpoint(cp.dsu);
     }
 
     fn intern(&mut self, key: EqKey) -> usize {
@@ -2164,6 +2369,7 @@ impl EqStore {
         let r1 = self.dsu.find(id1);
         let r2 = self.dsu.find(id2);
         if r1 == r2 {
+            self.discard_checkpoint(inner_cp);
             return true;
         }
 
@@ -2172,6 +2378,7 @@ impl EqStore {
             && g1 != g2
         {
             self.rollback(inner_cp);
+            self.discard_checkpoint(inner_cp);
             return false;
         }
 
@@ -2181,6 +2388,7 @@ impl EqStore {
             let rv = self.dsu.find(v);
             if (ru == r1 && rv == r2) || (ru == r2 && rv == r1) {
                 self.rollback(inner_cp);
+                self.discard_checkpoint(inner_cp);
                 return false;
             }
         }
@@ -2192,6 +2400,7 @@ impl EqStore {
             self.ground_undo.push((new_root, None));
             self.root_ground[new_root] = Some(g);
         }
+        self.discard_checkpoint(inner_cp);
         true
     }
 
@@ -2294,28 +2503,46 @@ enum RecordedFact {
     },
 }
 
+static NEXT_ELAB_CTX_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Opaque snapshot marker for O(1) checkpointing and O(delta) rollback of [`ElabCtx`].
+///
+/// Tracks context ownership, live checkpoint identity, and `eq_store_epoch` so:
+/// - Foreign and stale checkpoints are rejected without mutating state.
+/// - Rolling back across an intermediate [`EqStore`] meta rebuild safely rebuilds from the
+///   truncated `fact_trail` rather than applying stale offsets onto a replaced store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ElabCheckpoint {
+    ctx_id: u64,
+    cp_id: u64,
     env_len: usize,
     meta_cp: MetaCheckpoint,
     eq_cp: EqStoreCheckpoint,
+    eq_epoch: u64,
     fact_trail_len: usize,
     meta_fact_count: usize,
     eq_was_synced: bool,
 }
 
+#[cfg(test)]
+mod rollback_tests;
+
 /// Bidirectional elaboration context mirroring `elab-dependent`'s unzipped environments.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ElabCtx {
     pub names: Vec<Name>,
     pub ty_env: Vec<Val>,
     pub tm_env: Env,
     pub metas: MetaTable,
     pub limits: EvalLimits,
+    ctx_id: u64,
+    next_cp_id: u64,
+    live_checkpoints: Vec<ElabCheckpoint>,
     binder_ids: Vec<u64>,
     next_binder_id: u64,
     eq_store: EqStore,
+    eq_store_epoch: u64,
+    eq_store_dirty: bool,
     fact_trail: Vec<RecordedFact>,
     meta_fact_count: usize,
     eq_meta_stamp: (u64, u64),
@@ -2324,6 +2551,35 @@ pub struct ElabCtx {
 impl Default for ElabCtx {
     fn default() -> Self {
         Self::new(EvalLimits::default())
+    }
+}
+
+impl Clone for ElabCtx {
+    fn clone(&self) -> Self {
+        let metas = self.metas.clone();
+        let eq_meta_stamp = if !self.eq_store_dirty && self.eq_meta_stamp == self.metas.stamp() {
+            metas.stamp()
+        } else {
+            (0, 0)
+        };
+        Self {
+            names: self.names.clone(),
+            ty_env: self.ty_env.clone(),
+            tm_env: self.tm_env.clone(),
+            metas,
+            limits: self.limits,
+            ctx_id: NEXT_ELAB_CTX_ID.fetch_add(1, Ordering::Relaxed),
+            next_cp_id: 1,
+            live_checkpoints: Vec::new(),
+            binder_ids: self.binder_ids.clone(),
+            next_binder_id: self.next_binder_id,
+            eq_store: self.eq_store.clone(),
+            eq_store_epoch: self.eq_store_epoch,
+            eq_store_dirty: self.eq_store_dirty,
+            fact_trail: self.fact_trail.clone(),
+            meta_fact_count: self.meta_fact_count,
+            eq_meta_stamp,
+        }
     }
 }
 
@@ -2337,9 +2593,14 @@ impl ElabCtx {
             tm_env: Vec::new(),
             metas,
             limits,
+            ctx_id: NEXT_ELAB_CTX_ID.fetch_add(1, Ordering::Relaxed),
+            next_cp_id: 1,
+            live_checkpoints: Vec::new(),
             binder_ids: Vec::new(),
             next_binder_id: 1,
             eq_store: EqStore::new(),
+            eq_store_epoch: 0,
+            eq_store_dirty: false,
             fact_trail: Vec::new(),
             meta_fact_count: 0,
             eq_meta_stamp,
@@ -2378,35 +2639,110 @@ impl ElabCtx {
     }
 
     /// Capture an O(1) checkpoint of binders, metavariables, and the rollback-DSU equality store.
-    pub fn checkpoint(&self) -> ElabCheckpoint {
-        ElabCheckpoint {
+    pub fn checkpoint(&mut self) -> ElabCheckpoint {
+        let cp_id = self.next_cp_id;
+        self.next_cp_id += 1;
+        let cp = ElabCheckpoint {
+            ctx_id: self.ctx_id,
+            cp_id,
             env_len: self.tm_env.len(),
             meta_cp: self.metas.checkpoint(),
             eq_cp: self.eq_store.checkpoint(),
+            eq_epoch: self.eq_store_epoch,
             fact_trail_len: self.fact_trail.len(),
             meta_fact_count: self.meta_fact_count,
-            eq_was_synced: self.meta_fact_count == 0 || self.metas.stamp() == self.eq_meta_stamp,
-        }
+            eq_was_synced: !self.eq_store_dirty
+                && (self.meta_fact_count == 0 || self.metas.stamp() == self.eq_meta_stamp),
+        };
+        self.live_checkpoints.push(cp);
+        cp
     }
 
-    /// Roll back binders, metavariables, and assumed equality classes to `cp`.
+    /// Fallible rollback of binders, metavariables, and assumed equality classes to `cp`.
     ///
-    /// Monotonic `next_binder_id` is intentionally never rewound so binders created in sibling
-    /// scopes always receive distinct identities.
-    pub fn rollback(&mut self, cp: ElabCheckpoint) {
+    /// Validates ownership and checkpoint liveness before any mutation. If an [`EqStore`] meta
+    /// rebuild replaced the store since `cp` was captured, safely rebuilds from the truncated
+    /// `fact_trail` rather than applying stale offsets onto the replaced store.
+    pub fn try_rollback(&mut self, cp: ElabCheckpoint) -> Result<(), RollbackError> {
+        if cp.ctx_id != self.ctx_id {
+            return Err(RollbackError::ForeignCheckpoint {
+                kind: "ElabCtx",
+                expected_owner: self.ctx_id,
+                actual_owner: cp.ctx_id,
+            });
+        }
+        let idx = match self.live_checkpoints.last() {
+            Some(last) if last.cp_id == cp.cp_id => self.live_checkpoints.len() - 1,
+            _ => self
+                .live_checkpoints
+                .binary_search_by_key(&cp.cp_id, |entry| entry.cp_id)
+                .map_err(|_| RollbackError::StaleCheckpoint {
+                    kind: "ElabCtx",
+                    checkpoint_id: cp.cp_id,
+                })?,
+        };
+        let live = self.live_checkpoints[idx];
+        if live != cp
+            || cp.env_len > self.tm_env.len()
+            || cp.fact_trail_len > self.fact_trail.len()
+            || cp.meta_fact_count > self.meta_fact_count
+        {
+            return Err(RollbackError::StaleCheckpoint {
+                kind: "ElabCtx",
+                checkpoint_id: cp.cp_id,
+            });
+        }
+        // Validate subordinate checkpoints before mutating any field so failed rollbacks are atomic.
+        self.metas.validate_checkpoint(cp.meta_cp)?;
+        let can_fast_rollback_eq = cp.eq_epoch == self.eq_store_epoch && !self.eq_store_dirty;
+        if can_fast_rollback_eq && self.eq_store.validate_checkpoint(cp.eq_cp).is_err() {
+            return Err(RollbackError::StaleCheckpoint {
+                kind: "ElabCtx",
+                checkpoint_id: cp.cp_id,
+            });
+        }
+
         self.names.truncate(cp.env_len);
         self.ty_env.truncate(cp.env_len);
         self.tm_env.truncate(cp.env_len);
         self.binder_ids.truncate(cp.env_len);
         self.metas.rollback(cp.meta_cp);
-        self.eq_store.rollback(cp.eq_cp);
         self.fact_trail.truncate(cp.fact_trail_len);
         self.meta_fact_count = cp.meta_fact_count;
-        self.eq_meta_stamp = if cp.eq_was_synced {
-            self.metas.stamp()
+
+        if can_fast_rollback_eq {
+            self.eq_store.rollback(cp.eq_cp);
+            self.eq_meta_stamp = if cp.eq_was_synced {
+                self.metas.stamp()
+            } else {
+                (0, 0)
+            };
         } else {
-            (0, 0)
-        };
+            self.rebuild_eq_store_after_rollback();
+        }
+
+        self.live_checkpoints.truncate(idx + 1);
+        Ok(())
+    }
+
+    /// Roll back binders, metavariables, and assumed equality classes to `cp`.
+    ///
+    /// Monotonic `next_binder_id` is intentionally never rewound so binders created in sibling
+    /// scopes always receive distinct identities. Panics on foreign or stale checkpoints.
+    pub fn rollback(&mut self, cp: ElabCheckpoint) {
+        self.try_rollback(cp)
+            .unwrap_or_else(|err| panic!("invalid ElabCtx rollback checkpoint: {err}"));
+    }
+
+    #[inline]
+    fn discard_checkpoint(&mut self, cp: ElabCheckpoint) {
+        if self.live_checkpoints.last().copied() == Some(cp) {
+            self.live_checkpoints.pop();
+            self.metas.discard_checkpoint(cp.meta_cp);
+            if cp.eq_epoch == self.eq_store_epoch {
+                self.eq_store.discard_checkpoint(cp.eq_cp);
+            }
+        }
     }
 
     /// Execute `f` inside a scoped checkpoint and unconditionally roll back on exit.
@@ -2414,6 +2750,7 @@ impl ElabCtx {
         let cp = self.checkpoint();
         let out = f(self);
         self.rollback(cp);
+        self.discard_checkpoint(cp);
         out
     }
 
@@ -2421,9 +2758,13 @@ impl ElabCtx {
     pub fn try_speculate<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
         let cp = self.checkpoint();
         match f(self) {
-            Ok(v) => Ok(v),
+            Ok(v) => {
+                self.discard_checkpoint(cp);
+                Ok(v)
+            }
             Err(e) => {
                 self.rollback(cp);
+                self.discard_checkpoint(cp);
                 Err(e)
             }
         }
@@ -2434,13 +2775,57 @@ impl ElabCtx {
         self.fact_trail.len()
     }
 
-    fn sync_eq_store_for_metas(&mut self) {
-        if self.meta_fact_count > 0 && self.metas.stamp() != self.eq_meta_stamp {
-            let mut budget = EvalBudget::new(self.limits);
-            if let Ok(rebuilt) = self.rebuild_eq_store(&mut budget) {
+    #[inline]
+    fn eq_store_needs_rebuild(&self) -> bool {
+        self.eq_store_dirty || (self.meta_fact_count > 0 && self.metas.stamp() != self.eq_meta_stamp)
+    }
+
+    fn rebuild_eq_store_after_rollback(&mut self) {
+        self.eq_store_epoch = self.eq_store_epoch.wrapping_add(1);
+        if self.fact_trail.is_empty() {
+            self.eq_store = EqStore::new();
+            self.eq_meta_stamp = self.metas.stamp();
+            self.eq_store_dirty = false;
+            return;
+        }
+        let mut budget = EvalBudget::new(self.limits);
+        match self.rebuild_eq_store(&mut budget) {
+            Ok(rebuilt) => {
                 self.eq_store = rebuilt;
                 self.eq_meta_stamp = self.metas.stamp();
+                self.eq_store_dirty = false;
             }
+            Err(_) => {
+                // Keep `fact_trail` authoritative; subsequent queries/assumptions will rebuild
+                // under their active budget rather than trusting a stale store.
+                self.eq_store = EqStore::new();
+                self.eq_meta_stamp = (0, 0);
+                self.eq_store_dirty = true;
+            }
+        }
+    }
+
+    fn sync_eq_store_for_metas(&mut self) -> bool {
+        if !self.eq_store_needs_rebuild() {
+            return true;
+        }
+        if self.fact_trail.is_empty() {
+            self.eq_store = EqStore::new();
+            self.eq_store_epoch = self.eq_store_epoch.wrapping_add(1);
+            self.eq_meta_stamp = self.metas.stamp();
+            self.eq_store_dirty = false;
+            return true;
+        }
+        let mut budget = EvalBudget::new(self.limits);
+        match self.rebuild_eq_store(&mut budget) {
+            Ok(rebuilt) => {
+                self.eq_store = rebuilt;
+                self.eq_store_epoch = self.eq_store_epoch.wrapping_add(1);
+                self.eq_meta_stamp = self.metas.stamp();
+                self.eq_store_dirty = false;
+                true
+            }
+            Err(_) => false,
         }
     }
 
@@ -2484,7 +2869,9 @@ impl ElabCtx {
 
     /// Like [`Self::assume_eq`], returning `true` iff the equality was consistent and accepted.
     pub fn try_assume_eq(&mut self, lhs: Val, rhs: Val) -> bool {
-        self.sync_eq_store_for_metas();
+        if !self.sync_eq_store_for_metas() {
+            return false;
+        }
         let mut budget = EvalBudget::new(self.limits);
         let has_meta = match (
             val_contains_meta(&lhs, &mut budget),
@@ -2580,7 +2967,7 @@ impl ElabCtx {
             return Ok(None);
         }
         let rebuilt;
-        let store = if self.meta_fact_count > 0 && self.metas.stamp() != self.eq_meta_stamp {
+        let store = if self.eq_store_needs_rebuild() {
             rebuilt = self.rebuild_eq_store(&mut budget)?;
             &rebuilt
         } else {
