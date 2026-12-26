@@ -1991,7 +1991,7 @@ impl<'a> WFx<'a> {
             }
             Inst::ToInt(v) => {
                 let x = self.get(v, K::Float)?;
-                let i = self.emit(WOp::I64TruncF64S, &[x], &[WTy::I64]);
+                let i = self.emit(WOp::I64TruncSatF64S, &[x], &[WTy::I64]);
                 self.store_dst(iid, i, K::Int)?;
             }
             Inst::Sqrt(v) => {
