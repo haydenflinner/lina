@@ -1,0 +1,18 @@
+// Runtime consumer: uses the embedded `prices: {int}` binding directly.
+// Performs zero filesystem reads at runtime.
+
+let query = std::sys::arg(1) ?? "";
+
+if query.len() > 0 {
+    let price = prices[query]!;
+    print(f"{query}={price}");
+} else {
+    let total = 0;
+    let count = 0;
+    for k in prices.keys() {
+        total += prices[k]!;
+        count += 1;
+    }
+    let apple = prices["apple"]!;
+    print(f"count={count} total={total} apple={apple}");
+}

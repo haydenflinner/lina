@@ -698,3 +698,322 @@ impl<'a> Reader<'a> {
         })
     }
 }
+
+// ============================================================================
+// Shared Embedded Artifact Envelope (`LINAEAV1`)
+//
+// Used by BOTH the compiler's read-only stdlib image (`ArtifactKind::StdlibImage`)
+// and user-facing typed build-time transformations (`ArtifactKind::TypedValue`).
+// Zero absolute paths, zero timestamps, deterministic across clean roots.
+// ============================================================================
+
+/// Shared magic + schema version for all embedded Lina artifacts.
+pub const ARTIFACT_MAGIC: &[u8; 8] = b"LINAEAV1";
+
+/// Deterministic, target-independent 128-bit content hash (two independent
+/// 64-bit mixing lanes over raw bytes plus length).
+pub fn hash_bytes_128(bytes: &[u8]) -> [u64; 2] {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let w = u64::from_le_bytes(chunk.try_into().unwrap());
+        h1 ^= w;
+        h1 = h1.wrapping_mul(0x9e3779b97f4a7c15);
+        h1 = h1.rotate_left(27);
+        h2 ^= w.wrapping_add(0x517cc1b727220a95);
+        h2 = h2.wrapping_mul(0xbf58476d1ce4e5b9);
+        h2 = h2.rotate_left(31);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        let w = u64::from_le_bytes(tail);
+        h1 ^= w;
+        h1 = h1.wrapping_mul(0x9e3779b97f4a7c15);
+        h2 ^= w.wrapping_add(rem.len() as u64);
+        h2 = h2.wrapping_mul(0xbf58476d1ce4e5b9);
+    }
+    let len = bytes.len() as u64;
+    h1 ^= len;
+    h2 ^= len.rotate_left(17);
+    let mix = |mut x: u64| {
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        x ^ (x >> 31)
+    };
+    [mix(h1), mix(h2)]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ArtifactKind {
+    StdlibImage = 1,
+    TypedValue = 2,
+}
+
+impl ArtifactKind {
+    fn from_u8(b: u8) -> CodecResult<Self> {
+        match b {
+            1 => Ok(Self::StdlibImage),
+            2 => Ok(Self::TypedValue),
+            other => Err(CodecError(format!("invalid ArtifactKind tag {other}"))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StdlibImage => "stdlib_image",
+            Self::TypedValue => "typed_value",
+        }
+    }
+}
+
+/// One declared build-time input recorded by logical name (never absolute path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactInput {
+    pub name: String,
+    pub len: u64,
+    pub hash: [u64; 2],
+}
+
+/// Common validated header for every `LINAEAV1` embedded artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactHeader {
+    pub kind: ArtifactKind,
+    pub build_fingerprint: u64,
+    pub features_mask: u64,
+    pub schema_hash: [u64; 2],
+    pub code_hash: [u64; 2],
+    pub inputs: Vec<ArtifactInput>,
+}
+
+/// Encode `header` and `payload` into a deterministic `LINAEAV1` byte envelope.
+/// Inputs are sorted by logical name so declaration order cannot perturb bytes.
+pub fn encode_envelope(header: &ArtifactHeader, payload: &[u8]) -> Vec<u8> {
+    let mut w = Writer::with_capacity(payload.len() + 256);
+    w.raw(ARTIFACT_MAGIC);
+    w.u8(header.kind as u8);
+    w.u64(header.build_fingerprint);
+    w.u64(header.features_mask);
+    w.u64(header.schema_hash[0]);
+    w.u64(header.schema_hash[1]);
+    w.u64(header.code_hash[0]);
+    w.u64(header.code_hash[1]);
+    let mut sorted: Vec<&ArtifactInput> = header.inputs.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    w.slice(&sorted, |w, inp| {
+        w.str(&inp.name);
+        w.u64(inp.len);
+        w.u64(inp.hash[0]);
+        w.u64(inp.hash[1]);
+    });
+    let payload_hash = hash_bytes_128(payload);
+    w.u64(payload.len() as u64);
+    w.u64(payload_hash[0]);
+    w.u64(payload_hash[1]);
+    w.raw(payload);
+    w.into_bytes()
+}
+
+/// Decode and integrity-check a `LINAEAV1` envelope, returning `(header, payload)`.
+pub fn decode_envelope(bytes: &[u8]) -> CodecResult<(ArtifactHeader, &[u8])> {
+    let mut r = Reader::new(bytes);
+    let magic = r.take(ARTIFACT_MAGIC.len())?;
+    if magic != ARTIFACT_MAGIC {
+        return Err(CodecError("bad artifact envelope magic".into()));
+    }
+    let kind = ArtifactKind::from_u8(r.u8()?)?;
+    let build_fingerprint = r.u64()?;
+    let features_mask = r.u64()?;
+    let schema_hash = [r.u64()?, r.u64()?];
+    let code_hash = [r.u64()?, r.u64()?];
+    let inputs = r.vec(|r| {
+        Ok(ArtifactInput {
+            name: r.string()?,
+            len: r.u64()?,
+            hash: [r.u64()?, r.u64()?],
+        })
+    })?;
+    let payload_len = r.u64()? as usize;
+    let want_hash = [r.u64()?, r.u64()?];
+    if r.remaining() != payload_len {
+        return Err(CodecError(format!(
+            "artifact payload length mismatch: header={payload_len} actual={}",
+            r.remaining()
+        )));
+    }
+    let payload = r.take(payload_len)?;
+    let got_hash = hash_bytes_128(payload);
+    if got_hash != want_hash {
+        return Err(CodecError("artifact payload integrity hash mismatch".into()));
+    }
+    Ok((
+        ArtifactHeader {
+            kind,
+            build_fingerprint,
+            features_mask,
+            schema_hash,
+            code_hash,
+            inputs,
+        },
+        payload,
+    ))
+}
+
+/// Canonical, target-independent typed value embedded inside a
+/// `ArtifactKind::TypedValue` payload alongside its Lina type schema.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EmbeddedValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    List(Vec<EmbeddedValue>),
+    Tuple(Vec<EmbeddedValue>),
+    Dict(Vec<(EmbeddedValue, EmbeddedValue)>),
+    Struct {
+        name: String,
+        fields: Vec<(String, EmbeddedValue)>,
+    },
+}
+
+impl EmbeddedValue {
+    /// Encode deterministically (canonical `-0.0` -> `+0.0`, rejects `NaN`,
+    /// sorts dict entries by encoded key bytes and struct fields by name).
+    pub fn encode(&self, w: &mut Writer) -> CodecResult<()> {
+        match self {
+            Self::Null => w.u8(0),
+            Self::Bool(b) => {
+                w.u8(1);
+                w.bool(*b);
+            }
+            Self::Int(n) => {
+                w.u8(2);
+                w.i64(*n);
+            }
+            Self::Float(f) => {
+                if f.is_nan() {
+                    return Err(CodecError("NaN cannot be embedded deterministically".into()));
+                }
+                let canon = if *f == 0.0 { 0.0 } else { *f };
+                w.u8(3);
+                w.f64(canon);
+            }
+            Self::Str(s) => {
+                w.u8(4);
+                w.str(s);
+            }
+            Self::List(items) => {
+                w.u8(5);
+                w.u32(items.len().try_into().map_err(|_| CodecError("list too large".into()))?);
+                for it in items {
+                    it.encode(w)?;
+                }
+            }
+            Self::Tuple(items) => {
+                w.u8(6);
+                w.u32(items.len().try_into().map_err(|_| CodecError("tuple too large".into()))?);
+                for it in items {
+                    it.encode(w)?;
+                }
+            }
+            Self::Dict(entries) => {
+                w.u8(7);
+                let mut encoded: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(entries.len());
+                for (k, v) in entries {
+                    let mut kw = Writer::new();
+                    k.encode(&mut kw)?;
+                    let mut vw = Writer::new();
+                    v.encode(&mut vw)?;
+                    encoded.push((kw.into_bytes(), vw.into_bytes()));
+                }
+                encoded.sort_by(|a, b| a.0.cmp(&b.0));
+                w.u32(
+                    encoded
+                        .len()
+                        .try_into()
+                        .map_err(|_| CodecError("dict too large".into()))?,
+                );
+                for (kb, vb) in encoded {
+                    w.raw(&kb);
+                    w.raw(&vb);
+                }
+            }
+            Self::Struct { name, fields } => {
+                w.u8(8);
+                w.str(name);
+                let mut sorted: Vec<&(String, EmbeddedValue)> = fields.iter().collect();
+                sorted.sort_by(|a, b| a.0.cmp(&b.0));
+                w.u32(
+                    sorted
+                        .len()
+                        .try_into()
+                        .map_err(|_| CodecError("struct too many fields".into()))?,
+                );
+                for (fname, fval) in sorted {
+                    w.str(fname);
+                    fval.encode(w)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn decode(r: &mut Reader<'_>) -> CodecResult<Self> {
+        match r.u8()? {
+            0 => Ok(Self::Null),
+            1 => Ok(Self::Bool(r.bool()?)),
+            2 => Ok(Self::Int(r.i64()?)),
+            3 => {
+                let f = r.f64()?;
+                if f.is_nan() {
+                    return Err(CodecError("embedded float is NaN".into()));
+                }
+                Ok(Self::Float(f))
+            }
+            4 => Ok(Self::Str(r.string()?)),
+            5 => Ok(Self::List(r.vec(Self::decode)?)),
+            6 => Ok(Self::Tuple(r.vec(Self::decode)?)),
+            7 => Ok(Self::Dict(r.vec(|r| Ok((Self::decode(r)?, Self::decode(r)?)))?)),
+            8 => Ok(Self::Struct {
+                name: r.string()?,
+                fields: r.vec(|r| Ok((r.string()?, Self::decode(r)?)))?,
+            }),
+            tag => Err(CodecError(format!("invalid EmbeddedValue tag {tag}"))),
+        }
+    }
+}
+
+/// Complete typed value payload stored inside an `ArtifactKind::TypedValue` envelope.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedArtifactPayload {
+    /// Canonical Lina type spelling of `value` (e.g. `{int}`, `[int]`, `(str, int)`).
+    pub schema: String,
+    /// Optional logical names of the declared inputs consumed (sorted).
+    pub value: EmbeddedValue,
+}
+
+impl TypedArtifactPayload {
+    pub fn encode(&self) -> CodecResult<Vec<u8>> {
+        let mut w = Writer::new();
+        w.str(&self.schema);
+        self.value.encode(&mut w)?;
+        Ok(w.into_bytes())
+    }
+
+    pub fn decode(bytes: &[u8]) -> CodecResult<Self> {
+        let mut r = Reader::new(bytes);
+        let schema = r.string()?;
+        let value = EmbeddedValue::decode(&mut r)?;
+        if r.remaining() != 0 {
+            return Err(CodecError(format!(
+                "trailing bytes in typed artifact payload: {}",
+                r.remaining()
+            )));
+        }
+        Ok(Self { schema, value })
+    }
+}

@@ -1,0 +1,8 @@
+// Pure, deterministic build-time transform.
+// Executed in a sealed, op-budgeted VM with ONLY declared inputs.
+use "./csv_helper";
+
+pub fn build(inputs: {str}) -> {int} {
+    let csv = inputs["prices"]!;
+    parse_price_table(csv)!
+}

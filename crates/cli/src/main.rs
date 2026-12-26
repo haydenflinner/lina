@@ -8,6 +8,7 @@ mod audit;
 mod build;
 mod capillary;
 mod echo;
+mod embed;
 mod fmt;
 mod ice;
 mod input;
@@ -25,6 +26,46 @@ const ICE_EXIT_CODE: i32 = 101;
 
 fn main() {
     ice::install_hook();
+    // Standalone single-file executable created by `lina embed bundle`.
+    // Executes directly from the embedded `LINAEAV1` artifact and bundled
+    // source without reading any external CSV, transform, `.lna`, or `.lina`.
+    if let Some(bundle) = embed::load_self_bundle() {
+        let code = match bundle {
+            Ok((name, art_bytes, runtime_src)) => {
+                match embed::decode_bundle_preamble(&name, &art_bytes) {
+                    Ok(preamble) => {
+                        let script_args: Vec<String> = std::env::args().skip(1).collect();
+                        let exe_path = std::env::current_exe()
+                            .unwrap_or_else(|_| PathBuf::from("<bundle>"));
+                        build_with_embed(
+                            Some(exe_path),
+                            Some(runtime_src),
+                            Some(preamble),
+                            script_args,
+                            false,
+                            false,
+                            true,
+                            false,
+                            false,
+                            false,
+                            None,
+                            None,
+                            None,
+                        )
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        1
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
     let args = massage_args(std::env::args().collect());
     let input = match Cli::try_parse_from(&args) {
         Ok(input) => input,
@@ -162,6 +203,51 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             paths,
         }) => audit::run(trust, pages, &paths, json),
         Some(Commands::Link { addr, blobs }) => link(&addr, blobs, json),
+        Some(Commands::Embed { command }) => match command {
+            EmbedCommands::Build {
+                transform,
+                inputs,
+                out,
+                max_ops,
+                max_input_bytes,
+                max_output_bytes,
+            } => embed::cmd_build(
+                &transform,
+                &inputs,
+                &out,
+                max_ops,
+                max_input_bytes,
+                max_output_bytes,
+                json,
+            ),
+            EmbedCommands::Check {
+                transform,
+                inputs,
+                artifact,
+                max_input_bytes,
+            } => embed::cmd_check(&transform, &inputs, &artifact, max_input_bytes, json),
+            EmbedCommands::Inspect { artifact } => embed::cmd_inspect(&artifact, json),
+            EmbedCommands::Bundle {
+                transform,
+                inputs,
+                name,
+                runtime,
+                out,
+                max_ops,
+                max_input_bytes,
+                max_output_bytes,
+            } => embed::cmd_bundle(
+                &transform,
+                &inputs,
+                &name,
+                &runtime,
+                &out,
+                max_ops,
+                max_input_bytes,
+                max_output_bytes,
+                json,
+            ),
+        },
         Some(Commands::Repl {
             load,
             history,
@@ -176,14 +262,31 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             no_cache,
             only: only_fn,
             deny_todo,
+            embed,
             script_args,
         }) => {
             if deny_todo && let Some(code) = deny(&path, eval.as_deref(), json) {
                 return code;
             }
-            build(
+            let embed_preamble = if embed.is_empty() {
+                None
+            } else {
+                match embed::load_runtime_embeds(&embed) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        if json {
+                            println!("{}", json!({"ok": false, "error": e}));
+                        } else {
+                            eprintln!("error: {e}");
+                        }
+                        return 1;
+                    }
+                }
+            };
+            build_with_embed(
                 path,
                 eval,
+                embed_preamble,
                 script_args,
                 input.color,
                 json,
@@ -806,6 +909,39 @@ fn build(
     time: bool,
     affected: Option<capillary::Cache>,
     only_fn: Option<String>,
+    sealed: Option<&mut sealed::Verdict>,
+) -> i32 {
+    build_with_embed(
+        path,
+        eval,
+        None,
+        script_args,
+        color,
+        json,
+        execute,
+        disasm,
+        dump_ir,
+        time,
+        affected,
+        only_fn,
+        sealed,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_with_embed(
+    path: Option<PathBuf>,
+    eval: Option<String>,
+    embed_preamble: Option<String>,
+    script_args: Vec<String>,
+    color: bool,
+    json: bool,
+    execute: bool,
+    disasm: bool,
+    dump_ir: bool,
+    time: bool,
+    affected: Option<capillary::Cache>,
+    only_fn: Option<String>,
     mut sealed: Option<&mut sealed::Verdict>,
 ) -> i32 {
     let timer = std::time::Instant::now();
@@ -843,7 +979,7 @@ fn build(
 
     let seal = sealed.is_some();
     let (mut vm, summary) = match ice::catch("check", || {
-        build::solve_input_in(&path, source, json, execute, seal)
+        build::solve_input_with_embeds(&path, source, embed_preamble, json, execute, seal)
     }) {
         Ok(s) => s,
         Err(report) => {
@@ -1190,9 +1326,9 @@ fn build(
 // bare `mimas foo.mim` means `mimas run foo.mim`; inject `run` when the first
 // positional isn't already a subcommand. `mimas` alone still falls through to help.
 fn massage_args(mut args: Vec<String>) -> Vec<String> {
-    const SUBCOMMANDS: [&str; 13] = [
+    const SUBCOMMANDS: [&str; 14] = [
         "check", "build", "hash", "run", "link", "cpp", "fmt", "help", "iface", "meta", "test",
-        "audit", "repl",
+        "audit", "repl", "embed",
     ];
     let mut i = 1;
     let mut running = false;

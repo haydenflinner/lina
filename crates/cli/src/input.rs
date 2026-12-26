@@ -92,6 +92,16 @@ pub enum Commands {
         #[clap(long)]
         deny_todo: bool,
 
+        /// Inject a validated typed build-time artifact as a read-only top-level
+        /// binding (`NAME=PATH`, repeatable). Reads no original source assets.
+        #[clap(
+            long = "embed",
+            multiple_occurrences = true,
+            number_of_values = 1,
+            value_name = "NAME=PATH"
+        )]
+        embed: Vec<String>,
+
         /// Arguments forwarded to the script, accessible as `std::sys::arg(1..)`.
         /// `std::sys::arg(0)` is always the script path.
         /// Pass these after a `--` separator: `lina run script.lina -- foo bar`.
@@ -234,6 +244,11 @@ pub enum Commands {
         #[clap(long, parse(from_os_str))]
         blobs: Option<PathBuf>,
     },
+    /// Build, check, inspect, or bundle typed build-time embedded artifacts (`LINAEAV1`).
+    Embed {
+        #[clap(subcommand)]
+        command: EmbedCommands,
+    },
     /// Start an interactive REPL session backed by Capillary incremental state.
     Repl {
         /// Optional script or file to evaluate before entering the REPL loop.
@@ -310,5 +325,96 @@ pub enum MetaCommands {
         /// Files or folders. Uses the current directory if not provided.
         #[clap(parse(from_os_str))]
         paths: Vec<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum EmbedCommands {
+    /// Run a pure `pub fn build(inputs: {str}) -> T` transform on declared inputs
+    /// and write a deterministic `LINAEAV1` artifact.
+    Build {
+        /// Transform `.lina` file declaring `pub fn build(inputs: {str}) -> T`.
+        #[clap(parse(from_os_str))]
+        transform: PathBuf,
+        /// Declared input asset (`NAME=PATH`, repeatable).
+        #[clap(
+            long = "input",
+            multiple_occurrences = true,
+            number_of_values = 1,
+            value_name = "NAME=PATH"
+        )]
+        inputs: Vec<String>,
+        /// Output `.lna` artifact path.
+        #[clap(long, value_name = "PATH", parse(from_os_str))]
+        out: PathBuf,
+        /// Maximum VM operations allowed for the build-time transform.
+        #[clap(long, default_value_t = 10_000_000, value_name = "OPS")]
+        max_ops: u64,
+        /// Maximum total declared input bytes allowed.
+        #[clap(long, default_value_t = 16 * 1024 * 1024, value_name = "BYTES")]
+        max_input_bytes: u64,
+        /// Maximum encoded output payload bytes allowed.
+        #[clap(long, default_value_t = 16 * 1024 * 1024, value_name = "BYTES")]
+        max_output_bytes: u64,
+    },
+    /// Verify whether an existing artifact matches current code, transitive `use`
+    /// dependencies, inputs, compiler fingerprint, and feature mask.
+    Check {
+        /// Transform `.lina` file.
+        #[clap(parse(from_os_str))]
+        transform: PathBuf,
+        /// Declared input asset (`NAME=PATH`, repeatable).
+        #[clap(
+            long = "input",
+            multiple_occurrences = true,
+            number_of_values = 1,
+            value_name = "NAME=PATH"
+        )]
+        inputs: Vec<String>,
+        /// Existing `.lna` artifact to validate.
+        #[clap(long, value_name = "PATH", parse(from_os_str))]
+        artifact: PathBuf,
+        /// Maximum total declared input bytes allowed.
+        #[clap(long, default_value_t = 16 * 1024 * 1024, value_name = "BYTES")]
+        max_input_bytes: u64,
+    },
+    /// Inspect and integrity-check any `LINAEAV1` artifact (including stdlib images).
+    Inspect {
+        /// Path to a `LINAEAV1` artifact file.
+        #[clap(parse(from_os_str))]
+        artifact: PathBuf,
+    },
+    /// Build a standalone single-file executable bundling the Lina runtime,
+    /// computed artifact, and runtime script (`LINABDL1` footer).
+    Bundle {
+        /// Transform `.lina` file declaring `pub fn build(inputs: {str}) -> T`.
+        #[clap(parse(from_os_str))]
+        transform: PathBuf,
+        /// Declared input asset (`NAME=PATH`, repeatable).
+        #[clap(
+            long = "input",
+            multiple_occurrences = true,
+            number_of_values = 1,
+            value_name = "NAME=PATH"
+        )]
+        inputs: Vec<String>,
+        /// Logical binding name injected into the runtime script.
+        #[clap(long, value_name = "NAME")]
+        name: String,
+        /// Runtime `.lina` script to bundle with the artifact.
+        #[clap(long, value_name = "PATH", parse(from_os_str))]
+        runtime: PathBuf,
+        /// Output standalone executable path.
+        #[clap(long, value_name = "PATH", parse(from_os_str))]
+        out: PathBuf,
+        /// Maximum VM operations allowed for the build-time transform.
+        #[clap(long, default_value_t = 10_000_000, value_name = "OPS")]
+        max_ops: u64,
+        /// Maximum total declared input bytes allowed.
+        #[clap(long, default_value_t = 16 * 1024 * 1024, value_name = "BYTES")]
+        max_input_bytes: u64,
+        /// Maximum encoded output payload bytes allowed.
+        #[clap(long, default_value_t = 16 * 1024 * 1024, value_name = "BYTES")]
+        max_output_bytes: u64,
     },
 }

@@ -41,6 +41,17 @@ pub fn solve_input_in(
     execute: bool,
     sealed: bool,
 ) -> (vm::Vm, SolveSummary) {
+    solve_input_with_embeds(path, source, None, json, execute, sealed)
+}
+
+pub fn solve_input_with_embeds(
+    path: &Path,
+    source: Option<std::io::Result<String>>,
+    embed_preamble: Option<String>,
+    json: bool,
+    execute: bool,
+    sealed: bool,
+) -> (vm::Vm, SolveSummary) {
     ensure_stdlib_image_registered();
     let timing = std::env::var_os("LINA_SOLVE_TIMING")
         .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
@@ -100,6 +111,11 @@ pub fn solve_input_in(
     }
 
     let mut files: Vec<(String, String, Option<String>)> = vec![];
+    if let Some(preamble) = embed_preamble {
+        if !preamble.is_empty() {
+            files.push(("<embed>".to_string(), preamble, Some(String::new())));
+        }
+    }
     let mut io_errors: Vec<std::io::Error> = vec![];
     let mut lines_parsed = 0;
     let mut has_main = false;

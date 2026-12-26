@@ -20,7 +20,10 @@ use api::{Library, NativeId};
 use parse::NodeId;
 use shared::{
     AdtId, IdVec, PactId, ParamId,
-    codec::{CodecError, CodecResult, Reader, Writer},
+    codec::{
+        ArtifactHeader, ArtifactInput, ArtifactKind, CodecError, CodecResult, Reader, Writer,
+        decode_envelope, encode_envelope, hash_bytes_128,
+    },
     units::CustomUnits,
 };
 
@@ -39,8 +42,8 @@ use crate::{
     solver::{GuardSeg, NativeBinding, NativeFnSig, ResolvedUse, Shared, UserFnGrades},
 };
 
-/// File magic + schema version. Bump whenever the binary layout changes.
-pub const MAGIC: &[u8; 8] = b"LINASI01";
+/// Legacy alias kept for reference; all artifacts use [`shared::codec::ARTIFACT_MAGIC`].
+pub const MAGIC: &[u8; 8] = shared::codec::ARTIFACT_MAGIC;
 
 /// Feature bitmask flags so feature toggles always invalidate the image.
 pub const FEAT_DATAFRAME: u64 = 1 << 0;
@@ -995,13 +998,6 @@ pub fn encode_prepared(
     }
 
     let mut w = Writer::with_capacity(256 * 1024);
-    w.raw(MAGIC);
-    w.u64(build_fingerprint);
-    w.u64(features_mask);
-    let prelude_hash = parse::built_decls::hash_bytes_128(parse::PRELUDE_SRC.as_bytes());
-    w.u64(prelude_hash[0]);
-    w.u64(prelude_hash[1]);
-    w.u64(prepared.fingerprint());
     w.u64(max_node_id);
     // Record canonical `NativeId` count so `callable_only` runtime installs
     // can validate exact slot parity without hashing 790 `ApiEntry` structs.
@@ -1015,13 +1011,23 @@ pub fn encode_prepared(
 
     // Sources verification manifest
     let shipped = prepared.shipped_ref();
-    w.slice(shipped, |w, (name, text)| {
-        let h = parse::built_decls::hash_bytes_128(text.as_bytes());
-        w.str(name);
-        w.u32(text.len() as u32);
-        w.u64(h[0]);
-        w.u64(h[1]);
-    });
+    let inputs: Vec<ArtifactInput> = shipped
+        .iter()
+        .map(|(name, text)| ArtifactInput {
+            name: name.clone(),
+            len: text.len() as u64,
+            hash: hash_bytes_128(text.as_bytes()),
+        })
+        .collect();
+    let prelude_hash = hash_bytes_128(parse::PRELUDE_SRC.as_bytes());
+    let header = ArtifactHeader {
+        kind: ArtifactKind::StdlibImage,
+        build_fingerprint,
+        features_mask,
+        schema_hash: prelude_hash,
+        code_hash: [prepared.fingerprint(), 0],
+        inputs,
+    };
 
     // Shadows + uses flag + CustomUnits
     let shadows = prepared.shipped_shadows_ref();
@@ -1762,7 +1768,8 @@ pub fn encode_prepared(
         }
     }
 
-    Ok(w.into_bytes())
+    let payload = w.into_bytes();
+    Ok(encode_envelope(&header, &payload))
 }
 
 fn w_resolved_decl_kind(w: &mut Writer, k: &ResolvedDeclKind) -> Result<(), String> {
@@ -1996,32 +2003,28 @@ pub fn decode_prepared(
     expected_build_fingerprint: u64,
     expected_features_mask: u64,
 ) -> Result<Prepared, String> {
-    let mut r = Reader::new(bytes);
-    let magic = r.take(MAGIC.len()).map_err(|e| e.to_string())?;
-    if magic != MAGIC {
-        return Err("bad stdlib image magic".into());
+    let (header, payload) = decode_envelope(bytes).map_err(|e| e.to_string())?;
+    if header.kind != ArtifactKind::StdlibImage {
+        return Err(format!("unexpected artifact kind: {}", header.kind.as_str()));
     }
-    let build_fp = r.u64().map_err(|e| e.to_string())?;
-    if build_fp != expected_build_fingerprint {
+    if header.build_fingerprint != expected_build_fingerprint {
         return Err(format!(
-            "build fingerprint mismatch: image={build_fp:#x} runtime={expected_build_fingerprint:#x}"
+            "build fingerprint mismatch: image={:#x} runtime={expected_build_fingerprint:#x}",
+            header.build_fingerprint
         ));
     }
-    let feat_mask = r.u64().map_err(|e| e.to_string())?;
-    if feat_mask != expected_features_mask {
+    if header.features_mask != expected_features_mask {
         return Err(format!(
-            "feature mask mismatch: image={feat_mask:#x} runtime={expected_features_mask:#x}"
+            "feature mask mismatch: image={:#x} runtime={expected_features_mask:#x}",
+            header.features_mask
         ));
     }
-    let prelude_hash = [
-        r.u64().map_err(|e| e.to_string())?,
-        r.u64().map_err(|e| e.to_string())?,
-    ];
-    let want_prelude = parse::built_decls::hash_bytes_128(parse::PRELUDE_SRC.as_bytes());
-    if prelude_hash != want_prelude {
+    let want_prelude = hash_bytes_128(parse::PRELUDE_SRC.as_bytes());
+    if header.schema_hash != want_prelude {
         return Err("prelude hash mismatch".into());
     }
-    let lib_fp = r.u64().map_err(|e| e.to_string())?;
+    let lib_fp = header.code_hash[0];
+    let mut r = Reader::new(payload);
     let max_node_id = r.u64().map_err(|e| e.to_string())?;
     let img_min_natives = r.usize().map_err(|e| e.to_string())?;
     let want_lib_fp = if library.is_callable_only() {
@@ -2042,21 +2045,24 @@ pub fn decode_prepared(
         fp
     };
 
-    // Verify every shipped source matches exact (name, len, hash128).
-    let src_count = r.u32().map_err(|e| e.to_string())? as usize;
-    if src_count != shipped.len() {
+    // Verify every shipped source matches exact (name, len, hash128) in the envelope.
+    if header.inputs.len() != shipped.len() {
         return Err(format!(
-            "source count mismatch: image={src_count} runtime={}",
+            "source count mismatch: image={} runtime={}",
+            header.inputs.len(),
             shipped.len()
         ));
     }
+    let mut expected_inputs: FxHashMap<&str, (u64, [u64; 2])> = FxHashMap::default();
+    for inp in &header.inputs {
+        expected_inputs.insert(inp.name.as_str(), (inp.len, inp.hash));
+    }
     for (name, text) in &shipped {
-        let img_name = r.str_ref().map_err(|e| e.to_string())?;
-        let img_len = r.u32().map_err(|e| e.to_string())?;
-        let h0 = r.u64().map_err(|e| e.to_string())?;
-        let h1 = r.u64().map_err(|e| e.to_string())?;
-        let got = parse::built_decls::hash_bytes_128(text.as_bytes());
-        if img_name != name || img_len as usize != text.len() || [h0, h1] != got {
+        let Some(&(img_len, img_hash)) = expected_inputs.get(name.as_str()) else {
+            return Err(format!("missing source manifest entry for {name}"));
+        };
+        let got = hash_bytes_128(text.as_bytes());
+        if img_len != text.len() as u64 || img_hash != got {
             return Err(format!("source mismatch for {name}"));
         }
     }

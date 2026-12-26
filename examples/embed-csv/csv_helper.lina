@@ -1,0 +1,39 @@
+// Transitive helper module used by transform.lina at build time.
+// Any edit here invalidates previously built .lna artifacts.
+
+pub fn parse_price_table(raw: str) -> {int}! {
+    let table: {int} = {:};
+    let lines = raw.split("\n");
+    let saw_header = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.len() == 0 {
+            continue;
+        }
+        if !saw_header {
+            if trimmed != "item,cents" {
+                raise f"invalid CSV header: expected `item,cents`, got `{trimmed}`";
+            }
+            saw_header = true;
+            continue;
+        }
+        let cols = trimmed.split(",");
+        if cols.len() != 2 {
+            raise f"malformed CSV row (expected 2 columns): `{trimmed}`";
+        }
+        let key = cols[0].trim();
+        if key.len() == 0 {
+            raise f"empty item name in CSV row: `{trimmed}`";
+        }
+        let cents_str = cols[1].trim();
+        let cents = cents_str.to_int()!;
+        if cents < 0 {
+            raise f"negative price in CSV row: `{trimmed}`";
+        }
+        table[key] = cents;
+    }
+    if !saw_header {
+        raise "CSV input is empty (missing header `item,cents`)";
+    }
+    table
+}

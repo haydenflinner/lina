@@ -1,0 +1,212 @@
+= General typed build-time computation and embedding (`LINAEAV1`)
+
+Checkpoint 2 generalizes the stdlib compiler image envelope into a shared,
+target-independent, deterministic artifact format (`LINAEAV1` in
+`crates/shared/src/codec.rs`) used by both:
+
+- the compiler's read-only standard-library image (`ArtifactKind::StdlibImage`),
+  and
+- user-facing pure Lina build-time transformations (`ArtifactKind::TypedValue`).
+
+Checkpoint 1 (`14f1175`, `benchmarks/aoc2026/stdlib-image.memex`) remains a
+separate local commit on `haydenflinner/lina-stdlib-image`, with `b4eecab`
+preserved on `haydenflinner/lina-start-669`.
+
+== Crate layout (no bootstrap cycle)
+
+The workspace dependency DAG is:
+
+`shared` -> `api` -> `parse` -> `solve` -> `compile` -> `vm` -> `library` -> `cli`.
+
+All shared envelope types and deterministic encoding live in
+`crates/shared/src/codec.rs`:
+
+- `ARTIFACT_MAGIC = b"LINAEAV1"`
+- `hash_bytes_128(bytes)` — deterministic 128-bit content hash
+- `ArtifactKind::{StdlibImage, TypedValue}`
+- `ArtifactInput { name, len, hash }` — logical names only, never absolute paths
+- `ArtifactHeader { kind, build_fingerprint, features_mask, schema_hash, code_hash, inputs }`
+- `encode_envelope` / `decode_envelope` — sorts inputs by logical name and
+  verifies payload length plus 128-bit integrity hash on decode
+- `EmbeddedValue` + `TypedArtifactPayload` — canonicalizes `-0.0` to `+0.0`,
+  rejects `NaN`, sorts dict entries by encoded key bytes, and sorts struct fields
+  by name
+
+`crates/solve/src/stdlib_image.rs` encodes and decodes the real stdlib image
+inside this exact `LINAEAV1` envelope (retaining canonical `Prepared::new`
+fallback and mutable per-invocation overlays), adding only `105` bytes over
+the raw `LINASI01` payload (`665,491` -> `665,596` bytes).
+
+== Authoring syntax
+
+A build-time transform is an ordinary Lina file (with optional transitive
+`use "./helper";` imports) that declares:
+
+```lina
+pub fn build(inputs: {str}) -> T {
+    // pure, deterministic transformation on declared inputs
+}
+```
+
+Supported return types `T`:
+
+- Scalars: `null`, `bool`, `int`, `float` (rejects `NaN`, normalizes `-0.0` to `+0.0`), `str`
+- Optionals: `U?`
+- Collections: `[U]`, tuples `(U1, U2, ...)`, string-keyed dicts `{U}`
+- Non-generic, non-recursive `struct`s composed of embeddable field types
+
+Undeclared reads, clock, network, randomness, I/O, environment, and args are
+rejected. Functions that `raise` can be called internally with `!` or `?` so
+malformed inputs fail the build with a diagnostic and emit no artifact.
+
+== Commands
+
+```sh
+# 1. Compute a deterministic .lna artifact from declared inputs
+lina embed build examples/embed-csv/transform.lina \
+  --input prices=examples/embed-csv/prices.csv \
+  --out prices.lna
+
+# 2. Check freshness against code, transitive `use`s, inputs, compiler, features
+lina embed check examples/embed-csv/transform.lina \
+  --input prices=examples/embed-csv/prices.csv \
+  --artifact prices.lna
+
+# 3. Inspect and integrity-check ANY LINAEAV1 artifact (including stdlib_image.bin)
+lina embed inspect prices.lna --json
+lina embed inspect target/release/build/lina-cli-*/out/stdlib_image.bin --json
+
+# 4. Run a script with validated embedded binding(s) (reads no source CSV)
+lina run --embed prices=prices.lna examples/embed-csv/app.lina -- cherry
+
+# 5. Build a standalone single-file executable (LINABDL1 footer)
+lina embed bundle examples/embed-csv/transform.lina \
+  --input prices=examples/embed-csv/prices.csv \
+  --name prices \
+  --runtime examples/embed-csv/app.lina \
+  --out price-lookup
+./price-lookup elderberry
+```
+
+All commands support `--json`.
+
+Resource caps on `embed build`, `embed bundle`, and `embed check`
+(`--max-input-bytes`):
+
+- `--max-ops` (default `10_000_000`)
+- `--max-input-bytes` (default `16 MiB`)
+- `--max-output-bytes` (default `16 MiB`)
+
+`lina run --embed NAME=PATH` injects each binding as a separate virtual root
+file `("<embed>", preamble, Some(""))` before user files, preserving user file
+line numbers and allowing references to user-defined `struct`s.
+
+== Effect sandbox and invalidation
+
+During `embed build` / `embed bundle`:
+
+1. Static effect rejection runs before any bytecode executes: if
+   `fn_effects[build]` is not pure (any `doc`, `net`, `rng`, `yield`, `io`,
+   `time`, `inference`, or `unaudited`), the build fails with the offending
+   effect list.
+2. Runtime execution runs under `library::std_sealed` with six extra host
+   natives denied on top of `std_sealed`: `std::fs::read`,
+   `std::crypto::sha256`, `std::crypto::sha256_bytes`, `std::sys::arg`,
+   `std::sys::args`, and `std::sys::file`.
+3. After `vm.run()`, `vm.fixture::<vm::Seal>().denied()` is checked; any
+   refused host call fails the build even if the transform caught the error.
+4. `vm.set_op_budget(max_ops)` bounds execution steps.
+
+Tracked invalidation inputs recorded in the `LINAEAV1` header:
+
+- `code_hash`: hash of sorted `(logical_relative_path, len, hash128)` for the
+  transform and every transitive `use` dependency (independent of absolute root)
+- `inputs`: sorted `(name, len, hash128)` for declared inputs
+- `schema_hash`: hash of canonical return type display plus referenced struct
+  field layouts
+- `build_fingerprint`: Lina version, target, profile, `rustc --version`,
+  feature mask, and `prelude.lina`
+- `features_mask`: active feature bitmask
+- payload integrity: length + `hash_bytes_128(payload)`
+
+Output artifacts are written atomically via a PID-qualified sibling temp file
+and rename, so failed builds never leave a partial `.lna`.
+
+== Runnable example: `examples/embed-csv/`
+
+- `prices.csv` — 5-row CSV (`item,cents`)
+- `csv_helper.lina` — transitive `use` dependency validating header, columns,
+  integer parsing, and non-negative prices
+- `transform.lina` — `pub fn build(inputs: {str}) -> {int}`
+- `app.lina` — queries embedded `prices` with zero runtime file reads
+
+Running `price-lookup` from an empty directory after deleting the staging
+directory prints `count=5 total=1350 apple=125` (no args) and
+`elderberry=520` (with arg `elderberry`).
+
+== Size and startup tradeoffs
+
+Measured on Apple M3 Max (`--no-default-features`, release, `LTO=thin` disabled
+to `CARGO_PROFILE_RELEASE_LTO=false`, `loadavg` 38.36 for Checkpoint 2 warm run):
+
+```data
+linaeav1_tradeoffs
+checkpoint,binary_bytes,stdlib_image_bytes,print1_wall_ms,print1_cpu_ms,day02_wall_ms,day02_cpu_ms
+b4eecab_baseline,32941888,0,19.336,17.355,20.009,18.096
+14f1175_linasi01,35017120,665491,9.938,8.030,10.714,8.948
+checkpoint2_linaeav1_embed,35280352,665596,10.030,8.155,10.809,9.040
+```
+
+- Binary delta vs `14f1175`: `+263,232` bytes (`+0.75%`) for `embed` CLI and
+  `LINAEAV1` typed-value codec (`+2,338,464` bytes / `+7.1%` vs `b4eecab`).
+- `stdlib_image.bin` delta vs `LINASI01`: `+105` bytes (`665,491` -> `665,596`).
+- `load_self_bundle()` initially called `fs::read(exe_path)` on every launch,
+  which added ~3.5 ms of `sys_ms` (`13.8 ms` wall on `print1`). Switching it to
+  seek and read only the 32-byte `LINABDL1` footer eliminated that regression
+  completely (`sys_ms` `2.304 ms` on `print1`, `2.502 ms` on `day02`).
+- At `loadavg 38.36` in the same rotated 20-round run (`benchmarks/aoc2026/m3-max-linaeav1-embed-warm.jsonl`):
+  - `print1`: Lina `10.030 ms` wall / `8.155 ms` CPU vs CPython `17.248 / 15.104 ms` vs Julia `101.446 / 328.474 ms`.
+  - `day02`: Lina `10.809 ms` wall / `9.040 ms` CPU vs CPython `17.428 / 15.124 ms` vs Julia `111.853 / 425.452 ms`.
+- Standalone `price-lookup` bundle size: `35,281,437` bytes (`234`-byte
+  embedded CSV lookup artifact + bundled runtime + script footer).
+
+Binary SHA-256 (`checkpoint2_linaeav1_embed`):
+`ce7b52d21764d3bcebe8e44a61e6ef307ef0455c79381e0cc86ecdf6ca9ee1e1`
+
+`stdlib_image.bin` SHA-256:
+`c84b4cbd8ab18153f0e3cc11b286b83f98a106288a6122211f2d353b34d42f8f`
+
+== Verification
+
+- `cargo test ... -p lina-cli --test embed -- --test-threads=1`: `7 passed`
+  (clean-root byte determinism with reversed input order, invalidation on
+  input/code/transitive `use`/schema/corruption/fingerprint/feature-mask,
+  malformed CSV diagnostics with no artifact written, all 10 sandbox rejections
+  plus input/output byte caps, runtime parity + empty dict/list + `-0.0` +
+  `Option` + user `struct` embedding, standalone bundle with staging dir
+  deleted, `stdlib_image.bin` inspected as `LINAEAV1`).
+- `cargo test ... -p lina-library --test stdlib_image_parity -- --test-threads=1`: `1 passed`.
+- `cargo test ... -p lina-library --test built_decls_parity -- --test-threads=2`: `3 passed`.
+- `cargo test ... -p lina-solve --lib -- --test-threads=2`: `1,178 passed`.
+- `benchmarks/aoc2026/verify.lina`: passed (`4,395`, `2,746,763`, `1,221,245`, `168,769,426` / `83` ops).
+
+== Remaining gaps and caveats
+
+1. Generic structs, enums, recursive structs, and non-`str`-keyed dicts are
+   rejected at build time until schema serialization covers them.
+2. `embed` currently emits a typed Lina literal preamble (`let name: T = ...;`)
+   at runtime rather than injecting a pre-built VM heap graph directly; very
+   large embedded tables (megabytes) will pay parse/solve time at runtime.
+3. `embed check` detects schema changes via `code_hash` (since the schema is
+   defined in transform code) rather than re-solving to print a separate
+   schema-only diff when code changed.
+4. `embed bundle` appends a `LINABDL1` footer to a copy of the running `lina`
+   binary; on macOS arm64 it executes directly, but running
+   `codesign --force --sign -` on an appended Mach-O fails strict validation.
+5. `embed` reads inputs as UTF-8 text (`{str}`); binary assets (`[u8]`/`Bytes`)
+   are not yet supported.
+6. The `embed` transform harness runs on the canonical full-metadata solver
+   (not the stdlib image fast path) so static effect inference and diagnostics
+   are complete.
+7. Feature-enabled CLI builds (`--features sqlite`, `dataframe`, etc.) still
+   emit an empty `stdlib_image.bin` and fall back canonically.
