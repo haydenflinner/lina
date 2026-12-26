@@ -527,7 +527,8 @@ test_success!(
     mul_overflow,
     "const MUL_OVER: int = 9223372036854775807 * 2;"
 );
-test_success!(shift_overflow, "const SHIFT_OVER: int = 1 << 100;");
+// Matches runtime `BinOp::eval_int` (`0..64` shift count range): wide shift is a compile error, not wrapped.
+test_fail!(shift_overflow, "const SHIFT_OVER: int = 1 << 100;");
 test_success!(const_tuple, "const T: (int, int) = (1, 2);");
 test_success!(
     const_struct,
@@ -759,3 +760,91 @@ test_fail!(
      fn f(n: int) -> P! { P { x = n } }
      fn g(n: int) -> int { f(n)?.x }",
 );
+
+// Const shift parity with runtime InvalidShift (`0 <= count < 64`).
+test_fail!(
+    const_shift_out_of_range,
+    "const X: int = 1 << 64;",
+    "const X: int = 1 >> 64;",
+    "const X: int = 1 << 65;",
+    "const X: int = 1 >> 65;",
+    "const X: int = 1 << 4294967295;",
+    "const X: int = 1 >> 4294967295;",
+    "const X: int = 1 << 4294967296;",
+    "const X: int = 1 >> 4294967296;",
+    "const X: int = 1 << 9223372036854775807;",
+    "const X: int = 1 >> -1;",
+    "const X: int = 1 << -64;",
+    "const X: int = 0 << 64;",
+    "const X: int = 0 >> 64;",
+    "const N: int = 64; const X: int = 1 << N;",
+    "const XS: [int] = [1 << 64];",
+    "const T: (int, int) = (1 >> 64, 0);",
+    "const X: int = if true { 1 << 64 } else { 7 };",
+    "const X: int = if false { 7 } else { 1 >> 64 };",
+    "fn f(x: int = 1 << 64) -> int { x }",
+    "fn f(n: int) -> int { 1 << n } const X: int = f(64);",
+    "fn f(x: int) -> int where x == (1 << 64) { x } let y = f(1);",
+    "fn f(x: int) -> int where x == (1 << 64) { x } let y = f(2);",
+);
+
+test_success!(
+    const_shift_valid_endpoints_and_dead_branches,
+    "const L0: int = 1 << 0;
+     const L63: int = 1 << 63;
+     const LMIN: int = (-9223372036854775807 - 1) << 1;
+     const R0: int = 1 >> 0;
+     const R63: int = -1 >> 63;
+     const RMIN: int = (-9223372036854775807 - 1) >> 63;
+     const Z0: int = 0 << 63;
+     const Z1: int = 0 >> 63;
+     const DEAD_L: int = if false { 1 << 64 } else { 7 };
+     const DEAD_R: int = if true { 7 } else { 1 >> 64 };
+     const DEAD_NEG: int = if false { 1 << -1 } else { 7 };
+     fn pick(cond: bool, k: int) -> int { if cond { 1 << k } else { 7 } }
+     const DEAD_FN: int = pick(false, 64);
+     const OK_FN: int = pick(true, 63);"
+);
+
+// An invalid literal shift in a body must not falsely fold to `1` and trigger
+// a bogus `ensures` refutation ("body always evaluates to 1").
+test_success!(
+    ensures_does_not_fold_invalid_shift_to_one,
+    "fn g() -> int ensures result == 2 { 1 << 64 }"
+);
+
+#[test]
+fn const_shift_error_order_matches_runtime() {
+    use super::solve_test_utils::*;
+    let check_err = |src: &str, needle: &str| {
+        let _t = TestResetter;
+        let err = TEST_SESSION
+            .with(|s| s.borrow_mut().run(src, "test"))
+            .expect_err(&format!("expected `{src}` to fail"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+    check_err(
+        "const X = (1 << 64) + (1 ~/ 0);",
+        "attempted to shift by an invalid integer",
+    );
+    check_err(
+        "const X = (1 >> 64) + (1 ~/ 0);",
+        "attempted to shift by an invalid integer",
+    );
+    check_err(
+        "const X = (1 ~/ 0) + (1 << 64);",
+        "attempted to divide by zero",
+    );
+    check_err(
+        "const X = (1 ~/ 0) << 64;",
+        "attempted to divide by zero",
+    );
+    check_err(
+        "const X = 1 << (1 ~/ 0);",
+        "attempted to divide by zero",
+    );
+}

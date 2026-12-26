@@ -164,9 +164,96 @@ test_reduction!(
     "0xff & 0x0f" => Int(0x0f),
     "0x0f | 0xf0" => Int(0xff),
     "0xff ⊕ 0xff" => Int(0),
+    "1 << 0" => Int(1),
     "1 << 3" => Int(8),
+    "1 << 62" => Int(4611686018427387904),
+    "1 << 63" => Int(i64::MIN),
+    "(-9223372036854775807 - 1) << 1" => Int(0),
+    "0 << 63" => Int(0),
+    "8 >> 0" => Int(8),
     "8 >> 3" => Int(1),
+    "1 >> 63" => Int(0),
+    "-1 >> 63" => Int(-1),
+    "(-9223372036854775807 - 1) >> 63" => Int(-1),
+    "0 >> 63" => Int(0),
 );
+
+#[test]
+fn shift_out_of_range_and_error_order() {
+    use super::solve_test_utils::*;
+    use crate::utils::{ReduceError, reduce_simple};
+
+    let eval = |src: &str| {
+        let _t = TestResetter;
+        let lexer = parse::lex::Lexer::new(src, 0, "test".into());
+        let mut parser = parse::Parser::new(lexer);
+        let expr = parser.expr();
+        assert!(parser.errors().is_empty(), "{src}: {:?}", parser.errors());
+        reduce_simple(&expr)
+    };
+
+    for bad in [
+        "1 << -1",
+        "1 >> -1",
+        "1 << -64",
+        "1 >> -64",
+        "1 << (-9223372036854775807 - 1)",
+        "1 >> (-9223372036854775807 - 1)",
+        "1 << 64",
+        "1 >> 64",
+        "1 << 65",
+        "1 >> 65",
+        "1 << 100",
+        "1 >> 100",
+        "1 << 4294967295",
+        "1 >> 4294967295",
+        "1 << 4294967296",
+        "1 >> 4294967296",
+        "1 << 9223372036854775807",
+        "1 >> 9223372036854775807",
+        "0 << 64",
+        "0 >> 64",
+        "-1 << 64",
+        "-1 >> 64",
+    ] {
+        assert!(
+            matches!(eval(bad), Err(ReduceError::InvalidShift(_))),
+            "expected ReduceError::InvalidShift for `{bad}`, got {:?}",
+            eval(bad)
+        );
+    }
+
+    // Error order: left-to-right operand evaluation before operator evaluation.
+    assert!(matches!(
+        eval("(1 << 64) + (1 ~/ 0)"),
+        Err(ReduceError::InvalidShift(_))
+    ));
+    assert!(matches!(
+        eval("(1 >> 64) + (1 ~/ 0)"),
+        Err(ReduceError::InvalidShift(_))
+    ));
+    assert!(matches!(
+        eval("(1 ~/ 0) + (1 << 64)"),
+        Err(ReduceError::DivideByZero(_))
+    ));
+    assert!(matches!(
+        eval("(1 ~/ 0) + (1 >> 64)"),
+        Err(ReduceError::DivideByZero(_))
+    ));
+    assert!(matches!(
+        eval("(1 ~/ 0) << 64"),
+        Err(ReduceError::DivideByZero(_))
+    ));
+    assert!(matches!(
+        eval("1 << (1 ~/ 0)"),
+        Err(ReduceError::DivideByZero(_))
+    ));
+    let nested = eval("(1 << 64) << -1");
+    let Err(ReduceError::InvalidShift(loc)) = nested else {
+        panic!("expected InvalidShift for `(1 << 64) << -1`, got {nested:?}");
+    };
+    assert_eq!(loc.span.start, 1, "inner shift should fail before outer");
+}
 
 // Cannot be reduced
 test_reduction!(access, "foo.bar" => None);

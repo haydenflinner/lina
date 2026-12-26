@@ -509,3 +509,103 @@ test_vm!(
      let total = a + if c { 1 } else { 0 }",
     "total" => Int(2),
 );
+
+test_vm!(
+    shift_const_literal_dynamic_dead_branch_parity,
+    "const C_L0 = 1 << 0;
+     const C_L63 = 1 << 63;
+     const C_LMIN = (-9223372036854775807 - 1) << 1;
+     const C_R0 = 1 >> 0;
+     const C_R63 = -1 >> 63;
+     const C_RMIN = (-9223372036854775807 - 1) >> 63;
+     const C_DEAD_L = if false { 1 << 64 } else { 7 };
+     const C_DEAD_R = if true { 7 } else { 1 >> 64 };
+     const C_DEAD_NEG = if false { 1 << -1 } else { 7 };
+     fn dshl(a: int, b: int) -> int { a << b }
+     fn dshr(a: int, b: int) -> int { a >> b }
+     fn pick(cond: bool, k: int) -> int { if cond { 1 << k } else { 7 } }
+     const C_DEAD_FN = pick(false, 64);
+     const C_OK_FN = pick(true, 63);
+     let m = -9223372036854775807 - 1;",
+    "C_L0 == (1 << 0) && C_L0 == dshl(1, 0)" => Bool(true),
+    "C_L63 == (1 << 63) && C_L63 == dshl(1, 63)" => Bool(true),
+    "C_LMIN == (m << 1) && C_LMIN == dshl(m, 1) && C_LMIN == 0" => Bool(true),
+    "C_R0 == (1 >> 0) && C_R0 == dshr(1, 0)" => Bool(true),
+    "C_R63 == (-1 >> 63) && C_R63 == dshr(-1, 63) && C_R63 == -1" => Bool(true),
+    "C_RMIN == (m >> 63) && C_RMIN == dshr(m, 63) && C_RMIN == -1" => Bool(true),
+    "C_DEAD_L == (if false { 1 << 64 } else { 7 }) && C_DEAD_L == 7" => Bool(true),
+    "C_DEAD_R == (if true { 7 } else { 1 >> 64 }) && C_DEAD_R == 7" => Bool(true),
+    "C_DEAD_NEG == (if false { 1 << -1 } else { 7 }) && C_DEAD_NEG == 7" => Bool(true),
+    "C_DEAD_FN == pick(false, 64) && C_DEAD_FN == 7" => Bool(true),
+    "C_OK_FN == pick(true, 63) && C_OK_FN == C_L63" => Bool(true),
+    "false && ((1 << 64) == 0)" => Bool(false),
+    "true || ((1 >> 64) == 0)" => Bool(true),
+);
+
+#[test]
+fn shift_invalid_const_literal_dynamic_and_error_order() {
+    use vm::Vm;
+    let check_err = |src: &str, needle: &str| {
+        let err = match Vm::execute(src, |_| {}) {
+            Ok(_) => panic!("expected failure for `{src}`"),
+            Err(err) => err,
+        };
+        let msg = err.0.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+
+    // Const invalid shifts fail at compile time with InvalidShift.
+    for src in [
+        "const X = 1 << 64; let TEST_VALUE = X;",
+        "const X = 1 >> 64; let TEST_VALUE = X;",
+        "const X = 1 << 65; let TEST_VALUE = X;",
+        "const X = 1 >> 65; let TEST_VALUE = X;",
+        "const X = 1 << 100; let TEST_VALUE = X;",
+        "const X = 1 >> 100; let TEST_VALUE = X;",
+        "const X = 1 << 4294967295; let TEST_VALUE = X;",
+        "const X = 1 >> 4294967295; let TEST_VALUE = X;",
+        "const X = 1 << 4294967296; let TEST_VALUE = X;",
+        "const X = 1 >> 4294967296; let TEST_VALUE = X;",
+        "const X = 1 << -1; let TEST_VALUE = X;",
+        "const X = 1 >> -1; let TEST_VALUE = X;",
+        "const X = 0 << 64; let TEST_VALUE = X;",
+        "const X = 0 >> 64; let TEST_VALUE = X;",
+    ] {
+        check_err(src, "attempted to shift by an invalid integer");
+    }
+
+    // Ordinary literal and dynamic invalid shifts fail at runtime with RtErr::InvalidShift.
+    for src in [
+        "let x = 1 << 64;",
+        "let x = 1 >> 64;",
+        "let x = 1 << 65;",
+        "let x = 1 >> 65;",
+        "let x = 1 << 4294967295;",
+        "let x = 1 << 4294967296;",
+        "let x = 1 << -1;",
+        "let x = 1 >> -1;",
+        "let x = 0 << 64;",
+        "let x = 0 >> 64;",
+        "fn f(a: int, b: int) -> int { a << b } let x = f(1, 64);",
+        "fn f(a: int, b: int) -> int { a >> b } let x = f(1, 64);",
+        "fn f(a: int, b: int) -> int { a << b } let x = f(1, -1);",
+        "fn f(a: int, b: int) -> int { a >> b } let x = f(1, 4294967296);",
+    ] {
+        check_err(src, "shift amount out of range");
+    }
+
+    // Error order preserved across const and runtime.
+    check_err(
+        "const X = (1 << 64) + (1 ~/ 0); let y = X;",
+        "attempted to shift by an invalid integer",
+    );
+    check_err(
+        "const X = (1 ~/ 0) + (1 << 64); let y = X;",
+        "attempted to divide by zero",
+    );
+    check_err("let x = (1 << 64) + (1 ~/ 0);", "shift amount out of range");
+    check_err("let x = (1 ~/ 0) + (1 << 64);", "divided by zero");
+}

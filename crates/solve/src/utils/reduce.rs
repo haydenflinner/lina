@@ -217,14 +217,18 @@ fn evaluate(
             Xor => Some(Int(a ^ b)),
             Nand => Some(Int(!(a & b))),
             Nor => Some(Int(!(a | b))),
-            BitShiftLeft => Some(Int(a.wrapping_shl(
-                b.try_into()
-                    .map_err(|_| ReduceError::InvalidShift(location))?,
-            ))),
-            BitShiftRight => Some(Int(a.wrapping_shr(
-                b.try_into()
-                    .map_err(|_| ReduceError::InvalidShift(location))?,
-            ))),
+            BitShiftLeft => {
+                let s: u32 = b.try_into().map_err(|_| ReduceError::InvalidShift(location))?;
+                Some(Int(a
+                    .checked_shl(s)
+                    .ok_or(ReduceError::InvalidShift(location))?))
+            }
+            BitShiftRight => {
+                let s: u32 = b.try_into().map_err(|_| ReduceError::InvalidShift(location))?;
+                Some(Int(a
+                    .checked_shr(s)
+                    .ok_or(ReduceError::InvalidShift(location))?))
+            }
             // a named operator has no built-in meaning on numbers: nothing to fold
             Wedge | Vee | Dot | Cross | Compose | Tensor | Odot | Intersect | Union | Ominus
             | Uplus | Boxplus | Boxminus | Approx | Pow => None,
