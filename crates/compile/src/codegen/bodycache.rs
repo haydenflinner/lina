@@ -868,6 +868,7 @@ mod tests {
             locs: Vec::new(),
             kinds: Vec::new(),
             proved_ops: std::collections::HashSet::new(),
+            step_fallbacks: Vec::new(),
         };
         let mut e_old = Entry::new(&[], &empty_chunk);
         e_old.used = 1;

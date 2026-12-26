@@ -465,9 +465,8 @@ fn for_collect_transcendentals_helpers_blocks_seqlen_and_coercions() {
     let src = "\
 struct Item { tag: str }
 fn keep_in(x: int, lo: int, hi: int) -> int { if x < lo { lo } else if x > hi { hi } else { x } }
-fn clamp_all() -> [int] { for x in -5..15 collect keep_in(x, 0, 10) }
 let items = [Item { tag = \"a\" }, Item { tag = \"b\" }, Item { tag = \"c\" }]
-let clamped = clamp_all()
+let clamped = for x in -5..15 collect keep_in(x, 0, 10)
 let trig = for i in 0..4 collect (i.to_float() * 0.5).sin() + (i.to_float() * 0.5).cos()
 let pwr = for k in 0..4 collect if k == 0 { 0.0 } else { k.to_float().pow(2.0) + k.to_float().ln() }
 let iabs = for i in -3..=3 collect i.abs()
@@ -1149,23 +1148,64 @@ let bad = for rc in coords collect rc[2]
 
 #[test]
 fn debug_compile_bypasses_bulk_eval_and_top_level_helper_preserves_frame() {
-    // Top-level `for ... collect` calling a user helper stays scalar so entry-body
-    // calls preserve real callee frames (`opt.rs::inline_small_calls` skips `BodyId::ZERO`),
-    // while the same comprehension inside a function body still lowers to `Inst::BulkEval`.
-    let top_helper = "\
-fn bump(x: int) -> int { x + 1 }
-let ys = for j in 0..10 collect bump(j)
+    // Original unwrapped top-level `keep_in` benchmark: ordinary `Vm::run()` stays
+    // on the O(1) `BulkEval` fast path (~10 ops for N=1000, not ~6,025 scalar ops),
+    // while stepping the exact same compiled VM via `debug_step_events()` redirects
+    // to its cold scalar loop and observes real `keep_in` callee frames.
+    let top_keep_in = "\
+fn keep_in(x: int, lo: int, hi: int) -> int { if x < lo { lo } else if x > hi { hi } else { x } }
+let clamped = for x in -500..500 collect keep_in(x, 0, 10)
+let total = clamped.sum()
 ";
-    assert_eq!(
-        count_bulk_eval(top_helper),
-        0,
-        "top-level for..collect calling a user helper must keep real callee frames"
+    assert!(
+        count_bulk_eval(top_keep_in) >= 1,
+        "unwrapped top-level keep_in for..collect must emit Inst::BulkEval"
+    );
+    let (mut top_vm, top_ops) = run_with_ops(top_keep_in);
+    // 0..10 sum = 45, plus 490 elements clamped to 10 = 4900 -> 4945.
+    assert_eq!(top_vm.resolve_name("total").unwrap().to_string(), "4945");
+    eprintln!("unwrapped top-level keep_in (N=1000): ops={top_ops}");
+    assert!(
+        top_ops <= 12,
+        "expected O(1) VM ops (~10) for unwrapped top-level keep_in at N=1000, got {top_ops}"
     );
 
+    // Stepping a top-level helper-calling `for ... collect` compiled with `Vm::compile`
+    // redirects into the cold scalar fallback and sees every `keep_in` callee frame.
+    let top_step_src = "\
+fn keep_in(x: int, lo: int, hi: int) -> int { if x < lo { lo } else if x > hi { hi } else { x } }
+let clamped = for x in -1..2 collect keep_in(x, 0, 10)
+";
+    assert!(count_bulk_eval(top_step_src) >= 1);
+    let mut step_vm = Vm::compile(top_step_src, |api| library::std(api)).expect("compile");
+    let mut keep_in_calls = 0usize;
+    loop {
+        let (done, events) = step_vm.debug_step_events().expect("debug step");
+        for e in events {
+            if let vm::DebugEvent::Called {
+                function_name: Some(name),
+                ..
+            } = e
+                && name == "keep_in"
+            {
+                keep_in_calls += 1;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    assert_eq!(keep_in_calls, 3, "stepping must observe all 3 keep_in frames");
+    assert_eq!(
+        step_vm.resolve_name("clamped").unwrap().to_string(),
+        "[0, 0, 1]"
+    );
+
+    // Wrapped non-entry `keep_in` / `bump` case alongside the unwrapped top-level case.
     let fn_helper = "\
-fn bump(x: int) -> int { x + 1 }
-fn run() -> [int] { for j in 0..1000 collect bump(j) }
-let ys = run()
+fn keep_in(x: int, lo: int, hi: int) -> int { if x < lo { lo } else if x > hi { hi } else { x } }
+fn clamp_all() -> [int] { for x in -500..500 collect keep_in(x, 0, 10) }
+let ys = clamp_all()
 let total = ys.sum()
 ";
     assert!(
@@ -1173,7 +1213,7 @@ let total = ys.sum()
         "non-entry for..collect calling a user helper must still lower to Inst::BulkEval"
     );
     let (mut vm, ops) = run_with_ops(fn_helper);
-    assert_eq!(vm.resolve_name("total").unwrap().to_string(), "500500");
+    assert_eq!(vm.resolve_name("total").unwrap().to_string(), "4945");
     assert!(
         ops < 200,
         "expected O(1) VM ops for non-entry helper for..collect at N=1000, got {ops}"

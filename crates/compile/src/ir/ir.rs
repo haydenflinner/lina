@@ -105,6 +105,9 @@ pub struct Ir {
     /// lowering so loop variables, block locals, and callee frames remain
     /// visible in exact source stepping order.
     pub debug: bool,
+    /// Guard set while lowering a cold step-fallback scalar loop inside
+    /// `For::emit` so nested loops do not recursively attach fallbacks.
+    pub(crate) in_step_fallback: bool,
 }
 
 impl Ir {
@@ -156,6 +159,7 @@ impl Ir {
             machines: Vec::new(),
             refines: Vec::new(),
             debug: false,
+            in_step_fallback: false,
         }
     }
 

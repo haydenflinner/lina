@@ -37,6 +37,9 @@ pub(crate) fn clean(body: &mut Body) {
 fn dce(body: &mut Body) -> bool {
     let mut seen = HashSet::new();
     let mut work = vec![BlockId::ZERO];
+    for &(_, cold) in &body.step_fallbacks {
+        work.push(cold);
+    }
     let mut modified = false;
     while let Some(b) = work.pop() {
         if !seen.insert(b) {
@@ -258,6 +261,12 @@ fn thread_jumps(body: &mut Body) -> bool {
                 }
             }
             _ => {}
+        }
+    }
+    for (_, cold) in &mut body.step_fallbacks {
+        if let Some(&redirect) = redirections.get(cold) {
+            *cold = *redirect;
+            modified = true;
         }
     }
 
