@@ -258,6 +258,38 @@ fn const_fold_does_not_fold_invalid_shifts() {
 }
 
 #[test]
+fn const_fold_does_not_fold_overflowing_int_ops() {
+    for src in [
+        "let x = 9223372036854775807 + 1;",
+        "let x = (-9223372036854775807 - 1) - 1;",
+        "let x = 9223372036854775807 * 2;",
+        "let x = (-9223372036854775807 - 1) * -1;",
+        "let x = (-9223372036854775807 - 1) ~/ -1;",
+        "let x = (-9223372036854775807 - 1) mod -1;",
+        "let x = -(-9223372036854775807 - 1);",
+        "let x = +(-9223372036854775807 - 1);",
+    ] {
+        let ops = compile_ops(src);
+        assert!(
+            ops.iter().any(|op| matches!(
+                op,
+                Op::AddInt { .. }
+                    | Op::AddIntImm { .. }
+                    | Op::SubInt { .. }
+                    | Op::SubIntImm { .. }
+                    | Op::MultInt { .. }
+                    | Op::MultIntImm { .. }
+                    | Op::ModInt { .. }
+                    | Op::ModIntImm { .. }
+                    | Op::Bin { .. }
+                    | Op::Unary { .. }
+            )),
+            "overflowing literal op `{src}` must stay a runtime op, not fold:\n{ops:#?}"
+        );
+    }
+}
+
+#[test]
 fn const_fold_float_ops() {
     use crate::Constant::{Bool, Float};
     folds_to("1.5 + 2.5", Float(4.0));

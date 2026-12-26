@@ -67,22 +67,34 @@ pub fn reduce<F: Fn(&Expr) -> Option<Literal>>(
             Ok(match (&u.op, right) {
                 (Not, True) => Some(False),
                 (Not, False) => Some(True),
-                (Positive, Int(v)) => Some(Int(i64::abs(v))),
+                (Positive, Int(v)) => Some(Int(
+                    v.checked_abs()
+                        .ok_or(ReduceError::Overflow(expr.location()))?,
+                )),
                 (Positive, Float(v)) => Some(Float(f64::abs(v))),
-                (Negative, Int(v)) => Some(Int(std::ops::Neg::neg(v))),
+                (Negative, Int(v)) => Some(Int(
+                    v.checked_neg()
+                        .ok_or(ReduceError::Overflow(expr.location()))?,
+                )),
                 (Negative, Float(v)) => Some(Float(std::ops::Neg::neg(v))),
                 (BitwiseNot, Int(v)) => Some(Int(std::ops::Not::not(v))),
                 _ => None,
             })
         }
         ExprKind::Evaluation(e) => {
-            let (Some(l), Some(r)) = (lit(&e.left)?, lit(&e.right)?) else {
+            let Some(l) = lit(&e.left)? else {
+                return Ok(None);
+            };
+            let Some(r) = lit(&e.right)? else {
                 return Ok(None);
             };
             evaluate(l, e.op, r, expr.location())
         }
         ExprKind::Equality(e) => {
-            let (Some(l), Some(r)) = (lit(&e.left)?, lit(&e.right)?) else {
+            let Some(l) = lit(&e.left)? else {
+                return Ok(None);
+            };
+            let Some(r) = lit(&e.right)? else {
                 return Ok(None);
             };
             Ok(compare(l, e.op, r))
@@ -191,10 +203,16 @@ fn evaluate(
         }
 
         (Int(a), Int(b)) => match op {
-            Plus => Some(Int(a.wrapping_add(b))),
-            Minus => Some(Int(a.wrapping_sub(b))),
+            Plus => Some(Int(
+                a.checked_add(b).ok_or(ReduceError::Overflow(location))?,
+            )),
+            Minus => Some(Int(
+                a.checked_sub(b).ok_or(ReduceError::Overflow(location))?,
+            )),
             Divide => Some(Float(a as f64 / b as f64)),
-            Multiply => Some(Int(a.wrapping_mul(b))),
+            Multiply => Some(Int(
+                a.checked_mul(b).ok_or(ReduceError::Overflow(location))?,
+            )),
             Div | Obelus => {
                 if b == 0 {
                     Err(ReduceError::DivideByZero(location))?
@@ -270,7 +288,7 @@ fn compare(lhs: Literal, op: EqualityOp, rhs: Literal) -> Option<Literal> {
         NotEqual if lhs == rhs => Some(False),
         NotEqual if lhs != rhs => Some(True),
         _ => match (lhs, rhs) {
-            (Int(a), Int(b)) => Some(ordered(a as f64, op, b as f64)),
+            (Int(a), Int(b)) => Some(ordered(a, op, b)),
             (Float(a), Float(b)) => Some(ordered(a, op, b)),
             (String(a), String(b)) => Some(ordered(a, op, b)),
             _ => None,

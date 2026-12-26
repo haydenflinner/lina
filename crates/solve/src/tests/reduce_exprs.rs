@@ -349,11 +349,103 @@ fn logical_short_circuit_and_unknown_lhs() {
         "x || ((1 >> -1) == 0)",
         "x && ((1 ~/ 0) == 0)",
         "x || ((1 ~/ 0) == 0)",
+        "x + (9223372036854775807 + 1)",
+        "x == (9223372036854775807 + 1)",
+        "x && ((9223372036854775807 + 1) == 0)",
+        "x || ((-(-9223372036854775807 - 1)) == 0)",
         "true && x",
         "false || x",
     ] {
         assert_eq!(eval(unknown).unwrap(), None, "expected None for `{unknown}`");
     }
+}
+
+#[test]
+fn int_overflow_boundaries_and_error_order() {
+    use super::solve_test_utils::*;
+    use crate::utils::{ReduceError, reduce_simple};
+
+    let eval = |src: &str| {
+        let _t = TestResetter;
+        let lexer = parse::lex::Lexer::new(src, 0, "test".into());
+        let mut parser = parse::Parser::new(lexer);
+        let expr = parser.expr();
+        assert!(parser.errors().is_empty(), "{src}: {:?}", parser.errors());
+        reduce_simple(&expr)
+    };
+
+    // Exact 64-bit boundaries stay valid and compare without f64 precision loss.
+    assert_eq!(eval("9223372036854775807 + 0").unwrap(), Some(Int(i64::MAX)));
+    assert_eq!(eval("-9223372036854775807 - 1").unwrap(), Some(Int(i64::MIN)));
+    assert_eq!(eval("(-9223372036854775807 - 1) + 0").unwrap(), Some(Int(i64::MIN)));
+    assert_eq!(eval("(-9223372036854775807 - 1) + 1").unwrap(), Some(Int(i64::MIN + 1)));
+    assert_eq!(eval("-9223372036854775807").unwrap(), Some(Int(-i64::MAX)));
+    assert_eq!(eval("-(-9223372036854775807)").unwrap(), Some(Int(i64::MAX)));
+    assert_eq!(eval("+(-9223372036854775807)").unwrap(), Some(Int(i64::MAX)));
+    assert_eq!(eval("9223372036854775807 * 1").unwrap(), Some(Int(i64::MAX)));
+    assert_eq!(eval("9223372036854775807 * -1").unwrap(), Some(Int(-i64::MAX)));
+    assert_eq!(eval("(-9223372036854775807 - 1) * 1").unwrap(), Some(Int(i64::MIN)));
+    assert_eq!(eval("(-9223372036854775807 - 1) ~/ 1").unwrap(), Some(Int(i64::MIN)));
+    assert_eq!(eval("(-9223372036854775807 - 1) mod 1").unwrap(), Some(Int(0)));
+    assert_eq!(eval("9223372036854775807 > 9223372036854775806").unwrap(), Some(True));
+    assert_eq!(eval("(-9223372036854775807 - 1) < -9223372036854775807").unwrap(), Some(True));
+
+    // Short-circuited logical RHS skips overflow without faulting.
+    for (src, want) in [
+        ("false && ((9223372036854775807 + 1) == 0)", False),
+        ("true || ((-(-9223372036854775807 - 1)) == 0)", True),
+        ("false && (((-9223372036854775807 - 1) ~/ -1) == 0)", False),
+        ("true || (((-9223372036854775807 - 1) mod -1) == 0)", True),
+    ] {
+        assert_eq!(eval(src).unwrap(), Some(want), "failed on `{src}`");
+    }
+
+    // Overflowing add/sub/mul, unary -/+, and MIN div/rem all return ReduceError::Overflow.
+    for bad in [
+        "9223372036854775807 + 1",
+        "(-9223372036854775807 - 1) + -1",
+        "4611686018427387904 + 4611686018427387904",
+        "(-9223372036854775807 - 1) - 1",
+        "9223372036854775807 - -1",
+        "0 - (-9223372036854775807 - 1)",
+        "9223372036854775807 * 2",
+        "(-9223372036854775807 - 1) * -1",
+        "(-9223372036854775807 - 1) * 2",
+        "3037000500 * 3037000500",
+        "-(-9223372036854775807 - 1)",
+        "+(-9223372036854775807 - 1)",
+        "(-9223372036854775807 - 1) ~/ -1",
+        "(-9223372036854775807 - 1) mod -1",
+    ] {
+        assert!(
+            matches!(eval(bad), Err(ReduceError::Overflow(_))),
+            "expected ReduceError::Overflow for `{bad}`, got {:?}",
+            eval(bad)
+        );
+    }
+
+    // Left-to-right error order between overflow, div-by-zero, and invalid shift.
+    assert!(matches!(
+        eval("(9223372036854775807 + 1) + (1 ~/ 0)"),
+        Err(ReduceError::Overflow(_))
+    ));
+    assert!(matches!(
+        eval("(1 ~/ 0) + (9223372036854775807 + 1)"),
+        Err(ReduceError::DivideByZero(_))
+    ));
+    assert!(matches!(
+        eval("(9223372036854775807 + 1) + (1 << 64)"),
+        Err(ReduceError::Overflow(_))
+    ));
+    assert!(matches!(
+        eval("(1 << 64) + (9223372036854775807 + 1)"),
+        Err(ReduceError::InvalidShift(_))
+    ));
+    let nested = eval("(9223372036854775807 + 1) + 1");
+    let Err(ReduceError::Overflow(loc)) = nested else {
+        panic!("expected Overflow for `(9223372036854775807 + 1) + 1`, got {nested:?}");
+    };
+    assert_eq!(loc.span.start, 1, "inner overflow should fail before outer");
 }
 
 // Cannot be reduced

@@ -3190,7 +3190,10 @@ pub(crate) fn step_one<'gc>(
                     if b == 0 && !is_proved_ip(ctx, op_ip) {
                         return Err(RtErr::ModByZero);
                     }
-                    wr!(regs, dst, Val::Int(a % b));
+                    let Some(v) = a.checked_rem(b) else {
+                        return Err(RtErr::IntegerOverflow);
+                    };
+                    wr!(regs, dst, Val::Int(v));
                 }
                 _ => return bin_cold(regs, dst, left, right, ctx, BinOp::Mod),
             }
@@ -3273,7 +3276,10 @@ pub(crate) fn step_one<'gc>(
                     if val == 0 && !is_proved_ip(ctx, op_ip) {
                         return Err(RtErr::ModByZero);
                     }
-                    wr!(regs, dst, Val::Int(a % val));
+                    let Some(v) = a.checked_rem(val) else {
+                        return Err(RtErr::IntegerOverflow);
+                    };
+                    wr!(regs, dst, Val::Int(v));
                 }
                 _ => return bin_cold_imm_int(regs, dst, left, val, ctx, BinOp::Mod),
             }
