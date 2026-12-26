@@ -161,6 +161,41 @@ pub(crate) fn infer_broadcast(
     Ok(Evidence::Static(out))
 }
 
+/// Right-aligned 3-way NumPy/Burn broadcast (e.g. `t.mask_where(mask, src)`).
+///
+/// When all three shapes are static, returns their static 3-way broadcast shape.
+/// When exactly two shapes are static, checks pairwise broadcast compatibility of those two
+/// (necessary for any runtime value of the third operand) and degrades the output to dynamic
+/// so no static output shape is fabricated.
+/// When fewer than two shapes are static, degrades to dynamic.
+pub(crate) fn infer_broadcast3(
+    ctx: &ElabCtx,
+    a: &ShapeEv,
+    b: &ShapeEv,
+    c: &ShapeEv,
+    op: &str,
+) -> Result<ShapeEv, ShapeError> {
+    match (a, b, c) {
+        (Evidence::Static(_), Evidence::Static(_), Evidence::Static(_)) => {
+            let ab = infer_broadcast(ctx, a, b, op)?;
+            infer_broadcast(ctx, &ab, c, op)
+        }
+        (Evidence::Static(_), Evidence::Static(_), Evidence::Dynamic { .. }) => {
+            let _ = infer_broadcast(ctx, a, b, op)?;
+            Ok(Evidence::dynamic(format!("dynamic operand in `{op}`")))
+        }
+        (Evidence::Static(_), Evidence::Dynamic { .. }, Evidence::Static(_)) => {
+            let _ = infer_broadcast(ctx, a, c, op)?;
+            Ok(Evidence::dynamic(format!("dynamic operand in `{op}`")))
+        }
+        (Evidence::Dynamic { .. }, Evidence::Static(_), Evidence::Static(_)) => {
+            let _ = infer_broadcast(ctx, b, c, op)?;
+            Ok(Evidence::dynamic(format!("dynamic operand in `{op}`")))
+        }
+        _ => Ok(Evidence::dynamic(format!("dynamic operand in `{op}`"))),
+    }
+}
+
 /// `matmul`: `[...b1, m, k] × [...b2, k, n] -> [...broadcast(b1, b2), m, n]`.
 /// Mirrors `vm::tensor::matmul`: both operands must have rank >= 2.
 pub(crate) fn infer_matmul(
