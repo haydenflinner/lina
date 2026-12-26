@@ -1,0 +1,48 @@
+// r[verify lina.array.mask]
+use "./leaf_links";
+
+fn same_selection(n: int) -> bool {
+    let ids = iota(n)
+    let sizes = for i in ids collect 1 + i mod 3
+    let values = for i in ids collect 100 - i
+    let keep = sizes < 2
+    let expected = for i in ids if sizes[i] < 2 collect values[i]
+    values[keep] == expected &&
+        ids[keep] == keep.where() &&
+        values[sizes < 1].sum() == 0 &&
+        values[sizes < 4] == values &&
+        leaf_links(sizes, values) == walk_leaf_links(sizes, values)
+}
+check [0,1,2,63,64,65,127,128,129,1025].all(|n| same_selection(n))
+check [1e16,5.0,1.0,-1e16][[true,false,true,true]].sum() == 1.0
+check [3,1,2][[2,0,2]] == [2,3,2]
+check [[2,1],[],[3]][[true,false,true]] == [[2,1],[3]]
+check iota(10).slice(1,10,2)[[true,false,true,false,true]] == [1,5,9]
+check {
+    let seen: [int] = []
+    let keep = [3,1,2].map(|x| { seen.push(x); x > 1 })
+    let selected = [9,8,7][keep]
+    seen == [3,1,2] && selected == [9,7]
+}
+
+// The mask addresses positions in the current view, including repeated rows.
+struct Reading { value: int }
+columns!(Reading)
+let readings = for i in 0..130 collect Reading { value = i }
+let column_view = readings.columns().take([129,0,64,129])
+check column_view.mask([true,false,true,true]).project(|r| r.value) == [129,64,129]
+check readings.columns().mask(iota(130) > 126).rows() == [readings[127], readings[128], readings[129]]
+
+// Inspect the materialized stores for the largest dispatch probe.
+let source_rows = iota(4097)
+let selected_rows = source_rows > 31
+check __column_bits(selected_rows) == 1
+check source_rows[selected_rows].len() == 4065
+check __column_bits(source_rows[selected_rows]) == 16
+check {
+    let input = [1.0,2.5,-3.0,4.5,9.0,0.0]
+    let view = input.slice(1,6,2)
+    let out = view[[true,true,false]]
+    out[0] = 0.0
+    out == [0.0,4.5] && input[1] == 2.5
+}

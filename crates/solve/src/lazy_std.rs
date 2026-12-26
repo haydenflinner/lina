@@ -70,7 +70,7 @@ pub(crate) struct LazyStdIndex {
     pub(crate) base_op_decs_len: usize,
     pub(crate) base_multi_calls_len: usize,
     pub(crate) base_pact_ops_len: usize,
-    /// Lazy stdlib callees directly referenced inside eager stdlib bodies.
+    /// Roots for unconditional IR lowering and eager operator dispatch.
     pub(crate) eager_std_refs: Vec<DecId>,
     /// Transitive callees recorded while solving each eager stdlib body
     /// (top-level fn, impl method, or pact default), so reaching an eager
@@ -453,6 +453,15 @@ impl Solver {
         // unit-returning helpers or `prelude.lina`), skipping hoisted item
         // self-entries and `impl` declarations.
         let mut eager_refs = FxHashSet::default();
+        // Bodies outside lazy files are always lowered, even when user code
+        // never calls them (e.g. zset::tally_table calls Tally::items).
+        // Start the existing transitive walk at those callers. Eager bodies
+        // inside lazy files still wait for an actual use.
+        for &caller in prep.index.eager_body_deps.keys() {
+            if !prep.index.eager_std_bodies.contains(&caller) {
+                eager_refs.insert(caller);
+            }
+        }
         for op in self.op_decs.values() {
             if prep.index.entries.contains_key(&op.dec) {
                 eager_refs.insert(op.dec);

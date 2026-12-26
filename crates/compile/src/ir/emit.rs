@@ -750,10 +750,18 @@ impl Emit for Access {
                 // tainted plain accesses ride an upstream `?`, so they must null-check at runtime
                 // just like an explicit `?[i]` -- else a mid-chain null faults instead of flowing
                 // through. same effective-kind rule the solver types against.
-                let kind = if *kind == AccessKind::Option || left.taints_chain() {
-                    AccessKind::Option
-                } else {
-                    AccessKind::Direct
+                // r[impl lina.array.mask]
+                // An empty key has no first lane to tell masks from gathers.
+                let optional = *kind == AccessKind::Option || left.taints_chain();
+                let mask = matches!(
+                    ir.resolutions.node_ty(&key.id()),
+                    Some(Ty::Array(inner, _)) if **inner == Ty::Bool
+                );
+                let kind = match (optional, mask) {
+                    (false, false) => AccessKind::Direct,
+                    (true, false) => AccessKind::Option,
+                    (false, true) => AccessKind::Mask,
+                    (true, true) => AccessKind::OptionalMask,
                 };
                 let left = left.lower(ir)?;
                 let mut key = key.lower(ir)?;

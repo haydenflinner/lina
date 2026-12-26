@@ -3,6 +3,7 @@
 - [Introduction](./introduction.md)
   - [Why Lina?](./introduction/why-lina.md)
   - [Tour](./introduction/tour.md)
+  - [Vector dispatch](./introduction/vector-dispatch.md)
   - [Benchmarks](./introduction/benchmarks.md)
   - [Compiling to Rust](./introduction/compiling-to-rust.md)
   - [Getting Started](./introduction/getting-started.md)

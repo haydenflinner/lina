@@ -2111,6 +2111,8 @@ pub mod jit {
             let kind = match kind {
                 0 => AccessKind::Direct,
                 1 => AccessKind::Option,
+                k if k == AccessKind::Mask as u8 => AccessKind::Mask,
+                k if k == AccessKind::OptionalMask as u8 => AccessKind::OptionalMask,
                 _ => AccessKind::Entry,
             };
             match super::get_index(ctx, *regs.add(s), *regs.add(i), kind) {
