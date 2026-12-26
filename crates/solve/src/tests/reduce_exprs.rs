@@ -255,6 +255,107 @@ fn shift_out_of_range_and_error_order() {
     assert_eq!(loc.span.start, 1, "inner shift should fail before outer");
 }
 
+#[test]
+fn logical_short_circuit_and_unknown_lhs() {
+    use super::solve_test_utils::*;
+    use crate::utils::{ReduceError, reduce_simple};
+
+    let eval = |src: &str| {
+        let _t = TestResetter;
+        let lexer = parse::lex::Lexer::new(src, 0, "test".into());
+        let mut parser = parse::Parser::new(lexer);
+        let expr = parser.expr();
+        assert!(parser.errors().is_empty(), "{src}: {:?}", parser.errors());
+        reduce_simple(&expr)
+    };
+
+    // Short-circuited RHS is not evaluated (wide shifts, negative shifts, div-by-zero).
+    for src in [
+        "false && ((1 << 64) == 0)",
+        "false && ((1 >> 64) == 0)",
+        "false && ((1 << -1) == 0)",
+        "false && ((1 >> -1) == 0)",
+        "false && ((1 ~/ 0) == 0)",
+        "((1 << 0) == 2) && ((1 << 64) == 0)",
+        "false && ((1 << 3) == 8)",
+    ] {
+        assert_eq!(eval(src).unwrap(), Some(False), "failed on `{src}`");
+    }
+    for src in [
+        "true || ((1 << 64) == 0)",
+        "true || ((1 >> 64) == 0)",
+        "true || ((1 << -1) == 0)",
+        "true || ((1 >> -1) == 0)",
+        "true || ((1 ~/ 0) == 0)",
+        "((1 << 63) < 0) || ((1 >> 64) == 0)",
+        "true || ((8 >> 3) == 0)",
+    ] {
+        assert_eq!(eval(src).unwrap(), Some(True), "failed on `{src}`");
+    }
+
+    // Valid evaluated RHS controls.
+    assert_eq!(eval("true && ((1 << 63) < 0)").unwrap(), Some(True));
+    assert_eq!(eval("true && ((1 << 0) == 2)").unwrap(), Some(False));
+    assert_eq!(eval("false || ((-1 >> 63) == -1)").unwrap(), Some(True));
+    assert_eq!(eval("false || ((1 >> 63) == 1)").unwrap(), Some(False));
+
+    // Evaluated invalid RHS and invalid LHS (left-to-right diagnostics).
+    for bad_shift in [
+        "true && ((1 << 64) == 0)",
+        "true && ((1 >> 64) == 0)",
+        "true && ((1 << -1) == 0)",
+        "true && ((1 >> -1) == 0)",
+        "false || ((1 << 64) == 0)",
+        "false || ((1 >> 64) == 0)",
+        "false || ((1 << -1) == 0)",
+        "false || ((1 >> -1) == 0)",
+        "((1 << 64) == 0) && false",
+        "((1 >> 64) == 0) || true",
+        "((1 << -1) == 0) && false",
+        "((1 >> -1) == 0) || true",
+        "((1 << 64) == 0) && ((1 ~/ 0) == 0)",
+        "((1 >> -1) == 0) || ((1 ~/ 0) == 0)",
+    ] {
+        assert!(
+            matches!(eval(bad_shift), Err(ReduceError::InvalidShift(_))),
+            "expected InvalidShift for `{bad_shift}`, got {:?}",
+            eval(bad_shift)
+        );
+    }
+    for bad_div in [
+        "true && ((1 ~/ 0) == 0)",
+        "false || ((1 ~/ 0) == 0)",
+        "((1 ~/ 0) == 0) && ((1 << 64) == 0)",
+        "((1 ~/ 0) == 0) || ((1 << -1) == 0)",
+        "((1 ~/ 0) == 0) && false",
+        "((1 ~/ 0) == 0) || true",
+    ] {
+        assert!(
+            matches!(eval(bad_div), Err(ReduceError::DivideByZero(_))),
+            "expected DivideByZero for `{bad_div}`, got {:?}",
+            eval(bad_div)
+        );
+    }
+
+    // Unknown LHS controls: do not fold and do not eagerly fault on RHS.
+    for unknown in [
+        "x && false",
+        "x && true",
+        "x || false",
+        "x || true",
+        "x && ((1 << 64) == 0)",
+        "x || ((1 << 64) == 0)",
+        "x && ((1 << -1) == 0)",
+        "x || ((1 >> -1) == 0)",
+        "x && ((1 ~/ 0) == 0)",
+        "x || ((1 ~/ 0) == 0)",
+        "true && x",
+        "false || x",
+    ] {
+        assert_eq!(eval(unknown).unwrap(), None, "expected None for `{unknown}`");
+    }
+}
+
 // Cannot be reduced
 test_reduction!(access, "foo.bar" => None);
 test_reduction!(block_with_stmts, "{ let a = 0; 0 }" => None);

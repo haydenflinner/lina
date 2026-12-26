@@ -848,3 +848,105 @@ fn const_shift_error_order_matches_runtime() {
         "attempted to divide by zero",
     );
 }
+
+// Const logical short-circuiting aligns with native VM while preserving type/name
+// checking in skipped operands and left-to-right diagnostics on evaluated operands.
+test_success!(
+    const_logical_short_circuit_accepts_skipped_faults_and_valid_controls,
+    "const S_AND_WIDE_L: bool = false && ((1 << 64) == 0);
+     const S_AND_WIDE_R: bool = false && ((1 >> 64) == 0);
+     const S_AND_NEG_L: bool = false && ((1 << -1) == 0);
+     const S_AND_NEG_R: bool = false && ((1 >> -1) == 0);
+     const S_AND_DIV: bool = false && ((1 ~/ 0) == 0);
+     const S_AND_BLK: bool = false && ({ let z = 1 << 64; z == 0 });
+     const S_OR_WIDE_L: bool = true || ((1 << 64) == 0);
+     const S_OR_WIDE_R: bool = true || ((1 >> 64) == 0);
+     const S_OR_NEG_L: bool = true || ((1 << -1) == 0);
+     const S_OR_NEG_R: bool = true || ((1 >> -1) == 0);
+     const S_OR_DIV: bool = true || ((1 ~/ 0) == 0);
+     const S_OR_BLK: bool = true || ({ let z = 1 >> 64; z == 0 });
+     const LHS_F: bool = (1 << 0) == 2;
+     const LHS_T: bool = (1 << 63) < 0;
+     const S_AND_REF: bool = LHS_F && ((1 << 64) == 0);
+     const S_OR_REF: bool = LHS_T || ((1 >> 64) == 0);
+     const S_AND_IF: bool = (if true { false } else { true }) && ((1 << 64) == 0);
+     const S_OR_IF: bool = (if true { true } else { false }) || ((1 >> 64) == 0);
+     const V_AND_T: bool = true && ((1 << 63) < 0);
+     const V_AND_F: bool = true && ((1 << 0) == 2);
+     const V_OR_T: bool = false || ((-1 >> 63) == -1);
+     const V_OR_F: bool = false || ((1 >> 63) == 1);
+     fn guard_unknown_lhs(x: bool) -> bool where x && ((1 << 64) == 0) { x }
+     fn call_unknown(b: bool) -> bool { guard_unknown_lhs(b) }
+     fn guard_or(x: bool) -> bool where x || ((1 << 64) == 0) { x }
+     let ok_or: bool = guard_or(true);"
+);
+
+test_fail!(
+    const_logical_retains_type_name_and_const_checks_in_skipped_operands,
+    "const X: bool = false && missing_flag;",
+    "const X: bool = true || missing_flag;",
+    "const X: bool = false && ((missing_int << 64) == 0);",
+    "const X: bool = false && 123;",
+    "const X: bool = true || \"nope\";",
+    "const X: bool = false && ((1 << 1.0) == 0);",
+    "const X: bool = true || ((1 >> \"x\") == 0);",
+    "let dyn_flag = true; const X: bool = false && dyn_flag;",
+    "let dyn_flag = false; const X: bool = true || dyn_flag;",
+);
+
+#[test]
+fn const_logical_evaluated_errors_and_left_to_right_diagnostics() {
+    use super::solve_test_utils::*;
+    let check_err = |src: &str, needle: &str| {
+        let _t = TestResetter;
+        let err = TEST_SESSION
+            .with(|s| s.borrow_mut().run(src, "test"))
+            .expect_err(&format!("expected `{src}` to fail"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+
+    for src in [
+        "const X: bool = true && ((1 << 64) == 0);",
+        "const X: bool = true && ((1 >> 64) == 0);",
+        "const X: bool = true && ((1 << -1) == 0);",
+        "const X: bool = true && ((1 >> -1) == 0);",
+        "const X: bool = true && ({ let z = 1 << 64; z == 0 });",
+        "const X: bool = false || ((1 << 64) == 0);",
+        "const X: bool = false || ((1 >> 64) == 0);",
+        "const X: bool = false || ((1 << -1) == 0);",
+        "const X: bool = false || ((1 >> -1) == 0);",
+        "const X: bool = ((1 << 64) == 0) && false;",
+        "const X: bool = ((1 >> 64) == 0) || true;",
+        "const X: bool = ((1 << -1) == 0) && false;",
+        "const X: bool = ((1 >> -1) == 0) || true;",
+        "const X: bool = ((1 << 64) == 0) && ((1 ~/ 0) == 0);",
+        "const X: bool = ((1 >> -1) == 0) || ((1 ~/ 0) == 0);",
+        "const X: bool = ({ let a = 1 << 64; a == 0 }) && ((1 ~/ 0) == 0);",
+        "const X: bool = true && (((1 << 64) + (1 ~/ 0)) == 0);",
+        "fn g(x: bool) -> bool where x && ((1 << 64) == 0) { x } let r = g(true);",
+    ] {
+        check_err(src, "attempted to shift by an invalid integer");
+    }
+
+    for src in [
+        "const X: bool = true && ((1 ~/ 0) == 0);",
+        "const X: bool = false || ((1 ~/ 0) == 0);",
+        "const X: bool = ((1 ~/ 0) == 0) && ((1 << 64) == 0);",
+        "const X: bool = ((1 ~/ 0) == 0) || ((1 << -1) == 0);",
+        "const X: bool = ((1 ~/ 0) == 0) && false;",
+        "const X: bool = ((1 ~/ 0) == 0) || true;",
+        "const X: bool = false || (((1 ~/ 0) + (1 << 64)) == 0);",
+    ] {
+        check_err(src, "attempted to divide by zero");
+    }
+
+    // `where x && ((1 << 64) == 0)` with `x = false` short-circuits to `false` (where-clause failure, not InvalidShift).
+    check_err(
+        "fn g(x: bool) -> bool where x && ((1 << 64) == 0) { x } let r = g(false);",
+        "`where` clause cannot hold",
+    );
+}

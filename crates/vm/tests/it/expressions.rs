@@ -609,3 +609,98 @@ fn shift_invalid_const_literal_dynamic_and_error_order() {
     check_err("let x = (1 << 64) + (1 ~/ 0);", "shift amount out of range");
     check_err("let x = (1 ~/ 0) + (1 << 64);", "divided by zero");
 }
+
+test_vm!(
+    const_logical_short_circuit_matches_native_vm,
+    "const C_AND_WIDE_L = false && ((1 << 64) == 0);
+     const C_AND_WIDE_R = false && ((1 >> 64) == 0);
+     const C_AND_NEG_L = false && ((1 << -1) == 0);
+     const C_AND_NEG_R = false && ((1 >> -1) == 0);
+     const C_AND_DIV = false && ((1 ~/ 0) == 0);
+     const C_OR_WIDE_L = true || ((1 << 64) == 0);
+     const C_OR_WIDE_R = true || ((1 >> 64) == 0);
+     const C_OR_NEG_L = true || ((1 << -1) == 0);
+     const C_OR_NEG_R = true || ((1 >> -1) == 0);
+     const C_OR_DIV = true || ((1 ~/ 0) == 0);
+     const C_VALID_AND_T = true && ((1 << 63) < 0);
+     const C_VALID_AND_F = true && ((1 << 0) == 2);
+     const C_VALID_OR_T = false || ((-1 >> 63) == -1);
+     const C_VALID_OR_F = false || ((1 >> 63) == 1);
+     fn dyn_and(x: bool) -> bool { x && ((1 << 64) == 0) }
+     fn dyn_or(x: bool) -> bool { x || ((1 >> 64) == 0) }
+     fn dyn_and_neg(x: bool) -> bool { x && ((1 << -1) == 0) }
+     fn dyn_or_neg(x: bool) -> bool { x || ((1 >> -1) == 0) }",
+    "C_AND_WIDE_L == (false && ((1 << 64) == 0)) && C_AND_WIDE_L == dyn_and(false) && !C_AND_WIDE_L" => Bool(true),
+    "C_AND_WIDE_R == (false && ((1 >> 64) == 0)) && !C_AND_WIDE_R" => Bool(true),
+    "C_AND_NEG_L == (false && ((1 << -1) == 0)) && C_AND_NEG_L == dyn_and_neg(false) && !C_AND_NEG_L" => Bool(true),
+    "C_AND_NEG_R == (false && ((1 >> -1) == 0)) && !C_AND_NEG_R" => Bool(true),
+    "C_AND_DIV == (false && ((1 ~/ 0) == 0)) && !C_AND_DIV" => Bool(true),
+    "C_OR_WIDE_L == (true || ((1 << 64) == 0)) && C_OR_WIDE_L" => Bool(true),
+    "C_OR_WIDE_R == (true || ((1 >> 64) == 0)) && C_OR_WIDE_R == dyn_or(true) && C_OR_WIDE_R" => Bool(true),
+    "C_OR_NEG_L == (true || ((1 << -1) == 0)) && C_OR_NEG_L" => Bool(true),
+    "C_OR_NEG_R == (true || ((1 >> -1) == 0)) && C_OR_NEG_R == dyn_or_neg(true) && C_OR_NEG_R" => Bool(true),
+    "C_OR_DIV == (true || ((1 ~/ 0) == 0)) && C_OR_DIV" => Bool(true),
+    "C_VALID_AND_T && !C_VALID_AND_F && C_VALID_OR_T && !C_VALID_OR_F" => Bool(true),
+);
+
+#[test]
+fn const_and_runtime_logical_errors_and_invalid_shift_label() {
+    use vm::Vm;
+    let run_err = |src: &str| match Vm::execute(src, |_| {}) {
+        Ok(_) => panic!("expected failure for `{src}`"),
+        Err(err) => (err.0.to_string(), format!("{:?}", err.0)),
+    };
+
+    // Runtime InvalidShift diagnostic label states 0..63, not "unsigned 32 bit".
+    for src in [
+        "let x = 1 << 64;",
+        "let x = 1 >> 64;",
+        "let x = 1 << -1;",
+        "fn f(a: int, b: int) -> int { a << b } let x = f(1, 64);",
+        "fn f(x: bool) -> bool { x && ((1 << 64) == 0) } let y = f(true);",
+        "fn f(x: bool) -> bool { x || ((1 >> -1) == 0) } let y = f(false);",
+        "let x = true && ((1 << 64) == 0);",
+        "let x = false || ((1 >> -1) == 0);",
+        "let x = ((1 << 64) == 0) && ((1 ~/ 0) == 0);",
+    ] {
+        let (msg, rendered) = run_err(src);
+        assert!(
+            msg.contains("shift amount out of range"),
+            "for `{src}` expected `shift amount out of range`, got `{msg}`"
+        );
+        assert!(
+            rendered.contains("bit shift count must be between 0 and 63"),
+            "for `{src}` expected updated 0..63 label in diagnostic, got:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("unsigned 32 bit"),
+            "for `{src}` stale `unsigned 32 bit` label leaked into diagnostic:\n{rendered}"
+        );
+    }
+
+    // Const logical evaluated-operand errors preserve left-to-right diagnostics and 0..63 label.
+    for src in [
+        "const X = true && ((1 << 64) == 0); let y = X;",
+        "const X = false || ((1 >> 64) == 0); let y = X;",
+        "const X = true && ((1 << -1) == 0); let y = X;",
+        "const X = ((1 << 64) == 0) && ((1 ~/ 0) == 0); let y = X;",
+        "const X = ({ let a = 1 << 64; a == 0 }) && ((1 ~/ 0) == 0); let y = X;",
+    ] {
+        let (msg, rendered) = run_err(src);
+        assert!(
+            msg.contains("attempted to shift by an invalid integer"),
+            "for `{src}` expected InvalidShift, got `{msg}`"
+        );
+        assert!(
+            rendered.contains("bit shift count must be between 0 and 63"),
+            "for `{src}` expected 0..63 label, got:\n{rendered}"
+        );
+        assert!(!rendered.contains("unsigned 32 bit"));
+    }
+
+    // Left-to-right DivByZero before InvalidShift in both const and runtime logical ops.
+    let (msg, _) = run_err("const X = ((1 ~/ 0) == 0) && ((1 << 64) == 0); let y = X;");
+    assert!(msg.contains("attempted to divide by zero"), "got `{msg}`");
+    let (msg, _) = run_err("let x = ((1 ~/ 0) == 0) && ((1 << 64) == 0);");
+    assert!(msg.contains("divided by zero"), "got `{msg}`");
+}
