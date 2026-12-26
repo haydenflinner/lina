@@ -2163,8 +2163,14 @@ impl Lower for Expr {
 }
 
 impl Emit for For {
-    fn emit(&self, _id: NodeId, ir: &mut Ir) -> Option<InstId> {
-        let collection = loop_collects(&self.body).then(|| ir.current().new_array());
+    fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
+        let collects = loop_collects(&self.body);
+        if collects
+            && let Some(bulk) = super::bulk::try_lower_bulk_for_collect(ir, id, self)
+        {
+            return Some(bulk);
+        }
+        let collection = collects.then(|| ir.current().new_array());
         // r[impl lina.generator.for]
         if matches!(ir.resolutions.node_ty(&self.iterator.id()), Some(Ty::Fn(_))) {
             let generator = self.iterator.lower(ir)?;

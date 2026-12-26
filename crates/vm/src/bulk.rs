@@ -71,6 +71,7 @@ fn eval_float_bin(op: BulkFloatBin, a: f64, b: f64) -> f64 {
         BulkFloatBin::Mod => a % b,
         BulkFloatBin::Min => a.min(b),
         BulkFloatBin::Max => a.max(b),
+        BulkFloatBin::Pow => a.powf(b),
     }
 }
 
@@ -83,6 +84,11 @@ fn eval_float_unary(op: BulkFloatUnary, a: f64) -> f64 {
         BulkFloatUnary::Floor => a.floor(),
         BulkFloatUnary::Ceil => a.ceil(),
         BulkFloatUnary::Round => a.round(),
+        BulkFloatUnary::Sin => a.sin(),
+        BulkFloatUnary::Cos => a.cos(),
+        BulkFloatUnary::Tan => a.tan(),
+        BulkFloatUnary::Exp => a.exp(),
+        BulkFloatUnary::Ln => a.ln(),
     }
 }
 
@@ -321,14 +327,17 @@ enum BoundInput<'a, 'gc> {
     Scalar(u64),
     IntArray {
         slice: RawIntSlice<'a, 'gc>,
+        len: usize,
         broadcast: bool,
     },
     FloatArray {
         slice: RawFloatSlice<'a, 'gc>,
+        len: usize,
         broadcast: bool,
     },
     BoolArray {
         slice: RawBoolSlice<'a, 'gc>,
+        len: usize,
         broadcast: bool,
     },
     GatherInt {
@@ -341,6 +350,25 @@ enum BoundInput<'a, 'gc> {
         ids: RawIntSlice<'a, 'gc>,
         broadcast: bool,
     },
+    Range {
+        start: i64,
+    },
+    Count,
+    SeqLen {
+        len: usize,
+    },
+    IndexedInt {
+        slice: RawIntSlice<'a, 'gc>,
+        len: usize,
+    },
+    IndexedFloat {
+        slice: RawFloatSlice<'a, 'gc>,
+        len: usize,
+    },
+    IndexedBool {
+        slice: RawBoolSlice<'a, 'gc>,
+        len: usize,
+    },
 }
 
 impl<'a, 'gc> BoundInput<'a, 'gc> {
@@ -348,15 +376,21 @@ impl<'a, 'gc> BoundInput<'a, 'gc> {
     fn load(&self, lane: usize) -> RtResult<u64> {
         match self {
             Self::Scalar(bits) => Ok(*bits),
-            Self::IntArray { slice, broadcast } => {
+            Self::IntArray {
+                slice, broadcast, ..
+            } => {
                 let i = if *broadcast { 0 } else { lane };
                 Ok(slice.get(i)? as u64)
             }
-            Self::FloatArray { slice, broadcast } => {
+            Self::FloatArray {
+                slice, broadcast, ..
+            } => {
                 let i = if *broadcast { 0 } else { lane };
                 Ok(slice.get(i)?.to_bits())
             }
-            Self::BoolArray { slice, broadcast } => {
+            Self::BoolArray {
+                slice, broadcast, ..
+            } => {
                 let i = if *broadcast { 0 } else { lane };
                 Ok(u64::from(slice.get(i)?))
             }
@@ -378,6 +412,56 @@ impl<'a, 'gc> BoundInput<'a, 'gc> {
                 let idx = ids.get(k)? as usize;
                 Ok(data.get(idx)?.to_bits())
             }
+            Self::Range { start } => Ok(start.wrapping_add(lane as i64) as u64),
+            Self::Count => Ok(lane as u64),
+            Self::SeqLen { .. }
+            | Self::IndexedInt { .. }
+            | Self::IndexedFloat { .. }
+            | Self::IndexedBool { .. } => Err(RtErr::Custom(
+                "bulk lane load on non-lane input".into(),
+            )),
+        }
+    }
+
+    #[inline(always)]
+    fn index(&self, idx: i64) -> RtResult<u64> {
+        match self {
+            Self::IndexedInt { slice, len } | Self::IntArray { slice, len, .. } => {
+                let u = usize::try_from(idx).map_err(|_| RtErr::IndexOutOfBounds)?;
+                if u >= *len {
+                    return Err(RtErr::IndexOutOfBounds);
+                }
+                Ok(slice.get(u)? as u64)
+            }
+            Self::IndexedFloat { slice, len } | Self::FloatArray { slice, len, .. } => {
+                let u = usize::try_from(idx).map_err(|_| RtErr::IndexOutOfBounds)?;
+                if u >= *len {
+                    return Err(RtErr::IndexOutOfBounds);
+                }
+                Ok(slice.get(u)?.to_bits())
+            }
+            Self::IndexedBool { slice, len } | Self::BoolArray { slice, len, .. } => {
+                let u = usize::try_from(idx).map_err(|_| RtErr::IndexOutOfBounds)?;
+                if u >= *len {
+                    return Err(RtErr::IndexOutOfBounds);
+                }
+                Ok(u64::from(slice.get(u)?))
+            }
+            _ => Err(RtErr::Custom("bulk index on non-array input".into())),
+        }
+    }
+
+    #[inline(always)]
+    fn array_len(&self) -> RtResult<i64> {
+        match self {
+            Self::IntArray { len, .. }
+            | Self::FloatArray { len, .. }
+            | Self::BoolArray { len, .. }
+            | Self::IndexedInt { len, .. }
+            | Self::IndexedFloat { len, .. }
+            | Self::IndexedBool { len, .. }
+            | Self::SeqLen { len } => Ok(*len as i64),
+            _ => Err(RtErr::Custom("bulk len on non-array input".into())),
         }
     }
 }
@@ -391,6 +475,34 @@ fn try_fast_int_slice_op(
         return None;
     }
     match plan.steps.as_slice() {
+        // Constant fill: `for _ in 0..n collect c`
+        [BulkStep::ConstInt { dst: r0, val }] if *r0 == plan.result_reg => {
+            Some(Ok(vec![*val; out_len]))
+        }
+        // Identity copy / range materialization: `for x in xs collect x` or `for i in a..b collect i`
+        [BulkStep::LoadInput { dst: r0, input: 0 }] if *r0 == plan.result_reg => {
+            match bound.first()? {
+                BoundInput::Range { start } => {
+                    let s = *start;
+                    Some(Ok((0..out_len).map(|k| s.wrapping_add(k as i64)).collect()))
+                }
+                BoundInput::Count => Some(Ok((0..out_len).map(|k| k as i64).collect())),
+                BoundInput::IntArray {
+                    slice,
+                    broadcast: false,
+                    ..
+                } => Some(match slice {
+                    RawIntSlice::Ints(v) => Ok(v.to_vec()),
+                    RawIntSlice::U8(v) => Ok(v.iter().map(|&x| i64::from(x)).collect()),
+                    RawIntSlice::U16(v) => Ok(v.iter().map(|&x| i64::from(x)).collect()),
+                    RawIntSlice::U32(v) => Ok(v.iter().map(|&x| i64::from(x)).collect()),
+                    RawIntSlice::I32(v) => Ok(v.iter().map(|&x| i64::from(x)).collect()),
+                    RawIntSlice::Range => Ok((0..out_len).map(|k| k as i64).collect()),
+                    _ => (0..out_len).map(|k| slice.get(k)).collect(),
+                }),
+                _ => None,
+            }
+        }
         // Unary: `LoadInput(0); ConstInt(c); IntBin(op, r0, r1)`
         [
             BulkStep::LoadInput { dst: r0, input: 0 },
@@ -404,7 +516,10 @@ fn try_fast_int_slice_op(
         ] if *r2 == plan.result_reg && ((*lhs == *r0 && *rhs == *r1) || (*lhs == *r1 && *rhs == *r0)) =>
         {
             let swapped = *lhs == *r1;
-            let Some(BoundInput::IntArray { slice, broadcast }) = bound.first() else {
+            let Some(BoundInput::IntArray {
+                slice, broadcast, ..
+            }) = bound.first()
+            else {
                 return None;
             };
             if *broadcast {
@@ -434,6 +549,7 @@ fn try_fast_int_slice_op(
                     BoundInput::IntArray {
                         slice,
                         broadcast: false,
+                        ..
                     },
                     BoundInput::Scalar(c),
                 ) => Some(run_int_const_fast(slice, out_len, *c as i64, op, false)),
@@ -442,16 +558,19 @@ fn try_fast_int_slice_op(
                     BoundInput::IntArray {
                         slice,
                         broadcast: false,
+                        ..
                     },
                 ) => Some(run_int_const_fast(slice, out_len, *c as i64, op, true)),
                 (
                     BoundInput::IntArray {
                         slice: a,
                         broadcast: false,
+                        ..
                     },
                     BoundInput::IntArray {
                         slice: b,
                         broadcast: false,
+                        ..
                     },
                 ) => Some(run_int_pair_fast(a, b, out_len, op)),
                 _ => None,
@@ -540,6 +659,22 @@ fn try_fast_float_slice_op(
         return None;
     }
     match plan.steps.as_slice() {
+        // Constant float fill: `for _ in 0..n collect 0.0`
+        [BulkStep::ConstFloat { dst: r0, bits }] if *r0 == plan.result_reg => {
+            Some(Ok(vec![f64::from_bits(*bits); out_len]))
+        }
+        // Identity float copy: `for v in xs collect v`
+        [BulkStep::LoadInput { dst: r0, input: 0 }] if *r0 == plan.result_reg => {
+            let Some(BoundInput::FloatArray {
+                slice: RawFloatSlice::Floats(v),
+                broadcast: false,
+                ..
+            }) = bound.first()
+            else {
+                return None;
+            };
+            Some(Ok(v.to_vec()))
+        }
         [
             BulkStep::LoadInput { dst: r0, input: 0 },
             BulkStep::FloatUnary { dst: r1, op, src },
@@ -547,6 +682,7 @@ fn try_fast_float_slice_op(
             let Some(BoundInput::FloatArray {
                 slice: RawFloatSlice::Floats(v),
                 broadcast: false,
+                ..
             }) = bound.first()
             else {
                 return None;
@@ -572,6 +708,7 @@ fn try_fast_float_slice_op(
             let Some(BoundInput::FloatArray {
                 slice: RawFloatSlice::Floats(v),
                 broadcast: false,
+                ..
             }) = bound.first()
             else {
                 return None;
@@ -610,10 +747,12 @@ fn try_fast_float_slice_op(
                     BoundInput::FloatArray {
                         slice: RawFloatSlice::Floats(va),
                         broadcast: false,
+                        ..
                     },
                     BoundInput::FloatArray {
                         slice: RawFloatSlice::Floats(vb),
                         broadcast: false,
+                        ..
                     },
                 ) => {
                     let mut out = Vec::with_capacity(out_len);
@@ -626,6 +765,7 @@ fn try_fast_float_slice_op(
                     BoundInput::FloatArray {
                         slice: RawFloatSlice::Floats(va),
                         broadcast: false,
+                        ..
                     },
                     BoundInput::Scalar(cbits),
                 ) => {
@@ -641,6 +781,7 @@ fn try_fast_float_slice_op(
                     BoundInput::FloatArray {
                         slice: RawFloatSlice::Floats(vb),
                         broadcast: false,
+                        ..
                     },
                 ) => {
                     let c = f64::from_bits(*cbits);
@@ -671,6 +812,13 @@ fn eval_lane(
         match &steps[pc] {
             BulkStep::LoadInput { dst, input } => {
                 regs[*dst as usize] = bound[*input as usize].load(lane)?;
+            }
+            BulkStep::IndexArray { dst, input, idx } => {
+                let i = regs[*idx as usize] as i64;
+                regs[*dst as usize] = bound[*input as usize].index(i)?;
+            }
+            BulkStep::ArrayLen { dst, input } => {
+                regs[*dst as usize] = bound[*input as usize].array_len()? as u64;
             }
             BulkStep::ConstInt { dst, val } => {
                 regs[*dst as usize] = *val as u64;
@@ -830,6 +978,52 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
                 out_len = Some(join_len(out_len, ids_len)?);
                 cursor += 2;
             }
+            BulkInputKind::Range { inclusive } => {
+                let (Val::Int(start), Val::Int(end)) = (args[cursor], args[cursor + 1]) else {
+                    return Err(RtErr::Custom(
+                        "bulk range bounds must be integers".into(),
+                    ));
+                };
+                let bound = if inclusive {
+                    end.checked_add(1).ok_or(RtErr::IntegerOverflow)?
+                } else {
+                    end
+                };
+                let len = if start >= bound {
+                    0
+                } else {
+                    usize::try_from((bound as i128 - start as i128) as u128).unwrap_or(usize::MAX)
+                };
+                input_lens.push(len);
+                out_len = Some(join_len(out_len, len)?);
+                cursor += 2;
+            }
+            BulkInputKind::Count => {
+                let Val::Int(n) = args[cursor] else {
+                    return Err(RtErr::Custom(
+                        "bulk count bound must be an integer".into(),
+                    ));
+                };
+                let len = if n <= 0 { 0 } else { n as usize };
+                input_lens.push(len);
+                out_len = Some(join_len(out_len, len)?);
+                cursor += 1;
+            }
+            BulkInputKind::SeqLen => {
+                let len = args[cursor]
+                    .seq_len()
+                    .ok_or_else(|| RtErr::Custom("bulk sequence input must be a list".into()))?;
+                input_lens.push(len);
+                out_len = Some(join_len(out_len, len)?);
+                cursor += 1;
+            }
+            BulkInputKind::IndexedArray(_) | BulkInputKind::RefLen => {
+                let len = args[cursor]
+                    .seq_len()
+                    .ok_or_else(|| RtErr::Custom("bulk indexed array must be a list".into()))?;
+                input_lens.push(len);
+                cursor += 1;
+            }
         }
     }
 
@@ -891,14 +1085,17 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
                 BulkInputKind::Scalar(ty) => BoundInput::Scalar(read_val_as_bits(args[pos], ty)?),
                 BulkInputKind::Array(BulkType::Int) => BoundInput::IntArray {
                     slice: RawIntSlice::from_ref(store_refs[pos].as_deref(), args[pos]),
+                    len: input_lens[i],
                     broadcast,
                 },
                 BulkInputKind::Array(BulkType::Float) => BoundInput::FloatArray {
                     slice: RawFloatSlice::from_ref(store_refs[pos].as_deref(), args[pos]),
+                    len: input_lens[i],
                     broadcast,
                 },
                 BulkInputKind::Array(BulkType::Bool) => BoundInput::BoolArray {
                     slice: RawBoolSlice::from_ref(store_refs[pos].as_deref(), args[pos]),
+                    len: input_lens[i],
                     broadcast,
                 },
                 BulkInputKind::Gather(BulkType::Int) => BoundInput::GatherInt {
@@ -916,6 +1113,28 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
                         "bool gather is not supported in bulk numeric execution".into(),
                     ));
                 }
+                BulkInputKind::Range { .. } => {
+                    let Val::Int(start) = args[pos] else {
+                        return Err(RtErr::Custom("bulk range start must be an integer".into()));
+                    };
+                    BoundInput::Range { start }
+                }
+                BulkInputKind::Count => BoundInput::Count,
+                BulkInputKind::SeqLen | BulkInputKind::RefLen => BoundInput::SeqLen {
+                    len: input_lens[i],
+                },
+                BulkInputKind::IndexedArray(BulkType::Int) => BoundInput::IndexedInt {
+                    slice: RawIntSlice::from_ref(store_refs[pos].as_deref(), args[pos]),
+                    len: input_lens[i],
+                },
+                BulkInputKind::IndexedArray(BulkType::Float) => BoundInput::IndexedFloat {
+                    slice: RawFloatSlice::from_ref(store_refs[pos].as_deref(), args[pos]),
+                    len: input_lens[i],
+                },
+                BulkInputKind::IndexedArray(BulkType::Bool) => BoundInput::IndexedBool {
+                    slice: RawBoolSlice::from_ref(store_refs[pos].as_deref(), args[pos]),
+                    len: input_lens[i],
+                },
             };
             bound.push(b);
         }

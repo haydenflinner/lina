@@ -373,3 +373,361 @@ fn bulk_lift_bench_example_passes_all_checks() {
         assert!(check.passed(), "{:?}", check.error);
     }
 }
+
+#[test]
+fn for_collect_range_count_array_and_list_comp_emit_bulk_eval_and_cut_ops() {
+    let src = "\
+let xs = iota(1000)
+let s0 = __sequence_stores()
+let a = for i in 0..1000 collect i * 2 + 1
+let b = for i in 1..=1000 collect i
+let c = for _ in 0..1000 collect 0.5
+let d = for i in 1000 collect i * 3
+let e = [x * 2 + 1 for x in xs]
+let f = for x in xs collect x
+let stores = __sequence_stores() - s0
+let sa = a.sum()
+let sb = b.sum()
+let sc = c.sum()
+let sd = d.sum()
+let se = e.sum()
+let sf = f.sum()
+f[0] = 999
+let orig0 = xs[0]
+";
+    assert!(
+        count_bulk_eval(src) >= 6,
+        "expected all 6 numeric for..collect comprehensions to emit Inst::BulkEval, got {}",
+        count_bulk_eval(src)
+    );
+    let (mut vm, ops) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("sa").unwrap().to_string(), "1000000");
+    assert_eq!(vm.resolve_name("sb").unwrap().to_string(), "500500");
+    assert_eq!(vm.resolve_name("sc").unwrap().to_string(), "500.0");
+    assert_eq!(vm.resolve_name("sd").unwrap().to_string(), "1498500");
+    assert_eq!(vm.resolve_name("se").unwrap().to_string(), "1000000");
+    assert_eq!(vm.resolve_name("sf").unwrap().to_string(), "499500");
+    // Fresh copy invariant: mutating `f` must not mutate `xs`.
+    assert_eq!(vm.resolve_name("orig0").unwrap().to_string(), "0");
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "6");
+    assert!(
+        ops < 350,
+        "expected O(1) VM ops for 6 N=1000 for..collect comprehensions, got {ops}"
+    );
+}
+
+#[test]
+fn for_collect_indexed_stencils_blur_and_gather_emit_bulk_eval_and_cut_ops() {
+    let src = "\
+let n = 1000
+let u = for i in 0..n collect i.to_float() * 0.5
+let v = for i in 0..n collect (n - i).to_float() * 0.25
+let step = 0.2
+let idx = for i in 0..n collect n - 1 - i
+let lut = for i in 0..n collect i * 10
+let s0 = __sequence_stores()
+let axpy = for i in 0..u.len() collect u[i] + step * v[i]
+let jumps = for i in 1..u.len() collect (u[i] - u[i - 1]).abs()
+let blurred = for i in 0..u.len() collect (u[(i - 1).max(0)] + 2.0 * u[i] + u[(i + 1).min(u.len() - 1)]) / 4.0
+let rev = for i in 0..n collect lut[idx[i]]
+let stores = __sequence_stores() - s0
+let axpy_sum = axpy.sum()
+let jump_sum = jumps.sum()
+let blur_sum = blurred.sum()
+let rev_first = rev[0]
+let rev_last = rev[n - 1]
+";
+    assert!(
+        count_bulk_eval(src) >= 8,
+        "expected indexed/stencil/gather for..collect comprehensions to emit Inst::BulkEval, got {}",
+        count_bulk_eval(src)
+    );
+    let (mut vm, ops) = run_with_ops(src);
+    let axpy_sum: f64 = vm.resolve_name("axpy_sum").unwrap().to_string().parse().unwrap();
+    let jump_sum: f64 = vm.resolve_name("jump_sum").unwrap().to_string().parse().unwrap();
+    let blur_sum: f64 = vm.resolve_name("blur_sum").unwrap().to_string().parse().unwrap();
+    // u_sum = 0.5 * 999 * 500 = 249750; v_sum = 0.25 * 1001 * 500 = 125125; axpy = 249750 + 0.2 * 125125 = 274775.
+    assert!((axpy_sum - 274775.0).abs() < 1e-6, "axpy_sum={axpy_sum}");
+    assert!((jump_sum - 499.5).abs() < 1e-6, "jump_sum={jump_sum}");
+    // Repeated boundary average preserves sum exactly.
+    assert!((blur_sum - 249750.0).abs() < 1e-6, "blur_sum={blur_sum}");
+    assert_eq!(vm.resolve_name("rev_first").unwrap().to_string(), "9990");
+    assert_eq!(vm.resolve_name("rev_last").unwrap().to_string(), "0");
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "4");
+    assert!(
+        ops < 400,
+        "expected O(1) VM ops for N=1000 indexed stencils + gather, got {ops}"
+    );
+}
+
+#[test]
+fn for_collect_transcendentals_helpers_blocks_seqlen_and_coercions() {
+    let src = "\
+struct Item { tag: str }
+fn keep_in(x: int, lo: int, hi: int) -> int { if x < lo { lo } else if x > hi { hi } else { x } }
+let items = [Item { tag = \"a\" }, Item { tag = \"b\" }, Item { tag = \"c\" }]
+let clamped = for x in -5..15 collect keep_in(x, 0, 10)
+let trig = for i in 0..4 collect (i.to_float() * 0.5).sin() + (i.to_float() * 0.5).cos()
+let pwr = for k in 0..4 collect if k == 0 { 0.0 } else { k.to_float().pow(2.0) + k.to_float().ln() }
+let iabs = for i in -3..=3 collect i.abs()
+let blk = for i in 0..4 { let t = i * 3; collect t + 1; }
+let two_side = for i in 0..5 { if i mod 2 == 0 { collect i } else { collect -i } }
+let zeros_for_items = for _a in items collect 0.0
+let coerced = for _ in 0..4 collect { let v: float = 0; v }
+let other_len = for i in 0..3 collect i + items.len()
+";
+    assert!(
+        count_bulk_eval(src) >= 9,
+        "expected all 9 pure numeric comprehensions to emit Inst::BulkEval, got {}",
+        count_bulk_eval(src)
+    );
+    let (mut vm, _) = run_with_ops(src);
+    assert_eq!(
+        vm.resolve_name("clamped").unwrap().to_string(),
+        "[0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 10, 10]"
+    );
+    assert_eq!(
+        vm.resolve_name("iabs").unwrap().to_string(),
+        "[3, 2, 1, 0, 1, 2, 3]"
+    );
+    assert_eq!(vm.resolve_name("blk").unwrap().to_string(), "[1, 4, 7, 10]");
+    assert_eq!(
+        vm.resolve_name("two_side").unwrap().to_string(),
+        "[0, -1, 2, -3, 4]"
+    );
+    assert_eq!(
+        vm.resolve_name("zeros_for_items").unwrap().to_string(),
+        "[0.0, 0.0, 0.0]"
+    );
+    assert_eq!(
+        vm.resolve_name("coerced").unwrap().to_string(),
+        "[0.0, 0.0, 0.0, 0.0]"
+    );
+    assert_eq!(
+        vm.resolve_name("other_len").unwrap().to_string(),
+        "[3, 4, 5]"
+    );
+    let trig_s = vm.resolve_name("trig").unwrap().to_string();
+    assert!(trig_s.starts_with("[1.0, "), "trig={trig_s}");
+    let pwr_s = vm.resolve_name("pwr").unwrap().to_string();
+    assert!(pwr_s.starts_with("[0.0, 1.0, "), "pwr={pwr_s}");
+}
+
+#[test]
+fn for_collect_preserves_eval_order_empty_loops_and_extreme_bounds() {
+    let src = "\
+let order: [int] = []
+let scale = 2
+let xs = [1, 2, 3]
+fn mk_start() -> int { order.push(1); 0 }
+fn mk_end() -> int { order.push(2); scale = 10; xs.push(4); 4 }
+let ordered = for i in mk_start()..mk_end() collect xs[i] * scale
+
+let empty_arr: [int] = []
+let e1 = for i in 0..0 collect (10 ÷ i) + empty_arr[99]
+let e2 = for i in 5..2 collect (10 ÷ i) + empty_arr[99]
+let e3 = for i in 5..=4 collect (10 ÷ i) + empty_arr[99]
+let e4 = for i in -5 collect (10 ÷ i) + empty_arr[99]
+let e5 = for x in empty_arr collect 10 ÷ x
+
+let near_min = for i in (-9223372036854775807 - 1)..(-9223372036854775805) collect i
+let near_max = for i in 9223372036854775805..9223372036854775807 collect i
+let lazy_div = for i in 0..5 collect if i == 0 { 0 } else { 100 ÷ i }
+let lazy_idx = for i in 0..xs.len() collect if i == 0 { xs[0] } else { xs[i - 1] }
+";
+    assert!(count_bulk_eval(src) >= 10);
+    let (mut vm, _) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("order").unwrap().to_string(), "[1, 2]");
+    assert_eq!(
+        vm.resolve_name("ordered").unwrap().to_string(),
+        "[10, 20, 30, 40]"
+    );
+    assert_eq!(vm.resolve_name("e1").unwrap().to_string(), "[]");
+    assert_eq!(vm.resolve_name("e2").unwrap().to_string(), "[]");
+    assert_eq!(vm.resolve_name("e3").unwrap().to_string(), "[]");
+    assert_eq!(vm.resolve_name("e4").unwrap().to_string(), "[]");
+    assert_eq!(vm.resolve_name("e5").unwrap().to_string(), "[]");
+    assert_eq!(
+        vm.resolve_name("near_min").unwrap().to_string(),
+        "[-9223372036854775808, -9223372036854775807, -9223372036854775806]"
+    );
+    assert_eq!(
+        vm.resolve_name("near_max").unwrap().to_string(),
+        "[9223372036854775805, 9223372036854775806]"
+    );
+    assert_eq!(
+        vm.resolve_name("lazy_div").unwrap().to_string(),
+        "[0, 100, 50, 33, 25]"
+    );
+    assert_eq!(
+        vm.resolve_name("lazy_idx").unwrap().to_string(),
+        "[1, 1, 2, 3]"
+    );
+}
+
+#[test]
+fn for_collect_runtime_exceptions_and_memory_budget() {
+    let cases = [
+        (
+            "let v = for i in 5..=9223372036854775807 collect i;",
+            "overflow",
+        ),
+        (
+            "let v = for i in 9223372036854775807..=9223372036854775807 collect i;",
+            "overflow",
+        ),
+        (
+            "let v = for i in 0..3 collect 9223372036854775807 + i;",
+            "overflow",
+        ),
+        ("let v = for i in 0..3 collect 10 ÷ i;", "zero"),
+        ("let v = for i in 0..3 collect 10 mod i;", "zero"),
+        ("let v = for i in 62..65 collect 1 << i;", "shift"),
+        (
+            "let xs = [1, 2, 3]; let v = for i in 0..5 collect xs[i];",
+            "bounds",
+        ),
+        (
+            "let xs = [1, 2, 3]; let v = for i in 0..3 collect xs[i - 1];",
+            "bounds",
+        ),
+    ];
+    for (src, needle) in cases {
+        assert!(
+            count_bulk_eval(src) >= 1,
+            "expected BulkEval for error-parity case `{src}`"
+        );
+        let mut vm = Vm::compile(src, |api| library::std(api)).expect("compile failed");
+        let err = vm
+            .run()
+            .expect_err(&format!("expected runtime error `{needle}` for `{src}`"))
+            .to_string();
+        assert!(
+            err.to_lowercase().contains(needle),
+            "expected `{needle}` in error `{err}` for `{src}`"
+        );
+    }
+
+    // Memory budget honored on huge range and huge count before allocating.
+    for budget_src in [
+        "let ys = for i in 0..1048576 collect i;",
+        "let ys = for i in 0..9223372036854775807 collect i;",
+        "let ys = for i in 1048576 collect i * 2;",
+    ] {
+        assert!(count_bulk_eval(budget_src) >= 1);
+        let mut vm = Vm::compile(budget_src, |api| library::std(api)).expect("compile failed");
+        vm.set_mem_budget(1 << 20);
+        let err = vm.run().unwrap_err().to_string();
+        assert!(
+            err.contains("MB") || err.contains("memory") || err.contains("bigger than"),
+            "expected memory budget failure for `{budget_src}`, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn for_collect_unsupported_shapes_fall_back_cleanly_without_bulk_eval() {
+    let missed_cases = [
+        // Filtered comprehension (variable output length).
+        (
+            "let out = for i in 0..10 if i mod 2 == 0 collect i * i;",
+            "[0, 4, 16, 36, 64]",
+        ),
+        // Impure body with side effect.
+        (
+            "let log: [int] = []; let out = for i in 0..4 { log.push(i); collect i * 2 };",
+            "[0, 2, 4, 6]",
+        ),
+        // Loop-carried mutation.
+        (
+            "let acc = 0; let out = for i in 1..=4 { acc += i; collect acc };",
+            "[1, 3, 6, 10]",
+        ),
+        // Raising call in body.
+        (
+            "fn ok(x: int) -> int! { if x < 0 { raise \"neg\" } else { x + 1 } }\nlet out = for i in 0..3 collect ok(i)!;",
+            "[1, 2, 3]",
+        ),
+        // Contracted helper.
+        (
+            "fn g(x: int) -> int where x >= 0 { x + 1 }\nlet out = for i in 0..3 collect g(i);",
+            "[1, 2, 3]",
+        ),
+        // Early collect followed by another statement (`collect` jumps to latch).
+        (
+            "let out = for i in 0..3 { collect i; collect i * 10 };",
+            "[0, 1, 2]",
+        ),
+        // Early break inside collect loop.
+        (
+            "let out = for i in 0..5 { if i == 3 { break }; collect i };",
+            "[0, 1, 2]",
+        ),
+        // Destructuring pattern (enumerate).
+        (
+            "let xs = [10, 20, 30]; let out = for (i, x) in xs.enumerate() collect i + x;",
+            "[10, 21, 32]",
+        ),
+        // Bool output (unsupported in BulkEval today).
+        (
+            "let out = for i in 0..4 collect i >= 2;",
+            "[false, false, true, true]",
+        ),
+        // Decimal arithmetic (`dec`).
+        (
+            "let a: dec = 1.50; let out = for _ in 0..2 collect a + 0.25;",
+            "[1.75, 1.75]",
+        ),
+        // Arrow index-from-end (`xs[0←]` -> `index_from_end`).
+        (
+            "let xs = [10, 20, 30]; let out = for _ in 0..3 collect xs[0←];",
+            "[30, 30, 30]",
+        ),
+        // Non-ident array receiver (`rows[99][i]`): must NOT evaluate `rows[99]` on empty loop.
+        (
+            "let rows = [[1, 2]]; let out = for i in 0..0 collect rows[99][i];",
+            "[]",
+        ),
+        // String iterator.
+        (
+            "let out = for _c in \"abc\" collect 1;",
+            "[1, 1, 1]",
+        ),
+        // Dict iterator.
+        (
+            "let out = for _kv in { a: 1, b: 2 } collect 7;",
+            "[7, 7]",
+        ),
+        // Captured/mutated local scalar (`capture_cell` inside a function).
+        (
+            "fn run() -> [int] { let s = 1; let bump = || { s += 1 }; bump(); for i in 0..3 collect i + s }\nlet out = run();",
+            "[2, 3, 4]",
+        ),
+    ];
+
+    for (src, want) in missed_cases {
+        assert_eq!(
+            count_bulk_eval(src),
+            0,
+            "unsupported for..collect shape must fall back to scalar lowering: `{src}`"
+        );
+        let (mut vm, _) = run_with_ops(src);
+        assert_eq!(
+            vm.resolve_name("out").unwrap().to_string(),
+            want,
+            "fallback result mismatch for `{src}`"
+        );
+    }
+
+    // Sparse filtered comprehension must succeed under a tight memory budget where
+    // pre-allocating `N` elements would falsely trip `TooLarge`.
+    let sparse = "let out = for i in 0..200000 if i < 5 collect i;";
+    assert_eq!(count_bulk_eval(sparse), 0);
+    let mut vm = Vm::compile(sparse, |api| library::std(api)).expect("compile failed");
+    vm.set_mem_budget(1 << 20);
+    vm.run().expect("sparse filtered comprehension must honor actual allocated size");
+    assert_eq!(
+        vm.resolve_name("out").unwrap().to_string(),
+        "[0, 1, 2, 3, 4]"
+    );
+}

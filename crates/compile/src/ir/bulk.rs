@@ -1,21 +1,28 @@
-//! Typed bulk lowering for idiomatic lifted pure scalar arithmetic on numeric arrays.
+//! Typed bulk lowering for idiomatic lifted pure scalar arithmetic on numeric arrays
+//! and pure numeric `for ... collect` comprehensions.
 //!
-//! Recognizes pure scalar kernels across Lina's three lifted-array lowering paths:
+//! Recognizes pure scalar kernels across Lina's four bulk lowering paths:
 //! 1. Unary lifted calls and chained numeric `.map(...)` pipelines (`add1(xs)`, `f(g(xs))`,
 //!    `xs.map(|x| x + 1)`).
 //! 2. Binary lifted broadcast calls (`__broadcast_pair(a, b, f)` from `add(xs, ys)`,
 //!    `mask_lo(xs, 63)`, `sub(10, xs)`), unwrapping synthetic `[scalar]` wrappers.
 //! 3. Fused `lane_tree` expressions (`__axis_collect` / `__axis_into` from
 //!    `half(plus(times(a, b), c))`, including leading gathers `a[ids]` and final-read reuse).
+//! 4. Unconditional pure numeric `for ... collect` comprehensions (`for i in a..b collect e`,
+//!    `for i in a..=b collect e`, `for i in n collect e`, `for x in xs collect e`, and
+//!    `[e for x in xs]` list comprehensions), including pure indexed reads `arr[idx]` and
+//!    `.len()` over outer arrays.
 //!
-//! Any function or expression with effects, `raise`, `panic`, contracts (`where`/`ensures`),
-//! captures of mutable/non-scalar state, overloaded operators, or unsupported operations/types
-//! returns `None` and falls back to the ordinary scalar lowering with zero IR emitted.
+//! Any function, comprehension, or expression with effects, `raise`, `panic`, contracts
+//! (`where`/`ensures`), filters/early exits, captures of mutable/non-scalar state,
+//! overloaded operators, or unsupported operations/types returns `None` and falls back to
+//! the ordinary scalar lowering with zero IR emitted.
 
 use super::{InstId, Ir, Lower};
 use parse::{
-    Access, AccessKind, Call, Closure, EqualityOp, EvaluationOp, Expr, ExprKind, ItemKind, Literal,
-    LogicalOp, NodeId, Stmt, StmtKind, UnaryOp as ParseUnaryOp, components::PatKind,
+    Access, AccessKind, Call, Closure, EqualityOp, EvaluationOp, Expr, ExprKind, For, ItemKind,
+    Literal, LogicalOp, NodeId, Range, Stmt, StmtKind, UnaryOp as ParseUnaryOp,
+    components::PatKind,
 };
 use solve::{
     ResolvedDeclKind,
@@ -65,6 +72,22 @@ pub enum BulkInputKind {
     /// `data[ids]`. Every index in `ids` is bounds-checked against `data.len()` before joining
     /// lengths (preserving `leading_gather_traps_before_empty_output`).
     Gather(BulkType),
+    /// Two consecutive runtime args `(start: int, end: int)` for `for i in start..end`
+    /// (`inclusive == false`) or `for i in start..=end` (`inclusive == true`).
+    /// Computes `bound = if inclusive { end.checked_add(1)? } else { end }`, length
+    /// `max(0, bound - start)`, and lane `k` loads `start + k` as `i64`.
+    Range { inclusive: bool },
+    /// One runtime arg `(n: int)` for `for i in n`. Length `max(0, n)`, lane `k` loads `k as i64`.
+    Count,
+    /// One runtime arg holding any 1D sequence `[T]` whose length drives output length
+    /// when the loop binding is unused (`for _ in xs collect 0.0`).
+    SeqLen,
+    /// One runtime arg holding a 1D sequence of `BulkType` accessed via `BulkStep::IndexArray`
+    /// and/or `BulkStep::ArrayLen`. Does not constrain `out_len`.
+    IndexedArray(BulkType),
+    /// One runtime arg holding any 1D sequence `[T]` accessed only via `BulkStep::ArrayLen`.
+    /// Does not constrain `out_len`.
+    RefLen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,6 +118,7 @@ pub enum BulkFloatBin {
     Mod,
     Min,
     Max,
+    Pow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -134,6 +158,11 @@ pub enum BulkFloatUnary {
     Floor,
     Ceil,
     Round,
+    Sin,
+    Cos,
+    Tan,
+    Exp,
+    Ln,
 }
 
 /// One typed scalar lane instruction inside a [`BulkPlan`].
@@ -143,6 +172,8 @@ pub enum BulkFloatUnary {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BulkStep {
     LoadInput { dst: u16, input: u16 },
+    IndexArray { dst: u16, input: u16, idx: u16 },
+    ArrayLen { dst: u16, input: u16 },
     ConstInt { dst: u16, val: i64 },
     ConstFloat { dst: u16, bits: u64 },
     ConstBool { dst: u16, val: bool },
@@ -183,8 +214,13 @@ impl BulkPlan {
         self.inputs
             .iter()
             .map(|k| match k {
-                BulkInputKind::Scalar(_) | BulkInputKind::Array(_) => 1,
-                BulkInputKind::Gather(_) => 2,
+                BulkInputKind::Scalar(_)
+                | BulkInputKind::Array(_)
+                | BulkInputKind::Count
+                | BulkInputKind::SeqLen
+                | BulkInputKind::IndexedArray(_)
+                | BulkInputKind::RefLen => 1,
+                BulkInputKind::Gather(_) | BulkInputKind::Range { .. } => 2,
             })
             .sum()
     }
@@ -260,7 +296,7 @@ fn register_fn(ir: &mut Ir, item: &parse::Item, f: &parse::Function) {
         || !f.ensures.is_empty()
         || item.is_test()
         || !item.attrs().is_empty()
-        || !matches!(f.parameters.len(), 1 | 2)
+        || !(1..=8).contains(&f.parameters.len())
     {
         return;
     }
@@ -394,6 +430,8 @@ struct BulkBuilder<'a> {
     has_branch: bool,
     allow_outer_scalars: bool,
     outer_scalars: HashMap<DecId, (u16, BulkType)>,
+    outer_arrays: HashMap<DecId, (u16, BulkType)>,
+    outer_ref_lens: HashMap<DecId, u16>,
     axis_ctx: Option<AxisContext>,
 }
 
@@ -408,6 +446,8 @@ impl<'a> BulkBuilder<'a> {
             has_branch: false,
             allow_outer_scalars,
             outer_scalars: HashMap::new(),
+            outer_arrays: HashMap::new(),
+            outer_ref_lens: HashMap::new(),
             axis_ctx: None,
         }
     }
@@ -493,6 +533,85 @@ impl<'a> BulkBuilder<'a> {
         }
     }
 
+    fn get_or_add_outer_array(
+        &mut self,
+        expr: &Expr,
+        env: &HashMap<DecId, (u16, BulkType)>,
+    ) -> Option<(u16, BulkType)> {
+        if !self.allow_outer_scalars {
+            return None;
+        }
+        let ExprKind::Ident(_) = expr.kind() else {
+            return None;
+        };
+        let dec = self.ir.try_node_dec(expr.id())?;
+        if env.contains_key(&dec) || self.ir.resolutions.capture_cells.contains(&dec) {
+            return None;
+        }
+        if let Some(&pair) = self.outer_arrays.get(&dec) {
+            return Some(pair);
+        }
+        if !matches!(
+            self.ir.resolutions.decs[dec].kind,
+            ResolvedDeclKind::Local | ResolvedDeclKind::Global
+        ) {
+            return None;
+        }
+        let Ty::Array(inner, _) = &self.ir.resolutions.decs[dec].ty else {
+            return None;
+        };
+        let elem_ty = BulkType::from_ty(inner)?;
+        let inp = self.add_input(
+            BulkInputKind::IndexedArray(elem_ty),
+            std::slice::from_ref(expr),
+        )?;
+        self.outer_arrays.insert(dec, (inp, elem_ty));
+        Some((inp, elem_ty))
+    }
+
+    fn get_or_add_outer_len(
+        &mut self,
+        expr: &Expr,
+        env: &HashMap<DecId, (u16, BulkType)>,
+    ) -> Option<u16> {
+        if !self.allow_outer_scalars {
+            return None;
+        }
+        let ExprKind::Ident(_) = expr.kind() else {
+            return None;
+        };
+        let dec = self.ir.try_node_dec(expr.id())?;
+        if env.contains_key(&dec) || self.ir.resolutions.capture_cells.contains(&dec) {
+            return None;
+        }
+        if let Some(&(inp, _)) = self.outer_arrays.get(&dec) {
+            return Some(inp);
+        }
+        if let Some(&inp) = self.outer_ref_lens.get(&dec) {
+            return Some(inp);
+        }
+        if !matches!(
+            self.ir.resolutions.decs[dec].kind,
+            ResolvedDeclKind::Local | ResolvedDeclKind::Global
+        ) {
+            return None;
+        }
+        let Ty::Array(inner, _) = &self.ir.resolutions.decs[dec].ty else {
+            return None;
+        };
+        if let Some(elem_ty) = BulkType::from_ty(inner) {
+            let inp = self.add_input(
+                BulkInputKind::IndexedArray(elem_ty),
+                std::slice::from_ref(expr),
+            )?;
+            self.outer_arrays.insert(dec, (inp, elem_ty));
+            return Some(inp);
+        }
+        let inp = self.add_input(BulkInputKind::RefLen, std::slice::from_ref(expr))?;
+        self.outer_ref_lens.insert(dec, inp);
+        Some(inp)
+    }
+
     fn lower_expr(
         &mut self,
         expr: &Expr,
@@ -505,9 +624,12 @@ impl<'a> BulkBuilder<'a> {
         let ir = self.ir;
         let id = expr.id();
         if ir.resolutions.sign_negs.contains(&id)
+            || ir.resolutions.dec_literals.contains(&id)
             || ir.resolutions.dec_scales.contains_key(&id)
             || ir.resolutions.index_from_end.contains(&id)
             || ir.resolutions.op_decs.contains_key(&id)
+            || ir.resolutions.pact_ops.contains_key(&id)
+            || ir.resolutions.flip_args.contains_key(&id)
         {
             return None;
         }
@@ -516,6 +638,14 @@ impl<'a> BulkBuilder<'a> {
         }
         match expr.kind() {
             ExprKind::Grouping(g) => self.lower_expr(&g.inner, env, depth),
+            ExprKind::Literal(Literal::Int(val)) if ir.resolutions.int_as_float.contains(&id) => {
+                let dst = self.alloc_reg()?;
+                self.push_step(BulkStep::ConstFloat {
+                    dst,
+                    bits: (*val as f64).to_bits(),
+                })?;
+                Some((dst, BulkType::Float))
+            }
             ExprKind::Literal(lit) => self.emit_const_lit(lit),
             ExprKind::Ident(_) => {
                 let dec = ir.try_node_dec(id)?;
@@ -857,9 +987,24 @@ impl<'a> BulkBuilder<'a> {
                     }
                     None
                 });
-                let (inp, ty) = matched?;
-                let dst = self.emit_load_input(inp)?;
-                Some((dst, ty))
+                if let Some((inp, ty)) = matched {
+                    let dst = self.emit_load_input(inp)?;
+                    return Some((dst, ty));
+                }
+                // Direct bounds-checked read from an outer local/global 1D numeric/bool array:
+                // `arr[idx_expr]` where `idx_expr: int`.
+                let (inp, elem_ty) = self.get_or_add_outer_array(left, env)?;
+                let (idx_reg, idx_ty) = self.lower_expr(key, env, depth)?;
+                if idx_ty != BulkType::Int {
+                    return None;
+                }
+                let dst = self.alloc_reg()?;
+                self.push_step(BulkStep::IndexArray {
+                    dst,
+                    input: inp,
+                    idx: idx_reg,
+                })?;
+                Some((dst, elem_ty))
             }
             ExprKind::Call(call) => self.lower_call(id, call, env, depth),
             _ => None,
@@ -898,6 +1043,15 @@ impl<'a> BulkBuilder<'a> {
             else {
                 return None;
             };
+            // Pure `.len()` on an outer local/global 1D array (`xs.len()`).
+            if call.arguments.is_empty()
+                && ir.intrinsics.get(&nid) == Some(&api::Intrinsic::Len)
+                && let Some(inp) = self.get_or_add_outer_len(left, env)
+            {
+                let dst = self.alloc_reg()?;
+                self.push_step(BulkStep::ArrayLen { dst, input: inp })?;
+                return Some((dst, BulkType::Int));
+            }
             let (recv, rty) = self.lower_expr(left, env, depth)?;
             if let Some(&intrinsic) = ir.intrinsics.get(&nid) {
                 if !call.arguments.is_empty() {
@@ -928,6 +1082,15 @@ impl<'a> BulkBuilder<'a> {
             }
             let name = ir.resolutions.decs[dec].name.as_str();
             match (rty, name, call.arguments.as_slice()) {
+                (BulkType::Int, "abs", []) => {
+                    let dst = self.alloc_reg()?;
+                    self.push_step(BulkStep::IntUnary {
+                        dst,
+                        op: BulkIntUnary::Pos,
+                        src: recv,
+                    })?;
+                    return Some((dst, BulkType::Int));
+                }
                 (BulkType::Float, "abs", []) => {
                     let dst = self.alloc_reg()?;
                     self.push_step(BulkStep::FloatUnary {
@@ -961,6 +1124,63 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Round,
                         src: recv,
+                    })?;
+                    return Some((dst, BulkType::Float));
+                }
+                (BulkType::Float, "sin", []) => {
+                    let dst = self.alloc_reg()?;
+                    self.push_step(BulkStep::FloatUnary {
+                        dst,
+                        op: BulkFloatUnary::Sin,
+                        src: recv,
+                    })?;
+                    return Some((dst, BulkType::Float));
+                }
+                (BulkType::Float, "cos", []) => {
+                    let dst = self.alloc_reg()?;
+                    self.push_step(BulkStep::FloatUnary {
+                        dst,
+                        op: BulkFloatUnary::Cos,
+                        src: recv,
+                    })?;
+                    return Some((dst, BulkType::Float));
+                }
+                (BulkType::Float, "tan", []) => {
+                    let dst = self.alloc_reg()?;
+                    self.push_step(BulkStep::FloatUnary {
+                        dst,
+                        op: BulkFloatUnary::Tan,
+                        src: recv,
+                    })?;
+                    return Some((dst, BulkType::Float));
+                }
+                (BulkType::Float, "exp", []) => {
+                    let dst = self.alloc_reg()?;
+                    self.push_step(BulkStep::FloatUnary {
+                        dst,
+                        op: BulkFloatUnary::Exp,
+                        src: recv,
+                    })?;
+                    return Some((dst, BulkType::Float));
+                }
+                (BulkType::Float, "ln", []) => {
+                    let dst = self.alloc_reg()?;
+                    self.push_step(BulkStep::FloatUnary {
+                        dst,
+                        op: BulkFloatUnary::Ln,
+                        src: recv,
+                    })?;
+                    return Some((dst, BulkType::Float));
+                }
+                (BulkType::Float, "pow", [arg]) => {
+                    let (ar, at) = self.lower_expr(&arg.value, env, depth)?;
+                    let fa = self.promote_to_float(ar, at)?;
+                    let dst = self.alloc_reg()?;
+                    self.push_step(BulkStep::FloatBin {
+                        dst,
+                        op: BulkFloatBin::Pow,
+                        lhs: recv,
+                        rhs: fa,
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1100,6 +1320,94 @@ impl<'a> BulkBuilder<'a> {
             env.insert(pdec, (areg, aty));
         }
         self.lower_expr(&cl.body, &env, 0)
+    }
+
+    fn lower_collect_body(
+        &mut self,
+        expr: &Expr,
+        env: &HashMap<DecId, (u16, BulkType)>,
+    ) -> Option<(u16, BulkType)> {
+        let ir = self.ir;
+        let id = expr.id();
+        if ir.resolutions.sign_negs.contains(&id)
+            || ir.resolutions.dec_literals.contains(&id)
+            || ir.resolutions.dec_scales.contains_key(&id)
+            || ir.resolutions.index_from_end.contains(&id)
+            || ir.resolutions.op_decs.contains_key(&id)
+            || ir.resolutions.pact_ops.contains_key(&id)
+            || ir.resolutions.flip_args.contains_key(&id)
+        {
+            return None;
+        }
+        if let Some(rewritten) = ir.resolutions.rewrites.get(&id) {
+            return self.lower_collect_body(rewritten, env);
+        }
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.lower_collect_body(&g.inner, env),
+            ExprKind::Collect(c) => self.lower_expr(&c.value, env, 0),
+            ExprKind::Block(b) => {
+                let mut local_env = env.clone();
+                let (lets, tail) = match &b.yielded_expr {
+                    Some(y) => (b.body.as_slice(), y),
+                    None => {
+                        let (last, rest) = b.body.split_last()?;
+                        let StmtKind::Expr(last_e) = last.kind() else {
+                            return None;
+                        };
+                        (rest, last_e)
+                    }
+                };
+                for stmt in lets {
+                    let StmtKind::Let(l) = stmt.kind() else {
+                        return None;
+                    };
+                    if l.else_branch.is_some() || !matches!(l.left.kind(), PatKind::Ident(_)) {
+                        return None;
+                    }
+                    let dec = self.ir.try_node_dec(l.left.id())?;
+                    if self.ir.resolutions.capture_cells.contains(&dec) {
+                        return None;
+                    }
+                    let val = self.lower_expr(&l.right, &local_env, 0)?;
+                    local_env.insert(dec, val);
+                }
+                self.lower_collect_body(tail, &local_env)
+            }
+            ExprKind::If(if_e) => {
+                // Guarded/filtered `for ... if cond collect ...` (`else_expr.is_none()`) has
+                // variable output length and falls back to scalar lowering so memory/op budgets
+                // stay exact. Only unconditional two-sided `if c { collect a } else { collect b }`
+                // is eligible here.
+                if if_e.binding.is_some() {
+                    return None;
+                }
+                let else_e = if_e.else_expr.as_ref()?;
+                self.has_branch = true;
+                let (cond, cty) = self.lower_expr(&if_e.condition, env, 0)?;
+                if cty != BulkType::Bool {
+                    return None;
+                }
+                let out = self.alloc_reg()?;
+                let j_else = self.push_step(BulkStep::JumpIfFalse { cond, target: 0 })?;
+                let (tr, tt) = self.lower_collect_body(&if_e.main_body, env)?;
+                self.push_step(BulkStep::Move { dst: out, src: tr })?;
+                let j_end = self.push_step(BulkStep::Jump { target: 0 })?;
+                let else_pc = self.steps.len() as u16;
+                let (er, et) = self.lower_collect_body(else_e, env)?;
+                if tt != et {
+                    return None;
+                }
+                self.push_step(BulkStep::Move { dst: out, src: er })?;
+                let end_pc = self.steps.len() as u16;
+                self.steps[j_else as usize] = BulkStep::JumpIfFalse {
+                    cond,
+                    target: else_pc,
+                };
+                self.steps[j_end as usize] = BulkStep::Jump { target: end_pc };
+                Some((out, tt))
+            }
+            _ => None,
+        }
     }
 
     fn finish(self, result_reg: u16, output: BulkType, reuse_input: Option<u8>) -> (BulkPlan, Vec<Expr>) {
@@ -1436,6 +1744,191 @@ pub(crate) fn try_lower_bulk_axis(
             return None;
         }
         b.finish(res_reg, out_ty, reuse_input)
+    };
+    emit_plan(ir, built.0, built.1)
+}
+
+fn is_plain_int_expr(ir: &Ir, expr: &Expr) -> bool {
+    let id = expr.id();
+    if ir.resolutions.dec_literals.contains(&id)
+        || ir.resolutions.int_as_float.contains(&id)
+        || ir.resolutions.dec_scales.contains_key(&id)
+    {
+        return false;
+    }
+    match ir.resolutions.node_ty(&id) {
+        Some(Ty::Int) => true,
+        None => matches!(expr.kind(), ExprKind::Literal(Literal::Int(_) | Literal::Hex(_))),
+        _ => false,
+    }
+}
+
+fn expr_mentions_dec(ir: &Ir, expr: &Expr, target: DecId) -> bool {
+    if let Some(rewritten) = ir.resolutions.rewrites.get(&expr.id()) {
+        return expr_mentions_dec(ir, rewritten, target);
+    }
+    match expr.kind() {
+        ExprKind::Ident(_) => ir.try_node_dec(expr.id()) == Some(target),
+        ExprKind::Grouping(g) => expr_mentions_dec(ir, &g.inner, target),
+        ExprKind::Collect(c) => expr_mentions_dec(ir, &c.value, target),
+        ExprKind::Unary(u) => expr_mentions_dec(ir, &u.right, target),
+        ExprKind::Evaluation(e) => {
+            expr_mentions_dec(ir, &e.left, target) || expr_mentions_dec(ir, &e.right, target)
+        }
+        ExprKind::Equality(e) => {
+            expr_mentions_dec(ir, &e.left, target) || expr_mentions_dec(ir, &e.right, target)
+        }
+        ExprKind::Logical(l) => {
+            expr_mentions_dec(ir, &l.left, target) || expr_mentions_dec(ir, &l.right, target)
+        }
+        ExprKind::If(i) => {
+            expr_mentions_dec(ir, &i.condition, target)
+                || expr_mentions_dec(ir, &i.main_body, target)
+                || i.else_expr
+                    .as_ref()
+                    .is_some_and(|e| expr_mentions_dec(ir, e, target))
+        }
+        ExprKind::Block(b) => {
+            b.body.iter().any(|s| match s.kind() {
+                StmtKind::Let(l) => expr_mentions_dec(ir, &l.right, target),
+                StmtKind::Expr(e) => expr_mentions_dec(ir, e, target),
+                _ => false,
+            }) || b
+                .yielded_expr
+                .as_ref()
+                .is_some_and(|y| expr_mentions_dec(ir, y, target))
+        }
+        ExprKind::Access(Access::Square { left, key, .. }) => {
+            expr_mentions_dec(ir, left, target) || expr_mentions_dec(ir, key, target)
+        }
+        ExprKind::Access(Access::Dot { left, .. }) => expr_mentions_dec(ir, left, target),
+        ExprKind::Call(c) => {
+            expr_mentions_dec(ir, &c.left, target)
+                || c.arguments
+                    .iter()
+                    .any(|a| expr_mentions_dec(ir, &a.value, target))
+        }
+        _ => false,
+    }
+}
+
+/// Intercept point 4: Unconditional pure numeric `for ... collect` comprehensions
+/// (`for i in a..b collect e`, `for i in a..=b collect e`, `for i in n collect e`,
+/// `for x in xs collect e`, and `[e for x in xs]` list comprehensions).
+///
+/// Preserves exact Lina semantics:
+/// - Evaluates iterator expression(s) (`start` then `end`, `n`, or `xs`) first, before
+///   reading any outer locals/arrays, and checks `end + 1` overflow on `..=` ranges.
+/// - Returns a fresh empty array on empty ranges/arrays without executing body expressions.
+/// - Preserves checked integer arithmetic, div/mod by zero, shift bounds, array index bounds,
+///   lazy short-circuiting/branching, and memory budgets (`check_alloc_n`).
+/// - Never mutates or aliases an input array (`reuse_input = None`).
+/// - Falls back to scalar lowering on filters, effects, raises, contracts, mutations,
+///   generators/dicts/strings, destructuring patterns, or unsupported types/operations.
+pub(crate) fn try_lower_bulk_for_collect(
+    ir: &mut Ir,
+    for_id: NodeId,
+    for_expr: &For,
+) -> Option<InstId> {
+    let out_ty = match ir.resolutions.node_ty(&for_id)? {
+        Ty::Array(inner, _) => BulkType::from_ty(inner)?,
+        _ => return None,
+    };
+    if !out_ty.is_numeric() {
+        return None;
+    }
+    let PatKind::Ident(binding_ident) = for_expr.binding.kind() else {
+        return None;
+    };
+    let binding_dec = ir.try_node_dec(for_expr.binding.id());
+    match binding_dec {
+        Some(dec) => {
+            if ir.resolutions.capture_cells.contains(&dec) {
+                return None;
+            }
+        }
+        None => {
+            if binding_ident.lexeme != "_" {
+                return None;
+            }
+        }
+    }
+
+    let built = {
+        let mut b = BulkBuilder::new(ir, true);
+        let iter_expr = &for_expr.iterator;
+        let elem_ty: Option<BulkType> = match iter_expr.kind() {
+            ExprKind::Range(Range {
+                start,
+                end,
+                inclusive,
+            }) if !ir.resolutions.rewrites.contains_key(&iter_expr.id()) => {
+                if !is_plain_int_expr(ir, start) || !is_plain_int_expr(ir, end) {
+                    return None;
+                }
+                b.add_input(
+                    BulkInputKind::Range {
+                        inclusive: *inclusive,
+                    },
+                    &[start.clone(), end.clone()],
+                )?;
+                Some(BulkType::Int)
+            }
+            _ => {
+                let iter_ty = ir.resolutions.node_ty(&iter_expr.id());
+                let int_iter = match iter_expr.kind() {
+                    ExprKind::Literal(Literal::Int(_))
+                        if !ir.resolutions.dec_literals.contains(&iter_expr.id())
+                            && !ir.resolutions.int_as_float.contains(&iter_expr.id()) =>
+                    {
+                        true
+                    }
+                    ExprKind::Literal(Literal::String(_)) => false,
+                    _ => matches!(iter_ty, Some(Ty::Int)),
+                };
+                if int_iter {
+                    b.add_input(BulkInputKind::Count, std::slice::from_ref(iter_expr))?;
+                    Some(BulkType::Int)
+                } else if let Some(Ty::Array(inner, _)) = iter_ty {
+                    if let Some(et) = BulkType::from_ty(inner) {
+                        let inp =
+                            b.add_input(BulkInputKind::Array(et), std::slice::from_ref(iter_expr))?;
+                        if matches!(iter_expr.kind(), ExprKind::Ident(_))
+                            && !ir.resolutions.rewrites.contains_key(&iter_expr.id())
+                            && let Some(dec) = ir.try_node_dec(iter_expr.id())
+                            && !ir.resolutions.capture_cells.contains(&dec)
+                            && matches!(
+                                ir.resolutions.decs[dec].kind,
+                                ResolvedDeclKind::Local | ResolvedDeclKind::Global
+                            )
+                        {
+                            b.outer_arrays.insert(dec, (inp, et));
+                        }
+                        Some(et)
+                    } else {
+                        // Non-numeric `[T]` array: only eligible when the loop binding is unused.
+                        b.add_input(BulkInputKind::SeqLen, std::slice::from_ref(iter_expr))?;
+                        None
+                    }
+                } else {
+                    return None;
+                }
+            }
+        };
+
+        let mut env = HashMap::new();
+        if let (Some(dec), Some(et)) = (binding_dec, elem_ty)
+            && expr_mentions_dec(ir, &for_expr.body, dec)
+        {
+            let r = b.emit_load_input(0)?;
+            env.insert(dec, (r, et));
+        }
+
+        let (res_reg, res_ty) = b.lower_collect_body(&for_expr.body, &env)?;
+        if res_ty != out_ty {
+            return None;
+        }
+        b.finish(res_reg, out_ty, None)
     };
     emit_plan(ir, built.0, built.1)
 }
