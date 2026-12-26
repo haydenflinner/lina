@@ -294,3 +294,168 @@ fn a_skip_needs_a_named_law_and_a_reason() {
     assert!(bad("@skip_law(commutative, \"\")").contains("says why"));
     assert!(bad("@skip_law(closed, \"no such law\")").contains("no law named `closed`"));
 }
+
+// r[verify lina.pact.law.float]
+#[test]
+fn law_float_tolerance_covers_packed_and_nested_lists_and_structs() {
+    let r = results(
+        "pact PackedLaw {
+            fn add(self, o: Self) -> Self;
+            fn val(self) -> float;
+            check packed_list |a, b, c| [(a.val() + b.val()) + c.val()] == [a.val() + (b.val() + c.val())]
+            check nested_list |a, b, c| [[(a.val() + b.val()) + c.val()]] == [[a.val() + (b.val() + c.val())]]
+            check struct_list |a, b, c| [(a + b) + c] == [a + (b + c)]
+            check combo_ops |a, b, c| { ([(a.val() + b.val()) + c.val()] == [a.val() + (b.val() + c.val())]) && ([a.val() + 1.0] != [a.val()]) }
+        }
+        struct Flt { x: float }
+        impl Flt { fn samples() -> [Flt] { [Flt { x = 0.1 }, Flt { x = 0.2 }, Flt { x = 0.3 }] } }
+        impl PackedLaw for Flt {
+            fn add(self, o: Flt) -> Flt { Flt { x = self.x + o.x } }
+            fn val(self) -> float { self.x }
+        }
+        pact NestedWrap {
+            fn add(self, o: Self) -> Self;
+            check assoc |a, b, c| (a + b) + c == a + (b + c)
+        }
+        struct Inner { xs: [float] }
+        struct Outer { items: [Inner] }
+        impl Outer {
+            fn samples() -> [Outer] {
+                [
+                    Outer { items = [Inner { xs = [0.1, 1.0e6] }] },
+                    Outer { items = [Inner { xs = [0.2, 2.0e6] }] },
+                    Outer { items = [Inner { xs = [0.3, 3.0e6] }] },
+                ]
+            }
+        }
+        impl NestedWrap for Outer {
+            fn add(self, o: Outer) -> Outer {
+                if self.items.len() == 0 || o.items.len() == 0 {
+                    Outer { items = [] }
+                } else {
+                    let a = self.items[0].xs;
+                    let b = o.items[0].xs;
+                    if a.len() < 2 || b.len() < 2 {
+                        Outer { items = [] }
+                    } else {
+                        Outer { items = [Inner { xs = [a[0] + b[0], a[1] + b[1]] }] }
+                    }
+                }
+            }
+        }",
+    );
+    let laws: Vec<_> = r.iter().filter(|(n, _)| n.starts_with("law ")).collect();
+    assert_eq!(laws.len(), 5, "{r:?}");
+    assert!(laws.iter().all(|(_, e)| e.is_none()), "{r:?}");
+}
+
+// r[verify lina.pact.law.float]
+#[test]
+fn law_float_neq_and_boundary_tolerance_reject_mismatches() {
+    // `!=` on packed `[float]` rounding differences must fail (the values are law-equal).
+    let neq_packed = results(
+        "pact NeqPacked {
+            fn val(self) -> float;
+            check bad_neq |a| [((a.val() + 0.1) + 0.2) + 0.3] != [(a.val() + 0.1) + (0.2 + 0.3)]
+        }
+        struct Flt { x: float }
+        impl Flt { fn samples() -> [Flt] { [Flt { x = 0.0 }] } }
+        impl NeqPacked for Flt { fn val(self) -> float { self.x } }",
+    );
+    assert_eq!(neq_packed.len(), 1, "{neq_packed:?}");
+    assert!(neq_packed[0].1.is_some(), "packed != rounding should fail: {neq_packed:?}");
+
+    // Boundary tolerance inside a pact law: <= 1e-9 * max(|x|, |y|, 1.0) passes; > fails.
+    let boundary = results(
+        "pact Tol {
+            fn val(self) -> float;
+            check small_in |a| [a.val()] == [a.val() + 1.0e-9]
+            check small_out |a| [a.val()] == [a.val() + 2.0e-9]
+            check large_in |a| [a.val() + 1.0e9] == [a.val() + 1.0e9 + 1.0]
+            check large_out |a| [a.val() + 1.0e9] == [a.val() + 1.0e9 + 2.0]
+        }
+        struct Z { x: float }
+        impl Z { fn samples() -> [Z] { [Z { x = 0.0 }] } }
+        impl Tol for Z { fn val(self) -> float { self.x } }",
+    );
+    let status = |name: &str| {
+        boundary
+            .iter()
+            .find(|(n, _)| n.contains(name))
+            .map(|(_, e)| e.is_none())
+            .unwrap_or_else(|| panic!("missing law {name} in {boundary:?}"))
+    };
+    assert!(status("small_in"), "{boundary:?}");
+    assert!(!status("small_out"), "{boundary:?}");
+    assert!(status("large_in"), "{boundary:?}");
+    assert!(!status("large_out"), "{boundary:?}");
+}
+
+// r[verify lina.pact.law.float]
+#[test]
+fn law_float_rejects_finite_vs_inf_and_opposite_infs_and_preserves_nan() {
+    let r = results(
+        "pact NonFinite {
+            fn val(self) -> float;
+            check fin_vs_pinf |a| a.val() == (1.0 / 0.0)
+            check fin_vs_ninf |a| a.val() == (-1.0 / 0.0)
+            check opp_inf |a| (1.0 / 0.0) == (-1.0 / 0.0)
+            check packed_fin_vs_pinf |a| [a.val()] == [1.0 / 0.0]
+            check packed_opp_inf |a| [1.0 / 0.0] == [-1.0 / 0.0]
+            check same_pinf |a| [1.0 / 0.0] == [1.0 / 0.0]
+            check same_ninf |a| [-1.0 / 0.0] == [-1.0 / 0.0]
+            check nan_nan_scalar |a| (0.0 / 0.0) == (0.0 / 0.0)
+            check nan_nan_packed |a| [0.0 / 0.0] == [0.0 / 0.0]
+            check nan_vs_fin |a| [0.0 / 0.0] == [a.val()]
+            check nan_vs_inf |a| [0.0 / 0.0] == [1.0 / 0.0]
+        }
+        struct Z { x: float }
+        impl Z { fn samples() -> [Z] { [Z { x = 1.0 }] } }
+        impl NonFinite for Z { fn val(self) -> float { self.x } }",
+    );
+    let passed = |name: &str| {
+        r.iter()
+            .find(|(n, _)| n.contains(name))
+            .map(|(_, e)| e.is_none())
+            .unwrap_or_else(|| panic!("missing law {name} in {r:?}"))
+    };
+    assert!(!passed("fin_vs_pinf"), "{r:?}");
+    assert!(!passed("fin_vs_ninf"), "{r:?}");
+    assert!(!passed("opp_inf"), "{r:?}");
+    assert!(!passed("packed_fin_vs_pinf"), "{r:?}");
+    assert!(!passed("packed_opp_inf"), "{r:?}");
+    assert!(passed("same_pinf"), "{r:?}");
+    assert!(passed("same_ninf"), "{r:?}");
+    assert!(passed("nan_nan_scalar"), "{r:?}");
+    assert!(passed("nan_nan_packed"), "{r:?}");
+    assert!(!passed("nan_vs_fin"), "{r:?}");
+    assert!(!passed("nan_vs_inf"), "{r:?}");
+}
+
+// r[verify lina.pact.law.float]
+#[test]
+fn ordinary_and_pact_level_checks_keep_exact_equality() {
+    // Ordinary checks outside pact laws stay exact on scalars, packed lists, and NaN.
+    let ordinary = results(
+        "check ((0.1 + 0.2) + 0.3 == 0.1 + (0.2 + 0.3)) == false
+         check ([(0.1 + 0.2) + 0.3] == [0.1 + (0.2 + 0.3)]) == false
+         check ((0.0 / 0.0) == (0.0 / 0.0)) == false
+         check (1.0 == (1.0 / 0.0)) == false
+         check ((1.0 / 0.0) == (-1.0 / 0.0)) == false",
+    );
+    assert_eq!(ordinary.len(), 5, "{ordinary:?}");
+    assert!(ordinary.iter().all(|(_, e)| e.is_none()), "{ordinary:?}");
+
+    // Checking the law against the pact keeps exact typed `==` (not untyped `__law_eq`).
+    let err = Vm::compile(
+        "pact BadEq {
+            fn id(self) -> Self;
+            check |x| x == \"wrong_type\"
+        }",
+        |api| library::std(api),
+    )
+    .err()
+    .expect("pact-level law check must keep exact typed `==`");
+    let msg = format!("{err:?}");
+    assert!(msg.contains("type") || msg.contains("mismatch") || msg.contains("expected"), "{msg}");
+}

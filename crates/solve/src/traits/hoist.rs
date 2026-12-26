@@ -842,6 +842,25 @@ impl Hoist for Pact {
                                 name: base.clone(),
                             })?;
                         }
+                        if let Some(existing_default) = group
+                            .iter()
+                            .find(|k| ctx.solver.pacts[pact_id].functions[*k].1.is_some())
+                        {
+                            let first = ctx.solver.pact_members[&(pact_id, existing_default.clone())];
+                            let loc = ctx.solver.decs[first].location;
+                            Err(PactOverloadDefault {
+                                src: ctx.solver.src(loc),
+                                at: loc.into(),
+                                name: base.clone(),
+                            })?;
+                        }
+                        if body.is_some() {
+                            Err(PactOverloadDefault {
+                                src: ctx.solver.src(name.location),
+                                at: name.location.into(),
+                                name: base.clone(),
+                            })?;
+                        }
                         let key = format!("{base}#{}", group.len());
                         let mut group = group;
                         group.push(key.clone());
@@ -852,13 +871,6 @@ impl Hoist for Pact {
                     } else {
                         base.clone()
                     };
-                    if key != base && body.is_some() {
-                        Err(PactOverloadDefault {
-                            src: ctx.solver.src(name.location),
-                            at: name.location.into(),
-                            name: base.clone(),
-                        })?;
-                    }
                     // Mint a Dec for each method (a defaulted one is what the dispatch table
                     // points at when an impl omits it). Done at hoist so it exists before any body
                     // solves, regardless of pact/impl source order. An overload's dec is named

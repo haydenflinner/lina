@@ -3148,27 +3148,71 @@ mod dict_hint_tests {
 }
 
 /// Equality for a pact law's check (`__law_eq`): `==`, except that two
-/// floats are equal when they differ by less than a part in 10⁹ of the
+/// floats are equal when they differ by at most a part in 10⁹ of the
 /// larger magnitude (at least 1), so a law such as associativity holds on
-/// float fields up to rounding. Lists and struct fields compare item by
-/// item the same way; everything else is `==` (r[impl lina.pact.law.float]).
+/// float fields up to rounding. `NaN` compares equal to `NaN` and never to
+/// any non-`NaN`; same-sign infinities compare equal, while finite vs
+/// infinite and opposite infinities never do. Lists (packed and unpacked)
+/// and struct fields compare item by item the same way; everything else is
+/// `==` (r[impl lina.pact.law.float]).
 pub fn law_eq<'gc>(a: Val<'gc>, b: Val<'gc>) -> bool {
     fn close(x: f64, y: f64) -> bool {
         if x == y || (x.is_nan() && y.is_nan()) {
             return true;
         }
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
         let scale = x.abs().max(y.abs()).max(1.0);
         (x - y).abs() <= 1e-9 * scale
+    }
+    fn law_eq_store<'gc>(x: &ArrayStore<'gc>, y: &ArrayStore<'gc>) -> bool {
+        match (x, y) {
+            (ArrayStore::Floats(a), ArrayStore::Floats(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(&p, &q)| close(p, q))
+            }
+            (ArrayStore::F32(a), ArrayStore::F32(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|(&p, &q)| close(f64::from(p), f64::from(q)))
+            }
+            (ArrayStore::Ints(a), ArrayStore::Ints(b)) => a == b,
+            (ArrayStore::U8(a), ArrayStore::U8(b)) => a == b,
+            (ArrayStore::U16(a), ArrayStore::U16(b)) => a == b,
+            (ArrayStore::U32(a), ArrayStore::U32(b)) => a == b,
+            (ArrayStore::I32(a), ArrayStore::I32(b)) => a == b,
+            (ArrayStore::Vals(a), ArrayStore::Vals(b)) => law_eq(Val::Array(*a), Val::Array(*b)),
+            _ => x.len() == y.len() && (0..x.len()).all(|i| law_eq(x.at(i), y.at(i))),
+        }
     }
     match (a, b) {
         (Val::Float(x), Val::Float(y)) => close(x, y),
         (Val::Int(x), Val::Float(y)) | (Val::Float(y), Val::Int(x)) => close(x as f64, y),
+        (Val::Dec(x), Val::Float(y)) | (Val::Float(y), Val::Dec(x)) => close(x.to_f64(), y),
         (Val::Array(x), Val::Array(y)) => {
             if Gc::ptr_eq(x.0, y.0) {
                 return true;
             }
             let (x, y) = (x.0.borrow(), y.0.borrow());
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| law_eq(*p, *q))
+        }
+        (Val::IntArray(x) | Val::FloatArray(x), Val::IntArray(y) | Val::FloatArray(y)) => {
+            if Gc::ptr_eq(x.0, y.0) {
+                return true;
+            }
+            law_eq_store(&x.0.borrow(), &y.0.borrow())
+        }
+        (Val::Array(x), Val::IntArray(y) | Val::FloatArray(y))
+        | (Val::IntArray(y) | Val::FloatArray(y), Val::Array(x)) => {
+            let y_ref = y.0.borrow();
+            if let ArrayStore::Vals(ya) = &*y_ref {
+                let ya = *ya;
+                drop(y_ref);
+                return law_eq(Val::Array(x), Val::Array(ya));
+            }
+            let x_ref = x.0.borrow();
+            x_ref.len() == y_ref.len() && (0..x_ref.len()).all(|i| law_eq(x_ref[i], y_ref.at(i)))
         }
         (Val::Instance(x), Val::Instance(y)) => {
             if Gc::ptr_eq(x.0, y.0) {
@@ -3197,5 +3241,215 @@ pub fn law_eq<'gc>(a: Val<'gc>, b: Val<'gc>) -> bool {
                 && (0..y.len()).all(|i| law_eq(x.fields[i], y.get_field(i)))
         }
         _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod law_eq_tests {
+    use super::{Array, ArrayStore, Fields, Instance, InstanceData, Seq, Val, ValVec, law_eq};
+    use crate::region::InlineStruct;
+    use gc_arena::{Arena, Gc, RefLock, Rootable};
+
+    fn mk_array<'gc>(mc: &gc_arena::Mutation<'gc>, vals: Vec<Val<'gc>>) -> Val<'gc> {
+        Val::Array(Array(Gc::new(mc, RefLock::new(ValVec(vals)))))
+    }
+
+    fn mk_float_seq<'gc>(mc: &gc_arena::Mutation<'gc>, store: ArrayStore<'gc>) -> Val<'gc> {
+        Val::FloatArray(Seq(Gc::new(mc, RefLock::new(store))))
+    }
+
+    fn mk_int_seq<'gc>(mc: &gc_arena::Mutation<'gc>, store: ArrayStore<'gc>) -> Val<'gc> {
+        Val::IntArray(Seq(Gc::new(mc, RefLock::new(store))))
+    }
+
+    fn mk_instance<'gc>(
+        mc: &gc_arena::Mutation<'gc>,
+        struct_id: u32,
+        fields: Vec<Val<'gc>>,
+    ) -> Val<'gc> {
+        Val::Instance(Instance(Gc::new(
+            mc,
+            RefLock::new(InstanceData {
+                struct_id,
+                fields: Fields::new(fields),
+            }),
+        )))
+    }
+
+    // r[verify lina.pact.law.float]
+    #[test]
+    fn scalar_tolerance_infinities_and_nan() {
+        let a = (0.1_f64 + 0.2) + 0.3;
+        let b = 0.1_f64 + (0.2 + 0.3);
+        assert_ne!(a, b);
+        assert!(law_eq(Val::Float(a), Val::Float(b)));
+        assert!(law_eq(Val::Float(-0.0), Val::Float(0.0)));
+
+        // Boundary tolerance at minimum scale (1.0): <= 1e-9 passes, 1 ULP past fails.
+        assert!(law_eq(Val::Float(0.0), Val::Float(1e-9)));
+        assert!(law_eq(Val::Float(0.0), Val::Float(-1e-9)));
+        let just_over = f64::from_bits(1e-9_f64.to_bits() + 1);
+        assert!(!law_eq(Val::Float(0.0), Val::Float(just_over)));
+        assert!(!law_eq(Val::Float(0.0), Val::Float(-just_over)));
+
+        // Boundary tolerance at large scale (1e9 -> tol >= 1.0).
+        assert!(law_eq(Val::Float(1e9), Val::Float(1e9 + 1.0)));
+        assert!(!law_eq(Val::Float(1e9), Val::Float(1e9 + 1.0001)));
+        assert!(!law_eq(Val::Float(f64::MAX), Val::Float(-f64::MAX)));
+
+        // Same-sign infinities equal; finite vs infinity and opposite infinities never equal.
+        assert!(law_eq(Val::Float(f64::INFINITY), Val::Float(f64::INFINITY)));
+        assert!(law_eq(
+            Val::Float(f64::NEG_INFINITY),
+            Val::Float(f64::NEG_INFINITY)
+        ));
+        assert!(!law_eq(Val::Float(0.0), Val::Float(f64::INFINITY)));
+        assert!(!law_eq(Val::Float(1.0), Val::Float(f64::INFINITY)));
+        assert!(!law_eq(Val::Float(1e308), Val::Float(f64::INFINITY)));
+        assert!(!law_eq(Val::Float(0.0), Val::Float(f64::NEG_INFINITY)));
+        assert!(!law_eq(Val::Float(-1e308), Val::Float(f64::NEG_INFINITY)));
+        assert!(!law_eq(
+            Val::Float(f64::INFINITY),
+            Val::Float(f64::NEG_INFINITY)
+        ));
+        assert!(!law_eq(
+            Val::Float(f64::NEG_INFINITY),
+            Val::Float(f64::INFINITY)
+        ));
+        assert!(!law_eq(Val::Int(0), Val::Float(f64::INFINITY)));
+        assert!(!law_eq(Val::Float(f64::NEG_INFINITY), Val::Int(0)));
+
+        // Preserved NaN semantics: NaN equals NaN, never equals any non-NaN.
+        assert!(law_eq(Val::Float(f64::NAN), Val::Float(f64::NAN)));
+        assert!(!law_eq(Val::Float(f64::NAN), Val::Float(0.0)));
+        assert!(!law_eq(Val::Float(0.0), Val::Float(f64::NAN)));
+        assert!(!law_eq(Val::Float(f64::NAN), Val::Float(f64::INFINITY)));
+        assert!(!law_eq(Val::Float(f64::NAN), Val::Float(f64::NEG_INFINITY)));
+        assert!(!law_eq(Val::Float(f64::NAN), Val::Int(0)));
+
+        // Mixed numeric representations (`Int`/`Dec` vs `Float`, `Dec` vs `Dec` exact).
+        assert!(law_eq(Val::Int(1), Val::Float(1.0 + 1e-10)));
+        assert!(!law_eq(Val::Int(1), Val::Float(1.0 + 2e-9)));
+        let d1 = shared::dec::Dec::from_int(1).unwrap();
+        let d1_tiny = shared::dec::Dec::new(10_000_000_001, -10).unwrap();
+        assert!(law_eq(Val::Dec(d1), Val::Float(1.0 + 1e-10)));
+        assert!(!law_eq(Val::Dec(d1), Val::Float(1.0 + 2e-9)));
+        assert!(!law_eq(Val::Dec(d1), Val::Float(f64::INFINITY)));
+        assert!(!law_eq(Val::Dec(d1), Val::Float(f64::NAN)));
+        assert!(!law_eq(Val::Dec(d1), Val::Dec(d1_tiny)));
+    }
+
+    // r[verify lina.pact.law.float]
+    #[test]
+    fn packed_mixed_and_nested_representations() {
+        let arena = Arena::<Rootable![()]>::new(|_| ());
+        arena.mutate(|mc, _| {
+            let lhs = (0.1_f64 + 0.2) + 0.3;
+            let rhs = 0.1_f64 + (0.2 + 0.3);
+
+            // Packed FloatArray vs FloatArray
+            let fa_l = mk_float_seq(mc, ArrayStore::Floats(vec![lhs, 1e9]));
+            let fa_r = mk_float_seq(mc, ArrayStore::Floats(vec![rhs, 1e9 + 1.0]));
+            let fa_far = mk_float_seq(mc, ArrayStore::Floats(vec![rhs, 1e9 + 2.0]));
+            assert!(law_eq(fa_l, fa_r));
+            assert!(!law_eq(fa_l, fa_far));
+            // Ordinary `==` stays exact
+            assert_ne!(fa_l, fa_r);
+
+            // Packed FloatArray with infinities and NaN
+            let fa_fin = mk_float_seq(mc, ArrayStore::Floats(vec![1.0]));
+            let fa_pinf = mk_float_seq(mc, ArrayStore::Floats(vec![f64::INFINITY]));
+            let fa_pinf2 = mk_float_seq(mc, ArrayStore::Floats(vec![f64::INFINITY]));
+            let fa_ninf = mk_float_seq(mc, ArrayStore::Floats(vec![f64::NEG_INFINITY]));
+            let fa_nan1 = mk_float_seq(mc, ArrayStore::Floats(vec![f64::NAN]));
+            let fa_nan2 = mk_float_seq(mc, ArrayStore::Floats(vec![f64::NAN]));
+            assert!(!law_eq(fa_fin, fa_pinf));
+            assert!(!law_eq(fa_pinf, fa_ninf));
+            assert!(law_eq(fa_pinf, fa_pinf2));
+            assert!(law_eq(fa_nan1, fa_nan2));
+            assert!(!law_eq(fa_nan1, fa_fin));
+
+            // Mixed Array vs FloatArray / IntArray, and IntArray vs FloatArray
+            let arr_l = mk_array(mc, vec![Val::Float(lhs), Val::Float(1e9)]);
+            let arr_r = mk_array(mc, vec![Val::Float(rhs), Val::Float(1e9 + 1.0)]);
+            assert!(law_eq(arr_l, fa_r));
+            assert!(law_eq(fa_r, arr_l));
+            assert!(law_eq(arr_l, arr_r));
+
+            let ia_u8 = mk_int_seq(mc, ArrayStore::U8(vec![0, 1, 2]));
+            let ia_range = mk_int_seq(mc, ArrayStore::Range(3));
+            let fa_near_int = mk_float_seq(mc, ArrayStore::Floats(vec![0.0, 1.0 + 1e-10, 2.0]));
+            let fa_far_int = mk_float_seq(mc, ArrayStore::Floats(vec![0.0, 1.0 + 2e-9, 2.0]));
+            assert!(law_eq(ia_u8, fa_near_int));
+            assert!(law_eq(fa_near_int, ia_u8));
+            assert!(law_eq(ia_range, fa_near_int));
+            assert!(!law_eq(ia_u8, fa_far_int));
+
+            // F32 store and strided View store
+            let fa_f32 = mk_float_seq(mc, ArrayStore::F32(vec![1.0_f32, 2.0_f32]));
+            let fa_f64 = mk_float_seq(mc, ArrayStore::Floats(vec![1.0 + 1e-10, 2.0 - 1e-10]));
+            assert!(law_eq(fa_f32, fa_f64));
+            assert!(law_eq(fa_f64, fa_f32));
+
+            let base_seq = Seq(Gc::new(
+                mc,
+                RefLock::new(ArrayStore::Floats(vec![lhs, 99.0, 1e9])),
+            ));
+            let view = mk_float_seq(mc, ArrayStore::View(base_seq, 0, 2, 2));
+            assert!(law_eq(view, fa_r));
+            assert!(law_eq(fa_r, view));
+            assert!(law_eq(view, arr_r));
+
+            // Empty representations all match
+            let empty_arr = mk_array(mc, vec![]);
+            let empty_int = mk_int_seq(mc, ArrayStore::Empty);
+            let empty_flt = mk_float_seq(mc, ArrayStore::Empty);
+            assert!(law_eq(empty_arr, empty_int));
+            assert!(law_eq(empty_int, empty_flt));
+            assert!(law_eq(empty_arr, empty_flt));
+
+            // Demoted ArrayStore::Vals holding nested packed FloatArrays and structs
+            let inner_l = mk_float_seq(mc, ArrayStore::Floats(vec![lhs]));
+            let inner_r = mk_float_seq(mc, ArrayStore::Floats(vec![rhs]));
+            let s_l = mk_instance(mc, 7, vec![inner_l, Val::Float(1e9)]);
+            let s_r = mk_instance(mc, 7, vec![inner_r, Val::Float(1e9 + 1.0)]);
+            let s_diff_id = mk_instance(mc, 8, vec![inner_r, Val::Float(1e9 + 1.0)]);
+            assert!(law_eq(s_l, s_r));
+            assert!(!law_eq(s_l, s_diff_id));
+
+            let vals_l = mk_int_seq(
+                mc,
+                ArrayStore::Vals(Array(Gc::new(mc, RefLock::new(ValVec(vec![s_l]))))),
+            );
+            let vals_r = mk_int_seq(
+                mc,
+                ArrayStore::Vals(Array(Gc::new(mc, RefLock::new(ValVec(vec![s_r]))))),
+            );
+            let boxed_r = mk_array(mc, vec![s_r]);
+            assert!(law_eq(vals_l, vals_r));
+            assert!(law_eq(vals_l, boxed_r));
+            assert!(law_eq(boxed_r, vals_l));
+
+            // Mixed InlineStruct vs Instance inside a packed/demoted list
+            let inl_l = Val::InlineStruct(
+                InlineStruct::try_new(9, &[Val::Float(lhs), Val::Float(f64::NAN)]).unwrap(),
+            );
+            let inl_r = Val::InlineStruct(
+                InlineStruct::try_new(9, &[Val::Float(rhs), Val::Float(f64::NAN)]).unwrap(),
+            );
+            let inst_r = mk_instance(mc, 9, vec![Val::Float(rhs), Val::Float(f64::NAN)]);
+            let inst_inf = mk_instance(mc, 9, vec![Val::Float(f64::INFINITY), Val::Float(f64::NAN)]);
+            assert!(law_eq(inl_l, inl_r));
+            assert!(law_eq(inl_l, inst_r));
+            assert!(law_eq(inst_r, inl_l));
+            assert!(!law_eq(inl_l, inst_inf));
+            let list_inl = mk_int_seq(
+                mc,
+                ArrayStore::Vals(Array(Gc::new(mc, RefLock::new(ValVec(vec![inl_l]))))),
+            );
+            let list_inst = mk_array(mc, vec![inst_r]);
+            assert!(law_eq(list_inl, list_inst));
+            assert!(law_eq(list_inst, list_inl));
+        });
     }
 }
