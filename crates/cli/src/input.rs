@@ -91,6 +91,9 @@ pub enum Commands {
         /// Refuse a call of todo() or unimplemented().
         #[clap(long)]
         deny_todo: bool,
+        /// Write an opt-in Chrome Trace Event JSON file (loadable by Perfetto).
+        #[clap(long, value_name = "FILE", parse(from_os_str))]
+        trace: Option<PathBuf>,
 
         /// Arguments forwarded to the script, accessible as `std::sys::arg(1..)`.
         /// `std::sys::arg(0)` is always the script path.

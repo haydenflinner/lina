@@ -1398,15 +1398,14 @@ impl Solver {
         // `MIMAS_SOLVE_TIMING=1` prints each phase's time to stderr — a
         // probe for "where does a solve go", costing nothing when unset.
         let timing = std::env::var_os("LINA_SOLVE_TIMING").or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING")).is_some();
-        // `Instant::now` only when asked: on wasm32 it panics ("time not
-        // implemented"), and the shipped solver runs there
-        let mut last = timing.then(std::time::Instant::now);
+        let cat = if self.in_prelude {
+            "solve.prelude"
+        } else {
+            "solve"
+        };
+        let mut laps = shared::trace::LapTimer::new("SOLVE", cat, timing);
         let mut lap = move |phase: &str| {
-            if let Some(prev) = last {
-                let now = std::time::Instant::now();
-                eprintln!("SOLVE {phase}: {:?}", now - prev);
-                last = Some(now);
-            }
+            laps.lap(phase);
         };
         for ast in &asts {
             self.ast_quantities.extend(ast.quantities());
