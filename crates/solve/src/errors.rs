@@ -2664,3 +2664,18 @@ pub struct InvalidDeepUpdate {
     pub ty: String,
     pub reason: String,
 }
+
+/// Failure during bounded dependent elaboration (shape index, external zero-copy schema/layout,
+/// or grouped relational query output schema).
+#[derive(Error, Debug, Diagnostic)]
+#[error("{msg}")]
+pub struct DependentError {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("{label}")]
+    pub at: SourceSpan,
+    pub msg: String,
+    pub label: String,
+    #[help]
+    pub help: String,
+}

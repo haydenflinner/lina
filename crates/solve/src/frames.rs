@@ -1063,6 +1063,32 @@ impl Solver {
                     }
                     "__table_col" => self.table_col(id, call)?,
                     "__data" => self.data_source_call(id, call)?,
+                    "__rel_query" => {
+                        if let Some(label) = Self::str_arg(call, 3)
+                            && let Some(m_arg) = arg(4)
+                            && let ExprKind::Literal(Literal::Array(items)) = m_arg.kind()
+                        {
+                            let mut metrics = Vec::with_capacity(items.len());
+                            let mut ok = !items.is_empty();
+                            for item in items {
+                                if let ExprKind::Call(mc) = item.kind()
+                                    && let (Some(n), Some(op), Some(col)) = (
+                                        Self::str_arg(mc, 0),
+                                        Self::str_arg(mc, 1),
+                                        Self::str_arg(mc, 2),
+                                    )
+                                {
+                                    metrics.push((n.to_string(), op.to_string(), col.to_string()));
+                                } else {
+                                    ok = false;
+                                }
+                            }
+                            if ok {
+                                let out = crate::depend::infer_rel_output_schema(label, &metrics);
+                                self.frame_schemas.insert(id, Rc::new(out));
+                            }
+                        }
+                    }
                     "__q_filter" => {
                         if let Some(schema) = arg(0).and_then(|a| self.frame_schema_of(a)) {
                             if let Some(cond) = arg(1) {

@@ -61,6 +61,7 @@ mod lazy_std;
 pub mod query;
 mod lens;
 pub mod bitsyntax;
+pub mod depend;
 pub mod machine;
 pub mod refines;
 mod narrow_paths;

@@ -722,6 +722,8 @@ pub struct Solver {
     pub(crate) proved_ops: FxHashSet<NodeId>,
     /// Compact span records for every trap check eliminated by octagon analysis.
     pub(crate) proved_traps: Vec<shared::ProvedTrap>,
+    /// Compile-time cost telemetry from the dependent elaboration pass.
+    pub(crate) depend_stats: crate::depend::DependStats,
     /// `S::default()` calls the solver blessed: call node → the struct's adt.
     /// Emit lowers each to a `NewInstance` with every member set to its
     /// type's default rather than a call.
@@ -1031,6 +1033,7 @@ impl Solver {
             discharged_ensures: FxHashSet::default(),
             proved_ops: FxHashSet::default(),
             proved_traps: Vec::new(),
+            depend_stats: crate::depend::DependStats::default(),
             default_ctors: FxIndexMap::default(),
             multis: FxHashMap::default(),
             multi_calls: FxIndexMap::default(),
@@ -1718,6 +1721,9 @@ impl Solver {
         // Typed schema-evolution checks for `Upgrade<From>` migrations
         crate::upgrade::check(self, &asts)?;
         lap("upgrade");
+        // Bounded dependent elaboration for symbolic shapes, zero-copy views, and relational schemas
+        crate::depend::check(self, &asts)?;
+        lap("depend");
         // a const computed before the program runs must be pure
         self.check_computed_consts()?;
         Ok(())
@@ -3830,6 +3836,11 @@ impl Solver {
 
     pub(crate) fn std_substitutions_dirty(&self) -> bool {
         self.subs.base_dirty()
+    }
+
+    /// Compile-time cost statistics from the most recent dependent elaboration pass.
+    pub fn depend_stats(&self) -> &crate::depend::DependStats {
+        &self.depend_stats
     }
 
     /// Trap-free operations proven by octagon analysis during solving.

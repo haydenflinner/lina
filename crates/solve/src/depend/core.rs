@@ -731,7 +731,7 @@ fn eval_unary(op: PureUnaryOp, v: Val) -> Result<Val, NormError> {
     }
 }
 
-fn eval_binary(
+pub fn eval_binary(
     op: PureBinaryOp,
     lhs: Val,
     rhs: Val,
