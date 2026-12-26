@@ -1266,3 +1266,82 @@ let b = add1([10, 20])
     assert_eq!(dbg_vm.resolve_name("a").unwrap().to_string(), "[6, 7]");
     assert_eq!(dbg_vm.resolve_name("b").unwrap().to_string(), "[11, 21]");
 }
+
+#[test]
+fn bulk_eval_lifted_and_broadcast_helper_backtraces() {
+    // Lifted unary call `inv([1, 0])` lowers to BulkEval and preserves `inv` backtrace.
+    let unary_src = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+let ys = inv([1, 0]);
+";
+    assert!(count_bulk_eval(unary_src) >= 1);
+    let mut vm = Vm::compile(unary_src, |api| library::std(api)).expect("compile");
+    let err = vm.run().expect_err("expected DivByZero");
+    let loc = err
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("LocatedRtErr");
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    assert_eq!(loc.backtrace.len(), 2, "got {:?}", loc.backtrace);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("inv"));
+    assert_eq!(loc.backtrace[0].line, 2);
+    assert_eq!(loc.backtrace[1].function.as_deref(), Some("<entry>"));
+    assert_eq!(loc.backtrace[1].line, 4);
+
+    // Lifted binary broadcast `div_pair([10, 20], [2, 0])` lowers to BulkEval and preserves `div_pair`.
+    let bcast_src = "\
+fn div_pair(a: int, b: int) -> int {
+    a div b
+}
+let ys = div_pair([10, 20], [2, 0]);
+";
+    assert!(count_bulk_eval(bcast_src) >= 1);
+    let mut vm = Vm::compile(bcast_src, |api| library::std(api)).expect("compile");
+    let err = vm.run().expect_err("expected DivByZero");
+    let loc = err
+        .downcast_ref::<vm::LocatedRtErr>()
+        .expect("LocatedRtErr");
+    assert!(matches!(loc.kind, vm::RtErr::DivByZero));
+    assert_eq!(loc.backtrace.len(), 2, "got {:?}", loc.backtrace);
+    assert_eq!(loc.backtrace[0].function.as_deref(), Some("div_pair"));
+    assert_eq!(loc.backtrace[0].line, 2);
+    assert_eq!(loc.backtrace[1].function.as_deref(), Some("<entry>"));
+    assert_eq!(loc.backtrace[1].line, 4);
+
+    // Exact parity on the `repro-w5-toplevel-helper-backtrace.lina` scalar vs bulk pattern.
+    let scalar_repro = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+let out: [int] = [];
+for i in 0..4 {
+    out.push(inv(i));
+}
+";
+    let bulk_repro = "\
+fn inv(x: int) -> int {
+    10 div x
+}
+let out = for i in 0..4 collect inv(i);
+";
+    assert!(count_bulk_eval(bulk_repro) >= 1);
+    let mut svm = Vm::compile(scalar_repro, |api| library::std(api)).expect("scalar compile");
+    let serr = svm.run().expect_err("scalar DivByZero");
+    let sloc = serr.downcast_ref::<vm::LocatedRtErr>().expect("LocatedRtErr");
+    let sdiag = sloc.to_agent_diagnostic();
+
+    let mut bvm = Vm::compile(bulk_repro, |api| library::std(api)).expect("bulk compile");
+    let berr = bvm.run().expect_err("bulk DivByZero");
+    let bloc = berr.downcast_ref::<vm::LocatedRtErr>().expect("LocatedRtErr");
+    let bdiag = bloc.to_agent_diagnostic();
+
+    assert_eq!(bdiag.code, sdiag.code);
+    assert_eq!(bdiag.spec_ref, sdiag.spec_ref);
+    assert_eq!(bdiag.span, sdiag.span);
+    assert_eq!(bloc.backtrace[0], sloc.backtrace[0]);
+    assert_eq!(bloc.backtrace[1].function, sloc.backtrace[1].function);
+    assert_eq!(bloc.backtrace[1].line, 4);
+    assert!(bdiag.rationale.contains("0: inv ("), "{}", bdiag.rationale);
+    assert!(bdiag.rationale.contains("1: <entry> ("), "{}", bdiag.rationale);
+}

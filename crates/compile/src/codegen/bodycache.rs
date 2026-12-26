@@ -46,7 +46,7 @@ use super::program::Chunk;
 use crate::{BlockTarget, Inst, Op, ir::Body};
 
 /// Bump when what a key covers changes shape.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {

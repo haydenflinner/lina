@@ -15,6 +15,23 @@ use std::cell::Ref;
 
 use crate::{ArrayStore, Ctx, RtErr, RtResult, Val};
 
+/// Error returned by [`exec`], separating faults outside any specific lane step
+/// (range bound overflow, gather validation, length mismatch, allocation
+/// budget) from faults raised by a specific `plan.steps[step]`.
+pub enum BulkExecErr {
+    Op(RtErr),
+    Step { kind: RtErr, step: u16 },
+}
+
+impl From<RtErr> for BulkExecErr {
+    #[inline(always)]
+    fn from(err: RtErr) -> Self {
+        Self::Op(err)
+    }
+}
+
+pub type BulkExecResult<T> = std::result::Result<T, BulkExecErr>;
+
 #[inline(always)]
 fn eval_int_bin(op: BulkIntBin, a: i64, b: i64) -> RtResult<i64> {
     Ok(match op {
@@ -470,7 +487,7 @@ fn try_fast_int_slice_op(
     plan: &BulkPlan,
     bound: &[BoundInput<'_, '_>],
     out_len: usize,
-) -> Option<RtResult<Vec<i64>>> {
+) -> Option<BulkExecResult<Vec<i64>>> {
     if plan.has_branch || plan.output != BulkType::Int {
         return None;
     }
@@ -498,7 +515,9 @@ fn try_fast_int_slice_op(
                     RawIntSlice::U32(v) => Ok(v.iter().map(|&x| i64::from(x)).collect()),
                     RawIntSlice::I32(v) => Ok(v.iter().map(|&x| i64::from(x)).collect()),
                     RawIntSlice::Range => Ok((0..out_len).map(|k| k as i64).collect()),
-                    _ => (0..out_len).map(|k| slice.get(k)).collect(),
+                    _ => (0..out_len)
+                        .map(|k| slice.get(k).map_err(BulkExecErr::Op))
+                        .collect(),
                 }),
                 _ => None,
             }
@@ -527,7 +546,7 @@ fn try_fast_int_slice_op(
             }
             let c = *c;
             let op = *op;
-            Some(run_int_const_fast(slice, out_len, c, op, swapped))
+            Some(run_int_const_fast(slice, out_len, c, op, swapped, 2))
         }
         // Binary: `LoadInput(0); LoadInput(1); IntBin(op, r0, r1)`
         [
@@ -552,7 +571,7 @@ fn try_fast_int_slice_op(
                         ..
                     },
                     BoundInput::Scalar(c),
-                ) => Some(run_int_const_fast(slice, out_len, *c as i64, op, false)),
+                ) => Some(run_int_const_fast(slice, out_len, *c as i64, op, false, 2)),
                 (
                     BoundInput::Scalar(c),
                     BoundInput::IntArray {
@@ -560,7 +579,7 @@ fn try_fast_int_slice_op(
                         broadcast: false,
                         ..
                     },
-                ) => Some(run_int_const_fast(slice, out_len, *c as i64, op, true)),
+                ) => Some(run_int_const_fast(slice, out_len, *c as i64, op, true, 2)),
                 (
                     BoundInput::IntArray {
                         slice: a,
@@ -572,7 +591,7 @@ fn try_fast_int_slice_op(
                         broadcast: false,
                         ..
                     },
-                ) => Some(run_int_pair_fast(a, b, out_len, op)),
+                ) => Some(run_int_pair_fast(a, b, out_len, op, 2)),
                 _ => None,
             }
         }
@@ -586,17 +605,24 @@ fn run_int_const_fast(
     c: i64,
     op: BulkIntBin,
     swapped: bool,
-) -> RtResult<Vec<i64>> {
+    step: u16,
+) -> BulkExecResult<Vec<i64>> {
     let mut out = Vec::with_capacity(n);
     macro_rules! loop_iter {
         ($iter:expr) => {
             if !swapped {
                 for x in $iter {
-                    out.push(eval_int_bin(op, x, c)?);
+                    out.push(
+                        eval_int_bin(op, x, c)
+                            .map_err(|kind| BulkExecErr::Step { kind, step })?,
+                    );
                 }
             } else {
                 for x in $iter {
-                    out.push(eval_int_bin(op, c, x)?);
+                    out.push(
+                        eval_int_bin(op, c, x)
+                            .map_err(|kind| BulkExecErr::Step { kind, step })?,
+                    );
                 }
             }
         };
@@ -611,11 +637,13 @@ fn run_int_const_fast(
         _ => {
             for i in 0..n {
                 let x = slice.get(i)?;
-                out.push(if !swapped {
-                    eval_int_bin(op, x, c)?
+                let v = if !swapped {
+                    eval_int_bin(op, x, c)
                 } else {
-                    eval_int_bin(op, c, x)?
-                });
+                    eval_int_bin(op, c, x)
+                }
+                .map_err(|kind| BulkExecErr::Step { kind, step })?;
+                out.push(v);
             }
         }
     }
@@ -627,23 +655,31 @@ fn run_int_pair_fast(
     b: &RawIntSlice<'_, '_>,
     n: usize,
     op: BulkIntBin,
-) -> RtResult<Vec<i64>> {
+    step: u16,
+) -> BulkExecResult<Vec<i64>> {
     let mut out = Vec::with_capacity(n);
     match (a, b) {
         (RawIntSlice::Ints(va), RawIntSlice::Ints(vb)) => {
             for (&x, &y) in va.iter().zip(vb.iter()) {
-                out.push(eval_int_bin(op, x, y)?);
+                out.push(
+                    eval_int_bin(op, x, y).map_err(|kind| BulkExecErr::Step { kind, step })?,
+                );
             }
         }
         (RawIntSlice::Range, RawIntSlice::Range) => {
             for i in 0..n {
                 let x = i as i64;
-                out.push(eval_int_bin(op, x, x)?);
+                out.push(
+                    eval_int_bin(op, x, x).map_err(|kind| BulkExecErr::Step { kind, step })?,
+                );
             }
         }
         _ => {
             for i in 0..n {
-                out.push(eval_int_bin(op, a.get(i)?, b.get(i)?)?);
+                out.push(
+                    eval_int_bin(op, a.get(i)?, b.get(i)?)
+                        .map_err(|kind| BulkExecErr::Step { kind, step })?,
+                );
             }
         }
     }
@@ -812,7 +848,7 @@ fn eval_lane(
     bound: &[BoundInput<'_, '_>],
     lane: usize,
     regs: &mut [u64; MAX_BULK_REGS],
-) -> RtResult<u64> {
+) -> BulkExecResult<u64> {
     let mut pc = 0usize;
     let n = steps.len();
     while pc < n {
@@ -822,7 +858,12 @@ fn eval_lane(
             }
             BulkStep::IndexArray { dst, input, idx } => {
                 let i = regs[*idx as usize] as i64;
-                regs[*dst as usize] = bound[*input as usize].index(i)?;
+                regs[*dst as usize] = bound[*input as usize]
+                    .index(i)
+                    .map_err(|kind| BulkExecErr::Step {
+                        kind,
+                        step: pc as u16,
+                    })?;
             }
             BulkStep::ArrayLen { dst, input } => {
                 regs[*dst as usize] = bound[*input as usize].array_len()? as u64;
@@ -839,7 +880,10 @@ fn eval_lane(
             BulkStep::IntBin { dst, op, lhs, rhs } => {
                 let a = regs[*lhs as usize] as i64;
                 let b = regs[*rhs as usize] as i64;
-                regs[*dst as usize] = eval_int_bin(*op, a, b)? as u64;
+                regs[*dst as usize] = eval_int_bin(*op, a, b).map_err(|kind| BulkExecErr::Step {
+                    kind,
+                    step: pc as u16,
+                })? as u64;
             }
             BulkStep::IntDivFloat { dst, lhs, rhs } => {
                 let a = regs[*lhs as usize] as i64;
@@ -853,7 +897,10 @@ fn eval_lane(
             }
             BulkStep::IntUnary { dst, op, src } => {
                 let a = regs[*src as usize] as i64;
-                regs[*dst as usize] = eval_int_unary(*op, a)? as u64;
+                regs[*dst as usize] = eval_int_unary(*op, a).map_err(|kind| BulkExecErr::Step {
+                    kind,
+                    step: pc as u16,
+                })? as u64;
             }
             BulkStep::FloatBin {
                 dst, op, lhs, rhs, ..
@@ -909,21 +956,7 @@ fn eval_lane(
 /// Whether any step in `plan` can raise a per-lane runtime fault (checked integer
 /// arithmetic/overflow, div/mod by zero, invalid shift, or array bounds).
 fn plan_can_fault(plan: &BulkPlan) -> bool {
-    plan.steps.iter().any(|step| match step {
-        BulkStep::IndexArray { .. } => true,
-        BulkStep::IntBin { op, .. } => matches!(
-            op,
-            BulkIntBin::Add
-                | BulkIntBin::Sub
-                | BulkIntBin::Mul
-                | BulkIntBin::IDiv
-                | BulkIntBin::Mod
-                | BulkIntBin::Shl
-                | BulkIntBin::Shr
-        ),
-        BulkStep::IntUnary { op, .. } => matches!(op, BulkIntUnary::Neg | BulkIntUnary::Pos),
-        _ => false,
-    })
+    plan.steps.iter().any(BulkStep::can_fault)
 }
 
 /// Bind all runtime inputs to zero-copy typed views for lane evaluation.
@@ -1037,16 +1070,17 @@ fn reusable_arg<'gc>(
 }
 
 /// Execute `plan` over `args` in one VM op.
-pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<Val<'gc>> {
+pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> BulkExecResult<Val<'gc>> {
     if args.len() != plan.runtime_arg_count() {
         return Err(RtErr::Custom(format!(
             "bulk plan expects {} arguments, got {}",
             plan.runtime_arg_count(),
             args.len()
-        )));
+        ))
+        .into());
     }
     if (plan.num_regs as usize) > MAX_BULK_REGS || (plan.result_reg as usize) >= MAX_BULK_REGS {
-        return Err(RtErr::Custom("bulk plan register count out of range".into()));
+        return Err(RtErr::Custom("bulk plan register count out of range".into()).into());
     }
 
     // 1. Record argument offsets, validate leading gather indices FIRST (preserving
@@ -1083,7 +1117,8 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
                 let (Val::Int(start), Val::Int(end)) = (args[cursor], args[cursor + 1]) else {
                     return Err(RtErr::Custom(
                         "bulk range bounds must be integers".into(),
-                    ));
+                    )
+                    .into());
                 };
                 let bound = if inclusive {
                     end.checked_add(1).ok_or(RtErr::IntegerOverflow)?
@@ -1103,7 +1138,8 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
                 let Val::Int(n) = args[cursor] else {
                     return Err(RtErr::Custom(
                         "bulk count bound must be an integer".into(),
-                    ));
+                    )
+                    .into());
                 };
                 let len = if n <= 0 { 0 } else { n as usize };
                 input_lens.push(len);
@@ -1162,7 +1198,7 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
                 eval_lane(&plan.steps, result_reg, &bound, lane, &mut regs)?;
             }
         }
-        return Err(too_large);
+        return Err(too_large.into());
     }
 
     // 3. Zero-allocation in-place float fast path when single-input reused `Store::Floats`.
@@ -1236,7 +1272,8 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
             BulkType::Bool => {
                 return Err(RtErr::Custom(
                     "bool output is not supported in bulk numeric execution".into(),
-                ));
+                )
+                .into());
             }
         }
     };
