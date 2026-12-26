@@ -432,11 +432,9 @@ struct BulkBuilder<'a> {
     next_reg: u16,
     has_branch: bool,
     allow_outer_scalars: bool,
-    /// Whether direct user scalar helper calls (`foo(x)`) may be inlined into the
-    /// bulk kernel. Off for `for ... collect` inside `BodyId::ZERO`, matching
-    /// `codegen::opt::inline_small_calls` so top-level calls preserve real callee
-    /// frames for live inspection and step debugging.
-    allow_user_calls: bool,
+    /// Set whenever `lower_call` inlines a pure scalar user function from
+    /// `ir.bulk_fns` into this bulk kernel.
+    inlined_user_call: bool,
     outer_scalars: HashMap<DecId, (u16, BulkType)>,
     outer_arrays: HashMap<DecId, (u16, BulkType)>,
     outer_ref_lens: HashMap<DecId, u16>,
@@ -449,7 +447,7 @@ struct BulkBuilder<'a> {
 }
 
 impl<'a> BulkBuilder<'a> {
-    fn new(ir: &'a Ir, allow_outer_scalars: bool, allow_user_calls: bool) -> Self {
+    fn new(ir: &'a Ir, allow_outer_scalars: bool) -> Self {
         Self {
             ir,
             inputs: Vec::new(),
@@ -458,7 +456,7 @@ impl<'a> BulkBuilder<'a> {
             next_reg: 0,
             has_branch: false,
             allow_outer_scalars,
-            allow_user_calls,
+            inlined_user_call: false,
             outer_scalars: HashMap::new(),
             outer_arrays: HashMap::new(),
             outer_ref_lens: HashMap::new(),
@@ -1264,9 +1262,6 @@ impl<'a> BulkBuilder<'a> {
         }
 
         // Pure scalar helper function call (direct Ident or module::fn path).
-        if !self.allow_user_calls {
-            return None;
-        }
         if !matches!(
             call.left.kind(),
             ExprKind::Ident(_) | ExprKind::Access(Access::DoubleColon { .. })
@@ -1278,6 +1273,7 @@ impl<'a> BulkBuilder<'a> {
         if call.arguments.len() != callee.params.len() {
             return None;
         }
+        self.inlined_user_call = true;
         let mut callee_env = HashMap::with_capacity(callee.params.len());
         for (arg, &(pdec, pty)) in call.arguments.iter().zip(&callee.params) {
             let (areg, aty) = self.lower_expr(&arg.value, env, depth)?;
@@ -1477,13 +1473,45 @@ fn elem_bulk_type(ir: &Ir, expr: &Expr) -> Option<BulkType> {
     }
 }
 
-fn emit_plan(ir: &mut Ir, plan: BulkPlan, runtime_args: Vec<Expr>) -> Option<InstId> {
+fn emit_plan_with_args(
+    ir: &mut Ir,
+    plan: BulkPlan,
+    runtime_args: Vec<Expr>,
+) -> Option<(InstId, Vec<InstId>)> {
     let mut lowered_args = Vec::with_capacity(runtime_args.len());
     for arg in &runtime_args {
         lowered_args.push(arg.lower(ir)?);
     }
     let plan_id = ir.intern_bulk_plan(plan);
-    Some(ir.current().bulk_eval(plan_id, lowered_args))
+    let inst = ir.current().bulk_eval(plan_id, lowered_args.clone());
+    Some((inst, lowered_args))
+}
+
+fn emit_plan(ir: &mut Ir, plan: BulkPlan, runtime_args: Vec<Expr>) -> Option<InstId> {
+    emit_plan_with_args(ir, plan, runtime_args).map(|(inst, _)| inst)
+}
+
+/// Already-evaluated iterator values from `try_lower_bulk_for_collect` so a cold
+/// step-debugger fallback loop reuses the exact runtime iterator without
+/// re-evaluating side-effecting iterator expressions.
+pub(crate) enum BulkForDriver {
+    Range {
+        start: InstId,
+        end: InstId,
+        inclusive: bool,
+    },
+    Count {
+        bound: InstId,
+    },
+    Seq {
+        seq: InstId,
+    },
+}
+
+pub(crate) struct BulkForLowered {
+    pub inst: InstId,
+    pub inlined_user_call: bool,
+    pub driver: BulkForDriver,
 }
 
 /// Intercept point 1: Unary lifted scalar calls (`add1(xs)`, `f(g(xs))`) and pure
@@ -1503,7 +1531,7 @@ pub(crate) fn try_lower_bulk_map(
         return None;
     }
     let built = {
-        let mut b = BulkBuilder::new(ir, true, true);
+        let mut b = BulkBuilder::new(ir, true);
         let inp = b.add_input(BulkInputKind::Array(src_ty), std::slice::from_ref(src_expr))?;
         let mut cur = (b.emit_load_input(inp)?, src_ty);
         for cb in stage_cbs {
@@ -1611,7 +1639,7 @@ pub(crate) fn try_lower_bulk_broadcast(
     };
 
     let built = {
-        let mut b = BulkBuilder::new(ir, true, true);
+        let mut b = BulkBuilder::new(ir, true);
         let ia = b.add_input(kind_a, std::slice::from_ref(expr_a))?;
         let ib = b.add_input(kind_b, std::slice::from_ref(expr_b))?;
         let ra = b.emit_load_input(ia)?;
@@ -1770,7 +1798,7 @@ pub(crate) fn try_lower_bulk_axis(
     let lane_param = ir.try_node_dec(cl.parameters[0].left.id())?;
 
     let built = {
-        let mut b = BulkBuilder::new(ir, true, true);
+        let mut b = BulkBuilder::new(ir, true);
         let mut arrays = HashMap::new();
         let mut gathers = HashMap::new();
         collect_axis_size(ir, size_expr, &mut b, &mut arrays, &mut gathers)?;
@@ -1883,7 +1911,7 @@ pub(crate) fn try_lower_bulk_for_collect(
     ir: &mut Ir,
     for_id: NodeId,
     for_expr: &For,
-) -> Option<InstId> {
+) -> Option<BulkForLowered> {
     if ir.debug {
         return None;
     }
@@ -1911,12 +1939,8 @@ pub(crate) fn try_lower_bulk_for_collect(
         }
     }
 
-    let built = {
-        // Keep direct user calls inside top-level `for ... collect` un-inlined, matching
-        // `codegen::opt::inline_small_calls` (`caller == BodyId::ZERO`), so live inspection
-        // and step debugging still observe callee frames while non-entry bodies get full
-        // helper inlining into `BulkEval`.
-        let mut b = BulkBuilder::new(ir, true, ir.current_body != super::BodyId::ZERO);
+    let (plan, runtime_args, inlined_user_call) = {
+        let mut b = BulkBuilder::new(ir, true);
         if let Some(dec) = binding_dec {
             b.scoped_decs.insert(dec);
         }
@@ -2008,9 +2032,31 @@ pub(crate) fn try_lower_bulk_for_collect(
         if res_ty != out_ty {
             return None;
         }
-        b.finish(res_reg, out_ty, None)
+        let inlined_user_call = b.inlined_user_call;
+        let (plan, runtime_args) = b.finish(res_reg, out_ty, None);
+        (plan, runtime_args, inlined_user_call)
     };
-    emit_plan(ir, built.0, built.1)
+    let driver_kind = plan.inputs[0];
+    let (inst, lowered_args) = emit_plan_with_args(ir, plan, runtime_args)?;
+    let driver = match driver_kind {
+        BulkInputKind::Range { inclusive } => BulkForDriver::Range {
+            start: lowered_args[0],
+            end: lowered_args[1],
+            inclusive,
+        },
+        BulkInputKind::Count => BulkForDriver::Count {
+            bound: lowered_args[0],
+        },
+        BulkInputKind::Array(_) | BulkInputKind::SeqLen => BulkForDriver::Seq {
+            seq: lowered_args[0],
+        },
+        _ => unreachable!("try_lower_bulk_for_collect always pushes Range/Count/Array/SeqLen at 0"),
+    };
+    Some(BulkForLowered {
+        inst,
+        inlined_user_call,
+        driver,
+    })
 }
 
 fn bulk_type_kind(ty: BulkType) -> OperandKind {
@@ -2106,6 +2152,41 @@ pub fn expand_bulk_eval_body(body: &Body, bulk_plans: &[BulkPlan]) -> Option<Bod
     }
 
     let mut out = body.clone();
+    // Strip VM step-debugger cold fallback blocks before expanding BulkEval for
+    // AOT/Wasm backends: they never execute `Vm::debug_step` redirects, and
+    // removing the dead cold blocks keeps `Phi` predecessors clean.
+    if !out.step_fallbacks.is_empty() {
+        out.step_fallbacks.clear();
+        let mut reachable = HashSet::new();
+        let mut work = vec![BlockId::ZERO];
+        while let Some(b) = work.pop() {
+            if !reachable.insert(b) {
+                continue;
+            }
+            for &iid in &out.blocks[b].stream {
+                match &out.instructions[iid] {
+                    Inst::Jump { target }
+                    | Inst::JumpIfFalse { target, .. }
+                    | Inst::ForNext { target, .. } => work.push(*target),
+                    Inst::Switch { table, default, .. } => {
+                        work.extend(table.iter().copied());
+                        work.push(*default);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (bid, blk) in out.blocks.iter_mut() {
+            if !reachable.contains(&bid) {
+                blk.stream.clear();
+            }
+        }
+        for (_, inst) in out.instructions.iter_mut() {
+            if let Inst::Phi(branches) = inst {
+                branches.retain(|(pred, _)| reachable.contains(pred));
+            }
+        }
+    }
     loop {
         let mut found: Option<(BlockId, usize, InstId, u32, Vec<InstId>)> = None;
         'scan: for (bid, blk) in out.blocks.iter() {
@@ -3112,5 +3193,63 @@ mod tests {
         let (body2, plans2) =
             make_body_with_bulk(broadcast_plan, &[Constant::Null, Constant::Null]);
         assert!(expand_bulk_eval_body(&body2, &plans2).is_none());
+    }
+
+    #[test]
+    fn expand_bulk_eval_strips_step_fallbacks_and_dead_phi_arms() {
+        let mut body = Body::new();
+        let entry = BlockId::ZERO;
+        let join = body.blocks.push(Block { stream: Vec::new() });
+        let cold = body.blocks.push(Block { stream: Vec::new() });
+        let loc = Location::default();
+        let n = push_ir_inst(
+            &mut body,
+            entry,
+            Inst::Constant(Constant::Int(3)),
+            loc,
+            Some(OperandKind::Int),
+        );
+        let bulk = push_ir_inst(
+            &mut body,
+            entry,
+            Inst::BulkEval {
+                plan: 0,
+                args: vec![n],
+            },
+            loc,
+            Some(OperandKind::Generic),
+        );
+        push_ir_inst(&mut body, entry, Inst::Jump { target: join }, loc, None);
+
+        let cold_arr = push_ir_inst(&mut body, cold, Inst::NewArray, loc, Some(OperandKind::Generic));
+        push_ir_inst(&mut body, cold, Inst::Jump { target: join }, loc, None);
+        body.step_fallbacks.push((bulk, cold));
+
+        let phi = push_ir_inst(
+            &mut body,
+            join,
+            Inst::Phi(vec![(entry, bulk), (cold, cold_arr)]),
+            loc,
+            Some(OperandKind::Generic),
+        );
+        push_ir_inst(&mut body, join, Inst::Return(phi), loc, None);
+
+        let plan = BulkPlan {
+            inputs: vec![BulkInputKind::Count],
+            output: BulkType::Int,
+            reuse_input: None,
+            num_regs: 1,
+            result_reg: 0,
+            has_branch: false,
+            steps: vec![BulkStep::LoadInput { dst: 0, input: 0 }],
+        };
+        let expanded = expand_bulk_eval_body(&body, &[plan]).expect("should expand");
+        assert!(expanded.step_fallbacks.is_empty());
+        assert!(expanded.blocks[cold].stream.is_empty());
+        let Inst::Phi(entries) = &expanded.instructions[phi] else {
+            panic!("expected Phi");
+        };
+        assert_eq!(entries.len(), 1, "dead cold phi arm must be stripped: {entries:?}");
+        assert_ne!(entries[0].0, cold);
     }
 }

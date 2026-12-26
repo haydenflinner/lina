@@ -533,40 +533,6 @@ impl Compiler {
                     .collect()
             };
 
-            // pre-scan: give each DISTINCT cache-friendly constant a pinned register, so
-            // loop-resident loads can be hoisted to the prologue and every use just aliases the
-            // reg.
-            //
-            // this is currently limited to 12, as in theory, one could have a hot function with
-            // a body like this...
-            // ```
-            // if foo {
-            //     // many many constants
-            // } else {
-            //     // many many OTHER constants
-            // }
-            // ```
-            //
-            // ... where lifting the wrong branches constants would be a wasteful expense. as time
-            // goes on though, this continues to not come up whereas a reason to lift the cap does.
-            // so, this might raise in the future, perhaps to a much higher number.
-            let mut constants = HashMap::new();
-            'outer: for (_, block) in &body.blocks {
-                for iid in block.stream.iter().copied() {
-                    if let Inst::Constant(con) = &body.instructions[iid]
-                        && let Some(con) = con.cached()
-                        && !absorbed.contains(&iid)
-                    {
-                        constants
-                            .entry(con)
-                            .or_insert_with(|| regs.push(kinds[iid]));
-                        if constants.len() >= 12 {
-                            break 'outer;
-                        }
-                    }
-                }
-            }
-
             // get the emit order of each block so that we can identify which jumps are
             // fallthroughs. we can't just look at block index + 1 because dce could have made gaps.
 
@@ -613,6 +579,57 @@ impl Compiler {
                     stack.push(f);
                 }
             }
+            // Blocks reachable from `BlockId::ZERO` without taking any cold
+            // step-debugger fallback: only their constants get hoisted into the
+            // prologue so cold fallback constants add zero ops to the hot path.
+            let hot_block_count = order.len();
+            for &(_, cold) in &body.step_fallbacks {
+                if !placed[cold.index()] {
+                    stack.push(cold);
+                }
+                while let Some(b) = stack.pop() {
+                    if std::mem::replace(&mut placed[b.index()], true) {
+                        continue;
+                    }
+                    order.push(b);
+                    let (fallthrough, branches) = successors(b);
+                    for b in branches {
+                        if !placed[b.index()] {
+                            stack.push(b);
+                        }
+                    }
+                    if let Some(f) = fallthrough
+                        && !placed[f.index()]
+                    {
+                        stack.push(f);
+                    }
+                }
+            }
+
+            // pre-scan: give each DISTINCT cache-friendly constant a pinned register, so
+            // loop-resident loads can be hoisted to the prologue and every use just aliases the
+            // reg.
+            let mut constants = HashMap::new();
+            'outer: for &bid in &order[..hot_block_count] {
+                let block = &body.blocks[bid];
+                for iid in block.stream.iter().copied() {
+                    if let Inst::Constant(con) = &body.instructions[iid]
+                        && let Some(con) = con.cached()
+                        && !absorbed.contains(&iid)
+                    {
+                        constants
+                            .entry(con)
+                            .or_insert_with(|| regs.push(kinds[iid]));
+                        if constants.len() >= 12 {
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+
+            let step_fallback_map: HashMap<InstId, BlockId> =
+                body.step_fallbacks.iter().copied().collect();
+            let mut pending_step_fallbacks: Vec<(u32, BlockId)> = Vec::new();
 
             let non_empty: Vec<BlockId> = order
                 .iter()
@@ -817,7 +834,24 @@ impl Compiler {
                         continue;
                     }
 
-                    let op = {
+                    let bulk_phi_dst = if matches!(inst, Inst::BulkEval { .. }) {
+                        phi_copies.get(&bid).and_then(|copies| {
+                            let mut hit = None;
+                            for &(dst, value) in copies {
+                                if value == iid {
+                                    if hit.is_some() {
+                                        return None;
+                                    }
+                                    hit = Some(dst);
+                                }
+                            }
+                            hit
+                        })
+                    } else {
+                        None
+                    };
+
+                    let mut op = {
                         let ctx = Ctx {
                             inst_to_reg: &inst_to_reg,
                             local_to_reg: &local_to_reg,
@@ -829,8 +863,23 @@ impl Compiler {
 
                         Op::from_inst(inst, ctx)
                     };
+                    if let Some(phi_dst) = bulk_phi_dst
+                        && let Some(alloc_dst) = op.reg()
+                        && same_class(regs[alloc_dst], regs[phi_dst])
+                    {
+                        op.set_reg(phi_dst);
+                        regs[phi_dst] = widen(regs[phi_dst], regs[alloc_dst]);
+                        free.push(alloc_dst);
+                    }
 
                     inst_to_reg[iid] = op.reg();
+
+                    if let Some(&cold_block) = step_fallback_map.get(&iid) {
+                        pending_step_fallbacks.push((
+                            u32::try_from(byte_offset - chunk_offset).unwrap(),
+                            cold_block,
+                        ));
+                    }
 
                     // free each operand whose last use is here (uses() is already deduped, so a
                     // value filling two slots like `x * x` won't get freed twice). a pinned
@@ -986,6 +1035,17 @@ impl Compiler {
                 }
             }
 
+            let mut step_fallbacks: Vec<(u32, u32)> = pending_step_fallbacks
+                .into_iter()
+                .map(|(from_rel, cold_block)| {
+                    (
+                        from_rel,
+                        u32::try_from(block_offset[cold_block] - chunk_offset).unwrap(),
+                    )
+                })
+                .collect();
+            step_fallbacks.sort_unstable_by_key(|&(from, _)| from);
+
             let chunk = Chunk {
                 offset: chunk_offset,
                 args,
@@ -999,6 +1059,7 @@ impl Compiler {
                 locs,
                 kinds: reg_kinds,
                 proved_ops,
+                step_fallbacks,
             };
             if let Some(k) = key {
                 let fresh = bodycache::Entry::new(&body_ops, &chunk);

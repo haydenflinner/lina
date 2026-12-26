@@ -2166,70 +2166,154 @@ impl Emit for For {
     fn emit(&self, id: NodeId, ir: &mut Ir) -> Option<InstId> {
         let collects = loop_collects(&self.body);
         if collects
-            && let Some(bulk) = super::bulk::try_lower_bulk_for_collect(ir, id, self)
+            && !ir.in_step_fallback
+            && let Some(lowered) = super::bulk::try_lower_bulk_for_collect(ir, id, self)
         {
-            return Some(bulk);
-        }
-        let collection = collects.then(|| ir.current().new_array());
-        // r[impl lina.generator.for]
-        if matches!(ir.resolutions.node_ty(&self.iterator.id()), Some(Ty::Fn(_))) {
-            let generator = self.iterator.lower(ir)?;
-            let header = ir.push_block("generator_next");
-            let body = ir.push_block("generator_body");
-            let empty = ir.push_block("generator_done");
-            let exit = ir.push_block("generator_exit");
-            let null = ir.current().constant(Constant::Null);
-            ir.current().jump(header);
-            ir.target(header);
-            let value = ir.current().call(generator, vec![]);
-            let done = ir
-                .current()
-                .bin(BinOp::Identity, value, null, OperandKind::Generic);
-            ir.current().jump_if_false(done, body);
-            ir.current().jump(empty);
-            ir.target(empty);
-            ir.current().jump(exit);
-            ir.target(body);
-            ir.pattern(&self.binding, Some(value))?;
-            let cleanup_depth = ir.current_body().cleanup_scopes.len();
-            let region_depth = ir.current_body().region_depth;
-            ir.loop_stack_mut().push(
-                LoopCtx::new(header, exit, collection, cleanup_depth)
-                    .with_region_depth(region_depth),
-            );
-            self.body.lower(ir).map(|_| ir.current().jump(header));
-            let LoopCtx {
-                mut breaks,
-                collection,
-                ..
-            } = ir.loop_stack_mut().pop().unwrap();
-            breaks.push((empty, null));
-            ir.target(exit);
-            return if let Some(collection) = collection {
-                Some(collection)
-            } else {
-                loop_result(ir, exit, breaks)
-            };
-        }
+            if !lowered.inlined_user_call || ir.current_body != super::BodyId::ZERO {
+                return Some(lowered.inst);
+            }
+            // Entry-body `for ... collect` that inlined a direct user helper call:
+            // execute `Inst::BulkEval` straight-line on the hot path (O(1) ops in
+            // `Vm::run`), and attach a cold scalar fallback loop reusing the
+            // already-evaluated iterator so `Vm::debug_step` redirects to real
+            // callee frames and scoped locals without re-evaluating the iterator.
+            let fast_block = ir.current_body().current_block;
+            let join_block = ir.push_block("bulk_step_join");
+            let cold_block = ir.push_block("bulk_step_fallback");
+            ir.current().jump(join_block);
 
-        // r[impl lina.dict.key.for]
-        // a dict walks its entries by position, a kind of read its own (`d[i]` on a dict
-        // looks up the key `i`)
-        let walk = if matches!(
-            ir.resolutions.node_ty(&self.iterator.id()),
-            Some(Ty::Dict(..))
-        ) {
-            AccessKind::Entry
+            ir.target(cold_block);
+            ir.in_step_fallback = true;
+            let cold_val = emit_scalar_for(self, ir, true, Some(lowered.driver));
+            ir.in_step_fallback = false;
+            let Some(cold_val) = cold_val else {
+                ir.target(join_block);
+                return Some(lowered.inst);
+            };
+            let cold_exit = ir.current_body().current_block;
+            ir.current().jump(join_block);
+
+            ir.current_body_mut()
+                .step_fallbacks
+                .push((lowered.inst, cold_block));
+
+            ir.target(join_block);
+            let merged = ir
+                .current()
+                .phi(vec![(fast_block, lowered.inst), (cold_exit, cold_val)]);
+            return Some(merged);
+        }
+        emit_scalar_for(self, ir, collects, None)
+    }
+}
+
+fn emit_scalar_for(
+    for_expr: &For,
+    ir: &mut Ir,
+    collects: bool,
+    pre_driver: Option<super::bulk::BulkForDriver>,
+) -> Option<InstId> {
+    let collection = collects.then(|| ir.current().new_array());
+    // r[impl lina.generator.for]
+    if pre_driver.is_none()
+        && matches!(
+            ir.resolutions.node_ty(&for_expr.iterator.id()),
+            Some(Ty::Fn(_))
+        )
+    {
+        let generator = for_expr.iterator.lower(ir)?;
+        let header = ir.push_block("generator_next");
+        let body = ir.push_block("generator_body");
+        let empty = ir.push_block("generator_done");
+        let exit = ir.push_block("generator_exit");
+        let null = ir.current().constant(Constant::Null);
+        ir.current().jump(header);
+        ir.target(header);
+        let value = ir.current().call(generator, vec![]);
+        let done = ir
+            .current()
+            .bin(BinOp::Identity, value, null, OperandKind::Generic);
+        ir.current().jump_if_false(done, body);
+        ir.current().jump(empty);
+        ir.target(empty);
+        ir.current().jump(exit);
+        ir.target(body);
+        ir.pattern(&for_expr.binding, Some(value))?;
+        let cleanup_depth = ir.current_body().cleanup_scopes.len();
+        let region_depth = ir.current_body().region_depth;
+        ir.loop_stack_mut().push(
+            LoopCtx::new(header, exit, collection, cleanup_depth).with_region_depth(region_depth),
+        );
+        for_expr.body.lower(ir).map(|_| ir.current().jump(header));
+        let LoopCtx {
+            mut breaks,
+            collection,
+            ..
+        } = ir.loop_stack_mut().pop().unwrap();
+        breaks.push((empty, null));
+        ir.target(exit);
+        return if let Some(collection) = collection {
+            Some(collection)
         } else {
-            AccessKind::Direct
+            loop_result(ir, exit, breaks)
         };
-        let (idx_local, start, frozen_bound, seq, check_len) = match self.iterator.kind() {
+    }
+
+    // r[impl lina.dict.key.for]
+    // a dict walks its entries by position, a kind of read its own (`d[i]` on a dict
+    // looks up the key `i`)
+    let walk = if matches!(
+        ir.resolutions.node_ty(&for_expr.iterator.id()),
+        Some(Ty::Dict(..))
+    ) {
+        AccessKind::Entry
+    } else {
+        AccessKind::Direct
+    };
+    let (idx_local, start, frozen_bound, seq, check_len) = match pre_driver {
+        Some(super::bulk::BulkForDriver::Range {
+            start: start_v,
+            end: end_v,
+            inclusive,
+        }) => {
+            let var = match ir.try_node_dec(for_expr.binding.id()) {
+                Some(d) => ir.local_for(d),
+                None => ir.synthetic_local("$fidx"),
+            };
+            let bound = if inclusive {
+                let one = ir.current().constant(1);
+                ir.current().bin(BinOp::Add, end_v, one, OperandKind::Int)
+            } else {
+                end_v
+            };
+            (var, start_v, Some(bound), None, false)
+        }
+        Some(super::bulk::BulkForDriver::Count { bound }) => {
+            let var = match ir.try_node_dec(for_expr.binding.id()) {
+                Some(d) => ir.local_for(d),
+                None => ir.synthetic_local("$fidx"),
+            };
+            let zero = ir.current().constant(0);
+            (var, zero, Some(bound), None, false)
+        }
+        Some(super::bulk::BulkForDriver::Seq { seq: target }) => {
+            let zero = ir.current().constant(0);
+            let frozen = ir.current().len(target);
+            (
+                ir.synthetic_local("$fidx"),
+                zero,
+                Some(frozen),
+                Some(target),
+                false,
+            )
+        }
+        None => match for_expr.iterator.kind() {
             ExprKind::Range(Range {
                 start,
                 end,
                 inclusive,
             }) => {
-                let var = match ir.try_node_dec(self.binding.id()) {
+                let var = match ir.try_node_dec(for_expr.binding.id()) {
                     Some(d) => ir.local_for(d),
                     None => ir.synthetic_local("$fidx"),
                 };
@@ -2244,29 +2328,32 @@ impl Emit for For {
                 (var, start_v, Some(bound), None, false)
             }
             _ => {
-                let int_iter = match self.iterator.kind() {
+                let int_iter = match for_expr.iterator.kind() {
                     ExprKind::Literal(Literal::Int(_)) => true,
                     ExprKind::Literal(Literal::String(_)) => false,
-                    _ => matches!(ir.resolutions.node_ty(&self.iterator.id()), Some(Ty::Int)),
+                    _ => matches!(
+                        ir.resolutions.node_ty(&for_expr.iterator.id()),
+                        Some(Ty::Int)
+                    ),
                 };
-                let target = self.iterator.lower(ir)?;
+                let target = for_expr.iterator.lower(ir)?;
                 let zero = ir.current().constant(0);
                 if int_iter {
-                    let var = match ir.try_node_dec(self.binding.id()) {
+                    let var = match ir.try_node_dec(for_expr.binding.id()) {
                         Some(d) => ir.local_for(d),
                         None => ir.synthetic_local("$fidx"),
                     };
                     (var, zero, Some(target), None, false)
                 } else {
                     let dict_iter = matches!(
-                        ir.resolutions.node_ty(&self.iterator.id()),
+                        ir.resolutions.node_ty(&for_expr.iterator.id()),
                         Some(Ty::Dict(..))
                     );
                     // the bound is always frozen at entry: a body that may
                     // touch len (`ys.push`, `f(xs)`, a dict add) re-checks
                     // it in the latch and faults instead of silently
                     // growing the walk. r[impl lina.for.iter-mutate]
-                    let may_mutate = body_may_mutate_len(&self.body, dict_iter);
+                    let may_mutate = body_may_mutate_len(&for_expr.body, dict_iter);
                     let frozen = ir.current().len(target);
                     (
                         ir.synthetic_local("$fidx"),
@@ -2277,74 +2364,74 @@ impl Emit for For {
                     )
                 }
             }
-        };
+        },
+    };
 
-        let header = ir.push_block("for_header");
-        let latch = ir.push_block("for_latch");
-        let empty = ir.push_block("for_empty");
-        let exit = ir.push_block("for_exit");
+    let header = ir.push_block("for_header");
+    let latch = ir.push_block("for_latch");
+    let empty = ir.push_block("for_empty");
+    let exit = ir.push_block("for_exit");
 
-        let null = ir.current().constant(Constant::Null);
-        ir.current().set_local(idx_local, start);
-        let bound = frozen_bound.unwrap_or_else(|| ir.current().len(seq.unwrap()));
-        let entered = ir
-            .current()
-            .bin(BinOp::LessThan, start, bound, OperandKind::Int);
-        ir.current().jump_if_false(entered, empty);
-        ir.current().jump(header);
+    let null = ir.current().constant(Constant::Null);
+    ir.current().set_local(idx_local, start);
+    let bound = frozen_bound.unwrap_or_else(|| ir.current().len(seq.unwrap()));
+    let entered = ir
+        .current()
+        .bin(BinOp::LessThan, start, bound, OperandKind::Int);
+    ir.current().jump_if_false(entered, empty);
+    ir.current().jump(header);
 
-        ir.target(empty);
-        ir.current().jump(exit);
+    ir.target(empty);
+    ir.current().jump(exit);
 
-        ir.target(header);
-        if let Some(seq) = seq {
-            let i = ir.current().get_local(idx_local);
-            let elem = ir.current().get_index(seq, i, walk);
-            ir.pattern(&self.binding, Some(elem))?;
-        }
-
-        let cleanup_depth = ir.current_body().cleanup_scopes.len();
-        let region_depth = ir.current_body().region_depth;
-        ir.loop_stack_mut().push(
-            LoopCtx::new(latch, exit, collection, cleanup_depth).with_region_depth(region_depth),
-        );
-        self.body.lower(ir).map(|_| ir.current().jump(latch));
-        let LoopCtx {
-            mut breaks,
-            collection,
-            ..
-        } = ir.loop_stack_mut().pop().unwrap();
-
-        ir.target(latch);
+    ir.target(header);
+    if let Some(seq) = seq {
         let i = ir.current().get_local(idx_local);
-        let bound = frozen_bound.unwrap_or_else(|| ir.current().len(seq.unwrap()));
-        // the freeze the solver gives `for x in xs` covers only writes it
-        // can see -- an aliased binding (`let ys = xs`) or a call into a
-        // body that mutates len slips past it; catch the change here so
-        // the loop faults rather than walking a shifted or endless list.
-        // r[impl lina.for.iter-mutate]
-        if check_len && let Some(seq) = seq {
-            let live = ir.current().len(seq);
-            let same = ir
-                .current()
-                .bin(BinOp::Identity, live, bound, OperandKind::Int);
-            ir.emit_contract_check(
-                same,
-                "the iterated collection's length changed mid-loop -- an alias or a call mutated it",
-                Some(live),
-            );
-        }
-        ir.current().for_next(i, bound, header);
-        ir.current().jump(exit);
+        let elem = ir.current().get_index(seq, i, walk);
+        ir.pattern(&for_expr.binding, Some(elem))?;
+    }
 
-        breaks.push((empty, null));
-        breaks.push((latch, null));
-        if let Some(collection) = collection {
-            ir.target(exit);
-            Some(collection)
-        } else {
-            loop_result(ir, exit, breaks)
-        }
+    let cleanup_depth = ir.current_body().cleanup_scopes.len();
+    let region_depth = ir.current_body().region_depth;
+    ir.loop_stack_mut().push(
+        LoopCtx::new(latch, exit, collection, cleanup_depth).with_region_depth(region_depth),
+    );
+    for_expr.body.lower(ir).map(|_| ir.current().jump(latch));
+    let LoopCtx {
+        mut breaks,
+        collection,
+        ..
+    } = ir.loop_stack_mut().pop().unwrap();
+
+    ir.target(latch);
+    let i = ir.current().get_local(idx_local);
+    let bound = frozen_bound.unwrap_or_else(|| ir.current().len(seq.unwrap()));
+    // the freeze the solver gives `for x in xs` covers only writes it
+    // can see -- an aliased binding (`let ys = xs`) or a call into a
+    // body that mutates len slips past it; catch the change here so
+    // the loop faults rather than walking a shifted or endless list.
+    // r[impl lina.for.iter-mutate]
+    if check_len && let Some(seq) = seq {
+        let live = ir.current().len(seq);
+        let same = ir
+            .current()
+            .bin(BinOp::Identity, live, bound, OperandKind::Int);
+        ir.emit_contract_check(
+            same,
+            "the iterated collection's length changed mid-loop -- an alias or a call mutated it",
+            Some(live),
+        );
+    }
+    ir.current().for_next(i, bound, header);
+    ir.current().jump(exit);
+
+    breaks.push((empty, null));
+    breaks.push((latch, null));
+    if let Some(collection) = collection {
+        ir.target(exit);
+        Some(collection)
+    } else {
+        loop_result(ir, exit, breaks)
     }
 }
 

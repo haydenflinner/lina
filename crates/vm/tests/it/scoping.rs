@@ -519,3 +519,85 @@ fn debug_and_optimized_compiles_stay_isolated_and_match_faults() {
         }
     }
 }
+
+// A top-level `for ... collect` calling a user helper with side-effecting
+// iterator expressions must evaluate the iterator exactly once in BOTH
+// `Vm::run()` (hot `BulkEval`) and `Vm::debug_step_events()` (cold scalar
+// fallback), and preserve fault parity across both execution modes.
+#[test]
+fn top_level_collect_step_fallback_evaluates_iterator_once_and_matches_faults() {
+    let src = "let calls = 0;
+               fn bump(x: int) -> int { x + 1 }
+               fn mk_start() -> int { calls += 1; 1 }
+               fn mk_end() -> int { calls += 10; 4 }
+               let ys = for j in mk_start()..mk_end() collect bump(j);";
+
+    // Ordinary `Vm::run()` (hot BulkEval).
+    let mut fast = Vm::compile(src, |_| {}).expect("compiled");
+    fast.run().expect("run");
+    assert_eq!(fast.resolve_name("calls"), Some(Int(11)));
+    assert_eq!(
+        fast.resolve_name("ys"),
+        Some(array!(Int(2), Int(3), Int(4)))
+    );
+    assert_unbound(&mut fast, &["j", "$fidx"]);
+
+    // Stepped `Vm::debug_step_events()` (cold scalar fallback).
+    let mut stepped = Vm::compile(src, |_| {}).expect("compiled");
+    let mut bump_calls = 0usize;
+    loop {
+        let (done, events) = stepped.debug_step_events().expect("step");
+        for e in events {
+            if let DebugEvent::Called {
+                function_name: Some(name),
+                ..
+            } = e
+                && name == "bump"
+            {
+                bump_calls += 1;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    assert_eq!(bump_calls, 3);
+    assert_eq!(stepped.resolve_name("calls"), Some(Int(11)));
+    assert_eq!(
+        stepped.resolve_name("ys"),
+        Some(array!(Int(2), Int(3), Int(4)))
+    );
+    assert_unbound(&mut stepped, &["j", "$fidx"]);
+
+    // Fault parity between hot `Vm::run()` and cold `Vm::debug_step()` on top-level helper loop.
+    let fault_cases = [
+        (
+            "fn id(x: int) -> int { x }
+             let ys = for i in 5..=9223372036854775807 collect id(i);",
+            "overflow",
+        ),
+        (
+            "fn inv(x: int) -> int { 10 ÷ x }
+             let ys = for i in 0..3 collect inv(i);",
+            "zero",
+        ),
+    ];
+    for (fsrc, needle) in fault_cases {
+        let mut r = Vm::compile(fsrc, |_| {}).expect("compiled");
+        let r_err = r.run().unwrap_err().to_string().to_lowercase();
+        assert!(r_err.contains(needle), "run expected `{needle}`, got {r_err}");
+
+        let mut s = Vm::compile(fsrc, |_| {}).expect("compiled");
+        let s_err = loop {
+            match s.debug_step() {
+                Ok(true) => panic!("stepped run unexpectedly succeeded for `{fsrc}`"),
+                Ok(false) => continue,
+                Err(e) => break e.to_string().to_lowercase(),
+            }
+        };
+        assert!(
+            s_err.contains(needle),
+            "debug_step expected `{needle}`, got {s_err}"
+        );
+    }
+}

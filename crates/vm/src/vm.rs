@@ -5599,6 +5599,25 @@ impl Vm {
         let done = arena.mutate(|mc, state| {
             let ctx = state.ctx(mc);
             let mut thread = state.thread.borrow_mut(mc);
+            // When stepping an entry-body `OpCode::BulkEval` that inlined direct
+            // user helper calls, redirect to its cold scalar loop so live frame
+            // inspection observes real callee frames and scoped locals while
+            // ordinary `Vm::run()` stays on the O(1) `BulkEval` fast path.
+            if let Some(top) = thread.frames.last_mut() {
+                let chunk = &chunks[top.chunk];
+                if !chunk.step_fallbacks.is_empty() {
+                    let rel =
+                        u32::try_from(code.ip.saturating_sub(chunk.offset)).unwrap_or(u32::MAX);
+                    if let Ok(idx) = chunk
+                        .step_fallbacks
+                        .binary_search_by_key(&rel, |&(from, _)| from)
+                    {
+                        let target = chunk.offset + chunk.step_fallbacks[idx].1 as usize;
+                        code.ip = target;
+                        top.ip = target;
+                    }
+                }
+            }
             let done = run_dispatch(
                 ctx,
                 code,

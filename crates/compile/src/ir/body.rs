@@ -42,6 +42,11 @@ pub struct Body {
     /// eliminated by octagon / difference-logic analysis.
     // r[impl lina.blood3.octagon]
     pub proved_insts: std::collections::HashSet<InstId>,
+    /// Cold scalar fallback blocks for entry-body `Inst::BulkEval` ops that
+    /// inlined direct user function calls: `(bulk_eval_iid, cold_fallback_block)`.
+    /// Ordinary execution runs straight through `BulkEval` in O(1) ops;
+    /// `Vm::debug_step` redirects `ip` from `bulk_eval_iid` to `cold_fallback_block`.
+    pub step_fallbacks: Vec<(InstId, BlockId)>,
 
     pub(crate) current_block: BlockId,
     pub(crate) loop_stack: Vec<LoopCtx>,
@@ -75,6 +80,7 @@ impl Body {
             kinds: HashMap::new(),
             ok_kinds: HashMap::new(),
             proved_insts: std::collections::HashSet::new(),
+            step_fallbacks: Vec::new(),
 
             #[cfg(feature = "logging")]
             block_names: vec![(BlockId::ZERO, "root".to_string())]

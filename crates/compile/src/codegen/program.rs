@@ -276,6 +276,11 @@ pub fn layout_fingerprint(entry: BodyId, chunks: &IdVec<BodyId, Chunk>, bytes: &
         for ip in proved {
             h.word(u64::from(ip));
         }
+        h.word(c.step_fallbacks.len() as u64);
+        for &(from, to) in &c.step_fallbacks {
+            h.word(u64::from(from));
+            h.word(u64::from(to));
+        }
     }
     h.word(strs.len() as u64);
     for i in 0..strs.len() {
@@ -471,6 +476,10 @@ pub struct Chunk {
     /// Chunk-relative byte offsets of ops proven trap-free by octagon analysis.
     // r[impl lina.blood3.octagon]
     pub proved_ops: std::collections::HashSet<u32>,
+    /// Sorted `(bulk_eval_rel_ip, cold_fallback_rel_ip)` redirects for entry-body
+    /// `OpCode::BulkEval` ops that inlined direct user function calls. Empty for
+    /// ordinary chunks; consulted only by `Vm::debug_step` before dispatching.
+    pub step_fallbacks: Vec<(u32, u32)>,
 }
 
 impl Chunk {
