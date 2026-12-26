@@ -772,3 +772,79 @@ test_ty!(
     "3 * Box { v = \"a\" }" => Str,
     "3 * Box { v = 1.5 }" => Float,
 );
+
+// r[verify lina.pact.overload]
+#[test]
+fn pact_overload_default_rejected_in_all_orders_with_diagnostic() {
+    use super::solve_test_utils::*;
+    let cases = [
+        // default on first overload only
+        "pact P { fn mul(self, o: Self) -> Self { self } fn mul(self, k: float) -> Self; }",
+        // reversed operand order, default on first overload only
+        "pact P { fn mul(self, k: float) -> Self { self } fn mul(self, o: Self) -> Self; }",
+        // default on second overload only
+        "pact P { fn mul(self, o: Self) -> Self; fn mul(self, k: float) -> Self { self } }",
+        // default on both overloads
+        "pact P { fn mul(self, o: Self) -> Self { self } fn mul(self, k: float) -> Self { self } }",
+        // three overloads: default in 1st, 2nd, or 3rd position
+        "pact P { fn mul(self, o: Self) -> Self { self } fn mul(self, k: float) -> Self; fn mul(self, n: int) -> Self; }",
+        "pact P { fn mul(self, o: Self) -> Self; fn mul(self, k: float) -> Self { self } fn mul(self, n: int) -> Self; }",
+        "pact P { fn mul(self, o: Self) -> Self; fn mul(self, k: float) -> Self; fn mul(self, n: int) -> Self { self } }",
+    ];
+    for src in cases {
+        let _t = TestResetter;
+        let err = TEST_SESSION
+            .with(|s| s.borrow_mut().run(src, "test"))
+            .expect_err(&format!("expected overload default error for:\n{src}"));
+        let rendered = format!("{err:?}");
+        assert!(
+            rendered.contains("an overloaded pact function cannot have a default body"),
+            "unexpected diagnostic for:\n{src}\n{rendered}"
+        );
+        assert!(
+            rendered.contains("'mul' is overloaded; give each impl its own body"),
+            "missing overload label for:\n{src}\n{rendered}"
+        );
+    }
+}
+
+// r[verify lina.pact.overload]
+#[test]
+fn pact_duplicate_same_operand_with_default_keeps_duplicate_diagnostic() {
+    use super::solve_test_utils::*;
+    let cases = [
+        "pact P { fn mul(self, o: Self) -> Self { self } fn mul(self, o: Self) -> Self; }",
+        "pact P { fn mul(self, o: Self) -> Self; fn mul(self, o: Self) -> Self { self } }",
+        "pact P { fn mul(self) -> Self { self } fn mul(self, k: float) -> Self; }",
+    ];
+    for src in cases {
+        let _t = TestResetter;
+        let err = TEST_SESSION
+            .with(|s| s.borrow_mut().run(src, "test"))
+            .expect_err(&format!("expected duplicate pact function error for:\n{src}"));
+        let rendered = format!("{err:?}");
+        assert!(
+            rendered.contains("pact function declared twice"),
+            "unexpected diagnostic for:\n{src}\n{rendered}"
+        );
+    }
+}
+
+// r[verify lina.pact.overload]
+test_ty!(
+    pact_single_default_preserved_beside_valid_overloads,
+    "pact P {
+         fn id(self) -> Self { self }
+         fn mul(self, o: Self) -> Self;
+         fn mul(self, k: float) -> Self;
+         fn val(self) -> float;
+     }
+     struct R { v: float }
+     impl P for R {
+         fn mul(self, o: R) -> R { R { v = self.v * o.v } }
+         fn mul(self, k: float) -> R { R { v = self.v * k } }
+         fn val(self) -> float { self.v }
+     }
+     fn run<T: P>(x: T) -> float { (x.id() * x * 3.0).val() }",
+    "run(R { v = 2.0 })" => Float,
+);

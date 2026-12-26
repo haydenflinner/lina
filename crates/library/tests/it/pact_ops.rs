@@ -71,12 +71,18 @@ test_run!(
 );
 
 // r[verify lina.pact.overload]
-// the same operand type twice, an overload with a default body, and an impl
-// that supplies only one of the two overloads are each errors
+// the same operand type twice, an overload with a default body (in any order),
+// and an impl that supplies only one of the two overloads are each errors
 test_fail!(
     pact_overloads_must_differ_and_be_complete,
     "pact P { fn mul(self, o: Self) -> Self; fn mul(self, o: Self) -> float; }",
+    "pact P { fn mul(self, o: Self) -> Self { self } fn mul(self, k: float) -> Self; }",
+    "pact P { fn mul(self, k: float) -> Self { self } fn mul(self, o: Self) -> Self; }",
     "pact P { fn mul(self, o: Self) -> Self; fn mul(self, k: float) -> Self { self } }",
+    "pact P { fn mul(self, o: Self) -> Self { self } fn mul(self, k: float) -> Self { self } }",
+    "pact P { fn mul(self, o: Self) -> Self { self } fn mul(self, k: float) -> Self; fn mul(self, n: int) -> Self; }",
+    "pact P { fn mul(self, o: Self) -> Self; fn mul(self, k: float) -> Self { self } fn mul(self, n: int) -> Self; }",
+    "pact P { fn mul(self, o: Self) -> Self; fn mul(self, k: float) -> Self; fn mul(self, n: int) -> Self { self } }",
     "pact P { fn mul(self, o: Self) -> Self; fn mul(self, k: float) -> Self; }
      struct R { v: float }
      impl P for R { fn mul(self, o: R) -> R { R { v = self.v * o.v } } }",
@@ -86,6 +92,31 @@ test_fail!(
      impl P for R { fn add(self, o: R) -> R { R { v = self.v + o.v } } }
      fn t<T: P>(x: T) -> T { x * x }
      t(R { v = 1.0 })",
+);
+
+// r[verify lina.pact.overload]
+test_run!(
+    single_default_method_preserved_beside_overloads,
+    "pact P {
+        fn id(self) -> Self { self }
+        fn mul(self, o: Self) -> Self;
+        fn mul(self, k: float) -> Self;
+        fn val(self) -> float;
+    }
+    struct R { v: float }
+    impl P for R {
+        fn mul(self, o: R) -> R { R { v = self.v * o.v } }
+        fn mul(self, k: float) -> R { R { v = self.v * k } }
+        fn val(self) -> float { self.v }
+    }
+    fn run<T: P>(x: T) -> float { (x.id() * x * 3.0).val() }
+    fn dyn_run(x: P) -> float { (x.id() * 2.5).val() }
+    let two = R { v = 2.0 };",
+    "two.id().val()" => "2.0",
+    "run(two)" => "12.0",
+    "dyn_run(two)" => "5.0",
+    "(two * 3.0).val()" => "6.0",
+    "(two * two).val()" => "4.0",
 );
 
 // ---- impls for primitive types --------------------------------------
