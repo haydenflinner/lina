@@ -53,3 +53,56 @@ fn first((a, _b): (int, int), k: int) -> int { a * k }",
     "add((2, 3))" => "5",
     "first((4, 9), 2)" => "8",
 );
+
+// r[verify lina.struct.field-default]
+test_run!(
+    const_structs_with_default_fields_fold_and_run,
+    "const N: int = 3;
+     struct S { x: int = 1, y: int = 2 }
+     const S0 = S {};
+     const S1 = S { y = 9 };
+     const S2 = S { y = 7, ..S0 };
+     const S_GRP = (S {});
+     const S_EQ = S {} == S { x = 1, y = 2 };
+     const S_ARR = [S {}, S { x = 5 }];
+     struct Inner { a: int = 4 }
+     struct Outer { inner: Inner = Inner {}, b: int = 8 }
+     const O0 = Outer {};
+     const O1 = O0 with { inner.a = 12 };
+     enum E { V { a: int, b: int = 9 }, W { x: int = 6 } }
+     const E0 = E::W {};
+     const E1 = E::V { a = 2 };
+     const E2 = E::V(2);
+     fn e_val(e: E) -> int { match e { E::V { a, b } => a * 10 + b, E::W { x } => x } }
+     struct Wide { f: float = N + 1 }
+     const W0 = Wide {};
+     const W1 = Wide { f = N };
+     fn sum3() -> int { let s = 0; for i in 0..4 { s += i; } s }
+     struct Comp { x: int = sum3() }
+     const COMP0 = Comp {};",
+    "S0.x" => "1",
+    "S0.y" => "2",
+    "S1.x" => "1",
+    "S1.y" => "9",
+    "S2.x" => "1",
+    "S2.y" => "7",
+    "S_GRP.x" => "1",
+    "S_EQ" => "true",
+    "S_ARR[0].x + S_ARR[1].x" => "6",
+    "O0.inner.a + O0.b" => "12",
+    "O1.inner.a" => "12",
+    "e_val(E0)" => "6",
+    "e_val(E1)" => "29",
+    "e_val(E2)" => "29",
+    "W0.f" => "4.0",
+    "W1.f" => "3.0",
+    "COMP0.x" => "6",
+);
+
+// r[verify lina.struct.field-default] r[verify lina.const.computed]
+test_fail!(
+    const_struct_impure_and_invalid_defaults_fail_at_compile_time,
+    "fn loud() -> int { print(\"hi\"); 1 } struct S { x: int = loud() } const S0 = S {};",
+    "fn rng() -> int { int::random(5) } struct S { x: int = rng() } const S0 = S {};",
+    "struct Over { x: int = 9223372036854775807 + 1 } const S0 = Over {};",
+);

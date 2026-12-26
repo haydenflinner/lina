@@ -1057,3 +1057,114 @@ fn const_overflow_diagnostics_and_fault_order() {
         "attempted to shift by an invalid integer",
     );
 }
+
+test_success!(
+    const_struct_default_fields_and_rewrites,
+    "const BASE: int = 40;
+     const N: int = 3;
+     struct S { x: int = 1, y: int = 2 }
+     const S0 = S {};
+     const S_BEFORE: int = S_AFTER_X + 1;
+     const S_AFTER_X: int = S0.x;
+     const S_PARTIAL = S { y = 9 };
+     const S_UPD = S { y = 9, ..S0 };
+     const S_UPD_X: int = S_UPD.x;
+     const S_GRP = (S {});
+     const S_GRP_X: int = (S {}).x;
+     const S_EQ: bool = S {} == S { x = 1, y = 2 };
+     const S_ARR = [S {}, S { x = 5 }];
+     const S_TUP = (S {}, 10);
+     const (S_A, S_B) = (S {}, 20);
+     const S_REC = { item: S {} };
+     const S_IF = if true { S {} } else { S { x = 9 } };
+     const S_BLK = { let a = S {}; a };
+     fn make_s() -> S { S {} }
+     const S_FROM_FN = make_s();
+     const S_FROM_FN_X: int = S_FROM_FN.x;
+     impl S {
+         const ZERO: S = S {};
+         const ZERO_SELF: S = Self {};
+     }
+     fn use_local() -> int {
+         const LOCAL = S {};
+         LOCAL.x
+     }
+     struct Inner { a: int = 7 }
+     struct Outer { inner: Inner = Inner {}, b: int = BASE + 2 }
+     const O0 = Outer {};
+     const O0_A: int = O0.inner.a;
+     const O0_B: int = O0.b;
+     const O1 = O0 with { inner.a = 99 };
+     const O1_A: int = O1.inner.a;
+     enum E { V { a: int, b: int = 9 }, W { x: int = 4 } }
+     const E0 = E::W {};
+     const E1 = E::V { a = 1 };
+     const E2 = E::V(1);
+     const E_ARR = [E::W {}, E::V { a = 2 }];
+     struct FloatLit { f: float = 4 }
+     const FL0 = FloatLit {};
+     const FL0_F: float = FL0.f;
+     fn sum3() -> int { let n = 0; for i in 0..4 { n += i; } n }
+     struct Comp { x: int = sum3() }
+     const COMP0 = Comp {};"
+);
+
+#[test]
+fn const_struct_default_field_errors_and_safety() {
+    use super::solve_test_utils::*;
+    let check_err = |src: &str, needle: &str| {
+        let _t = TestResetter;
+        let err = TEST_SESSION
+            .with(|s| s.borrow_mut().run(src, "test"))
+            .expect_err(&format!("expected `{src}` to fail"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+
+    for src in [
+        "struct DefOver { x: int = 9223372036854775807 + 1 } const DEF_USE: DefOver = DefOver {};",
+        "struct DefOver { x: int = 9223372036854775807 + 1 } const DEF_GRP = (DefOver {});",
+        "struct DefOver { x: int = 9223372036854775807 + 1 } const DEF_TUP = (DefOver {}, 1 ~/ 0);",
+        "struct DefOver { x: int = 9223372036854775807 + 1 } const DEF_ARR = [DefOver {}];",
+        "enum E { V { x: int = 9223372036854775807 + 1 } } const E0 = E::V {};",
+        "struct Inner { x: int = 9223372036854775807 + 1 } struct Outer { i: Inner = Inner {} } const O0 = Outer {};",
+        "struct DefOver { x: int = 9223372036854775807 + 1 } fn mk() -> DefOver { DefOver {} } const S0 = mk();",
+    ] {
+        check_err(src, "integer arithmetic overflows");
+    }
+
+    check_err(
+        "struct DefDiv { x: int = 1 ~/ 0 } const BAD = DefDiv {};",
+        "attempted to divide by zero",
+    );
+    check_err(
+        "struct DefShift { x: int = 1 << 64 } const BAD = DefShift {};",
+        "attempted to shift by an invalid integer",
+    );
+    check_err(
+        "struct S { req: int, opt: int = 1 } const S0 = S {};",
+        "missing field",
+    );
+    check_err(
+        "struct S { x: int = S0.x } const S0 = S {};",
+        "unresolved constant",
+    );
+    // Non-const parameter or non-foldable fn inside a block-scoped const must
+    // error at compile time rather than promoting to an uninitialized global.
+    for src in [
+        "struct S { x: int = 1, y: int } fn f(v: int) -> int { const L = S { y = v }; L.y }",
+        "fn sum3() -> int { let n = 0; for i in 0..4 { n += i; } n } struct S { x: int = sum3() } fn f() -> int { const L = S {}; L.x }",
+        "struct S { x: int = 1 } const S0 = S::default();",
+    ] {
+        let _t = TestResetter;
+        assert!(
+            TEST_SESSION
+                .with(|s| s.borrow_mut().run(src, "test"))
+                .is_err(),
+            "expected `{src}` to fail compile-time const checking"
+        );
+    }
+}

@@ -1646,13 +1646,23 @@ impl Solver {
 
         // a `const` that deferred on a Mimas-fn call now has the callee bodies
         // it needs — retry (r[lina.const.eval]); anything still unresolvable
-        // errors for real this time
-        if self
-            .decs
-            .iter()
-            .any(|(_, d)| matches!(d.kind, DecKind::Constant(None)))
-        {
+        // errors for real this time. Loop while newly resolved constants unlock
+        // further dependent constants (e.g. `const X = S0.x` before `const S0 = S {}`).
+        let mut prev = self.resolved_constants();
+        for _ in 0..FIXPOINT_CAP {
+            if !self
+                .decs
+                .iter()
+                .any(|(_, d)| matches!(d.kind, DecKind::Constant(None)))
+            {
+                break;
+            }
             run_phase(self, Self::solve_consts, &mut saved_ribs)?;
+            let curr = self.resolved_constants();
+            if curr == prev {
+                break;
+            }
+            prev = curr;
         }
         lap("solve_consts (deferred)");
 
@@ -2197,22 +2207,28 @@ impl Solver {
             // callee — defer to the retry pass instead of erroring early
             // (r[lina.const.eval])
             if self.defer_call_consts
-                && (self.calls_unsolved_fn(right) || has_atom(right) || has_keyed_dict(right))
+                && (self.calls_unsolved_fn(right)
+                    || self.has_atom(right)
+                    || self.has_keyed_dict(right))
             {
                 return Ok(ty);
             }
             // r[impl lina.const.computed]
             // a call into Mimas code that folding can't run (a loop, a push,
             // a native, a notation's reader): the const is computed once,
-            // before the program runs, and must be pure (`check_computed_consts`)
+            // before the program runs, and must be pure (`check_computed_consts`).
+            // Only top-level consts are lowered by IR as computed globals; a
+            // block- or impl-scoped const must fold at compile time.
             if !self.defer_call_consts
+                && self.fn_stack.is_empty()
+                && self.impl_target().is_none()
                 && left.as_ident().is_some()
                 // an atom has no folded literal form: a const holding one is
                 // computed (r[impl lina.atom.const])
                 && (self.calls_unsolved_fn(right)
                     || self.refers_to_computed(right)
-                    || has_atom(right)
-                    || has_keyed_dict(right))
+                    || self.has_atom(right)
+                    || self.has_keyed_dict(right))
                 && let Some(dec) = self.node_decs.get(&id).copied()
             {
                 if !self.computed_consts.iter().any(|(_, d, _)| *d == dec) {
@@ -7105,104 +7121,194 @@ impl Solver {
             .map_err(|e| e.into_diag(self))
     }
 
-    /// `reduce` with a param/`let` env: the resolve callback answers idents
-    /// from `env` before the const table and folds field-ctor and Mimas-fn
-    /// calls. Blocks, ifs and accesses have no stock `reduce` arm — they're
-    /// intercepted here (and re-entered from the callback when nested inside
-    /// a stock arm's operand).
+    /// Follow any chain of solver AST rewrites (`self.rewrites`) to the
+    /// expression the node actually means.
+    fn follow_rewrites<'e>(&'e self, mut expr: &'e Expr) -> &'e Expr {
+        while let Some(next) = self.rewrites.get(&expr.id()) {
+            expr = next;
+        }
+        expr
+    }
+
+    /// When `widen_int` rewrote `expr` to `inner.to_float()`, return `inner`.
+    fn widened_inner<'e>(&'e self, expr: &'e Expr) -> Option<&'e Expr> {
+        if !self.widened.contains(&expr.id()) {
+            return None;
+        }
+        let ExprKind::Call(call) = self.rewrites.get(&expr.id())?.kind() else {
+            return None;
+        };
+        let ExprKind::Access(Access::Dot { left, .. }) = call.left.kind() else {
+            return None;
+        };
+        Some(left)
+    }
+
+    /// `reduce` with a param/`let` env: resolves idents from `env` before the
+    /// const table, follows solver AST rewrites (defaulted struct/variant
+    /// fields, positional variant calls, `FromList`/`FromMap`, operator
+    /// rewrites, widened ints), and folds field-ctor and Mimas-fn calls.
     fn reduce_const_in(
         &self,
         expr: &Expr,
         env: &ConstEnv,
     ) -> crate::utils::ReduceResult<Option<Literal>> {
-        // a call the solver rewrote (`V::Num(3.0)` is `V::Num { n = 3.0 }`)
-        // folds as what it means (r[impl lina.enum.positional])
-        if matches!(expr.kind(), ExprKind::Call(_))
-            && let Some(mut rewritten) = self.rewrites.get(&expr.id())
-        {
-            // the literal the call means is rewritten again when it leaves
-            // a field to its default (`__dflt_V_f()`): fold the last link,
-            // or the const would miss that field
-            while let Some(next) = self.rewrites.get(&rewritten.id()) {
-                rewritten = next;
-            }
+        // `widen_int` rewrites an `int` expression filling a `float` slot to
+        // `inner.to_float()` — fold `inner` and convert `Int` to `Float` so a
+        // `float`-typed const never keeps a raw `Literal::Int`.
+        if let Some(inner) = self.widened_inner(expr) {
+            return Ok(match self.reduce_const_in(inner, env)? {
+                Some(Literal::Int(n)) => Some(Literal::Float(n as f64)),
+                _ => None,
+            });
+        }
+        // Any expression the solver rewrote (defaulted struct/variant fields,
+        // positional variant calls `r[impl lina.enum.positional]`, etc.) folds
+        // as the final target of its rewrite chain so defaults and rewrites
+        // are never dropped.
+        if let Some(rewritten) = self.rewrites.get(&expr.id()) {
             return self.reduce_const_in(rewritten, env);
         }
-        match expr.kind() {
+        let out = match expr.kind() {
             ExprKind::Block(b) => return self.reduce_block(b, env),
             ExprKind::If(i) => return self.reduce_if(i, env),
             // `v.x`/`xs[i]` need the literal receiver — `reduce` has no arm
-            // for them. `T::m`/`E::V` stay leaves: `resolve` answers variants
-            // and assoc consts there.
+            // for them. `T::m`/`E::V` stay leaves: variants and assoc consts
+            // resolve below.
             ExprKind::Access(Access::Dot { .. } | Access::Square { .. }) => {
                 return self.reduce_access(expr, env);
             }
-            _ => {}
-        }
-        let out = crate::utils::reduce(expr, &|e| {
-            if self.is_unit_variant(e) {
-                // `Team::Blue` as a value is the variant's empty struct literal --
-                // emitted at each use site like any struct const
-                return Some(Literal::Struct(parse::StructLiteral {
-                    name: e.clone(),
-                    fields: vec![],
-                    base: None,
-                }));
-            }
-            if let Some(&dec) = self.node_decs.get(&e.id()) {
-                if let Some(lit) = env.lits.get(&dec) {
-                    return Some(lit.clone());
-                }
-                if let Some(lit) = self.decs[dec].kind.const_value() {
-                    return Some(lit.clone());
-                }
-            }
-            match e.kind() {
-                // a rewritten call folds through what it means
-                ExprKind::Call(_) if self.rewrites.contains_key(&e.id()) => {
-                    self.reduce_const_nested(e, env)
-                }
-                ExprKind::Call(_) => self
-                    .const_ctor_literal(e, env)
-                    .or_else(|| {
-                        if env.err.borrow().is_some() {
-                            None
-                        } else {
-                            self.const_struct_call(e, env)
-                        }
-                    })
-                    .or_else(|| {
-                        if env.err.borrow().is_some() {
-                            None
-                        } else {
-                            self.fold_mimas_call(e, env)
-                        }
+            ExprKind::Grouping(g) => self.reduce_const_in(&g.inner, env)?,
+            // Composite literals reify every embedded expression through
+            // `reduce_const_in` directly so nested rewrites (e.g. `[S {}]`,
+            // `(S {})`, `Outer { s = S {} }`) and struct `..base` are never
+            // bypassed by `utils::reduce`.
+            ExprKind::Literal(
+                lit @ (Literal::Array(_)
+                | Literal::Tuple(_)
+                | Literal::Record(_)
+                | Literal::Struct(_)),
+            ) => return self.reify_literal(lit.clone(), env),
+            ExprKind::Literal(_) => crate::utils::reduce_simple(expr)?,
+            ExprKind::Unary(u) => {
+                let Some(right) = self.reduce_const_in(&u.right, env)? else {
+                    return Ok(None);
+                };
+                let folded = Expr::new(
+                    ExprKind::Unary(parse::Unary {
+                        op: u.op,
+                        right: right.into_expr(),
                     }),
-                // the stock walker has no Block/If/Access arm — they decline to
-                // resolve and land here, where the env-aware walk folds them
-                ExprKind::Block(_) | ExprKind::If(_) | ExprKind::Access(_) => {
-                    self.reduce_const_nested(e, env)
-                }
-                _ => None,
+                    expr.location(),
+                );
+                crate::utils::reduce_simple(&folded)?
             }
-        })?;
-        if let Some(err) = env.err.borrow_mut().take() {
-            return Err(err);
-        }
+            ExprKind::Evaluation(e) => {
+                let Some(left) = self.reduce_const_in(&e.left, env)? else {
+                    return Ok(None);
+                };
+                let Some(right) = self.reduce_const_in(&e.right, env)? else {
+                    return Ok(None);
+                };
+                let folded = Expr::new(
+                    ExprKind::Evaluation(parse::Evaluation {
+                        left: left.into_expr(),
+                        op: e.op,
+                        right: right.into_expr(),
+                    }),
+                    expr.location(),
+                );
+                crate::utils::reduce_simple(&folded)?
+            }
+            ExprKind::Equality(e) => {
+                let Some(left) = self.reduce_const_in(&e.left, env)? else {
+                    return Ok(None);
+                };
+                let Some(right) = self.reduce_const_in(&e.right, env)? else {
+                    return Ok(None);
+                };
+                let folded = Expr::new(
+                    ExprKind::Equality(parse::Equality {
+                        left: left.into_expr(),
+                        op: e.op,
+                        right: right.into_expr(),
+                    }),
+                    expr.location(),
+                );
+                crate::utils::reduce_simple(&folded)?
+            }
+            ExprKind::Logical(l) => {
+                let Some(lhs) = self.reduce_const_in(&l.left, env)? else {
+                    return Ok(None);
+                };
+                match (l.op, lhs) {
+                    (parse::LogicalOp::And, Literal::False) => Some(Literal::False),
+                    (parse::LogicalOp::Or, Literal::True) => Some(Literal::True),
+                    (parse::LogicalOp::And, Literal::True)
+                    | (parse::LogicalOp::Or, Literal::False) => {
+                        match self.reduce_const_in(&l.right, env)? {
+                            Some(Literal::True) => Some(Literal::True),
+                            Some(Literal::False) => Some(Literal::False),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => {
+                let lit = if self.is_unit_variant(expr) {
+                    // `Team::Blue` as a value is the variant's empty struct literal --
+                    // emitted at each use site like any struct const
+                    Some(Literal::Struct(parse::StructLiteral {
+                        name: expr.clone(),
+                        fields: vec![],
+                        base: None,
+                    }))
+                } else if let Some(&dec) = self.node_decs.get(&expr.id()) {
+                    env.lits
+                        .get(&dec)
+                        .cloned()
+                        .or_else(|| self.decs[dec].kind.const_value().cloned())
+                } else {
+                    None
+                };
+                let lit = lit.or_else(|| match expr.kind() {
+                    ExprKind::Call(_) => self
+                        .const_ctor_literal(expr, env)
+                        .or_else(|| {
+                            if env.err.borrow().is_some() {
+                                None
+                            } else {
+                                self.const_struct_call(expr, env)
+                            }
+                        })
+                        .or_else(|| {
+                            if env.err.borrow().is_some() {
+                                None
+                            } else {
+                                self.fold_mimas_call(expr, env)
+                            }
+                        }),
+                    _ => None,
+                });
+                if let Some(err) = env.err.borrow_mut().take() {
+                    return Err(err);
+                }
+                lit
+            }
+        };
         match out {
             // r[impl lina.num.literal]
             Some(Literal::Int(n)) if self.int_as_float.contains(&expr.id()) => {
                 Ok(Some(Literal::Float(n as f64)))
             }
-            Some(lit) => self.reify_literal(lit, env),
-            None => Ok(None),
+            other => Ok(other),
         }
     }
 
-    /// `reduce` only *checks* a literal's field exprs — it keeps them as
-    /// written, so a `Literal` produced inside a fold env can still carry
-    /// `self.x * k` where the use site has no `self`. Re-fold every embedded
-    /// expr to its literal so the value that lands on the dec is closed.
+    /// Re-fold every embedded expression of a composite literal so the value
+    /// that lands on the dec is closed (no free params/`let`s or unfollowed
+    /// rewrites).
     fn reify_literal(
         &self,
         lit: Literal,
@@ -7210,11 +7316,12 @@ impl Solver {
     ) -> crate::utils::ReduceResult<Option<Literal>> {
         let reify = |e: &Expr| -> crate::utils::ReduceResult<Option<Expr>> {
             Ok(self.reduce_const_in(e, env)?.map(|l| match l {
-                // a record is typed by its slot: keep the node the checker
-                // typed, or the emitter can't tell the struct from a dict
-                // (r[impl lina.record.const])
+                // a record is typed by its slot: keep the final typed node
+                // (not a rewritten outer id), or the emitter can't tell the
+                // struct from a dict (r[impl lina.record.const])
                 l @ (Literal::Record(_) | Literal::Tuple(_)) => {
-                    Expr::with_id(l.into(), e.id(), e.location())
+                    let typed = self.follow_rewrites(e);
+                    Expr::with_id(l.into(), typed.id(), e.location())
                 }
                 l => l.into_expr(),
             }))
@@ -7494,6 +7601,12 @@ impl Solver {
             _ => None,
         };
         let Some(expr) = expr else {
+            if let Literal::Struct(s) = recv
+                && let Some(base) = &s.base
+                && let Some(base_lit) = self.reduce_const_in(base, &ConstEnv::default())?
+            {
+                return self.project_field(&base_lit, name);
+            }
             return Ok(None);
         };
         self.reduce_const_in(expr, &ConstEnv::default())
@@ -7585,10 +7698,18 @@ impl Solver {
     fn refers_to_computed(&self, expr: &Expr) -> bool {
         struct Probe<'s> {
             solver: &'s Solver,
+            visited: FxHashSet<NodeId>,
             hit: bool,
         }
         impl parse::visit::Visitor for Probe<'_> {
             fn expr(&mut self, expr: &Expr) {
+                if !self.visited.insert(expr.id()) {
+                    return;
+                }
+                if let Some(rewritten) = self.solver.rewrites.get(&expr.id()) {
+                    parse::visit::walk_expr(rewritten, self);
+                    return;
+                }
                 if let ExprKind::Ident(i) = expr.kind()
                     && let Some(dec) = self
                         .solver
@@ -7603,6 +7724,7 @@ impl Solver {
         }
         let mut probe = Probe {
             solver: self,
+            visited: FxHashSet::default(),
             hit: false,
         };
         parse::visit::walk_expr(expr, &mut probe);
@@ -7647,11 +7769,19 @@ impl Solver {
         struct Walk<'s, 'h> {
             solver: &'s Solver,
             seen: &'h mut FxHashSet<DecId>,
+            visited: FxHashSet<NodeId>,
             fx: shared::Fx,
             reasons: Vec<String>,
         }
         impl parse::visit::Visitor for Walk<'_, '_> {
             fn expr(&mut self, call_expr: &Expr) {
+                if !self.visited.insert(call_expr.id()) {
+                    return;
+                }
+                if let Some(rewritten) = self.solver.rewrites.get(&call_expr.id()) {
+                    parse::visit::walk_expr(rewritten, self);
+                    return;
+                }
                 let ExprKind::Call(call) = call_expr.kind() else {
                     return;
                 };
@@ -7729,6 +7859,7 @@ impl Solver {
         let mut walk = Walk {
             solver: self,
             seen,
+            visited: FxHashSet::default(),
             fx: shared::Fx::pure(),
             reasons: Vec::new(),
         };
@@ -7781,10 +7912,18 @@ impl Solver {
     fn calls_unsolved_fn(&self, expr: &Expr) -> bool {
         struct Probe<'s> {
             solver: &'s Solver,
+            visited: FxHashSet<NodeId>,
             hit: bool,
         }
         impl parse::visit::Visitor for Probe<'_> {
             fn expr(&mut self, expr: &Expr) {
+                if !self.visited.insert(expr.id()) {
+                    return;
+                }
+                if let Some(rewritten) = self.solver.rewrites.get(&expr.id()) {
+                    parse::visit::walk_expr(rewritten, self);
+                    return;
+                }
                 if let ExprKind::Call(call) = expr.kind()
                     && let Some(&dec) = self.solver.node_decs.get(&call.left.id())
                     && matches!(self.solver.decs[dec].kind, DecKind::Item { .. })
@@ -7796,10 +7935,78 @@ impl Solver {
         }
         let mut probe = Probe {
             solver: self,
+            visited: FxHashSet::default(),
             hit: false,
         };
         parse::visit::walk_expr(expr, &mut probe);
         probe.hit
+    }
+
+    /// Whether `expr` (following solver rewrites) holds a dict literal with
+    /// value keys (`{1: "a"}`), which the parser lowers to a block that fills
+    /// `{:}` (`__dict_N`). A const holding one is computed once, like a call
+    /// (r[impl lina.dict.key.literal]).
+    fn has_keyed_dict(&self, expr: &Expr) -> bool {
+        struct Find<'s> {
+            solver: &'s Solver,
+            visited: FxHashSet<NodeId>,
+            hit: bool,
+        }
+        impl parse::Visitor for Find<'_> {
+            fn expr(&mut self, e: &Expr) {
+                if !self.visited.insert(e.id()) {
+                    return;
+                }
+                if let Some(rewritten) = self.solver.rewrites.get(&e.id()) {
+                    parse::walk_expr(rewritten, self);
+                    return;
+                }
+                if let ExprKind::Block(b) = e.kind()
+                    && let Some(first) = b.body.first()
+                    && let StmtKind::Let(l) = first.kind()
+                    && let PatKind::Ident(i) = l.left.kind()
+                    && i.lexeme.starts_with("__dict_")
+                {
+                    self.hit = true;
+                }
+            }
+        }
+        let mut find = Find {
+            solver: self,
+            visited: FxHashSet::default(),
+            hit: false,
+        };
+        parse::walk_expr(expr, &mut find);
+        find.hit
+    }
+
+    /// Whether `expr` (following solver rewrites) writes an atom literal
+    /// anywhere (`#Fixed`, `[#A, #B]`).
+    fn has_atom(&self, expr: &Expr) -> bool {
+        struct Find<'s> {
+            solver: &'s Solver,
+            visited: FxHashSet<NodeId>,
+            hit: bool,
+        }
+        impl parse::Visitor for Find<'_> {
+            fn expr(&mut self, e: &Expr) {
+                if !self.visited.insert(e.id()) {
+                    return;
+                }
+                if let Some(rewritten) = self.solver.rewrites.get(&e.id()) {
+                    parse::walk_expr(rewritten, self);
+                    return;
+                }
+                self.hit |= matches!(e.kind(), ExprKind::Atom(_));
+            }
+        }
+        let mut find = Find {
+            solver: self,
+            visited: FxHashSet::default(),
+            hit: false,
+        };
+        parse::walk_expr(expr, &mut find);
+        find.hit
     }
 
     /// `T::f(...)` where `f` is a field-constructor native: each field of `T`'s single
@@ -7877,9 +8084,10 @@ impl Solver {
         for (arg, name) in call.arguments.iter().zip(names) {
             let lit = self.reduce_const_nested(&arg.value, env)?;
             let value = match lit {
-                // typed by its slot: keep the node the checker typed
+                // typed by its slot: keep the final typed node
                 l @ (Literal::Record(_) | Literal::Tuple(_)) => {
-                    Expr::with_id(l.into(), arg.value.id(), arg.value.location())
+                    let typed = self.follow_rewrites(&arg.value);
+                    Expr::with_id(l.into(), typed.id(), arg.value.location())
                 }
                 l => l.into_expr(),
             };
@@ -7914,11 +8122,10 @@ impl Solver {
         if self.is_unit_variant(expr) {
             return true;
         }
-        // `V::Num(0.5)` is const when the literal it means is
-        // (r[impl lina.enum.positional])
-        if matches!(expr.kind(), ExprKind::Call(_))
-            && let Some(rewritten) = self.rewrites.get(&expr.id())
-        {
+        if let Some(inner) = self.widened_inner(expr) {
+            return self.is_const_expr_in(inner, scope);
+        }
+        if let Some(rewritten) = self.rewrites.get(&expr.id()) {
             return self.is_const_expr_in(rewritten, scope);
         }
         match expr.kind() {
@@ -7930,6 +8137,15 @@ impl Solver {
             // array holding one allocates at each use site (`emit_const_dec`)
             ExprKind::Literal(parse::Literal::Array(elems) | parse::Literal::Tuple(elems)) => {
                 elems.iter().all(|e| self.is_const_expr_in(e, scope))
+            }
+            ExprKind::Literal(parse::Literal::Record(fields)) => {
+                fields.iter().all(|(_, e)| self.is_const_expr_in(e, scope))
+            }
+            ExprKind::Literal(parse::Literal::Struct(s)) => {
+                s.fields.iter().all(|(_, e)| self.is_const_expr_in(e, scope))
+                    && s.base
+                        .as_ref()
+                        .is_none_or(|b| self.is_const_expr_in(b, scope))
             }
             ExprKind::Literal(_) => true,
             ExprKind::Grouping(g) => self.is_const_expr_in(&g.inner, scope),
@@ -8823,41 +9039,6 @@ fn direction_help(name: &str) -> Option<String> {
         Some(g) => format!("directions follow their operand — write `x{g}`, not `{name} x`"),
         None => format!("directions follow their operand — write `x@{name}`, not `{name} x`"),
     })
-}
-
-/// Whether an expression writes an atom literal anywhere (`#Fixed`, `[#A, #B]`).
-/// Whether `expr` holds a dict literal with value keys (`{1: "a"}`), which
-/// the parser lowers to a block that fills `{:}` (`__dict_N`). A const
-/// holding one is computed once, like a call (r[impl lina.dict.key.literal]).
-fn has_keyed_dict(expr: &Expr) -> bool {
-    struct Find(bool);
-    impl parse::Visitor for Find {
-        fn expr(&mut self, e: &Expr) {
-            if let ExprKind::Block(b) = e.kind()
-                && let Some(first) = b.body.first()
-                && let StmtKind::Let(l) = first.kind()
-                && let PatKind::Ident(i) = l.left.kind()
-                && i.lexeme.starts_with("__dict_")
-            {
-                self.0 = true;
-            }
-        }
-    }
-    let mut find = Find(false);
-    parse::walk_expr(expr, &mut find);
-    find.0
-}
-
-fn has_atom(expr: &Expr) -> bool {
-    struct Find(bool);
-    impl parse::Visitor for Find {
-        fn expr(&mut self, e: &Expr) {
-            self.0 |= matches!(e.kind(), ExprKind::Atom(_));
-        }
-    }
-    let mut find = Find(false);
-    parse::walk_expr(expr, &mut find);
-    find.0
 }
 
 /// Match a built-in shape (`[T]`, `{K: V}`) against a concrete type,
