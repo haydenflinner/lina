@@ -155,6 +155,11 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     }
 
     // Static constructors on flat `std::Sqlite`
+    #[cfg(feature = "dataframe")]
+    {
+        api.add(__rel_frame);
+        api.library.add_source("<std::rel>", include_str!("../rel.lina"));
+    }
     api.add_assoc_of::<Sqlite, _, _>("open", sqlite_open);
     api.add_assoc_of::<Sqlite, _, _>("open_rw", sqlite_open_rw);
     api.add_assoc_of::<Sqlite, _, _>("memory", sqlite_memory);
@@ -622,6 +627,37 @@ fn sqlite_foreign_keys<'gc>(
             Ok(out)
         })
         .into()
+}
+
+// Preserve column order and types even for an empty grouped result. A table
+// literal cannot infer a dtype from an empty array.
+#[cfg(feature = "dataframe")]
+#[native]
+fn __rel_frame<'gc>(
+    ctx: Ctx<'gc>,
+    rows: Vec<HashMap<String, SqlValue>>,
+    key: &str,
+    metrics: Vec<String>,
+) -> Raisable<vm::DataFrame<'gc>> {
+    use polars::prelude::{Column, DataFrame};
+    let build = || -> Result<_, String> {
+        let keys = rows.iter().map(|row| match row.get(key) {
+            Some(SqlValue::Text(s)) => Ok(s.as_str()),
+            _ => Err(format!("expected text group key {key}")),
+        }).collect::<Result<Vec<_>, _>>()?;
+        let mut columns = vec![Column::new(key.into(), keys)];
+        for name in metrics {
+            let values = rows.iter().map(|row| match row.get(&name) {
+                Some(SqlValue::Int(n)) => Ok(*n),
+                _ => Err(format!("expected integer aggregate {name}")),
+            }).collect::<Result<Vec<_>, _>>()?;
+            columns.push(Column::new(name.into(), values));
+        }
+        DataFrame::new_infer_height(columns)
+            .map(|df| ctx.new_dataframe(df))
+            .map_err(|e| e.to_string())
+    };
+    build().into()
 }
 
 // ── Query & execution methods ─────────────────────────────────────────────────

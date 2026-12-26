@@ -1,0 +1,57 @@
+module @;
+use std::polars::*;
+use std::Sqlite;
+use std::rel::*;
+
+pub enum Source { Frame(DataFrame), Database(Sqlite) }
+pub enum By { Region, Product }
+pub enum Filter { Product(str), AtLeast(int) }
+pub struct Total { label: str, total: int }
+
+// Bind the account from the authenticated session before applying UI choices.
+fn scoped(source: Source, account: int) -> Scoped {
+    let data = match source {
+        Source::Frame(frame) => Relation::Frame(frame),
+        Source::Database(db) => Relation::Database(db, "sales"),
+    };
+    Scoped { source = data, scope = Predicate::IntEq("owner", account) }
+}
+
+fn totals(rows: DataFrame) -> [Total]! {
+    let labels = rows.pull("label")?;
+    let amounts = rows.pull("total")?;
+    for i in labels.len() collect Total { label = labels[i], total = amounts[i] }
+}
+
+pub fn report(source: Source, account: int, pick: Filter, by: By) -> [Total]! {
+    let sales = scoped(source, account);
+    let keep = match pick {
+        Filter::Product(p) => Predicate::TextEq("product", p),
+        Filter::AtLeast(n) => Predicate::AtLeast("amount", n),
+    };
+    let key = match by {
+        By::Region => "region",
+        By::Product => "product",
+    };
+    let rows = query rel {
+        sales
+        filter $keep
+        group label = $key { aggregate { total = sum(amount) } }
+        sort label
+    }?;
+    totals(rows)?
+}
+
+pub fn product_minimum(source: Source, account: int, product: str, minimum: int) -> [Total]! {
+    let sales = scoped(source, account);
+    let item = Predicate::TextEq("product", product);
+    let keep = Predicate::AtLeast("amount", minimum);
+    let rows = query rel {
+        sales
+        filter $item
+        filter $keep
+        group label = region { aggregate { total = sum(amount) } }
+        sort -label
+    }?;
+    totals(rows)?
+}

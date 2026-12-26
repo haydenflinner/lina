@@ -1,0 +1,132 @@
+module std::rel;
+use std::polars::*;
+use std::Sqlite;
+use std::sqlite::SqlValue;
+
+/// The application supplies a trusted source and mandatory scope. Additional
+/// predicates can narrow the scope, never replace it.
+pub enum Relation { Frame(DataFrame), Database(Sqlite, str) }
+pub enum Predicate { TextEq(str, str), IntEq(str, int), AtLeast(str, int) }
+pub struct Scoped { source: Relation, scope: Predicate }
+pub struct Metric { name: str, op: str, column: str }
+
+pub fn __rel_metric(name: str, op: str, column: str) -> Metric {
+    Metric { name, op, column }
+}
+
+// Brackets quote SQL keywords and never fall back to string literals. Exclude
+// delimiters, dotted paths, NUL and Polars selectors before either backend.
+fn identifier(name: str) -> ()! {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
+    let allowed = letters + "0123456789";
+    let chars = name.chars();
+    if chars.len() == 0 or !letters.contains(chars[0]) { raise "Invalid query identifier"; }
+    for c in chars {
+        if !allowed.contains(c) { raise "Invalid query identifier"; }
+    }
+}
+
+fn field(p: Predicate) -> str {
+    match p {
+        Predicate::TextEq(c, _) => c,
+        Predicate::IntEq(c, _) => c,
+        Predicate::AtLeast(c, _) => c,
+    }
+}
+
+fn frame_query(frame: DataFrame, filters: [Predicate], key: str, label: str,
+    metrics: [Metric], order: [str], down: [bool]) -> DataFrame! {
+    let selected = frame;
+    for p in filters {
+        let test = match p {
+            Predicate::TextEq(c, v) => col(c) == v,
+            Predicate::IntEq(c, v) => col(c) == v,
+            Predicate::AtLeast(c, v) => col(c) >= v,
+        };
+        selected = selected.filter(test)?;
+    }
+    let exprs: [PlExpr] = [];
+    for m in metrics {
+        let x = col(m.column);
+        let value = match m.op {
+            "sum" => x.sum(),
+            "min" => x.min(),
+            "max" => x.max(),
+            _ => raise "Unsupported aggregate",
+        };
+        exprs.push(value.alias(m.name));
+    }
+    let result = selected.group_by([key]).agg(exprs)?;
+    if label != key { result = result.rename(key, label)?; }
+    if order.len() > 0 { result = result.arrange(order, down)?; }
+    result
+}
+
+fn sql_query(db: Sqlite, table_name: str, filters: [Predicate], key: str, label: str,
+    metrics: [Metric], order: [str], down: [bool]) -> DataFrame! {
+    identifier(table_name)?;
+    let sql = f"SELECT src.[{key}] COLLATE BINARY AS [{label}]";
+    let names: [str] = [];
+    for m in metrics {
+        let op = match m.op {
+            "sum" => "SUM",
+            "min" => "MIN",
+            "max" => "MAX",
+            _ => raise "Unsupported aggregate",
+        };
+        sql += f", {op}(src.[{m.column}]) AS [{m.name}]";
+        names.push(m.name);
+    }
+    sql += f" FROM [{table_name}] AS src WHERE ";
+    let terms: [str] = [];
+    let args: [SqlValue] = [];
+    for p in filters {
+        match p {
+            Predicate::TextEq(c, v) => {
+                terms.push(f"src.[{c}] COLLATE BINARY = ?");
+                args.push(SqlValue::Text(v));
+            },
+            Predicate::IntEq(c, v) => {
+                terms.push(f"src.[{c}] = ?");
+                args.push(SqlValue::Int(v));
+            },
+            Predicate::AtLeast(c, v) => {
+                terms.push(f"src.[{c}] >= ?");
+                args.push(SqlValue::Int(v));
+            },
+        };
+    }
+    sql += terms.join(" AND ") + " GROUP BY 1";
+    let sorts: [str] = [];
+    for i in order.len() {
+        let direction = if down[i] { "DESC" } else { "ASC" };
+        sorts.push(f"[{order[i]}] {direction}");
+    }
+    if sorts.len() > 0 { sql += " ORDER BY " + sorts.join(", "); }
+    __rel_frame(db.query(sql, args)?, label, names)?
+}
+
+pub fn __rel_query(input: Scoped, extra: [Predicate], key: str, label: str,
+    metrics: [Metric], order: [str], down: [bool]) -> DataFrame! {
+    let filters = [input.scope] + extra;
+    for p in filters { identifier(field(p))?; }
+    identifier(key)?;
+    identifier(label)?;
+    let outputs = [label];
+    let seen = [label.to_lower()];
+    if metrics.len() == 0 or down.len() != order.len() { raise "Invalid grouped query"; }
+    for m in metrics {
+        identifier(m.column)?;
+        identifier(m.name)?;
+        if m.name == key or seen.contains(m.name.to_lower()) { raise "Duplicate query column"; }
+        outputs.push(m.name);
+        seen.push(m.name.to_lower());
+    }
+    for name in order {
+        if !outputs.contains(name) { raise "Unknown sort column"; }
+    }
+    match input.source {
+        Relation::Frame(frame) => frame_query(frame, filters, key, label, metrics, order, down)?,
+        Relation::Database(db, name) => sql_query(db, name, filters, key, label, metrics, order, down)?,
+    }
+}

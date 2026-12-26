@@ -1,0 +1,86 @@
+use std::rel::*;
+use std::Sqlite;
+use std::polars::*;
+
+let db = Sqlite::memory()!;
+let raw = "X' OR 1=1 --";
+db.exec_batch("CREATE TABLE [order](tenant INTEGER, zone TEXT COLLATE NOCASE, sku TEXT COLLATE NOCASE, units INTEGER);
+    INSERT INTO [order] VALUES (4,'A','other',200),(4,'B','x'' OR 1=1 --',300);")!;
+db.exec("INSERT INTO [order] VALUES (4,'a',?,2),(4,'A',?,3),(4,'a',?,5),(4,'C',?,7),(5,'B',?,900)", (raw, raw, raw, raw, raw))!;
+let stock = table {
+    tenant zone sku units
+    4 "A" "other" 200
+    4 "B" "x' OR 1=1 --" 300
+    4 "a" "X' OR 1=1 --" 2
+    4 "A" "X' OR 1=1 --" 3
+    4 "a" "X' OR 1=1 --" 5
+    4 "C" "X' OR 1=1 --" 7
+    5 "B" "X' OR 1=1 --" 900
+};
+let from_db = Relation::Database(db, "order");
+let from_frame = Relation::Frame(stock);
+
+fn inventory(source: Relation, key: str, keep: Predicate) -> DataFrame! {
+    let items = Scoped { source, scope = Predicate::IntEq("tenant", 4) };
+    query rel {
+        items
+        filter $keep
+        group place = $key {
+            aggregate { volume = sum(units), low = min(units), high = max(units) }
+        }
+        sort -volume place
+    }?
+}
+
+fn correct(source: Relation, value: str) -> bool {
+    let rows = inventory(source, "zone", Predicate::TextEq("sku", value))!;
+    rows.col_names() == ["place", "volume", "low", "high"]
+        and rows.pull("place")! == ["C", "a", "A"]
+        and rows.pull("volume")! == [7, 7, 3]
+        and rows.pull("low")! == [7, 2, 3]
+        and rows.pull("high")! == [7, 5, 3]
+}
+
+fn allowed(source: Relation, key: str, field: str) -> bool! {
+    inventory(source, key, Predicate::TextEq(field, "other"))?;
+    true
+}
+
+fn denied(source: Relation, key: str, field: str) -> bool {
+    !(allowed(source, key, field) absolve |_| false)
+}
+
+fn scoped_only(source: Relation) -> [int]! {
+    let items = Scoped { source, scope = Predicate::IntEq("tenant", 5) };
+    let rows = query rel {
+        items
+        group zone = zone { aggregate { biggest = max(units) } }
+    }?;
+    rows.pull("biggest")?
+}
+
+check correct(from_frame, raw)
+check correct(from_db, raw)
+check scoped_only(from_db)! == [900]
+check scoped_only(from_frame)! == [900]
+check denied(from_db, "zone] FROM [order] --", "sku")
+check denied(from_frame, "*", "sku")
+check denied(from_db, "zone", "sku] = ? OR 1=1 --")
+check denied(Relation::Database(db, "order] UNION SELECT 1 --"), "zone", "sku")
+check denied(from_db, "missing", "sku")
+check denied(from_frame, "missing", "sku")
+check db.scalar("SELECT COUNT(*) FROM [order]")!.as_int() == 7
+
+// Reading the whole view raises integer overflow. Both the tenant and the
+// item predicate must reach SQLite before it evaluates the aggregate input.
+db.exec_batch("CREATE VIEW guarded AS
+    SELECT tenant, zone, sku,
+      CASE WHEN tenant = 5 OR sku = 'other' THEN abs(-9223372036854775808)
+           ELSE units END AS units
+    FROM [order]")!;
+fn reads_all(store: Sqlite) -> bool! {
+    store.query("SELECT * FROM guarded")?;
+    true
+}
+check !(reads_all(db) absolve |_| false)
+check correct(Relation::Database(db, "guarded"), raw)

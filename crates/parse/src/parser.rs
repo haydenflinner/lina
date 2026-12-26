@@ -6589,7 +6589,8 @@ impl<'s> Parser<'s> {
         } else if self.struct_literals
             && self.peek() == TokKind::Ident("query")
             && (self.nth(1) == TokKind::LeftBrace
-                || (self.nth(1) == TokKind::Ident("z") && self.nth(2) == TokKind::LeftBrace))
+                || (matches!(self.nth(1), TokKind::Ident("z" | "rel"))
+                    && self.nth(2) == TokKind::LeftBrace))
         {
             let expr = self.query_literal();
             self.chain_accesses(expr)
@@ -6911,6 +6912,10 @@ impl<'s> Parser<'s> {
     fn query_literal(&mut self) -> Expr {
         let start = self.next_start();
         self.advance(); // `query`
+        if self.eat(TokKind::Ident("rel")) {
+            self.bump(TokKind::LeftBrace);
+            return self.with_juxta(Juxta::Off, |p| p.rel_query(start));
+        }
         let zset = self.peek() == TokKind::Ident("z");
         if zset {
             self.advance();
@@ -6920,6 +6925,80 @@ impl<'s> Parser<'s> {
         // delivery` must not read `fees(delivery)`; the block runs with
         // juxtaposition disarmed, like `table` cells
         self.with_juxta(Juxta::Off, |p| p.query_body(start, zset))
+    }
+
+    // A portable grouped query has a fixed phase order. Keep the operands as
+    // data until std::rel has validated the whole plan for either backend.
+    fn rel_query(&mut self, start: usize) -> Expr {
+        self.eat(TokKind::Ident("from"));
+        let source = self.struct_literals(true, Self::expr);
+        let mut filters = vec![];
+        while self.eat(TokKind::Ident("filter")) {
+            self.expect(TokKind::Dollar);
+            filters.push(self.struct_literals(true, Self::expr));
+        }
+        self.expect(TokKind::Ident("group"));
+        let alias = self.require_ident().lexeme;
+        self.expect(TokKind::Equal);
+        let key = if self.eat(TokKind::Dollar) {
+            // The opening brace belongs to the group, even for a bare variable.
+            self.struct_literals(false, Self::expr)
+        } else {
+            let name = self.require_ident().lexeme;
+            self.new_expr(Literal::String(name), start)
+        };
+        self.expect(TokKind::LeftBrace);
+        self.expect(TokKind::Ident("aggregate"));
+        self.expect(TokKind::LeftBrace);
+        let mut metrics = vec![];
+        loop {
+            let at = self.next_start();
+            let name = self.require_ident().lexeme;
+            self.expect(TokKind::Equal);
+            let op = self.require_ident().lexeme;
+            if !matches!(op.as_str(), "sum" | "min" | "max") {
+                self.expected("sum, min or max in a relational query");
+            }
+            self.expect(TokKind::LeftParenthesis);
+            let column = self.require_ident().lexeme;
+            self.expect(TokKind::RightParenthesis);
+            let args = [name, op, column]
+                .into_iter()
+                .map(|s| self.new_expr(Literal::String(s), at))
+                .collect();
+            metrics.push(self.q_call("__rel_metric", args, at));
+            if !self.eat(TokKind::Comma) || self.at(TokKind::RightBrace) {
+                break;
+            }
+        }
+        self.expect(TokKind::RightBrace);
+        self.expect(TokKind::RightBrace);
+        let mut order = vec![];
+        let mut directions = vec![];
+        if self.eat(TokKind::Ident("sort")) {
+            for (name, desc) in self.q_names(true) {
+                order.push(name);
+                directions
+                    .push(self.new_expr(if desc { Literal::True } else { Literal::False }, start));
+            }
+            if order.is_empty() {
+                self.expected("a sort column");
+            }
+        }
+        self.expect(TokKind::RightBrace);
+        self.q_call(
+            "__rel_query",
+            vec![
+                source,
+                self.new_expr(Literal::Array(filters), start),
+                key,
+                self.new_expr(Literal::String(alias), start),
+                self.new_expr(Literal::Array(metrics), start),
+                self.q_str_list(order, start),
+                self.new_expr(Literal::Array(directions), start),
+            ],
+            start,
+        )
     }
 
     fn query_body(&mut self, start: usize, zset: bool) -> Expr {
