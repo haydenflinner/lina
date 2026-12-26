@@ -75,7 +75,6 @@ enum Tracked {
     },
     RelPred(RelPredicateInfo),
     RelOutput(RelSchema),
-    SqlDb(FxHashMap<String, RelSchema>),
 }
 
 /// Entry point called from `Solver::solve_all` after `upgrade::check`.
@@ -90,9 +89,13 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         decs: FxHashMap::default(),
         nodes: FxHashMap::default(),
         sql_tables: FxHashMap::default(),
+        fn_params: FxHashMap::default(),
         stats: &mut stats,
     };
 
+    for ast in asts {
+        pass.index_fn_params(ast);
+    }
     for ast in asts {
         pass.check_ast(ast)?;
     }
@@ -112,10 +115,72 @@ struct DependPass<'a> {
     nodes: FxHashMap<parse::NodeId, Tracked>,
     /// Tracks static SQLite `CREATE TABLE` schemas per database binding.
     sql_tables: FxHashMap<DecId, FxHashMap<String, RelSchema>>,
+    /// Declared parameter names per function dec, for positional `where` matching.
+    fn_params: FxHashMap<DecId, Vec<String>>,
     stats: &'a mut DependStats,
 }
 
 impl<'a> DependPass<'a> {
+    fn index_fn_params(&mut self, ast: &Ast) {
+        for stmt in ast.stmts() {
+            if let StmtKind::Item(item) = stmt.kind() {
+                self.index_item_params(item);
+            }
+        }
+    }
+
+    fn index_item_params(&mut self, item: &Item) {
+        match item.kind() {
+            ItemKind::Function(func) => {
+                let dec = self
+                    .solver
+                    .node_decs
+                    .get(&item.id())
+                    .or_else(|| self.solver.node_decs.get(&func.name.id))
+                    .copied();
+                if let Some(dec) = dec {
+                    let names = func
+                        .parameters
+                        .iter()
+                        .map(|p| p.left.as_ident().map(|i| i.lexeme.clone()).unwrap_or_default())
+                        .collect();
+                    self.fn_params.insert(dec, names);
+                }
+            }
+            ItemKind::Impl(imp) => {
+                for sub in &imp.items {
+                    self.index_item_params(sub);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn dec_of_expr(&self, expr: &Expr) -> Option<DecId> {
+        if let Some(&d) = self.solver.node_decs.get(&expr.id()) {
+            return Some(d);
+        }
+        if let Some(ident) = expr.as_ident() {
+            return self.solver.node_decs.get(&ident.id).copied();
+        }
+        None
+    }
+
+    fn expr_ty(&self, expr: &Expr) -> Option<Ty> {
+        let raw = self
+            .solver
+            .node_ty(expr.id())
+            .or_else(|| expr.as_ident().and_then(|id| self.solver.node_ty(id.id)))
+            .or_else(|| {
+                let dec = self.dec_of_expr(expr)?;
+                Some(Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver))
+            })?;
+        Some(match raw.ungraded() {
+            Ty::Result(r) => r.ungraded().clone(),
+            Ty::Option(o) => o.ungraded().clone(),
+            other => other.clone(),
+        })
+    }
     fn err(&self, loc: Location, msg: impl Into<String>, label: impl Into<String>, help: impl Into<String>) -> Error {
         DependentError {
             src: self.solver.src(loc),
@@ -149,7 +214,7 @@ impl<'a> DependPass<'a> {
     }
 
     fn elem_struct_adt(&self, expr: &Expr) -> Option<AdtId> {
-        let ty = self.unwrap_node_ty(expr.id())?;
+        let ty = self.expr_ty(expr)?;
         if let Ty::Array(elem, _) = ty.ungraded()
             && let Ty::Adt(id, _) = elem.ungraded()
             && self.solver.adts[*id].try_as_struct().is_some()
@@ -178,30 +243,26 @@ impl<'a> DependPass<'a> {
                 }
             }
             StmtKind::Assignment(assign) => {
-                let val = self.check_expr(&assign.right)?;
+                let _ = self.check_expr(&assign.right)?;
                 // Mutable reassignment invalidates any prior static index on the target binding.
-                if let Some(ident) = assign.left.as_ident()
-                    && let Some(&dec) = self
-                        .solver
-                        .node_decs
-                        .get(&assign.left.id())
-                        .or_else(|| self.solver.node_decs.get(&ident.id))
-                {
-                    if let Some(Tracked::Int(ev)) = val {
-                        let _ = ev;
-                    }
-                    // Conservative: mark reassigned variables dynamic so stale proofs cannot survive.
+                if let Some(dec) = self.dec_of_expr(&assign.left) {
                     if let Some(prev) = self.decs.get(&dec) {
-                        let replacement = match prev {
-                            Tracked::Int(_) => Some(Tracked::Int(Evidence::dynamic("mutated binding"))),
-                            Tracked::Shape(_) => Some(Tracked::Shape(Evidence::dynamic("mutated binding"))),
-                            Tracked::Sym(_) => Some(Tracked::Sym(Evidence::dynamic("mutated binding"))),
-                            _ => None,
-                        };
-                        if let Some(r) = replacement {
-                            self.decs.insert(dec, r);
+                        match prev {
+                            Tracked::Int(_) => {
+                                self.decs.insert(dec, Tracked::Int(Evidence::dynamic("mutated binding")));
+                            }
+                            Tracked::Shape(_) => {
+                                self.decs.insert(dec, Tracked::Shape(Evidence::dynamic("mutated binding")));
+                            }
+                            Tracked::Sym(_) => {
+                                self.decs.insert(dec, Tracked::Sym(Evidence::dynamic("mutated binding")));
+                            }
+                            _ => {
+                                self.decs.remove(&dec);
+                            }
                         }
                     }
+                    self.sql_tables.remove(&dec);
                 }
             }
             StmtKind::Expr(expr) => {
@@ -256,8 +317,8 @@ impl<'a> DependPass<'a> {
                 .or_else(|| self.solver.node_decs.get(&ident.id))
                 .copied();
             if let Some(dec) = dec {
-                let ty = self.solver.node_ty(param.left.id());
-                if matches!(ty.as_ref().map(Ty::ungraded), Some(Ty::Int)) {
+                let ty = Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver);
+                if matches!(ty.ungraded(), Ty::Int) {
                     let sym = self.ctx.push_param(Some(ident.lexeme.clone()), Val::sort_int());
                     self.decs.insert(dec, Tracked::Int(Evidence::Static(sym)));
                     self.stats.bindings_tracked += 1;
@@ -286,9 +347,6 @@ impl<'a> DependPass<'a> {
                     .get(&pat.id())
                     .or_else(|| self.solver.node_decs.get(&ident.id))
                 {
-                    if let Tracked::SqlDb(ref tables) = tracked {
-                        self.sql_tables.insert(dec, tables.clone());
-                    }
                     self.decs.insert(dec, tracked);
                     self.stats.bindings_tracked += 1;
                 }
@@ -446,8 +504,8 @@ impl<'a> DependPass<'a> {
                 let l = self.check_expr(&eq.left)?;
                 let r = self.check_expr(&eq.right)?;
                 // Pervasive tensor comparison checks broadcast compatibility.
-                let lty = self.unwrap_node_ty(eq.left.id());
-                let rty = self.unwrap_node_ty(eq.right.id());
+                let lty = self.expr_ty(&eq.left);
+                let rty = self.expr_ty(&eq.right);
                 if self.is_ty_named(lty.as_ref(), "Tensor")
                     && self.is_ty_named(rty.as_ref(), "Tensor")
                 {
@@ -642,7 +700,7 @@ impl<'a> DependPass<'a> {
             let Some(method) = right.as_ident().map(|i| i.lexeme.as_str()) else {
                 return Ok(None);
             };
-            let recv_ty = self.unwrap_node_ty(recv.id());
+            let recv_ty = self.expr_ty(recv);
             if self.is_ty_named(recv_ty.as_ref(), "Tensor") {
                 return self.check_tensor_method(call_expr, call, recv_t, &arg_tracked, method);
             }
@@ -899,10 +957,20 @@ impl<'a> DependPass<'a> {
         let mut by_pos: FxHashMap<String, ShapeEv> = FxHashMap::default();
         // Match positional shape predicates when arg shapes are tracked statically.
         for (i, t) in arg_tracked.iter().enumerate() {
-            if let Some(s) = self.as_shape_ev(t.as_ref()) {
-                by_pos.insert(i.to_string(), s);
+            if let Some(Tracked::Shape(s)) = t.as_ref() {
+                by_pos.insert(i.to_string(), s.clone());
             }
         }
+        let _ = by_pos;
+        let param_names = self.fn_params.get(&callee_dec).cloned();
+        let find_named = |name: &str| -> Option<ShapeEv> {
+            let names = param_names.as_ref()?;
+            let idx = names.iter().position(|n| n == name)?;
+            match arg_tracked.get(idx).and_then(Option::as_ref) {
+                Some(Tracked::Shape(s)) => Some(s.clone()),
+                _ => None,
+            }
+        };
         for w in wheres {
             if let ExprKind::Equality(eq) = w.kind()
                 && eq.op == EqualityOp::Equal
@@ -911,10 +979,28 @@ impl<'a> DependPass<'a> {
                 if let (Some((ln, li)), Some((rn, ri))) =
                     (extract_shape_index(&eq.left), extract_shape_index(&eq.right))
                 {
-                    if let (Some(ls), Some(rs)) = (
-                        self.find_arg_shape_by_index(arg_tracked, &ln, &rn, true),
-                        self.find_arg_shape_by_index(arg_tracked, &ln, &rn, false),
-                    ) && let (Evidence::Static(la), Evidence::Static(rb)) = (ls, rs)
+                    let ls = find_named(&ln).or_else(|| {
+                        if arg_tracked.len() == 2 {
+                            match arg_tracked[0].as_ref() {
+                                Some(Tracked::Shape(s)) => Some(s.clone()),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    });
+                    let rs = find_named(&rn).or_else(|| {
+                        if arg_tracked.len() == 2 {
+                            match arg_tracked[1].as_ref() {
+                                Some(Tracked::Shape(s)) => Some(s.clone()),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    });
+                    if let (Some(ls), Some(rs)) = (ls, rs)
+                        && let (Evidence::Static(la), Evidence::Static(rb)) = (ls, rs)
                         && let (Some(dl), Some(dr)) = (la.get(li), rb.get(ri))
                     {
                         match self.ctx.prove_eq(dl, dr) {
@@ -936,8 +1022,16 @@ impl<'a> DependPass<'a> {
                     }
                 } else if let Some(param_name) = extract_rank_call(&eq.left)
                     && let Some(want) = self.eval_const_int(&eq.right)
-                    && arg_tracked.len() == 1
-                    && let Some(Evidence::Static(dims)) = self.as_shape_ev(arg_tracked[0].as_ref())
+                    && let Some(Evidence::Static(dims)) = find_named(&param_name).or_else(|| {
+                        if arg_tracked.len() == 1 {
+                            match arg_tracked[0].as_ref() {
+                                Some(Tracked::Shape(s)) => Some(s.clone()),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    })
                     && dims.len() as i64 != want
                 {
                     return Err(self.err(
@@ -955,20 +1049,6 @@ impl<'a> DependPass<'a> {
         Ok(())
     }
 
-    fn find_arg_shape_by_index(
-        &self,
-        args: &[Option<Tracked>],
-        left_name: &str,
-        right_name: &str,
-        pick_left: bool,
-    ) -> Option<ShapeEv> {
-        let _ = (left_name, right_name);
-        if args.len() == 2 {
-            let idx = if pick_left { 0 } else { 1 };
-            return self.as_shape_ev(args[idx].as_ref());
-        }
-        None
-    }
 
     fn infer_nested_literal_shape(&mut self, expr: &Expr, loc: Location) -> Result<ShapeEv> {
         match expr.kind() {
