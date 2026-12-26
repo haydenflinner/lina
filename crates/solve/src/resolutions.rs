@@ -15,6 +15,96 @@ use crate::{
     grades::UseInfo,
 };
 
+/// Immutable overlay over an optional zero-copy `base_decs` table (`LINAEAV1`
+/// stdlib image) plus owned declarations (`tail`). Provides `Index<DecId>`,
+/// `get`, `len`, `is_empty`, `iter`, and `values` with zero cloning of stdlib
+/// declarations during `Resolutions::from`.
+pub struct ResolvedDecs {
+    base_zc: Option<Arc<crate::stdlib_image::ZcBaseDecs>>,
+    base_len: usize,
+    tail: IdVec<DecId, ResolvedDecl>,
+}
+
+impl ResolvedDecs {
+    pub fn from_owned(decs: IdVec<DecId, ResolvedDecl>) -> Self {
+        Self {
+            base_zc: None,
+            base_len: 0,
+            tail: decs,
+        }
+    }
+
+    pub fn from_overlay(
+        base_zc: Arc<crate::stdlib_image::ZcBaseDecs>,
+        tail: IdVec<DecId, ResolvedDecl>,
+    ) -> Self {
+        let base_len = base_zc.len();
+        Self {
+            base_zc: Some(base_zc),
+            base_len,
+            tail,
+        }
+    }
+
+    pub fn is_zero_copy_backed(&self) -> bool {
+        self.base_zc.is_some()
+    }
+
+    pub fn base_stats(&self) -> Option<shared::zc::AccessSnapshot> {
+        self.base_zc.as_ref().map(|zc| zc.stats())
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.base_len + self.tail.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn get(&self, id: DecId) -> Option<&ResolvedDecl> {
+        let idx = id.index();
+        if idx < self.base_len {
+            self.base_zc.as_ref()?.get(idx)
+        } else {
+            self.tail.get(DecId::from((idx - self.base_len) as u32))
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (DecId, &ResolvedDecl)> {
+        let base = self.base_zc.as_deref();
+        let base_len = self.base_len;
+        let base_it = (0..base_len).map(move |i| {
+            let d = base
+                .expect("base_len > 0 implies base_zc")
+                .get(i)
+                .expect("in bounds");
+            (DecId::from(i as u32), d)
+        });
+        let tail_it = self
+            .tail
+            .iter()
+            .map(move |(id, d)| (DecId::from((base_len + id.index()) as u32), d));
+        base_it.chain(tail_it)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &ResolvedDecl> {
+        self.iter().map(|(_, d)| d)
+    }
+}
+
+impl std::ops::Index<DecId> for ResolvedDecs {
+    type Output = ResolvedDecl;
+
+    #[inline]
+    fn index(&self, id: DecId) -> &Self::Output {
+        self.get(id).expect("DecId out of bounds in ResolvedDecs")
+    }
+}
+
 pub struct Resolutions {
     /// User-node types when `std_node_tys` is populated; otherwise the whole
     /// flat map. Read through [`Resolutions::node_ty`], never by assuming one
@@ -95,7 +185,7 @@ pub struct Resolutions {
     /// Non-fatal diagnostics from the grades pass's lint suite. The solve succeeded;
     /// these are severity-warning reports for the host to render.
     pub warnings: Vec<miette::Report>,
-    pub decs: IdVec<DecId, ResolvedDecl>,
+    pub decs: ResolvedDecs,
     pub adts: IdVec<AdtId, ResolvedAdt>,
     pub pact_names: IdVec<PactId, String>,
     pub module_paths: FxHashMap<AdtId, Vec<String>>,
@@ -715,50 +805,99 @@ impl From<Solver> for Resolutions {
             } else {
                 None
             };
-            let mut decs_vec: Vec<ResolvedDecl> = Vec::with_capacity(solver.decs.len());
-            decs_vec.extend(base.base_decs.values().cloned());
-            for (id, dec) in solver.decs.iter().skip(base.base_decs_len) {
-                let ty = Ty::Vid(dec.vid).normalized(&solver);
-                let kind = match &dec.kind {
-                    DecKind::Local | DecKind::LoopVar => ResolvedDeclKind::Local,
-                    DecKind::Global => ResolvedDeclKind::Global,
-                    DecKind::Item { defaults, .. } => ResolvedDeclKind::Item {
-                        defaults: defaults.clone(),
-                        native: solver.dec_to_native.get(&id).map(|b| b.id),
-                        takes_self: match solver.dec_to_native.get(&id) {
-                            Some(binding) => binding.takes_self,
-                            None => matches!(&ty, Ty::Fn(header) if header.is_method),
+            let resolved_decs = if let Some(ref zc) = base.base_decs_zc {
+                let mut tail_vec: Vec<ResolvedDecl> =
+                    Vec::with_capacity(solver.decs.len().saturating_sub(base.base_decs_len));
+                for (id, dec) in solver.decs.iter().skip(base.base_decs_len) {
+                    let ty = Ty::Vid(dec.vid).normalized(&solver);
+                    let kind = match &dec.kind {
+                        DecKind::Local | DecKind::LoopVar => ResolvedDeclKind::Local,
+                        DecKind::Global => ResolvedDeclKind::Global,
+                        DecKind::Item { defaults, .. } => ResolvedDeclKind::Item {
+                            defaults: defaults.clone(),
+                            native: solver.dec_to_native.get(&id).map(|b| b.id),
+                            takes_self: match solver.dec_to_native.get(&id) {
+                                Some(binding) => binding.takes_self,
+                                None => matches!(&ty, Ty::Fn(header) if header.is_method),
+                            },
+                            src: solver.dec_to_native.get(&id).and_then(|b| b.src),
+                            doc: solver
+                                .dec_to_native
+                                .get(&id)
+                                .and_then(|b| (!b.doc.is_empty()).then(|| b.doc.clone())),
                         },
-                        src: solver.dec_to_native.get(&id).and_then(|b| b.src),
-                        doc: solver
-                            .dec_to_native
-                            .get(&id)
-                            .and_then(|b| (!b.doc.is_empty()).then(|| b.doc.clone())),
-                    },
-                    DecKind::Constant(Some(lit)) => ResolvedDeclKind::Constant(lit.clone()),
-                    DecKind::Constant(None) => panic!(
-                        "dec {:?} ({}) reached IR boundary as `DeclKind::Constant(None)`",
-                        id, dec.name
-                    ),
-                    DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant {
-                        parent: *parent,
-                        layout: *layout,
-                    },
-                    DecKind::Adt(a) => ResolvedDeclKind::Adt(*a),
-                    DecKind::Pact(p) => ResolvedDeclKind::Pact(*p),
-                    DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
-                };
-                decs_vec.push(ResolvedDecl {
-                    name: dec.name.clone(),
-                    ty,
-                    kind,
-                    vis: dec.vis,
-                    location: dec.location,
-                    module: dec.module,
-                    owner: None,
-                    implements: None,
-                });
-            }
+                        DecKind::Constant(Some(lit)) => ResolvedDeclKind::Constant(lit.clone()),
+                        DecKind::Constant(None) => panic!(
+                            "dec {:?} ({}) reached IR boundary as `DeclKind::Constant(None)`",
+                            id, dec.name
+                        ),
+                        DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant {
+                            parent: *parent,
+                            layout: *layout,
+                        },
+                        DecKind::Adt(a) => ResolvedDeclKind::Adt(*a),
+                        DecKind::Pact(p) => ResolvedDeclKind::Pact(*p),
+                        DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
+                    };
+                    tail_vec.push(ResolvedDecl {
+                        name: dec.name.clone(),
+                        ty,
+                        kind,
+                        vis: dec.vis,
+                        location: dec.location,
+                        module: dec.module,
+                        owner: None,
+                        implements: None,
+                    });
+                }
+                ResolvedDecs::from_overlay(Arc::clone(zc), IdVec::from(tail_vec))
+            } else {
+                let mut decs_vec: Vec<ResolvedDecl> = Vec::with_capacity(solver.decs.len());
+                decs_vec.extend(base.base_decs.values().cloned());
+                for (id, dec) in solver.decs.iter().skip(base.base_decs_len) {
+                    let ty = Ty::Vid(dec.vid).normalized(&solver);
+                    let kind = match &dec.kind {
+                        DecKind::Local | DecKind::LoopVar => ResolvedDeclKind::Local,
+                        DecKind::Global => ResolvedDeclKind::Global,
+                        DecKind::Item { defaults, .. } => ResolvedDeclKind::Item {
+                            defaults: defaults.clone(),
+                            native: solver.dec_to_native.get(&id).map(|b| b.id),
+                            takes_self: match solver.dec_to_native.get(&id) {
+                                Some(binding) => binding.takes_self,
+                                None => matches!(&ty, Ty::Fn(header) if header.is_method),
+                            },
+                            src: solver.dec_to_native.get(&id).and_then(|b| b.src),
+                            doc: solver
+                                .dec_to_native
+                                .get(&id)
+                                .and_then(|b| (!b.doc.is_empty()).then(|| b.doc.clone())),
+                        },
+                        DecKind::Constant(Some(lit)) => ResolvedDeclKind::Constant(lit.clone()),
+                        DecKind::Constant(None) => panic!(
+                            "dec {:?} ({}) reached IR boundary as `DeclKind::Constant(None)`",
+                            id, dec.name
+                        ),
+                        DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant {
+                            parent: *parent,
+                            layout: *layout,
+                        },
+                        DecKind::Adt(a) => ResolvedDeclKind::Adt(*a),
+                        DecKind::Pact(p) => ResolvedDeclKind::Pact(*p),
+                        DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
+                    };
+                    decs_vec.push(ResolvedDecl {
+                        name: dec.name.clone(),
+                        ty,
+                        kind,
+                        vis: dec.vis,
+                        location: dec.location,
+                        module: dec.module,
+                        owner: None,
+                        implements: None,
+                    });
+                }
+                ResolvedDecs::from_owned(IdVec::from(decs_vec))
+            };
             laps.push(("std_res_overlay", since(t)));
             (
                 resolved_adts,
@@ -775,7 +914,7 @@ impl From<Solver> for Resolutions {
                 base.shown_native,
                 base.freeze_native,
                 base.panic_native,
-                IdVec::from(decs_vec),
+                resolved_decs,
                 base.pact_names.clone(),
             )
         } else {
@@ -1032,7 +1171,7 @@ impl From<Solver> for Resolutions {
                 shown_native,
                 freeze_native,
                 panic_native,
-                resolved_decs,
+                ResolvedDecs::from_owned(resolved_decs),
                 pact_names,
             )
         };
@@ -1449,6 +1588,7 @@ pub(crate) fn build_std_resolutions_snapshot(
         base_module_items_addr: solver.module_items.as_ptr() as usize,
         base_root_modules_addr: solver.root_modules.as_ptr() as usize,
         base_decs,
+        base_decs_zc: None,
         base_adts,
         pact_names,
         module_paths: module_paths_map,

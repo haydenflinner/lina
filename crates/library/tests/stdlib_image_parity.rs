@@ -38,6 +38,37 @@ fn stdlib_image_encodes_and_decodes_and_matches_canonical() {
     assert!(restored.is_from_image());
     assert_eq!(restored.fingerprint(), canonical.fingerprint());
 
+    // Zero-copy base_decs parity: verify lazy backing is active and every single
+    // ResolvedDecl decoded on demand matches canonical Prepared::new exactly.
+    let canon_res = solve::Resolutions::from(canonical.solve([("<p>", "print(1)")]).solver);
+    let img_res = solve::Resolutions::from(restored.solve([("<p>", "print(1)")]).solver);
+    assert!(
+        img_res.decs.is_zero_copy_backed(),
+        "stdlib image Resolutions.decs must be backed by zero-copy ZcBaseDecs"
+    );
+    let pre_stats = img_res.decs.base_stats().expect("base_stats present");
+    assert_eq!(
+        pre_stats.decoded_reads, 0,
+        "no base_decs entry should be decoded before access"
+    );
+    assert_eq!(
+        canon_res.decs.len(),
+        img_res.decs.len(),
+        "decs length mismatch between canonical and zero-copy image"
+    );
+    for (id, cd) in canon_res.decs.iter() {
+        let rd = &img_res.decs[id];
+        assert_eq!(cd.name, rd.name, "dec name mismatch at {id:?}");
+        assert_eq!(cd.vis, rd.vis, "dec vis mismatch at {id:?}");
+        assert_eq!(cd.location, rd.location, "dec location mismatch at {id:?}");
+        assert_eq!(cd.module, rd.module, "dec module mismatch at {id:?}");
+        assert_eq!(cd.owner, rd.owner, "dec owner mismatch at {id:?}");
+        assert_eq!(cd.implements, rd.implements, "dec implements mismatch at {id:?}");
+    }
+    let post_stats = img_res.decs.base_stats().expect("base_stats present");
+    assert!(post_stats.decoded_reads > 0, "on-demand reads should decode entries lazily");
+    assert!(post_stats.borrowed_reads >= post_stats.decoded_reads);
+
     // Negative validation checks: every mismatch must fail cleanly (never panic).
     let shipped_bad: Vec<(String, String)> =
         std::iter::once((solve::BUILTIN_NAME, solve::BUILTIN_SRC))

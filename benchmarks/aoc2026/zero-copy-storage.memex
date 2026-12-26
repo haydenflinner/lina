@@ -1,0 +1,236 @@
+= Typed zero-copy storage (`shared::zc` and `std::zc`)
+
+Branch `haydenflinner/lina-zero-copy` starts from `70db865`
+(`haydenflinner/lina-stdlib-image`, preserved untouched). This checkpoint adds
+typed zero-copy storage as a Lina language capability without adding
+`@archive` annotations or derives on user structs, without inventing a
+mandatory new outer container for existing formats, and with `stdlib_image`
+as a real production consumer on its hot `base_decs` table.
+
+== Storage vs. views vs. formats
+
+The design separates three layers so existing ecosystem formats remain
+first-class and no input is forced through a conversion step:
+
+1. *Storage* (`ByteRegion`, `BackingKind`, `ByteBacking`):
+   Owns (`Owned(Box<[u8]>)`), borrows (`Static(&'static [u8])`), shares
+   (`Shared(Arc<[u8]>)`), or memory-maps read-only (`Mapped(Arc<dyn ByteRegion>)`)
+   raw bytes. `vm::Bytes` now wraps `ByteBacking` directly so slicing and
+   borrowing from static `.rodata` or OS `mmap` regions copy zero bytes.
+2. *Views and access modes* (`TableView`, `OwnedTableView`, `AccessMode`,
+   `AccessStats`, `FormatReader`):
+   Distinguishes three access modes explicitly:
+   - `Borrowed`: reads scalars (`bool`, `int`, `float`) or borrowed slices
+     (`&[u8]`, `&str`, zero-copy `Bytes` subviews) straight from immutable
+     backing storage with zero payload copies and zero row reconstruction.
+   - `Decoded`: decodes one item lazily on demand (for example `view.get_str`,
+     or `ZcBaseDecs::get` on a single referenced stdlib `DecId`).
+   - `Copied`: explicitly materializes owned values (`view.materialize_row`).
+   `FormatReader` leaves a clean adapter boundary so external readers
+   (Arrow IPC, FlatBuffers, Cap'n Proto, SBE, rkyv) plug directly into
+   `ByteRegion` without converting into a Lina-private container.
+3. *External schemas and use-site layouts* (`Schema`, `FieldSpec`, `Layout`):
+   User structs stay ordinary declarations (`struct Tick { seq: int, ... }`).
+   Schemas are supplied separately (via `zc::schema` or `zc::schema_json`) and
+   wire layout (`"capnp_rel"` or `"arrow_col"`) is selected at the use site.
+
+== Private compiler image layout vs. public interchange format
+
+Keep these two roles strictly separate:
+
+```data
+private_vs_public
+property,private_compiler_image,public_interchange_format
+purpose,Startup latency inside one exact compiler binary,Cross-process and cross-language data exchange
+container,Reuses existing LINAEAV1 envelope (no new wrapper),Existing ecosystem format or optional LINAZC01 framing
+versioning,Exact build_fingerprint + features_mask + prelude_hash,Explicit schema version + evolution rules
+lifetime_owner,.rodata static slice (include_bytes!),Mapped file / shared snapshot / Bytes / Arrow IPC
+evolution,None (rebuilt by crates/cli/build.rs on change),Forward/backward compatible (e.g. CapnpRel prefix)
+example,stdlib_image.rs ZcBaseDecs (RawVarlenCol),examples/zero-copy/two_layouts.lina (CapnpRel / ArrowCol)
+```
+
+No new outer container was added for `stdlib_image.bin`. Its hot `base_decs`
+table is encoded inside the existing `LINAEAV1` payload as an 8-byte-aligned
+`shared::zc::RawVarlenCol` (monotonic `u64[N+1]` offset table + contiguous
+encoded rows), validated once on open and decoded lazily per `DecId` via
+`OnceLock<Box<ResolvedDecl>>`.
+
+== Unpacked Cap'n Proto relative pointers vs. FlatBuffers, SBE, rkyv, and Arrow
+
+This checkpoint implements two contrasting layouts for the exact same
+unchanged type (`CapnpRel` and `ArrowCol`). FlatBuffers, SBE, and rkyv are
+compared below; no additional format implementations are required for this
+checkpoint.
+
+```data
+format_comparison
+format,layout,alignment,indirection,random_row_read,column_scan,schema_evolution,validation_cost,type_coupling,unsafe_needed
+capnp_rel_unpacked,Row structs + 64-bit word relptrs,8 B,1-2 relptrs,Fast (2 cache lines),Moderate (ptr chase),Strong (data_words/ptr_words prefix),O(rows + strings) acyclic check,None (external schema),No
+arrow_col,Columnar SoA + bitmaps + offsets,8 B,0 on fixed cols,Slower (4-5 cache lines),Fastest (contiguous linear),Limited (column append/metadata),O(offsets + bitmaps + utf8),None (external schema),No
+flatbuffers,Row objects + shared vtable soffset,4-8 B,object->vtable->field,Good (extra vtable hop),Moderate (ptr chase),Strongest (sparse/defaulted fields),O(objects + vtables),Codegen schema (external),Typically No (Rust crate safe)
+sbe,Fixed block header + varData tail,1-8 B,0 on fixed block,Fastest (fixed stride),Fast (fixed stride),Weak (append-only block + actingVersion),O(header + varData bounds),External XML schema,Often minimal
+rkyv,Bottom-up archived graph + i32 relptrs,Natural,1 relptr,Fastest (in-place),Moderate,Weak (exact Rust layout),O(graph) bytecheck upfront,Strong (#[derive(Archive)]),Unchecked deref uses unsafe
+```
+
+Key takeaways:
+
+- *Unpacked Cap'n Proto relative pointers (`CapnpRel`)* are relocatable,
+  position-independent, word-aligned, and avoid bit-packing decode overhead.
+  Reserving the leading null-bitmap word unconditionally keeps every existing
+  field at the same word index when appending nullable or non-nullable fields.
+- *Arrow columnar (`ArrowCol`)* beats row layouts on wire size and projection
+  scans: touching `price` or `qty` reads contiguous 8-byte arrays and never
+  pages in string columns.
+- *FlatBuffers* wins when most optional fields are absent (vtables omit empty
+  slots). *SBE* wins for ultra-low-latency fixed-width financial messages.
+  *rkyv* achieves minimal Rust-to-Rust overhead but couples wire layout to Rust
+  types via `#[derive(Archive)]` and relies on `unsafe` for unchecked access.
+- *Lina's capability* deliberately keeps layouts external to user structs,
+  requires zero `unsafe` in `shared::zc`, and isolates the tiny Unix `mmap` /
+  `flock` wrapper to `crates/library/src/std_lib/zc_shm.rs`.
+
+== Safe read-only maps and two-process snapshot store
+
+Validated views *never trust concurrently mutable bytes*:
+
+- `ByteRegion::is_immutable()` is checked by `OwnedTableView::open_subrange`.
+  Writable `MAP_SHARED` files are refused with `ZcErrorKind::NotImmutable`.
+  Only `MAP_PRIVATE` (copy-on-write isolation) or sealed read-only (`0444`)
+  `MAP_SHARED` files are accepted.
+- In `SharedWriter` / `SharedReader` (`crates/library/src/std_lib/zc_shm.rs`):
+  - `writer.lock`: exclusive non-blocking `flock(LOCK_EX | LOCK_NB)` enforces a
+    single writer across OS processes (`WriterLocked` on conflict).
+  - `meta.shm`: 4 KiB `MAP_SHARED` page holding only 64-byte-aligned atomic
+    slot headers (`gen`, `state`, `readers`, `len`, `checksum`).
+  - `data.bin`: payload arena mapped `PROT_READ | PROT_WRITE, MAP_SHARED` by
+    the writer (direct zero-copy writes) and `PROT_READ, MAP_SHARED` by readers
+    (hardware MMU forbids payload writes).
+  - Readers pin `readers` on a `Published` slot and re-verify
+    `state == Published && gen == g1` before validating the payload. Writers
+    never recycle a `Retired` slot until `readers == 0` (Dekker re-check on
+    CAS `Retired -> Writing`, returning `NoFreeSlot` if all slots are pinned).
+  - `PinnedSlotRegion` binds the `SlotGuard` directly to the `Arc<dyn ByteRegion>`
+    shared by both `ZcView` and every derived `Bytes` subview, so a slot stays
+    pinned even after `view.close()` until the last subview is collected.
+
+== Runnable examples
+
+- `examples/zero-copy/two_layouts.lina` — unchanged `struct Tick`, external
+  JSON schema, `capnp_rel` vs `arrow_col`, zero-copy stats checks, and
+  `capnp_rel` v1 -> v2 schema evolution.
+- `examples/zero-copy/writer_proc.lina` and `reader_proc.lina` — two-process
+  single-writer direct shared storage and immutable reader snapshots.
+
+== Measurements against `70db865`
+
+Measured on Apple M3 Max (`--no-default-features`, release,
+`CARGO_PROFILE_RELEASE_LTO=false`, `loadavg { 37.60 46.60 38.62 }`, 20 rotated
+rounds under `/tmp/lina-658-660-timing.lock` comparing the preserved `70db865`
+binary against the zero-copy `base_decs` build).
+
+```data
+zero_copy_vs_70db865
+metric,baseline_70db865,candidate_zero_copy,delta
+print1_wall_med_ms,10.040,9.406,-0.634 (-6.3%)
+print1_cpu_med_ms,8.264,7.656,-0.608 (-7.4%)
+day02_wall_med_ms,10.943,10.177,-0.766 (-7.0%)
+day02_cpu_med_ms,9.205,8.380,-0.825 (-9.0%)
+print1_instructions_retired,83768956,74843315,-8925641 (-10.7%)
+print1_peak_memory_bytes,11845992,10092904,-1753088 (-14.8%)
+main_resolutions_from_ms,1.188,0.626,-0.562 (-47.3%)
+prepare_image_decode_ms,4.187,3.839,-0.348 (-8.3%)
+binary_text_bytes,26787840,27246592,+458752 (+1.7%)
+binary_data_bytes,65536,65536,0 (0.0%)
+binary_file_bytes,35280352,39806424,+4526072 (+12.8%)
+stdlib_image_bin_bytes,665596,703553,+37957 (+5.7%)
+```
+
+- Binary SHA-256 (`baseline_70db865`):
+  `ce7b52d21764d3bcebe8e44a61e6ef307ef0455c79381e0cc86ecdf6ca9ee1e1`
+- Binary SHA-256 (`candidate_zero_copy`):
+  `926cd66ed9fda83e883b52d09a984b4fcc792b4f6f1bc32b7d96e95b2343d431`
+- `stdlib_image.bin` SHA-256 (`baseline_70db865`):
+  `c84b4cbd8ab18153f0e3cc11b286b83f98a106288a6122211f2d353b34d42f8f`
+- `stdlib_image.bin` SHA-256 (`candidate_zero_copy`):
+  `adf3395185885dbb3e549cc3b217055e10af314bfc16550406de6a11c0f0442d`
+- Note: `binary_file_bytes` grew by `4.5 MB` while `__TEXT` grew by only
+  `458,752 B` (`+1.7%`) and `__DATA` stayed `65,536 B`; the difference is
+  unstripped debug/line-table metadata in `others`.
+- `LINA_STDLIB_IMAGE=0` canonical fallback verified (`load_files_total`
+  `14.031 ms`, `resolutions_from` `2.435 ms`).
+- Note on artifact path: invoking `/Users/wow/orca/workspaces/dsa/lina-perf-664/tools/build-lock`
+  from the launch context wrote its release build under the build-lock's
+  `CARGO_TARGET_DIR` (`host/target/release/lina`), leaving
+  `~/orca/workspaces/lina/perf-664/target/baseline-70db865/lina` untouched.
+
+=== 10,000-row layout comparison (`struct Tick`)
+
+Same unchanged `struct Tick { seq: int, price: float, qty: int, sym: str }`,
+same external schema, 10,000 rows, checksum enabled:
+
+```data
+layout_10k_ticks
+layout,bytes,bytes_per_row,open_ms,sum_int_ms,sum_float_ms,copied_bytes
+capnp_rel,560080,56.01,1,0,0,0
+arrow_col,360232,36.02,0,0,0,0
+```
+
+`arrow_col` is *35.7% smaller* than `capnp_rel` on this flat 4-column table
+because `capnp_rel` carries an 8-byte row directory pointer, an 8-byte leading
+null-bitmap word, and an 8-byte string pointer per row. Both report
+`copied_bytes = 0` on validation and column scans.
+
+== Verification
+
+- `cargo test --offline -j2 -p lina-shared zc -- --test-threads=1`: `4 passed`
+  (`roundtrip_both_layouts_zero_copy`, `capnp_schema_evolution_forward_and_backward`,
+  `rejects_malformed_inputs`, `raw_varlen_col_roundtrip_and_bounds`).
+- `cargo test --offline -j2 -p lina-library --no-default-features --test zero_copy -- --test-threads=1`:
+  `7 passed` (two layouts + zero-copy stats, derived `Bytes` subview survives
+  `view.close()`, read-only `MAP_PRIVATE` vs `MAP_SHARED` writable refusal and
+  `0444` seal acceptance, two-process `flock` writer exclusion + `PROT_READ`
+  reader snapshots + pinning backpressure + slot reclamation across 3 child
+  processes, malformed Arrow/Capnp edge cases, external `FormatReader` adapter,
+  1,000-row Arrow vs Capnp size check).
+- `cargo test --offline -j2 -p lina-library --no-default-features --test stdlib_image_parity -- --test-threads=1`:
+  `1 passed` (explicitly asserts `img_res.decs.is_zero_copy_backed()`,
+  `pre_stats.decoded_reads == 0`, exact field-by-field parity across every
+  `DecId`, negative corruption/version/feature/source checks, dynamic host
+  rejection, and `callable_only` validator preservation).
+- `cargo test --offline -j2 -p lina-library --no-default-features --test built_decls_parity -- --test-threads=1`:
+  `3 passed`.
+- `examples/zero-copy/two_layouts.lina`: exited 0 (`24/24` checks passed,
+  `capnp_rel bytes=360 copied=0 mat_rows=0`,
+  `arrow_col bytes=416 copied=0 mat_rows=0`).
+- Two-process CLI demo (`writer_proc.lina` + `reader_proc.lina`):
+  - `published gen=1 bytes=176` -> `read gen=1 sym=GEN1 sum=102 backing=mapped copied=0`
+  - `published gen=2 bytes=176` -> `read gen=2 sym=GEN2 sum=104 backing=mapped copied=0`
+- `benchmarks/aoc2026/verify.lina`: passed (`4,395`, `2,746,763`, `1,221,245`,
+  `168,769,426` / `83` ops).
+- `lina embed inspect stdlib_image.bin --json`:
+  `ok=true, kind="stdlib_image", bytes=703553, payload_bytes=702741`.
+- `cargo test --offline -j2 -p lina-cli --no-default-features --test embed -- --test-threads=1`:
+  `7 passed` (all `LINAEAV1` determinism, invalidation, sandbox, bundle, and
+  `stdlib_image` envelope checks green).
+
+== Remaining gaps and caveats
+
+1. *`SIGKILL` reader pin cleanup*: if a reader process is killed abruptly
+   while holding a pinned snapshot in `meta.shm`, its `readers` count stays
+   elevated until an out-of-band PID-liveness reaper clears it.
+2. *No additional formats implemented*: FlatBuffers, SBE, and rkyv are
+   analyzed against `CapnpRel` and `ArrowCol` rather than re-implemented in
+   this checkpoint. `FormatReader` provides the extension seam for external
+   readers.
+3. *Flat table schema scope*: `shared::zc` currently encodes flat typed
+   records (`bool`, `int`, `float`, `str`, `bytes`, nullable). Nested structs
+   and nested list columns are follow-up work.
+4. *`stdlib_image` remaining eager tables*: `base_decs` is now zero-copy and
+   lazily decoded via `ZcBaseDecs`, while `base_adts`, `solver.decs`, and
+   `solver.adts` are still decoded eagerly during `decode_prepared_static`.
+5. *Feature-enabled CLI builds*: as in `70db865`, `--features sqlite` /
+   `dataframe` emit an empty `stdlib_image.bin` and fall back cleanly to
+   canonical `Prepared::new`.
+6. *POSIX-only `mmap`/shared store*: non-Unix targets (including `wasm32`)
+   compile cleanly and return `ZcErrorKind::Io` from `MappedFile` /
+   `SharedWriter` / `SharedReader`.

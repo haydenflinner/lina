@@ -64,6 +64,62 @@ pub fn enabled() -> bool {
     )
 }
 
+/// Zero-copy lazy reader for `StdResolutions.base_decs` stored inside the
+/// existing `LINAEAV1` stdlib image envelope as a `shared::zc::RawVarlenCol`.
+/// No new outer container format is introduced.
+///
+/// Validates the monotonic offset table once on open with zero `ResolvedDecl`,
+/// `Ty`, or `String` allocations; individual rows are decoded lazily on first
+/// access and cached in `OnceLock<Box<ResolvedDecl>>` (zero `unsafe`).
+pub struct ZcBaseDecs {
+    region: Arc<dyn shared::zc::ByteRegion>,
+    col: shared::zc::RawVarlenCol,
+    live_src: FxHashMap<NativeId, api::NativeSrc>,
+    cache: Box<[std::sync::OnceLock<Box<ResolvedDecl>>]>,
+    stats: shared::zc::AccessStats,
+}
+
+impl ZcBaseDecs {
+    pub fn len(&self) -> usize {
+        self.col.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.col.count == 0
+    }
+
+    pub fn backing_kind(&self) -> shared::zc::BackingKind {
+        self.region.kind()
+    }
+
+    pub fn stats(&self) -> shared::zc::AccessSnapshot {
+        self.stats.snapshot()
+    }
+
+    /// Borrow a single `ResolvedDecl`, decoding lazily on first access.
+    pub fn get(&self, idx: usize) -> Option<&ResolvedDecl> {
+        let slot = self.cache.get(idx)?;
+        let boxed = slot.get_or_init(|| {
+            let slice = self
+                .col
+                .get(self.region.as_bytes(), idx)
+                .expect("validated LINAEAV1 base_decs slice");
+            self.stats.record_decode();
+            self.stats.record_copy(slice.len());
+            let mut r = Reader::new(slice);
+            let decl = r_resolved_decl(&mut r, &self.live_src)
+                .expect("validated LINAEAV1 base_decs entry");
+            Box::new(decl)
+        });
+        self.stats.record_borrow();
+        Some(boxed)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (DecId, &ResolvedDecl)> {
+        (0..self.col.count).map(|i| (DecId::from(i as u32), self.get(i).expect("in bounds")))
+    }
+}
+
 /// Precomputed immutable stdlib resolution tables shared across user compiles.
 /// Reused only when `std_substitutions_dirty()` is false and no stdlib ADT or
 /// pact was modified by user code (checked by comparing `Arc::as_ptr` addresses
@@ -81,6 +137,10 @@ pub struct StdResolutions {
     pub base_module_items_addr: usize,
     pub base_root_modules_addr: usize,
     pub base_decs: IdVec<DecId, ResolvedDecl>,
+    /// Zero-copy columnar `base_decs` view borrowing directly from the `LINAEAV1`
+    /// stdlib image (`.rodata` static slice on normal CLI startup). `None` on
+    /// canonical `Prepared::new` fallback.
+    pub base_decs_zc: Option<Arc<ZcBaseDecs>>,
     pub base_adts: IdVec<AdtId, ResolvedAdt>,
     pub pact_names: IdVec<PactId, String>,
     pub module_paths: FxHashMap<AdtId, Vec<String>>,
@@ -1850,23 +1910,50 @@ fn r_resolved_decl_kind(
     }
 }
 
+fn r_resolved_decl(
+    r: &mut Reader<'_>,
+    live_src: &FxHashMap<NativeId, api::NativeSrc>,
+) -> CodecResult<ResolvedDecl> {
+    Ok(ResolvedDecl {
+        name: r.string()?,
+        ty: r.ty()?,
+        kind: r_resolved_decl_kind(r, live_src)?,
+        vis: r_vis(r)?,
+        location: r.location()?,
+        module: r.adt_id()?,
+        owner: r.opt(|r| r.adt_id())?,
+        implements: r.opt(r_dec)?,
+    })
+}
+
 fn w_std_resolutions(w: &mut Writer, solver: &Solver) {
     let base = crate::resolutions::build_std_resolutions_snapshot(solver);
     w.usize(base.base_decs_len);
     w.usize(base.base_adts_len);
     w.usize(base.base_pacts_len);
     w.usize(base.base_pact_impls_len);
-    w.u32(base.base_decs.len() as u32);
+    // Encode `base_decs` as a zero-copy `shared::zc::RawVarlenCol` directly
+    // inside the existing `LINAEAV1` payload (no new outer container format).
+    let mut row_blobs: Vec<Vec<u8>> = Vec::with_capacity(base.base_decs.len());
     for (_, d) in base.base_decs.iter() {
-        w.str(&d.name);
-        w.ty(&d.ty);
-        w_resolved_decl_kind(w, &d.kind).expect("stdlib resolved decl kind encodable");
-        w_vis(w, d.vis);
-        w.location(d.location);
-        w.adt_id(d.module);
-        w.opt(&d.owner, |w, &a| w.adt_id(a));
-        w.opt(&d.implements, |w, &x| w_dec(w, x));
+        let mut rw = Writer::new();
+        rw.str(&d.name);
+        rw.ty(&d.ty);
+        w_resolved_decl_kind(&mut rw, &d.kind).expect("stdlib resolved decl kind encodable");
+        w_vis(&mut rw, d.vis);
+        rw.location(d.location);
+        rw.adt_id(d.module);
+        rw.opt(&d.owner, |rw, &a| rw.adt_id(a));
+        rw.opt(&d.implements, |rw, &x| w_dec(rw, x));
+        row_blobs.push(rw.into_bytes());
     }
+    let refs: Vec<&[u8]> = row_blobs.iter().map(Vec::as_slice).collect();
+    let col_bytes = shared::zc::RawVarlenCol::encode(&refs);
+    w.u32(col_bytes.len().try_into().expect("base_decs_zc exceeds u32"));
+    while w.len() % 8 != 0 {
+        w.u8(0);
+    }
+    w.raw(&col_bytes);
     w.u32(base.base_adts.len() as u32);
     for (_, a) in base.base_adts.iter() {
         w.str(&a.name);
@@ -1912,7 +1999,11 @@ fn w_std_resolutions(w: &mut Writer, solver: &Solver) {
     w.opt(&base.panic_native, |w, &n| w_native(w, n));
 }
 
-fn r_std_resolutions(r: &mut Reader<'_>, solver: &Solver) -> CodecResult<StdResolutions> {
+fn r_std_resolutions(
+    r: &mut Reader<'_>,
+    solver: &Solver,
+    static_payload: Option<&'static [u8]>,
+) -> CodecResult<StdResolutions> {
     let mut live_src: FxHashMap<NativeId, api::NativeSrc> = FxHashMap::default();
     for nb in solver.dec_to_native.values() {
         if let Some(src) = nb.src {
@@ -1923,20 +2014,27 @@ fn r_std_resolutions(r: &mut Reader<'_>, solver: &Solver) -> CodecResult<StdReso
     let base_adts_len = r.usize()?;
     let base_pacts_len = r.usize()?;
     let base_pact_impls_len = r.usize()?;
-    let dlen = r.u32()? as usize;
-    let mut decs = Vec::with_capacity(dlen);
-    for _ in 0..dlen {
-        decs.push(ResolvedDecl {
-            name: r.string()?,
-            ty: r.ty()?,
-            kind: r_resolved_decl_kind(r, &live_src)?,
-            vis: r_vis(r)?,
-            location: r.location()?,
-            module: r.adt_id()?,
-            owner: r.opt(|r| r.adt_id())?,
-            implements: r.opt(r_dec)?,
-        });
+    let col_len = r.u32()? as usize;
+    while r.pos() % 8 != 0 {
+        let _ = r.u8()?;
     }
+    let col_pos = r.pos();
+    let col_slice = r.take(col_len)?;
+    let (region, base_off): (Arc<dyn shared::zc::ByteRegion>, usize) = match static_payload {
+        Some(sp) => (Arc::new(sp), col_pos),
+        None => (Arc::new(col_slice.to_vec().into_boxed_slice()), 0),
+    };
+    let col = shared::zc::RawVarlenCol::validate(region.as_bytes(), base_off, col_len)
+        .map_err(|e| CodecError(e.to_string()))?;
+    let mut cache_vec = Vec::with_capacity(col.count);
+    cache_vec.resize_with(col.count, std::sync::OnceLock::new);
+    let base_decs_zc = Some(Arc::new(ZcBaseDecs {
+        region,
+        col,
+        live_src,
+        cache: cache_vec.into_boxed_slice(),
+        stats: shared::zc::AccessStats::default(),
+    }));
     let alen = r.u32()? as usize;
     let mut adts = Vec::with_capacity(alen);
     for _ in 0..alen {
@@ -1973,7 +2071,8 @@ fn r_std_resolutions(r: &mut Reader<'_>, solver: &Solver) -> CodecResult<StdReso
         base_dec_to_native_addr: solver.dec_to_native.as_ptr() as usize,
         base_module_items_addr: solver.module_items.as_ptr() as usize,
         base_root_modules_addr: solver.root_modules.as_ptr() as usize,
-        base_decs: IdVec::from(decs),
+        base_decs: IdVec::new(),
+        base_decs_zc,
         base_adts: IdVec::from(adts),
         pact_names: IdVec::from(pact_names),
         module_paths,
@@ -1993,7 +2092,26 @@ fn r_std_resolutions(r: &mut Reader<'_>, solver: &Solver) -> CodecResult<StdReso
     })
 }
 
-/// Validate and decode a `LINASI01` image into a ready-to-use `Prepared` state.
+/// Validate and decode a `LINAEAV1` image from a `'static` slice (zero copy
+/// for the embedded zero-copy `base_decs` table in `.rodata`).
+pub fn decode_prepared_static(
+    bytes: &'static [u8],
+    library: &Library<()>,
+    shipped: Vec<(String, String)>,
+    expected_build_fingerprint: u64,
+    expected_features_mask: u64,
+) -> Result<Prepared, String> {
+    decode_prepared_inner(
+        bytes,
+        Some(bytes),
+        library,
+        shipped,
+        expected_build_fingerprint,
+        expected_features_mask,
+    )
+}
+
+/// Validate and decode a `LINAEAV1` image into a ready-to-use `Prepared` state.
 /// Returns `Err(reason)` on any version, feature, source, fingerprint, or codec
 /// mismatch so the caller can fall back cleanly to canonical `Prepared::new`.
 pub fn decode_prepared(
@@ -2003,7 +2121,32 @@ pub fn decode_prepared(
     expected_build_fingerprint: u64,
     expected_features_mask: u64,
 ) -> Result<Prepared, String> {
+    decode_prepared_inner(
+        bytes,
+        None,
+        library,
+        shipped,
+        expected_build_fingerprint,
+        expected_features_mask,
+    )
+}
+
+fn decode_prepared_inner(
+    bytes: &[u8],
+    static_bytes: Option<&'static [u8]>,
+    library: &Library<()>,
+    shipped: Vec<(String, String)>,
+    expected_build_fingerprint: u64,
+    expected_features_mask: u64,
+) -> Result<Prepared, String> {
     let (header, payload) = decode_envelope(bytes).map_err(|e| e.to_string())?;
+    let static_payload: Option<&'static [u8]> = static_bytes.and_then(|sb| {
+        let base = sb.as_ptr() as usize;
+        let p = payload.as_ptr() as usize;
+        let off = p.checked_sub(base)?;
+        let end = off.checked_add(payload.len())?;
+        sb.get(off..end)
+    });
     if header.kind != ArtifactKind::StdlibImage {
         return Err(format!("unexpected artifact kind: {}", header.kind.as_str()));
     }
@@ -2518,7 +2661,7 @@ pub fn decode_prepared(
         |r| r.vec(|r| Ok((r_dec(r)?, r.vec(r_guard_seg)?))),
     )
     .map_err(|e| e.to_string())?;
-    let std_res = r_std_resolutions(&mut r, &solver).map_err(|e| e.to_string())?;
+    let std_res = r_std_resolutions(&mut r, &solver, static_payload).map_err(|e| e.to_string())?;
     if r.remaining() != 0 {
         return Err(format!("trailing bytes in stdlib image: {}", r.remaining()));
     }

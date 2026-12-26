@@ -714,7 +714,7 @@ pub fn prepared(library: &Library<()>) -> std::result::Result<std::rc::Rc<Prepar
                 .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
                 .is_some();
             let t0 = timing.then(std::time::Instant::now);
-            match crate::stdlib_image::decode_prepared(
+            match crate::stdlib_image::decode_prepared_static(
                 img.bytes,
                 library,
                 shipped_pairs(library),
