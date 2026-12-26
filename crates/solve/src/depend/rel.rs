@@ -6,9 +6,10 @@
 //! continue to require runtime validation in `std::rel`.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use parse::{
-    Access, Call, Expr, ExprKind, ItemKind, Literal, NodeId, Stmt, StmtKind,
+    Access, Ast, Call, Expr, ExprKind, Function, Item, ItemKind, Literal, NodeId, Stmt, StmtKind,
     components::{Pat, PatKind},
 };
 use shared::Ty;
@@ -853,6 +854,13 @@ impl SqlConnSet {
     }
 }
 
+/// SQLite methods whose first argument is a SQL string executed against the connection.
+/// `query`, `query_one`, and `scalar` prepare and step the statement at runtime, which also
+/// executes SQLite DDL (`CREATE TABLE`, `DROP TABLE`, `ALTER TABLE`, `ATTACH`, etc.).
+pub(crate) fn is_sqlite_sql_method(method: &str) -> bool {
+    matches!(method, "exec" | "exec_batch" | "query" | "query_one" | "scalar")
+}
+
 /// Recorded SQLite invalidation effect performed inside a function or closure body so
 /// calling it later invalidates affected outer connections while defining it never leaks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -860,6 +868,25 @@ enum SqlFnEffect {
     InvalidateTable(SqlConnId, String),
     InvalidateConn(SqlConnId),
     InvalidateTableAll(String),
+    InvalidateEverything,
+}
+
+/// Pre-indexed SQLite schema invalidation effect for a function or `impl` method, keyed by
+/// `DecId` so forward-defined free functions and methods invalidate outer handles before their
+/// bodies are visited in top-down order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StaticSqlFnEffect {
+    /// Direct SQLite DDL on a specific table (lowercased) via outer binding `DecId`.
+    InvalidateDecTable(DecId, String),
+    /// Direct dynamic SQLite DDL / `ATTACH` via outer binding `DecId`.
+    InvalidateDecConn(DecId),
+    /// Outer binding passed to an arbitrary call/method; invalidates only if tracked in `dec_conns`.
+    InvalidateDecIfTracked(DecId),
+    /// Outer closure binding invoked inside the function; applies its recorded closure SQL effects.
+    CallClosureDec(DecId),
+    /// SQLite DDL on a specific table (lowercased) via an untracked/field/local-alias receiver.
+    InvalidateTableAll(String),
+    /// Dynamic SQLite DDL or untracked SQLite handle escape.
     InvalidateEverything,
 }
 
@@ -880,8 +907,10 @@ pub(crate) struct SqlTableState {
     /// Live `(SqlConnSet, table_name)` provenance for `Relation::Database(db, t)` / `Scoped`.
     rel_db_nodes: FxHashMap<NodeId, (SqlConnSet, String)>,
     rel_db_decs: FxHashMap<DecId, (SqlConnSet, String)>,
-    /// Outer SQLite invalidations performed by function/closure bodies.
+    /// Outer SQLite invalidations performed by function/closure bodies visited so far.
     fn_effects: FxHashMap<DecId, Vec<SqlFnEffect>>,
+    /// Pre-indexed transitive SQLite effects for all functions/methods across ASTs (including forward decls).
+    static_fn_effects: Rc<FxHashMap<DecId, Vec<StaticSqlFnEffect>>>,
     closure_nodes: FxHashMap<NodeId, Vec<SqlFnEffect>>,
     closure_decs: FxHashMap<DecId, Vec<SqlFnEffect>>,
     active_fn_effects: Vec<Vec<SqlFnEffect>>,
@@ -932,6 +961,120 @@ impl SqlTableState {
             other => other,
         };
         matches!(inner, Ty::Adt(id, _) | Ty::Identity(id, _) if solver.adts[*id].name == "Sqlite")
+    }
+
+    fn is_sqlite_dec(dec: DecId, solver: &Solver) -> bool {
+        let ty = Ty::Vid(solver.decs[dec].vid).normalized(solver);
+        let inner = match ty.ungraded() {
+            Ty::Result(r) => r.ungraded(),
+            Ty::Option(o) => o.ungraded(),
+            other => other,
+        };
+        matches!(inner, Ty::Adt(id, _) | Ty::Identity(id, _) if solver.adts[*id].name == "Sqlite")
+    }
+
+    fn dec_may_contain_sqlite(dec: DecId, solver: &Solver) -> bool {
+        let ty = Ty::Vid(solver.decs[dec].vid).normalized(solver);
+        !matches!(
+            ty.ungraded(),
+            Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Unit
+        )
+    }
+
+    fn call_callee_dec(call: &Call, solver: &Solver) -> Option<DecId> {
+        if let Some(&d) = solver.node_decs.get(&call.left.id()) {
+            return Some(d);
+        }
+        match call.left.kind() {
+            ExprKind::Ident(ident) => solver.node_decs.get(&ident.id).copied(),
+            ExprKind::Access(Access::Dot { right, .. }) => right
+                .as_ident()
+                .and_then(|i| solver.node_decs.get(&i.id).copied()),
+            ExprKind::Access(Access::DoubleColon { right, .. }) => {
+                solver.node_decs.get(&right.id).copied()
+            }
+            _ => None,
+        }
+    }
+
+    fn static_sql_str(expr: &Expr, solver: &Solver) -> Option<String> {
+        match expr.kind() {
+            ExprKind::Literal(Literal::String(s)) => Some(s.clone()),
+            ExprKind::Grouping(g) => Self::static_sql_str(&g.inner, solver),
+            ExprKind::Ident(id) => {
+                let dec = solver
+                    .node_decs
+                    .get(&expr.id())
+                    .or_else(|| solver.node_decs.get(&id.id))?;
+                if let Some(Literal::String(s)) = solver.decs[*dec].kind.const_value() {
+                    return Some(s.clone());
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn is_sqlite_ctor_expr(expr: &Expr) -> bool {
+        match expr.kind() {
+            ExprKind::Grouping(g) => Self::is_sqlite_ctor_expr(&g.inner),
+            ExprKind::Propagate(p) => Self::is_sqlite_ctor_expr(&p.expr),
+            ExprKind::Unwrap(u) => Self::is_sqlite_ctor_expr(&u.expr),
+            ExprKind::Call(call) => {
+                if let ExprKind::Access(Access::DoubleColon { left, right }) = call.left.kind() {
+                    let path = left.to_string();
+                    (path == "Sqlite" || path.ends_with("::Sqlite"))
+                        && matches!(
+                            right.lexeme.as_str(),
+                            "memory" | "open" | "open_rw" | "from_bytes"
+                        )
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Pre-index SQLite DDL effects for every function and `impl` method across all ASTs and
+    /// compute their transitive call-graph closure so forward-defined callees invalidate
+    /// outer SQLite schemas before their definitions are visited top-down.
+    pub(crate) fn index_asts(&mut self, asts: &[&Ast], solver: &Solver) {
+        let mut indexer = SqlAstIndexer {
+            solver,
+            fn_direct_effects: FxHashMap::default(),
+            fn_direct_calls: FxHashMap::default(),
+        };
+        for ast in asts {
+            for stmt in ast.stmts() {
+                indexer.index_top_stmt(stmt);
+            }
+        }
+        let mut closure = indexer.fn_direct_effects;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (&caller, callees) in &indexer.fn_direct_calls {
+                let mut additions = Vec::new();
+                for &callee in callees {
+                    if let Some(callee_effs) = closure.get(&callee) {
+                        let existing = closure.get(&caller);
+                        for eff in callee_effs {
+                            if !existing.is_some_and(|list| list.contains(eff))
+                                && !additions.contains(eff)
+                            {
+                                additions.push(eff.clone());
+                            }
+                        }
+                    }
+                }
+                if !additions.is_empty() {
+                    closure.entry(caller).or_default().extend(additions);
+                    changed = true;
+                }
+            }
+        }
+        self.static_fn_effects = Rc::new(closure);
     }
 
     /// Record a freshly constructed SQLite handle (`Sqlite::memory`, `open`, `open_rw`, `from_bytes`).
@@ -1218,6 +1361,31 @@ impl SqlTableState {
         *self = saved;
     }
 
+    /// Restore SQLite state after checking a diverging branch (such as `let ... else { ... }`)
+    /// so DDL on the diverging path never leaks onto the fallthrough path, while preserving
+    /// any outer function effects recorded for callers of the enclosing function.
+    pub(crate) fn restore_diverging_branch(&mut self, mut saved: Self) {
+        saved.next_conn_id = saved.next_conn_id.max(self.next_conn_id);
+        for (k, v) in &self.fn_effects {
+            let entry = saved.fn_effects.entry(*k).or_default();
+            for eff in v {
+                if !entry.contains(eff) {
+                    entry.push(eff.clone());
+                }
+            }
+        }
+        for (depth, frame) in self.active_fn_effects.iter().enumerate() {
+            if let Some(dst) = saved.active_fn_effects.get_mut(depth) {
+                for eff in frame {
+                    if !dst.contains(eff) {
+                        dst.push(eff.clone());
+                    }
+                }
+            }
+        }
+        *self = saved;
+    }
+
     /// Sound dataflow join across control-flow branches:
     /// - `tables`: intersection (keep `(conn, table)` only when every branch agrees on `RelSchema`)
     /// - `dec_conns`: union (may-alias across branches)
@@ -1231,6 +1399,7 @@ impl SqlTableState {
         }
         let mut out = Self::default();
         out.next_conn_id = branches.iter().map(|b| b.next_conn_id).max().unwrap_or(0);
+        out.static_fn_effects = first.static_fn_effects.clone();
 
         // 1. Intersect static tables.
         for (&conn, first_tbls) in &first.tables {
@@ -1390,6 +1559,49 @@ impl SqlTableState {
         }
     }
 
+    fn apply_static_fn_effect(&mut self, eff: &StaticSqlFnEffect) {
+        match eff {
+            StaticSqlFnEffect::InvalidateDecTable(dec, tbl) => {
+                if let Some(cs) = self.dec_conns.get(dec).cloned() {
+                    if cs.unknown || cs.is_empty() {
+                        self.invalidate_table_all(tbl);
+                    } else {
+                        for &conn in &cs.conns {
+                            self.invalidate_table_on_conn(conn, tbl);
+                        }
+                    }
+                } else {
+                    self.invalidate_table_all(tbl);
+                }
+            }
+            StaticSqlFnEffect::InvalidateDecConn(dec) => {
+                if let Some(cs) = self.dec_conns.get(dec).cloned() {
+                    if cs.unknown || cs.is_empty() {
+                        self.invalidate_everything();
+                    } else {
+                        self.invalidate_conns(&cs);
+                    }
+                } else {
+                    self.invalidate_everything();
+                }
+            }
+            StaticSqlFnEffect::InvalidateDecIfTracked(dec) => {
+                if let Some(cs) = self.dec_conns.get(dec).cloned() {
+                    self.invalidate_conns(&cs);
+                }
+            }
+            StaticSqlFnEffect::CallClosureDec(dec) => {
+                if let Some(effs) = self.closure_decs.get(dec).cloned() {
+                    for e in &effs {
+                        self.apply_fn_effect(e);
+                    }
+                }
+            }
+            StaticSqlFnEffect::InvalidateTableAll(tbl) => self.invalidate_table_all(tbl),
+            StaticSqlFnEffect::InvalidateEverything => self.invalidate_everything(),
+        }
+    }
+
     fn invalidate_conns(&mut self, target: &SqlConnSet) {
         if target.unknown {
             self.invalidate_everything();
@@ -1400,8 +1612,9 @@ impl SqlTableState {
         }
     }
 
-    /// Apply a `Sqlite::exec` / `Sqlite::exec_batch` call onto the receiver's connection set.
-    /// Static SQL strings apply ordered DDL effects (`CREATE`/`DROP`/`ALTER`/`VIEW`/`ATTACH`);
+    /// Apply a SQLite SQL-executing call (`exec`, `exec_batch`, `query`, `query_one`, `scalar`)
+    /// onto the receiver's connection set. Static SQL strings apply ordered DDL effects
+    /// (`CREATE`/`DROP`/`ALTER`/`VIEW`/`ATTACH`), leaving read-only `SELECT` queries intact;
     /// dynamic SQL strings conservatively invalidate all tables on the target connection(s).
     pub(crate) fn apply_sqlite_method(
         &mut self,
@@ -1410,7 +1623,7 @@ impl SqlTableState {
         sql_opt: Option<&str>,
         solver: &Solver,
     ) {
-        if !matches!(method, "exec" | "exec_batch") {
+        if !is_sqlite_sql_method(method) {
             return;
         }
         let mut target = self.expr_conns(recv, solver);
@@ -1435,7 +1648,18 @@ impl SqlTableState {
             return;
         };
 
-        let effects = parse_sqlite_ddl_effects(sql);
+        let multi_stmt = method != "exec_batch" && lex_sql_statements(sql).len() > 1;
+        let effects: Vec<SqlDdlEffect> = if multi_stmt {
+            parse_sqlite_ddl_effects(sql)
+                .into_iter()
+                .map(|eff| match eff {
+                    SqlDdlEffect::CreateTable { name, .. } => SqlDdlEffect::InvalidateTable(name),
+                    other => other,
+                })
+                .collect()
+        } else {
+            parse_sqlite_ddl_effects(sql)
+        };
         if effects.is_empty() {
             return;
         }
@@ -1510,10 +1734,12 @@ impl SqlTableState {
 
     /// Handle a non-`Sqlite`-method / non-`Relation::Database` call:
     /// - Enum variant constructors propagate contained `SqlConnSet`s without invalidating.
-    /// - Calls to functions/closures with recorded outer SQL effects apply those invalidations.
-    /// - Calls passing a `Sqlite` handle (directly or wrapped) invalidate that handle's tables.
+    /// - Calls to functions/methods/closures with recorded or pre-indexed outer SQL effects
+    ///   apply those invalidations.
+    /// - Calls passing a `Sqlite` handle (as an argument or dot-method receiver, directly or
+    ///   wrapped) invalidate that handle's tables.
     pub(crate) fn on_call(&mut self, call_expr: &Expr, call: &Call, solver: &Solver) {
-        if let Some(dec) = Self::dec_of_expr(&call.left, solver) {
+        if let Some(dec) = Self::call_callee_dec(call, solver) {
             if matches!(solver.decs[dec].kind, DecKind::Variant { .. }) {
                 let mut wrapped = SqlConnSet::default();
                 for arg in &call.arguments {
@@ -1529,6 +1755,11 @@ impl SqlTableState {
                     self.apply_fn_effect(eff);
                 }
             }
+            if let Some(effs) = self.static_fn_effects.get(&dec).cloned() {
+                for eff in &effs {
+                    self.apply_static_fn_effect(eff);
+                }
+            }
             if let Some(effs) = self.closure_decs.get(&dec).cloned() {
                 for eff in &effs {
                     self.apply_fn_effect(eff);
@@ -1540,10 +1771,19 @@ impl SqlTableState {
                 self.apply_fn_effect(eff);
             }
         }
-        // Invalidate any SQLite connection passed to an arbitrary function/method call,
-        // and also apply effects of any SQL-mutating closure passed as a callback.
+        // Invalidate any SQLite connection passed to an arbitrary function/method call
+        // (including dot-method receivers like `repo.migrate()`), and also apply effects
+        // of any SQL-mutating closure passed as an argument or receiver.
         let mut arg_conns = SqlConnSet::default();
         let mut cb_effects = Vec::new();
+        if let ExprKind::Access(Access::Dot { left: recv, .. }) = call.left.kind()
+            && !Self::is_sqlite_ty(recv, solver)
+        {
+            self.collect_expr_conns(recv, solver, &mut arg_conns);
+            if let Some(effs) = self.expr_closure_effects(recv, solver) {
+                cb_effects.extend(effs);
+            }
+        }
         for arg in &call.arguments {
             self.collect_expr_conns(&arg.value, solver, &mut arg_conns);
             if let Some(effs) = self.expr_closure_effects(&arg.value, solver) {
@@ -1642,16 +1882,16 @@ impl SqlTableState {
                     }) => {
                         self.scan_loop_expr(recv, solver);
                         if let Some(method) = right.as_ident().map(|i| i.lexeme.as_str())
-                            && matches!(method, "exec" | "exec_batch")
+                            && is_sqlite_sql_method(method)
                             && Self::is_sqlite_ty(recv, solver)
                         {
                             let target = self.expr_conns(recv, solver);
-                            let sql_lit = call.arguments.first().and_then(|a| match a.value.kind() {
-                                ExprKind::Literal(Literal::String(s)) => Some(s.as_str()),
-                                _ => None,
-                            });
+                            let sql_lit = call
+                                .arguments
+                                .first()
+                                .and_then(|a| Self::static_sql_str(&a.value, solver));
                             if let Some(sql) = sql_lit {
-                                for eff in parse_sqlite_ddl_effects(sql) {
+                                for eff in parse_sqlite_ddl_effects(&sql) {
                                     match eff {
                                         SqlDdlEffect::CreateTable { name, .. }
                                         | SqlDdlEffect::InvalidateTable(name) => {
@@ -1682,12 +1922,17 @@ impl SqlTableState {
                             self.on_call(expr, call, solver);
                         }
                     }
-                    ExprKind::Access(Access::DoubleColon { left, .. }) => {
+                    ExprKind::Access(Access::DoubleColon { left, right }) => {
                         let path = left.to_string();
+                        let rname = right.lexeme.as_str();
                         if path != "Relation"
                             && !path.ends_with("::Relation")
+                            && path != "Predicate"
+                            && !path.ends_with("::Predicate")
                             && path != "Sqlite"
                             && !path.ends_with("::Sqlite")
+                            && rname != "__rel_query"
+                            && rname != "__rel_metric"
                         {
                             self.on_call(expr, call, solver);
                         }
@@ -1832,6 +2077,783 @@ impl SqlTableState {
     }
 }
 
+#[derive(Default)]
+struct SqlFnLocalInfo {
+    locals: FxHashSet<DecId>,
+    /// Direct `Sqlite`-typed parameters of the function (never reassigned or escaped to non-Sqlite calls).
+    param_dbs: FxHashSet<DecId>,
+    /// Locals initialized directly from a `Sqlite::*` constructor (never reassigned or escaped).
+    fresh_local_dbs: FxHashSet<DecId>,
+    /// Non-reassigned locals that alias one or more outer bindings.
+    local_outer_aliases: FxHashMap<DecId, Vec<DecId>>,
+    /// Locals reassigned or potentially mutated via call arguments inside the function body.
+    reassigned: FxHashSet<DecId>,
+}
+
+struct SqlAstIndexer<'a> {
+    solver: &'a Solver,
+    fn_direct_effects: FxHashMap<DecId, Vec<StaticSqlFnEffect>>,
+    fn_direct_calls: FxHashMap<DecId, Vec<DecId>>,
+}
+
+impl<'a> SqlAstIndexer<'a> {
+    fn push_effect(&mut self, fn_dec: DecId, eff: StaticSqlFnEffect) {
+        let list = self.fn_direct_effects.entry(fn_dec).or_default();
+        if !list.contains(&eff) {
+            list.push(eff);
+        }
+    }
+
+    fn push_call(&mut self, caller: DecId, callee: DecId) {
+        let list = self.fn_direct_calls.entry(caller).or_default();
+        if !list.contains(&callee) {
+            list.push(callee);
+        }
+    }
+
+    fn collect_pat_decs(&self, pat: &Pat, out: &mut FxHashSet<DecId>) {
+        match pat.kind() {
+            PatKind::Ident(ident) => {
+                if let Some(&dec) = self
+                    .solver
+                    .node_decs
+                    .get(&pat.id())
+                    .or_else(|| self.solver.node_decs.get(&ident.id))
+                {
+                    out.insert(dec);
+                }
+            }
+            PatKind::NullBind(inner) => self.collect_pat_decs(inner, out),
+            PatKind::Tuple(pats) | PatKind::TupleVariant(_, pats) | PatKind::Or(pats) => {
+                for p in pats {
+                    self.collect_pat_decs(p, out);
+                }
+            }
+            PatKind::Struct(_, fields) => {
+                for p in fields.values() {
+                    self.collect_pat_decs(p, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn pat_single_dec(&self, pat: &Pat) -> Option<DecId> {
+        match pat.kind() {
+            PatKind::Ident(ident) => self
+                .solver
+                .node_decs
+                .get(&pat.id())
+                .or_else(|| self.solver.node_decs.get(&ident.id))
+                .copied(),
+            PatKind::NullBind(inner) => self.pat_single_dec(inner),
+            _ => None,
+        }
+    }
+
+    fn expr_single_dec(&self, expr: &Expr) -> Option<DecId> {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.expr_single_dec(&g.inner),
+            ExprKind::Propagate(p) => self.expr_single_dec(&p.expr),
+            ExprKind::Unwrap(u) => self.expr_single_dec(&u.expr),
+            ExprKind::Ident(_) => SqlTableState::dec_of_expr(expr, self.solver),
+            _ => None,
+        }
+    }
+
+    fn root_dec_of_place(&self, expr: &Expr) -> Option<DecId> {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.root_dec_of_place(&g.inner),
+            ExprKind::Propagate(p) => self.root_dec_of_place(&p.expr),
+            ExprKind::Unwrap(u) => self.root_dec_of_place(&u.expr),
+            ExprKind::Access(Access::Dot { left, .. } | Access::Square { left, .. }) => {
+                self.root_dec_of_place(left)
+            }
+            _ => SqlTableState::dec_of_expr(expr, self.solver),
+        }
+    }
+
+    fn is_non_mutating_rel_or_sqlite_call(&self, call: &Call) -> bool {
+        if let Some(dec) = SqlTableState::call_callee_dec(call, self.solver)
+            && matches!(self.solver.decs[dec].kind, DecKind::Variant { .. })
+        {
+            return true;
+        }
+        match call.left.kind() {
+            ExprKind::Access(Access::DoubleColon { left, right }) => {
+                let path = left.to_string();
+                let rname = right.lexeme.as_str();
+                path == "Sqlite"
+                    || path.ends_with("::Sqlite")
+                    || path == "Relation"
+                    || path.ends_with("::Relation")
+                    || path == "Predicate"
+                    || path.ends_with("::Predicate")
+                    || rname == "__rel_query"
+                    || rname == "__rel_metric"
+            }
+            ExprKind::Ident(callee) => {
+                matches!(callee.lexeme.as_str(), "__rel_query" | "__rel_metric")
+            }
+            _ => false,
+        }
+    }
+
+    fn index_top_stmt(&mut self, stmt: &Stmt) {
+        match stmt.kind() {
+            StmtKind::Item(item) => self.index_item(item),
+            StmtKind::Let(l) => {
+                self.index_top_expr(&l.right);
+                if let Some(el) = &l.else_branch {
+                    self.index_top_expr(el);
+                }
+            }
+            StmtKind::Assignment(a) => {
+                self.index_top_expr(&a.left);
+                self.index_top_expr(&a.right);
+            }
+            StmtKind::Expr(e) => self.index_top_expr(e),
+            StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => {}
+        }
+    }
+
+    fn index_top_expr(&mut self, expr: &Expr) {
+        match expr.kind() {
+            ExprKind::Block(b) => {
+                for s in &b.body {
+                    self.index_top_stmt(s);
+                }
+                if let Some(y) = &b.yielded_expr {
+                    self.index_top_expr(y);
+                }
+            }
+            ExprKind::If(i) => {
+                self.index_top_expr(&i.condition);
+                self.index_top_expr(&i.main_body);
+                if let Some(el) = &i.else_expr {
+                    self.index_top_expr(el);
+                }
+            }
+            ExprKind::Match(m) => {
+                self.index_top_expr(&m.identity);
+                for c in &m.cases {
+                    if let Some(g) = c.guard() {
+                        self.index_top_expr(g);
+                    }
+                    self.index_top_expr(c.body());
+                }
+            }
+            ExprKind::Closure(cl) => self.index_top_expr(&cl.body),
+            ExprKind::For(f) => {
+                self.index_top_expr(&f.iterator);
+                self.index_top_expr(&f.body);
+            }
+            ExprKind::While(w) => {
+                self.index_top_expr(&w.header);
+                self.index_top_expr(&w.body);
+            }
+            ExprKind::Loop(l) => self.index_top_expr(&l.body),
+            ExprKind::Grouping(g) => self.index_top_expr(&g.inner),
+            ExprKind::Propagate(p) => self.index_top_expr(&p.expr),
+            ExprKind::Unwrap(u) => self.index_top_expr(&u.expr),
+            ExprKind::Absolve(a) => {
+                self.index_top_expr(&a.left);
+                self.index_top_expr(&a.handler);
+            }
+            ExprKind::Catch(c) => {
+                self.index_top_expr(&c.body);
+                self.index_top_expr(&c.handler);
+            }
+            ExprKind::Call(call) => {
+                self.index_top_expr(&call.left);
+                for arg in &call.arguments {
+                    self.index_top_expr(&arg.value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn index_item(&mut self, item: &Item) {
+        match item.kind() {
+            ItemKind::Function(func) => {
+                let dec = self
+                    .solver
+                    .node_decs
+                    .get(&item.id())
+                    .or_else(|| self.solver.node_decs.get(&func.name.id))
+                    .copied();
+                self.index_function(func, dec);
+            }
+            ItemKind::Impl(imp) => {
+                for sub in &imp.items {
+                    self.index_item(sub);
+                }
+            }
+            ItemKind::Const(con) => self.index_top_expr(&con.right),
+            _ => {}
+        }
+    }
+
+    fn index_function(&mut self, func: &Function, fn_dec: Option<DecId>) {
+        let mut info = SqlFnLocalInfo::default();
+        for p in &func.parameters {
+            self.collect_pat_decs(&p.left, &mut info.locals);
+            if let Some(dec) = self.pat_single_dec(&p.left)
+                && SqlTableState::is_sqlite_dec(dec, self.solver)
+            {
+                info.param_dbs.insert(dec);
+            }
+        }
+        self.collect_fn_locals_expr(&func.body, &mut info);
+        for &d in &info.reassigned {
+            info.param_dbs.remove(&d);
+            info.fresh_local_dbs.remove(&d);
+        }
+        if let Some(dec) = fn_dec {
+            self.scan_fn_expr(&func.body, dec, &mut info);
+        } else {
+            self.index_top_expr(&func.body);
+        }
+    }
+
+    fn collect_fn_locals_stmt(&self, stmt: &Stmt, info: &mut SqlFnLocalInfo) {
+        match stmt.kind() {
+            StmtKind::Let(l) => {
+                self.collect_pat_decs(&l.left, &mut info.locals);
+                if let Some(dec) = self.pat_single_dec(&l.left)
+                    && SqlTableState::is_sqlite_ctor_expr(&l.right)
+                {
+                    info.fresh_local_dbs.insert(dec);
+                }
+                self.collect_fn_locals_expr(&l.right, info);
+                if let Some(el) = &l.else_branch {
+                    self.collect_fn_locals_expr(el, info);
+                }
+            }
+            StmtKind::Assignment(a) => {
+                if let Some(d) = self.root_dec_of_place(&a.left) {
+                    info.reassigned.insert(d);
+                }
+                self.collect_fn_locals_expr(&a.left, info);
+                self.collect_fn_locals_expr(&a.right, info);
+            }
+            StmtKind::Expr(e) => self.collect_fn_locals_expr(e, info),
+            // Nested items have their own scopes; indexed independently in `scan_fn_stmt`.
+            StmtKind::Item(_) | StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => {}
+        }
+    }
+
+    fn collect_fn_locals_expr(&self, expr: &Expr, info: &mut SqlFnLocalInfo) {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.collect_fn_locals_expr(&g.inner, info),
+            ExprKind::Propagate(p) => self.collect_fn_locals_expr(&p.expr, info),
+            ExprKind::Unwrap(u) => self.collect_fn_locals_expr(&u.expr, info),
+            ExprKind::Absolve(a) => {
+                self.collect_fn_locals_expr(&a.left, info);
+                self.collect_fn_locals_expr(&a.handler, info);
+            }
+            ExprKind::Catch(c) => {
+                self.collect_fn_locals_expr(&c.body, info);
+                self.collect_fn_locals_expr(&c.handler, info);
+            }
+            ExprKind::Block(b) => {
+                for s in &b.body {
+                    self.collect_fn_locals_stmt(s, info);
+                }
+                if let Some(y) = &b.yielded_expr {
+                    self.collect_fn_locals_expr(y, info);
+                }
+            }
+            ExprKind::If(i) => {
+                self.collect_fn_locals_expr(&i.condition, info);
+                self.collect_fn_locals_expr(&i.main_body, info);
+                if let Some(el) = &i.else_expr {
+                    self.collect_fn_locals_expr(el, info);
+                }
+            }
+            ExprKind::Match(m) => {
+                self.collect_fn_locals_expr(&m.identity, info);
+                for c in &m.cases {
+                    self.collect_pat_decs(c.pat(), &mut info.locals);
+                    if let Some(g) = c.guard() {
+                        self.collect_fn_locals_expr(g, info);
+                    }
+                    self.collect_fn_locals_expr(c.body(), info);
+                }
+            }
+            ExprKind::Call(call) => {
+                self.collect_fn_locals_expr(&call.left, info);
+                for arg in &call.arguments {
+                    self.collect_fn_locals_expr(&arg.value, info);
+                }
+                let is_sqlite_dot = matches!(
+                    call.left.kind(),
+                    ExprKind::Access(Access::Dot { left: recv, .. })
+                        if SqlTableState::is_sqlite_ty(recv, self.solver)
+                );
+                if !is_sqlite_dot && !self.is_non_mutating_rel_or_sqlite_call(call) {
+                    // Passing a local SQLite variable to an arbitrary call (including `&tmp` inout)
+                    // may rebind or alias it; never assume it stays a fresh unaliased local.
+                    for arg in &call.arguments {
+                        if let Some(d) = self.root_dec_of_place(&arg.value)
+                            && SqlTableState::is_sqlite_dec(d, self.solver)
+                        {
+                            info.reassigned.insert(d);
+                        }
+                    }
+                }
+            }
+            ExprKind::Evaluation(ev) => {
+                self.collect_fn_locals_expr(&ev.left, info);
+                self.collect_fn_locals_expr(&ev.right, info);
+            }
+            ExprKind::Equality(eq) => {
+                self.collect_fn_locals_expr(&eq.left, info);
+                self.collect_fn_locals_expr(&eq.right, info);
+            }
+            ExprKind::Logical(l) => {
+                self.collect_fn_locals_expr(&l.left, info);
+                self.collect_fn_locals_expr(&l.right, info);
+            }
+            ExprKind::Unary(u) => self.collect_fn_locals_expr(&u.right, info),
+            ExprKind::Access(acc) => match acc {
+                Access::Dot { left, .. } => self.collect_fn_locals_expr(left, info),
+                Access::Square { left, key, .. } => {
+                    self.collect_fn_locals_expr(left, info);
+                    self.collect_fn_locals_expr(key, info);
+                }
+                Access::DoubleColon { .. } | Access::Identity { .. } => {}
+            },
+            ExprKind::Closure(cl) => {
+                for p in &cl.parameters {
+                    self.collect_pat_decs(&p.left, &mut info.locals);
+                }
+                self.collect_fn_locals_expr(&cl.body, info);
+            }
+            ExprKind::For(f) => {
+                self.collect_fn_locals_expr(&f.iterator, info);
+                self.collect_pat_decs(&f.binding, &mut info.locals);
+                self.collect_fn_locals_expr(&f.body, info);
+            }
+            ExprKind::While(w) => {
+                self.collect_fn_locals_expr(&w.header, info);
+                self.collect_fn_locals_expr(&w.body, info);
+            }
+            ExprKind::Loop(l) => self.collect_fn_locals_expr(&l.body, info),
+            ExprKind::Return(r) => {
+                if let Some(v) = &r.value {
+                    self.collect_fn_locals_expr(v, info);
+                }
+            }
+            ExprKind::Raise(r) => self.collect_fn_locals_expr(&r.value, info),
+            ExprKind::Collect(c) => self.collect_fn_locals_expr(&c.value, info),
+            ExprKind::Coalescence(c) => {
+                self.collect_fn_locals_expr(&c.left, info);
+                self.collect_fn_locals_expr(&c.right, info);
+            }
+            ExprKind::Range(r) => {
+                self.collect_fn_locals_expr(&r.start, info);
+                self.collect_fn_locals_expr(&r.end, info);
+            }
+            ExprKind::In(i) => {
+                self.collect_fn_locals_expr(&i.left, info);
+                self.collect_fn_locals_expr(&i.right, info);
+            }
+            ExprKind::Is(i) => self.collect_fn_locals_expr(&i.left, info),
+            ExprKind::FString(fs) => {
+                for p in &fs.parts {
+                    if let parse::FStringPart::Expr(e) = p {
+                        self.collect_fn_locals_expr(e, info);
+                    }
+                }
+            }
+            ExprKind::Literal(lit) => match lit {
+                Literal::Array(es) | Literal::Tuple(es) => {
+                    for e in es {
+                        self.collect_fn_locals_expr(e, info);
+                    }
+                }
+                Literal::Record(fs) => {
+                    for (_, e) in fs {
+                        self.collect_fn_locals_expr(e, info);
+                    }
+                }
+                Literal::Struct(sl) => {
+                    for (_, e) in &sl.fields {
+                        self.collect_fn_locals_expr(e, info);
+                    }
+                    if let Some(base) = &sl.base {
+                        self.collect_fn_locals_expr(base, info);
+                    }
+                }
+                _ => {}
+            },
+            ExprKind::Ident(_)
+            | ExprKind::Atom(_)
+            | ExprKind::Break(_)
+            | ExprKind::Continue(_)
+            | ExprKind::Poison(_) => {}
+        }
+    }
+
+    fn collect_expr_outer_decs(
+        &self,
+        expr: &Expr,
+        info: &SqlFnLocalInfo,
+        out: &mut Vec<DecId>,
+    ) {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.collect_expr_outer_decs(&g.inner, info, out),
+            ExprKind::Propagate(p) => self.collect_expr_outer_decs(&p.expr, info, out),
+            ExprKind::Unwrap(u) => self.collect_expr_outer_decs(&u.expr, info, out),
+            ExprKind::Absolve(a) => {
+                self.collect_expr_outer_decs(&a.left, info, out);
+                self.collect_expr_outer_decs(&a.handler, info, out);
+            }
+            ExprKind::Catch(c) => {
+                self.collect_expr_outer_decs(&c.body, info, out);
+                self.collect_expr_outer_decs(&c.handler, info, out);
+            }
+            ExprKind::Ident(_) => {
+                if let Some(d) = SqlTableState::dec_of_expr(expr, self.solver) {
+                    if !info.locals.contains(&d) {
+                        if !out.contains(&d) {
+                            out.push(d);
+                        }
+                    } else if let Some(aliases) = info.local_outer_aliases.get(&d) {
+                        for &od in aliases {
+                            if !out.contains(&od) {
+                                out.push(od);
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Access(Access::Dot { left, .. } | Access::Square { left, .. }) => {
+                self.collect_expr_outer_decs(left, info, out);
+            }
+            ExprKind::Literal(Literal::Array(es) | Literal::Tuple(es)) => {
+                for e in es {
+                    self.collect_expr_outer_decs(e, info, out);
+                }
+            }
+            ExprKind::Literal(Literal::Record(fs)) => {
+                for (_, e) in fs {
+                    self.collect_expr_outer_decs(e, info, out);
+                }
+            }
+            ExprKind::Literal(Literal::Struct(sl)) => {
+                for (_, e) in &sl.fields {
+                    self.collect_expr_outer_decs(e, info, out);
+                }
+                if let Some(base) = &sl.base {
+                    self.collect_expr_outer_decs(base, info, out);
+                }
+            }
+            ExprKind::Call(call) => {
+                if let Some(dec) = SqlTableState::call_callee_dec(call, self.solver)
+                    && matches!(self.solver.decs[dec].kind, DecKind::Variant { .. })
+                {
+                    for arg in &call.arguments {
+                        self.collect_expr_outer_decs(&arg.value, info, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn record_escaped_arg(&mut self, fn_dec: DecId, expr: &Expr, info: &SqlFnLocalInfo) {
+        if SqlTableState::is_sqlite_ctor_expr(expr) {
+            return;
+        }
+        if let Some(d) = self.expr_single_dec(expr)
+            && (info.fresh_local_dbs.contains(&d) || info.param_dbs.contains(&d))
+        {
+            return;
+        }
+        let mut outer_decs = Vec::new();
+        self.collect_expr_outer_decs(expr, info, &mut outer_decs);
+        for d in &outer_decs {
+            if SqlTableState::dec_may_contain_sqlite(*d, self.solver) {
+                self.push_effect(fn_dec, StaticSqlFnEffect::InvalidateDecIfTracked(*d));
+            }
+        }
+        if outer_decs.is_empty() && SqlTableState::is_sqlite_ty(expr, self.solver) {
+            self.push_effect(fn_dec, StaticSqlFnEffect::InvalidateEverything);
+        }
+    }
+
+    fn scan_fn_stmt(&mut self, stmt: &Stmt, fn_dec: DecId, info: &mut SqlFnLocalInfo) {
+        match stmt.kind() {
+            StmtKind::Let(l) => {
+                self.scan_fn_expr(&l.right, fn_dec, info);
+                if let Some(el) = &l.else_branch {
+                    self.scan_fn_expr(el, fn_dec, info);
+                }
+                if let Some(dec) = self.pat_single_dec(&l.left)
+                    && !info.reassigned.contains(&dec)
+                {
+                    if let Some(src_dec) = self.expr_single_dec(&l.right) {
+                        if info.fresh_local_dbs.contains(&src_dec) {
+                            info.fresh_local_dbs.insert(dec);
+                        } else if info.param_dbs.contains(&src_dec) {
+                            info.param_dbs.insert(dec);
+                        }
+                    }
+                    let mut outer_decs = Vec::new();
+                    self.collect_expr_outer_decs(&l.right, info, &mut outer_decs);
+                    if !outer_decs.is_empty() {
+                        info.local_outer_aliases.insert(dec, outer_decs);
+                    }
+                }
+            }
+            StmtKind::Assignment(a) => {
+                self.scan_fn_expr(&a.left, fn_dec, info);
+                self.scan_fn_expr(&a.right, fn_dec, info);
+            }
+            StmtKind::Expr(e) => self.scan_fn_expr(e, fn_dec, info),
+            StmtKind::Item(item) => self.index_item(item),
+            StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => {}
+        }
+    }
+
+    fn scan_fn_expr(&mut self, expr: &Expr, fn_dec: DecId, info: &mut SqlFnLocalInfo) {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.scan_fn_expr(&g.inner, fn_dec, info),
+            ExprKind::Propagate(p) => self.scan_fn_expr(&p.expr, fn_dec, info),
+            ExprKind::Unwrap(u) => self.scan_fn_expr(&u.expr, fn_dec, info),
+            ExprKind::Absolve(a) => {
+                self.scan_fn_expr(&a.left, fn_dec, info);
+                self.scan_fn_expr(&a.handler, fn_dec, info);
+            }
+            ExprKind::Catch(c) => {
+                self.scan_fn_expr(&c.body, fn_dec, info);
+                self.scan_fn_expr(&c.handler, fn_dec, info);
+            }
+            ExprKind::Block(b) => {
+                for s in &b.body {
+                    self.scan_fn_stmt(s, fn_dec, info);
+                }
+                if let Some(y) = &b.yielded_expr {
+                    self.scan_fn_expr(y, fn_dec, info);
+                }
+            }
+            ExprKind::If(i) => {
+                self.scan_fn_expr(&i.condition, fn_dec, info);
+                self.scan_fn_expr(&i.main_body, fn_dec, info);
+                if let Some(el) = &i.else_expr {
+                    self.scan_fn_expr(el, fn_dec, info);
+                }
+            }
+            ExprKind::Match(m) => {
+                self.scan_fn_expr(&m.identity, fn_dec, info);
+                for c in &m.cases {
+                    if let Some(g) = c.guard() {
+                        self.scan_fn_expr(g, fn_dec, info);
+                    }
+                    self.scan_fn_expr(c.body(), fn_dec, info);
+                }
+            }
+            ExprKind::Call(call) => {
+                self.scan_fn_expr(&call.left, fn_dec, info);
+                for arg in &call.arguments {
+                    self.scan_fn_expr(&arg.value, fn_dec, info);
+                }
+
+                // 1. Direct `Sqlite` method call (`db.exec_batch(...)`, `db.query(...)`, etc.).
+                if let ExprKind::Access(Access::Dot {
+                    left: recv, right, ..
+                }) = call.left.kind()
+                    && SqlTableState::is_sqlite_ty(recv, self.solver)
+                {
+                    if let Some(method) = right.as_ident().map(|i| i.lexeme.as_str())
+                        && is_sqlite_sql_method(method)
+                    {
+                        if let Some(d) = self.expr_single_dec(recv)
+                            && (info.fresh_local_dbs.contains(&d) || info.param_dbs.contains(&d))
+                        {
+                            return;
+                        }
+                        let mut outer_targets = Vec::new();
+                        if let Some(d) = self.root_dec_of_place(recv) {
+                            if !info.locals.contains(&d) {
+                                outer_targets.push(d);
+                            } else if let Some(aliases) = info.local_outer_aliases.get(&d) {
+                                outer_targets.extend(aliases.iter().copied());
+                            }
+                        }
+                        let sql_opt = call
+                            .arguments
+                            .first()
+                            .and_then(|a| SqlTableState::static_sql_str(&a.value, self.solver));
+                        if let Some(sql) = sql_opt {
+                            for eff in parse_sqlite_ddl_effects(&sql) {
+                                match eff {
+                                    SqlDdlEffect::CreateTable { name, .. }
+                                    | SqlDdlEffect::InvalidateTable(name) => {
+                                        let key = name.to_ascii_lowercase();
+                                        if outer_targets.is_empty() {
+                                            self.push_effect(
+                                                fn_dec,
+                                                StaticSqlFnEffect::InvalidateTableAll(key),
+                                            );
+                                        } else {
+                                            for &d in &outer_targets {
+                                                self.push_effect(
+                                                    fn_dec,
+                                                    StaticSqlFnEffect::InvalidateDecTable(
+                                                        d,
+                                                        key.clone(),
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    SqlDdlEffect::InvalidateAll => {
+                                        if outer_targets.is_empty() {
+                                            self.push_effect(
+                                                fn_dec,
+                                                StaticSqlFnEffect::InvalidateEverything,
+                                            );
+                                        } else {
+                                            for &d in &outer_targets {
+                                                self.push_effect(
+                                                    fn_dec,
+                                                    StaticSqlFnEffect::InvalidateDecConn(d),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if outer_targets.is_empty() {
+                            self.push_effect(fn_dec, StaticSqlFnEffect::InvalidateEverything);
+                        } else {
+                            for &d in &outer_targets {
+                                self.push_effect(fn_dec, StaticSqlFnEffect::InvalidateDecConn(d));
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                // 2. Skip pure constructors / relational query builtins.
+                if self.is_non_mutating_rel_or_sqlite_call(call) {
+                    return;
+                }
+
+                // 3. Record call-graph edge (including forward free fns & `impl` methods)
+                //    or outer closure invocation.
+                if let Some(callee) = SqlTableState::call_callee_dec(call, self.solver) {
+                    if matches!(self.solver.decs[callee].kind, DecKind::Item { .. }) {
+                        self.push_call(fn_dec, callee);
+                    } else if !info.locals.contains(&callee) {
+                        self.push_effect(fn_dec, StaticSqlFnEffect::CallClosureDec(callee));
+                    }
+                }
+
+                // 4. Record outer SQLite handles escaping via dot-method receiver or arguments.
+                if let ExprKind::Access(Access::Dot { left: recv, .. }) = call.left.kind() {
+                    self.record_escaped_arg(fn_dec, recv, info);
+                }
+                for arg in &call.arguments {
+                    self.record_escaped_arg(fn_dec, &arg.value, info);
+                }
+            }
+            ExprKind::Evaluation(ev) => {
+                self.scan_fn_expr(&ev.left, fn_dec, info);
+                self.scan_fn_expr(&ev.right, fn_dec, info);
+            }
+            ExprKind::Equality(eq) => {
+                self.scan_fn_expr(&eq.left, fn_dec, info);
+                self.scan_fn_expr(&eq.right, fn_dec, info);
+            }
+            ExprKind::Logical(l) => {
+                self.scan_fn_expr(&l.left, fn_dec, info);
+                self.scan_fn_expr(&l.right, fn_dec, info);
+            }
+            ExprKind::Unary(u) => self.scan_fn_expr(&u.right, fn_dec, info),
+            ExprKind::Access(acc) => match acc {
+                Access::Dot { left, .. } => self.scan_fn_expr(left, fn_dec, info),
+                Access::Square { left, key, .. } => {
+                    self.scan_fn_expr(left, fn_dec, info);
+                    self.scan_fn_expr(key, fn_dec, info);
+                }
+                Access::DoubleColon { .. } | Access::Identity { .. } => {}
+            },
+            ExprKind::Closure(cl) => self.scan_fn_expr(&cl.body, fn_dec, info),
+            ExprKind::For(f) => {
+                self.scan_fn_expr(&f.iterator, fn_dec, info);
+                self.scan_fn_expr(&f.body, fn_dec, info);
+            }
+            ExprKind::While(w) => {
+                self.scan_fn_expr(&w.header, fn_dec, info);
+                self.scan_fn_expr(&w.body, fn_dec, info);
+            }
+            ExprKind::Loop(l) => self.scan_fn_expr(&l.body, fn_dec, info),
+            ExprKind::Return(r) => {
+                if let Some(v) = &r.value {
+                    self.scan_fn_expr(v, fn_dec, info);
+                }
+            }
+            ExprKind::Raise(r) => self.scan_fn_expr(&r.value, fn_dec, info),
+            ExprKind::Collect(c) => self.scan_fn_expr(&c.value, fn_dec, info),
+            ExprKind::Coalescence(c) => {
+                self.scan_fn_expr(&c.left, fn_dec, info);
+                self.scan_fn_expr(&c.right, fn_dec, info);
+            }
+            ExprKind::Range(r) => {
+                self.scan_fn_expr(&r.start, fn_dec, info);
+                self.scan_fn_expr(&r.end, fn_dec, info);
+            }
+            ExprKind::In(i) => {
+                self.scan_fn_expr(&i.left, fn_dec, info);
+                self.scan_fn_expr(&i.right, fn_dec, info);
+            }
+            ExprKind::Is(i) => self.scan_fn_expr(&i.left, fn_dec, info),
+            ExprKind::FString(fs) => {
+                for p in &fs.parts {
+                    if let parse::FStringPart::Expr(e) = p {
+                        self.scan_fn_expr(e, fn_dec, info);
+                    }
+                }
+            }
+            ExprKind::Literal(lit) => match lit {
+                Literal::Array(es) | Literal::Tuple(es) => {
+                    for e in es {
+                        self.scan_fn_expr(e, fn_dec, info);
+                    }
+                }
+                Literal::Record(fs) => {
+                    for (_, e) in fs {
+                        self.scan_fn_expr(e, fn_dec, info);
+                    }
+                }
+                Literal::Struct(sl) => {
+                    for (_, e) in &sl.fields {
+                        self.scan_fn_expr(e, fn_dec, info);
+                    }
+                    if let Some(base) = &sl.base {
+                        self.scan_fn_expr(base, fn_dec, info);
+                    }
+                }
+                _ => {}
+            },
+            ExprKind::Ident(_)
+            | ExprKind::Atom(_)
+            | ExprKind::Break(_)
+            | ExprKind::Continue(_)
+            | ExprKind::Poison(_) => {}
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "rel_repair_702_tests.rs"]
 mod rel_repair_702_tests;
+
+#[cfg(test)]
+#[path = "rel_repair_725_tests.rs"]
+mod rel_repair_725_tests;

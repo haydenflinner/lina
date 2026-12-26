@@ -102,6 +102,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
     };
 
     pass.index_asts(asts);
+    pass.sql_tables.index_asts(asts, pass.solver);
     for ast in asts {
         pass.check_ast(ast)?;
     }
@@ -938,14 +939,14 @@ impl<'a> DependPass<'a> {
         match stmt.kind() {
             StmtKind::Let(let_stmt) => {
                 let val = self.check_expr(&let_stmt.right)?;
+                if let Some(else_br) = &let_stmt.else_branch {
+                    self.check_let_else_branch(else_br)?;
+                }
                 if let Some(tracked) = val {
                     self.bind_pat(&let_stmt.left, tracked);
                 }
                 self.sql_tables
                     .bind_pat(&let_stmt.left, &let_stmt.right, self.solver);
-                if let Some(else_br) = &let_stmt.else_branch {
-                    self.check_expr(else_br)?;
-                }
             }
             StmtKind::Assignment(assign) => {
                 let _ = self.check_expr(&assign.left)?;
@@ -2794,8 +2795,23 @@ impl<'a> DependPass<'a> {
 
     // ── Relational query elaboration (Polars & SQLite) ─────────────────────────
 
+    #[inline(never)]
+    fn check_let_else_branch(&mut self, else_br: &Expr) -> Result<()> {
+        let cp = self.ctx.checkpoint();
+        let saved_decs = self.decs.clone();
+        let saved_sql = self.sql_tables.clone();
+        let mut_start = self.mutated_decs.len();
+        let res = self.check_expr(else_br);
+        self.ctx.rollback(cp);
+        self.decs = saved_decs;
+        self.sql_tables.restore_diverging_branch(saved_sql);
+        self.mutated_decs.truncate(mut_start);
+        res?;
+        Ok(())
+    }
+
     fn check_sqlite_method(&mut self, recv: &Expr, call: &Call, method: &str) -> Result<Option<Tracked>> {
-        if !matches!(method, "exec" | "exec_batch") {
+        if !rel::is_sqlite_sql_method(method) {
             return Ok(None);
         }
         let sql = self.eval_static_str(call.arguments.first().map(|a| &a.value));
