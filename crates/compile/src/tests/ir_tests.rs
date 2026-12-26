@@ -303,3 +303,92 @@ fn const_fold_float_ops() {
     folds_to("1.5 == 1.5", Bool(true));
     folds_to("1.5 != 2.5", Bool(true));
 }
+
+#[test]
+fn const_struct_with_default_fields_lowers_without_ice() {
+    let ops = compile_ops("struct S { x: int = 1 }\nconst S0 = S {};\nlet s = S0;\nlet v = S0.x;");
+    assert!(
+        ops.iter().any(|op| matches!(op, Op::NewInstance { .. })),
+        "whole defaulted const struct should allocate an instance:\n{ops:#?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            Op::LoadConst {
+                constant: crate::Constant::Int(1),
+                ..
+            }
+        )),
+        "default field value 1 should be lowered into the const struct:\n{ops:#?}"
+    );
+
+    // Direct field read on a defaulted const struct folds without building the struct.
+    let read_ops = compile_ops("struct S { x: int = 1, y: int = 2 }\nconst S0 = S {};\nlet v = S0.x;");
+    let allocs = |ops: &[Op]| {
+        ops.iter()
+            .filter(|op| matches!(op, Op::NewInstance { .. } | Op::NewArray { .. }))
+            .count()
+    };
+    let prelude = allocs(&compile_ops("let v = 0;"));
+    assert_eq!(
+        allocs(&read_ops),
+        prelude,
+        "`S0.x` on a defaulted const struct should not build the struct:\n{read_ops:#?}"
+    );
+
+    // Column read on a const list of defaulted structs also builds nothing.
+    let col_ops = compile_ops(
+        "struct S { x: int = 1, y: int = 2 }\nconst XS = [S {}, S { x = 5 }];\nlet n = 0;\nfor i in 2 { n = n + XS[i].x; }",
+    );
+    assert_eq!(
+        allocs(&col_ops),
+        prelude,
+        "`XS[i].x` on defaulted const structs should fold to a constant column:\n{col_ops:#?}"
+    );
+
+    // Grouping, nested defaults, updates, enum defaults, fn-returned defaults,
+    // destructuring, impl/local consts, and pure computed defaults all lower cleanly.
+    for src in [
+        "struct S { x: int = 1 }\nconst S0 = (S {});\nlet s = S0;",
+        "struct S { x: int = 1, y: int = 2 }\nconst S0 = S {};\nconst S1 = S { y = 9, ..S0 };\nlet s = S1;",
+        "struct Inner { a: int = 7 }\nstruct Outer { i: Inner = Inner {}, b: int = 2 }\nconst O0 = Outer {};\nlet o = O0;",
+        "struct S { x: int = 1 }\nconst (A, B) = (S {}, 2);\nlet a = A;",
+        "struct S { x: int = 1 }\nfn mk() -> S { S {} }\nconst S0 = mk();\nlet s = S0;",
+        "struct S { x: int = 1 }\nimpl S { const ZERO: S = S {}; }\nlet s = S::ZERO;",
+        "struct S { x: int = 1 }\nfn f() -> int { const L = S {}; L.x }\nlet v = f();",
+        "enum E { V { a: int, b: int = 9 }, W { x: int = 4 } }\nconst E0 = E::W {};\nconst E1 = E::V { a = 1 };\nconst E2 = E::V(1);\nlet xs = [E0, E1, E2];",
+        "fn sum3() -> int { let n = 0; for i in 0..4 { n += i; } n }\nstruct S { x: int = sum3() }\nconst S0 = S {};\nlet s = S0;",
+    ] {
+        let lowered = compile_ops(src);
+        assert!(
+            !lowered.is_empty(),
+            "expected `{src}` to lower cleanly to bytecode"
+        );
+    }
+
+    // Whole-number literal default in a `float` struct field (`int_as_float`)
+    // must lower as `Constant::Float`, never a raw `Constant::Int`.
+    let float_ops = compile_ops(
+        "struct W { f: float = 4 }\nconst W0 = W {};\nlet a = W0.f;\nlet w = W0;",
+    );
+    assert!(
+        float_ops.iter().any(|op| matches!(
+            op,
+            Op::LoadConst {
+                constant: crate::Constant::Float(v),
+                ..
+            } if *v == 4.0
+        )),
+        "int-literal default in float field must lower as Float(4.0):\n{float_ops:#?}"
+    );
+    assert!(
+        !float_ops.iter().any(|op| matches!(
+            op,
+            Op::LoadConst {
+                constant: crate::Constant::Int(4),
+                ..
+            }
+        )),
+        "int-literal default in float field must not leak Int(4):\n{float_ops:#?}"
+    );
+}

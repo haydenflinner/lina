@@ -237,4 +237,17 @@ fn inference_effect_rejected_by_pure_needs_and_const() {
     let dc = report_to_agent_diagnostic(&errs_c[0]);
     assert_eq!(dc.code, "E0306");
     assert_eq!(dc.spec_ref.as_deref(), Some("lina.fx.inference"));
+
+    // A struct default that calls an effectful function must also be rejected
+    // when materialized by `const S0 = S {}` through solver rewrites.
+    let (_s_d, errs_d) = solve_with_inference_native(
+        "fn ask(q: str) -> str { infer_mock(q) }\nstruct S { msg: str = ask(\"hi\") }\nconst S0 = S {};",
+    );
+    assert!(
+        !errs_d.is_empty(),
+        "expected ImpureConst for effectful struct field default in const"
+    );
+    let dd = report_to_agent_diagnostic(&errs_d[0]);
+    assert_eq!(dd.code, "E0306");
+    assert_eq!(dd.spec_ref.as_deref(), Some("lina.fx.inference"));
 }
