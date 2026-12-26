@@ -465,8 +465,9 @@ fn for_collect_transcendentals_helpers_blocks_seqlen_and_coercions() {
     let src = "\
 struct Item { tag: str }
 fn keep_in(x: int, lo: int, hi: int) -> int { if x < lo { lo } else if x > hi { hi } else { x } }
+fn clamp_all() -> [int] { for x in -5..15 collect keep_in(x, 0, 10) }
 let items = [Item { tag = \"a\" }, Item { tag = \"b\" }, Item { tag = \"c\" }]
-let clamped = for x in -5..15 collect keep_in(x, 0, 10)
+let clamped = clamp_all()
 let trig = for i in 0..4 collect (i.to_float() * 0.5).sin() + (i.to_float() * 0.5).cos()
 let pwr = for k in 0..4 collect if k == 0 { 0.0 } else { k.to_float().pow(2.0) + k.to_float().ln() }
 let iabs = for i in -3..=3 collect i.abs()
@@ -1144,4 +1145,84 @@ let bad = for rc in coords collect rc[2]
     let err = vm.run().unwrap_err().to_string().to_lowercase();
     assert!(!err.contains("bulk indexed array"), "unexpected bulk error: {err}");
     assert!(err.contains("bounds"), "expected bounds error, got: {err}");
+}
+
+#[test]
+fn debug_compile_bypasses_bulk_eval_and_top_level_helper_preserves_frame() {
+    // Top-level `for ... collect` calling a user helper stays scalar so entry-body
+    // calls preserve real callee frames (`opt.rs::inline_small_calls` skips `BodyId::ZERO`),
+    // while the same comprehension inside a function body still lowers to `Inst::BulkEval`.
+    let top_helper = "\
+fn bump(x: int) -> int { x + 1 }
+let ys = for j in 0..10 collect bump(j)
+";
+    assert_eq!(
+        count_bulk_eval(top_helper),
+        0,
+        "top-level for..collect calling a user helper must keep real callee frames"
+    );
+
+    let fn_helper = "\
+fn bump(x: int) -> int { x + 1 }
+fn run() -> [int] { for j in 0..1000 collect bump(j) }
+let ys = run()
+let total = ys.sum()
+";
+    assert!(
+        count_bulk_eval(fn_helper) >= 1,
+        "non-entry for..collect calling a user helper must still lower to Inst::BulkEval"
+    );
+    let (mut vm, ops) = run_with_ops(fn_helper);
+    assert_eq!(vm.resolve_name("total").unwrap().to_string(), "500500");
+    assert!(
+        ops < 200,
+        "expected O(1) VM ops for non-entry helper for..collect at N=1000, got {ops}"
+    );
+
+    // `Vm::compile_debug` bypasses BulkEval across lifted calls and `for ... collect`,
+    // keeping loop variables and helper frames visible to `debug_step_events`.
+    let dbg_src = "\
+fn add1(x: int) -> int { x + 1 }
+let a = for k in [5, 6] collect k + 1
+let b = add1([10, 20])
+";
+    assert!(
+        count_bulk_eval(dbg_src) >= 2,
+        "normal compile must still emit BulkEval for both a and b"
+    );
+    let mut dbg_vm = Vm::compile_debug(dbg_src, |api| library::std(api)).expect("debug compile");
+    let mut saw_k = Vec::new();
+    let mut saw_add1_calls = 0usize;
+    loop {
+        let (done, events) = dbg_vm.debug_step_events().expect("debug step");
+        for e in events {
+            match e {
+                vm::DebugEvent::LocalChanged {
+                    base: 0,
+                    name,
+                    value,
+                    ..
+                } if name == "k" => {
+                    saw_k.push(value.to_string());
+                }
+                vm::DebugEvent::Called {
+                    function_name: Some(name),
+                    ..
+                } if name == "add1" => {
+                    saw_add1_calls += 1;
+                }
+                _ => {}
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    assert_eq!(saw_k, vec!["5", "6"]);
+    assert_eq!(
+        saw_add1_calls, 2,
+        "compile_debug must step into lifted add1 for each element"
+    );
+    assert_eq!(dbg_vm.resolve_name("a").unwrap().to_string(), "[6, 7]");
+    assert_eq!(dbg_vm.resolve_name("b").unwrap().to_string(), "[11, 21]");
 }

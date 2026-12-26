@@ -100,6 +100,11 @@ pub struct Ir {
     pub machines: Vec<crate::MachineSpec>,
     /// Compiled `@refines` / `law refines` obligations for differential checks.
     pub refines: Vec<crate::CompiledRefinesSpec>,
+    /// Compiling for a step debugger (`Vm::compile_debug` /
+    /// `Vm::compile_files_opts(..., true)`): bypasses opaque `Inst::BulkEval`
+    /// lowering so loop variables, block locals, and callee frames remain
+    /// visible in exact source stepping order.
+    pub debug: bool,
 }
 
 impl Ir {
@@ -150,6 +155,7 @@ impl Ir {
             bulk_fns: HashMap::new(),
             machines: Vec::new(),
             refines: Vec::new(),
+            debug: false,
         }
     }
 

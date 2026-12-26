@@ -5942,11 +5942,11 @@ impl Vm {
         Self::compile_files_opts(files, install_lib, allowed, false)
     }
 
-    /// [`Self::compile`] for a VM a step debugger will read: the optimizer
-    /// keeps shadow copies of every struct local it dissolves, so
-    /// [`Vm::frames`] and kin still show them (`compile::Shadow`). The
-    /// copies cost the interpreter, so a program that only runs is
-    /// compiled without.
+    /// [`Self::compile`] for a VM a step debugger will read: keeps shadow
+    /// copies of every struct local the optimizer dissolves (`compile::Shadow`),
+    /// keeps named construct locals visible in the entry frame, and bypasses
+    /// opaque `BulkEval` lowering so loop variables and call frames step in
+    /// exact source order. A program that only runs is compiled without.
     pub fn compile_debug<F>(source: &str, install_lib: F) -> std::result::Result<Self, ExecuteError>
     where
         F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
@@ -6251,6 +6251,7 @@ impl Vm {
             resolutions,
             library.intrinsics().iter().map(|(a, b)| (*a, *b)).collect(),
         );
+        ir.debug = debug;
         ir.structured_output = output.map(|native| {
             (
                 native,
@@ -6290,7 +6291,7 @@ impl Vm {
         let program = compile::Compiler::new()
             .with_frame_natives(frame_natives)
             .with_mutating_natives(mutating_natives)
-            .with_checkpoint_cache(true)
+            .with_checkpoint_cache(!debug)
             .with_shadows(debug)
             .with_ir_out(ir_out)
             .compile(&mut ir);

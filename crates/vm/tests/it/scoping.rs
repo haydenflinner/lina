@@ -259,3 +259,263 @@ fn a_paused_top_level_loop_resumes_in_place_after_an_edit() {
     assert_eq!(new.resolve_name("total"), Some(Int(15)));
     assert_eq!(new.resolve_name("added"), Some(Int(7)));
 }
+
+// r[verify lina.inspect.scoped-debug]
+// Debug-compiled `for ... collect` loops (array, range, inclusive range, block
+// body, list comprehension, and inside a function) bypass opaque `BulkEval` so
+// loop and block locals appear in exact iteration order before the collected
+// binding updates, while `$`-prefixed compiler locals stay hidden.
+#[test]
+fn compile_debug_preserves_for_collect_visibility_and_event_order() {
+    let mut vm = Vm::compile_debug(
+        "let a = for k in [5, 6] collect k + 1;
+         let b = for i in 0..3 { let t = i * 2; collect t + 1; };
+         let c = for r in 1..=2 collect r * 10;
+         let d = [m + 100 for m in [1, 2]];",
+        |_| {},
+    )
+    .expect("compiled");
+
+    let mut events = Vec::new();
+    loop {
+        let (done, step_events) = vm.debug_step_events().expect("step should not fault");
+        for e in step_events {
+            if let DebugEvent::LocalChanged { name, value, .. } = e {
+                assert!(
+                    !name.starts_with('$'),
+                    "compiler-made local leaked into debug events: {name}"
+                );
+                events.push((name, value));
+            }
+        }
+        if done {
+            break;
+        }
+    }
+
+    let pos_of = |needle: (&str, vm::Captured)| {
+        events
+            .iter()
+            .position(|e| e.0 == needle.0 && e.1 == needle.1)
+            .unwrap_or_else(|| panic!("missing event {:?} in {:?}", needle, events))
+    };
+
+    // `k` steps 5 -> 6 before `a` binds to [6, 7].
+    let k5 = pos_of(("k", Int(5)));
+    let k6 = pos_of(("k", Int(6)));
+    let a_done = pos_of(("a", array!(Int(6), Int(7))));
+    assert!(k5 < k6 && k6 < a_done, "bad order for a: {events:?}");
+
+    // Block-body collect steps i -> t -> i -> t -> i -> t before `b` binds.
+    let i0 = pos_of(("i", Int(0)));
+    let t0 = pos_of(("t", Int(0)));
+    let i1 = pos_of(("i", Int(1)));
+    let t2 = pos_of(("t", Int(2)));
+    let i2 = pos_of(("i", Int(2)));
+    let t4 = pos_of(("t", Int(4)));
+    let b_done = pos_of(("b", array!(Int(1), Int(3), Int(5))));
+    assert!(
+        i0 < t0 && t0 < i1 && i1 < t2 && t2 < i2 && i2 < t4 && t4 < b_done,
+        "bad order for b: {events:?}"
+    );
+
+    // Inclusive range steps r = 1 -> 2 before `c` binds.
+    let r1 = pos_of(("r", Int(1)));
+    let r2 = pos_of(("r", Int(2)));
+    let c_done = pos_of(("c", array!(Int(10), Int(20))));
+    assert!(r1 < r2 && r2 < c_done, "bad order for c: {events:?}");
+
+    // List comprehension steps m = 1 -> 2 before `d` binds.
+    let m1 = pos_of(("m", Int(1)));
+    let m2 = pos_of(("m", Int(2)));
+    let d_done = pos_of(("d", array!(Int(101), Int(102))));
+    assert!(m1 < m2 && m2 < d_done, "bad order for d: {events:?}");
+}
+
+// r[verify lina.inspect.scoped]
+// A top-level `for ... collect` calling a user helper keeps real callee frames
+// and call/return event order in `Vm::compile`, and if a top-level `let` shares
+// the loop variable's name, the callee sees the top-level `let`, never the
+// loop's iteration variable.
+#[test]
+fn top_level_collect_helper_preserves_callee_event_order_and_shadowing() {
+    let mut vm = Vm::compile(
+        "fn bump(x: int) -> int { x + 1 }
+         let j = 99;
+         let ys = for j in 2 collect bump(j);",
+        |_| {},
+    )
+    .expect("compiled");
+
+    let mut trace = Vec::new();
+    let mut saw_x = Vec::new();
+    loop {
+        let (done, events) = vm.debug_step_events().expect("step should not fault");
+        for e in events {
+            match e {
+                DebugEvent::Called {
+                    function_name: Some(name),
+                    ..
+                } if name == "bump" => trace.push("call:bump".to_string()),
+                DebugEvent::Returned { base } if base > 0 => trace.push("ret:bump".to_string()),
+                DebugEvent::LocalChanged {
+                    base, name, value, ..
+                } => {
+                    assert!(
+                        !name.starts_with('$'),
+                        "compiler-made local leaked: {name}"
+                    );
+                    if base > 0 && name == "x" {
+                        saw_x.push(value.clone());
+                        trace.push(format!("x={value}"));
+                    }
+                    if base == 0 && name == "ys" && value == array!(Int(1), Int(2)) {
+                        trace.push("ys=[1,2]".to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let frames = vm.frames();
+        if frames.len() > 1 {
+            let top = frames.last().unwrap();
+            let j_val = top
+                .locals
+                .iter()
+                .find(|(n, _)| n == "j")
+                .map(|(_, v)| v.clone());
+            assert_eq!(
+                j_val,
+                Some(Int(99)),
+                "callee must see top-level j=99, not loop var: {:?}",
+                top.locals
+            );
+        }
+        if done {
+            break;
+        }
+    }
+
+    assert_eq!(saw_x, vec![Int(0), Int(1)]);
+    assert_eq!(
+        trace,
+        vec![
+            "call:bump",
+            "x=0",
+            "ret:bump",
+            "call:bump",
+            "x=1",
+            "ret:bump",
+            "ys=[1,2]",
+        ]
+    );
+    assert_eq!(vm.resolve_name("j"), Some(Int(99)));
+    assert_eq!(vm.resolve_name("ys"), Some(array!(Int(1), Int(2))));
+    assert_eq!(entry_names(&mut vm), ["j", "ys"]);
+}
+
+// Alternating normal (`debug = false`) and step-debugger (`debug = true`)
+// compiles — including `compile_files_kept` + `from_kept` — must stay isolated
+// across inline checkpoints and body caches.
+#[test]
+fn debug_and_optimized_compiles_stay_isolated_and_match_faults() {
+    let src = "fn bump(x: int) -> int { x + 1 }
+               fn run() -> [int] { for j in 0..3 collect bump(j) }
+               let xs = for k in [5, 6] collect k + 1;
+               let ys = run();";
+
+    // 1. Optimized kept compile: runs cleanly, hides `k` and `j`.
+    let (mut opt1, kept_opt) =
+        Vm::compile_files_kept(&[("<compile>", src)], |_| {}, None, false).expect("opt compile");
+    opt1.run().expect("opt run");
+    assert_eq!(opt1.resolve_name("xs"), Some(array!(Int(6), Int(7))));
+    assert_eq!(
+        opt1.resolve_name("ys"),
+        Some(array!(Int(1), Int(2), Int(3)))
+    );
+    assert_unbound(&mut opt1, &["k", "j", "$fidx"]);
+
+    // 2. Debug kept compile on the exact same source: sees `k` and `j` while stepping.
+    let (_dbg1, kept_dbg) =
+        Vm::compile_files_kept(&[("<compile>", src)], |_| {}, None, true).expect("dbg compile");
+    let mut dbg_vm = Vm::from_kept(&kept_dbg, |_| {}).expect("from_kept dbg");
+    let mut saw_k = Vec::new();
+    let mut saw_j = Vec::new();
+    loop {
+        let (done, events) = dbg_vm.debug_step_events().expect("step should not fault");
+        for e in events {
+            if let DebugEvent::LocalChanged {
+                base, name, value, ..
+            } = e
+            {
+                assert!(!name.starts_with('$'), "compiler local leaked: {name}");
+                if base == 0 && name == "k" {
+                    saw_k.push(value);
+                } else if base > 0 && name == "j" {
+                    saw_j.push(value);
+                }
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    assert_eq!(saw_k, vec![Int(5), Int(6)]);
+    assert_eq!(saw_j, vec![Null, Int(0), Int(1), Int(2), Int(3)]);
+    assert_eq!(dbg_vm.resolve_name("xs"), Some(array!(Int(6), Int(7))));
+    assert_eq!(
+        dbg_vm.resolve_name("ys"),
+        Some(array!(Int(1), Int(2), Int(3)))
+    );
+
+    // 3. Another optimized VM from `kept_opt` still works cleanly with scoped locals hidden.
+    let mut opt2 = Vm::from_kept(&kept_opt, |_| {}).expect("from_kept opt");
+    opt2.run().expect("opt2 run");
+    assert_unbound(&mut opt2, &["k", "j", "$fidx"]);
+
+    // 4. Fault parity between optimized (`BulkEval`) and `compile_debug` (scalar).
+    for (fault_src, budget, needle) in [
+        (
+            "let v = for i in 5..=9223372036854775807 collect i;",
+            Some(1 << 20),
+            "overflow",
+        ),
+        (
+            "let v = for i in 0..1048576 collect (10 ÷ i);",
+            Some(1 << 20),
+            "zero",
+        ),
+        (
+            "let xs = [1, 2]; let v = for i in 0..1048576 collect xs[i];",
+            Some(1 << 20),
+            "bounds",
+        ),
+        (
+            "let v = for i in 62..65 collect 1 << i;",
+            None,
+            "shift",
+        ),
+        (
+            "let v = for i in 0..1048576 collect i;",
+            Some(1 << 20),
+            "memory",
+        ),
+    ] {
+        for debug in [false, true] {
+            let mut vm = Vm::compile_files_opts(&[("<compile>", fault_src)], |_| {}, None, debug)
+                .expect("compiled");
+            if let Some(b) = budget {
+                vm.set_mem_budget(b);
+            }
+            let err = vm
+                .run()
+                .expect_err(&format!("expected `{needle}` (debug={debug}) for `{fault_src}`"))
+                .to_string()
+                .to_lowercase();
+            assert!(
+                err.contains(needle) || (needle == "memory" && (err.contains("mb") || err.contains("bigger than"))),
+                "debug={debug} expected `{needle}` for `{fault_src}`, got: {err}"
+            );
+        }
+    }
+}

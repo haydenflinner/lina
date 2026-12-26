@@ -237,6 +237,9 @@ pub(crate) struct BulkScalarFn {
 /// Pre-scan all eligible pure scalar functions in `stmts` before lowering bodies so
 /// forward-declared functions can be bulk-lowered regardless of declaration order.
 pub(crate) fn collect<S: Borrow<Stmt>>(ir: &mut Ir, stmts: &[S]) {
+    if ir.debug {
+        return;
+    }
     for stmt in stmts {
         collect_stmt(ir, stmt.borrow());
     }
@@ -429,6 +432,11 @@ struct BulkBuilder<'a> {
     next_reg: u16,
     has_branch: bool,
     allow_outer_scalars: bool,
+    /// Whether direct user scalar helper calls (`foo(x)`) may be inlined into the
+    /// bulk kernel. Off for `for ... collect` inside `BodyId::ZERO`, matching
+    /// `codegen::opt::inline_small_calls` so top-level calls preserve real callee
+    /// frames for live inspection and step debugging.
+    allow_user_calls: bool,
     outer_scalars: HashMap<DecId, (u16, BulkType)>,
     outer_arrays: HashMap<DecId, (u16, BulkType)>,
     outer_ref_lens: HashMap<DecId, u16>,
@@ -441,7 +449,7 @@ struct BulkBuilder<'a> {
 }
 
 impl<'a> BulkBuilder<'a> {
-    fn new(ir: &'a Ir, allow_outer_scalars: bool) -> Self {
+    fn new(ir: &'a Ir, allow_outer_scalars: bool, allow_user_calls: bool) -> Self {
         Self {
             ir,
             inputs: Vec::new(),
@@ -450,6 +458,7 @@ impl<'a> BulkBuilder<'a> {
             next_reg: 0,
             has_branch: false,
             allow_outer_scalars,
+            allow_user_calls,
             outer_scalars: HashMap::new(),
             outer_arrays: HashMap::new(),
             outer_ref_lens: HashMap::new(),
@@ -1255,6 +1264,9 @@ impl<'a> BulkBuilder<'a> {
         }
 
         // Pure scalar helper function call (direct Ident or module::fn path).
+        if !self.allow_user_calls {
+            return None;
+        }
         if !matches!(
             call.left.kind(),
             ExprKind::Ident(_) | ExprKind::Access(Access::DoubleColon { .. })
@@ -1483,12 +1495,15 @@ pub(crate) fn try_lower_bulk_map(
     consumer_cb: &Expr,
     reuse: bool,
 ) -> Option<InstId> {
+    if ir.debug {
+        return None;
+    }
     let src_ty = elem_bulk_type(ir, src_expr)?;
     if !src_ty.is_numeric() {
         return None;
     }
     let built = {
-        let mut b = BulkBuilder::new(ir, true);
+        let mut b = BulkBuilder::new(ir, true, true);
         let inp = b.add_input(BulkInputKind::Array(src_ty), std::slice::from_ref(src_expr))?;
         let mut cur = (b.emit_load_input(inp)?, src_ty);
         for cb in stage_cbs {
@@ -1514,6 +1529,9 @@ pub(crate) fn try_lower_bulk_broadcast(
     arg_b: &Expr,
     arg_f: &Expr,
 ) -> Option<InstId> {
+    if ir.debug {
+        return None;
+    }
     let out_ty = match ir.resolutions.node_ty(&call_id)? {
         Ty::Array(inner, _) => BulkType::from_ty(inner)?,
         _ => return None,
@@ -1593,7 +1611,7 @@ pub(crate) fn try_lower_bulk_broadcast(
     };
 
     let built = {
-        let mut b = BulkBuilder::new(ir, true);
+        let mut b = BulkBuilder::new(ir, true, true);
         let ia = b.add_input(kind_a, std::slice::from_ref(expr_a))?;
         let ib = b.add_input(kind_b, std::slice::from_ref(expr_b))?;
         let ra = b.emit_load_input(ia)?;
@@ -1733,6 +1751,9 @@ pub(crate) fn try_lower_bulk_axis(
     size_expr: &Expr,
     closure_expr: &Expr,
 ) -> Option<InstId> {
+    if ir.debug {
+        return None;
+    }
     let out_ty = match ir.resolutions.node_ty(&call_id)? {
         Ty::Array(inner, _) => BulkType::from_ty(inner)?,
         _ => return None,
@@ -1749,7 +1770,7 @@ pub(crate) fn try_lower_bulk_axis(
     let lane_param = ir.try_node_dec(cl.parameters[0].left.id())?;
 
     let built = {
-        let mut b = BulkBuilder::new(ir, true);
+        let mut b = BulkBuilder::new(ir, true, true);
         let mut arrays = HashMap::new();
         let mut gathers = HashMap::new();
         collect_axis_size(ir, size_expr, &mut b, &mut arrays, &mut gathers)?;
@@ -1863,6 +1884,9 @@ pub(crate) fn try_lower_bulk_for_collect(
     for_id: NodeId,
     for_expr: &For,
 ) -> Option<InstId> {
+    if ir.debug {
+        return None;
+    }
     let out_ty = match ir.resolutions.node_ty(&for_id)? {
         Ty::Array(inner, _) => BulkType::from_ty(inner)?,
         _ => return None,
@@ -1888,7 +1912,11 @@ pub(crate) fn try_lower_bulk_for_collect(
     }
 
     let built = {
-        let mut b = BulkBuilder::new(ir, true);
+        // Keep direct user calls inside top-level `for ... collect` un-inlined, matching
+        // `codegen::opt::inline_small_calls` (`caller == BodyId::ZERO`), so live inspection
+        // and step debugging still observe callee frames while non-entry bodies get full
+        // helper inlining into `BulkEval`.
+        let mut b = BulkBuilder::new(ir, true, ir.current_body != super::BodyId::ZERO);
         if let Some(dec) = binding_dec {
             b.scoped_decs.insert(dec);
         }
