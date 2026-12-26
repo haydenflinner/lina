@@ -169,6 +169,7 @@ pub(crate) fn check_rel_query(plan: &RelQueryPlan) -> Result<RelOutputInfo, Stri
         return Err("grouped relational query must declare at least one aggregate metric".to_string());
     }
     if let Evidence::Static(table) = &plan.table_name
+        && table != "<frame>"
         && !is_valid_rel_ident(table)
     {
         return Err(format!("invalid query table identifier `{table}`"));

@@ -1,0 +1,14 @@
+// `AscDesc::Desc.sort(t, 0)` is `t.sort(0, true)` with its direction
+// named by the opp — the same convention `AscDesc::Asc.rank` sets for arrays.
+use std::tensor::Tensor;
+
+impl AscDesc {
+    /// `t` sorted along `dim` in this order.
+    fn sort(self, t: Tensor, dim: int) -> Tensor {
+        t.sort(dim, self == AscDesc::Desc)!
+    }
+    /// The flat per-slice sort indices along `dim` in this order.
+    fn argsort(self, t: Tensor, dim: int) -> [int] {
+        t.argsort(dim, self == AscDesc::Desc)!
+    }
+}

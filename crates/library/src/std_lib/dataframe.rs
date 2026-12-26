@@ -23,20 +23,8 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     // `arrange`'s `[bool]` direction flags get an `AscDesc` spelling —
     // shipped as library source so `DataFrame` (registered above) resolves.
     // r[impl lina.std.order-arrange]
-    api.library.add_source(
-        "<std::df::opp>",
-        r#"// `AscDesc::Desc.arrange(df, ["elapsed", "name"])` sorts every key in
-// this order — the `[bool]` form stays for mixed directions.
-use std::polars::DataFrame;
-
-impl AscDesc {
-    /// `df` sorted by `by`, every key in this order.
-    fn arrange(self, df: DataFrame, by: [str]) -> DataFrame {
-        df.arrange(by, [self == AscDesc::Desc])!
-    }
-}
-"#,
-    );
+    api.library
+        .add_source("<std::df::opp>", include_str!("../df_opp.lina"));
     // the `table { … }` literal lowers to these (see `Parser::table_literal`); prelude-level so
     // the desugaring needs no `use`
     api.add(__table_new);

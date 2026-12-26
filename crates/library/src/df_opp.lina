@@ -1,0 +1,10 @@
+// `AscDesc::Desc.arrange(df, ["elapsed", "name"])` sorts every key in
+// this order — the `[bool]` form stays for mixed directions.
+use std::polars::DataFrame;
+
+impl AscDesc {
+    /// `df` sorted by `by`, every key in this order.
+    fn arrange(self, df: DataFrame, by: [str]) -> DataFrame {
+        df.arrange(by, [self == AscDesc::Desc])!
+    }
+}

@@ -48,7 +48,16 @@ fn main() {
         sources.push(("<std::sqlite>", manifest_dir.join("src/sqlite.lina")));
     }
     if std::env::var_os("CARGO_FEATURE_DATAFRAME").is_some() {
+        sources.push(("<std::df::opp>", manifest_dir.join("src/df_opp.lina")));
         sources.push(("<std::zset>", manifest_dir.join("src/zset.lina")));
+    }
+    if std::env::var_os("CARGO_FEATURE_SQLITE").is_some()
+        && std::env::var_os("CARGO_FEATURE_DATAFRAME").is_some()
+    {
+        sources.push(("<std::rel>", manifest_dir.join("src/rel.lina")));
+    }
+    if std::env::var_os("CARGO_FEATURE_TENSOR").is_some() {
+        sources.push(("<std::tensor::opp>", manifest_dir.join("src/tensor_opp.lina")));
     }
 
     // Bind build fingerprint to compiler version, target triple, profile,
@@ -70,7 +79,11 @@ fn main() {
     }
     fp_input.extend_from_slice(rustc_ver.trim().as_bytes());
     fp_input.push(b'\n');
-    for feat in ["CARGO_FEATURE_SQLITE", "CARGO_FEATURE_DATAFRAME"] {
+    for feat in [
+        "CARGO_FEATURE_SQLITE",
+        "CARGO_FEATURE_DATAFRAME",
+        "CARGO_FEATURE_TENSOR",
+    ] {
         fp_input.extend_from_slice(feat.as_bytes());
         fp_input.push(b'=');
         fp_input.push(if std::env::var_os(feat).is_some() { b'1' } else { b'0' });

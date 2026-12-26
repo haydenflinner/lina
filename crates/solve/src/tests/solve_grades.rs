@@ -397,13 +397,22 @@ fn higher_order_native_propagates_non_closure_callback_effects() {
     run(
         "fn pure_cb() {} \
          fn impure_cb() { net_get() } \
+         let global_cb = impure_cb; \
          fn calls_pure() { apply_cb(pure_cb) } \
          fn calls_impure() { apply_cb(impure_cb) } \
-         fn calls_opaque(cb: () -> ()) { apply_cb(cb) }",
+         fn calls_opaque(cb: () -> ()) { apply_cb(cb) } \
+         fn calls_opaque_impure() { calls_opaque(impure_cb) } \
+         fn calls_global() { apply_cb(global_cb) }",
     );
     assert_eq!(fn_fx("calls_pure"), Fx::pure());
     assert_eq!(fn_fx("calls_impure"), Fx::NET);
-    assert!(fn_fx("calls_opaque").contains(Fx::UNAUDITED));
+    // Under `lina.fx.fn-value`, a fn parameter's effects are charged where the
+    // fn value is made/named (so `calls_opaque` itself is pure, its caller
+    // `calls_opaque_impure` gets `Fx::NET`, and reading a top-level `let` fn
+    // fails closed to `Fx::UNAUDITED`).
+    assert_eq!(fn_fx("calls_opaque"), Fx::pure());
+    assert_eq!(fn_fx("calls_opaque_impure"), Fx::NET);
+    assert!(fn_fx("calls_global").contains(Fx::UNAUDITED));
 }
 
 #[test]

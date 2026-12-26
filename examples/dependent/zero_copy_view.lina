@@ -83,7 +83,7 @@ check evolved.is_null(0, "venue")! == true
 check evolved.stats()!.copied_bytes == 0
 
 // Dynamic malformed bytes are rejected explicitly by runtime validation.
-fn accepts_bytes(raw: Bytes, s: zc::ZcSchema, lay: str) -> bool! {
+fn accepts_bytes(raw: bytes::Bytes, s: zc::ZcSchema, lay: str) -> bool! {
     let _v = zc::open_bytes(raw, s, lay)?
     true
 }

@@ -424,10 +424,26 @@ pub(crate) struct Origin {
     pub(crate) order: (usize, usize),
 }
 
+/// Shipped standard-library files (distinct from the prelude and user files).
+fn is_shipped_file(file: shared::FileId) -> bool {
+    file >= crate::SHIPPED_FILE_BASE && file != shared::PRELUDE_FILE
+}
+
 /// `None` for a synthetic name, which has no place.
 fn import_origin(at: Location) -> Option<Origin> {
-    (!at.span().is_synthetic()).then(|| Origin {
-        file: at.file_id(),
+    if at.span().is_synthetic() {
+        return None;
+    }
+    let file = at.file_id();
+    if is_shipped_file(file) {
+        return Some(Origin {
+            file,
+            region: String::new(),
+            order: (0, file - crate::SHIPPED_FILE_BASE),
+        });
+    }
+    Some(Origin {
+        file,
         region: regions::of(at),
         order: regions::order(at),
     })
@@ -438,6 +454,16 @@ fn import_origin(at: Location) -> Option<Origin> {
 /// flat splice: the kit's items and imports join the includer), never in
 /// a module loaded before it. r[impl lina.use.local]
 fn import_reaches(from: &Origin, here: &Origin) -> bool {
+    if from.file == shared::PRELUDE_FILE {
+        return true;
+    }
+    if is_shipped_file(from.file) {
+        return is_shipped_file(here.file)
+            && (from.file == here.file || from.order < here.order);
+    }
+    if is_shipped_file(here.file) {
+        return false;
+    }
     (from.file == here.file && from.region == here.region) || from.order < here.order
 }
 

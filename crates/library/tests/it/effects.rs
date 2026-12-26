@@ -37,10 +37,24 @@ fn effects_accumulate_through_user_calls() {
     assert_eq!(r.script_effects["test"], Fx::IO | Fx::RNG);
 }
 
+#[vm::native]
+fn unannotated_probe() -> i64 {
+    1
+}
+
+fn install_with_unannotated(api: &mut vm::api::Api<'_, '_>) {
+    library::std(api);
+    api.add(unannotated_probe);
+}
+
 #[test]
 fn unannotated_native_fails_closed() {
-    // `arr.len` declares no `#[effects]` -- its callers can't be graded
-    let r = solve("let _x = [1].len();");
+    // `unannotated_probe` declares no `#[effects]` -- its callers can't be graded
+    let mut vm = vm::Vm::new();
+    let library = vm.install_library(install_with_unannotated);
+    let loaded = load_files([("test", "let _x = unannotated_probe();")], &library);
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let r = Resolutions::from(loaded.solver);
     assert!(r.script_effects["test"].contains(Fx::UNAUDITED));
 }
 
@@ -100,14 +114,24 @@ fn gate_is_per_file() {
 
 #[test]
 fn unannotated_native_needs_unaudited_grant() {
-    let files = [("main", "let _x = [1].len();")];
+    let files = [("main", "let _x = unannotated_probe();")];
     // `ANY` does not carry the flag: ungraded code is refused even under a
     // maximally permissive *audited* grant -- opting in is explicit.
     assert!(
-        vm::Vm::compile_files_gated(&files, library::std, Some(Fx::ANY & !Fx::UNAUDITED)).is_err()
+        vm::Vm::compile_files_gated(
+            &files,
+            install_with_unannotated,
+            Some(Fx::ANY & !Fx::UNAUDITED)
+        )
+        .is_err()
     );
     assert!(
-        vm::Vm::compile_files_gated(&files, library::std, Some(Fx::ANY | Fx::UNAUDITED)).is_ok()
+        vm::Vm::compile_files_gated(
+            &files,
+            install_with_unannotated,
+            Some(Fx::ANY | Fx::UNAUDITED)
+        )
+        .is_ok()
     );
 }
 

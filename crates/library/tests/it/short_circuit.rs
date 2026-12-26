@@ -151,12 +151,26 @@ unsafe extern "C" fn compiled_generator_must_fall_back(env: *const vm::bc::BodyE
 
 #[test]
 fn generator_program_uses_the_interpreter_with_compiled_bodies_installed() {
-    let mut vm = vm::Vm::compile(
-        "subscript one() -> int { yield 1; } let result = for x in one() { collect x };",
-        library::std,
-    )
-    .unwrap();
-    vm.install_bc(vec![Some(compiled_generator_must_fall_back); 512]);
+    let src = "subscript one() -> int { yield 1; } let result = for x in one() { collect x };";
+    let (program, sources) = vm::Vm::compile_parts(&[("main", src)], library::std).unwrap();
+    let bodies: Vec<Option<vm::bc::BodyFn>> = program
+        .chunks
+        .iter()
+        .map(|(_, chunk)| {
+            if vm::is_generator_chunk(chunk) {
+                Some(compiled_generator_must_fall_back as vm::bc::BodyFn)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        bodies.iter().any(Option::is_some),
+        "expected at least one generator chunk"
+    );
+    let mut vm = vm::Vm::new();
+    vm.load_prebuilt(program, sources, library::std);
+    vm.install_bc(bodies);
     vm.run().unwrap();
     assert_eq!(vm.resolve_name("result").unwrap().to_string(), "[1]");
 }
