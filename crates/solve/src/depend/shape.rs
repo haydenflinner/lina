@@ -4,7 +4,7 @@
 //! algebra + assumed `where`/`if` equality facts). Dynamic shapes never fabricate static proof.
 
 use super::core::{
-    ElabCtx, EvalBudget, Evidence, Neutral, PureBinaryOp, Val, decide_eq, eval_binary, format_val,
+    ElabCtx, EvalBudget, Evidence, Neutral, PureBinaryOp, Val, eval_binary, format_val,
 };
 
 pub(crate) type Shape = Vec<Val>;
@@ -468,8 +468,7 @@ pub(crate) fn infer_reshape(
     check_non_negative_dims(dst, ctx, "reshape")?;
     let p_src = product_of(ctx, src)?;
     let p_dst = product_of(ctx, dst)?;
-    let mut budget = EvalBudget::new(ctx.limits);
-    match decide_eq(&p_src, &p_dst, &ctx.metas, &mut budget) {
+    match ctx.prove_eq(&p_src, &p_dst) {
         Ok(Some(true)) => Ok(Evidence::Static(dst.clone())),
         Ok(Some(false)) => Err(ShapeError::new(
             format!(

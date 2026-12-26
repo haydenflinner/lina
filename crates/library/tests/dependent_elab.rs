@@ -64,6 +64,127 @@ fn example_1_symbolic_shapes_runs_and_checks_compile_fail() {
          cat([a, b], 0)!",
         "incompatible shapes in `cat`",
     );
+
+    // Transitive `where` and guarded chains (forward, reverse, nested) compile and execute.
+    run_checks(
+        r#"
+        use std::tensor::*;
+
+        fn where_chain(m: int, a: int, b: int, c: int, d: int, n: int) -> Tensor!
+            where a == b, b == c, c == d
+        {
+            let x = zeros([m, a])?;
+            let w = zeros([d, n])?;
+            x.matmul(w)?
+        }
+
+        fn reverse_guarded(m: int, a: int, b: int, c: int, d: int, n: int) -> Tensor! {
+            if c == d && b == c && a == b {
+                let x = zeros([m, d])?;
+                let w = zeros([a, n])?;
+                x.matmul(w)?
+            } else {
+                raise "mismatch"
+            }
+        }
+
+        fn nested_guarded(m: int, a: int, b: int, c: int, n: int) -> Tensor! {
+            if a == b {
+                if b == c {
+                    return zeros([m, a])?.matmul(zeros([c, n])?)?
+                }
+                zeros([m, a])?.matmul(zeros([b, n])?)?
+            } else {
+                raise "mismatch"
+            }
+        }
+
+        // Mutable invalidation stays honest dynamic and still executes validly at runtime.
+        fn mutated_stays_dynamic(flag: bool, m: int, k: int, p: int, q: int, n: int) -> Tensor!
+            where k == p, p == q
+        {
+            let x = k;
+            if flag {
+                x = p;
+            }
+            zeros([m, x])?.matmul(zeros([q, n])?)?
+        }
+
+        let r1 = where_chain(2, 3, 3, 3, 3, 4)!;
+        check r1.shape() == [2, 4]
+        let r2 = reverse_guarded(2, 3, 3, 3, 3, 5)!;
+        check r2.shape() == [2, 5]
+        let r3 = nested_guarded(2, 3, 3, 3, 6)!;
+        check r3.shape() == [2, 6]
+        let r4 = mutated_stays_dynamic(true, 2, 3, 3, 3, 4)!;
+        check r4.shape() == [2, 4]
+        "#,
+    );
+
+    // Nested guard assumption must roll back on scope exit and must not leak to `else`.
+    assert_compile_fail(
+        "use std::tensor::*;
+         fn leak(m: int, a: int, b: int, c: int, n: int) -> Tensor! {
+             if a == b && b == c {
+                 zeros([m, a])?.matmul(zeros([c, n])?)?
+             } else {
+                 zeros([m, a])?.matmul(zeros([c, n])?)?
+             }
+         }",
+        "cannot prove equal dimensions in `matmul`",
+    );
+
+    assert_compile_fail(
+        "use std::tensor::*;
+         fn leak_nested_exit(m: int, a: int, b: int, c: int, n: int) -> Tensor! {
+             if a == b {
+                 if b == c {
+                     let _ = zeros([m, a])?.matmul(zeros([c, n])?)?;
+                 }
+                 zeros([m, a])?.matmul(zeros([c, n])?)?
+             } else {
+                 raise \"mismatch\"
+             }
+         }",
+        "cannot prove equal dimensions in `matmul`",
+    );
+
+    // Shadowing inside a function must not inherit outer transitive `where` facts.
+    assert_compile_fail(
+        "use std::tensor::*;
+         fn shadowed(m: int, k: int, p: int, q: int, n: int) -> Tensor!
+             where k == p, p == q
+         {
+             let a = zeros([m, k])?;
+             let k = n;
+             let b = zeros([k, n])?;
+             a.matmul(b)?
+         }",
+        "cannot prove equal dimensions in `matmul`",
+    );
+
+    // Contradictory guard (direct & transitive) must not be promoted into a static proof.
+    assert_compile_fail(
+        "use std::tensor::*;
+         fn bad_contra() -> Tensor! {
+             if 2 == 3 {
+                 zeros([2, 2])?.matmul(zeros([3, 2])?)?
+             } else {
+                 zeros([2, 2])?
+             }
+         }",
+        "incompatible shapes in `matmul`",
+    );
+
+    assert_compile_fail(
+        "use std::tensor::*;
+         fn bad_contra_trans(m: int, a: int, b: int, n: int) -> Tensor!
+             where a == 2, a == b, b == 3
+         {
+             zeros([m, a])?.matmul(zeros([3, n])?)?
+         }",
+        "incompatible shapes in `matmul`",
+    );
 }
 
 #[test]

@@ -503,3 +503,861 @@ fn depend_stats_records_cost_on_ordinary_program() {
     assert!(stats.bindings_tracked >= 2, "{stats:?}");
     assert!(stats.elapsed_us < 100_000, "{stats:?}");
 }
+
+// ── Rollback-DSU transitive equality & scoping tests ─────────────────────────
+
+const TENSOR_STUB_PRELUDE: &str = r#"
+struct Tensor {}
+fn zeros(dims: [int]) -> Tensor { Tensor {} }
+fn ones(dims: [int]) -> Tensor { Tensor {} }
+fn cat(ts: [Tensor], dim: int) -> Tensor { Tensor {} }
+fn stack(ts: [Tensor], dim: int) -> Tensor { Tensor {} }
+fn runtime_dim() -> int { 7 }
+impl Tensor {
+    fn matmul(self, other: Tensor) -> Tensor { Tensor {} }
+    fn dot(self, other: Tensor) -> Tensor { Tensor {} }
+    fn t(self) -> Tensor { Tensor {} }
+    fn reshape(self, dims: [int]) -> Tensor { Tensor {} }
+    fn squeeze(self, dim: int) -> Tensor { Tensor {} }
+    fn shape(self) -> [int] { [] }
+    fn rank(self) -> int { 0 }
+}
+"#;
+
+fn solve_tensor_src(body: &str) -> Result<Solver> {
+    let full = format!("{TENSOR_STUB_PRELUDE}\n{body}");
+    solve_src(&full)
+}
+
+fn solve_tensor_err(body: &str) -> String {
+    match solve_tensor_src(body) {
+        Ok(_) => panic!("expected compile failure for:\n{body}"),
+        Err(err) => format!("{err:?}"),
+    }
+}
+
+#[test]
+fn dsu_elab_ctx_chains_reverse_affine_and_arbitrary_length() {
+    let mut ctx = ElabCtx::default();
+    let n = 256;
+    let vars: Vec<Val> = (0..n)
+        .map(|i| ctx.push_param(Some(format!("v{i}")), Val::sort_int()))
+        .collect();
+
+    // Forward chain of length 256: v0 == v1 == ... == v255.
+    for i in 0..n - 1 {
+        assert!(ctx.try_assume_eq(vars[i].clone(), vars[i + 1].clone()));
+    }
+    assert_eq!(ctx.prove_eq(&vars[0], &vars[n - 1]).unwrap(), Some(true));
+    assert_eq!(ctx.prove_eq(&vars[n - 1], &vars[0]).unwrap(), Some(true));
+    assert_eq!(ctx.prove_eq(&vars[13], &vars[240]).unwrap(), Some(true));
+
+    // Shape inference exercises transitive DSU equality across `matmul`, `reshape`, `squeeze`.
+    let x = Evidence::Static(vec![vars[0].clone(), vars[1].clone()]);
+    let w = Evidence::Static(vec![vars[n - 1].clone(), vars[2].clone()]);
+    let y = infer_matmul(&ctx, &x, &w).unwrap();
+    assert_eq!(format_shape(y.as_static().unwrap(), &ctx), "[v0, v2]");
+
+    let r_src = Evidence::Static(vec![vars[0].clone()]);
+    let r_dst = Evidence::Static(vec![vars[n - 1].clone()]);
+    assert!(infer_reshape(&ctx, &r_src, &r_dst).is_ok());
+
+    // Reverse-inserted chain in a fresh scope: u127 == u126 == ... == u0.
+    ctx.with_scope(|ctx| {
+        let rev: Vec<Val> = (0..128)
+            .map(|i| ctx.push_param(Some(format!("u{i}")), Val::sort_int()))
+            .collect();
+        for i in (0..127).rev() {
+            assert!(ctx.try_assume_eq(rev[i].clone(), rev[i + 1].clone()));
+        }
+        assert_eq!(ctx.prove_eq(&rev[0], &rev[127]).unwrap(), Some(true));
+        assert_eq!(ctx.prove_eq(&rev[127], &rev[0]).unwrap(), Some(true));
+        // Still completely disjoint from the outer `v` chain.
+        assert_eq!(ctx.prove_eq(&rev[0], &vars[0]).unwrap(), None);
+
+        // Bridge `squeeze` through a chain to literal `1`.
+        assert!(ctx.try_assume_eq(rev[127].clone(), Val::Int(1)));
+        let sq = infer_squeeze(
+            ctx,
+            &Evidence::Static(vec![vars[0].clone(), rev[0].clone()]),
+            Some(1),
+        )
+        .unwrap();
+        assert_eq!(format_shape(sq.as_static().unwrap(), ctx), "[v0]");
+    });
+
+    // Transitivity across NbE/affine equivalences (`a + b == b + a`, `(z + m) - m == z`, `m * k == k * m`).
+    ctx.with_scope(|ctx| {
+        let a = ctx.push_param(Some("a".into()), Val::sort_int());
+        let b = ctx.push_param(Some("b".into()), Val::sort_int());
+        let x = ctx.push_param(Some("x".into()), Val::sort_int());
+        let y = ctx.push_param(Some("y".into()), Val::sort_int());
+        let z = ctx.push_param(Some("z".into()), Val::sort_int());
+        let m = ctx.push_param(Some("m".into()), Val::sort_int());
+        let k = ctx.push_param(Some("k".into()), Val::sort_int());
+        let u = ctx.push_param(Some("u".into()), Val::sort_int());
+        let v = ctx.push_param(Some("v".into()), Val::sort_int());
+
+        let mut budget = EvalBudget::new(ctx.limits);
+        let ab = eval_binary(PureBinaryOp::Add, a.clone(), b.clone(), &ctx.metas, &mut budget).unwrap();
+        let ba = eval_binary(PureBinaryOp::Add, b, a, &ctx.metas, &mut budget).unwrap();
+        let zm = eval_binary(PureBinaryOp::Add, z.clone(), m.clone(), &ctx.metas, &mut budget).unwrap();
+        let zm_m = eval_binary(PureBinaryOp::Sub, zm, m.clone(), &ctx.metas, &mut budget).unwrap();
+        let mk = eval_binary(PureBinaryOp::Mul, m.clone(), k.clone(), &ctx.metas, &mut budget).unwrap();
+        let km = eval_binary(PureBinaryOp::Mul, k, m, &ctx.metas, &mut budget).unwrap();
+
+        assert!(ctx.try_assume_eq(x.clone(), ab));
+        assert!(ctx.try_assume_eq(ba, y.clone()));
+        assert!(ctx.try_assume_eq(y, zm_m));
+        assert_eq!(ctx.prove_eq(&x, &z).unwrap(), Some(true));
+        assert_eq!(ctx.prove_eq(&z, &x).unwrap(), Some(true));
+
+        assert!(ctx.try_assume_eq(u.clone(), mk));
+        assert!(ctx.try_assume_eq(km, v.clone()));
+        assert_eq!(ctx.prove_eq(&u, &v).unwrap(), Some(true));
+
+        // Compound Seq / Pair / Record structural congruence using DSU classes.
+        let seq1 = Val::Seq(vec![x.clone(), u.clone()]);
+        let seq2 = Val::Seq(vec![z.clone(), v.clone()]);
+        assert_eq!(ctx.prove_eq(&seq1, &seq2).unwrap(), Some(true));
+        let pair1 = Val::Pair(Box::new(x), Box::new(u));
+        let pair2 = Val::Pair(Box::new(z), Box::new(v));
+        assert_eq!(ctx.prove_eq(&pair1, &pair2).unwrap(), Some(true));
+    });
+}
+
+#[test]
+fn dsu_elab_ctx_nested_scopes_siblings_shadowing_and_failed_speculation() {
+    let mut ctx = ElabCtx::default();
+    let a = ctx.push_param(Some("a".into()), Val::sort_int());
+    let b = ctx.push_param(Some("b".into()), Val::sort_int());
+    let c = ctx.push_param(Some("c".into()), Val::sort_int());
+    let d = ctx.push_param(Some("d".into()), Val::sort_int());
+
+    ctx.assume_eq(a.clone(), b.clone());
+    assert_eq!(ctx.prove_eq(&a, &b).unwrap(), Some(true));
+    assert_eq!(ctx.prove_eq(&a, &c).unwrap(), None);
+
+    // Nested scopes: 3 levels deep with incremental rollback.
+    let cp1 = ctx.checkpoint();
+    ctx.assume_eq(b.clone(), c.clone());
+    assert_eq!(ctx.prove_eq(&a, &c).unwrap(), Some(true));
+    let cp2 = ctx.checkpoint();
+    ctx.assume_eq(c.clone(), d.clone());
+    assert_eq!(ctx.prove_eq(&a, &d).unwrap(), Some(true));
+    ctx.rollback(cp2);
+    assert_eq!(ctx.prove_eq(&a, &d).unwrap(), None);
+    assert_eq!(ctx.prove_eq(&a, &c).unwrap(), Some(true));
+    ctx.rollback(cp1);
+    assert_eq!(ctx.prove_eq(&a, &c).unwrap(), None);
+    assert_eq!(ctx.prove_eq(&a, &b).unwrap(), Some(true));
+
+    // Sibling scopes (`then` vs `else`): assumptions never bleed across siblings.
+    ctx.with_scope(|ctx| {
+        ctx.assume_eq(b.clone(), c.clone());
+        assert_eq!(ctx.prove_eq(&a, &c).unwrap(), Some(true));
+    });
+    ctx.with_scope(|ctx| {
+        assert_eq!(ctx.prove_eq(&a, &c).unwrap(), None);
+        ctx.assume_eq(b.clone(), d.clone());
+        assert_eq!(ctx.prove_eq(&a, &d).unwrap(), Some(true));
+    });
+    assert_eq!(ctx.prove_eq(&a, &c).unwrap(), None);
+    assert_eq!(ctx.prove_eq(&a, &d).unwrap(), None);
+
+    // Shadowing by same binder name keeps distinct de Bruijn levels & binder generations.
+    ctx.with_scope(|ctx| {
+        let shadowed_a = ctx.push_param(Some("a".into()), Val::sort_int());
+        assert_eq!(ctx.prove_eq(&shadowed_a, &b).unwrap(), None);
+        assert_eq!(ctx.prove_eq(&shadowed_a, &a).unwrap(), None);
+        ctx.assume_eq(shadowed_a.clone(), d.clone());
+        assert_eq!(ctx.prove_eq(&shadowed_a, &d).unwrap(), Some(true));
+        assert_eq!(ctx.prove_eq(&a, &d).unwrap(), None);
+    });
+
+    // Bare `pop()` + `push_param()` reuses the numeric Level slot, yet unique binder generation
+    // prevents stale equality facts from aliasing the new binder.
+    let reused_old = ctx.push_param(Some("tmp".into()), Val::sort_int());
+    ctx.assume_eq(a.clone(), reused_old.clone());
+    assert_eq!(ctx.prove_eq(&b, &reused_old).unwrap(), Some(true));
+    ctx.pop();
+    let reused_new = ctx.push_param(Some("tmp".into()), Val::sort_int());
+    assert_eq!(reused_old, reused_new); // same numeric Level
+    assert_eq!(ctx.prove_eq(&b, &reused_new).unwrap(), None);
+    ctx.pop();
+
+    // Failed speculation rolls back binders, metas, and DSU facts completely.
+    let pre_size = ctx.size();
+    let pre_facts = ctx.assumed_fact_count();
+    let m0 = ctx.metas.fresh();
+    let spec_res: std::result::Result<(), &'static str> = ctx.try_speculate(|ctx| {
+        let _extra = ctx.push_param(Some("spec".into()), Val::sort_int());
+        let mut budget = EvalBudget::new(ctx.limits);
+        ctx.metas.solve(m0, Val::Int(42), &mut budget).unwrap();
+        ctx.assume_eq(b.clone(), c.clone());
+        ctx.assume_eq(c.clone(), d.clone());
+        assert_eq!(ctx.prove_eq(&a, &d).unwrap(), Some(true));
+        Err("speculation rejected")
+    });
+    assert_eq!(spec_res, Err("speculation rejected"));
+    assert_eq!(ctx.size(), pre_size);
+    assert_eq!(ctx.assumed_fact_count(), pre_facts);
+    assert_eq!(ctx.metas.get(m0), None);
+    assert_eq!(ctx.prove_eq(&a, &c).unwrap(), None);
+    assert_eq!(ctx.prove_eq(&a, &d).unwrap(), None);
+
+    // Nested speculation: inner fails and rolls back, outer commits cleanly.
+    let outer_ok: std::result::Result<(), &'static str> = ctx.try_speculate(|ctx| {
+        ctx.assume_eq(b.clone(), c.clone());
+        let inner: std::result::Result<(), &'static str> = ctx.try_speculate(|ctx| {
+            ctx.assume_eq(c.clone(), d.clone());
+            assert_eq!(ctx.prove_eq(&a, &d).unwrap(), Some(true));
+            Err("inner failed")
+        });
+        assert!(inner.is_err());
+        assert_eq!(ctx.prove_eq(&a, &d).unwrap(), None);
+        assert_eq!(ctx.prove_eq(&a, &c).unwrap(), Some(true));
+        Ok(())
+    });
+    assert!(outer_ok.is_ok());
+    assert_eq!(ctx.prove_eq(&a, &c).unwrap(), Some(true));
+    assert_eq!(ctx.prove_eq(&a, &d).unwrap(), None);
+}
+
+#[test]
+fn dsu_elab_ctx_contradictions_and_unrelated_unknowns_never_promoted() {
+    let mut ctx = ElabCtx::default();
+    let a = ctx.push_param(Some("a".into()), Val::sort_int());
+    let b = ctx.push_param(Some("b".into()), Val::sort_int());
+    let k = ctx.push_param(Some("k".into()), Val::sort_int());
+    let u = ctx.push_param(Some("u".into()), Val::sort_int());
+    let v = ctx.push_param(Some("v".into()), Val::sort_int());
+
+    // Direct ground contradiction refused.
+    assert!(!ctx.try_assume_eq(Val::Int(2), Val::Int(3)));
+    assert_eq!(ctx.prove_eq(&Val::Int(2), &Val::Int(3)).unwrap(), Some(false));
+
+    // Direct affine contradiction refused (`k == k + 1`).
+    let mut budget = EvalBudget::new(ctx.limits);
+    let k1 = eval_binary(PureBinaryOp::Add, k.clone(), Val::Int(1), &ctx.metas, &mut budget).unwrap();
+    assert!(!ctx.try_assume_eq(k.clone(), k1.clone()));
+    assert_eq!(ctx.prove_eq(&k, &k1).unwrap(), Some(false));
+
+    // Transitive ground contradiction: `a == 2`, `a == b`, `b == 3` must refuse `b == 3`.
+    ctx.with_scope(|ctx| {
+        assert!(ctx.try_assume_eq(a.clone(), Val::Int(2)));
+        assert!(ctx.try_assume_eq(a.clone(), b.clone()));
+        assert!(!ctx.try_assume_eq(b.clone(), Val::Int(3)));
+        assert_eq!(ctx.prove_eq(&Val::Int(2), &Val::Int(3)).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&a, &Val::Int(3)).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&b, &Val::Int(3)).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&b, &Val::Int(2)).unwrap(), Some(true));
+        // Unrelated unknowns remain strictly `None`.
+        assert_eq!(ctx.prove_eq(&u, &v).unwrap(), None);
+    });
+
+    // Cross-class ground merge contradiction: `a == 2`, `b == 3`, `a == b`.
+    ctx.with_scope(|ctx| {
+        assert!(ctx.try_assume_eq(a.clone(), Val::Int(2)));
+        assert!(ctx.try_assume_eq(b.clone(), Val::Int(3)));
+        assert!(!ctx.try_assume_eq(a.clone(), b.clone()));
+        assert_eq!(ctx.prove_eq(&a, &b).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&Val::Int(2), &Val::Int(3)).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&u, &v).unwrap(), None);
+    });
+
+    // Transitive affine-offset contradiction: `a == k`, `a == b`, `b == k + 1`.
+    ctx.with_scope(|ctx| {
+        assert!(ctx.try_assume_eq(a.clone(), k.clone()));
+        assert!(ctx.try_assume_eq(a.clone(), b.clone()));
+        // Querying un-interned `k + 1` against `b` (in class `{a, b, k}`) refutes immediately.
+        assert_eq!(ctx.prove_eq(&b, &k1).unwrap(), Some(false));
+        assert!(!ctx.try_assume_eq(b.clone(), k1.clone()));
+        assert_eq!(ctx.prove_eq(&k, &k1).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&b, &k1).unwrap(), Some(false));
+    });
+
+    // Cross-class affine-offset contradiction: `a == k`, `b == k + 1`, `a == b`.
+    ctx.with_scope(|ctx| {
+        assert!(ctx.try_assume_eq(a.clone(), k.clone()));
+        assert!(ctx.try_assume_eq(b.clone(), k1.clone()));
+        assert!(!ctx.try_assume_eq(a.clone(), b.clone()));
+        assert_eq!(ctx.prove_eq(&a, &b).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&u, &v).unwrap(), None);
+    });
+}
+
+#[test]
+fn dsu_elab_ctx_meta_invalidation_and_budgets() {
+    let mut ctx = ElabCtx::default();
+    let a = ctx.push_param(Some("a".into()), Val::sort_int());
+    let b = ctx.push_param(Some("b".into()), Val::sort_int());
+    let c = ctx.push_param(Some("c".into()), Val::sort_int());
+
+    let m0 = ctx.metas.fresh();
+    let m1 = ctx.metas.fresh();
+    let m2 = ctx.metas.fresh();
+    let m3 = ctx.metas.fresh();
+
+    // Unrelated unsolved metas are never conflated.
+    assert_eq!(ctx.prove_eq(&Val::Meta(m0), &Val::Meta(m1)).unwrap(), None);
+    assert_eq!(ctx.prove_eq(&Val::Meta(m0), &a).unwrap(), None);
+
+    // Meta participates in transitive chain, then is solved -> invalidates and rebuilds DSU.
+    ctx.assume_eq(Val::Meta(m0), a.clone());
+    ctx.assume_eq(a.clone(), b.clone());
+    assert_eq!(ctx.prove_eq(&Val::Meta(m0), &b).unwrap(), Some(true));
+    assert_eq!(ctx.prove_eq(&b, &Val::Int(7)).unwrap(), None);
+
+    let mut budget = EvalBudget::new(ctx.limits);
+    ctx.metas.solve(m0, Val::Int(7), &mut budget).unwrap();
+    assert_eq!(ctx.prove_eq(&b, &Val::Int(7)).unwrap(), Some(true));
+    assert_eq!(ctx.prove_eq(&b, &Val::Int(8)).unwrap(), Some(false));
+
+    // Re-solving / overwriting `m0` invalidates the previous solution `7` cleanly.
+    ctx.metas.solve(m0, Val::Int(9), &mut budget).unwrap();
+    assert_eq!(ctx.prove_eq(&b, &Val::Int(7)).unwrap(), Some(false));
+    assert_eq!(ctx.prove_eq(&b, &Val::Int(9)).unwrap(), Some(true));
+
+    // Meta solved to a rigid variable bridges into the variable's class.
+    ctx.with_scope(|ctx| {
+        ctx.assume_eq(Val::Meta(m1), c.clone());
+        let mut budget = EvalBudget::new(ctx.limits);
+        ctx.metas.solve(m1, Val::Int(9), &mut budget).unwrap();
+        assert_eq!(ctx.prove_eq(&c, &b).unwrap(), Some(true));
+    });
+
+    // Meta inside arithmetic expression (`?m2 + 1 == c`) resolves once `?m2 = 4`.
+    ctx.with_scope(|ctx| {
+        let mut budget = EvalBudget::new(ctx.limits);
+        let m2_plus_1 = eval_binary(
+            PureBinaryOp::Add,
+            Val::Meta(m2),
+            Val::Int(1),
+            &ctx.metas,
+            &mut budget,
+        )
+        .unwrap();
+        ctx.assume_eq(m2_plus_1, c.clone());
+        assert_eq!(ctx.prove_eq(&c, &Val::Int(5)).unwrap(), None);
+        ctx.metas.solve(m2, Val::Int(4), &mut budget).unwrap();
+        assert_eq!(ctx.prove_eq(&c, &Val::Int(5)).unwrap(), Some(true));
+    });
+
+    // Meta solved to a value that conflicts with an earlier assumption never promotes contradiction.
+    ctx.with_scope(|ctx| {
+        assert!(ctx.try_assume_eq(Val::Meta(m3), Val::Int(3)));
+        let mut budget = EvalBudget::new(ctx.limits);
+        ctx.metas.solve(m3, Val::Int(5), &mut budget).unwrap();
+        assert_eq!(ctx.prove_eq(&Val::Meta(m3), &Val::Int(3)).unwrap(), Some(false));
+        assert_eq!(ctx.prove_eq(&Val::Int(3), &Val::Int(5)).unwrap(), Some(false));
+    });
+
+    // Tight step budget returns `Err(NormError::StepBudgetExceeded)` cleanly.
+    let mut tight = ElabCtx::new(EvalLimits {
+        max_steps: 2,
+        max_depth: 64,
+    });
+    let x = tight.push_param(Some("x".into()), Val::sort_int());
+    let y = tight.push_param(Some("y".into()), Val::sort_int());
+    let mut loose = ElabCtx::default();
+    let _ = loose.push_param(Some("x".into()), Val::sort_int());
+    let _ = loose.push_param(Some("y".into()), Val::sort_int());
+    let mut big_ctx = ElabCtx::new(EvalLimits {
+        max_steps: 2048,
+        max_depth: 64,
+    });
+    let chain: Vec<Val> = (0..64)
+        .map(|i| big_ctx.push_param(Some(format!("c{i}")), Val::sort_int()))
+        .collect();
+    for i in 0..63 {
+        big_ctx.assume_eq(chain[i].clone(), chain[i + 1].clone());
+    }
+    big_ctx.limits = EvalLimits {
+        max_steps: 2,
+        max_depth: 64,
+    };
+    assert!(matches!(
+        big_ctx.prove_eq(&chain[0], &chain[63]),
+        Err(NormError::StepBudgetExceeded { limit: 2 })
+    ));
+    let _ = (x, y);
+}
+
+#[test]
+fn dsu_elab_ctx_matches_independent_semantic_oracle() {
+    use std::collections::VecDeque;
+
+    // Independent BFS-over-edge-list semantic equality oracle with ground constants 0..4 and
+    // symbolic variables 4..14 (14 total terms: 0..4 are ground ints, 4..14 are rigid vars).
+    #[derive(Clone)]
+    struct SemOracle {
+        edges: Vec<(usize, usize)>,
+    }
+    impl SemOracle {
+        fn reachable(&self, s: usize) -> Vec<usize> {
+            let mut vis = [false; 14];
+            let mut q = VecDeque::new();
+            vis[s] = true;
+            q.push_back(s);
+            let mut out = Vec::new();
+            while let Some(u) = q.pop_front() {
+                out.push(u);
+                for &(x, y) in &self.edges {
+                    let nxt = if x == u {
+                        Some(y)
+                    } else if y == u {
+                        Some(x)
+                    } else {
+                        None
+                    };
+                    if let Some(v) = nxt
+                        && !vis[v]
+                    {
+                        vis[v] = true;
+                        q.push_back(v);
+                    }
+                }
+            }
+            out
+        }
+        fn ground_of(&self, s: usize) -> Option<usize> {
+            self.reachable(s).into_iter().find(|&u| u < 4)
+        }
+        fn try_assume(&mut self, a: usize, b: usize) -> bool {
+            if a == b {
+                return true;
+            }
+            if let (Some(ga), Some(gb)) = (self.ground_of(a), self.ground_of(b))
+                && ga != gb
+            {
+                return false;
+            }
+            if !self.reachable(a).contains(&b) {
+                self.edges.push((a, b));
+            }
+            true
+        }
+        fn prove(&self, a: usize, b: usize) -> Option<bool> {
+            if self.reachable(a).contains(&b) {
+                return Some(true);
+            }
+            if let (Some(ga), Some(gb)) = (self.ground_of(a), self.ground_of(b)) {
+                return Some(ga == gb);
+            }
+            None
+        }
+    }
+
+    let mut ctx = ElabCtx::default();
+    let mut terms = Vec::with_capacity(14);
+    for g in 0..4 {
+        terms.push(Val::Int(g as i64));
+    }
+    for v in 0..10 {
+        terms.push(ctx.push_param(Some(format!("s{v}")), Val::sort_int()));
+    }
+
+    let mut oracle = SemOracle { edges: Vec::new() };
+    let mut cps = vec![(ctx.checkpoint(), 0usize)];
+    let mut seed: u64 = 0xDEADBEEF_695_CAFE;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for step in 0..500 {
+        let op = next() % 100;
+        if op < 55 {
+            let a = (next() as usize) % 14;
+            let b = (next() as usize) % 14;
+            let got = ctx.try_assume_eq(terms[a].clone(), terms[b].clone());
+            let want = oracle.try_assume(a, b);
+            assert_eq!(got, want, "step {step} assume({a}, {b})");
+        } else if op < 75 && cps.len() < 12 {
+            cps.push((ctx.checkpoint(), oracle.edges.len()));
+        } else if op < 95 && cps.len() > 1 {
+            let pick = (next() as usize) % cps.len();
+            let (ccp, elen) = cps[pick];
+            ctx.rollback(ccp);
+            oracle.edges.truncate(elen);
+            cps.truncate(pick + 1);
+        } else {
+            let a = (next() as usize) % 14;
+            let b = (next() as usize) % 14;
+            assert_eq!(ctx.prove_eq(&terms[a], &terms[b]).unwrap(), oracle.prove(a, b));
+        }
+
+        if step % 25 == 0 {
+            for i in 0..14 {
+                for j in 0..14 {
+                    assert_eq!(
+                        ctx.prove_eq(&terms[i], &terms[j]).unwrap(),
+                        oracle.prove(i, j),
+                        "full matrix mismatch at step {step} pair ({i}, {j})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dsu_e2e_solver_where_and_guarded_chains_reverse_nested_else_shadowing_invalidation_dynamic() {
+    // 1. Multi-hop `where` chain (forward, comma-separated and `&&`, plus reverse order).
+    let ok_where = solve_tensor_src(
+        r#"
+        fn forward_chain(m: int, a: int, b: int, c: int, d: int, e: int, n: int) -> Tensor
+            where a == b, b == c, c == d, d == e
+        {
+            let x = zeros([m, a]);
+            let w = zeros([e, n]);
+            x.matmul(w)
+        }
+
+        fn reverse_chain(m: int, a: int, b: int, c: int, d: int, e: int, n: int) -> Tensor
+            where d == e && c == d && b == c && a == b
+        {
+            let x = zeros([m, e]);
+            let w = zeros([a, n]);
+            let y = x.matmul(w);
+            let _r = zeros([a]).reshape([e]);
+            y
+        }
+
+        fn affine_chain(m: int, a: int, b: int, x: int, y: int, n: int) -> Tensor
+            where x == a + b, b + a == y
+        {
+            zeros([m, x]).matmul(zeros([y, n]))
+        }
+
+        fn squeeze_chain(m: int, a: int, b: int, c: int) -> Tensor
+            where a == b, b == c, c == 1
+        {
+            zeros([m, a]).squeeze(1)
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(ok_where.depend_stats().constraints_proved >= 5);
+
+    // 2. Programmatically generated 24-hop `where` chain exercising arbitrary length end-to-end.
+    let mut params = vec!["m: int".to_string()];
+    for i in 0..=24 {
+        params.push(format!("v{i}: int"));
+    }
+    params.push("n: int".to_string());
+    let where_preds: Vec<String> = (0..24).map(|i| format!("v{i} == v{}", i + 1)).collect();
+    let long_chain_src = format!(
+        "fn long_chain({}) -> Tensor where {} {{ zeros([m, v0]).matmul(zeros([v24, n])) }}",
+        params.join(", "),
+        where_preds.join(", ")
+    );
+    solve_tensor_src(&long_chain_src).unwrap();
+
+    // 3. Guarded `if` chains (conjunctive `&&` and nested `if`s), plus `where` call-site contract.
+    solve_tensor_src(
+        r#"
+        fn callee(x: Tensor, w: Tensor) -> Tensor
+            where x.shape()[1] == w.shape()[0]
+        {
+            x.matmul(w)
+        }
+
+        fn guarded_conj(m: int, a: int, b: int, c: int, d: int, n: int) -> Tensor {
+            let x = zeros([m, a]);
+            let w = zeros([d, n]);
+            if a == b && b == c && c == d {
+                let _ = callee(x, w);
+                x.matmul(w)
+            } else {
+                zeros([m, n])
+            }
+        }
+
+        fn guarded_nested(m: int, a: int, b: int, c: int, d: int, n: int) -> Tensor {
+            if a == b {
+                if b == c {
+                    if c == d {
+                        let _ = zeros([m, a]).matmul(zeros([d, n]));
+                    }
+                }
+                zeros([m, a]).matmul(zeros([b, n]))
+            } else {
+                zeros([m, n])
+            }
+        }
+        "#,
+    )
+    .unwrap();
+
+    // 4. Nested scope exit: inner `b == c` MUST NOT leak after inner `if` exits.
+    let err_exit = solve_tensor_err(
+        r#"
+        fn leak_after_nested(m: int, a: int, b: int, c: int, n: int) -> Tensor {
+            if a == b {
+                if b == c {
+                    let _ = zeros([m, a]).matmul(zeros([c, n]));
+                }
+                zeros([m, a]).matmul(zeros([c, n]))
+            } else {
+                zeros([m, n])
+            }
+        }
+        "#,
+    );
+    assert!(
+        err_exit.contains("cannot prove equal dimensions in `matmul`"),
+        "{err_exit}"
+    );
+
+    // 5. `else` sibling MUST NOT see `then` guard facts.
+    let err_else = solve_tensor_err(
+        r#"
+        fn leak_to_else(m: int, a: int, b: int, c: int, n: int) -> Tensor {
+            if a == b && b == c {
+                zeros([m, a]).matmul(zeros([c, n]))
+            } else {
+                zeros([m, a]).matmul(zeros([c, n]))
+            }
+        }
+        "#,
+    );
+    assert!(
+        err_else.contains("cannot prove equal dimensions in `matmul`"),
+        "{err_else}"
+    );
+
+    // 6. `else if` sibling MUST NOT see earlier `if` branch facts.
+    let err_elseif = solve_tensor_err(
+        r#"
+        fn leak_to_elseif(m: int, a: int, b: int, c: int, n: int) -> Tensor {
+            if a == b {
+                zeros([m, a]).matmul(zeros([b, n]))
+            } else if b == c {
+                zeros([m, a]).matmul(zeros([c, n]))
+            } else {
+                zeros([m, n])
+            }
+        }
+        "#,
+    );
+    assert!(
+        err_elseif.contains("cannot prove equal dimensions in `matmul`"),
+        "{err_elseif}"
+    );
+
+    // 7. Shadowing in same block, nested block, and nested function MUST NOT inherit outer chain.
+    let err_shadow_block = solve_tensor_err(
+        r#"
+        fn shadow_same_block(m: int, k: int, p: int, q: int, n: int) -> Tensor
+            where k == p, p == q
+        {
+            let a = zeros([m, k]);
+            let k = n;
+            let b = zeros([k, n]);
+            a.matmul(b)
+        }
+        "#,
+    );
+    assert!(
+        err_shadow_block.contains("cannot prove equal dimensions in `matmul`"),
+        "{err_shadow_block}"
+    );
+
+    let err_shadow_closure = solve_tensor_err(
+        r#"
+        fn outer_shadow(m: int, k: int, p: int, q: int, n: int) -> Tensor
+            where k == p, p == q
+        {
+            let inner = |k: int, q: int| -> Tensor {
+                zeros([2, k]).matmul(zeros([q, 2]))
+            };
+            inner(m, n)
+        }
+        "#,
+    );
+    assert!(
+        err_shadow_closure.contains("cannot prove equal dimensions in `matmul`"),
+        "{err_shadow_closure}"
+    );
+
+    // Top-level sibling function MUST NOT see earlier function's `where` chain after rollback.
+    let err_sibling_fn = solve_tensor_err(
+        r#"
+        fn first_fn(m: int, k: int, p: int, q: int, n: int) -> Tensor
+            where k == p, p == q
+        {
+            zeros([m, k]).matmul(zeros([q, n]))
+        }
+
+        fn second_fn(m: int, k: int, q: int, n: int) -> Tensor {
+            zeros([m, k]).matmul(zeros([q, n]))
+        }
+        "#,
+    );
+    assert!(
+        err_sibling_fn.contains("cannot prove equal dimensions in `matmul`"),
+        "{err_sibling_fn}"
+    );
+
+    // Outer binding remains intact after nested shadowing block exits.
+    solve_tensor_src(
+        r#"
+        fn outer_survives_shadow(m: int, k: int, p: int, q: int, n: int) -> Tensor
+            where k == p, p == q
+        {
+            let a = zeros([m, k]);
+            {
+                let k = n;
+                let _ = zeros([k, n]);
+            }
+            let b = zeros([q, n]);
+            a.matmul(b)
+        }
+        "#,
+    )
+    .unwrap();
+
+    // 8. Mutable invalidation: mutation inside `then` stays valid in `else` sibling, degrades to
+    //    `Dynamic` after `if/else` (never fabricates static proof).
+    let mut_solver = solve_tensor_src(
+        r#"
+        fn mutated_in_branch(flag: bool, m: int, k: int, p: int, q: int, n: int) -> Tensor
+            where k == p, p == q
+        {
+            let x = k;
+            if flag {
+                x = n;
+            } else {
+                // `else` sibling still sees unmutated `x == k == p == q`.
+                let _ = zeros([m, x]).matmul(zeros([q, n]));
+            }
+            // After `if/else`, `x` is invalidated to Dynamic -> deferred, never forged static.
+            zeros([m, x]).matmul(zeros([q, n]))
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        mut_solver.depend_stats().constraints_deferred >= 1,
+        "mutated binding after if/else must defer as dynamic: {:?}",
+        mut_solver.depend_stats()
+    );
+
+    // 9. Contradictory guards MUST NOT promote contradictions into static proofs.
+    let err_contra_direct = solve_tensor_err(
+        r#"
+        fn contra_direct() -> Tensor {
+            if 2 == 3 {
+                zeros([2, 2]).matmul(zeros([3, 2]))
+            } else {
+                zeros([2, 2])
+            }
+        }
+        "#,
+    );
+    assert!(
+        err_contra_direct.contains("incompatible shapes in `matmul`"),
+        "{err_contra_direct}"
+    );
+
+    let err_contra_trans = solve_tensor_err(
+        r#"
+        fn contra_trans(m: int, a: int, b: int, n: int) -> Tensor
+            where a == 2, a == b, b == 3
+        {
+            zeros([m, a]).matmul(zeros([3, n]))
+        }
+        "#,
+    );
+    assert!(
+        err_contra_trans.contains("incompatible shapes in `matmul`"),
+        "{err_contra_trans}"
+    );
+
+    // 10. Negative case: disconnected chains stay rejected.
+    let err_disconnected = solve_tensor_err(
+        r#"
+        fn disconnected(m: int, a: int, b: int, c: int, d: int, n: int) -> Tensor
+            where a == b, c == d
+        {
+            zeros([m, a]).matmul(zeros([d, n]))
+        }
+        "#,
+    );
+    assert!(
+        err_disconnected.contains("cannot prove equal dimensions in `matmul`"),
+        "{err_disconnected}"
+    );
+
+    // 11. Dynamic unknown: runtime value never enters DSU or promotes to static.
+    let dyn_solver = solve_tensor_src(
+        r#"
+        fn dynamic_unknown(m: int, k: int, p: int, n: int) -> Tensor
+            where k == p
+        {
+            let d = runtime_dim();
+            if d == k {
+                zeros([m, d]).matmul(zeros([p, n]))
+            } else {
+                zeros([m, n])
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        dyn_solver.depend_stats().constraints_deferred >= 1,
+        "dynamic unknown must stay deferred: {:?}",
+        dyn_solver.depend_stats()
+    );
+}
+
+#[test]
+fn dsu_performance_evidence_long_chains_and_nested_scopes() {
+    let start = std::time::Instant::now();
+
+    // 1. 2,000-node chain: build in O(n log n) and run 2,000 end-to-end `prove_eq` queries
+    //    within default `EvalLimits` (1024-step budget per query).
+    let n = 2_000;
+    let mut ctx = ElabCtx::default();
+    let vars: Vec<Val> = (0..n)
+        .map(|i| ctx.push_param(Some(format!("p{i}")), Val::sort_int()))
+        .collect();
+    for i in 0..n - 1 {
+        assert!(ctx.try_assume_eq(vars[i].clone(), vars[i + 1].clone()));
+    }
+    for i in 0..n {
+        assert_eq!(
+            ctx.prove_eq(&vars[i], &vars[n - 1 - i]).unwrap(),
+            Some(true)
+        );
+    }
+
+    // 2. 500 nested checkpoint / union / query / rollback cycles over the 2,000-node base context
+    //    (O(delta) rollback avoids cloning the 2,000-var environment or DSU).
+    let extra_a = ctx.push_param(Some("ea".into()), Val::sort_int());
+    let extra_b = ctx.push_param(Some("eb".into()), Val::sort_int());
+    for _ in 0..500 {
+        let cp = ctx.checkpoint();
+        ctx.assume_eq(extra_a.clone(), vars[0].clone());
+        ctx.assume_eq(extra_b.clone(), vars[n - 1].clone());
+        assert_eq!(ctx.prove_eq(&extra_a, &extra_b).unwrap(), Some(true));
+        ctx.rollback(cp);
+        assert_eq!(ctx.prove_eq(&extra_a, &extra_b).unwrap(), None);
+    }
+
+    let elapsed = start.elapsed();
+    eprintln!(
+        "dsu_perf: 2000-node chain + 2000 prove_eq + 500 checkpoint/rollback cycles took {:.2} ms",
+        elapsed.as_secs_f64() * 1000.0
+    );
+    // Generous ceiling even on unoptimized debug builds; rollback DSU completes in a few ms.
+    assert!(
+        elapsed.as_secs() < 5,
+        "rollback DSU perf benchmark unexpectedly slow: {elapsed:?}"
+    );
+}

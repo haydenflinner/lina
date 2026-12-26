@@ -17,6 +17,7 @@
 //! continue to require runtime validation; static evidence is never fabricated.
 
 pub mod core;
+pub mod dsu;
 pub(crate) mod rel;
 pub(crate) mod shape;
 pub(crate) mod view;
@@ -90,6 +91,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         nodes: FxHashMap::default(),
         sql_tables: FxHashMap::default(),
         fn_params: FxHashMap::default(),
+        mutated_decs: Vec::new(),
         stats: &mut stats,
     };
 
@@ -117,6 +119,9 @@ struct DependPass<'a> {
     sql_tables: FxHashMap<DecId, FxHashMap<String, RelSchema>>,
     /// Declared parameter names per function dec, for positional `where` matching.
     fn_params: FxHashMap<DecId, Vec<String>>,
+    /// Append-only log of bindings invalidated by assignment so nested blocks/branches propagate
+    /// outer mutations on exit without leaking mutations across sibling branches.
+    mutated_decs: Vec<DecId>,
     stats: &'a mut DependStats,
 }
 
@@ -246,23 +251,8 @@ impl<'a> DependPass<'a> {
                 let _ = self.check_expr(&assign.right)?;
                 // Mutable reassignment invalidates any prior static index on the target binding.
                 if let Some(dec) = self.dec_of_expr(&assign.left) {
-                    if let Some(prev) = self.decs.get(&dec) {
-                        match prev {
-                            Tracked::Int(_) => {
-                                self.decs.insert(dec, Tracked::Int(Evidence::dynamic("mutated binding")));
-                            }
-                            Tracked::Shape(_) => {
-                                self.decs.insert(dec, Tracked::Shape(Evidence::dynamic("mutated binding")));
-                            }
-                            Tracked::Sym(_) => {
-                                self.decs.insert(dec, Tracked::Sym(Evidence::dynamic("mutated binding")));
-                            }
-                            _ => {
-                                self.decs.remove(&dec);
-                            }
-                        }
-                    }
-                    self.sql_tables.remove(&dec);
+                    self.invalidate_dec(dec);
+                    self.mutated_decs.push(dec);
                 }
             }
             StmtKind::Expr(expr) => {
@@ -301,41 +291,78 @@ impl<'a> DependPass<'a> {
         Ok(())
     }
 
-    fn check_function(&mut self, func: &Function) -> Result<()> {
-        let saved_ctx = self.ctx.clone();
-        let saved_decs = self.decs.clone();
-
-        // Bind each integer parameter as a rigid symbolic variable in the stratified index sort.
-        for param in &func.parameters {
-            let Some(ident) = param.left.as_ident() else {
-                continue;
-            };
-            let dec = self
-                .solver
-                .node_decs
-                .get(&param.left.id())
-                .or_else(|| self.solver.node_decs.get(&ident.id))
-                .copied();
-            if let Some(dec) = dec {
-                let ty = Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver);
-                if matches!(ty.ungraded(), Ty::Int) {
-                    let sym = self.ctx.push_param(Some(ident.lexeme.clone()), Val::sort_int());
-                    self.decs.insert(dec, Tracked::Int(Evidence::Static(sym)));
-                    self.stats.bindings_tracked += 1;
+    fn invalidate_dec(&mut self, dec: DecId) {
+        if let Some(prev) = self.decs.get(&dec) {
+            match prev {
+                Tracked::Int(_) => {
+                    self.decs
+                        .insert(dec, Tracked::Int(Evidence::dynamic("mutated binding")));
+                }
+                Tracked::Shape(_) => {
+                    self.decs
+                        .insert(dec, Tracked::Shape(Evidence::dynamic("mutated binding")));
+                }
+                Tracked::Sym(_) => {
+                    self.decs
+                        .insert(dec, Tracked::Sym(Evidence::dynamic("mutated binding")));
+                }
+                _ => {
+                    self.decs.remove(&dec);
                 }
             }
         }
+        self.sql_tables.remove(&dec);
+    }
 
-        // Seed assumed equality facts from `where` predicates (e.g. `where k == p`).
-        for w in &func.wheres {
-            self.assume_guard_facts(w);
+    fn apply_mutations_since(&mut self, start: usize) {
+        for i in start..self.mutated_decs.len() {
+            let dec = self.mutated_decs[i];
+            if self.decs.contains_key(&dec) {
+                self.invalidate_dec(dec);
+            }
         }
+    }
 
-        self.check_expr(&func.body)?;
+    fn check_function(&mut self, func: &Function) -> Result<()> {
+        let cp = self.ctx.checkpoint();
+        let saved_decs = self.decs.clone();
+        let mut_start = self.mutated_decs.len();
 
-        self.ctx = saved_ctx;
+        let res = (|| -> Result<()> {
+            // Bind each integer parameter as a rigid symbolic variable in the stratified index sort.
+            for param in &func.parameters {
+                let Some(ident) = param.left.as_ident() else {
+                    continue;
+                };
+                let dec = self
+                    .solver
+                    .node_decs
+                    .get(&param.left.id())
+                    .or_else(|| self.solver.node_decs.get(&ident.id))
+                    .copied();
+                if let Some(dec) = dec {
+                    let ty = Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver);
+                    if matches!(ty.ungraded(), Ty::Int) {
+                        let sym = self.ctx.push_param(Some(ident.lexeme.clone()), Val::sort_int());
+                        self.decs.insert(dec, Tracked::Int(Evidence::Static(sym)));
+                        self.stats.bindings_tracked += 1;
+                    }
+                }
+            }
+
+            // Seed assumed equality facts from `where` predicates (e.g. `where k == p`).
+            for w in &func.wheres {
+                self.assume_guard_facts(w);
+            }
+
+            self.check_expr(&func.body)?;
+            Ok(())
+        })();
+
+        self.ctx.rollback(cp);
         self.decs = saved_decs;
-        Ok(())
+        self.mutated_decs.truncate(mut_start);
+        res
     }
 
     fn bind_pat(&mut self, pat: &Pat, tracked: Tracked) {
@@ -392,27 +419,45 @@ impl<'a> DependPass<'a> {
             ExprKind::Ident(ident) => self.lookup_dec_tracked(expr.id(), ident),
             ExprKind::Literal(lit) => self.check_literal(expr, lit)?,
             ExprKind::Block(b) => {
+                let cp = self.ctx.checkpoint();
                 let saved = self.decs.clone();
-                for s in &b.body {
-                    self.check_stmt(s)?;
-                }
-                let tail = match &b.yielded_expr {
-                    Some(y) => self.check_expr(y)?,
-                    None => None,
-                };
+                let mut_start = self.mutated_decs.len();
+                let res = (|| -> Result<Option<Tracked>> {
+                    for s in &b.body {
+                        self.check_stmt(s)?;
+                    }
+                    match &b.yielded_expr {
+                        Some(y) => self.check_expr(y),
+                        None => Ok(None),
+                    }
+                })();
+                self.ctx.rollback(cp);
                 self.decs = saved;
-                tail
+                self.apply_mutations_since(mut_start);
+                res?
             }
             ExprKind::If(if_e) => {
                 self.check_expr(&if_e.condition)?;
-                let saved_ctx = self.ctx.clone();
+                let cp = self.ctx.checkpoint();
+                let saved_decs = self.decs.clone();
+                let mut_start = self.mutated_decs.len();
                 self.assume_guard_facts(&if_e.condition);
-                let then_t = self.check_expr(&if_e.main_body)?;
-                self.ctx = saved_ctx;
+                let then_res = self.check_expr(&if_e.main_body);
+                self.ctx.rollback(cp);
+                self.decs = saved_decs;
+                let then_t = then_res?;
                 let else_t = match &if_e.else_expr {
-                    Some(el) => self.check_expr(el)?,
+                    Some(el) => {
+                        let else_cp = self.ctx.checkpoint();
+                        let else_saved = self.decs.clone();
+                        let else_res = self.check_expr(el);
+                        self.ctx.rollback(else_cp);
+                        self.decs = else_saved;
+                        else_res?
+                    }
                     None => None,
                 };
+                self.apply_mutations_since(mut_start);
                 self.join_tracked(then_t, else_t)
             }
             ExprKind::Match(m) => {
@@ -423,12 +468,21 @@ impl<'a> DependPass<'a> {
                 let mut pred_kind: Option<RelColKind> = None;
                 let mut all_static_preds = !m.cases.is_empty();
                 let mut joined_shape: Option<Tracked> = None;
+                let mut_start = self.mutated_decs.len();
 
                 for case in &m.cases {
-                    if let Some(g) = case.guard() {
-                        self.check_expr(g)?;
-                    }
-                    let arm = self.check_expr(case.body())?;
+                    let arm_cp = self.ctx.checkpoint();
+                    let arm_saved = self.decs.clone();
+                    let arm_res = (|| -> Result<Option<Tracked>> {
+                        if let Some(g) = case.guard() {
+                            self.check_expr(g)?;
+                            self.assume_guard_facts(g);
+                        }
+                        self.check_expr(case.body())
+                    })();
+                    self.ctx.rollback(arm_cp);
+                    self.decs = arm_saved;
+                    let arm = arm_res?;
                     // Collect finite string allowlist sets (e.g. `match by { By::Region => "region", ... }`).
                     match &arm {
                         Some(Tracked::Sym(Evidence::Static(vs))) => {
@@ -464,6 +518,7 @@ impl<'a> DependPass<'a> {
                         (Some(a), b) => self.join_tracked(Some(a), b),
                     };
                 }
+                self.apply_mutations_since(mut_start);
 
                 if all_static_syms {
                     Some(Tracked::Sym(Evidence::Static(sym_set)))
@@ -549,7 +604,38 @@ impl<'a> DependPass<'a> {
                 Access::DoubleColon { .. } | Access::Identity { .. } => None,
             },
             ExprKind::Closure(cl) => {
-                self.check_expr(&cl.body)?;
+                let cp = self.ctx.checkpoint();
+                let saved_decs = self.decs.clone();
+                let mut_start = self.mutated_decs.len();
+                let res = (|| -> Result<()> {
+                    for param in &cl.parameters {
+                        let Some(ident) = param.left.as_ident() else {
+                            continue;
+                        };
+                        let dec = self
+                            .solver
+                            .node_decs
+                            .get(&param.left.id())
+                            .or_else(|| self.solver.node_decs.get(&ident.id))
+                            .copied();
+                        if let Some(dec) = dec {
+                            let ty = Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver);
+                            if matches!(ty.ungraded(), Ty::Int) {
+                                let sym = self
+                                    .ctx
+                                    .push_param(Some(ident.lexeme.clone()), Val::sort_int());
+                                self.decs.insert(dec, Tracked::Int(Evidence::Static(sym)));
+                                self.stats.bindings_tracked += 1;
+                            }
+                        }
+                    }
+                    self.check_expr(&cl.body)?;
+                    Ok(())
+                })();
+                self.ctx.rollback(cp);
+                self.decs = saved_decs;
+                self.apply_mutations_since(mut_start);
+                res?;
                 None
             }
             ExprKind::For(f) => {
@@ -1523,7 +1609,12 @@ impl<'a> DependPass<'a> {
     fn join_tracked(&self, a: Option<Tracked>, b: Option<Tracked>) -> Option<Tracked> {
         match (a, b) {
             (Some(Tracked::Shape(Evidence::Static(sa))), Some(Tracked::Shape(Evidence::Static(sb)))) => {
-                if sa == sb {
+                if sa.len() == sb.len()
+                    && sa
+                        .iter()
+                        .zip(sb.iter())
+                        .all(|(x, y)| matches!(self.ctx.prove_eq(x, y), Ok(Some(true))))
+                {
                     Some(Tracked::Shape(Evidence::Static(sa)))
                 } else {
                     Some(Tracked::Shape(Evidence::dynamic("incompatible branch tensor shapes")))
