@@ -1,0 +1,5 @@
+use std::tensor::*;
+
+fn f(a: int) -> Tensor! where a == -1 {
+    zeros([a, 4])?
+}

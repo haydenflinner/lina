@@ -1,0 +1,17 @@
+use std::tensor::*;
+
+fn join_parts(parts: [Tensor]) -> Tensor! {
+    cat(parts, 0)?
+}
+
+fn stack_parts(parts: [Tensor]) -> Tensor! {
+    stack(parts, 0)?
+}
+
+let a = zeros([2, 3])!;
+let b = zeros([4, 3])!;
+let c = join_parts([a, b])!;
+check c.shape() == [6, 3]
+
+let s = stack_parts([zeros([2, 3])!, zeros([2, 3])!])!;
+check s.shape() == [2, 2, 3]

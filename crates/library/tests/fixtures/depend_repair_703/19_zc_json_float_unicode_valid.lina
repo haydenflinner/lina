@@ -1,0 +1,9 @@
+use std::zc;
+
+struct Tick { seq: int }
+
+let raw = "{\"name\":\"Tick\",\"version\":1,\"scale\":1.5,\"eps\":2.5e-3,\"tag\":\"\\u0041\",\"fields\":[{\"name\":\"seq\",\"type\":\"int\",\"nullable\":false}]}";
+let s = zc::schema_json(raw)!;
+let b = zc::encode_rows(s, "capnp_rel", [Tick { seq = 7 }], true)!;
+let v = zc::open_bytes(b, s, "capnp_rel")!;
+check v.get_int(0, "seq")! == 7

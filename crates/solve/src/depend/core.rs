@@ -697,7 +697,7 @@ pub fn eval(
         }
         CoreTerm::Unary { op, arg } => {
             let v = eval(env, arg, metas, budget)?;
-            eval_unary(*op, v)
+            eval_unary(*op, v, budget)
         }
         CoreTerm::Binary { op, lhs, rhs } => {
             let l = eval(env, lhs, metas, budget)?;
@@ -787,9 +787,42 @@ pub fn proj(val: Val, field: &str) -> Result<Val, NormError> {
     }
 }
 
-fn eval_unary(op: PureUnaryOp, v: Val) -> Result<Val, NormError> {
+/// Maximum distinct monomial terms kept during eager affine normalization.
+const MAX_AFFINE_TERMS: usize = 32;
+/// Maximum total factor degree in a normalized symbolic monomial (e.g. up to 16-D reshapes).
+const MAX_MONOMIAL_DEGREE: usize = 16;
+/// Hard ceiling on semantic AST nodes produced by a single non-affine binary fallback so chained
+/// `s_{i} = s_{i-1} op s_{i-1}` expressions can never grow exponentially in time or memory.
+const MAX_NORMALIZED_VAL_NODES: usize = 128;
+
+fn eval_unary(op: PureUnaryOp, v: Val, budget: &mut EvalBudget) -> Result<Val, NormError> {
+    budget.tick()?;
     match (op, v) {
         (PureUnaryOp::Neg, Val::Int(n)) => n.checked_neg().map(Val::Int).ok_or(NormError::Overflow),
+        (PureUnaryOp::Neg, Val::Neu(neu)) => {
+            let inner = Val::Neu(neu);
+            if let Some(af) = to_affine_budgeted(&inner, budget)? {
+                let mut zero = AffineForm::constant(0);
+                match zero.add_assign(&af, -1) {
+                    Ok(()) => {
+                        if let Some(reified) = reify_affine(&zero) {
+                            return Ok(reified);
+                        }
+                    }
+                    Err(AffineErr::Overflow) => return Err(NormError::Overflow),
+                    Err(AffineErr::TooComplex) => {}
+                }
+            }
+            if !val_nodes_within(&inner, MAX_NORMALIZED_VAL_NODES.saturating_sub(1), budget)? {
+                return Err(NormError::StepBudgetExceeded {
+                    limit: budget.limits.max_steps,
+                });
+            }
+            match inner {
+                Val::Neu(n) => Ok(Val::Neu(Neutral::Unary(PureUnaryOp::Neg, Box::new(n)))),
+                other => Ok(other),
+            }
+        }
         (PureUnaryOp::Not, Val::Bool(b)) => Ok(Val::Bool(!b)),
         (PureUnaryOp::Len, Val::Seq(xs)) => {
             i64::try_from(xs.len()).map(Val::Int).map_err(|_| NormError::Overflow)
@@ -799,6 +832,133 @@ fn eval_unary(op: PureUnaryOp, v: Val) -> Result<Val, NormError> {
     }
 }
 
+fn val_node_count_bounded(
+    val: &Val,
+    cap: usize,
+    acc: &mut usize,
+    budget: &mut EvalBudget,
+) -> Result<bool, NormError> {
+    budget.enter()?;
+    *acc += 1;
+    if *acc > cap {
+        budget.leave();
+        return Ok(false);
+    }
+    let ok = match val {
+        Val::Neu(neu) => neutral_node_count_bounded(neu, cap, acc, budget)?,
+        Val::Pair(left, right) => {
+            val_node_count_bounded(left, cap, acc, budget)?
+                && val_node_count_bounded(right, cap, acc, budget)?
+        }
+        Val::Seq(items) => {
+            let mut within = true;
+            for item in items {
+                if !val_node_count_bounded(item, cap, acc, budget)? {
+                    within = false;
+                    break;
+                }
+            }
+            within
+        }
+        Val::Record(fields) => {
+            let mut within = true;
+            for (_, field_val) in fields {
+                if !val_node_count_bounded(field_val, cap, acc, budget)? {
+                    within = false;
+                    break;
+                }
+            }
+            within
+        }
+        _ => true,
+    };
+    budget.leave();
+    Ok(ok)
+}
+
+fn neutral_node_count_bounded(
+    neu: &Neutral,
+    cap: usize,
+    acc: &mut usize,
+    budget: &mut EvalBudget,
+) -> Result<bool, NormError> {
+    match neu {
+        Neutral::Var(_) => Ok(true),
+        Neutral::App(head, arg) => {
+            if !neutral_node_count_bounded(head, cap, acc, budget)? {
+                return Ok(false);
+            }
+            val_node_count_bounded(arg, cap, acc, budget)
+        }
+        Neutral::Fst(base)
+        | Neutral::Snd(base)
+        | Neutral::Proj(base, _)
+        | Neutral::Unary(_, base) => neutral_node_count_bounded(base, cap, acc, budget),
+        Neutral::Binary(_, left, right) => {
+            if !val_node_count_bounded(left, cap, acc, budget)? {
+                return Ok(false);
+            }
+            val_node_count_bounded(right, cap, acc, budget)
+        }
+        Neutral::If(cond, then_v, else_v) => {
+            if !neutral_node_count_bounded(cond, cap, acc, budget)? {
+                return Ok(false);
+            }
+            if !val_node_count_bounded(then_v, cap, acc, budget)? {
+                return Ok(false);
+            }
+            val_node_count_bounded(else_v, cap, acc, budget)
+        }
+    }
+}
+
+fn val_nodes_within(val: &Val, cap: usize, budget: &mut EvalBudget) -> Result<bool, NormError> {
+    let mut acc = 0usize;
+    val_node_count_bounded(val, cap, &mut acc, budget)
+}
+
+/// Exact semantic node count for a value (used by bounded-growth regression tests).
+pub fn val_node_count(val: &Val) -> usize {
+    fn count_neu(neu: &Neutral) -> usize {
+        match neu {
+            Neutral::Var(_) => 1,
+            Neutral::App(head, arg) => 1 + count_neu(head) + val_node_count(arg),
+            Neutral::Fst(base)
+            | Neutral::Snd(base)
+            | Neutral::Proj(base, _)
+            | Neutral::Unary(_, base) => 1 + count_neu(base),
+            Neutral::Binary(_, left, right) => 1 + val_node_count(left) + val_node_count(right),
+            Neutral::If(cond, then_v, else_v) => {
+                1 + count_neu(cond) + val_node_count(then_v) + val_node_count(else_v)
+            }
+        }
+    }
+    match val {
+        Val::Neu(neu) => count_neu(neu),
+        Val::Pair(left, right) => 1 + val_node_count(left) + val_node_count(right),
+        Val::Seq(items) => 1 + items.iter().map(val_node_count).sum::<usize>(),
+        Val::Record(fields) => 1 + fields.iter().map(|(_, v)| val_node_count(v)).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+fn make_bounded_binary(
+    op: PureBinaryOp,
+    lhs: Val,
+    rhs: Val,
+    budget: &mut EvalBudget,
+) -> Result<Val, NormError> {
+    let mut nodes = 1usize;
+    if !val_node_count_bounded(&lhs, MAX_NORMALIZED_VAL_NODES, &mut nodes, budget)?
+        || !val_node_count_bounded(&rhs, MAX_NORMALIZED_VAL_NODES, &mut nodes, budget)?
+    {
+        return Err(NormError::StepBudgetExceeded {
+            limit: budget.limits.max_steps,
+        });
+    }
+    Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs))))
+}
+
 pub fn eval_binary(
     op: PureBinaryOp,
     lhs: Val,
@@ -806,22 +966,51 @@ pub fn eval_binary(
     metas: &MetaTable,
     budget: &mut EvalBudget,
 ) -> Result<Val, NormError> {
+    budget.tick()?;
+    let lhs = metas.force(lhs);
+    let rhs = metas.force(rhs);
     match op {
         PureBinaryOp::Add => match (lhs, rhs) {
             (Val::Int(a), Val::Int(b)) => a.checked_add(b).map(Val::Int).ok_or(NormError::Overflow),
             (Val::Int(0), r) => Ok(r),
             (l, Val::Int(0)) => Ok(l),
-            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+            (l, r) => {
+                if let (Some(mut lhs_af), Some(rhs_af)) = (
+                    to_affine_budgeted(&l, budget)?,
+                    to_affine_budgeted(&r, budget)?,
+                ) {
+                    match lhs_af.add_assign(&rhs_af, 1) {
+                        Ok(()) => {
+                            if let Some(reified) = reify_affine(&lhs_af) {
+                                return Ok(reified);
+                            }
+                        }
+                        Err(AffineErr::Overflow) => return Err(NormError::Overflow),
+                        Err(AffineErr::TooComplex) => {}
+                    }
+                }
+                make_bounded_binary(op, l, r, budget)
+            }
         },
         PureBinaryOp::Sub => match (lhs, rhs) {
             (Val::Int(a), Val::Int(b)) => a.checked_sub(b).map(Val::Int).ok_or(NormError::Overflow),
             (l, Val::Int(0)) => Ok(l),
             (l, r) => {
-                if let Some(0) = affine_diff_const(&l, &r) {
-                    Ok(Val::Int(0))
-                } else {
-                    Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r))))
+                if let (Some(mut lhs_af), Some(rhs_af)) = (
+                    to_affine_budgeted(&l, budget)?,
+                    to_affine_budgeted(&r, budget)?,
+                ) {
+                    match lhs_af.add_assign(&rhs_af, -1) {
+                        Ok(()) => {
+                            if let Some(reified) = reify_affine(&lhs_af) {
+                                return Ok(reified);
+                            }
+                        }
+                        Err(AffineErr::Overflow) => return Err(NormError::Overflow),
+                        Err(AffineErr::TooComplex) => {}
+                    }
                 }
+                make_bounded_binary(op, l, r, budget)
             }
         },
         PureBinaryOp::Mul => match (lhs, rhs) {
@@ -829,69 +1018,108 @@ pub fn eval_binary(
             (Val::Int(0), _) | (_, Val::Int(0)) => Ok(Val::Int(0)),
             (Val::Int(1), r) => Ok(r),
             (l, Val::Int(1)) => Ok(l),
-            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+            (l, r) => {
+                if let (Some(lhs_af), Some(rhs_af)) = (
+                    to_affine_budgeted(&l, budget)?,
+                    to_affine_budgeted(&r, budget)?,
+                ) {
+                    match lhs_af.mul(&rhs_af) {
+                        Ok(prod) => {
+                            if let Some(reified) = reify_affine(&prod) {
+                                return Ok(reified);
+                            }
+                        }
+                        Err(AffineErr::Overflow) => return Err(NormError::Overflow),
+                        Err(AffineErr::TooComplex) => {}
+                    }
+                }
+                make_bounded_binary(op, l, r, budget)
+            }
         },
         PureBinaryOp::Eq => {
             if let Some(eq) = decide_eq(&lhs, &rhs, metas, budget)? {
                 Ok(Val::Bool(eq))
             } else {
-                Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs))))
+                make_bounded_binary(op, lhs, rhs, budget)
             }
         }
         PureBinaryOp::Ne => {
             if let Some(eq) = decide_eq(&lhs, &rhs, metas, budget)? {
                 Ok(Val::Bool(!eq))
             } else {
-                Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs))))
+                make_bounded_binary(op, lhs, rhs, budget)
             }
         }
-        PureBinaryOp::Lt => match affine_diff_const(&lhs, &rhs) {
+        PureBinaryOp::Lt => match affine_diff_const_budgeted(&lhs, &rhs, budget)? {
             Some(d) => Ok(Val::Bool(d < 0)),
-            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+            None => make_bounded_binary(op, lhs, rhs, budget),
         },
-        PureBinaryOp::Le => match affine_diff_const(&lhs, &rhs) {
+        PureBinaryOp::Le => match affine_diff_const_budgeted(&lhs, &rhs, budget)? {
             Some(d) => Ok(Val::Bool(d <= 0)),
-            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+            None => make_bounded_binary(op, lhs, rhs, budget),
         },
-        PureBinaryOp::Gt => match affine_diff_const(&lhs, &rhs) {
+        PureBinaryOp::Gt => match affine_diff_const_budgeted(&lhs, &rhs, budget)? {
             Some(d) => Ok(Val::Bool(d > 0)),
-            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+            None => make_bounded_binary(op, lhs, rhs, budget),
         },
-        PureBinaryOp::Ge => match affine_diff_const(&lhs, &rhs) {
+        PureBinaryOp::Ge => match affine_diff_const_budgeted(&lhs, &rhs, budget)? {
             Some(d) => Ok(Val::Bool(d >= 0)),
-            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+            None => make_bounded_binary(op, lhs, rhs, budget),
         },
         PureBinaryOp::And => match (lhs, rhs) {
             (Val::Bool(false), _) | (_, Val::Bool(false)) => Ok(Val::Bool(false)),
             (Val::Bool(true), r) => Ok(r),
             (l, Val::Bool(true)) => Ok(l),
-            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+            (l, r) => make_bounded_binary(op, l, r, budget),
         },
         PureBinaryOp::Or => match (lhs, rhs) {
             (Val::Bool(true), _) | (_, Val::Bool(true)) => Ok(Val::Bool(true)),
             (Val::Bool(false), r) => Ok(r),
             (l, Val::Bool(false)) => Ok(l),
-            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+            (l, r) => make_bounded_binary(op, l, r, budget),
         },
         PureBinaryOp::IndexAt => match (lhs, rhs) {
             (Val::Seq(xs), Val::Int(i)) if i >= 0 && (i as usize) < xs.len() => {
                 Ok(xs[i as usize].clone())
             }
-            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+            (l, r) => make_bounded_binary(op, l, r, budget),
         },
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AffineErr {
+    Overflow,
+    TooComplex,
+}
+
+/// Structural, collision-free atom key for bounded algebraic normalization.
+/// Distinct neutral forms (`Proj(v, "0")` vs `Fst(v)`, `Proj(v, "a.b")` vs `Proj(Proj(v, "a"), "b")`)
+/// always occupy distinct enum variants and can never collide.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AtomKey {
+    Var(Level),
+    Proj(Box<AtomKey>, String),
+    Fst(Box<AtomKey>),
+    Snd(Box<AtomKey>),
+    Unary(PureUnaryOp, Box<AtomKey>),
+    App(Box<AtomKey>, String),
+    Binary(PureBinaryOp, String, String),
+    If(Box<AtomKey>, String, String),
 }
 
 /// Canonical monomial key for bounded algebraic normalization of symbolic index expressions.
 /// A monomial is a sorted list of symbolic factors so `m * k` and `k * m` share one key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Monomial(Vec<String>);
+struct Monomial(Vec<AtomKey>);
 
-/// Affine linear combination `constant + sum_i coeff_i * monomial_i`.
+/// Affine linear combination `constant + sum_i coeff_i * monomial_i`, retaining each atom's
+/// original [`Neutral`] so the simplified polynomial can be reified back into a compact [`Val`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AffineForm {
     constant: i64,
     terms: BTreeMap<Monomial, i64>,
+    atoms: BTreeMap<AtomKey, Neutral>,
 }
 
 impl AffineForm {
@@ -899,54 +1127,101 @@ impl AffineForm {
         Self {
             constant: c,
             terms: BTreeMap::new(),
+            atoms: BTreeMap::new(),
         }
     }
 
-    fn atom(key: String) -> Self {
+    fn atom(key: AtomKey, neu: Neutral) -> Self {
         let mut terms = BTreeMap::new();
-        terms.insert(Monomial(vec![key]), 1);
-        Self { constant: 0, terms }
+        terms.insert(Monomial(vec![key.clone()]), 1);
+        let mut atoms = BTreeMap::new();
+        atoms.insert(key, neu);
+        Self {
+            constant: 0,
+            terms,
+            atoms,
+        }
     }
 
-    fn add_assign(&mut self, other: &Self, sign: i64) -> Option<()> {
-        let scaled_c = other.constant.checked_mul(sign)?;
-        self.constant = self.constant.checked_add(scaled_c)?;
+    fn merge_atoms(&mut self, other: &BTreeMap<AtomKey, Neutral>) {
+        for (k, v) in other {
+            self.atoms.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+
+    fn add_assign(&mut self, other: &Self, sign: i64) -> Result<(), AffineErr> {
+        let scaled_c = other.constant.checked_mul(sign).ok_or(AffineErr::Overflow)?;
+        self.constant = self.constant.checked_add(scaled_c).ok_or(AffineErr::Overflow)?;
         for (k, &v) in &other.terms {
-            let scaled = v.checked_mul(sign)?;
-            let next = self.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+            let scaled = v.checked_mul(sign).ok_or(AffineErr::Overflow)?;
+            let next = self
+                .terms
+                .get(k)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(scaled)
+                .ok_or(AffineErr::Overflow)?;
             if next == 0 {
                 self.terms.remove(k);
             } else {
+                if !self.terms.contains_key(k) && self.terms.len() >= MAX_AFFINE_TERMS {
+                    return Err(AffineErr::TooComplex);
+                }
                 self.terms.insert(k.clone(), next);
             }
         }
-        Some(())
+        self.merge_atoms(&other.atoms);
+        Ok(())
     }
 
-    fn mul(&self, other: &Self) -> Option<Self> {
+    fn mul(&self, other: &Self) -> Result<Self, AffineErr> {
         // Keep products bounded so normalization cannot blow up on high-degree polynomials.
         if self.terms.len() > 8 || other.terms.len() > 8 {
-            return None;
+            return Err(AffineErr::TooComplex);
         }
-        let mut out = Self::constant(self.constant.checked_mul(other.constant)?);
+        let mut out = Self::constant(
+            self.constant
+                .checked_mul(other.constant)
+                .ok_or(AffineErr::Overflow)?,
+        );
+        out.merge_atoms(&self.atoms);
+        out.merge_atoms(&other.atoms);
         for (k, &v) in &other.terms {
-            let scaled = v.checked_mul(self.constant)?;
+            let scaled = v.checked_mul(self.constant).ok_or(AffineErr::Overflow)?;
             if scaled != 0 {
-                let next = out.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+                let next = out
+                    .terms
+                    .get(k)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(scaled)
+                    .ok_or(AffineErr::Overflow)?;
                 if next == 0 {
                     out.terms.remove(k);
                 } else {
+                    if !out.terms.contains_key(k) && out.terms.len() >= MAX_AFFINE_TERMS {
+                        return Err(AffineErr::TooComplex);
+                    }
                     out.terms.insert(k.clone(), next);
                 }
             }
         }
         for (k, &v) in &self.terms {
-            let scaled = v.checked_mul(other.constant)?;
+            let scaled = v.checked_mul(other.constant).ok_or(AffineErr::Overflow)?;
             if scaled != 0 {
-                let next = out.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+                let next = out
+                    .terms
+                    .get(k)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(scaled)
+                    .ok_or(AffineErr::Overflow)?;
                 if next == 0 {
                     out.terms.remove(k);
                 } else {
+                    if !out.terms.contains_key(k) && out.terms.len() >= MAX_AFFINE_TERMS {
+                        return Err(AffineErr::TooComplex);
+                    }
                     out.terms.insert(k.clone(), next);
                 }
             }
@@ -956,71 +1231,217 @@ impl AffineForm {
                 let mut factors = Vec::with_capacity(kl.0.len() + kr.0.len());
                 factors.extend(kl.0.iter().cloned());
                 factors.extend(kr.0.iter().cloned());
-                if factors.len() > 6 {
-                    return None;
+                if factors.len() > MAX_MONOMIAL_DEGREE {
+                    return Err(AffineErr::TooComplex);
                 }
                 factors.sort();
                 let key = Monomial(factors);
-                let prod = vl.checked_mul(vr)?;
-                let next = out.terms.get(&key).copied().unwrap_or(0).checked_add(prod)?;
+                let prod = vl.checked_mul(vr).ok_or(AffineErr::Overflow)?;
+                let next = out
+                    .terms
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(prod)
+                    .ok_or(AffineErr::Overflow)?;
                 if next == 0 {
                     out.terms.remove(&key);
                 } else {
+                    if !out.terms.contains_key(&key) && out.terms.len() >= MAX_AFFINE_TERMS {
+                        return Err(AffineErr::TooComplex);
+                    }
                     out.terms.insert(key, next);
                 }
             }
         }
-        Some(out)
+        Ok(out)
     }
 }
 
-fn neutral_atom_key(neu: &Neutral) -> String {
-    match neu {
-        Neutral::Var(lvl) => format!("v{}", lvl.0),
-        Neutral::Proj(base, field) => format!("{}.{field}", neutral_atom_key(base)),
-        Neutral::Fst(base) => format!("{}.0", neutral_atom_key(base)),
-        Neutral::Snd(base) => format!("{}.1", neutral_atom_key(base)),
-        Neutral::Unary(op, arg) => format!("({op:?} {})", neutral_atom_key(arg)),
-        Neutral::App(h, a) => format!("({} {:?})", neutral_atom_key(h), a),
-        Neutral::Binary(op, l, r) => format!("({op:?} {l:?} {r:?})"),
-        Neutral::If(c, t, e) => format!("(if {} {t:?} {e:?})", neutral_atom_key(c)),
-    }
+fn neutral_atom_key(neu: &Neutral, budget: &mut EvalBudget) -> Result<AtomKey, NormError> {
+    budget.enter()?;
+    let res = match neu {
+        Neutral::Var(lvl) => Ok(AtomKey::Var(*lvl)),
+        Neutral::Proj(base, field) => Ok(AtomKey::Proj(
+            Box::new(neutral_atom_key(base, budget)?),
+            field.clone(),
+        )),
+        Neutral::Fst(base) => Ok(AtomKey::Fst(Box::new(neutral_atom_key(base, budget)?))),
+        Neutral::Snd(base) => Ok(AtomKey::Snd(Box::new(neutral_atom_key(base, budget)?))),
+        Neutral::Unary(op, arg) => Ok(AtomKey::Unary(
+            *op,
+            Box::new(neutral_atom_key(arg, budget)?),
+        )),
+        Neutral::App(h, a) => Ok(AtomKey::App(
+            Box::new(neutral_atom_key(h, budget)?),
+            format!("{a:?}"),
+        )),
+        Neutral::Binary(op, l, r) => Ok(AtomKey::Binary(
+            *op,
+            format!("{l:?}"),
+            format!("{r:?}"),
+        )),
+        Neutral::If(c, t, e) => Ok(AtomKey::If(
+            Box::new(neutral_atom_key(c, budget)?),
+            format!("{t:?}"),
+            format!("{e:?}"),
+        )),
+    };
+    budget.leave();
+    res
 }
 
-fn to_affine(val: &Val) -> Option<AffineForm> {
-    match val {
-        Val::Int(n) => Some(AffineForm::constant(*n)),
+fn to_affine_budgeted(
+    val: &Val,
+    budget: &mut EvalBudget,
+) -> Result<Option<AffineForm>, NormError> {
+    budget.enter()?;
+    let res = match val {
+        Val::Int(n) => Ok(Some(AffineForm::constant(*n))),
         Val::Neu(Neutral::Binary(PureBinaryOp::Add, l, r)) => {
-            let mut a = to_affine(l)?;
-            a.add_assign(&to_affine(r)?, 1)?;
-            Some(a)
+            match (
+                to_affine_budgeted(l, budget)?,
+                to_affine_budgeted(r, budget)?,
+            ) {
+                (Some(mut lhs_af), Some(rhs_af)) => Ok(lhs_af.add_assign(&rhs_af, 1).ok().map(|()| lhs_af)),
+                _ => Ok(None),
+            }
         }
         Val::Neu(Neutral::Binary(PureBinaryOp::Sub, l, r)) => {
-            let mut a = to_affine(l)?;
-            a.add_assign(&to_affine(r)?, -1)?;
-            Some(a)
+            match (
+                to_affine_budgeted(l, budget)?,
+                to_affine_budgeted(r, budget)?,
+            ) {
+                (Some(mut lhs_af), Some(rhs_af)) => Ok(lhs_af.add_assign(&rhs_af, -1).ok().map(|()| lhs_af)),
+                _ => Ok(None),
+            }
         }
-        Val::Neu(Neutral::Binary(PureBinaryOp::Mul, l, r)) => to_affine(l)?.mul(&to_affine(r)?),
+        Val::Neu(Neutral::Binary(PureBinaryOp::Mul, l, r)) => {
+            match (
+                to_affine_budgeted(l, budget)?,
+                to_affine_budgeted(r, budget)?,
+            ) {
+                (Some(lhs_af), Some(rhs_af)) => Ok(lhs_af.mul(&rhs_af).ok()),
+                _ => Ok(None),
+            }
+        }
         Val::Neu(Neutral::Unary(PureUnaryOp::Neg, inner)) => {
-            let mut a = AffineForm::constant(0);
-            a.add_assign(&to_affine(&Val::Neu((**inner).clone()))?, -1)?;
-            Some(a)
+            let inner_val = Val::Neu((**inner).clone());
+            match to_affine_budgeted(&inner_val, budget)? {
+                Some(b) => {
+                    let mut a = AffineForm::constant(0);
+                    Ok(a.add_assign(&b, -1).ok().map(|()| a))
+                }
+                None => Ok(None),
+            }
         }
-        Val::Neu(neu) => Some(AffineForm::atom(neutral_atom_key(neu))),
-        _ => None,
+        Val::Neu(neu) => {
+            let key = neutral_atom_key(neu, budget)?;
+            Ok(Some(AffineForm::atom(key, neu.clone())))
+        }
+        _ => Ok(None),
+    };
+    budget.leave();
+    res
+}
+
+fn reify_balanced(op: PureBinaryOp, mut items: Vec<Val>) -> Option<Val> {
+    if items.is_empty() {
+        return None;
+    }
+    while items.len() > 1 {
+        let mut next = Vec::with_capacity(items.len().div_ceil(2));
+        let mut iter = items.into_iter();
+        while let Some(first) = iter.next() {
+            if let Some(second) = iter.next() {
+                next.push(Val::Neu(Neutral::Binary(
+                    op,
+                    Box::new(first),
+                    Box::new(second),
+                )));
+            } else {
+                next.push(first);
+            }
+        }
+        items = next;
+    }
+    items.pop()
+}
+
+/// Reify a canonical [`AffineForm`] back into a compact, balanced [`Val`] so repeated additions
+/// and multiplications stay O(number of distinct monomials) in size and O(log terms) in depth.
+fn reify_affine(af: &AffineForm) -> Option<Val> {
+    if af.terms.is_empty() {
+        return Some(Val::Int(af.constant));
+    }
+    // Preserve readable `m + m` formatting for a single doubled variable (still 3 nodes, depth 2);
+    // higher multiples (`4 * m`, `2^k * m`) fold directly into `Mul(coeff, m)`.
+    if af.constant == 0
+        && af.terms.len() == 1
+        && let Some((mon, &coeff)) = af.terms.iter().next()
+        && coeff == 2
+        && mon.0.len() == 1
+        && let Some(neu @ Neutral::Var(_)) = af.atoms.get(&mon.0[0])
+    {
+        let atom_val = Val::Neu(neu.clone());
+        return Some(Val::Neu(Neutral::Binary(
+            PureBinaryOp::Add,
+            Box::new(atom_val.clone()),
+            Box::new(atom_val),
+        )));
+    }
+    let mut summands = Vec::with_capacity(af.terms.len() + usize::from(af.constant != 0));
+    for (mon, &coeff) in &af.terms {
+        let mut factors = Vec::with_capacity(mon.0.len());
+        for atom_key in &mon.0 {
+            factors.push(Val::Neu(af.atoms.get(atom_key)?.clone()));
+        }
+        let prod = reify_balanced(PureBinaryOp::Mul, factors)?;
+        let term = if coeff == 1 {
+            prod
+        } else {
+            Val::Neu(Neutral::Binary(
+                PureBinaryOp::Mul,
+                Box::new(Val::Int(coeff)),
+                Box::new(prod),
+            ))
+        };
+        summands.push(term);
+    }
+    if af.constant != 0 {
+        summands.push(Val::Int(af.constant));
+    }
+    reify_balanced(PureBinaryOp::Add, summands)
+}
+
+/// Budgeted algebraic difference: returns `Ok(Some(k))` when `lhs - rhs` simplifies to `k`,
+/// propagating [`NormError`] if depth or step limits are exceeded.
+pub fn affine_diff_const_budgeted(
+    lhs: &Val,
+    rhs: &Val,
+    budget: &mut EvalBudget,
+) -> Result<Option<i64>, NormError> {
+    let Some(mut diff) = to_affine_budgeted(lhs, budget)? else {
+        return Ok(None);
+    };
+    let Some(rhs_af) = to_affine_budgeted(rhs, budget)? else {
+        return Ok(None);
+    };
+    if diff.add_assign(&rhs_af, -1).is_err() {
+        return Ok(None);
+    }
+    if diff.terms.is_empty() {
+        Ok(Some(diff.constant))
+    } else {
+        Ok(None)
     }
 }
 
 /// Returns `Some(k)` when `lhs - rhs` simplifies algebraically to the constant `k`.
 /// In particular, `Some(0)` proves `lhs == rhs`, and `Some(k)` with `k != 0` refutes it.
 pub fn affine_diff_const(lhs: &Val, rhs: &Val) -> Option<i64> {
-    let mut diff = to_affine(lhs)?;
-    diff.add_assign(&to_affine(rhs)?, -1)?;
-    if diff.terms.is_empty() {
-        Some(diff.constant)
-    } else {
-        None
-    }
+    let mut budget = EvalBudget::new(EvalLimits::default());
+    affine_diff_const_budgeted(lhs, rhs, &mut budget).ok().flatten()
 }
 
 /// Decides semantic equality when statically decidable:
@@ -1033,49 +1454,54 @@ pub fn decide_eq(
     metas: &MetaTable,
     budget: &mut EvalBudget,
 ) -> Result<Option<bool>, NormError> {
-    let l = metas.force(lhs.clone());
-    let r = metas.force(rhs.clone());
-    if let Some(d) = affine_diff_const(&l, &r) {
-        return Ok(Some(d == 0));
-    }
-    match (&l, &r) {
-        (Val::Int(a), Val::Int(b)) => Ok(Some(a == b)),
-        (Val::Bool(a), Val::Bool(b)) => Ok(Some(a == b)),
-        (Val::Sym(a), Val::Sym(b)) => Ok(Some(a == b)),
-        (Val::Neu(Neutral::Var(a)), Val::Neu(Neutral::Var(b))) if a == b => Ok(Some(true)),
-        (Val::Seq(xs), Val::Seq(ys)) => {
-            if xs.len() != ys.len() {
-                return Ok(Some(false));
-            }
-            let mut all_proved = true;
-            for (x, y) in xs.iter().zip(ys.iter()) {
-                match decide_eq(x, y, metas, budget)? {
-                    Some(false) => return Ok(Some(false)),
-                    Some(true) => {}
-                    None => all_proved = false,
-                }
-            }
-            Ok(all_proved.then_some(true))
+    budget.enter()?;
+    let res = (|| -> Result<Option<bool>, NormError> {
+        let l = metas.force(lhs.clone());
+        let r = metas.force(rhs.clone());
+        if let Some(d) = affine_diff_const_budgeted(&l, &r, budget)? {
+            return Ok(Some(d == 0));
         }
-        (Val::Record(xs), Val::Record(ys)) => {
-            if xs.len() != ys.len() {
-                return Ok(Some(false));
-            }
-            let mut all_proved = true;
-            for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
-                if kx != ky {
+        match (&l, &r) {
+            (Val::Int(a), Val::Int(b)) => Ok(Some(a == b)),
+            (Val::Bool(a), Val::Bool(b)) => Ok(Some(a == b)),
+            (Val::Sym(a), Val::Sym(b)) => Ok(Some(a == b)),
+            (Val::Neu(Neutral::Var(a)), Val::Neu(Neutral::Var(b))) if a == b => Ok(Some(true)),
+            (Val::Seq(xs), Val::Seq(ys)) => {
+                if xs.len() != ys.len() {
                     return Ok(Some(false));
                 }
-                match decide_eq(vx, vy, metas, budget)? {
-                    Some(false) => return Ok(Some(false)),
-                    Some(true) => {}
-                    None => all_proved = false,
+                let mut all_proved = true;
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    match decide_eq(x, y, metas, budget)? {
+                        Some(false) => return Ok(Some(false)),
+                        Some(true) => {}
+                        None => all_proved = false,
+                    }
                 }
+                Ok(all_proved.then_some(true))
             }
-            Ok(all_proved.then_some(true))
+            (Val::Record(xs), Val::Record(ys)) => {
+                if xs.len() != ys.len() {
+                    return Ok(Some(false));
+                }
+                let mut all_proved = true;
+                for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
+                    if kx != ky {
+                        return Ok(Some(false));
+                    }
+                    match decide_eq(vx, vy, metas, budget)? {
+                        Some(false) => return Ok(Some(false)),
+                        Some(true) => {}
+                        None => all_proved = false,
+                    }
+                }
+                Ok(all_proved.then_some(true))
+            }
+            _ => Ok(None),
         }
-        _ => Ok(None),
-    }
+    })();
+    budget.leave();
+    res
 }
 
 /// Quote a semantic value back into normal-form core syntax at context size `size`.
@@ -1221,10 +1647,10 @@ pub fn is_convertible(
     budget.enter()?;
     let a = metas.force(v1.clone());
     let b = metas.force(v2.clone());
-    let res = if let Some(0) = affine_diff_const(&a, &b) {
-        Ok(true)
-    } else {
-        match (a, b) {
+    let res = match affine_diff_const_budgeted(&a, &b, budget) {
+        Err(e) => Err(e),
+        Ok(Some(0)) => Ok(true),
+        Ok(_) => match (a, b) {
             (Val::Meta(m1), Val::Meta(m2)) => Ok(m1 == m2),
             (Val::Sort(u1), Val::Sort(u2)) => Ok(u1 == u2),
             (Val::Int(n1), Val::Int(n2)) => Ok(n1 == n2),
@@ -1416,44 +1842,49 @@ pub fn unify(
     let b = metas.force(v2.clone());
     let res = match (a, b) {
         (Val::Meta(id), other) | (other, Val::Meta(id)) => metas.solve(id, other, budget),
-        (l, r) if matches!(affine_diff_const(&l, &r), Some(0)) => Ok(()),
-        (Val::Seq(xs), Val::Seq(ys)) if xs.len() == ys.len() => {
-            for (x, y) in xs.iter().zip(ys.iter()) {
-                unify(size, x, y, metas, budget)?;
-            }
-            Ok(())
-        }
-        (Val::Pair(a1, b1), Val::Pair(a2, b2)) => {
-            unify(size, &a1, &a2, metas, budget)?;
-            unify(size, &b1, &b2, metas, budget)
-        }
-        (Val::Record(xs), Val::Record(ys)) if xs.len() == ys.len() => {
-            let mut ok = Ok(());
-            for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
-                if kx != ky {
-                    ok = Err(UnifyError::Mismatch {
-                        lhs: kx.clone(),
-                        rhs: ky.clone(),
-                    });
-                    break;
+        (l, r) => match affine_diff_const_budgeted(&l, &r, budget) {
+            Err(e) => Err(e.into()),
+            Ok(Some(0)) => Ok(()),
+            Ok(_) => match (l, r) {
+                (Val::Seq(xs), Val::Seq(ys)) if xs.len() == ys.len() => {
+                    for (x, y) in xs.iter().zip(ys.iter()) {
+                        unify(size, x, y, metas, budget)?;
+                    }
+                    Ok(())
                 }
-                if let Err(e) = unify(size, vx, vy, metas, budget) {
-                    ok = Err(e);
-                    break;
+                (Val::Pair(a1, b1), Val::Pair(a2, b2)) => {
+                    unify(size, &a1, &a2, metas, budget)?;
+                    unify(size, &b1, &b2, metas, budget)
                 }
-            }
-            ok
-        }
-        (l, r) => {
-            if is_convertible(size, &l, &r, metas, budget)? {
-                Ok(())
-            } else {
-                Err(UnifyError::Mismatch {
-                    lhs: format_val(&l),
-                    rhs: format_val(&r),
-                })
-            }
-        }
+                (Val::Record(xs), Val::Record(ys)) if xs.len() == ys.len() => {
+                    let mut ok = Ok(());
+                    for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
+                        if kx != ky {
+                            ok = Err(UnifyError::Mismatch {
+                                lhs: kx.clone(),
+                                rhs: ky.clone(),
+                            });
+                            break;
+                        }
+                        if let Err(e) = unify(size, vx, vy, metas, budget) {
+                            ok = Err(e);
+                            break;
+                        }
+                    }
+                    ok
+                }
+                (l, r) => {
+                    if is_convertible(size, &l, &r, metas, budget)? {
+                        Ok(())
+                    } else {
+                        Err(UnifyError::Mismatch {
+                            lhs: format_val(&l),
+                            rhs: format_val(&r),
+                        })
+                    }
+                }
+            },
+        },
     };
     budget.leave();
     res
@@ -1651,6 +2082,9 @@ impl ScopedAffine {
             if next == 0 {
                 self.terms.remove(k);
             } else {
+                if !self.terms.contains_key(k) && self.terms.len() >= MAX_AFFINE_TERMS {
+                    return None;
+                }
                 self.terms.insert(k.clone(), next);
             }
         }
@@ -1669,6 +2103,9 @@ impl ScopedAffine {
                 if next == 0 {
                     out.terms.remove(k);
                 } else {
+                    if !out.terms.contains_key(k) && out.terms.len() >= MAX_AFFINE_TERMS {
+                        return None;
+                    }
                     out.terms.insert(k.clone(), next);
                 }
             }
@@ -1680,6 +2117,9 @@ impl ScopedAffine {
                 if next == 0 {
                     out.terms.remove(k);
                 } else {
+                    if !out.terms.contains_key(k) && out.terms.len() >= MAX_AFFINE_TERMS {
+                        return None;
+                    }
                     out.terms.insert(k.clone(), next);
                 }
             }
@@ -1689,7 +2129,7 @@ impl ScopedAffine {
                 let mut factors = Vec::with_capacity(kl.0.len() + kr.0.len());
                 factors.extend(kl.0.iter().cloned());
                 factors.extend(kr.0.iter().cloned());
-                if factors.len() > 6 {
+                if factors.len() > MAX_MONOMIAL_DEGREE {
                     return None;
                 }
                 factors.sort();
@@ -1699,6 +2139,9 @@ impl ScopedAffine {
                 if next == 0 {
                     out.terms.remove(&key);
                 } else {
+                    if !out.terms.contains_key(&key) && out.terms.len() >= MAX_AFFINE_TERMS {
+                        return None;
+                    }
                     out.terms.insert(key, next);
                 }
             }
@@ -2278,6 +2721,88 @@ impl EqStore {
 
         Ok(None)
     }
+
+    /// Look up a single scoped atom's canonical DSU representative if it is known to equal a
+    /// ground integer or another affine expression in `self`.
+    fn canonical_atom_rep(
+        &self,
+        atom: &CanonicalAtom,
+        budget: &mut EvalBudget,
+    ) -> Result<Option<ScopedAffine>, NormError> {
+        let key = EqKey::Affine(ScopedAffine::atom(atom.clone()));
+        let Some(&id) = self.key_to_id.get(&key) else {
+            return Ok(None);
+        };
+        let root = self.dsu.find_budgeted(id, budget)?;
+        if let Some(EqKey::Int(n)) = &self.root_ground[root] {
+            return Ok(Some(ScopedAffine::constant(*n)));
+        }
+        match &self.id_to_key[root] {
+            EqKey::Int(n) => Ok(Some(ScopedAffine::constant(*n))),
+            EqKey::Affine(af) => {
+                if af.terms.keys().any(|m| m.0.contains(atom)) {
+                    Ok(None)
+                } else {
+                    Ok(Some(af.clone()))
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Substitute canonical DSU representatives into an `EqKey::Affine` (up to 2 bounded passes)
+    /// so congruence across affine operations (`where a == b` => `a + 1 == b + 1`, `m * a == b * m`)
+    /// is normalized without mutating the DSU.
+    fn substitute_eq_key(
+        &self,
+        key: &EqKey,
+        budget: &mut EvalBudget,
+    ) -> Result<Option<EqKey>, NormError> {
+        let EqKey::Affine(start) = key else {
+            return Ok(None);
+        };
+        let mut cur = start.clone();
+        let mut any_changed = false;
+        for _ in 0..2 {
+            let mut next = ScopedAffine::constant(cur.constant);
+            let mut pass_changed = false;
+            for (mon, &coeff) in &cur.terms {
+                budget.tick()?;
+                let mut term_af = ScopedAffine::constant(coeff);
+                for atom in &mon.0 {
+                    budget.tick()?;
+                    if let Some(rep) = self.canonical_atom_rep(atom, budget)? {
+                        pass_changed = true;
+                        let Some(prod) = term_af.mul(&rep) else {
+                            return Ok(None);
+                        };
+                        term_af = prod;
+                    } else {
+                        let Some(prod) = term_af.mul(&ScopedAffine::atom(atom.clone())) else {
+                            return Ok(None);
+                        };
+                        term_af = prod;
+                    }
+                }
+                if next.add_assign(&term_af, 1).is_none() {
+                    return Ok(None);
+                }
+            }
+            if !pass_changed {
+                break;
+            }
+            any_changed = true;
+            cur = next;
+        }
+        if !any_changed {
+            return Ok(None);
+        }
+        if cur.terms.is_empty() {
+            Ok(Some(EqKey::Int(cur.constant)))
+        } else {
+            Ok(Some(EqKey::Affine(cur)))
+        }
+    }
 }
 
 /// Recorded scoped equality assumption retained on a rollback trail for exact meta-invalidation
@@ -2615,6 +3140,17 @@ impl ElabCtx {
             if let Some(ans) = store.query_eq_keys(&ka, &kb, budget)? {
                 return Ok(Some(ans));
             }
+            // Substitute canonical DSU representatives into affine expressions (e.g. `where a == b`
+            // discharges `a + 1 == b + 1` and `m * a == b * m`).
+            let ka_sub = store.substitute_eq_key(&ka, budget)?;
+            let kb_sub = store.substitute_eq_key(&kb, budget)?;
+            if ka_sub.is_some() || kb_sub.is_some() {
+                let lhs_key = ka_sub.as_ref().unwrap_or(&ka);
+                let rhs_key = kb_sub.as_ref().unwrap_or(&kb);
+                if let Some(ans) = store.query_eq_keys(lhs_key, rhs_key, budget)? {
+                    return Ok(Some(ans));
+                }
+            }
             match (&fa, &fb) {
                 (Val::Seq(xs), Val::Seq(ys)) => {
                     if xs.len() != ys.len() {
@@ -2663,6 +3199,47 @@ impl ElabCtx {
         })();
         budget.leave();
         res
+    }
+
+    /// Return the concrete integer `n` if `val` is statically known (directly, via affine
+    /// simplification, or via active scoped `where`/`if` equalities) to equal `Val::Int(n)`.
+    pub fn known_int(&self, val: &Val) -> Option<i64> {
+        let forced = self.metas.force(val.clone());
+        if let Val::Int(n) = forced {
+            return Some(n);
+        }
+        let mut budget = EvalBudget::new(self.limits);
+        if let Ok(Some(af)) = to_affine_budgeted(&forced, &mut budget)
+            && af.terms.is_empty()
+        {
+            return Some(af.constant);
+        }
+        if self.fact_trail.is_empty() {
+            return None;
+        }
+        let rebuilt;
+        let store = if self.meta_fact_count > 0 && self.metas.stamp() != self.eq_meta_stamp {
+            rebuilt = self.rebuild_eq_store(&mut budget).ok()?;
+            &rebuilt
+        } else {
+            &self.eq_store
+        };
+        let binder_lookup = |lvl: Level| self.binder_ids.get(lvl.0).copied();
+        let key = canonicalize_val(&forced, self.size(), &self.metas, &binder_lookup, &mut budget)
+            .ok()?;
+        if let EqKey::Int(n) = key {
+            return Some(n);
+        }
+        if let Some(EqKey::Int(n)) = store.substitute_eq_key(&key, &mut budget).ok().flatten() {
+            return Some(n);
+        }
+        if let Some(&id) = store.key_to_id.get(&key)
+            && let Ok(root) = store.dsu.find_budgeted(id, &mut budget)
+            && let Some(EqKey::Int(n)) = &store.root_ground[root]
+        {
+            return Some(*n);
+        }
+        None
     }
 
     /// Bidirectional **check** mode: verify `tm` against an expected semantic type `expected`.

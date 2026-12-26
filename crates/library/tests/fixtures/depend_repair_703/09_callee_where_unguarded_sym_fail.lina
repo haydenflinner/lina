@@ -1,0 +1,11 @@
+use std::tensor::*;
+
+fn forward(x: Tensor, w: Tensor) -> Tensor
+    where x.shape()[1] == w.shape()[0]
+{
+    x.matmul(w)!
+}
+
+fn caller(m: int, k: int, p: int, n: int) -> Tensor! {
+    forward(zeros([m, k])?, zeros([p, n])?)
+}

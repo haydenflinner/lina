@@ -1,0 +1,9 @@
+use std::tensor::*;
+
+let g = 3;
+fn bump() { g = 5; }
+bump();
+let a = zeros([2, 5])!;
+let b = zeros([g, 4])!;
+let c = a.matmul(b)!;
+check c.shape() == [2, 4]

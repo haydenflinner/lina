@@ -1,0 +1,7 @@
+use std::zc::*;
+
+struct BadTick { seq: int, wrong_name: str }
+
+let s = schema("Tick", 1, [("seq", "int", false), ("sym", "str", false)])!;
+let b = encode_rows(s, "capnp_rel", [BadTick { seq = 1, wrong_name = "A" }], true)!;
+let _ = b;

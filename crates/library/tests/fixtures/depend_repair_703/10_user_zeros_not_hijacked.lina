@@ -1,0 +1,9 @@
+use std::tensor;
+
+fn zeros(dims: [int]) -> tensor::Tensor! {
+    tensor::zeros([dims[0], dims[1] + 2])?
+}
+
+let t = zeros([2, 3])!;
+let y = t.matmul(tensor::zeros([5, 4])!)!;
+check y.shape() == [2, 4]

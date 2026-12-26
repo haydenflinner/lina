@@ -1,0 +1,8 @@
+use std::zc;
+
+struct Wrap<T> { seq: T }
+
+let s = zc::schema("Wrap", 1, [("seq", "int", false)])!;
+let b = zc::encode_rows(s, "capnp_rel", [Wrap { seq = 42 }], true)!;
+let v = zc::open_bytes(b, s, "capnp_rel")!;
+check v.get_int(0, "seq")! == 42

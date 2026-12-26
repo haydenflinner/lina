@@ -32,14 +32,13 @@ use parse::{
 use shared::{Located, Location, Ty};
 
 use crate::{
-    Error, FxHashMap, Result, Solver,
+    Error, FxHashMap, FxHashSet, Result, Solver,
     components::{AdtId, DecId, DecKind, TyExt},
     errors::DependentError,
 };
 
 use self::core::{
-    ElabCtx, EvalBudget, EvalLimits, Evidence, Neutral, PureBinaryOp, PureUnaryOp, Val,
-    eval_binary,
+    ElabCtx, EvalBudget, EvalLimits, Evidence, PureBinaryOp, Val, eval_binary,
 };
 use self::rel::{RelColKind, RelPredicateInfo, RelQueryPlan, RelSchema};
 use self::shape::ShapeEv;
@@ -83,6 +82,8 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     let start = std::time::Instant::now();
 
+    let std_tensor_decs = index_std_module_decs(solver, "tensor");
+    let std_zc_decs = index_std_module_decs(solver, "zc");
     let mut stats = DependStats::default();
     let mut pass = DependPass {
         solver,
@@ -91,13 +92,15 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         nodes: FxHashMap::default(),
         sql_tables: FxHashMap::default(),
         fn_params: FxHashMap::default(),
+        std_tensor_decs,
+        std_zc_decs,
+        fn_outer_muts: FxHashMap::default(),
+        mutated_globals: FxHashSet::default(),
         mutated_decs: Vec::new(),
         stats: &mut stats,
     };
 
-    for ast in asts {
-        pass.index_fn_params(ast);
-    }
+    pass.index_asts(asts);
     for ast in asts {
         pass.check_ast(ast)?;
     }
@@ -119,22 +122,161 @@ struct DependPass<'a> {
     sql_tables: FxHashMap<DecId, FxHashMap<String, RelSchema>>,
     /// Declared parameter names per function dec, for positional `where` matching.
     fn_params: FxHashMap<DecId, Vec<String>>,
+    /// Exact resolved `DecId -> canonical name` table for `std::tensor::*` free functions.
+    std_tensor_decs: FxHashMap<DecId, String>,
+    /// Exact resolved `DecId -> canonical name` table for `std::zc::*` free functions.
+    std_zc_decs: FxHashMap<DecId, String>,
+    /// Transitive outer/global bindings mutated when calling a given function `DecId`.
+    fn_outer_muts: FxHashMap<DecId, Vec<DecId>>,
+    /// All outer/global bindings mutated by any function in the program.
+    mutated_globals: FxHashSet<DecId>,
     /// Append-only log of bindings invalidated by assignment so nested blocks/branches propagate
     /// outer mutations on exit without leaking mutations across sibling branches.
     mutated_decs: Vec<DecId>,
     stats: &'a mut DependStats,
 }
 
+fn index_std_module_decs(solver: &Solver, submodule: &str) -> FxHashMap<DecId, String> {
+    let mut out = FxHashMap::default();
+    let Some(&std_adt) = solver
+        .library
+        .get("std")
+        .or_else(|| solver.root_modules.get("std"))
+    else {
+        return out;
+    };
+    let Some(sub_adt) = solver.adts[std_adt]
+        .try_as_struct()
+        .and_then(|s| s.fields.get(submodule))
+        .and_then(|f| f.ty.as_adt().copied())
+    else {
+        return out;
+    };
+    if let Some(sv) = solver.adts[sub_adt].try_as_struct() {
+        for (name, field) in sv.fields.iter() {
+            out.insert(field.dec, name.clone());
+        }
+    }
+    out
+}
+
 impl<'a> DependPass<'a> {
-    fn index_fn_params(&mut self, ast: &Ast) {
-        for stmt in ast.stmts() {
-            if let StmtKind::Item(item) = stmt.kind() {
-                self.index_item_params(item);
+    fn index_asts(&mut self, asts: &[&Ast]) {
+        let mut fn_direct_muts: FxHashMap<DecId, Vec<DecId>> = FxHashMap::default();
+        let mut fn_direct_calls: FxHashMap<DecId, Vec<DecId>> = FxHashMap::default();
+        for ast in asts {
+            for stmt in ast.stmts() {
+                self.index_stmt_summary(stmt, None, &mut FxHashSet::default(), &mut fn_direct_muts, &mut fn_direct_calls);
             }
+        }
+        // Compute transitive closure of outer mutations across the static call graph.
+        let mut closure = fn_direct_muts;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (&caller, callees) in &fn_direct_calls {
+                let mut additions = Vec::new();
+                for &callee in callees {
+                    if let Some(callee_muts) = closure.get(&callee) {
+                        let existing = closure.get(&caller);
+                        for &m in callee_muts {
+                            if !existing.is_some_and(|list| list.contains(&m))
+                                && !additions.contains(&m)
+                            {
+                                additions.push(m);
+                            }
+                        }
+                    }
+                }
+                if !additions.is_empty() {
+                    closure.entry(caller).or_default().extend(additions);
+                    changed = true;
+                }
+            }
+        }
+        self.fn_outer_muts = closure;
+    }
+
+    fn collect_pat_decs(&self, pat: &Pat, out: &mut FxHashSet<DecId>) {
+        match pat.kind() {
+            PatKind::Ident(ident) => {
+                if let Some(&dec) = self
+                    .solver
+                    .node_decs
+                    .get(&pat.id())
+                    .or_else(|| self.solver.node_decs.get(&ident.id))
+                {
+                    out.insert(dec);
+                }
+            }
+            PatKind::NullBind(inner) => self.collect_pat_decs(inner, out),
+            PatKind::Tuple(pats) | PatKind::TupleVariant(_, pats) | PatKind::Or(pats) => {
+                for p in pats {
+                    self.collect_pat_decs(p, out);
+                }
+            }
+            PatKind::Struct(_, fields) => {
+                for p in fields.values() {
+                    self.collect_pat_decs(p, out);
+                }
+            }
+            _ => {}
         }
     }
 
-    fn index_item_params(&mut self, item: &Item) {
+    fn index_stmt_summary(
+        &mut self,
+        stmt: &Stmt,
+        current_fn: Option<DecId>,
+        fn_locals: &mut FxHashSet<DecId>,
+        fn_direct_muts: &mut FxHashMap<DecId, Vec<DecId>>,
+        fn_direct_calls: &mut FxHashMap<DecId, Vec<DecId>>,
+    ) {
+        match stmt.kind() {
+            StmtKind::Let(let_stmt) => {
+                self.index_expr_summary(&let_stmt.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                if current_fn.is_some() {
+                    self.collect_pat_decs(&let_stmt.left, fn_locals);
+                }
+                if let Some(else_br) = &let_stmt.else_branch {
+                    self.index_expr_summary(else_br, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+            }
+            StmtKind::Assignment(assign) => {
+                self.index_expr_summary(&assign.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&assign.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                if let Some(target) = self.root_dec_of_place(&assign.left) {
+                    if matches!(self.solver.decs[target].kind, DecKind::Global) {
+                        self.mutated_globals.insert(target);
+                    }
+                    if let Some(fn_dec) = current_fn
+                        && (matches!(self.solver.decs[target].kind, DecKind::Global)
+                            || !fn_locals.contains(&target))
+                    {
+                        let list = fn_direct_muts.entry(fn_dec).or_default();
+                        if !list.contains(&target) {
+                            list.push(target);
+                        }
+                        self.mutated_globals.insert(target);
+                    }
+                }
+            }
+            StmtKind::Expr(expr) => {
+                self.index_expr_summary(expr, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            StmtKind::Item(item) => {
+                self.index_item_summary(item, fn_direct_muts, fn_direct_calls);
+            }
+            StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => {}
+        }
+    }
+
+    fn index_item_summary(
+        &mut self,
+        item: &Item,
+        fn_direct_muts: &mut FxHashMap<DecId, Vec<DecId>>,
+        fn_direct_calls: &mut FxHashMap<DecId, Vec<DecId>>,
+    ) {
         match item.kind() {
             ItemKind::Function(func) => {
                 let dec = self
@@ -143,6 +285,10 @@ impl<'a> DependPass<'a> {
                     .get(&item.id())
                     .or_else(|| self.solver.node_decs.get(&func.name.id))
                     .copied();
+                let mut locals = FxHashSet::default();
+                for p in &func.parameters {
+                    self.collect_pat_decs(&p.left, &mut locals);
+                }
                 if let Some(dec) = dec {
                     let names = func
                         .parameters
@@ -151,13 +297,447 @@ impl<'a> DependPass<'a> {
                         .collect();
                     self.fn_params.insert(dec, names);
                 }
+                self.index_expr_summary(&func.body, dec, &mut locals, fn_direct_muts, fn_direct_calls);
             }
             ItemKind::Impl(imp) => {
                 for sub in &imp.items {
-                    self.index_item_params(sub);
+                    self.index_item_summary(sub, fn_direct_muts, fn_direct_calls);
                 }
             }
+            ItemKind::Const(con) => {
+                self.index_expr_summary(&con.right, None, &mut FxHashSet::default(), fn_direct_muts, fn_direct_calls);
+            }
             _ => {}
+        }
+    }
+
+    fn index_expr_summary(
+        &mut self,
+        expr: &Expr,
+        current_fn: Option<DecId>,
+        fn_locals: &mut FxHashSet<DecId>,
+        fn_direct_muts: &mut FxHashMap<DecId, Vec<DecId>>,
+        fn_direct_calls: &mut FxHashMap<DecId, Vec<DecId>>,
+    ) {
+        match expr.kind() {
+            ExprKind::Grouping(g) => {
+                self.index_expr_summary(&g.inner, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Propagate(p) => {
+                self.index_expr_summary(&p.expr, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Unwrap(u) => {
+                self.index_expr_summary(&u.expr, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Absolve(a) => {
+                self.index_expr_summary(&a.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&a.handler, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Catch(c) => {
+                self.index_expr_summary(&c.body, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&c.handler, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Block(b) => {
+                for s in &b.body {
+                    self.index_stmt_summary(s, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+                if let Some(y) = &b.yielded_expr {
+                    self.index_expr_summary(y, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+            }
+            ExprKind::If(if_e) => {
+                self.index_expr_summary(&if_e.condition, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&if_e.main_body, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                if let Some(el) = &if_e.else_expr {
+                    self.index_expr_summary(el, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+            }
+            ExprKind::Match(m) => {
+                self.index_expr_summary(&m.identity, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                for case in &m.cases {
+                    if current_fn.is_some() {
+                        self.collect_pat_decs(case.pat(), fn_locals);
+                    }
+                    if let Some(g) = case.guard() {
+                        self.index_expr_summary(g, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    }
+                    self.index_expr_summary(case.body(), current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+            }
+            ExprKind::Call(call) => {
+                self.index_expr_summary(&call.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                for arg in &call.arguments {
+                    self.index_expr_summary(&arg.value, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+                if let Some(fn_dec) = current_fn
+                    && let Some(callee) = self.callee_dec(call)
+                {
+                    let list = fn_direct_calls.entry(fn_dec).or_default();
+                    if !list.contains(&callee) {
+                        list.push(callee);
+                    }
+                }
+            }
+            ExprKind::Evaluation(ev) => {
+                self.index_expr_summary(&ev.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&ev.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Equality(eq) => {
+                self.index_expr_summary(&eq.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&eq.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Logical(l) => {
+                self.index_expr_summary(&l.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&l.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Unary(u) => {
+                self.index_expr_summary(&u.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Access(acc) => match acc {
+                Access::Dot { left, .. } => {
+                    self.index_expr_summary(left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+                Access::Square { left, key, .. } => {
+                    self.index_expr_summary(left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    self.index_expr_summary(key, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+                Access::DoubleColon { .. } | Access::Identity { .. } => {}
+            },
+            ExprKind::Closure(cl) => {
+                for p in &cl.parameters {
+                    self.collect_pat_decs(&p.left, fn_locals);
+                }
+                self.index_expr_summary(&cl.body, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::For(f) => {
+                self.index_expr_summary(&f.iterator, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                if current_fn.is_some() {
+                    self.collect_pat_decs(&f.binding, fn_locals);
+                }
+                self.index_expr_summary(&f.body, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::While(w) => {
+                self.index_expr_summary(&w.header, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&w.body, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Loop(l) => {
+                self.index_expr_summary(&l.body, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Return(r) => {
+                if let Some(v) = &r.value {
+                    self.index_expr_summary(v, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+            }
+            ExprKind::Raise(r) => {
+                self.index_expr_summary(&r.value, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Collect(c) => {
+                self.index_expr_summary(&c.value, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Coalescence(c) => {
+                self.index_expr_summary(&c.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&c.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Range(r) => {
+                self.index_expr_summary(&r.start, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&r.end, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::In(i) => {
+                self.index_expr_summary(&i.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                self.index_expr_summary(&i.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::Is(i) => {
+                self.index_expr_summary(&i.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+            }
+            ExprKind::FString(fs) => {
+                for p in &fs.parts {
+                    if let parse::FStringPart::Expr(e) = p {
+                        self.index_expr_summary(e, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    }
+                }
+            }
+            ExprKind::Literal(lit) => match lit {
+                Literal::Array(es) | Literal::Tuple(es) => {
+                    for e in es {
+                        self.index_expr_summary(e, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    }
+                }
+                Literal::Record(fs) => {
+                    for (_, e) in fs {
+                        self.index_expr_summary(e, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    }
+                }
+                Literal::Struct(sl) => {
+                    for (_, e) in &sl.fields {
+                        self.index_expr_summary(e, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    }
+                    if let Some(base) = &sl.base {
+                        self.index_expr_summary(base, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    }
+                }
+                _ => {}
+            },
+            ExprKind::Ident(_)
+            | ExprKind::Atom(_)
+            | ExprKind::Break(_)
+            | ExprKind::Continue(_)
+            | ExprKind::Poison(_) => {}
+        }
+    }
+
+    fn callee_dec(&self, call: &Call) -> Option<DecId> {
+        if let Some(&d) = self.solver.node_decs.get(&call.left.id()) {
+            return Some(d);
+        }
+        match call.left.kind() {
+            ExprKind::Ident(ident) => self.solver.node_decs.get(&ident.id).copied(),
+            ExprKind::Access(Access::DoubleColon { right, .. }) => {
+                self.solver.node_decs.get(&right.id).copied()
+            }
+            _ => None,
+        }
+    }
+
+    fn root_dec_of_place(&self, expr: &Expr) -> Option<DecId> {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.root_dec_of_place(&g.inner),
+            ExprKind::Access(Access::Dot { left, .. } | Access::Square { left, .. }) => {
+                self.root_dec_of_place(left)
+            }
+            _ => self.dec_of_expr(expr),
+        }
+    }
+
+    fn collect_stmt_mutations(
+        &self,
+        stmt: &Stmt,
+        out: &mut Vec<DecId>,
+        has_indirect_call: &mut bool,
+    ) {
+        match stmt.kind() {
+            StmtKind::Let(let_stmt) => {
+                self.collect_expr_mutations(&let_stmt.right, out, has_indirect_call);
+                if let Some(else_br) = &let_stmt.else_branch {
+                    self.collect_expr_mutations(else_br, out, has_indirect_call);
+                }
+            }
+            StmtKind::Assignment(assign) => {
+                self.collect_expr_mutations(&assign.left, out, has_indirect_call);
+                self.collect_expr_mutations(&assign.right, out, has_indirect_call);
+                if let Some(target) = self.root_dec_of_place(&assign.left)
+                    && !out.contains(&target)
+                {
+                    out.push(target);
+                }
+            }
+            StmtKind::Expr(expr) => self.collect_expr_mutations(expr, out, has_indirect_call),
+            StmtKind::Item(_) | StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => {}
+        }
+    }
+
+    fn collect_expr_mutations(
+        &self,
+        expr: &Expr,
+        out: &mut Vec<DecId>,
+        has_indirect_call: &mut bool,
+    ) {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.collect_expr_mutations(&g.inner, out, has_indirect_call),
+            ExprKind::Propagate(p) => self.collect_expr_mutations(&p.expr, out, has_indirect_call),
+            ExprKind::Unwrap(u) => self.collect_expr_mutations(&u.expr, out, has_indirect_call),
+            ExprKind::Absolve(a) => {
+                self.collect_expr_mutations(&a.left, out, has_indirect_call);
+                self.collect_expr_mutations(&a.handler, out, has_indirect_call);
+            }
+            ExprKind::Catch(c) => {
+                self.collect_expr_mutations(&c.body, out, has_indirect_call);
+                self.collect_expr_mutations(&c.handler, out, has_indirect_call);
+            }
+            ExprKind::Block(b) => {
+                for s in &b.body {
+                    self.collect_stmt_mutations(s, out, has_indirect_call);
+                }
+                if let Some(y) = &b.yielded_expr {
+                    self.collect_expr_mutations(y, out, has_indirect_call);
+                }
+            }
+            ExprKind::If(if_e) => {
+                self.collect_expr_mutations(&if_e.condition, out, has_indirect_call);
+                self.collect_expr_mutations(&if_e.main_body, out, has_indirect_call);
+                if let Some(el) = &if_e.else_expr {
+                    self.collect_expr_mutations(el, out, has_indirect_call);
+                }
+            }
+            ExprKind::Match(m) => {
+                self.collect_expr_mutations(&m.identity, out, has_indirect_call);
+                for case in &m.cases {
+                    if let Some(g) = case.guard() {
+                        self.collect_expr_mutations(g, out, has_indirect_call);
+                    }
+                    self.collect_expr_mutations(case.body(), out, has_indirect_call);
+                }
+            }
+            ExprKind::Call(call) => {
+                self.collect_expr_mutations(&call.left, out, has_indirect_call);
+                for arg in &call.arguments {
+                    self.collect_expr_mutations(&arg.value, out, has_indirect_call);
+                }
+                match self.callee_dec(call) {
+                    Some(dec) => {
+                        if let Some(muts) = self.fn_outer_muts.get(&dec) {
+                            for &m in muts {
+                                if !out.contains(&m) {
+                                    out.push(m);
+                                }
+                            }
+                        }
+                        if !matches!(
+                            self.solver.decs[dec].kind,
+                            DecKind::Item { .. } | DecKind::Variant { .. }
+                        ) {
+                            *has_indirect_call = true;
+                        }
+                    }
+                    None => {
+                        if !matches!(call.left.kind(), ExprKind::Access(Access::Dot { .. })) {
+                            *has_indirect_call = true;
+                        }
+                    }
+                }
+            }
+            ExprKind::Evaluation(ev) => {
+                self.collect_expr_mutations(&ev.left, out, has_indirect_call);
+                self.collect_expr_mutations(&ev.right, out, has_indirect_call);
+            }
+            ExprKind::Equality(eq) => {
+                self.collect_expr_mutations(&eq.left, out, has_indirect_call);
+                self.collect_expr_mutations(&eq.right, out, has_indirect_call);
+            }
+            ExprKind::Logical(l) => {
+                self.collect_expr_mutations(&l.left, out, has_indirect_call);
+                self.collect_expr_mutations(&l.right, out, has_indirect_call);
+            }
+            ExprKind::Unary(u) => self.collect_expr_mutations(&u.right, out, has_indirect_call),
+            ExprKind::Access(acc) => match acc {
+                Access::Dot { left, .. } => self.collect_expr_mutations(left, out, has_indirect_call),
+                Access::Square { left, key, .. } => {
+                    self.collect_expr_mutations(left, out, has_indirect_call);
+                    self.collect_expr_mutations(key, out, has_indirect_call);
+                }
+                Access::DoubleColon { .. } | Access::Identity { .. } => {}
+            },
+            ExprKind::Closure(cl) => self.collect_expr_mutations(&cl.body, out, has_indirect_call),
+            ExprKind::For(f) => {
+                self.collect_expr_mutations(&f.iterator, out, has_indirect_call);
+                self.collect_expr_mutations(&f.body, out, has_indirect_call);
+            }
+            ExprKind::While(w) => {
+                self.collect_expr_mutations(&w.header, out, has_indirect_call);
+                self.collect_expr_mutations(&w.body, out, has_indirect_call);
+            }
+            ExprKind::Loop(l) => self.collect_expr_mutations(&l.body, out, has_indirect_call),
+            ExprKind::Return(r) => {
+                if let Some(v) = &r.value {
+                    self.collect_expr_mutations(v, out, has_indirect_call);
+                }
+            }
+            ExprKind::Raise(r) => self.collect_expr_mutations(&r.value, out, has_indirect_call),
+            ExprKind::Collect(c) => self.collect_expr_mutations(&c.value, out, has_indirect_call),
+            ExprKind::Coalescence(c) => {
+                self.collect_expr_mutations(&c.left, out, has_indirect_call);
+                self.collect_expr_mutations(&c.right, out, has_indirect_call);
+            }
+            ExprKind::Range(r) => {
+                self.collect_expr_mutations(&r.start, out, has_indirect_call);
+                self.collect_expr_mutations(&r.end, out, has_indirect_call);
+            }
+            ExprKind::In(i) => {
+                self.collect_expr_mutations(&i.left, out, has_indirect_call);
+                self.collect_expr_mutations(&i.right, out, has_indirect_call);
+            }
+            ExprKind::Is(i) => self.collect_expr_mutations(&i.left, out, has_indirect_call),
+            ExprKind::FString(fs) => {
+                for p in &fs.parts {
+                    if let parse::FStringPart::Expr(e) = p {
+                        self.collect_expr_mutations(e, out, has_indirect_call);
+                    }
+                }
+            }
+            ExprKind::Literal(lit) => match lit {
+                Literal::Array(es) | Literal::Tuple(es) => {
+                    for e in es {
+                        self.collect_expr_mutations(e, out, has_indirect_call);
+                    }
+                }
+                Literal::Record(fs) => {
+                    for (_, e) in fs {
+                        self.collect_expr_mutations(e, out, has_indirect_call);
+                    }
+                }
+                Literal::Struct(sl) => {
+                    for (_, e) in &sl.fields {
+                        self.collect_expr_mutations(e, out, has_indirect_call);
+                    }
+                    if let Some(base) = &sl.base {
+                        self.collect_expr_mutations(base, out, has_indirect_call);
+                    }
+                }
+                _ => {}
+            },
+            ExprKind::Ident(_)
+            | ExprKind::Atom(_)
+            | ExprKind::Break(_)
+            | ExprKind::Continue(_)
+            | ExprKind::Poison(_) => {}
+        }
+    }
+
+    fn invalidate_mutated_globals(&mut self, record_in_log: bool) {
+        let globals: Vec<DecId> = self.mutated_globals.iter().copied().collect();
+        for g in globals {
+            self.invalidate_dec(g);
+            if record_in_log {
+                self.mutated_decs.push(g);
+            }
+        }
+    }
+
+    fn invalidate_loop_mutations(&mut self, exprs: &[&Expr]) {
+        let mut muts = Vec::new();
+        let mut has_indirect = false;
+        for expr in exprs {
+            self.collect_expr_mutations(expr, &mut muts, &mut has_indirect);
+        }
+        for dec in muts {
+            self.invalidate_dec(dec);
+            self.mutated_decs.push(dec);
+        }
+        if has_indirect {
+            self.invalidate_mutated_globals(true);
+        }
+    }
+
+    fn apply_call_outer_mutations(&mut self, callee_dec: Option<DecId>, is_method: bool) {
+        match callee_dec {
+            Some(dec) => {
+                if let Some(muts) = self.fn_outer_muts.get(&dec).cloned() {
+                    for m in muts {
+                        self.invalidate_dec(m);
+                        self.mutated_decs.push(m);
+                    }
+                }
+                if !matches!(
+                    self.solver.decs[dec].kind,
+                    DecKind::Item { .. } | DecKind::Variant { .. }
+                ) {
+                    self.invalidate_mutated_globals(true);
+                }
+            }
+            None => {
+                if !is_method {
+                    self.invalidate_mutated_globals(true);
+                }
+            }
         }
     }
 
@@ -218,13 +798,13 @@ impl<'a> DependPass<'a> {
         })
     }
 
-    fn elem_struct_adt(&self, expr: &Expr) -> Option<AdtId> {
+    fn elem_struct_adt_with_args(&self, expr: &Expr) -> Option<(AdtId, Vec<Ty>)> {
         let ty = self.expr_ty(expr)?;
         if let Ty::Array(elem, _) = ty.ungraded()
-            && let Ty::Adt(id, _) = elem.ungraded()
+            && let Ty::Adt(id, args) = elem.ungraded()
             && self.solver.adts[*id].try_as_struct().is_some()
         {
-            return Some(*id);
+            return Some((*id, args.clone()));
         }
         None
     }
@@ -248,9 +828,10 @@ impl<'a> DependPass<'a> {
                 }
             }
             StmtKind::Assignment(assign) => {
+                let _ = self.check_expr(&assign.left)?;
                 let _ = self.check_expr(&assign.right)?;
                 // Mutable reassignment invalidates any prior static index on the target binding.
-                if let Some(dec) = self.dec_of_expr(&assign.left) {
+                if let Some(dec) = self.root_dec_of_place(&assign.left) {
                     self.invalidate_dec(dec);
                     self.mutated_decs.push(dec);
                 }
@@ -329,6 +910,10 @@ impl<'a> DependPass<'a> {
         let mut_start = self.mutated_decs.len();
 
         let res = (|| -> Result<()> {
+            // Any module-level/outer binding mutated anywhere in the program may already have
+            // changed before this function is invoked; never assume its pre-call static value.
+            self.invalidate_mutated_globals(false);
+
             // Bind each integer parameter as a rigid symbolic variable in the stratified index sort.
             for param in &func.parameters {
                 let Some(ident) = param.left.as_ident() else {
@@ -549,8 +1134,24 @@ impl<'a> DependPass<'a> {
                     };
                     self.stats.calls_elaborated += 1;
                     Some(Tracked::Shape(res))
-                } else if let Evidence::Static(v) = self.eval_int_expr(expr) {
-                    Some(Tracked::Int(Evidence::Static(v)))
+                } else if let Some(op) = match ev.op {
+                    EvaluationOp::Plus => Some(PureBinaryOp::Add),
+                    EvaluationOp::Minus => Some(PureBinaryOp::Sub),
+                    EvaluationOp::Multiply => Some(PureBinaryOp::Mul),
+                    _ => None,
+                } {
+                    let lhs_ev = match l {
+                        Some(Tracked::Int(v)) => v,
+                        _ => Evidence::dynamic("dynamic operand in index expression"),
+                    };
+                    let rhs_ev = match r {
+                        Some(Tracked::Int(v)) => v,
+                        _ => Evidence::dynamic("dynamic operand in index expression"),
+                    };
+                    match self.eval_int_binary(op, lhs_ev, rhs_ev) {
+                        Evidence::Static(v) => Some(Tracked::Int(Evidence::Static(v))),
+                        Evidence::Dynamic { .. } => None,
+                    }
                 } else {
                     None
                 }
@@ -583,8 +1184,17 @@ impl<'a> DependPass<'a> {
             }
             ExprKind::Unary(u) => {
                 let inner = self.check_expr(&u.right)?;
-                if let Evidence::Static(v) = self.eval_int_expr(expr) {
-                    Some(Tracked::Int(Evidence::Static(v)))
+                if u.op == UnaryOp::Negative
+                    && let Some(Tracked::Int(ev)) = inner
+                {
+                    match self.eval_int_binary(
+                        PureBinaryOp::Sub,
+                        Evidence::Static(Val::Int(0)),
+                        ev,
+                    ) {
+                        Evidence::Static(v) => Some(Tracked::Int(Evidence::Static(v))),
+                        Evidence::Dynamic { .. } => None,
+                    }
                 } else if matches!(inner, Some(Tracked::Shape(_))) {
                     inner
                 } else {
@@ -608,6 +1218,7 @@ impl<'a> DependPass<'a> {
                 let saved_decs = self.decs.clone();
                 let mut_start = self.mutated_decs.len();
                 let res = (|| -> Result<()> {
+                    self.invalidate_mutated_globals(false);
                     for param in &cl.parameters {
                         let Some(ident) = param.left.as_ident() else {
                             continue;
@@ -640,16 +1251,42 @@ impl<'a> DependPass<'a> {
             }
             ExprKind::For(f) => {
                 self.check_expr(&f.iterator)?;
-                self.check_expr(&f.body)?;
+                // Pre-invalidate every binding mutated anywhere in the loop body before checking
+                // the body so uses before an assignment cannot see stale pre-loop static indices.
+                self.invalidate_loop_mutations(&[&f.body]);
+                let cp = self.ctx.checkpoint();
+                let saved_decs = self.decs.clone();
+                let mut_start = self.mutated_decs.len();
+                let res = self.check_expr(&f.body);
+                self.ctx.rollback(cp);
+                self.decs = saved_decs;
+                self.apply_mutations_since(mut_start);
+                res?;
                 None
             }
             ExprKind::While(w) => {
+                self.invalidate_loop_mutations(&[&w.header, &w.body]);
                 self.check_expr(&w.header)?;
-                self.check_expr(&w.body)?;
+                let cp = self.ctx.checkpoint();
+                let saved_decs = self.decs.clone();
+                let mut_start = self.mutated_decs.len();
+                let res = self.check_expr(&w.body);
+                self.ctx.rollback(cp);
+                self.decs = saved_decs;
+                self.apply_mutations_since(mut_start);
+                res?;
                 None
             }
             ExprKind::Loop(l) => {
-                self.check_expr(&l.body)?;
+                self.invalidate_loop_mutations(&[&l.body]);
+                let cp = self.ctx.checkpoint();
+                let saved_decs = self.decs.clone();
+                let mut_start = self.mutated_decs.len();
+                let res = self.check_expr(&l.body);
+                self.ctx.rollback(cp);
+                self.decs = saved_decs;
+                self.apply_mutations_since(mut_start);
+                res?;
                 None
             }
             ExprKind::Return(r) => {
@@ -786,6 +1423,18 @@ impl<'a> DependPass<'a> {
         }) = call.left.kind()
         {
             let recv_t = self.check_expr(recv)?;
+            let method_dec = self.callee_dec(call);
+            self.apply_call_outer_mutations(method_dec, true);
+            if let Some(dec) = method_dec
+                && let DecKind::Item { wheres, .. } = &self.solver.decs[dec].kind
+                && !wheres.is_empty()
+            {
+                let wheres_clone = wheres.clone();
+                let mut with_self = Vec::with_capacity(arg_tracked.len() + 1);
+                with_self.push(recv_t.clone());
+                with_self.extend(arg_tracked.iter().cloned());
+                self.check_callee_shape_wheres(call_expr, &wheres_clone, &with_self, dec)?;
+            }
             let Some(method) = right.as_ident().map(|i| i.lexeme.as_str()) else {
                 return Ok(None);
             };
@@ -802,11 +1451,26 @@ impl<'a> DependPass<'a> {
             return Ok(None);
         }
 
-        // 2. Module-qualified calls (`mod::fn(...)`).
+        let callee_dec = self.callee_dec(call);
+        self.apply_call_outer_mutations(callee_dec, false);
+
+        // 2. Exact `DecId` dispatch for `std::zc::*` and `std::tensor::*` free functions.
+        // Works identically across `zc::fn`, `std::zc::fn`, `use std::zc::*`, and named imports
+        // while never hijacking user-defined functions that happen to share a name like `zeros`.
+        if let Some(dec) = callee_dec {
+            if let Some(zc_name) = self.std_zc_decs.get(&dec).cloned() {
+                return self.check_zc_fn(call_expr, call, &arg_tracked, &zc_name);
+            }
+            if let Some(tensor_name) = self.std_tensor_decs.get(&dec).cloned() {
+                return self.check_tensor_ctor(call_expr, call, &tensor_name);
+            }
+        }
+
+        // 3. Module-qualified calls (`mod::fn(...)`).
         if let ExprKind::Access(Access::DoubleColon { left, right }) = call.left.kind() {
             let path = left.to_string();
             let name = right.lexeme.as_str();
-            if path == "zc" || path.ends_with("::zc") {
+            if self.std_zc_decs.is_empty() && (path == "zc" || path.ends_with("::zc")) {
                 return self.check_zc_fn(call_expr, call, &arg_tracked, name);
             }
             if path == "Relation" || path.ends_with("::Relation") {
@@ -815,35 +1479,47 @@ impl<'a> DependPass<'a> {
             if path == "Predicate" || path.ends_with("::Predicate") {
                 return Ok(self.check_predicate_ctor(call, &arg_tracked, name));
             }
-            if path == "tensor" || path.ends_with("::tensor") {
+            if self.std_tensor_decs.is_empty() && (path == "tensor" || path.ends_with("::tensor")) {
                 return self.check_tensor_ctor(call_expr, call, name);
             }
-            return Ok(None);
         }
 
-        // 3. Bare identifier calls (constructors, imported std fns, `__rel_query`, `where` contracts).
+        // 4. Bare identifier calls (`__rel_query`, standalone unit-test tensor stubs).
         if let ExprKind::Ident(callee) = call.left.kind() {
             let cname = callee.lexeme.as_str();
             if cname == "__rel_query" {
                 return self.check_rel_query_call(call_expr, call, &arg_tracked);
             }
-            let ret_ty = self.unwrap_node_ty(call_expr.id());
-            if self.is_ty_named(ret_ty.as_ref(), "Tensor") {
-                return self.check_tensor_ctor(call_expr, call, cname);
-            }
-            // Enforce `where x.shape()...` / `where x.rank()...` contracts at call sites.
-            if let Some(&dec) = self
-                .solver
-                .node_decs
-                .get(&call.left.id())
-                .or_else(|| self.solver.node_decs.get(&callee.id))
-                && let DecKind::Item { wheres, .. } = &self.solver.decs[dec].kind
+            if self.std_tensor_decs.is_empty()
+                && matches!(
+                    cname,
+                    "zeros"
+                        | "ones"
+                        | "full"
+                        | "randn"
+                        | "iota"
+                        | "eye"
+                        | "arange"
+                        | "tensor"
+                        | "cat"
+                        | "stack"
+                )
             {
-                let wheres_clone = wheres.clone();
-                if !wheres_clone.is_empty() {
-                    self.check_callee_shape_wheres(call_expr, &wheres_clone, &arg_tracked, dec)?;
+                let ret_ty = self.unwrap_node_ty(call_expr.id());
+                if self.is_ty_named(ret_ty.as_ref(), "Tensor") {
+                    return self.check_tensor_ctor(call_expr, call, cname);
                 }
             }
+        }
+
+        // 5. Enforce `where x.shape()...` / `where x.rank()...` contracts on ALL user callees,
+        // including functions returning `Tensor` or `Tensor!` and module-qualified calls.
+        if let Some(dec) = callee_dec
+            && let DecKind::Item { wheres, .. } = &self.solver.decs[dec].kind
+            && !wheres.is_empty()
+        {
+            let wheres_clone = wheres.clone();
+            self.check_callee_shape_wheres(call_expr, &wheres_clone, &arg_tracked, dec)?;
         }
 
         Ok(None)
@@ -876,7 +1552,7 @@ impl<'a> DependPass<'a> {
             }
             "eye" => match call.arguments.first().map(|a| self.eval_int_expr(&a.value)) {
                 Some(Evidence::Static(n)) => {
-                    if let Val::Int(k) = n
+                    if let Some(k) = self.ctx.known_int(&n)
                         && k <= 0
                     {
                         return Err(self.err(
@@ -892,7 +1568,7 @@ impl<'a> DependPass<'a> {
             },
             "arange" => match call.arguments.first().map(|a| self.eval_int_expr(&a.value)) {
                 Some(Evidence::Static(n)) => {
-                    if let Val::Int(k) = n
+                    if let Some(k) = self.ctx.known_int(&n)
                         && k < 0
                     {
                         return Err(self.err(
@@ -914,13 +1590,27 @@ impl<'a> DependPass<'a> {
                 }
             }
             "cat" => {
-                let shapes = self.eval_tensor_list_arg(call.arguments.first().map(|a| &a.value));
+                let Some(shapes) =
+                    self.eval_tensor_list_arg(call.arguments.first().map(|a| &a.value))
+                else {
+                    self.stats.constraints_deferred += 1;
+                    return Ok(Some(Tracked::Shape(Evidence::dynamic(
+                        "dynamic tensor list in `cat`",
+                    ))));
+                };
                 let dim = call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value));
                 shape::infer_cat(&self.ctx, &shapes, dim)
                     .map_err(|e| self.err(call_expr.location(), e.msg, e.label, e.help))?
             }
             "stack" => {
-                let shapes = self.eval_tensor_list_arg(call.arguments.first().map(|a| &a.value));
+                let Some(shapes) =
+                    self.eval_tensor_list_arg(call.arguments.first().map(|a| &a.value))
+                else {
+                    self.stats.constraints_deferred += 1;
+                    return Ok(Some(Tracked::Shape(Evidence::dynamic(
+                        "dynamic tensor list in `stack`",
+                    ))));
+                };
                 let dim = call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value));
                 shape::infer_stack(&self.ctx, &shapes, dim)
                     .map_err(|e| self.err(call_expr.location(), e.msg, e.label, e.help))?
@@ -1031,57 +1721,93 @@ impl<'a> DependPass<'a> {
         arg_tracked: &[Option<Tracked>],
         callee_dec: DecId,
     ) -> Result<()> {
-        let _ = callee_dec;
-        let mut by_pos: FxHashMap<String, ShapeEv> = FxHashMap::default();
-        // Match positional shape predicates when arg shapes are tracked statically.
-        for (i, t) in arg_tracked.iter().enumerate() {
-            if let Some(Tracked::Shape(s)) = t.as_ref() {
-                by_pos.insert(i.to_string(), s.clone());
-            }
-        }
-        let _ = by_pos;
         let param_names = self.fn_params.get(&callee_dec).cloned();
+        for w in wheres {
+            self.check_single_shape_where(call_expr, w, arg_tracked, param_names.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn check_single_shape_where(
+        &mut self,
+        call_expr: &Expr,
+        w: &Expr,
+        arg_tracked: &[Option<Tracked>],
+        param_names: Option<&[String]>,
+    ) -> Result<()> {
+        match w.kind() {
+            ExprKind::Grouping(g) => {
+                return self.check_single_shape_where(call_expr, &g.inner, arg_tracked, param_names);
+            }
+            ExprKind::Logical(l) if l.op == LogicalOp::And => {
+                self.check_single_shape_where(call_expr, &l.left, arg_tracked, param_names)?;
+                return self.check_single_shape_where(call_expr, &l.right, arg_tracked, param_names);
+            }
+            _ => {}
+        }
         let find_named = |name: &str| -> Option<ShapeEv> {
-            let names = param_names.as_ref()?;
+            let names = param_names?;
             let idx = names.iter().position(|n| n == name)?;
             match arg_tracked.get(idx).and_then(Option::as_ref) {
                 Some(Tracked::Shape(s)) => Some(s.clone()),
                 _ => None,
             }
         };
-        for w in wheres {
-            if let ExprKind::Equality(eq) = w.kind()
-                && eq.op == EqualityOp::Equal
+        if let ExprKind::Equality(eq) = w.kind()
+            && eq.op == EqualityOp::Equal
+        {
+            // Extract `<ident>.shape()[i]` or `<ident>.rank()`
+            if let (Some((ln, li)), Some((rn, ri))) =
+                (extract_shape_index(&eq.left), extract_shape_index(&eq.right))
             {
-                // Extract `<ident>.shape()[i]` or `<ident>.rank()`
-                if let (Some((ln, li)), Some((rn, ri))) =
-                    (extract_shape_index(&eq.left), extract_shape_index(&eq.right))
-                {
-                    let ls = find_named(&ln).or_else(|| {
-                        if arg_tracked.len() == 2 {
-                            match arg_tracked[0].as_ref() {
-                                Some(Tracked::Shape(s)) => Some(s.clone()),
-                                _ => None,
-                            }
-                        } else {
-                            None
+                let ls = find_named(&ln).or_else(|| {
+                    if arg_tracked.len() == 2 {
+                        match arg_tracked[0].as_ref() {
+                            Some(Tracked::Shape(s)) => Some(s.clone()),
+                            _ => None,
                         }
-                    });
-                    let rs = find_named(&rn).or_else(|| {
-                        if arg_tracked.len() == 2 {
-                            match arg_tracked[1].as_ref() {
-                                Some(Tracked::Shape(s)) => Some(s.clone()),
-                                _ => None,
-                            }
-                        } else {
-                            None
+                    } else {
+                        None
+                    }
+                });
+                let rs = find_named(&rn).or_else(|| {
+                    if arg_tracked.len() == 2 {
+                        match arg_tracked[1].as_ref() {
+                            Some(Tracked::Shape(s)) => Some(s.clone()),
+                            _ => None,
                         }
-                    });
-                    if let (Some(ls), Some(rs)) = (ls, rs)
-                        && let (Evidence::Static(la), Evidence::Static(rb)) = (ls, rs)
-                        && let (Some(dl), Some(dr)) = (la.get(li), rb.get(ri))
-                    {
+                    } else {
+                        None
+                    }
+                });
+                if let (Some(ls), Some(rs)) = (ls, rs) {
+                    if let (Evidence::Static(la), Evidence::Static(rb)) = (ls, rs) {
+                        let Some(dl) = la.get(li) else {
+                            return Err(self.err(
+                                call_expr.location(),
+                                format!(
+                                    "`where` shape contract violated: `{ln}.shape()[{li}]` out of bounds for rank-{} shape {}",
+                                    la.len(),
+                                    shape::format_shape(&la, &self.ctx)
+                                ),
+                                "axis out of range at call site",
+                                "pass a tensor with sufficient rank to satisfy the callee's `where` clause",
+                            ));
+                        };
+                        let Some(dr) = rb.get(ri) else {
+                            return Err(self.err(
+                                call_expr.location(),
+                                format!(
+                                    "`where` shape contract violated: `{rn}.shape()[{ri}]` out of bounds for rank-{} shape {}",
+                                    rb.len(),
+                                    shape::format_shape(&rb, &self.ctx)
+                                ),
+                                "axis out of range at call site",
+                                "pass a tensor with sufficient rank to satisfy the callee's `where` clause",
+                            ));
+                        };
                         match self.ctx.prove_eq(dl, dr) {
+                            Ok(Some(true)) => self.stats.constraints_proved += 1,
                             Ok(Some(false)) => {
                                 return Err(self.err(
                                     call_expr.location(),
@@ -1094,33 +1820,68 @@ impl<'a> DependPass<'a> {
                                     "align the input tensor shapes to satisfy the callee's `where` clause",
                                 ));
                             }
-                            Ok(Some(true)) => self.stats.constraints_proved += 1,
-                            _ => self.stats.constraints_deferred += 1,
-                        }
-                    }
-                } else if let Some(param_name) = extract_rank_call(&eq.left)
-                    && let Some(want) = self.eval_const_int(&eq.right)
-                    && let Some(Evidence::Static(dims)) = find_named(&param_name).or_else(|| {
-                        if arg_tracked.len() == 1 {
-                            match arg_tracked[0].as_ref() {
-                                Some(Tracked::Shape(s)) => Some(s.clone()),
-                                _ => None,
+                            Ok(None) => {
+                                return Err(self.err(
+                                    call_expr.location(),
+                                    format!(
+                                        "cannot prove `where` shape contract: `{ln}.shape()[{li}]` (`{}`) vs `{rn}.shape()[{ri}]` (`{}`)",
+                                        shape::format_dim(dl, &self.ctx),
+                                        shape::format_dim(dr, &self.ctx)
+                                    ),
+                                    format!(
+                                        "`{}` and `{}` are not proved equal",
+                                        shape::format_dim(dl, &self.ctx),
+                                        shape::format_dim(dr, &self.ctx)
+                                    ),
+                                    format!(
+                                        "add a guard (`if {} == {}`) or `where` contract, or pass dynamic `Tensor` inputs",
+                                        shape::format_dim(dl, &self.ctx),
+                                        shape::format_dim(dr, &self.ctx)
+                                    ),
+                                ));
                             }
-                        } else {
-                            None
+                            Err(e) => {
+                                return Err(self.err(
+                                    call_expr.location(),
+                                    format!("normalization failed in `where` shape contract: {e}"),
+                                    e.to_string(),
+                                    "simplify the dimension expression so it terminates within the normalization budget",
+                                ));
+                            }
                         }
-                    })
-                    && dims.len() as i64 != want
-                {
-                    return Err(self.err(
-                        call_expr.location(),
-                        format!(
-                            "`where` rank contract violated: `{param_name}.rank()` is {}, expected {want}",
-                            dims.len()
-                        ),
-                        format!("got shape {}", shape::format_shape(&dims, &self.ctx)),
-                        format!("pass a rank-{want} tensor"),
-                    ));
+                    } else {
+                        self.stats.constraints_deferred += 1;
+                    }
+                }
+            } else if let Some(param_name) = extract_rank_call(&eq.left)
+                && let Some(want) = self.eval_const_int(&eq.right)
+                && let Some(shape_ev) = find_named(&param_name).or_else(|| {
+                    if arg_tracked.len() == 1 {
+                        match arg_tracked[0].as_ref() {
+                            Some(Tracked::Shape(s)) => Some(s.clone()),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            {
+                match shape_ev {
+                    Evidence::Static(dims) => {
+                        if dims.len() as i64 != want {
+                            return Err(self.err(
+                                call_expr.location(),
+                                format!(
+                                    "`where` rank contract violated: `{param_name}.rank()` is {}, expected {want}",
+                                    dims.len()
+                                ),
+                                format!("got shape {}", shape::format_shape(&dims, &self.ctx)),
+                                format!("pass a rank-{want} tensor"),
+                            ));
+                        }
+                        self.stats.constraints_proved += 1;
+                    }
+                    Evidence::Dynamic { .. } => self.stats.constraints_deferred += 1,
                 }
             }
         }
@@ -1237,9 +1998,15 @@ impl<'a> DependPass<'a> {
                 };
                 if let Evidence::Static(ref schema) = schema_ev
                     && let Some(rows_arg) = call.arguments.get(2)
-                    && let Some(adt_id) = self.elem_struct_adt(&rows_arg.value)
+                    && let Some((adt_id, type_args)) = self.elem_struct_adt_with_args(&rows_arg.value)
                 {
-                    view::check_struct_matches_schema(self.solver, adt_id, schema).map_err(|msg| {
+                    view::check_struct_matches_schema_with_args(
+                        self.solver,
+                        adt_id,
+                        &type_args,
+                        schema,
+                    )
+                    .map_err(|msg| {
                         self.err(
                             rows_arg.value.location(),
                             msg,
@@ -1283,26 +2050,46 @@ impl<'a> DependPass<'a> {
                         None => Evidence::dynamic("runtime or omitted layout"),
                     }
                 };
-                if is_evolved {
-                    view::check_evolved_layout(&layout_ev).map_err(|msg| {
-                        self.err(loc, msg, "layout does not support schema evolution", "use `\"capnp_rel\"` for evolved views")
-                    })?;
-                }
-                // Detect static layout mismatch when buffer came from a known `encode_rows`.
-                if let Some(b) = buf_info
-                    && let (Evidence::Static(bl), Evidence::Static(ol)) = (&b.layout, &layout_ev)
-                    && bl != ol
-                {
-                    return Err(self.err(
-                        loc,
-                        format!(
-                            "zero-copy layout mismatch: buffer was encoded as `\"{}\"`, opened as `\"{}\"`",
-                            bl.as_str(),
-                            ol.as_str()
-                        ),
-                        format!("expected `\"{}\"`", bl.as_str()),
-                        "open the buffer with the same layout used to encode it",
-                    ));
+                // Detect static layout and schema incompatibilities when buffer came from `encode_rows`.
+                if let Some(b) = buf_info {
+                    if is_evolved {
+                        view::check_evolved_layout(&b.layout).map_err(|msg| {
+                            self.err(
+                                loc,
+                                msg,
+                                "buffer layout does not support schema evolution",
+                                "encode the buffer with `\"capnp_rel\"` for evolved views",
+                            )
+                        })?;
+                    }
+                    if let (Evidence::Static(bl), Evidence::Static(ol)) = (&b.layout, &layout_ev)
+                        && bl != ol
+                    {
+                        return Err(self.err(
+                            loc,
+                            format!(
+                                "zero-copy layout mismatch: buffer was encoded as `\"{}\"`, opened as `\"{}\"`",
+                                bl.as_str(),
+                                ol.as_str()
+                            ),
+                            format!("expected `\"{}\"`", bl.as_str()),
+                            "open the buffer with the same layout used to encode it",
+                        ));
+                    }
+                    view::check_open_schema_compat(&b.schema, &schema_ev, is_evolved).map_err(
+                        |msg| {
+                            self.err(
+                                loc,
+                                msg,
+                                "incompatible zero-copy schema at open",
+                                if is_evolved {
+                                    "keep shared prefix field names and types identical when evolving a schema"
+                                } else {
+                                    "open the buffer with the exact schema used to encode it, or use `open_bytes_evolved`"
+                                },
+                            )
+                        },
+                    )?;
                 }
                 if schema_ev.is_static() {
                     self.stats.constraints_proved += 1;
@@ -1596,7 +2383,14 @@ impl<'a> DependPass<'a> {
             .node_decs
             .get(&expr_id)
             .or_else(|| self.solver.node_decs.get(&ident.id))?;
-        self.decs.get(dec).cloned()
+        if let Some(tracked) = self.decs.get(dec) {
+            return Some(tracked.clone());
+        }
+        match self.solver.decs[*dec].kind.const_value() {
+            Some(Literal::Int(n)) => Some(Tracked::Int(Evidence::Static(Val::Int(*n)))),
+            Some(Literal::String(s)) => Some(Tracked::Sym(Evidence::Static(vec![s.clone()]))),
+            _ => None,
+        }
     }
 
     fn as_shape_ev(&self, t: Option<&Tracked>) -> Option<ShapeEv> {
@@ -1639,63 +2433,102 @@ impl<'a> DependPass<'a> {
         }
     }
 
+    fn eval_int_binary(
+        &mut self,
+        op: PureBinaryOp,
+        lhs: Evidence<Val>,
+        rhs: Evidence<Val>,
+    ) -> Evidence<Val> {
+        let (Evidence::Static(l), Evidence::Static(r)) = (lhs, rhs) else {
+            return Evidence::dynamic("dynamic operand in index expression");
+        };
+        let mut budget = EvalBudget::new(self.ctx.limits);
+        match eval_binary(op, l, r, &self.ctx.metas, &mut budget) {
+            Ok(v) => {
+                self.stats.norm_steps += budget.steps;
+                Evidence::Static(v)
+            }
+            Err(_) => {
+                self.stats.norm_steps += budget.steps;
+                Evidence::dynamic("index normalization exceeded budget or overflowed")
+            }
+        }
+    }
+
     fn eval_int_expr(&mut self, expr: &Expr) -> Evidence<Val> {
-        match expr.kind() {
+        let mut budget = EvalBudget::new(self.ctx.limits);
+        let out = self.eval_int_expr_budgeted(expr, &mut budget);
+        self.stats.norm_steps += budget.steps;
+        out
+    }
+
+    fn eval_int_expr_budgeted(&self, expr: &Expr, budget: &mut EvalBudget) -> Evidence<Val> {
+        if budget.enter().is_err() {
+            return Evidence::dynamic("index normalization exceeded budget");
+        }
+        let out = match expr.kind() {
             ExprKind::Literal(Literal::Int(n)) => Evidence::Static(Val::Int(*n)),
-            ExprKind::Grouping(g) => self.eval_int_expr(&g.inner),
+            ExprKind::Grouping(g) => self.eval_int_expr_budgeted(&g.inner, budget),
             ExprKind::Ident(id) => {
                 if let Some(Tracked::Int(ev)) = self.lookup_dec_tracked(expr.id(), id) {
-                    return ev;
+                    ev
+                } else {
+                    Evidence::dynamic("runtime integer")
                 }
-                if let Some(&dec) = self
-                    .solver
-                    .node_decs
-                    .get(&expr.id())
-                    .or_else(|| self.solver.node_decs.get(&id.id))
-                    && let Some(Literal::Int(n)) = self.solver.decs[dec].kind.const_value()
-                {
-                    return Evidence::Static(Val::Int(*n));
-                }
-                Evidence::dynamic("runtime integer")
             }
-            ExprKind::Unary(u) if u.op == UnaryOp::Negative => match self.eval_int_expr(&u.right) {
-                Evidence::Static(Val::Int(n)) => n
-                    .checked_neg()
-                    .map(|v| Evidence::Static(Val::Int(v)))
-                    .unwrap_or_else(|| Evidence::dynamic("integer overflow")),
-                Evidence::Static(v) => Evidence::Static(Val::Neu(Neutral::Unary(
-                    PureUnaryOp::Neg,
-                    Box::new(Neutral::Binary(
-                        PureBinaryOp::Add,
-                        Box::new(v),
-                        Box::new(Val::Int(0)),
-                    )),
-                ))),
-                d => d,
-            },
-            ExprKind::Evaluation(ev) => {
-                let op = match ev.op {
-                    EvaluationOp::Plus => PureBinaryOp::Add,
-                    EvaluationOp::Minus => PureBinaryOp::Sub,
-                    EvaluationOp::Multiply => PureBinaryOp::Mul,
-                    _ => return Evidence::dynamic("unsupported pure index op"),
-                };
-                let (Evidence::Static(l), Evidence::Static(r)) =
-                    (self.eval_int_expr(&ev.left), self.eval_int_expr(&ev.right))
-                else {
-                    return Evidence::dynamic("dynamic operand in index expression");
-                };
-                let mut budget = EvalBudget::new(self.ctx.limits);
-                match eval_binary(op, l, r, &self.ctx.metas, &mut budget) {
-                    Ok(v) => {
-                        self.stats.norm_steps += budget.steps;
-                        Evidence::Static(v)
+            ExprKind::Unary(u) if u.op == UnaryOp::Negative => {
+                if let Some(Tracked::Int(ev)) = self.nodes.get(&expr.id()) {
+                    ev.clone()
+                } else {
+                    match self.eval_int_expr_budgeted(&u.right, budget) {
+                        Evidence::Static(v) => match eval_binary(
+                            PureBinaryOp::Sub,
+                            Val::Int(0),
+                            v,
+                            &self.ctx.metas,
+                            budget,
+                        ) {
+                            Ok(neg) => Evidence::Static(neg),
+                            Err(_) => {
+                                Evidence::dynamic("index normalization exceeded budget or overflowed")
+                            }
+                        },
+                        d => d,
                     }
-                    Err(_) => Evidence::dynamic("index normalization exceeded budget or overflowed"),
+                }
+            }
+            ExprKind::Evaluation(ev) => {
+                if let Some(Tracked::Int(cached)) = self.nodes.get(&expr.id()) {
+                    cached.clone()
+                } else {
+                    let op = match ev.op {
+                        EvaluationOp::Plus => PureBinaryOp::Add,
+                        EvaluationOp::Minus => PureBinaryOp::Sub,
+                        EvaluationOp::Multiply => PureBinaryOp::Mul,
+                        _ => {
+                            budget.leave();
+                            return Evidence::dynamic("unsupported pure index op");
+                        }
+                    };
+                    let (Evidence::Static(l), Evidence::Static(r)) = (
+                        self.eval_int_expr_budgeted(&ev.left, budget),
+                        self.eval_int_expr_budgeted(&ev.right, budget),
+                    ) else {
+                        budget.leave();
+                        return Evidence::dynamic("dynamic operand in index expression");
+                    };
+                    match eval_binary(op, l, r, &self.ctx.metas, budget) {
+                        Ok(v) => Evidence::Static(v),
+                        Err(_) => {
+                            Evidence::dynamic("index normalization exceeded budget or overflowed")
+                        }
+                    }
                 }
             }
             _ => Evidence::dynamic("non-pure integer expression"),
-        }
+        };
+        budget.leave();
+        out
     }
 
     fn eval_const_int(&mut self, expr: &Expr) -> Option<i64> {
@@ -1732,19 +2565,21 @@ impl<'a> DependPass<'a> {
         }
     }
 
-    fn eval_tensor_list_arg(&self, expr: Option<&Expr>) -> Vec<ShapeEv> {
-        let Some(ExprKind::Literal(Literal::Array(items))) = expr.map(Expr::kind) else {
-            return Vec::new();
+    fn eval_tensor_list_arg(&self, expr: Option<&Expr>) -> Option<Vec<ShapeEv>> {
+        let ExprKind::Literal(Literal::Array(items)) = expr?.kind() else {
+            return None;
         };
-        items
-            .iter()
-            .map(|e| {
-                self.nodes
-                    .get(&e.id())
-                    .and_then(|t| self.as_shape_ev(Some(t)))
-                    .unwrap_or_else(|| Evidence::dynamic("untracked tensor in list"))
-            })
-            .collect()
+        Some(
+            items
+                .iter()
+                .map(|e| {
+                    self.nodes
+                        .get(&e.id())
+                        .and_then(|t| self.as_shape_ev(Some(t)))
+                        .unwrap_or_else(|| Evidence::dynamic("untracked tensor in list"))
+                })
+                .collect(),
+        )
     }
 
     fn eval_static_str(&self, expr: Option<&Expr>) -> Option<String> {
@@ -1845,7 +2680,10 @@ fn extract_shape_index(expr: &Expr) -> Option<(String, usize)> {
     if right.as_ident()?.lexeme != "shape" {
         return None;
     }
-    Some((recv.as_ident()?.lexeme.clone(), (*idx).max(0) as usize))
+    if *idx < 0 {
+        return None;
+    }
+    Some((recv.as_ident()?.lexeme.clone(), *idx as usize))
 }
 
 fn extract_rank_call(expr: &Expr) -> Option<String> {
@@ -1863,4 +2701,7 @@ fn extract_rank_call(expr: &Expr) -> Option<String> {
     }
     Some(recv.as_ident()?.lexeme.clone())
 }
+
+#[cfg(test)]
+mod repair_703_tests;
 

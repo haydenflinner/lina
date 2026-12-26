@@ -1,0 +1,22 @@
+use std::tensor::*;
+
+fn affine_where_matmul(m: int, a: int, b: int, n: int) -> Tensor! where a == b {
+    zeros([m, a + 1])?.matmul(zeros([b + 1, n])?)?
+}
+
+fn affine_where_reshape(m: int, a: int, b: int) -> Tensor! where a == b {
+    zeros([m, a])?.reshape([b, m])?
+}
+
+fn broadcast_where_one(a: int) -> Tensor! where a == 1 {
+    zeros([a, 4])? + zeros([3, 4])?
+}
+
+fn reshape_7d(a: int, b: int, c: int, d: int, e: int, f_: int, g: int) -> Tensor! {
+    zeros([a, b, c, d, e, f_, g])?.reshape([g, f_, e, d, c, b, a])?
+}
+
+check affine_where_matmul(2, 3, 3, 4)!.shape() == [2, 4]
+check affine_where_reshape(2, 3, 3)!.shape() == [3, 2]
+check broadcast_where_one(1)!.shape() == [3, 4]
+check reshape_7d(1, 2, 1, 2, 1, 2, 1)!.shape() == [1, 2, 1, 2, 1, 2, 1]

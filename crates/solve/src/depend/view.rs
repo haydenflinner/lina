@@ -7,9 +7,10 @@
 
 use super::core::{Evidence, Val};
 use crate::{
-    Solver,
+    FxHashMap, Solver,
     components::{AdtId, Ty, TyExt},
 };
+use shared::ParamId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ZcLayoutKind {
@@ -166,11 +167,53 @@ pub(crate) fn validate_schema(schema: &ZcSchemaInfo) -> Result<(), String> {
     Ok(())
 }
 
+fn subst_ty_params(ty: &Ty, map: &FxHashMap<ParamId, Ty>) -> Ty {
+    if map.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        Ty::Param(pid) => map.get(pid).cloned().unwrap_or_else(|| Ty::Param(*pid)),
+        Ty::Array(inner, len) => Ty::Array(Box::new(subst_ty_params(inner, map)), *len),
+        Ty::Dict(k, v) => Ty::Dict(
+            Box::new(subst_ty_params(k, map)),
+            Box::new(subst_ty_params(v, map)),
+        ),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| subst_ty_params(t, map)).collect()),
+        Ty::Union(ts) => Ty::Union(ts.iter().map(|t| subst_ty_params(t, map)).collect()),
+        Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(|t| subst_ty_params(t, map)).collect()),
+        Ty::Identity(id, args) => {
+            Ty::Identity(*id, args.iter().map(|t| subst_ty_params(t, map)).collect())
+        }
+        Ty::Alias(id, args) => {
+            Ty::Alias(*id, args.iter().map(|t| subst_ty_params(t, map)).collect())
+        }
+        Ty::App(head, args) => Ty::App(
+            Box::new(subst_ty_params(head, map)),
+            args.iter().map(|t| subst_ty_params(t, map)).collect(),
+        ),
+        Ty::Option(inner) => Ty::Option(Box::new(subst_ty_params(inner, map))),
+        Ty::Result(inner) => Ty::Result(Box::new(subst_ty_params(inner, map))),
+        Ty::Graded(inner, grade) => Ty::Graded(Box::new(subst_ty_params(inner, map)), *grade),
+        other => other.clone(),
+    }
+}
+
 /// Check an unchanged, unannotated Lina struct against an external [`ZcSchemaInfo`].
 /// Mirrors the runtime encoding contract in `crates/library/src/std_lib/zc.rs`.
 pub(crate) fn check_struct_matches_schema(
     solver: &Solver,
     adt_id: AdtId,
+    schema: &ZcSchemaInfo,
+) -> Result<(), String> {
+    check_struct_matches_schema_with_args(solver, adt_id, &[], schema)
+}
+
+/// Like [`check_struct_matches_schema`], instantiating generic struct type parameters from
+/// `type_args` so generic structs (e.g. `Wrap<int>`) match external schemas cleanly.
+pub(crate) fn check_struct_matches_schema_with_args(
+    solver: &Solver,
+    adt_id: AdtId,
+    type_args: &[Ty],
     schema: &ZcSchemaInfo,
 ) -> Result<(), String> {
     let adt = &solver.adts[adt_id];
@@ -190,6 +233,12 @@ pub(crate) fn check_struct_matches_schema(
             schema.field_names_display()
         ));
     }
+    let param_map: FxHashMap<ParamId, Ty> = adt
+        .type_params
+        .iter()
+        .map(|(_, pid)| *pid)
+        .zip(type_args.iter().map(|arg| arg.clone().normalized(solver)))
+        .collect();
     for (idx, ((fname, field), spec)) in sv.fields.iter().zip(schema.fields.iter()).enumerate() {
         if fname != &spec.name {
             return Err(format!(
@@ -197,7 +246,7 @@ pub(crate) fn check_struct_matches_schema(
                 adt.name, schema.name, spec.name
             ));
         }
-        let raw_ty = field.ty.clone().normalized(solver);
+        let raw_ty = subst_ty_params(&field.ty, &param_map).normalized(solver);
         let (inner_ty, is_opt) = match raw_ty.ungraded() {
             Ty::Option(inner) => (inner.ungraded().clone(), true),
             other => (other.clone(), false),
@@ -284,6 +333,43 @@ pub(crate) fn check_evolved_layout(layout: &Evidence<ZcLayoutKind>) -> Result<()
     Ok(())
 }
 
+/// Verify schema compatibility when opening a buffer produced by a statically known `encode_rows`.
+/// - Exact open (`open_bytes` / `open_bytes_strict`): name, version, and all fields must match.
+/// - Evolved open (`open_bytes_evolved`): shared prefix fields must match in name and type.
+pub(crate) fn check_open_schema_compat(
+    encoded: &Evidence<ZcSchemaInfo>,
+    opened: &Evidence<ZcSchemaInfo>,
+    evolved: bool,
+) -> Result<(), String> {
+    let (Evidence::Static(enc), Evidence::Static(open)) = (encoded, opened) else {
+        return Ok(());
+    };
+    if !evolved {
+        if enc != open {
+            return Err(format!(
+                "zero-copy schema mismatch: buffer was encoded with `{}` (v{}), opened with `{}` (v{})",
+                enc.name, enc.version, open.name, open.version
+            ));
+        }
+        return Ok(());
+    }
+    let common = enc.fields.len().min(open.fields.len());
+    for idx in 0..common {
+        let ef = &enc.fields[idx];
+        let of = &open.fields[idx];
+        if ef.name != of.name || ef.ty != of.ty {
+            return Err(format!(
+                "zero-copy schema evolution mismatch at field {idx}: buffer encoded `{}: {}`, reader expects `{}: {}`",
+                ef.name,
+                ef.ty.as_str(),
+                of.name,
+                of.ty.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Minimal zero-dependency JSON parser matching `zc::schema_json`'s exact contract.
 pub(crate) fn parse_schema_json(src: &str) -> Result<ZcSchemaInfo, String> {
     let mut p = JsonParser {
@@ -359,6 +445,7 @@ enum JVal {
     Arr(Vec<JVal>),
     Str(String),
     Int(i64),
+    Float(#[allow(dead_code)] f64),
     Bool(bool),
     Null,
 }
@@ -429,7 +516,7 @@ impl<'a> JsonParser<'a> {
             Some(b't') => self.expect_word(b"true", JVal::Bool(true)),
             Some(b'f') => self.expect_word(b"false", JVal::Bool(false)),
             Some(b'n') => self.expect_word(b"null", JVal::Null),
-            Some(b'-' | b'0'..=b'9') => self.parse_int().map(JVal::Int),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
             _ => Err(format!("invalid schema JSON at byte {}", self.pos)),
         }
     }
@@ -443,6 +530,19 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or_else(|| "truncated `\\u` escape in schema JSON".to_string())?;
+        let hex = std::str::from_utf8(slice)
+            .map_err(|_| "invalid `\\u` escape in schema JSON".to_string())?;
+        let val = u16::from_str_radix(hex, 16)
+            .map_err(|_| format!("invalid hex escape `\\u{hex}` in schema JSON"))?;
+        self.pos += 4;
+        Ok(val)
+    }
+
     fn parse_str(&mut self) -> Result<String, String> {
         self.expect(b'"')?;
         let mut out = String::new();
@@ -450,6 +550,9 @@ impl<'a> JsonParser<'a> {
             self.pos += 1;
             match b {
                 b'"' => return Ok(out),
+                0x00..=0x1f => {
+                    return Err("unescaped control character in schema JSON string".to_string());
+                }
                 b'\\' => {
                     let esc = *self
                         .bytes
@@ -460,9 +563,41 @@ impl<'a> JsonParser<'a> {
                         b'"' => out.push('"'),
                         b'\\' => out.push('\\'),
                         b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                    return Err(
+                                        "unpaired high surrogate in schema JSON string".to_string(),
+                                    );
+                                }
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(
+                                        "invalid low surrogate in schema JSON string".to_string(),
+                                    );
+                                }
+                                let cp = 0x10000
+                                    + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                let ch = char::from_u32(cp)
+                                    .ok_or_else(|| "invalid Unicode scalar in schema JSON".to_string())?;
+                                out.push(ch);
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err(
+                                    "unexpected low surrogate in schema JSON string".to_string(),
+                                );
+                            } else {
+                                let ch = char::from_u32(code as u32)
+                                    .ok_or_else(|| "invalid Unicode scalar in schema JSON".to_string())?;
+                                out.push(ch);
+                            }
+                        }
                         _ => return Err("unsupported escape in schema JSON".to_string()),
                     }
                 }
@@ -480,18 +615,67 @@ impl<'a> JsonParser<'a> {
         Err("unterminated string in schema JSON".to_string())
     }
 
-    fn parse_int(&mut self) -> Result<i64, String> {
+    fn parse_number(&mut self) -> Result<JVal, String> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        while let Some(b'0'..=b'9') = self.peek() {
-            self.pos += 1;
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+            }
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while let Some(b'0'..=b'9') = self.peek() {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid number in schema JSON at byte {}", self.pos)),
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| "invalid integer in schema JSON".to_string())?;
-        s.parse::<i64>()
-            .map_err(|_| format!("invalid integer `{s}` in schema JSON"))
+        let mut is_float = false;
+        if self.peek() == Some(b'.') {
+            is_float = true;
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!(
+                    "expected digit after decimal point in schema JSON at byte {}",
+                    self.pos
+                ));
+            }
+            while let Some(b'0'..=b'9') = self.peek() {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!(
+                    "expected digit in exponent in schema JSON at byte {}",
+                    self.pos
+                ));
+            }
+            while let Some(b'0'..=b'9') = self.peek() {
+                self.pos += 1;
+            }
+        }
+        let raw = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid number in schema JSON".to_string())?;
+        if !is_float {
+            if let Ok(n) = raw.parse::<i64>() {
+                return Ok(JVal::Int(n));
+            }
+        }
+        let f = raw
+            .parse::<f64>()
+            .map_err(|_| format!("invalid number `{raw}` in schema JSON"))?;
+        if !f.is_finite() {
+            return Err(format!("non-finite number `{raw}` in schema JSON"));
+        }
+        Ok(JVal::Float(f))
     }
 
     fn parse_arr(&mut self) -> Result<JVal, String> {

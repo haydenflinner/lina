@@ -1,0 +1,8 @@
+use std::zc;
+
+struct Tick { seq: int }
+
+let s1 = zc::schema("Tick", 1, [("seq", "int", false)])!;
+let s2 = zc::schema("Tick", 2, [("seq", "str", false), ("extra", "str", true)])!;
+let buf = zc::encode_rows(s1, "capnp_rel", [Tick { seq = 1 }], true)!;
+let _v = zc::open_bytes_evolved(buf, s2)!;
