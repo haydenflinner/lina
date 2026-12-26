@@ -1,0 +1,135 @@
+// End-to-end regression fixture for repair-725 (Blocker #5 SQLite invalidation & scoping):
+// - Forward-defined free fn upgrading outer SQLite table schema (g1_02)
+// - Forward-defined free fn breaking schema degrades to checked runtime error (g1_03)
+// - Forward-defined `impl` method mutating `self.db` (g1_13)
+// - Forward-defined free fn mutating SQLite inside `while` loop (g1_14)
+// - Diverging `let ... else` branch DDL does not leak onto fallthrough path (g1_04)
+// - `Sqlite::query` / `query_one` / `scalar` DDL updates or invalidates schema cleanly (g1_05 / g1_05b)
+
+use std::polars::*;
+use std::rel::*;
+use std::Sqlite;
+
+// ── 5a-1 (g1_02): Forward free function upgrading `amount` TEXT -> INTEGER ───
+let db_fwd_ok = Sqlite::memory()!;
+db_fwd_ok.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT); INSERT INTO sales VALUES (1,'East','x');")!;
+upgrade_fwd_ok()!;
+let s_fwd_ok = Scoped { source = Relation::Database(db_fwd_ok, "sales"), scope = Predicate::IntEq("owner", 1) };
+let rows_fwd_ok = query rel { s_fwd_ok group label = region { aggregate { total = sum(amount) } } }!;
+let xs_fwd_ok: [int] = rows_fwd_ok.pull("total")!;
+check xs_fwd_ok == [42]
+
+fn upgrade_fwd_ok() -> ()! {
+    db_fwd_ok.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',42);")?;
+}
+
+// ── 5a-2 (g1_03): Forward free function breaking schema raises cleanly at runtime
+let db_fwd_brk = Sqlite::memory()!;
+db_fwd_brk.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',10);")!;
+break_fwd_brk()!;
+let s_fwd_brk = Scoped { source = Relation::Database(db_fwd_brk, "sales"), scope = Predicate::IntEq("owner", 1) };
+let err_fwd_brk = (query rel { s_fwd_brk group label = region { aggregate { total = sum(amount) } } } absolve |e| {
+    let _ = e;
+    table { label total
+        "ERR" -1
+    }
+});
+let xs_fwd_brk: [int] = err_fwd_brk.pull("total")!;
+check xs_fwd_brk == [-1]
+
+fn break_fwd_brk() -> ()! {
+    db_fwd_brk.exec_batch("ALTER TABLE sales RENAME COLUMN amount TO price;")?;
+}
+
+// ── 5a-3 (g1_13): Forward `impl` method mutating `self.db` ───────────────────
+struct Repo725 { db: Sqlite }
+
+let db_fwd_m = Sqlite::memory()!;
+db_fwd_m.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+let repo_fwd = Repo725 { db = db_fwd_m };
+repo_fwd.migrate()!;
+let s_fwd_m = Scoped { source = Relation::Database(db_fwd_m, "sales"), scope = Predicate::IntEq("owner", 1) };
+let rows_fwd_m = query rel { s_fwd_m group label = region { aggregate { total = sum(amount) } } }!;
+let xs_fwd_m: [int] = rows_fwd_m.pull("total")!;
+check xs_fwd_m == [42]
+
+impl Repo725 {
+    fn migrate(self: Repo725) -> ()! {
+        self.db.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',42);")?;
+    }
+}
+
+// ── 5a-4 (g1_14): Forward free function inside `while` loop ──────────────────
+let db_loop_fwd = Sqlite::memory()!;
+db_loop_fwd.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',10);")!;
+let loop_seen = 0;
+let loop_err = false;
+let li = 0;
+while li < 2 {
+    let s_loop = Scoped { source = Relation::Database(db_loop_fwd, "sales"), scope = Predicate::IntEq("owner", 1) };
+    let res_loop = query rel { s_loop group label = region { aggregate { total = sum(amount) } } } absolve |_| {
+        loop_err = true;
+        table { label total
+            "ERR" -1
+        }
+    };
+    let xs_loop: [int] = res_loop.pull("total")!;
+    if xs_loop[0] == 10 {
+        loop_seen = loop_seen + 1;
+    }
+    if li == 0 {
+        break_loop_sales()!;
+    }
+    li = li + 1;
+}
+check loop_seen == 1 and loop_err
+
+fn break_loop_sales() -> ()! {
+    db_loop_fwd.exec_batch("ALTER TABLE sales RENAME COLUMN amount TO price;")?;
+}
+
+// ── 5b (g1_04): Diverging `let ... else` does not leak DDL to fallthrough ────
+fn run_let_else_ok(opt: int?) -> int! {
+    let db = Sqlite::memory()?;
+    db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',10);")?;
+    let v? = opt else {
+        db.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")?;
+        return 0;
+    };
+    let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", v) };
+    let rows = query rel { s group label = region { aggregate { total = sum(amount) } } }?;
+    let xs: [int] = rows.pull("total")?;
+    xs[0]
+}
+check run_let_else_ok(1)! == 10
+check run_let_else_ok(null)! == 0
+
+// ── 5c (g1_05 / g1_05b): `Sqlite::query` / `query_one` / `scalar` DDL ────────
+let db_qddl = Sqlite::memory()!;
+db_qddl.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+let _ = db_qddl.query("DROP TABLE sales;", null)!;
+let _ = db_qddl.query("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);", null)!;
+db_qddl.exec_batch("INSERT INTO sales VALUES (1,'East',77);")!;
+let s_qddl = Scoped { source = Relation::Database(db_qddl, "sales"), scope = Predicate::IntEq("owner", 1) };
+let rows_qddl = query rel { s_qddl group label = region { aggregate { total = sum(amount) } } }!;
+let xs_qddl: [int] = rows_qddl.pull("total")!;
+check xs_qddl == [77]
+
+let db_qddl_ctrl = Sqlite::memory()!;
+let _ = db_qddl_ctrl.query("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);", null)!;
+db_qddl_ctrl.exec_batch("INSERT INTO sales VALUES (1,'East',77);")!;
+let s_qddl_ctrl = Scoped { source = Relation::Database(db_qddl_ctrl, "sales"), scope = Predicate::IntEq("owner", 1) };
+let rows_qddl_ctrl = query rel { s_qddl_ctrl group label = region { aggregate { total = sum(amount) } } }!;
+let xs_qddl_ctrl: [int] = rows_qddl_ctrl.pull("total")!;
+check xs_qddl_ctrl == [77]
+
+// `query_one` and `scalar` DDL invalidation + recovery.
+let db_qs = Sqlite::memory()!;
+db_qs.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+let _ = db_qs.query_one("DROP TABLE sales;", null) absolve |_| null;
+let _ = db_qs.scalar("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);", null)!;
+db_qs.exec_batch("INSERT INTO sales VALUES (1,'East',91);")!;
+let s_qs = Scoped { source = Relation::Database(db_qs, "sales"), scope = Predicate::IntEq("owner", 1) };
+let rows_qs = query rel { s_qs group label = region { aggregate { total = sum(amount) } } }!;
+let xs_qs: [int] = rows_qs.pull("total")!;
+check xs_qs == [91]
