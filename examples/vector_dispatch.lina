@@ -1,0 +1,24 @@
+// Compare whole-program VM op counts, including setup and print.
+use std::vm;
+
+fn measure(n: int) -> bool {
+    let setup = f"let x = iota({n}); "
+    let bulk = vm::run_source(setup + "print(x[x > 31].sum())")
+    let lifted = vm::run_source("fn keep(x: int) -> bool { x > 31 }; " + setup + "print(x[keep(x)].sum())")
+    let scalar = vm::run_source(setup + "let s = 0; for i in x { if i > 31 { s += i } }; print(s)")
+    if !bulk.ok || !lifted.ok || !scalar.ok { return false }
+    print(f"{n} rows, {bulk.ops_used} bulk ops, {lifted.ops_used} lifted ops, {scalar.ops_used} scalar ops, sum {bulk.stdout}")
+    bulk.stdout == scalar.stdout && lifted.stdout == scalar.stdout &&
+        (n < 65 || (bulk.ops_used < scalar.ops_used && bulk.ops_used <= lifted.ops_used))
+}
+check measure(0)
+check measure(65)
+check measure(4097)
+
+fn fails_with(source: str, message: str) -> bool {
+    let r = vm::run_source(source)
+    !r.ok && r.diagnostics.any(|d| d.stage == "runtime" && d.message.contains(message))
+}
+check fails_with("print([1,2,3][[true,false]])", "lengths differ")
+check fails_with("print([1,2][[false,true,false]])", "lengths differ")
+check fails_with("print([9223372036854775807,1,-1][[true,true,true]].sum())", "overflow")

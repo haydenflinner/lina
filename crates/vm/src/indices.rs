@@ -181,6 +181,17 @@ fn mismatch() -> RtErr {
     RtErr::Custom("index and value lengths differ".into())
 }
 
+// Visit rows in source order. Bits stores zero-fill unused high bits.
+fn visit_mask(words: &[u64], mut visit: impl FnMut(usize)) {
+    for (chunk, &bits) in words.iter().enumerate() {
+        let mut word = bits;
+        while word != 0 {
+            visit(chunk * 64 + word.trailing_zeros() as usize);
+            word &= word - 1;
+        }
+    }
+}
+
 fn positions<'gc>(idx: Val<'gc>, len: usize) -> RtResult<Vec<usize>> {
     let n = idx.seq_len().ok_or_else(mismatch)?;
     let mut out = Vec::with_capacity(n);
@@ -190,13 +201,7 @@ fn positions<'gc>(idx: Val<'gc>, len: usize) -> RtResult<Vec<usize>> {
             if *count != len {
                 return Err(mismatch());
             }
-            for (chunk, &bits) in words.iter().enumerate() {
-                let mut word = bits;
-                while word != 0 {
-                    out.push(chunk * 64 + word.trailing_zeros() as usize);
-                    word &= word - 1;
-                }
-            }
+            visit_mask(words, |i| out.push(i));
             return Ok(out);
         }
         if s.integer(0).is_some() {
@@ -275,6 +280,25 @@ pub fn gather<'gc>(ctx: Ctx<'gc>, xs: Val<'gc>, idx: Val<'gc>) -> RtResult<Val<'
             };
         }
         ctx.check_alloc_n(k.len(), 8)?;
+        // r[impl lina.array.mask]
+        // Gather packed masks straight into the result, without reserving
+        // a usize per input row. Keep the same widening as positions().
+        if let Store::Bits(words, count) = &*k {
+            if *count != n {
+                return Err(mismatch());
+            }
+            let capacity = || words.iter().map(|w| w.count_ones() as usize).sum();
+            if s.integer(0).is_some() {
+                let mut out = Vec::with_capacity(capacity());
+                visit_mask(words, |i| out.push(s.integer(i).unwrap()));
+                return Ok(Val::IntArray(ctx.new_int_array(out)));
+            }
+            if s.real(0).is_some() {
+                let mut out = Vec::with_capacity(capacity());
+                visit_mask(words, |i| out.push(s.real(i).unwrap()));
+                return Ok(Val::FloatArray(ctx.new_float_array(out)));
+            }
+        }
         match &*k {
             Store::Ints(ids) => gather_from!(ids),
             Store::U8(ids) => gather_from!(ids),

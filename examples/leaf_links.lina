@@ -1,0 +1,21 @@
+// Each row describes one node. A leaf's subtree contains only itself.
+fn walk_leaf_links(sizes: [int], depths: [int]) -> int {
+    let links = 0
+    for i in 0..sizes.len() {
+        if sizes[i] < 2 { links += depths[i] }
+    }
+    links
+}
+
+fn leaf_links(sizes: [int], depths: [int]) -> int {
+    let leaves = sizes < 2
+    depths[leaves].sum()
+}
+
+let branch_sizes = [7,6,1,4,1,2,1]
+let distances = [0,1,2,2,3,3,4]
+let leaf_mask = branch_sizes < 2
+check leaf_mask.where() == [2,4,6]
+check distances[leaf_mask] == [2,3,4]
+check leaf_links(branch_sizes, distances) == 9
+check leaf_links(branch_sizes, distances) == walk_leaf_links(branch_sizes, distances)

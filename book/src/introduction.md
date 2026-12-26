@@ -7,6 +7,7 @@
 Lina is a statically typed, embeddable scripting language for Rust. It carries over much of Rust's syntax and ergonomics, reshaping the rest to deliver what a scripting layer is good for: fast iteration, logic you can change without a rebuild, and a runtime that ships anywhere your program runs.
 </p>
 
+Graydon Hoare's [Vectorized Interpreters: MRT for PL](https://venge.net/graydon/talks/VectorizedInterpretersTalk-2023-05-12.pdf) (Spring 2023) helped shape Lina and Memex. One instruction can select a whole column. [Count links in a tree](introduction/vector-dispatch.md) to see which operations still dispatch once per row.
 
 ````admonish typed
 **Static typing** with inference, **user-defined types**, exhaustive **pattern matching**, and more of the same features that empower you in Rust.
