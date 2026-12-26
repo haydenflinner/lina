@@ -793,7 +793,7 @@ fn w_rib(w: &mut Writer, rib: &Rib) {
         |w, k| w.str(k),
         |w, vs| {
             w.slice(vs, |w, (origin, d)| {
-                w.opt(origin.as_ref(), |w, o| {
+                w.opt(origin, |w, o| {
                     w.u64(o.file as u64);
                     w.str(&o.region);
                     w.u64(o.order.0 as u64);
