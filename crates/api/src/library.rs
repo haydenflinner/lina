@@ -24,6 +24,15 @@ pub struct Library<C> {
     /// Optional build-time precomputed index bytes (`parse::built_decls`)
     /// for bundled stdlib sources. Verified per source at runtime.
     built_decls: Option<&'static [u8]>,
+    /// True when installed in callable-only mode for a verified build-time
+    /// stdlib image (skipping runtime reflection/doc/signature metadata construction).
+    callable_only: bool,
+    /// Number of sequential `NativeId` slots allocated without `ApiEntry` metadata
+    /// while `callable_only` is active.
+    callable_slots: usize,
+    /// Validators collected by `NativeId` when `callable_only` is active so
+    /// compile-time literal validation stays 100% intact.
+    callable_validators: HashMap<NativeId, crate::LitValidator>,
     /// Bounds of the caller's `install_fn` inside the install sequence:
     /// `install_into` wraps it in inventory-sweep phases whose contents
     /// depend on which crates the binary links, so a cross-binary
@@ -43,6 +52,9 @@ impl<C> Library<C> {
             lazy_sources: HashSet::new(),
             name_links: Vec::new(),
             built_decls: None,
+            callable_only: false,
+            callable_slots: 0,
+            callable_validators: HashMap::new(),
             install_span: None,
         }
     }
@@ -236,6 +248,32 @@ impl<C> Library<C> {
 
     pub fn natives(&self) -> impl Iterator<Item = (NativeId, &ApiEntry<C>)> {
         self.natives.iter()
+    }
+
+    pub fn native_count(&self) -> usize {
+        self.natives.len() + self.callable_slots
+    }
+
+    pub fn set_callable_only(&mut self, v: bool) {
+        self.callable_only = v;
+    }
+
+    pub fn is_callable_only(&self) -> bool {
+        self.callable_only
+    }
+
+    pub fn alloc_callable_slot(&mut self) -> NativeId {
+        let id = NativeId::from((self.natives.len() + self.callable_slots) as u32);
+        self.callable_slots += 1;
+        id
+    }
+
+    pub fn record_callable_validator(&mut self, id: NativeId, v: crate::LitValidator) {
+        self.callable_validators.insert(id, v);
+    }
+
+    pub fn callable_validators(&self) -> &HashMap<NativeId, crate::LitValidator> {
+        &self.callable_validators
     }
 
     pub fn adts(&self) -> &[ApiAdt] {

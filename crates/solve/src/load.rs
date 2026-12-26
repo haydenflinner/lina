@@ -29,6 +29,9 @@ pub struct Loaded {
     /// reused when this is false (or when the affected artifact is
     /// invalidated more precisely).
     pub std_substitutions_dirty: bool,
+    /// True when this solve ran against a verified build-time stdlib compiler
+    /// image with zero parsed `shipped_asts` and proved no shipped body was reached.
+    pub from_stdlib_image: bool,
     pub solver: Solver,
 }
 
@@ -111,7 +114,10 @@ pub struct Prepared {
     /// `use "..."` directive, allowing user compiles to skip rescanning shipped
     /// source bytes completely.
     shipped_has_uses: bool,
-    shipped_asts: std::rc::Rc<Vec<Ast>>,
+    /// Parsed shipped ASTs. Starts as `None` when loaded from a build-time
+    /// stdlib image and hydrates lazily on demand (for pact laws, deferred
+    /// bodies, reflection, or eager stdlib bodies).
+    shipped_asts: std::cell::RefCell<Option<std::rc::Rc<Vec<Ast>>>>,
     shipped_sources: HashMap<FileId, NamedSource<Arc<str>>>,
     /// The unit table as the shipped sources left it; a solve starts from
     /// it, and a program's own `unit` declarations copy it before writing.
@@ -119,6 +125,8 @@ pub struct Prepared {
     /// What the shipped sources themselves warned (nothing, by policy).
     shipped_warnings: Vec<std::rc::Rc<miette::Report>>,
     fingerprint: u64,
+    /// True when constructed from a verified build-time stdlib compiler image.
+    from_image: bool,
 }
 
 /// Counts of the large tables a clone of the prepared solver carries.
@@ -342,12 +350,80 @@ impl Prepared {
             shipped,
             shipped_shadows,
             shipped_has_uses,
-            shipped_asts: std::rc::Rc::new(asts),
+            shipped_asts: std::cell::RefCell::new(Some(std::rc::Rc::new(asts))),
             shipped_sources: sources,
             units: shared::units::snapshot(),
             shipped_warnings,
             fingerprint: fp,
+            from_image: false,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_image_parts(
+        solver: Solver,
+        shipped: Vec<(String, String)>,
+        shipped_shadows: Vec<[bool; 3]>,
+        shipped_has_uses: bool,
+        shipped_sources: HashMap<FileId, NamedSource<Arc<str>>>,
+        units: std::rc::Rc<shared::units::CustomUnits>,
+        fingerprint: u64,
+    ) -> Self {
+        Self {
+            solver,
+            shipped,
+            shipped_shadows,
+            shipped_has_uses,
+            shipped_asts: std::cell::RefCell::new(None),
+            shipped_sources,
+            units,
+            shipped_warnings: Vec::new(),
+            fingerprint,
+            from_image: true,
+        }
+    }
+
+    pub(crate) fn solver_ref(&self) -> &Solver {
+        &self.solver
+    }
+
+    pub(crate) fn shipped_ref(&self) -> &[(String, String)] {
+        &self.shipped
+    }
+
+    pub(crate) fn shipped_shadows_ref(&self) -> &[[bool; 3]] {
+        &self.shipped_shadows
+    }
+
+    pub(crate) fn shipped_has_uses(&self) -> bool {
+        self.shipped_has_uses
+    }
+
+    pub(crate) fn units_ref(&self) -> &shared::units::CustomUnits {
+        &self.units
+    }
+
+    pub fn is_from_image(&self) -> bool {
+        self.from_image
+    }
+
+    /// Return parsed shipped ASTs, parsing them lazily on first need when
+    /// loaded from a build-time stdlib compiler image.
+    pub(crate) fn ensure_shipped_asts(&self) -> std::rc::Rc<Vec<Ast>> {
+        if let Some(existing) = self.shipped_asts.borrow().clone() {
+            return existing;
+        }
+        let mut asts = Vec::with_capacity(self.shipped.len());
+        for (i, (name, text)) in self.shipped.iter().enumerate() {
+            let file_id = SHIPPED_FILE_BASE + i;
+            let lexer =
+                Lexer::new(text, file_id, name.clone()).with_inherited(self.shipped_shadows[i]);
+            let (ast, _parse_errors) = Parser::new_extending(lexer).into_ast();
+            asts.push(ast);
+        }
+        let rc = std::rc::Rc::new(asts);
+        *self.shipped_asts.borrow_mut() = Some(rc.clone());
+        rc
     }
 
     /// The library this was prepared for, by [`Library::fingerprint`].
@@ -446,7 +522,12 @@ impl Prepared {
                 .collect();
             parse::lex::inherited_shadow_with_shipped(&user, &shipped_refs, &self.shipped_shadows)
         };
-        let mut asts = Vec::with_capacity(user.len() + self.shipped_asts.len());
+        let shipped_cap = self
+            .shipped_asts
+            .borrow()
+            .as_ref()
+            .map_or(0, |a| a.len());
+        let mut asts = Vec::with_capacity(user.len() + shipped_cap);
         let mut sources = self.shipped_sources.clone();
         let mut errors = Vec::new();
         let known_regions: Vec<String> = file_regions
@@ -468,15 +549,46 @@ impl Prepared {
             errors.extend(parse_errors);
             asts.push(ast);
         }
-        // a pact's laws become checks on each impl, over the impl type's samples
-        if errors.is_empty() {
-            let laws = parse::expand_laws(&mut asts, self.shipped_asts.as_slice());
+        // Only hydrate shipped ASTs for `expand_laws` when user code declares
+        // an `impl`, a `pact` with laws, or a `fn` with `ensures`.
+        // Also fall back safely when a user `const` might call a non-native
+        // shipped function (whose `const_items` body lives in `shipped_asts`).
+        let needs_laws = asts.iter().any(|ast| {
+            ast.own_stmts().iter().any(|s| match s.kind() {
+                parse::StmtKind::Item(item) => match item.kind() {
+                    parse::ItemKind::Impl(_) => true,
+                    parse::ItemKind::Const(_) => true,
+                    parse::ItemKind::Pact(p) => !p.laws.is_empty(),
+                    parse::ItemKind::Function(f) => !f.ensures.is_empty(),
+                    _ => false,
+                },
+                _ => false,
+            })
+        });
+        let mut shipped_rc = self.shipped_asts.borrow().clone();
+        if errors.is_empty() && needs_laws {
+            if self.from_image && shipped_rc.is_none() {
+                let mut solver = Solver::new();
+                solver.needs_shipped_asts = true;
+                return Loaded {
+                    asts,
+                    shipped_asts: std::rc::Rc::new(Vec::new()),
+                    sources,
+                    errors,
+                    warnings: Vec::new(),
+                    std_substitutions_dirty: false,
+                    from_stdlib_image: true,
+                    solver,
+                };
+            }
+            let s = shipped_rc.get_or_insert_with(|| self.ensure_shipped_asts());
+            let laws = parse::expand_laws(&mut asts, s.as_slice());
             sources.extend(parse::law_sources(&laws));
             errors.extend(laws.errors);
         }
         lap("parse");
         let mut solver = self.solver.clone();
-        solver.shipped_asts = Some(self.shipped_asts.clone());
+        solver.shipped_asts = shipped_rc.clone();
         if let Some(regions) = file_regions {
             for (file_id, region) in regions.iter().enumerate() {
                 if let Some(name) = region {
@@ -504,10 +616,17 @@ impl Prepared {
         warnings.append(&mut solver.warnings);
         lap("shipped asts");
         let std_substitutions_dirty = solver.std_substitutions_dirty();
-        let shipped_asts = solver
-            .materialized_shipped_asts
-            .clone()
-            .unwrap_or_else(|| self.shipped_asts.clone());
+        let shipped_asts = if self.from_image && solver.needs_shipped_asts {
+            std::rc::Rc::new(Vec::new())
+        } else if self.from_image {
+            std::rc::Rc::new(Vec::new())
+        } else {
+            solver
+                .materialized_shipped_asts
+                .clone()
+                .or(shipped_rc)
+                .unwrap_or_else(|| self.ensure_shipped_asts())
+        };
         Loaded {
             asts,
             shipped_asts,
@@ -515,6 +634,7 @@ impl Prepared {
             errors,
             warnings: unwrap_warnings(warnings),
             std_substitutions_dirty,
+            from_stdlib_image: self.from_image,
             solver,
         }
     }
@@ -530,24 +650,97 @@ pub(crate) fn unwrap_warnings(warnings: Vec<std::rc::Rc<miette::Report>>) -> Vec
         .collect()
 }
 
+struct RegisteredImage {
+    bytes: &'static [u8],
+    build_fingerprint: u64,
+    features_mask: u64,
+}
+
+static STDLIB_IMAGE: std::sync::OnceLock<RegisteredImage> = std::sync::OnceLock::new();
+
+/// Register a build-time immutable stdlib compiler image (`LINASI01`) for this
+/// process. Validated against the live `Library<()>` and environment on load;
+/// falls back safely to canonical `Prepared::new` on any mismatch.
+pub fn register_stdlib_image(bytes: &'static [u8], build_fingerprint: u64, features_mask: u64) {
+    let _ = STDLIB_IMAGE.set(RegisteredImage {
+        bytes,
+        build_fingerprint,
+        features_mask,
+    });
+}
+
 thread_local! {
-    /// The solvers prepared on this thread, by `(library fingerprint, lazy, built_decls)` —
+    /// The solvers prepared on this thread, by `(library fingerprint, lazy, built_decls, use_image)` —
     /// one per distinct library and checking mode, built on first use.
-    static PREPARED: std::cell::RefCell<HashMap<(u64, bool, bool), std::rc::Rc<Prepared>>> =
+    static PREPARED: std::cell::RefCell<HashMap<(u64, bool, bool, bool), std::rc::Rc<Prepared>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
-/// The thread's prepared solver for `library`, built on first use.
-pub fn prepared(library: &Library<()>) -> std::result::Result<std::rc::Rc<Prepared>, Vec<Error>> {
+fn shipped_pairs(library: &Library<()>) -> Vec<(String, String)> {
+    std::iter::once((BUILTIN_NAME, BUILTIN_SRC))
+        .chain(library.sources().iter().copied())
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .collect()
+}
+
+/// The thread's canonical (non-image) prepared solver for `library`.
+pub fn prepared_canonical(
+    library: &Library<()>,
+) -> std::result::Result<std::rc::Rc<Prepared>, Vec<Error>> {
     let lazy = crate::lazy_std::enabled();
     let built = lazy && parse::built_decls::enabled();
-    let key = (library.fingerprint(), lazy, built);
+    let key = (library.fingerprint(), lazy, built, false);
     if let Some(p) = PREPARED.with(|m| m.borrow().get(&key).cloned()) {
         return Ok(p);
     }
     let p = std::rc::Rc::new(Prepared::new(library)?);
     PREPARED.with(|m| m.borrow_mut().insert(key, p.clone()));
     Ok(p)
+}
+
+/// The thread's prepared solver for `library`, built on first use.
+/// Uses a verified build-time stdlib compiler image when registered and enabled.
+pub fn prepared(library: &Library<()>) -> std::result::Result<std::rc::Rc<Prepared>, Vec<Error>> {
+    let lazy = crate::lazy_std::enabled();
+    let built = lazy && parse::built_decls::enabled();
+    let try_image = lazy && built && crate::stdlib_image::enabled() && STDLIB_IMAGE.get().is_some();
+    if try_image {
+        let key = (library.fingerprint(), lazy, built, true);
+        if let Some(p) = PREPARED.with(|m| m.borrow().get(&key).cloned()) {
+            return Ok(p);
+        }
+        if let Some(img) = STDLIB_IMAGE.get() {
+            let timing = std::env::var_os("LINA_SOLVE_TIMING")
+                .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
+                .is_some();
+            let t0 = timing.then(std::time::Instant::now);
+            match crate::stdlib_image::decode_prepared(
+                img.bytes,
+                library,
+                shipped_pairs(library),
+                img.build_fingerprint,
+                img.features_mask,
+            ) {
+                Ok(p) => {
+                    if let Some(t) = t0 {
+                        eprintln!("PREPARE_IMAGE decode: {:?}", t.elapsed());
+                    }
+                    let rc = std::rc::Rc::new(p);
+                    PREPARED.with(|m| m.borrow_mut().insert(key, rc.clone()));
+                    return Ok(rc);
+                }
+                Err(why) => {
+                    if timing {
+                        eprintln!("PREPARE_IMAGE fallback: {why}");
+                    }
+                    if library.is_callable_only() {
+                        return Err(vec![miette::miette!("stdlib image rejected: {why}")]);
+                    }
+                }
+            }
+        }
+    }
+    prepared_canonical(library)
 }
 
 /// Parses and solves `files` (each a name and its text) against `library`,
@@ -557,18 +750,10 @@ pub fn load_files<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
     library: &Library<()>,
 ) -> Loaded {
-    match prepared(library) {
-        Ok(p) => p.solve(files),
-        Err(errors) => Loaded {
-            asts: Vec::new(),
-            shipped_asts: std::rc::Rc::new(Vec::new()),
-            sources: HashMap::new(),
-            errors,
-            warnings: Vec::new(),
-            std_substitutions_dirty: false,
-            solver: Solver::new(),
-        },
-    }
+    load_files_with_regions(
+        files.into_iter().map(|(n, t)| (n, t, None)),
+        library,
+    )
 }
 
 /// Like [`load_files`], preserving file-level region namespaces for bare
@@ -577,8 +762,37 @@ pub fn load_files_with_regions<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
     library: &Library<()>,
 ) -> Loaded {
+    let collected: Vec<(&'a str, &'a str, Option<&'a str>)> = files.into_iter().collect();
     match prepared(library) {
-        Ok(p) => p.solve_with_regions(files),
+        Ok(p) => {
+            let loaded = p.solve_with_regions(collected.iter().copied());
+            if loaded.from_stdlib_image && loaded.solver.needs_shipped_asts {
+                if library.is_callable_only() {
+                    // Caller must reinstall full metadata library before canonical retry.
+                    return loaded;
+                }
+                if std::env::var_os("LINA_SOLVE_TIMING")
+                    .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
+                    .is_some()
+                {
+                    eprintln!("PREPARE_IMAGE retry_canonical: reached shipped body/law/reflection");
+                }
+                return match prepared_canonical(library) {
+                    Ok(cp) => cp.solve_with_regions(collected),
+                    Err(errors) => Loaded {
+                        asts: Vec::new(),
+                        shipped_asts: std::rc::Rc::new(Vec::new()),
+                        sources: HashMap::new(),
+                        errors,
+                        warnings: Vec::new(),
+                        std_substitutions_dirty: false,
+                        from_stdlib_image: false,
+                        solver: Solver::new(),
+                    },
+                };
+            }
+            loaded
+        }
         Err(errors) => Loaded {
             asts: Vec::new(),
             shipped_asts: std::rc::Rc::new(Vec::new()),
@@ -586,6 +800,7 @@ pub fn load_files_with_regions<'a>(
             errors,
             warnings: Vec::new(),
             std_substitutions_dirty: false,
+            from_stdlib_image: false,
             solver: Solver::new(),
         },
     }

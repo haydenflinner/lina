@@ -1,0 +1,133 @@
+use std::time::Instant;
+
+use solve::{Prepared, stdlib_image};
+
+#[test]
+fn stdlib_image_encodes_and_decodes_and_matches_canonical() {
+    let mut vm = vm::Vm::new();
+    let lib = vm.install_library(|api| {
+        library::std(api);
+    });
+
+    let t_prep = Instant::now();
+    let canonical = Prepared::new(&lib).expect("canonical Prepared::new must succeed");
+    let prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
+
+    let build_fp = 0x1234_5678_9abc_def0;
+    let feat_mask = 0u64;
+    let t_enc = Instant::now();
+    let bytes = stdlib_image::encode_prepared(&canonical, build_fp, feat_mask)
+        .unwrap_or_else(|e| panic!("encode_prepared failed: {e}"));
+    let enc_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+
+    let shipped: Vec<(String, String)> =
+        std::iter::once((solve::BUILTIN_NAME, solve::BUILTIN_SRC))
+            .chain(lib.sources().iter().copied())
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect();
+
+    let t_dec = Instant::now();
+    let restored = stdlib_image::decode_prepared(&bytes, &lib, shipped, build_fp, feat_mask)
+        .unwrap_or_else(|e| panic!("decode_prepared failed: {e}"));
+    let dec_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
+
+    eprintln!(
+        "STDLIB_IMAGE size={} bytes | canonical Prepared::new={prep_ms:.3}ms | encode={enc_ms:.3}ms | decode={dec_ms:.3}ms",
+        bytes.len()
+    );
+    assert!(restored.is_from_image());
+    assert_eq!(restored.fingerprint(), canonical.fingerprint());
+
+    // Negative validation checks: every mismatch must fail cleanly (never panic).
+    let shipped_bad: Vec<(String, String)> =
+        std::iter::once((solve::BUILTIN_NAME, solve::BUILTIN_SRC))
+            .chain(lib.sources().iter().copied())
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect();
+    assert!(stdlib_image::decode_prepared(b"CORRUPT", &lib, shipped_bad.clone(), build_fp, feat_mask).is_err());
+    assert!(stdlib_image::decode_prepared(&bytes[..bytes.len() - 1], &lib, shipped_bad.clone(), build_fp, feat_mask).is_err());
+    assert!(stdlib_image::decode_prepared(&bytes, &lib, shipped_bad.clone(), build_fp ^ 1, feat_mask).is_err());
+    assert!(stdlib_image::decode_prepared(&bytes, &lib, shipped_bad.clone(), build_fp, feat_mask | 1).is_err());
+    let mut tampered_shipped = shipped_bad;
+    tampered_shipped[0].1.push(' ');
+    assert!(stdlib_image::decode_prepared(&bytes, &lib, tampered_shipped, build_fp, feat_mask).is_err());
+
+    // Solve parity: print(1) and day02-like code
+    for (label, src) in [
+        ("print1", r#"print(1)"#),
+        ("arith", r#"fn f(x: int) -> int { x * 2 + 1 } let y = f(20); print(y);"#),
+        ("type_err", r#"let x: int = "oops";"#),
+    ] {
+        let c = canonical.solve([("<test>", src)]);
+        let r = restored.solve([("<test>", src)]);
+        assert_eq!(c.errors.len(), r.errors.len(), "error count mismatch for {label}");
+        assert_eq!(c.warnings.len(), r.warnings.len(), "warning count mismatch for {label}");
+        for (ce, re) in c.errors.iter().zip(&r.errors) {
+            assert_eq!(format!("{ce}"), format!("{re}"), "error text mismatch for {label}");
+        }
+    }
+
+    // Mutations across invocations: shadowing, user structs, and custom units
+    // must never leak from one solve into the next solve on the shared image.
+    let s1 = restored.solve([("<t1>", "unit widget; struct Item { n: int } fn len(x: int) -> int { x + 1 } print(len(41));")]);
+    assert!(s1.errors.is_empty(), "shadow/unit solve failed: {:?}", s1.errors);
+    let s2 = restored.solve([("<t2>", r#"print("hello".len());"#)]);
+    assert!(s2.errors.is_empty(), "subsequent solve leaked mutation from t1: {:?}", s2.errors);
+    let s3 = restored.solve([("<t3>", r#"let x: int = 1 widget;"#)]);
+    assert!(!s3.errors.is_empty(), "custom unit `widget` leaked across invocations!");
+
+    // Dynamic host parity: adding a host native changes library fingerprint, so
+    // image verification must reject cleanly instead of misdispatching.
+    #[vm::native]
+    fn host_dyn_add(a: i64, b: i64) -> i64 {
+        a + b + 100
+    }
+    let mut host_vm = vm::Vm::new();
+    let host_lib = host_vm.install_library(|api| {
+        library::std(api);
+        api.add(host_dyn_add);
+    });
+    let host_shipped: Vec<(String, String)> =
+        std::iter::once((solve::BUILTIN_NAME, solve::BUILTIN_SRC))
+            .chain(host_lib.sources().iter().copied())
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect();
+    assert!(
+        stdlib_image::decode_prepared(&bytes, &host_lib, host_shipped, build_fp, feat_mask).is_err(),
+        "dynamic host library must reject stdlib-only image cleanly"
+    );
+    // And canonical compile/execute still works seamlessly for dynamic hosts.
+    let mut host_run_vm = vm::Vm::compile("print(host_dyn_add(1, 2));", |api| {
+        library::std(api);
+        api.add(host_dyn_add);
+    })
+    .expect("dynamic host compile must succeed");
+    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let cap = captured.clone();
+    host_run_vm.fixture::<vm::fixtures::Out>().set(move |line| cap.borrow_mut().push(line.to_string()));
+    host_run_vm.run().expect("dynamic host run must succeed");
+    assert_eq!(captured.borrow().as_slice(), &["103"]);
+
+    // Callable-only install preserves native validators (compile-time literal checks).
+    let mut co_vm = vm::Vm::new();
+    let co_lib = co_vm.install_library_callable_only(|api| {
+        library::std(api);
+    });
+    assert!(co_lib.is_callable_only());
+    assert!(
+        !co_lib.callable_validators().is_empty(),
+        "callable-only install must retain literal validators"
+    );
+    let co_shipped: Vec<(String, String)> =
+        std::iter::once((solve::BUILTIN_NAME, solve::BUILTIN_SRC))
+            .chain(co_lib.sources().iter().copied())
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect();
+    let co_prep = stdlib_image::decode_prepared(&bytes, &co_lib, co_shipped, build_fp, feat_mask)
+        .expect("callable-only library must accept matching image");
+    let bad_re = co_prep.solve([("<re>", r#"let _ = std::regex::new("[unclosed");"#)]);
+    assert!(
+        !bad_re.errors.is_empty(),
+        "callable-only image must reject invalid literal regex via retained validator"
+    );
+}

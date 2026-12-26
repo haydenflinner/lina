@@ -189,6 +189,21 @@ struct NativeInfo {
     links: Option<&'static NativeLinks>,
 }
 
+static NATIVE_VALIDATORS: std::sync::LazyLock<
+    rustc_hash::FxHashMap<&'static str, api::LitValidator>,
+> = std::sync::LazyLock::new(|| {
+    let mut map = rustc_hash::FxHashMap::default();
+    for v in inventory::iter::<NativeValidator> {
+        map.insert(v.path, v.validate);
+    }
+    map
+});
+
+/// True when any `#[lina]` host item is linked into this binary via `inventory`.
+pub fn has_host_lina_regs() -> bool {
+    inventory::iter::<LinaReg>.into_iter().next().is_some()
+}
+
 static NATIVE_INFO: std::sync::LazyLock<
     rustc_hash::FxHashMap<&'static str, NativeInfo>,
 > = std::sync::LazyLock::new(|| {
@@ -339,6 +354,9 @@ impl<'a, 'gc> Api<'a, 'gc> {
     where
         F: IntoFn<'gc, Marker>,
     {
+        if self.library.is_callable_only() {
+            return f.install(self, String::new(), Vec::new());
+        }
         let name = short_name_of_val(&f);
         f.install(self, name, Vec::new())
     }
@@ -347,6 +365,10 @@ impl<'a, 'gc> Api<'a, 'gc> {
     where
         F: IntoFn<'gc, Marker>,
     {
+        if self.library.is_callable_only() {
+            f.install(self, String::new(), Vec::new());
+            return;
+        }
         f.install(self, name.into(), Vec::new());
     }
 
@@ -354,6 +376,9 @@ impl<'a, 'gc> Api<'a, 'gc> {
     where
         F: IntoMethod<'gc, Marker>,
     {
+        if self.library.is_callable_only() {
+            return f.install_method(self, String::new());
+        }
         let name = short_name_of_val(&f);
         f.install_method(self, name)
     }
@@ -362,6 +387,9 @@ impl<'a, 'gc> Api<'a, 'gc> {
     where
         F: IntoMethod<'gc, Marker>,
     {
+        if self.library.is_callable_only() {
+            return f.install_method(self, String::new());
+        }
         f.install_method(self, name.into())
     }
 
@@ -371,6 +399,9 @@ impl<'a, 'gc> Api<'a, 'gc> {
     where
         F: IntoFn<'gc, Marker>,
     {
+        if self.library.is_callable_only() {
+            return f.install_assoc(self, recv_ty, String::new());
+        }
         let name = short_name_of_val(&f);
         f.install_assoc(self, recv_ty, name)
     }
@@ -388,6 +419,9 @@ impl<'a, 'gc> Api<'a, 'gc> {
         T: LinaType<'gc>,
         F: IntoFn<'gc, Marker>,
     {
+        if self.library.is_callable_only() {
+            return f.install_assoc(self, Ty::Unit, String::new());
+        }
         let recv_ty =
             T::lina_ty(self.library.registry()).expect("assoc receiver must be a registered adt");
         f.install_assoc(self, recv_ty, name.into())
@@ -537,6 +571,11 @@ impl<'a, 'gc> Api<'a, 'gc> {
             .registry_mut()
             .bind_id(type_id, binding.clone());
 
+        if self.library.is_callable_only() {
+            let mut bindings = self.ctx.state().mimas_bindings.borrow_mut(&self.ctx);
+            bindings.0.insert(type_id, binding.clone());
+            return binding;
+        }
         let variants = desc
             .variants
             .into_iter()
@@ -577,6 +616,11 @@ impl<'a, 'gc> Api<'a, 'gc> {
         call: impl for<'g> Fn(Ctx<'g>, &[Val<'g>]) -> RtResult<Val<'g>> + 'static,
     ) {
         let native = make_native(&self.ctx, move |ctx, args| call(ctx, args));
+        if self.library.is_callable_only() {
+            let id = self.library.alloc_callable_slot();
+            self.store_native(id, native);
+            return;
+        }
         let id = self.library.method(ApiMethod {
             recv_ty,
             name: name.into(),
@@ -610,6 +654,10 @@ impl<'a, 'gc> Api<'a, 'gc> {
         value: Literal,
         doc: impl Into<String>,
     ) {
+        if self.library.is_callable_only() {
+            self.library.alloc_callable_slot();
+            return;
+        }
         self.library.constant(ApiConstant {
             name: name.into(),
             module: Vec::new(),
@@ -631,6 +679,10 @@ impl<'a, 'gc> Api<'a, 'gc> {
         value: Literal,
         doc: impl Into<String>,
     ) {
+        if self.library.is_callable_only() {
+            self.library.alloc_callable_slot();
+            return;
+        }
         self.library.constant(ApiConstant {
             name: name.into(),
             module: Vec::new(),
@@ -746,6 +798,9 @@ impl<'b, 'a, 'gc> ModuleApi<'b, 'a, 'gc> {
     where
         F: IntoFn<'gc, Marker>,
     {
+        if self.parent.library.is_callable_only() {
+            return f.install(self.parent, String::new(), Vec::new());
+        }
         let name = short_name_of_val(&f);
         f.install(self.parent, name, self.path.clone())
     }
@@ -754,6 +809,10 @@ impl<'b, 'a, 'gc> ModuleApi<'b, 'a, 'gc> {
     where
         F: IntoFn<'gc, Marker>,
     {
+        if self.parent.library.is_callable_only() {
+            f.install(self.parent, String::new(), Vec::new());
+            return;
+        }
         f.install(self.parent, name.into(), self.path.clone());
     }
 
@@ -773,6 +832,11 @@ impl<'b, 'a, 'gc> ModuleApi<'b, 'a, 'gc> {
         call: impl for<'g> Fn(Ctx<'g>, &[Val<'g>]) -> RtResult<Val<'g>> + 'static,
     ) -> NativeId {
         let native = make_native(&self.parent.ctx, move |ctx, args| call(ctx, args));
+        if self.parent.library.is_callable_only() {
+            let id = self.parent.library.alloc_callable_slot();
+            self.parent.store_native(id, native);
+            return id;
+        }
         let id = self.parent.library.function(ApiFunction {
             name: name.into(),
             module: self.path.clone(),
@@ -815,6 +879,10 @@ impl<'b, 'a, 'gc> ModuleApi<'b, 'a, 'gc> {
         dim: Option<Dim>,
         doc: impl Into<String>,
     ) {
+        if self.parent.library.is_callable_only() {
+            self.parent.library.alloc_callable_slot();
+            return;
+        }
         self.parent.library.constant(ApiConstant {
             name: name.into(),
             module: self.path.clone(),
@@ -875,6 +943,25 @@ macro_rules! impl_into_fn {
         {
             #[allow(non_snake_case, unused_variables, unused_mut)]
             fn install(self, api: &mut Api<'_, 'gc>, name: String, module: Vec<String>) -> NativeId {
+                if api.library.is_callable_only() {
+                    let native = make_native(&api.ctx, move |ctx, args| {
+                        let mut it = args.iter().copied();
+                        $(let $arg = <$arg as LinaType<'gc>>::from_value(
+                            ctx,
+                            it.next().expect("native called with too few args"),
+                        ).map_err(RtErr::from)?;)*
+                        self(ctx $(, $arg)*).into_native_result(ctx)
+                    });
+                    let id = api.library.alloc_callable_slot();
+                    if !NATIVE_VALIDATORS.is_empty() {
+                        let path = std::any::type_name_of_val(&self);
+                        if let Some(&v) = NATIVE_VALIDATORS.get(path) {
+                            api.library.record_callable_validator(id, v);
+                        }
+                    }
+                    api.store_native(id, native);
+                    return id;
+                }
                 let reg = api.library.registry();
                 let parameters = vec![$(<$arg as LinaType<'gc>>::lina_ty(reg),)*];
                 let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
@@ -922,6 +1009,25 @@ macro_rules! impl_into_fn {
 
             #[allow(non_snake_case, unused_variables, unused_mut)]
             fn install_assoc(self, api: &mut Api<'_, 'gc>, recv_ty: Ty, name: String) -> NativeId {
+                if api.library.is_callable_only() {
+                    let native = make_native(&api.ctx, move |ctx, args| {
+                        let mut it = args.iter().copied();
+                        $(let $arg = <$arg as LinaType<'gc>>::from_value(
+                            ctx,
+                            it.next().expect("native called with too few args"),
+                        ).map_err(RtErr::from)?;)*
+                        self(ctx $(, $arg)*).into_native_result(ctx)
+                    });
+                    let id = api.library.alloc_callable_slot();
+                    if !NATIVE_VALIDATORS.is_empty() {
+                        let path = std::any::type_name_of_val(&self);
+                        if let Some(&v) = NATIVE_VALIDATORS.get(path) {
+                            api.library.record_callable_validator(id, v);
+                        }
+                    }
+                    api.store_native(id, native);
+                    return id;
+                }
                 let reg = api.library.registry();
                 let parameters = vec![$(<$arg as LinaType<'gc>>::lina_ty(reg),)*];
                 let param_dims = vec![$(<$arg as LinaType<'gc>>::lina_dim_tree(reg),)*];
@@ -1037,6 +1143,29 @@ macro_rules! impl_into_method {
         {
             #[allow(non_snake_case, unused_variables, unused_mut)]
             fn install_method(self, api: &mut Api<'_, 'gc>, name: String) -> NativeId {
+                if api.library.is_callable_only() {
+                    let native = make_native(&api.ctx, move |ctx, args| {
+                        let mut it = args.iter().copied();
+                        let recv = <Recv as LinaType<'gc>>::from_value(
+                            ctx,
+                            it.next().expect("native called without receiver"),
+                        ).map_err(RtErr::from)?;
+                        $(let $arg = <$arg as LinaType<'gc>>::from_value(
+                            ctx,
+                            it.next().expect("native called with too few args"),
+                        ).map_err(RtErr::from)?;)*
+                        self(ctx, recv $(, $arg)*).into_native_result(ctx)
+                    });
+                    let id = api.library.alloc_callable_slot();
+                    if !NATIVE_VALIDATORS.is_empty() {
+                        let path = std::any::type_name_of_val(&self);
+                        if let Some(&v) = NATIVE_VALIDATORS.get(path) {
+                            api.library.record_callable_validator(id, v);
+                        }
+                    }
+                    api.store_native(id, native);
+                    return id;
+                }
                 let reg = api.library.registry();
                 let recv_ty = <Recv as LinaType<'gc>>::lina_ty(reg)
                     .expect("native method receiver must have a concrete Ty");
@@ -1117,21 +1246,13 @@ where
         ctx,
         library: &mut library,
     };
-    // register every `#[lina]` item linked into the binary (from any crate), interleaved with the
-    // caller's explicit install so dependencies resolve regardless of source:
-    // 1. `#[lina]` adts first -- a fn may name them.
-    // 2. the caller's `install_fn` (e.g. library::std), which registers its own adts + fns in a
-    //    self-consistent order.
-    // 3. `#[lina]` fns last -- so they can name both `#[lina]` adts and anything `install_fn`
-    //    registered (e.g. a std type).
-    // (inventory iteration order is otherwise unspecified; the two phases come from LinaReg.)
     for reg in inventory::iter::<LinaReg> {
         if reg.phase == LinaReg::PHASE_ADT {
             (reg.register)(&mut api);
         }
     }
     let (natives_before, adts_before) =
-        (api.library.natives().count(), api.library.adts().len());
+        (api.library.native_count(), api.library.adts().len());
     install_fn(&mut api);
     api.library.mark_install_span(natives_before, adts_before);
     for reg in inventory::iter::<LinaReg> {
@@ -1139,5 +1260,23 @@ where
             (reg.register)(&mut api);
         }
     }
+    library
+}
+
+/// Fast-path install for verified build-time stdlib compiler images (no host
+/// `#[lina]` registrations). Allocates identical `NativeId` / `AdtId` slots
+/// and binds runtime callables and `AdtBinding` type-id mappings without
+/// initializing `NATIVE_INFO` or allocating `ApiEntry` metadata strings.
+pub fn install_into_callable_only<'gc, F>(ctx: Ctx<'gc>, install_fn: F) -> Library<()>
+where
+    F: FnOnce(&mut Api<'_, 'gc>),
+{
+    let mut library = Library::<()>::new();
+    library.set_callable_only(true);
+    let mut api = Api {
+        ctx,
+        library: &mut library,
+    };
+    install_fn(&mut api);
     library
 }

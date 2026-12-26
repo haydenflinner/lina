@@ -389,6 +389,7 @@ pub enum ResolvedDeclKind {
     Pact(PactId),
 }
 
+#[derive(Clone)]
 pub struct ResolvedAdt {
     pub name: String,
     pub module: AdtId,
@@ -639,243 +640,403 @@ impl From<Solver> for Resolutions {
         laps.push(("node_tys", since(t)));
 
         let t = clock();
-        let mut pact_impls_by_adt: FxHashMap<AdtId, Vec<PactId>> = FxHashMap::default();
-        for &(p, a) in solver.pact_impls.iter() {
-            pact_impls_by_adt.entry(a).or_default().push(p);
-        }
-        let mut inst_alias_by_adt: FxHashMap<AdtId, Vec<(PactId, PactId)>> = FxHashMap::default();
-        for (&(j, a), &i) in solver.inst_alias.iter() {
-            inst_alias_by_adt.entry(a).or_default().push((j, i));
-        }
-        let mut module_by_adt: FxHashMap<AdtId, AdtId> = FxHashMap::default();
-        for (_, dec) in solver.decs.iter() {
-            if let DecKind::Adt(aid) = dec.kind {
-                module_by_adt.entry(aid).or_insert(dec.module);
-            }
-        }
-        let mut resolved_adts = IdVec::new();
-        for (aid, adt) in solver.adts.iter() {
-            resolved_adts.push(ResolvedAdt::new(
-                aid,
-                adt,
-                &solver,
-                &pact_impls_by_adt,
-                &inst_alias_by_adt,
-                &module_by_adt,
-            ));
-        }
-        laps.push(("adts", since(t)));
+        let base_res = solver.std_resolutions.clone().filter(|base| {
+            !solver.std_substitutions_dirty()
+                && solver.adts.as_ptr() as usize == base.base_adts_addr
+                && solver.pacts.as_ptr() as usize == base.base_pacts_addr
+                && solver.pact_impls.as_ptr() as usize == base.base_pact_impls_addr
+                && solver.pact_members.as_ptr() as usize == base.base_pact_members_addr
+                && solver.dec_to_native.as_ptr() as usize == base.base_dec_to_native_addr
+                && solver.decs.len() >= base.base_decs_len
+        });
 
-        let t = clock();
-        let root = ResolvedModule::new(&solver, AdtId::DANGLING);
-        laps.push(("root", since(t)));
-
-        fn module_paths(
-            solver: &Solver,
-            adt: AdtId,
-            prefix: &[String],
-            out: &mut FxHashMap<AdtId, Vec<String>>,
-        ) {
-            for (name, field) in solver.adts[adt].as_struct().fields.iter() {
-                let Some(child) = field.ty.as_adt().copied() else {
-                    continue;
-                };
-                if !solver.adts[child].flags.contains(AdtFlags::IS_MODULE) {
-                    continue;
+        let (
+            resolved_adts,
+            root,
+            paths,
+            cell_adt,
+            contract_native,
+            ensures_native,
+            cleanup_natives,
+            scatter_add_native,
+            echo_native,
+            in_unit_native,
+            shown_as_native,
+            shown_native,
+            freeze_native,
+            panic_native,
+            resolved_decs,
+            pact_names,
+        ) = if let Some(base) = base_res {
+            laps.push(("std_res_hit", since(t)));
+            let t = clock();
+            let resolved_adts = base.base_adts.clone();
+            let root = ResolvedModule::new(&solver, AdtId::DANGLING);
+            let mut paths = base.module_paths.clone();
+            fn module_paths(
+                solver: &Solver,
+                adt: AdtId,
+                prefix: &[String],
+                out: &mut FxHashMap<AdtId, Vec<String>>,
+            ) {
+                for (name, field) in solver.adts[adt].as_struct().fields.iter() {
+                    let Some(child) = field.ty.as_adt().copied() else {
+                        continue;
+                    };
+                    if !solver.adts[child].flags.contains(AdtFlags::IS_MODULE) {
+                        continue;
+                    }
+                    let mut path = prefix.to_vec();
+                    path.push(name.clone());
+                    out.insert(child, path.clone());
+                    module_paths(solver, child, &path, out);
                 }
-                let mut path = prefix.to_vec();
-                path.push(name.clone());
-                out.insert(child, path.clone());
-                module_paths(solver, child, &path, out);
             }
-        }
-        let mut paths = FxHashMap::default();
-        for (name, &adt) in solver.root_modules.iter() {
-            paths.insert(adt, vec![name.clone()]);
-            module_paths(&solver, adt, std::slice::from_ref(name), &mut paths);
-        }
+            if solver.root_modules.as_ptr() as usize != base.base_root_modules_addr {
+                for (name, &adt) in solver.root_modules.iter() {
+                    if !paths.contains_key(&adt) {
+                        paths.insert(adt, vec![name.clone()]);
+                        module_paths(&solver, adt, std::slice::from_ref(name), &mut paths);
+                    }
+                }
+            }
+            let cleanup_natives = if !base.cleanup_reg_decs.is_empty()
+                && base.cleanup_mark_native.is_some()
+                && base.cleanup_take_native.is_some()
+                && solver
+                    .node_decs
+                    .values()
+                    .any(|used| base.cleanup_reg_decs.contains(used))
+            {
+                Some((
+                    base.cleanup_mark_native.unwrap(),
+                    base.cleanup_take_native.unwrap(),
+                ))
+            } else {
+                None
+            };
+            let mut decs_vec: Vec<ResolvedDecl> = Vec::with_capacity(solver.decs.len());
+            decs_vec.extend(base.base_decs.values().cloned());
+            for (id, dec) in solver.decs.iter().skip(base.base_decs_len) {
+                let ty = Ty::Vid(dec.vid).normalized(&solver);
+                let kind = match &dec.kind {
+                    DecKind::Local | DecKind::LoopVar => ResolvedDeclKind::Local,
+                    DecKind::Global => ResolvedDeclKind::Global,
+                    DecKind::Item { defaults, .. } => ResolvedDeclKind::Item {
+                        defaults: defaults.clone(),
+                        native: solver.dec_to_native.get(&id).map(|b| b.id),
+                        takes_self: match solver.dec_to_native.get(&id) {
+                            Some(binding) => binding.takes_self,
+                            None => matches!(&ty, Ty::Fn(header) if header.is_method),
+                        },
+                        src: solver.dec_to_native.get(&id).and_then(|b| b.src),
+                        doc: solver
+                            .dec_to_native
+                            .get(&id)
+                            .and_then(|b| (!b.doc.is_empty()).then(|| b.doc.clone())),
+                    },
+                    DecKind::Constant(Some(lit)) => ResolvedDeclKind::Constant(lit.clone()),
+                    DecKind::Constant(None) => panic!(
+                        "dec {:?} ({}) reached IR boundary as `DeclKind::Constant(None)`",
+                        id, dec.name
+                    ),
+                    DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant {
+                        parent: *parent,
+                        layout: *layout,
+                    },
+                    DecKind::Adt(a) => ResolvedDeclKind::Adt(*a),
+                    DecKind::Pact(p) => ResolvedDeclKind::Pact(*p),
+                    DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
+                };
+                decs_vec.push(ResolvedDecl {
+                    name: dec.name.clone(),
+                    ty,
+                    kind,
+                    vis: dec.vis,
+                    location: dec.location,
+                    module: dec.module,
+                    owner: None,
+                    implements: None,
+                });
+            }
+            laps.push(("std_res_overlay", since(t)));
+            (
+                resolved_adts,
+                root,
+                paths,
+                base.cell_adt,
+                base.contract_native,
+                base.ensures_native,
+                cleanup_natives,
+                base.scatter_add_native,
+                base.echo_native,
+                base.in_unit_native,
+                base.shown_as_native,
+                base.shown_native,
+                base.freeze_native,
+                base.panic_native,
+                IdVec::from(decs_vec),
+                base.pact_names.clone(),
+            )
+        } else {
+            let cell_adt = solver
+                .adts
+                .iter()
+                .find(|(_, a)| a.name == "__Cell")
+                .map(|(id, _)| id);
+            let mut pact_impls_by_adt: FxHashMap<AdtId, Vec<PactId>> = FxHashMap::default();
+            for &(p, a) in solver.pact_impls.iter() {
+                pact_impls_by_adt.entry(a).or_default().push(p);
+            }
+            let mut inst_alias_by_adt: FxHashMap<AdtId, Vec<(PactId, PactId)>> =
+                FxHashMap::default();
+            for (&(j, a), &i) in solver.inst_alias.iter() {
+                inst_alias_by_adt.entry(a).or_default().push((j, i));
+            }
+            let mut module_by_adt: FxHashMap<AdtId, AdtId> = FxHashMap::default();
+            for (_, dec) in solver.decs.iter() {
+                if let DecKind::Adt(aid) = dec.kind {
+                    module_by_adt.entry(aid).or_insert(dec.module);
+                }
+            }
+            let mut resolved_adts = IdVec::new();
+            for (aid, adt) in solver.adts.iter() {
+                resolved_adts.push(ResolvedAdt::new(
+                    aid,
+                    adt,
+                    &solver,
+                    &pact_impls_by_adt,
+                    &inst_alias_by_adt,
+                    &module_by_adt,
+                ));
+            }
+            laps.push(("adts", since(t)));
 
-        let mut owners: FxHashMap<DecId, AdtId> = FxHashMap::default();
-        for (aid, adt) in solver.adts.iter() {
-            for field in adt.impls.values() {
-                owners.insert(field.dec, aid);
+            let t = clock();
+            let root = ResolvedModule::new(&solver, AdtId::DANGLING);
+            laps.push(("root", since(t)));
+
+            fn module_paths(
+                solver: &Solver,
+                adt: AdtId,
+                prefix: &[String],
+                out: &mut FxHashMap<AdtId, Vec<String>>,
+            ) {
+                for (name, field) in solver.adts[adt].as_struct().fields.iter() {
+                    let Some(child) = field.ty.as_adt().copied() else {
+                        continue;
+                    };
+                    if !solver.adts[child].flags.contains(AdtFlags::IS_MODULE) {
+                        continue;
+                    }
+                    let mut path = prefix.to_vec();
+                    path.push(name.clone());
+                    out.insert(child, path.clone());
+                    module_paths(solver, child, &path, out);
+                }
             }
-            for field in adt.native_overloads.values().flatten() {
-                owners.insert(field.dec, aid);
+            let mut paths = FxHashMap::default();
+            for (name, &adt) in solver.root_modules.iter() {
+                paths.insert(adt, vec![name.clone()]);
+                module_paths(&solver, adt, std::slice::from_ref(name), &mut paths);
             }
-            if let Some(Variant::Struct(variant)) = adt.variants.values().next() {
-                for field in variant.fields.values() {
+
+            let mut owners: FxHashMap<DecId, AdtId> = FxHashMap::default();
+            for (aid, adt) in solver.adts.iter() {
+                for field in adt.impls.values() {
+                    owners.insert(field.dec, aid);
+                }
+                for field in adt.native_overloads.values().flatten() {
+                    owners.insert(field.dec, aid);
+                }
+                if let Some(Variant::Struct(variant)) = adt.variants.values().next() {
+                    for field in variant.fields.values() {
+                        owners.insert(field.dec, aid);
+                    }
+                }
+            }
+
+            let mut implements: FxHashMap<DecId, DecId> = FxHashMap::default();
+            for &(pid, aid) in solver.pact_impls.iter() {
+                for (name, field) in &solver.adts[aid].impls {
+                    let base = match name.split_once('@') {
+                        Some((b, p)) if p == solver.pacts[pid].name => b.to_string(),
+                        Some(_) => continue,
+                        None => name.clone(),
+                    };
+                    if solver
+                        .member_pact
+                        .get(&field.dec)
+                        .is_some_and(|p| *p != pid)
+                    {
+                        continue;
+                    }
+                    if let Some(&member) = solver.pact_members.get(&(pid, base))
+                        && member != field.dec
+                    {
+                        implements.insert(field.dec, member);
+                    }
+                }
+            }
+            for (&dec, members) in solver.impl_member.iter() {
+                if let Some(&member) = members.first() {
+                    implements.insert(dec, member);
+                }
+            }
+            for (aid, adt) in solver.adts.iter() {
+                for field in adt.overloads.values().flatten() {
                     owners.insert(field.dec, aid);
                 }
             }
-        }
 
-        // a pact impl's methods pair with the pact's members by name (a default the impl left out
-        // is already the member's own dec)
-        let mut implements: FxHashMap<DecId, DecId> = FxHashMap::default();
-        for &(pid, aid) in solver.pact_impls.iter() {
-            for (name, field) in &solver.adts[aid].impls {
-                // a `name@Pact` key pairs with that pact's `name` only
-                let base = match name.split_once('@') {
-                    Some((b, p)) if p == solver.pacts[pid].name => b.to_string(),
-                    Some(_) => continue,
-                    None => name.clone(),
-                };
-                if solver
-                    .member_pact
-                    .get(&field.dec)
-                    .is_some_and(|p| *p != pid)
-                {
+            let mut contract_native = None;
+            let mut ensures_native = None;
+            let mut cleanup_reg_decs: Vec<DecId> = Vec::new();
+            let mut cleanup_mark_native = None;
+            let mut cleanup_take_native = None;
+            let mut scatter_add_native = None;
+            let mut echo_native = None;
+            let mut in_unit_native = None;
+            let mut shown_as_native = None;
+            let mut shown_native = None;
+            let mut freeze_native = None;
+            let mut panic_native = None;
+            for (id, dec) in solver.decs.iter() {
+                let Some(binding) = solver.dec_to_native.get(&id) else {
                     continue;
+                };
+                match dec.name.as_str() {
+                    "__contract_fail" => {
+                        contract_native.get_or_insert(binding.id);
+                    }
+                    "__ensures_fail" => {
+                        ensures_native.get_or_insert(binding.id);
+                    }
+                    "__cleanup_register" | "__cleanup_promote" => {
+                        cleanup_reg_decs.push(id);
+                    }
+                    "__cleanup_mark" => {
+                        cleanup_mark_native.get_or_insert(binding.id);
+                    }
+                    "__cleanup_take" => {
+                        cleanup_take_native.get_or_insert(binding.id);
+                    }
+                    "__scatter_add" => {
+                        scatter_add_native.get_or_insert(binding.id);
+                    }
+                    "echo" => {
+                        echo_native.get_or_insert(binding.id);
+                    }
+                    "__in_unit" => {
+                        in_unit_native.get_or_insert(binding.id);
+                    }
+                    "__shown_as" => {
+                        shown_as_native.get_or_insert(binding.id);
+                    }
+                    "__shown" => {
+                        shown_native.get_or_insert(binding.id);
+                    }
+                    "__freeze" => {
+                        freeze_native.get_or_insert(binding.id);
+                    }
+                    "panic" => {
+                        panic_native.get_or_insert(binding.id);
+                    }
+                    _ => {}
                 }
-                if let Some(&member) = solver.pact_members.get(&(pid, base))
-                    && member != field.dec
-                {
-                    implements.insert(field.dec, member);
-                }
             }
-        }
-        // overload pairings were settled by operand at impl solve
-        for (&dec, members) in solver.impl_member.iter() {
-            if let Some(&member) = members.first() {
-                implements.insert(dec, member);
-            }
-        }
-        for (aid, adt) in solver.adts.iter() {
-            for field in adt.overloads.values().flatten() {
-                owners.insert(field.dec, aid);
-            }
-        }
-
-        // contract checks emit as native calls -- find the real natives even if
-        // user decls shadow the names (theirs won't be in dec_to_native).
-        // computed in a single scan over `dec_to_native` before `decs` is consumed.
-        let mut contract_native = None;
-        let mut ensures_native = None;
-        let mut cleanup_reg_decs: Vec<DecId> = Vec::new();
-        let mut cleanup_mark_native = None;
-        let mut cleanup_take_native = None;
-        let mut scatter_add_native = None;
-        let mut echo_native = None;
-        let mut in_unit_native = None;
-        let mut shown_as_native = None;
-        let mut shown_native = None;
-        let mut freeze_native = None;
-        let mut panic_native = None;
-        for (id, dec) in solver.decs.iter() {
-            let Some(binding) = solver.dec_to_native.get(&id) else {
-                continue;
+            let cleanup_natives = if !cleanup_reg_decs.is_empty()
+                && cleanup_mark_native.is_some()
+                && cleanup_take_native.is_some()
+                && solver
+                    .node_decs
+                    .values()
+                    .any(|used| cleanup_reg_decs.contains(used))
+            {
+                Some((cleanup_mark_native.unwrap(), cleanup_take_native.unwrap()))
+            } else {
+                None
             };
-            match dec.name.as_str() {
-                "__contract_fail" => {
-                    contract_native.get_or_insert(binding.id);
-                }
-                "__ensures_fail" => {
-                    ensures_native.get_or_insert(binding.id);
-                }
-                "__cleanup_register" | "__cleanup_promote" => {
-                    cleanup_reg_decs.push(id);
-                }
-                "__cleanup_mark" => {
-                    cleanup_mark_native.get_or_insert(binding.id);
-                }
-                "__cleanup_take" => {
-                    cleanup_take_native.get_or_insert(binding.id);
-                }
-                "__scatter_add" => {
-                    scatter_add_native.get_or_insert(binding.id);
-                }
-                "echo" => {
-                    echo_native.get_or_insert(binding.id);
-                }
-                "__in_unit" => {
-                    in_unit_native.get_or_insert(binding.id);
-                }
-                "__shown_as" => {
-                    shown_as_native.get_or_insert(binding.id);
-                }
-                "__shown" => {
-                    shown_native.get_or_insert(binding.id);
-                }
-                "__freeze" => {
-                    freeze_native.get_or_insert(binding.id);
-                }
-                "panic" => {
-                    panic_native.get_or_insert(binding.id);
-                }
-                _ => {}
-            }
-        }
-        let cleanup_natives = if !cleanup_reg_decs.is_empty()
-            && cleanup_mark_native.is_some()
-            && cleanup_take_native.is_some()
-            && solver
-                .node_decs
-                .values()
-                .any(|used| cleanup_reg_decs.contains(used))
-        {
-            Some((cleanup_mark_native.unwrap(), cleanup_take_native.unwrap()))
-        } else {
-            None
-        };
 
-        laps.push(("owners+natives", since(t)));
-        let t = clock();
-        let tys: Vec<Ty> = solver
-            .decs
-            .iter()
-            .map(|(_, dec)| Ty::Vid(dec.vid).normalized(&solver))
-            .collect();
-        laps.push(("dec_tys", since(t)));
-        let t = clock();
+            laps.push(("owners+natives", since(t)));
+            let t = clock();
+            let tys: Vec<Ty> = solver
+                .decs
+                .iter()
+                .map(|(_, dec)| Ty::Vid(dec.vid).normalized(&solver))
+                .collect();
+            laps.push(("dec_tys", since(t)));
+            let t = clock();
 
-        let mut resolved_decs: IdVec<DecId, ResolvedDecl> = IdVec::new();
-        for ((id, dec), ty) in solver.decs.into_iter().zip(tys) {
-            let vis = dec.vis;
-            let kind = match dec.kind {
-                DecKind::Local | DecKind::LoopVar => ResolvedDeclKind::Local,
-                DecKind::Global => ResolvedDeclKind::Global,
-                DecKind::Item { defaults, .. } => ResolvedDeclKind::Item {
-                    defaults,
-                    native: solver.dec_to_native.get(&id).map(|b| b.id),
-                    takes_self: match solver.dec_to_native.get(&id) {
-                        Some(binding) => binding.takes_self,
-                        None => matches!(&ty, Ty::Fn(header) if header.is_method),
+            let mut resolved_decs: IdVec<DecId, ResolvedDecl> = IdVec::new();
+            for ((id, dec), ty) in solver.decs.iter().zip(tys) {
+                let vis = dec.vis;
+                let kind = match &dec.kind {
+                    DecKind::Local | DecKind::LoopVar => ResolvedDeclKind::Local,
+                    DecKind::Global => ResolvedDeclKind::Global,
+                    DecKind::Item { defaults, .. } => ResolvedDeclKind::Item {
+                        defaults: defaults.clone(),
+                        native: solver.dec_to_native.get(&id).map(|b| b.id),
+                        takes_self: match solver.dec_to_native.get(&id) {
+                            Some(binding) => binding.takes_self,
+                            None => matches!(&ty, Ty::Fn(header) if header.is_method),
+                        },
+                        src: solver.dec_to_native.get(&id).and_then(|b| b.src),
+                        doc: solver
+                            .dec_to_native
+                            .get(&id)
+                            .and_then(|b| (!b.doc.is_empty()).then(|| b.doc.clone())),
                     },
-                    src: solver.dec_to_native.get(&id).and_then(|b| b.src),
-                    doc: solver
-                        .dec_to_native
-                        .get(&id)
-                        .and_then(|b| (!b.doc.is_empty()).then(|| b.doc.clone())),
-                },
-                DecKind::Constant(Some(lit)) => ResolvedDeclKind::Constant(lit),
-                DecKind::Constant(None) => panic!(
-                    "dec {:?} ({}) reached IR boundary as `DeclKind::Constant(None)`",
-                    id, dec.name
-                ),
-                DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant { parent, layout },
-                DecKind::Adt(a) => ResolvedDeclKind::Adt(a),
-                DecKind::Pact(p) => ResolvedDeclKind::Pact(p),
-                DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
-            };
-            resolved_decs.push(ResolvedDecl {
-                name: dec.name,
-                ty,
-                kind,
-                vis,
-                location: dec.location,
-                module: dec.module,
-                owner: owners.get(&id).copied(),
-                implements: implements.get(&id).copied(),
-            });
-        }
+                    DecKind::Constant(Some(lit)) => ResolvedDeclKind::Constant(lit.clone()),
+                    DecKind::Constant(None) => panic!(
+                        "dec {:?} ({}) reached IR boundary as `DeclKind::Constant(None)`",
+                        id, dec.name
+                    ),
+                    DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant {
+                        parent: *parent,
+                        layout: *layout,
+                    },
+                    DecKind::Adt(a) => ResolvedDeclKind::Adt(*a),
+                    DecKind::Pact(p) => ResolvedDeclKind::Pact(*p),
+                    DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
+                };
+                resolved_decs.push(ResolvedDecl {
+                    name: dec.name.clone(),
+                    ty,
+                    kind,
+                    vis,
+                    location: dec.location,
+                    module: dec.module,
+                    owner: owners.get(&id).copied(),
+                    implements: implements.get(&id).copied(),
+                });
+            }
 
-        laps.push(("resolved_decs", since(t)));
+            laps.push(("resolved_decs", since(t)));
+            let mut pact_names = IdVec::new();
+            for (_, pact) in solver.pacts.iter() {
+                pact_names.push(pact.name.clone());
+            }
+            (
+                resolved_adts,
+                root,
+                paths,
+                cell_adt,
+                contract_native,
+                ensures_native,
+                cleanup_natives,
+                scatter_add_native,
+                echo_native,
+                in_unit_native,
+                shown_as_native,
+                shown_native,
+                freeze_native,
+                panic_native,
+                resolved_decs,
+                pact_names,
+            )
+        };
         let t = clock();
-        let mut pact_names = IdVec::new();
-        for (_, pact) in solver.pacts.iter() {
-            pact_names.push(pact.name.clone());
-        }
 
         let closure_captures = solver
             .closure_captures
@@ -932,8 +1093,8 @@ impl From<Solver> for Resolutions {
                     .join(" | ")
             );
         }
-        let lazy_std_active = !solver.lazy_std.is_empty();
-        let skipped_std_bodies: rustc_hash::FxHashSet<DecId> = solver
+        let lazy_std_active = solver.from_stdlib_image || !solver.lazy_std.is_empty();
+        let mut skipped_std_bodies: rustc_hash::FxHashSet<DecId> = solver
             .lazy_std
             .entries
             .keys()
@@ -948,6 +1109,17 @@ impl From<Solver> for Resolutions {
                     .filter(|dec| !solver.reached_eager_std_bodies.contains(dec)),
             )
             .collect();
+        if solver.from_stdlib_image {
+            for (id, dec) in solver.decs.iter() {
+                if matches!(dec.kind, DecKind::Item { .. })
+                    && dec.location.file_id >= crate::SHIPPED_FILE_BASE
+                    && dec.location.file_id != shared::PRELUDE_FILE
+                    && !solver.dec_to_native.contains_key(&id)
+                {
+                    skipped_std_bodies.insert(id);
+                }
+            }
+        }
         Self {
             node_tys,
             std_node_tys: clean_std_types,
@@ -1056,6 +1228,243 @@ impl From<Solver> for Resolutions {
             skipped_std_bodies,
             lazy_std_active,
         }
+    }
+}
+
+/// Snapshot the immutable stdlib resolution base from a solved `Prepared` state.
+pub(crate) fn build_std_resolutions_snapshot(
+    solver: &Solver,
+) -> crate::stdlib_image::StdResolutions {
+    let cell_adt = solver
+        .adts
+        .iter()
+        .find(|(_, a)| a.name == "__Cell")
+        .map(|(id, _)| id);
+    let mut pact_impls_by_adt: FxHashMap<AdtId, Vec<PactId>> = FxHashMap::default();
+    for &(p, a) in solver.pact_impls.iter() {
+        pact_impls_by_adt.entry(a).or_default().push(p);
+    }
+    let mut inst_alias_by_adt: FxHashMap<AdtId, Vec<(PactId, PactId)>> = FxHashMap::default();
+    for (&(j, a), &i) in solver.inst_alias.iter() {
+        inst_alias_by_adt.entry(a).or_default().push((j, i));
+    }
+    let mut module_by_adt: FxHashMap<AdtId, AdtId> = FxHashMap::default();
+    for (_, dec) in solver.decs.iter() {
+        if let DecKind::Adt(aid) = dec.kind {
+            module_by_adt.entry(aid).or_insert(dec.module);
+        }
+    }
+    let mut base_adts = IdVec::new();
+    for (aid, adt) in solver.adts.iter() {
+        base_adts.push(ResolvedAdt::new(
+            aid,
+            adt,
+            solver,
+            &pact_impls_by_adt,
+            &inst_alias_by_adt,
+            &module_by_adt,
+        ));
+    }
+    fn module_paths(
+        solver: &Solver,
+        adt: AdtId,
+        prefix: &[String],
+        out: &mut FxHashMap<AdtId, Vec<String>>,
+    ) {
+        for (name, field) in solver.adts[adt].as_struct().fields.iter() {
+            let Some(child) = field.ty.as_adt().copied() else {
+                continue;
+            };
+            if !solver.adts[child].flags.contains(AdtFlags::IS_MODULE) {
+                continue;
+            }
+            let mut path = prefix.to_vec();
+            path.push(name.clone());
+            out.insert(child, path.clone());
+            module_paths(solver, child, &path, out);
+        }
+    }
+    let mut module_paths_map = FxHashMap::default();
+    for (name, &adt) in solver.root_modules.iter() {
+        module_paths_map.insert(adt, vec![name.clone()]);
+        module_paths(solver, adt, std::slice::from_ref(name), &mut module_paths_map);
+    }
+    let mut owners: FxHashMap<DecId, AdtId> = FxHashMap::default();
+    for (aid, adt) in solver.adts.iter() {
+        for field in adt.impls.values() {
+            owners.insert(field.dec, aid);
+        }
+        for field in adt.native_overloads.values().flatten() {
+            owners.insert(field.dec, aid);
+        }
+        for field in adt.overloads.values().flatten() {
+            owners.insert(field.dec, aid);
+        }
+        if let Some(Variant::Struct(variant)) = adt.variants.values().next() {
+            for field in variant.fields.values() {
+                owners.insert(field.dec, aid);
+            }
+        }
+    }
+    let mut implements: FxHashMap<DecId, DecId> = FxHashMap::default();
+    for &(pid, aid) in solver.pact_impls.iter() {
+        for (name, field) in &solver.adts[aid].impls {
+            let base = match name.split_once('@') {
+                Some((b, p)) if p == solver.pacts[pid].name => b.to_string(),
+                Some(_) => continue,
+                None => name.clone(),
+            };
+            if solver
+                .member_pact
+                .get(&field.dec)
+                .is_some_and(|p| *p != pid)
+            {
+                continue;
+            }
+            if let Some(&member) = solver.pact_members.get(&(pid, base))
+                && member != field.dec
+            {
+                implements.insert(field.dec, member);
+            }
+        }
+    }
+    for (&dec, members) in solver.impl_member.iter() {
+        if let Some(&member) = members.first() {
+            implements.insert(dec, member);
+        }
+    }
+    let mut contract_native = None;
+    let mut ensures_native = None;
+    let mut cleanup_reg_decs: Vec<DecId> = Vec::new();
+    let mut cleanup_mark_native = None;
+    let mut cleanup_take_native = None;
+    let mut scatter_add_native = None;
+    let mut echo_native = None;
+    let mut in_unit_native = None;
+    let mut shown_as_native = None;
+    let mut shown_native = None;
+    let mut freeze_native = None;
+    let mut panic_native = None;
+    for (id, dec) in solver.decs.iter() {
+        let Some(binding) = solver.dec_to_native.get(&id) else {
+            continue;
+        };
+        match dec.name.as_str() {
+            "__contract_fail" => {
+                contract_native.get_or_insert(binding.id);
+            }
+            "__ensures_fail" => {
+                ensures_native.get_or_insert(binding.id);
+            }
+            "__cleanup_register" | "__cleanup_promote" => {
+                cleanup_reg_decs.push(id);
+            }
+            "__cleanup_mark" => {
+                cleanup_mark_native.get_or_insert(binding.id);
+            }
+            "__cleanup_take" => {
+                cleanup_take_native.get_or_insert(binding.id);
+            }
+            "__scatter_add" => {
+                scatter_add_native.get_or_insert(binding.id);
+            }
+            "echo" => {
+                echo_native.get_or_insert(binding.id);
+            }
+            "__in_unit" => {
+                in_unit_native.get_or_insert(binding.id);
+            }
+            "__shown_as" => {
+                shown_as_native.get_or_insert(binding.id);
+            }
+            "__shown" => {
+                shown_native.get_or_insert(binding.id);
+            }
+            "__freeze" => {
+                freeze_native.get_or_insert(binding.id);
+            }
+            "panic" => {
+                panic_native.get_or_insert(binding.id);
+            }
+            _ => {}
+        }
+    }
+    let mut base_decs = IdVec::new();
+    for (id, dec) in solver.decs.iter() {
+        let ty = Ty::Vid(dec.vid).normalized(solver);
+        let kind = match &dec.kind {
+            DecKind::Local | DecKind::LoopVar => ResolvedDeclKind::Local,
+            DecKind::Global => ResolvedDeclKind::Global,
+            DecKind::Item { defaults, .. } => ResolvedDeclKind::Item {
+                defaults: defaults.clone(),
+                native: solver.dec_to_native.get(&id).map(|b| b.id),
+                takes_self: match solver.dec_to_native.get(&id) {
+                    Some(binding) => binding.takes_self,
+                    None => matches!(&ty, Ty::Fn(header) if header.is_method),
+                },
+                src: solver.dec_to_native.get(&id).and_then(|b| b.src),
+                doc: solver
+                    .dec_to_native
+                    .get(&id)
+                    .and_then(|b| (!b.doc.is_empty()).then(|| b.doc.clone())),
+            },
+            DecKind::Constant(Some(lit)) => ResolvedDeclKind::Constant(lit.clone()),
+            DecKind::Constant(None) => panic!(
+                "stdlib dec {:?} ({}) reached snapshot as Constant(None)",
+                id, dec.name
+            ),
+            DecKind::Variant { parent, layout } => ResolvedDeclKind::Variant {
+                parent: *parent,
+                layout: *layout,
+            },
+            DecKind::Adt(a) => ResolvedDeclKind::Adt(*a),
+            DecKind::Pact(p) => ResolvedDeclKind::Pact(*p),
+            DecKind::TypeAlias(_) => ResolvedDeclKind::TypeAlias,
+        };
+        base_decs.push(ResolvedDecl {
+            name: dec.name.clone(),
+            ty,
+            kind,
+            vis: dec.vis,
+            location: dec.location,
+            module: dec.module,
+            owner: owners.get(&id).copied(),
+            implements: implements.get(&id).copied(),
+        });
+    }
+    let mut pact_names = IdVec::new();
+    for (_, pact) in solver.pacts.iter() {
+        pact_names.push(pact.name.clone());
+    }
+    crate::stdlib_image::StdResolutions {
+        base_decs_len: solver.decs.len(),
+        base_adts_len: solver.adts.len(),
+        base_pacts_len: solver.pacts.len(),
+        base_pact_impls_len: solver.pact_impls.len(),
+        base_adts_addr: solver.adts.as_ptr() as usize,
+        base_pacts_addr: solver.pacts.as_ptr() as usize,
+        base_pact_impls_addr: solver.pact_impls.as_ptr() as usize,
+        base_pact_members_addr: solver.pact_members.as_ptr() as usize,
+        base_dec_to_native_addr: solver.dec_to_native.as_ptr() as usize,
+        base_module_items_addr: solver.module_items.as_ptr() as usize,
+        base_root_modules_addr: solver.root_modules.as_ptr() as usize,
+        base_decs,
+        base_adts,
+        pact_names,
+        module_paths: module_paths_map,
+        cell_adt,
+        contract_native,
+        ensures_native,
+        cleanup_reg_decs,
+        cleanup_mark_native,
+        cleanup_take_native,
+        scatter_add_native,
+        echo_native,
+        in_unit_native,
+        shown_as_native,
+        shown_native,
+        freeze_native,
+        panic_native,
     }
 }
 

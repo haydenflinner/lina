@@ -308,7 +308,7 @@ fn install_noting<'gc>(
     ecs: bool,
     spans: &mut Vec<std::ops::Range<usize>>,
 ) {
-    let first = api.library.natives().count();
+    let first = api.library.native_count();
     api.library.set_built_decls(BUILT_DECLS_BYTES);
     api.library.add_stdlib_source("<std::opp>", OPP_SRC);
     api.library.add_stdlib_source("<std::approx>", APPROX_SRC);
@@ -351,7 +351,7 @@ fn install_noting<'gc>(
     methods::generator::install(api);
     methods::accessor_cleanup::install(api);
     // Each native up to here is one that a child gets too.
-    spans.push(first..api.library.natives().count());
+    spans.push(first..api.library.native_count());
     if child {
         // Explicit allowlist. Adding an adapter to the host below must
         // never implicitly make it available to untrusted source.
@@ -430,7 +430,7 @@ fn shared_with_child<'gc>(
 ) {
     let first = api.library.natives().count();
     install(api);
-    spans.push(first..api.library.natives().count());
+    spans.push(first..api.library.native_count());
 }
 
 #[cfg(test)]

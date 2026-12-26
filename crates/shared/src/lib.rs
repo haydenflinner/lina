@@ -1,3 +1,4 @@
+pub mod codec;
 pub mod dec;
 pub mod diag;
 mod fx;

@@ -84,7 +84,7 @@ pub(crate) struct AtomState {
     /// or an arm has relied on it yet. An unrelied shape came from the
     /// pre-scan alone, and a bare literal may still reshape it: the literal
     /// the pre-scan saw first may have been one that fit a declared enum.
-    shapes: FxHashMap<String, (Shape, Location, bool)>,
+    pub(crate) shapes: FxHashMap<String, (Shape, Location, bool)>,
     /// Names a bare literal makes, with the first site.
     pub made: FxIndexMap<String, Location>,
     /// Atom arms read against the `atom` enum, with their sites.

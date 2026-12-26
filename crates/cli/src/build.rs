@@ -4,6 +4,23 @@ use shared::Located;
 use solve::{Error as SolveError, Solver};
 use std::{collections::HashMap, path::Path};
 
+const STDLIB_IMAGE_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/stdlib_image.bin"));
+const STDLIB_IMAGE_BUILD_FP: &str = env!("LINA_STDLIB_IMAGE_BUILD_FP");
+const STDLIB_IMAGE_FEATURES_MASK: &str = env!("LINA_STDLIB_IMAGE_FEATURES_MASK");
+
+fn ensure_stdlib_image_registered() {
+    if STDLIB_IMAGE_BYTES.is_empty() {
+        return;
+    }
+    if let (Ok(fp), Ok(mask)) = (
+        STDLIB_IMAGE_BUILD_FP.parse::<u64>(),
+        STDLIB_IMAGE_FEATURES_MASK.parse::<u64>(),
+    ) {
+        solve::register_stdlib_image(STDLIB_IMAGE_BYTES, fp, mask);
+    }
+}
+
 pub fn solve_input(
     path: &Path,
     source: Option<std::io::Result<String>>,
@@ -24,6 +41,7 @@ pub fn solve_input_in(
     execute: bool,
     sealed: bool,
 ) -> (vm::Vm, SolveSummary) {
+    ensure_stdlib_image_registered();
     let timing = std::env::var_os("LINA_SOLVE_TIMING")
         .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
         .is_some();
@@ -35,23 +53,36 @@ pub fn solve_input_in(
             last = Some(now);
         }
     };
+    let use_callable_only = !sealed
+        && !(json && execute)
+        && !STDLIB_IMAGE_BYTES.is_empty()
+        && solve::stdlib_image::enabled()
+        && !matches!(std::env::var("LINA_LAZY_STD"), Ok(v) if v == "0" || v.is_empty())
+        && !matches!(std::env::var("LINA_BUILT_DECLS"), Ok(v) if v == "0" || v.is_empty())
+        && !vm::api::has_host_lina_regs();
     let mut vm = vm::Vm::new();
     let mut output = None;
     let mut allow = None;
-    let library = vm.install_library(|api| {
-        if sealed {
-            let mut noted = library::std_sealed(api);
-            if json && execute {
-                output = Some(noted.structured_output(api));
+    let mut library = if use_callable_only {
+        vm.install_library_callable_only(|api| {
+            library::std(api);
+        })
+    } else {
+        vm.install_library(|api| {
+            if sealed {
+                let mut noted = library::std_sealed(api);
+                if json && execute {
+                    output = Some(noted.structured_output(api));
+                }
+                allow = Some(noted);
+                return;
             }
-            allow = Some(noted);
-            return;
-        }
-        library::std(api);
-        if json && execute {
-            output = Some(library::structured_output(api));
-        }
-    });
+            library::std(api);
+            if json && execute {
+                output = Some(library::structured_output(api));
+            }
+        })
+    };
     lap("vm_install_library");
     if let Some(allow) = allow {
         // The library holds each native here, also one that another crate
@@ -152,12 +183,24 @@ pub fn solve_input_in(
     }
     let _ = has_main;
 
-    let loaded = solve::load_files_with_regions(
+    let mut loaded = solve::load_files_with_regions(
         files
             .iter()
             .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref())),
         &library,
     );
+    if use_callable_only && (loaded.solver.needs_shipped_asts() || !loaded.from_stdlib_image) {
+        vm = vm::Vm::new();
+        library = vm.install_library(|api| {
+            library::std(api);
+        });
+        loaded = solve::load_files_with_regions(
+            files
+                .iter()
+                .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref())),
+            &library,
+        );
+    }
     lap("load_files_total");
     let has_lazy = loaded.solver.has_lazy_std();
     let shipped_stmts: Vec<Stmt> = if !has_lazy {

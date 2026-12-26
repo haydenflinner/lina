@@ -1,0 +1,10 @@
+{"workload": "print1", "label": "cand_on", "n": 20, "wall_med": 9.874, "wall_min": 9.377, "wall_max": 10.663, "cpu_med": 8.08, "user_med": 5.736, "sys_med": 2.346, "loadavg_end": 14.11}
+{"workload": "print1", "label": "cand_off", "n": 20, "wall_med": 19.117, "wall_min": 17.966, "wall_max": 19.998, "cpu_med": 17.01, "user_med": 14.037, "sys_med": 2.933, "loadavg_end": 14.11}
+{"workload": "print1", "label": "py_stock", "n": 20, "wall_med": 16.606, "wall_min": 15.132, "wall_max": 18.268, "cpu_med": 14.484, "user_med": 10.319, "sys_med": 4.21, "loadavg_end": 14.11}
+{"workload": "print1", "label": "py_S", "n": 20, "wall_med": 14.786, "wall_min": 13.46, "wall_max": 16.441, "cpu_med": 12.803, "user_med": 8.672, "sys_med": 4.101, "loadavg_end": 14.11}
+{"workload": "print1", "label": "py_B_empty", "n": 20, "wall_med": 19.308, "wall_min": 18.511, "wall_max": 20.691, "cpu_med": 17.163, "user_med": 12.722, "sys_med": 4.487, "loadavg_end": 14.11}
+{"workload": "day02", "label": "cand_on", "n": 20, "wall_med": 10.653, "wall_min": 10.014, "wall_max": 12.125, "cpu_med": 8.891, "user_med": 6.402, "sys_med": 2.452, "loadavg_end": 14.11}
+{"workload": "day02", "label": "cand_off", "n": 20, "wall_med": 19.684, "wall_min": 18.994, "wall_max": 21.019, "cpu_med": 17.68, "user_med": 14.685, "sys_med": 2.919, "loadavg_end": 14.11}
+{"workload": "day02", "label": "py_stock", "n": 20, "wall_med": 16.836, "wall_min": 15.877, "wall_max": 18.663, "cpu_med": 14.661, "user_med": 10.391, "sys_med": 4.217, "loadavg_end": 14.11}
+{"workload": "day02", "label": "py_S", "n": 20, "wall_med": 14.973, "wall_min": 13.92, "wall_max": 16.959, "cpu_med": 12.863, "user_med": 8.838, "sys_med": 4.028, "loadavg_end": 14.11}
+{"workload": "day02", "label": "py_B_empty", "n": 20, "wall_med": 19.133, "wall_min": 18.683, "wall_max": 21.139, "cpu_med": 17.132, "user_med": 12.76, "sys_med": 4.335, "loadavg_end": 14.11}

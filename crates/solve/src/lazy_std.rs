@@ -471,12 +471,9 @@ impl Solver {
     /// (and return filtered ASTs containing only those materialized items so
     /// the post-body passes check them alongside the user ASTs).
     pub(crate) fn materialize_lazy_std(&mut self, user_asts: &[&Ast]) -> Result<Vec<Ast>> {
-        if self.lazy_std.is_empty() {
+        if self.lazy_std.is_empty() && !self.from_stdlib_image {
             return Ok(Vec::new());
         }
-        let Some(shipped_asts) = self.shipped_asts.clone() else {
-            return Ok(Vec::new());
-        };
         let index = self.lazy_std.clone();
         let force_all = user_needs_all_std_bodies(user_asts);
         let has_law_checks = user_asts.iter().any(|ast| {
@@ -484,6 +481,72 @@ impl Solver {
                 .iter()
                 .any(|s| s.location().file_id >= parse::LAW_FILE_BASE)
         });
+        // Soundness check for image-loaded solves (which skip parsing `shipped_asts`):
+        // if user code reaches ANY non-native shipped stdlib item (eager or lazy,
+        // including `<builtin>`), law check, or reflection, trigger canonical fallback.
+        if self.shipped_asts.is_none() && self.from_stdlib_image {
+            let touches_shipped_body = force_all
+                || has_law_checks
+                || self
+                    .node_decs
+                    .iter()
+                    .skip(index.base_node_decs_len)
+                    .any(|(_, &dec)| {
+                        !self.dec_to_native.contains_key(&dec)
+                            && matches!(
+                                self.decs.get(dec).map(|d| (&d.kind, d.location.file_id)),
+                                Some((crate::components::DecKind::Item { .. }, fid))
+                                    if fid >= crate::SHIPPED_FILE_BASE && fid != shared::PRELUDE_FILE
+                            )
+                    })
+                || self
+                    .op_decs
+                    .iter()
+                    .skip(index.base_op_decs_len)
+                    .any(|(_, op)| {
+                        !self.dec_to_native.contains_key(&op.dec)
+                            && matches!(
+                                self.decs.get(op.dec).map(|d| (&d.kind, d.location.file_id)),
+                                Some((crate::components::DecKind::Item { .. }, fid))
+                                    if fid >= crate::SHIPPED_FILE_BASE && fid != shared::PRELUDE_FILE
+                            )
+                    })
+                || self
+                    .multi_calls
+                    .iter()
+                    .skip(index.base_multi_calls_len)
+                    .any(|(_, &dec)| !self.dec_to_native.contains_key(&dec))
+                || self
+                    .pact_ops
+                    .iter()
+                    .skip(index.base_pact_ops_len)
+                    .any(|(_, pop)| {
+                        pop.pids
+                            .iter()
+                            .any(|&pid| index.pact_methods.contains_key(&(pid, pop.method.clone())))
+                    });
+            if touches_shipped_body {
+                self.needs_shipped_asts = true;
+                return Ok(Vec::new());
+            }
+            // Also check implicit `Show` methods on user-visible ADTs.
+            let mut seen_adts = FxHashSet::default();
+            for (_, vid) in self.node_to_vid.local_iter() {
+                let ty = Ty::Vid(*vid).normalized(self);
+                collect_adts_in_ty(&ty, &mut seen_adts);
+            }
+            if seen_adts
+                .iter()
+                .any(|aid| index.adt_implicit_methods.contains_key(aid))
+            {
+                self.needs_shipped_asts = true;
+                return Ok(Vec::new());
+            }
+            return Ok(Vec::new());
+        }
+        let Some(shipped_asts) = self.shipped_asts.clone() else {
+            return Ok(Vec::new());
+        };
 
         let mut queue: VecDeque<DecId> = VecDeque::new();
         let mut enqueued: FxHashSet<DecId> = FxHashSet::default();

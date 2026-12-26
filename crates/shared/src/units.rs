@@ -953,6 +953,53 @@ impl CustomUnits {
             renamed: std::collections::HashMap::new(),
         }
     }
+
+    pub fn encode(&self, w: &mut crate::codec::Writer) {
+        let mut names: Vec<_> = self.names.iter().collect();
+        names.sort_by_key(|(k, _)| *k);
+        w.slice(&names, |w, (k, (d, s))| {
+            w.str(k);
+            w.dim(*d);
+            w.f64(*s);
+        });
+        w.slice(&self.bases, |w, b| w.str(b));
+        let mut ints: Vec<usize> = self.ints.iter().copied().collect();
+        ints.sort_unstable();
+        w.slice(&ints, |w, &i| w.usize(i));
+        w.slice(&self.axes, |w, (a, b, c)| {
+            w.str(a);
+            w.str(b);
+            w.str(c);
+        });
+        let mut renamed: Vec<_> = self.renamed.iter().collect();
+        renamed.sort_by_key(|(k, _)| *k);
+        w.slice(&renamed, |w, (k, (a, b))| {
+            w.usize(**k);
+            w.str(a);
+            w.str(b);
+        });
+    }
+
+    pub fn decode(r: &mut crate::codec::Reader<'_>) -> crate::codec::CodecResult<Self> {
+        let names = r
+            .vec(|r| Ok((r.string()?, (r.dim()?, r.f64()?))))?
+            .into_iter()
+            .collect();
+        let bases = r.vec(|r| r.string())?;
+        let ints = r.vec(|r| r.usize())?.into_iter().collect();
+        let axes = r.vec(|r| Ok((r.string()?, r.string()?, r.string()?)))?;
+        let renamed = r
+            .vec(|r| Ok((r.usize()?, (r.string()?, r.string()?))))?
+            .into_iter()
+            .collect();
+        Ok(Self {
+            names,
+            bases,
+            ints,
+            axes,
+            renamed,
+        })
+    }
 }
 
 /// Forget every `unit` declaration — the table is per-program, so a new

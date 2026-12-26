@@ -33,6 +33,10 @@ impl<T> Shared<T> {
     pub(crate) fn new(t: T) -> Self {
         Self(Arc::new(t))
     }
+
+    pub(crate) fn as_ptr(&self) -> *const T {
+        Arc::as_ptr(&self.0)
+    }
 }
 
 impl<T> std::ops::Deref for Shared<T> {
@@ -323,6 +327,14 @@ pub struct Solver {
     /// Updated `shipped_asts` produced when demand-driven materialization
     /// parses one or more build-time-stubbed stdlib bodies on demand.
     pub(crate) materialized_shipped_asts: Option<Rc<Vec<Ast>>>,
+    /// True when an image-loaded solve reached a non-native shipped body,
+    /// pact law, or reflection request requiring canonical `shipped_asts`.
+    pub(crate) needs_shipped_asts: bool,
+    /// True when this solver was initialized from a verified build-time
+    /// stdlib compiler image (with zero parsed `shipped_asts`).
+    pub(crate) from_stdlib_image: bool,
+    /// Optional precomputed immutable stdlib `Resolutions` base.
+    pub(crate) std_resolutions: Option<Arc<crate::stdlib_image::StdResolutions>>,
     pub(crate) decs: IdVec<DecId, Dec>,
     pub(crate) adts: Shared<IdVec<AdtId, Adt>>,
     pub(crate) pacts: Shared<IdVec<PactId, shared::Pact>>,
@@ -900,6 +912,9 @@ impl Solver {
             reached_eager_std_bodies: FxHashSet::default(),
             shipped_asts: None,
             materialized_shipped_asts: None,
+            needs_shipped_asts: false,
+            from_stdlib_image: false,
+            std_resolutions: None,
             vids: IdVec::new(),
             subs: Subs::default(),
             frozen_node_tys: None,
@@ -1613,9 +1628,12 @@ impl Solver {
                 .zip(filtered_post_asts.iter())
                 .map(|(orig, filt)| filt.as_ref().unwrap_or(*orig))
                 .collect()
-        } else if !self.in_prelude && !self.lazy_std.is_empty() {
+        } else if !self.in_prelude && (self.from_stdlib_image || !self.lazy_std.is_empty()) {
             owned_post_asts = self.materialize_lazy_std(&asts)?;
             lap("lazy_std_materialize");
+            if self.needs_shipped_asts {
+                return Ok(());
+            }
             let mut combined = asts.clone();
             combined.extend(owned_post_asts.iter());
             combined
@@ -3707,6 +3725,38 @@ impl Solver {
 }
 
 impl Solver {
+    pub fn needs_shipped_asts(&self) -> bool {
+        self.needs_shipped_asts
+    }
+
+    pub(crate) fn vid_len(&self) -> usize {
+        self.vids.len()
+    }
+
+    pub(crate) fn set_vids_len(&mut self, n: usize) {
+        self.vids = IdVec::from(vec![(); n]);
+    }
+
+    pub(crate) fn subs_base(&self) -> &Arc<Vec<Option<Ty>>> {
+        &self.subs.base
+    }
+
+    pub(crate) fn set_subs_base(&mut self, base: Arc<Vec<Option<Ty>>>) {
+        self.subs.base = base;
+        self.subs.overlay.clear();
+        self.subs.local.clear();
+        self.subs.base_dirty = false;
+    }
+
+    pub(crate) fn node_vids_base(&self) -> &Arc<FxIndexMap<NodeId, Vid>> {
+        &self.node_to_vid.base
+    }
+
+    pub(crate) fn set_node_vids_base(&mut self, base: Arc<FxIndexMap<NodeId, Vid>>) {
+        self.node_to_vid.base = base;
+        self.node_to_vid.local.clear();
+    }
+
     /// Freeze append-only checkpoint tables after the shipped prefix has
     /// solved, so clones of this solver share their std entries.
     pub(crate) fn freeze_checkpoint(&mut self) {

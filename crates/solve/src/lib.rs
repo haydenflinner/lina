@@ -72,6 +72,7 @@ pub(crate) mod paths_literals;
 mod resolutions;
 mod solver;
 mod solveckpt;
+pub mod stdlib_image;
 mod unify;
 pub use deps::*;
 pub use load::*;

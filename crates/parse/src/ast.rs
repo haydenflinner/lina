@@ -453,10 +453,27 @@ pub enum Node {
 #[derive(Debug, Hash, PartialEq, Eq, Clone, Copy, Default)]
 pub struct NodeId(u64);
 impl NodeId {
-    pub fn new() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
+    fn counter() -> &'static std::sync::atomic::AtomicU64 {
+        use std::sync::atomic::AtomicU64;
         static COUNTER: AtomicU64 = AtomicU64::new(1);
-        Self(COUNTER.fetch_add(1, Ordering::Relaxed))
+        &COUNTER
+    }
+
+    pub fn new() -> Self {
+        use std::sync::atomic::Ordering;
+        Self(Self::counter().fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Reconstruct a node id loaded from a verified build-time image.
+    pub fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Ensure all future [`NodeId::new`] calls return ids strictly greater than `max_id`.
+    pub fn advance_above(max_id: u64) {
+        use std::sync::atomic::Ordering;
+        let next = max_id.saturating_add(1);
+        Self::counter().fetch_max(next, Ordering::Relaxed);
     }
 
     /// The counter value this node was minted with. Stable across solver phases for the same

@@ -4376,6 +4376,19 @@ impl Vm {
         })
     }
 
+    /// Fast-path library install for verified build-time stdlib compiler images:
+    /// binds callable closures and `AdtBinding` type-id mappings while skipping
+    /// `NATIVE_INFO` inventory sweeps and duplicate `ApiEntry` metadata allocation.
+    pub fn install_library_callable_only<F>(&mut self, install_fn: F) -> ::api::Library<()>
+    where
+        F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
+    {
+        self.arena.mutate(|mc, state| {
+            let ctx = state.ctx(mc);
+            crate::api::install_into_callable_only(ctx, install_fn)
+        })
+    }
+
     /// Look up a top-level local by name from the entry frame and snapshot it into a
     /// gc-free [`Captured`] tree. The arena's `'gc` keeps `Val<'gc>` from escaping; the
     /// snapshot is taken inside `arena.mutate` so the full structure (not just scalars)

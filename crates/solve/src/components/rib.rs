@@ -9,7 +9,7 @@ use crate::components::{Ty, Vid};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Ribs {
-    inner: Vec<Rib>,
+    pub(crate) inner: Vec<Rib>,
 }
 
 impl Default for Ribs {
@@ -348,9 +348,9 @@ pub(crate) struct Rib {
     /// resolves, at each use, to the most recent declaration that precedes it -- reading
     /// order, so an include placed after your own struct wins from there on. Across the
     /// `//# page:` regions of a spliced source the region rule picks first (`regions`).
-    history: FxHashMap<String, Vec<(Location, DecId)>>,
+    pub(crate) history: FxHashMap<String, Vec<(Location, DecId)>>,
     /// A script rib's bindings: where the latest of each name was declared.
-    script_at: FxHashMap<String, Location>,
+    pub(crate) script_at: FxHashMap<String, Location>,
     pub(crate) kind: RibKind,
 }
 
