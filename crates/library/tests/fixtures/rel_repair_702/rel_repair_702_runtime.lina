@@ -191,8 +191,9 @@ db_alias2.exec_batch("ALTER TABLE sales RENAME COLUMN amount TO price;")!;
 // Direct top-level query on `db_alias` must not hold stale `{ region: str }` schema
 // after alias `db_alias2` altered `sales` (and fails safely at runtime via `absolve`).
 let s_alias_direct = Scoped { source = Relation::Database(db_alias, "sales"), scope = Predicate::IntEq("owner", 1) };
-let alias_direct_err = (query rel { s_alias_direct group label = region { aggregate { total = sum(amount) } } }) absolve |_| table { label total };
-let _ = alias_direct_err;
+let alias_direct_msg = "";
+let _ = (query rel { s_alias_direct group label = region { aggregate { total = sum(amount) } } }) absolve |e| { alias_direct_msg = f"{e}"; empty_fr };
+check alias_direct_msg.contains("no such column")
 fn query_altered(conn: Sqlite) -> str! {
     let s = Scoped { source = Relation::Database(conn, "sales"), scope = Predicate::IntEq("owner", 1) };
     let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }?;
