@@ -104,6 +104,7 @@ pub(crate) fn operands(inst: &Inst) -> Vec<InstId> {
         Inst::Insert { dict, value, .. } => vec![*dict, *value],
         Inst::Len(v)
         | Inst::ToFloat(v)
+        | Inst::ToInt(v)
         | Inst::Sqrt(v)
         | Inst::Unwrap(v)
         | Inst::UnwrapUnit(v)

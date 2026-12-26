@@ -1054,6 +1054,19 @@ fn tier_resets_on_load() {
     assert_eq!(vm.resolve_name("TEST_VALUE"), Some(Captured::Int(7)));
 }
 
+fn async_tiered_vm(program: &compile::Program, sources: &vm::Sources, threshold: u32) -> Vm {
+    let mut vm = Vm::new();
+    vm.load_prebuilt(program.clone(), sources.clone(), natives::install);
+    vm.enable_tiering_sink(
+        Box::new(jit::CompileThread::new()),
+        tier::Config {
+            threshold,
+            ..Default::default()
+        },
+    );
+    vm
+}
+
 /// Timing independence is the correctness bar: tiny thresholds make compile
 /// work genuinely overlap execution, and repeated runs must produce exactly
 /// the interpreter's value no matter where the worker happens to finish.
