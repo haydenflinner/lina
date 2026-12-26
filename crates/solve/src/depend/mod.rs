@@ -1489,6 +1489,18 @@ impl<'a> DependPass<'a> {
         while let ExprKind::Grouping(g) = expr.kind() {
             expr = &g.inner;
         }
+        if matches!(
+            expr.kind(),
+            ExprKind::Literal(Literal::Int(_) | Literal::Float(_))
+        ) {
+            return true;
+        }
+        if let ExprKind::Unary(u) = expr.kind()
+            && u.op == UnaryOp::Negative
+            && self.is_scalar_broadcast_operand(&u.right)
+        {
+            return true;
+        }
         let raw = self
             .solver
             .node_ty(expr.id())
