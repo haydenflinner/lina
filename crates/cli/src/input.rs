@@ -91,6 +91,9 @@ pub enum Commands {
         /// Refuse a call of todo() or unimplemented().
         #[clap(long)]
         deny_todo: bool,
+        /// Write an opt-in Chrome Trace Event JSON file (loadable by Perfetto).
+        #[clap(long, value_name = "FILE", parse(from_os_str))]
+        trace: Option<PathBuf>,
 
         /// Inject a validated typed build-time artifact as a read-only top-level
         /// binding (`NAME=PATH`, repeatable). Reads no original source assets.

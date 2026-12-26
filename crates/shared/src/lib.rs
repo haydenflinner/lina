@@ -11,6 +11,7 @@ mod num;
 mod plain_path;
 pub mod proof;
 pub mod schema;
+pub mod trace;
 mod ty;
 pub mod units;
 pub mod weights;

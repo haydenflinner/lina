@@ -24,7 +24,49 @@ pub use input::*;
 
 const ICE_EXIT_CODE: i32 = 101;
 
+fn detect_trace_flag(raw_args: &[String]) -> bool {
+    let mut args = raw_args.iter().skip(1);
+    while let Some(arg) = args.next() {
+        let s = arg.as_str();
+        if s == "--" {
+            break;
+        }
+        if s == "-e"
+            || s == "--format"
+            || s == "--only"
+            || s == "--cache"
+            || s == "--report"
+            || s == "--embed"
+        {
+            let _ = args.next();
+            continue;
+        }
+        if s == "--trace" {
+            return args.next().is_some();
+        }
+        if s.starts_with("--trace=") {
+            return true;
+        }
+    }
+    false
+}
+
 fn main() {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let trace_boot = detect_trace_flag(&raw_args);
+    if trace_boot {
+        shared::trace::init("lina-cli");
+        shared::trace::mark(
+            shared::trace::TID_MAIN,
+            "pre_main_and_flag_scan",
+            "boundary",
+            "unobserved",
+            "unobserved",
+            Some("time before trace recorder init (pre-main and raw --trace scan) is unobserved; correlate via metadata.clock.recorder_init_monotonic_raw_ns"),
+        );
+    }
+    let mut entry_span = shared::trace::span("cli.entry", "cli");
+    let mut parse_span = shared::trace::span("cli.parse_args", "cli");
     ice::install_hook();
     // Standalone single-file executable created by `lina embed bundle`.
     // Executes directly from the embedded `LINAEAV1` artifact and bundled
@@ -34,7 +76,7 @@ fn main() {
             Ok((name, art_bytes, runtime_src)) => {
                 match embed::decode_bundle_preamble(&name, &art_bytes) {
                     Ok(preamble) => {
-                        let script_args: Vec<String> = std::env::args().skip(1).collect();
+                        let script_args: Vec<String> = raw_args.iter().skip(1).cloned().collect();
                         let exe_path = std::env::current_exe()
                             .unwrap_or_else(|_| PathBuf::from("<bundle>"));
                         build_with_embed(
@@ -64,21 +106,41 @@ fn main() {
                 1
             }
         };
+        drop(parse_span);
+        drop(entry_span);
+        shared::trace::disable();
         std::process::exit(code);
     }
-    let args = massage_args(std::env::args().collect());
+    let args = massage_args(raw_args);
     let input = match Cli::try_parse_from(&args) {
         Ok(input) => input,
         Err(error) if error.use_stderr() && requested_json(&args) => {
+            parse_span.set_error_kind("cli_args");
+            drop(parse_span);
+            drop(entry_span);
+            shared::trace::disable();
             println!("{}", json!({"ok":false,"error":error.to_string()}));
             std::process::exit(2);
         }
-        Err(error) => error.exit(),
+        Err(error) => {
+            drop(parse_span);
+            drop(entry_span);
+            shared::trace::disable();
+            error.exit();
+        }
     };
+    drop(parse_span);
     if input.color && !input.is_json() {
         unsafe {
             std::env::set_var("CLICOLOR_FORCE", "1");
         }
+    }
+    let trace_out = match &input.command {
+        Some(Commands::Run { trace, .. }) => trace.clone(),
+        _ => None,
+    };
+    if trace_out.is_none() && trace_boot {
+        shared::trace::disable();
     }
     let json = input.is_json();
     let status_code = if json {
@@ -89,6 +151,17 @@ fn main() {
     } else {
         dispatch(input, json)
     };
+    if status_code != 0 {
+        entry_span.set_outcome("err");
+    }
+    drop(entry_span);
+    if let Some(trace_path) = trace_out {
+        let outcome = if status_code == 0 { "ok" } else { "err" };
+        shared::trace::set_outcome(outcome, status_code);
+        if let Err(e) = shared::trace::flush_to_file(&trace_path) {
+            eprintln!("warning: failed to write trace file: {e}");
+        }
+    }
     std::process::exit(status_code);
 }
 
@@ -263,6 +336,7 @@ fn dispatch(input: Cli, json: bool) -> i32 {
             only: only_fn,
             deny_todo,
             embed,
+            trace: _,
             script_args,
         }) => {
             if deny_todo && let Some(code) = deny(&path, eval.as_deref(), json) {
@@ -1044,11 +1118,14 @@ fn build_with_embed(
         .is_some();
     let t_res = timing.then(std::time::Instant::now);
     let (program, dumped_ir_json) = match ice::catch("compilation", || {
+        let res_span = shared::trace::span("compile.resolutions", "compile");
         let resolutions = solve::Resolutions::from(solver);
+        drop(res_span);
         if let Some(t) = t_res {
             eprintln!("MAIN resolutions_from: {:?}", t.elapsed());
         }
         let t_ir = timing.then(std::time::Instant::now);
+        let ir_span = shared::trace::span("compile.ir_lower", "compile");
         let mut ir = compile::Ir::new(resolutions, intrinsics);
         ir.structured_output = output.map(|native| (native, std::mem::take(&mut srcs)));
         if dump_ir && json {
@@ -1060,6 +1137,7 @@ fn build_with_embed(
         } else {
             ir.lower(&stmts);
         }
+        drop(ir_span);
         if let Some(t) = t_ir {
             eprintln!("MAIN ir_lower: {:?}", t.elapsed());
         }
@@ -1072,10 +1150,12 @@ fn build_with_embed(
             None
         };
         let t_comp = timing.then(std::time::Instant::now);
+        let comp_span = shared::trace::span("compile.codegen", "compile");
         let compiled = compile::Compiler::new()
             .with_disasm(disasm)
             .with_sources(srcs)
             .compile(&mut ir);
+        drop(comp_span);
         if let Some(t) = t_comp {
             eprintln!("MAIN compile: {:?}", t.elapsed());
         }
@@ -1083,6 +1163,15 @@ fn build_with_embed(
         // `cli::build` runs once per process right before `std::process::exit`;
         // `compile::Ir` holds only in-memory tables, so skip pure deallocation churn.
         std::mem::forget(ir);
+        shared::trace::note_teardown("ir_drop", "skipped:mem_forget");
+        shared::trace::mark(
+            shared::trace::TID_MAIN,
+            "teardown.ir_forget",
+            "teardown",
+            "skipped",
+            "skipped",
+            Some("std::mem::forget(ir) on single-shot exit"),
+        );
         if let Some(t) = t_drop_ir {
             eprintln!("MAIN drop_ir: {:?}", t.elapsed());
         }
@@ -1122,6 +1211,7 @@ fn build_with_embed(
         let only_filter = only_fn.clone();
         let result = ice::catch("execution", move || {
             let t_load = timing.then(std::time::Instant::now);
+            let load_span = shared::trace::span("vm.load_program", "vm");
             vm.load_program(program);
             if !skip.is_empty() {
                 vm.retain_tests(|name| !skip.contains(name));
@@ -1130,23 +1220,113 @@ fn build_with_embed(
                 vm.retain_tests(|name| keep.contains(name));
             }
             vm.set_sources(sources);
+            drop(load_span);
             if let Some(t) = t_load {
                 eprintln!("MAIN vm_load: {:?}", t.elapsed());
             }
+            let tracing = shared::trace::is_enabled();
+            let flow_id = if tracing {
+                shared::trace::mark_jit_unavailable(
+                    "cranelift/jit backend (lina-jit) is not linked in lina-cli",
+                );
+                Some(shared::trace::next_flow_id())
+            } else {
+                None
+            };
             let t_run = timing.then(std::time::Instant::now);
             // the run's whole spend, top level + checks: no budget armed,
             // so the count falls out of `ops_left` (r[impl check.ops])
-            let r = vm.run().map(|()| {
+            let mut run_span = shared::trace::span("vm.run", "vm");
+            let vm_epoch_us = if tracing {
+                let ep = shared::trace::now_us();
+                if let Some(fid) = flow_id {
+                    run_span.set_flow(fid);
+                    shared::trace::flow_start_at(shared::trace::TID_MAIN, "cli->eval", fid, "flow", ep);
+                }
+                vm.trace_spans_enable(true);
+                ep
+            } else {
+                0.0
+            };
+            let run_res = vm.run();
+            let vm_eval_end_raw_us = if tracing {
+                shared::trace::now_us()
+            } else {
+                0.0
+            };
+            if run_res.is_err() {
+                run_span.set_error_kind("runtime");
+            }
+            drop(run_span);
+            let r = run_res.map(|()| {
+                let mut chk_span = shared::trace::span("vm.checks", "vm");
                 let checks = vm.run_tests();
+                chk_span.set_count(checks.len() as u64);
+                if checks.iter().any(|c| c.failed()) {
+                    chk_span.set_error_kind("check_failed");
+                }
+                drop(chk_span);
                 let (mf, md, records) = machine::run_all(&mut vm, only_filter.as_deref(), json);
                 let (rf, rd) = refines::run_all(&mut vm, only_filter.as_deref(), json);
                 (u64::MAX - vm.ops_left(), checks, (mf, rf), md, rd, records)
             });
+            if r.is_err() {
+                shared::trace::mark(
+                    shared::trace::TID_MAIN,
+                    "vm.run.error",
+                    "vm",
+                    "running",
+                    "err",
+                    Some("runtime error (details omitted for safety)"),
+                );
+            }
+            if tracing {
+                let flat = vm.trace_spans_take();
+                let names: std::collections::HashMap<usize, String> = vm
+                    .trace_map()
+                    .into_iter()
+                    .map(|c| (c.body, c.name))
+                    .collect();
+                let dropped = flat.first().copied().unwrap_or(0.0).max(0.0) as u64;
+                let spans: Vec<(u32, &str, f64, f64)> = flat[1..]
+                    .chunks_exact(3)
+                    .map(|t| {
+                        let body = t[0] as usize;
+                        let name = names.get(&body).map(String::as_str).unwrap_or("body");
+                        (body as u32, name, t[1], t[2])
+                    })
+                    .collect();
+                let eval_outcome = if r.is_ok() { "ok" } else { "err" };
+                shared::trace::record_span(
+                    shared::trace::TID_EVAL,
+                    "vm.eval",
+                    "vm",
+                    vm_epoch_us,
+                    vm_eval_end_raw_us,
+                    "running",
+                    eval_outcome,
+                    Some(spans.len() as u64),
+                );
+                shared::trace::record_vm_spans(vm_epoch_us, dropped, flow_id, &spans);
+                if let Some(fid) = flow_id {
+                    shared::trace::flow_end_at(
+                        shared::trace::TID_EVAL,
+                        "cli->eval",
+                        fid,
+                        "flow",
+                        vm_epoch_us,
+                    );
+                }
+                vm.trace_spans_enable(false);
+            }
             if let Some(t) = t_run {
                 eprintln!("MAIN vm_run: {:?}", t.elapsed());
             }
             let t_drop_vm = timing.then(std::time::Instant::now);
+            let drop_vm_span = shared::trace::span("teardown.vm_drop", "teardown");
             drop(vm);
+            drop(drop_vm_span);
+            shared::trace::note_teardown("vm_drop", "measured");
             if let Some(t) = t_drop_vm {
                 eprintln!("MAIN drop_vm: {:?}", t.elapsed());
             }
@@ -1155,6 +1335,15 @@ fn build_with_embed(
         let t_drop_stmts = timing.then(std::time::Instant::now);
         // `stmts` is pure in-memory AST nodes and this process exits right after `build`.
         std::mem::forget(stmts);
+        shared::trace::note_teardown("stmts_drop", "skipped:mem_forget");
+        shared::trace::mark(
+            shared::trace::TID_MAIN,
+            "teardown.stmts_forget",
+            "teardown",
+            "skipped",
+            "skipped",
+            Some("std::mem::forget(stmts) on single-shot exit"),
+        );
         if let Some(t) = t_drop_stmts {
             eprintln!("MAIN drop_stmts: {:?}", t.elapsed());
         }
@@ -1354,9 +1543,11 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
                 while i < args.len() {
                     match args[i].as_str() {
                         "--" => break,
-                        "--format" => i += 2,
+                        "--format" | "--trace" => i += 2,
                         "--color" | "--json" | "--time" | "--dump-ir" | "--dump-bytes" => i += 1,
-                        flag if flag.starts_with("--format=") => i += 1,
+                        flag if flag.starts_with("--format=") || flag.starts_with("--trace=") => {
+                            i += 1
+                        }
                         _ => {
                             args.insert(i, "--".into());
                             break;
@@ -1366,7 +1557,7 @@ fn massage_args(mut args: Vec<String>) -> Vec<String> {
             }
             break;
         }
-        if a == "--format" {
+        if a == "--format" || a == "--trace" {
             i += 2;
             continue;
         }

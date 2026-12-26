@@ -168,13 +168,10 @@ impl Prepared {
         let timing = std::env::var_os("LINA_SOLVE_TIMING")
             .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
             .is_some();
-        let mut last = timing.then(std::time::Instant::now);
+        let _prep_span = shared::trace::span("solve.prepare", "solve");
+        let mut laps = shared::trace::LapTimer::new("PREPARE_NEW", "solve.prepare", timing);
         let mut lap = move |step: &str| {
-            if let Some(prev) = last {
-                let now = std::time::Instant::now();
-                eprintln!("PREPARE_NEW {step}: {:?}", now - prev);
-                last = Some(now);
-            }
+            laps.lap(step);
         };
         shared::units::clear();
         parse::clear_macros();
@@ -508,15 +505,10 @@ impl Prepared {
         // copy it before writing, so the next program starts clean
         // `MIMAS_SOLVE_TIMING=1`: the solve's fixed costs, to stderr
         let timing = std::env::var_os("LINA_SOLVE_TIMING").or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING")).is_some();
-        // `Instant::now` only when asked: on wasm32 it panics ("time not
-        // implemented"), and the shipped solver runs there
-        let mut last = timing.then(std::time::Instant::now);
+        let _solve_user_span = shared::trace::span("solve.user", "solve");
+        let mut laps = shared::trace::LapTimer::new("PREPARED", "solve.user", timing);
         let mut lap = move |step: &str| {
-            if let Some(prev) = last {
-                let now = std::time::Instant::now();
-                eprintln!("PREPARED {step}: {:?}", now - prev);
-                last = Some(now);
-            }
+            laps.lap(step);
         };
         shared::units::install(&self.units);
         // a program sees only the macros its own files declare
@@ -709,6 +701,14 @@ pub fn prepared_canonical(
     let built = lazy && parse::built_decls::enabled();
     let key = (library.fingerprint(), lazy, built, false);
     if let Some(p) = PREPARED.with(|m| m.borrow().get(&key).cloned()) {
+        shared::trace::mark(
+            shared::trace::TID_MAIN,
+            "solve.prepare.cache_hit",
+            "solve",
+            "skipped",
+            "ok",
+            Some("reused thread-local Prepared solver"),
+        );
         return Ok(p);
     }
     let p = std::rc::Rc::new(Prepared::new(library)?);

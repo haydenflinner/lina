@@ -56,13 +56,9 @@ pub fn solve_input_with_embeds(
     let timing = std::env::var_os("LINA_SOLVE_TIMING")
         .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
         .is_some();
-    let mut last = timing.then(std::time::Instant::now);
+    let mut laps = shared::trace::LapTimer::new("CLI", "cli", timing);
     let mut lap = move |step: &str| {
-        if let Some(prev) = last {
-            let now = std::time::Instant::now();
-            eprintln!("CLI {step}: {:?}", now - prev);
-            last = Some(now);
-        }
+        laps.lap(step);
     };
     let use_callable_only = !sealed
         && !(json && execute)
@@ -74,25 +70,35 @@ pub fn solve_input_with_embeds(
     let mut vm = vm::Vm::new();
     let mut output = None;
     let mut allow = None;
-    let mut library = if use_callable_only {
-        vm.install_library_callable_only(|api| {
-            library::std(api);
-        })
-    } else {
-        vm.install_library(|api| {
-            if sealed {
-                let mut noted = library::std_sealed(api);
-                if json && execute {
-                    output = Some(noted.structured_output(api));
+    let mut library = {
+        let mut _install_span = shared::trace::span("vm.install_library", "install");
+        _install_span.add_dep(if sealed {
+            "library:std_sealed"
+        } else if use_callable_only {
+            "library:std_callable_only"
+        } else {
+            "library:std"
+        });
+        if use_callable_only {
+            vm.install_library_callable_only(|api| {
+                library::std(api);
+            })
+        } else {
+            vm.install_library(|api| {
+                if sealed {
+                    let mut noted = library::std_sealed(api);
+                    if json && execute {
+                        output = Some(noted.structured_output(api));
+                    }
+                    allow = Some(noted);
+                    return;
                 }
-                allow = Some(noted);
-                return;
-            }
-            library::std(api);
-            if json && execute {
-                output = Some(library::structured_output(api));
-            }
-        })
+                library::std(api);
+                if json && execute {
+                    output = Some(library::structured_output(api));
+                }
+            })
+        }
     };
     lap("vm_install_library");
     if let Some(allow) = allow {
@@ -121,6 +127,7 @@ pub fn solve_input_with_embeds(
     let mut has_main = false;
 
     let virtual_entry = source.is_some();
+    let mut load_span = shared::trace::span("load.files", "load");
     if !virtual_entry && path.is_dir() {
         // Odin-style directory package loading: 1 directory = 1 flat namespace
         // across all `*.mimas` and `*.mim` files, with explicit cross-package
@@ -133,11 +140,27 @@ pub fn solve_input_with_embeds(
                     {
                         has_main = true;
                     }
-                    lines_parsed += pf.source.lines().count();
+                    let line_count = pf.source.lines().count();
+                    lines_parsed += line_count;
+                    if shared::trace::is_enabled() {
+                        let role = if pf.package.is_some() {
+                            "package"
+                        } else {
+                            "user"
+                        };
+                        let id = shared::trace::record_source(
+                            role,
+                            pf.source.len(),
+                            line_count,
+                            shared::trace::hash_tag(pf.source.as_bytes()),
+                        );
+                        load_span.add_dep(id);
+                    }
                     files.push((pf.display_name, pf.source, None));
                 }
             }
             Err(e) => {
+                load_span.set_error_kind("io");
                 io_errors.push(std::io::Error::other(e.to_string()));
             }
         }
@@ -146,6 +169,7 @@ pub fn solve_input_with_embeds(
         let mimas = match source.unwrap_or_else(|| std::fs::read_to_string(path)) {
             Ok(mimas) => Some(mimas),
             Err(e) => {
+                load_span.set_error_kind("io");
                 io_errors.push(std::io::Error::new(
                     e.kind(),
                     format!("{}: {e}", path.display()),
@@ -168,6 +192,7 @@ pub fn solve_input_with_embeds(
                         Some(out.source)
                     }
                     Err(e) => {
+                        load_span.set_error_kind("cpp_transpile");
                         io_errors.push(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
                             format!("{}: {e}", path.display()),
@@ -187,18 +212,45 @@ pub fn solve_input_with_embeds(
                 };
                 match include(path, mimas) {
                     Ok(included) => {
-                        for f in included {
-                            lines_parsed += f.source.lines().count();
+                        for (idx, f) in included.into_iter().enumerate() {
+                            let line_count = f.source.lines().count();
+                            lines_parsed += line_count;
+                            if shared::trace::is_enabled() {
+                                let role = if virtual_entry && idx == 0 {
+                                    if path.as_os_str() == "<stdin>" {
+                                        "stdin"
+                                    } else {
+                                        "eval"
+                                    }
+                                } else if idx == 0 {
+                                    "user"
+                                } else {
+                                    "included"
+                                };
+                                let id = shared::trace::record_source(
+                                    role,
+                                    f.source.len(),
+                                    line_count,
+                                    shared::trace::hash_tag(f.source.as_bytes()),
+                                );
+                                load_span.add_dep(id);
+                            }
                             files.push((f.display_name, f.source, f.region));
                         }
                     }
-                    Err(e) => io_errors.push(std::io::Error::other(e.to_string())),
+                    Err(e) => {
+                        load_span.set_error_kind("include");
+                        io_errors.push(std::io::Error::other(e.to_string()));
+                    }
                 }
             }
         }
     }
+    load_span.set_count(files.len() as u64);
+    drop(load_span);
     let _ = has_main;
 
+    let mut solve_span = shared::trace::span("solve.load_files", "solve");
     let mut loaded = solve::load_files_with_regions(
         files
             .iter()
@@ -217,8 +269,15 @@ pub fn solve_input_with_embeds(
             &library,
         );
     }
+    if !loaded.errors.is_empty() {
+        solve_span.set_error_kind("solve");
+    }
+    solve_span.set_count(lines_parsed as u64);
+    drop(solve_span);
     lap("load_files_total");
     let has_lazy = loaded.solver.has_lazy_std();
+    let mut skipped_fns = 0u64;
+    let mut skipped_methods = 0u64;
     let shipped_stmts: Vec<Stmt> = if !has_lazy {
         loaded
             .shipped_asts
@@ -234,6 +293,7 @@ pub fn solve_input_with_embeds(
                     if let parse::ItemKind::Function(_) = item.kind()
                         && loaded.solver.is_skipped_std_node(item.id())
                     {
+                        skipped_fns += 1;
                         continue;
                     }
                     if let parse::ItemKind::Impl(imp) = item.kind() {
@@ -246,6 +306,7 @@ pub fn solve_input_with_embeds(
                                 if matches!(m.kind(), parse::ItemKind::Function(_))
                                     && loaded.solver.is_skipped_std_node(m.id())
                                 {
+                                    skipped_methods += 1;
                                     continue;
                                 }
                                 kept.push(m.clone());
@@ -271,6 +332,9 @@ pub fn solve_input_with_embeds(
         }
         out
     };
+    if shared::trace::is_enabled() && (skipped_fns > 0 || skipped_methods > 0) {
+        shared::trace::add_lazy_skipped(skipped_fns, skipped_methods);
+    }
     let std_stmt_count = shipped_stmts.len();
     let stmts = shipped_stmts
         .into_iter()

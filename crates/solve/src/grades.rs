@@ -455,13 +455,9 @@ fn deep_lints() -> bool {
 /// `@consumes` violation is a real refusal: `Err` fails the solve like any other pass.
 pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> crate::errors::Result<()> {
     let timing = std::env::var_os("LINA_SOLVE_TIMING").or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING")).is_some();
-    let mut last = timing.then(std::time::Instant::now);
+    let mut laps = shared::trace::LapTimer::new("GRADES", "solve.grades", timing);
     let mut lap = |phase: &str| {
-        if let Some(prev) = last {
-            let now = std::time::Instant::now();
-            eprintln!("GRADES {phase}: {:?}", now - prev);
-            last = Some(now);
-        }
+        laps.lap(phase);
     };
     let mut errors: Vec<Report> = Vec::new();
     // call edges and per-caller effects gather across all asts before the fixpoint -- a fn in
