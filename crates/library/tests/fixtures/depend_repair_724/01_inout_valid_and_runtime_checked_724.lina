@@ -1,0 +1,84 @@
+use std::tensor::*;
+
+fn bump_int(x: inout int) {
+    x = 5;
+}
+
+fn bump_to(x: inout int, next: int) {
+    x = next;
+}
+
+fn replace_t(t: inout Tensor) -> ()! {
+    t = zeros([2, 5])?;
+}
+
+// g4_03: valid `inout int` mutation compiles and runs cleanly.
+fn valid_inout_int() -> Tensor! {
+    let k = 3;
+    bump_int(&k);
+    let a = zeros([2, k])?;
+    let b = zeros([5, 4])?;
+    a.matmul(b)?
+}
+
+// g4_09: valid `inout Tensor` replacement compiles and runs cleanly.
+fn valid_inout_tensor() -> Tensor! {
+    let t = zeros([2, 3])?;
+    replace_t(&t)?;
+    t.matmul(zeros([5, 4])?)?
+}
+
+// Valid `while` loop mutating dim via `inout`.
+fn valid_loop_inout() -> Tensor! {
+    let x = 3;
+    let out = zeros([2, 4])?;
+    let i = 0;
+    while i < 2 {
+        if i == 1 {
+            out = zeros([2, 5])?.matmul(zeros([x, 4])?)?;
+        }
+        bump_to(&x, 5);
+        i = i + 1;
+    }
+    out
+}
+
+// Transitive global mutation via `inout` inside a helper.
+let GLOBAL_K = 3;
+fn bump_global_k() {
+    bump_int(&GLOBAL_K);
+}
+fn run_global_inout() -> Tensor! {
+    bump_global_k();
+    zeros([2, GLOBAL_K])?.matmul(zeros([5, 4])?)?
+}
+
+// g4_04: runtime mismatch after `inout int` uses checked dynamic fallback.
+fn bad_inout_int() -> str! {
+    let k = 3;
+    let a = zeros([2, k])?;
+    bump_int(&k);
+    let b = zeros([k, 4])?;
+    let _ = a.matmul(b)?;
+    "ok"
+}
+
+// g4_10: runtime mismatch in `while` loop with `inout` uses checked dynamic fallback.
+fn bad_loop_inout(m: int, k: int, p: int, n: int) -> str! {
+    let x = k;
+    let y = zeros([m, k])?;
+    let i = 0;
+    while i < 2 {
+        let _ = y.matmul(zeros([x, n])?)?;
+        bump_to(&x, p);
+        i = i + 1;
+    }
+    "ok"
+}
+
+check valid_inout_int()!.shape() == [2, 4]
+check valid_inout_tensor()!.shape() == [2, 4]
+check valid_loop_inout()!.shape() == [2, 4]
+check run_global_inout()!.shape() == [2, 4]
+check (bad_inout_int() absolve |e| f"{e}").contains("matmul dim mismatch")
+check (bad_loop_inout(2, 3, 5, 4) absolve |e| f"{e}").contains("matmul dim mismatch")

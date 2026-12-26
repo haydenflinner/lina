@@ -1,0 +1,13 @@
+use std::tensor::*;
+
+let G = 3;
+fn bump_g() {
+    G = 5;
+}
+fn bump_local(x: inout int) {
+    x = 10;
+}
+
+let k = 3;
+bump_local(&k);
+let _ = zeros([2, G])!.matmul(zeros([5, 4])!)!;

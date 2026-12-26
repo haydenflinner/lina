@@ -1,0 +1,72 @@
+use std::tensor::*;
+
+fn bump_int(x: inout int) {
+    x = 5;
+}
+
+// g4_01: valid closure capturing local mutated after closure definition.
+fn valid_closure_capture() -> Tensor! {
+    let k = 3;
+    let f = || -> Tensor! {
+        let a = zeros([2, k])?;
+        let b = zeros([5, 4])?;
+        a.matmul(b)?
+    };
+    k = 5;
+    f()?
+}
+
+// Closure capturing local mutated later via `inout`.
+fn valid_closure_inout_capture() -> Tensor! {
+    let k = 3;
+    let f = || -> Tensor! {
+        zeros([2, k])?.matmul(zeros([5, 4])?)?
+    };
+    bump_int(&k);
+    f()?
+}
+
+// Closure capturing Tensor mutated after closure definition.
+fn valid_closure_tensor_capture() -> Tensor! {
+    let t = zeros([2, 3])?;
+    let f = || -> Tensor! {
+        t.matmul(zeros([5, 4])?)?
+    };
+    t = zeros([2, 5])?;
+    f()?
+}
+
+// g4_02: mismatching closure capturing later-mutated local raises via checked dynamic fallback.
+fn bad_closure_capture() -> str! {
+    let k = 3;
+    let f = || -> Tensor! {
+        let a = zeros([2, k])?;
+        let b = zeros([3, 4])?;
+        a.matmul(b)?
+    };
+    k = 5;
+    let _ = f()?;
+    "ok"
+}
+
+// g4_12: loop invoking closure before `k = 5` raises via checked dynamic fallback on iteration 2.
+fn bad_closure_loop() -> str! {
+    let k = 3;
+    let a = zeros([2, k])?;
+    let f = || -> Tensor! {
+        a.matmul(zeros([k, 4])?)?
+    };
+    let i = 0;
+    while i < 2 {
+        let _ = f()?;
+        k = 5;
+        i = i + 1;
+    }
+    "ok"
+}
+
+check valid_closure_capture()!.shape() == [2, 4]
+check valid_closure_inout_capture()!.shape() == [2, 4]
+check valid_closure_tensor_capture()!.shape() == [2, 4]
+check (bad_closure_capture() absolve |e| f"{e}").contains("matmul dim mismatch")
+check (bad_closure_loop() absolve |e| f"{e}").contains("matmul dim mismatch")
