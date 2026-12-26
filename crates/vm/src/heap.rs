@@ -111,7 +111,7 @@ impl<'gc> InternedStrings<'gc> {
     /// Always-heap interning — used where an inline `Str` can't satisfy
     /// the caller (a `'gc` borrow into arena memory). Shares the table
     /// with `intern`, so a materialized short string still dedups.
-    fn intern_heap_pair(self, mc: &Mutation<'gc>, s: &str) -> (Str<'gc>, bool) {
+    pub(crate) fn intern_heap_pair(self, mc: &Mutation<'gc>, s: &str) -> (Str<'gc>, bool) {
         if let Some(weak) = self.0.borrow().get(s)
             && let Some(gc) = weak.upgrade(mc)
         {

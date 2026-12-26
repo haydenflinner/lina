@@ -514,6 +514,18 @@ impl<'a, 'gc> Api<'a, 'gc> {
         self.library.mark_instrinsic(nid, i);
     }
 
+    /// Mark an installed native as a pure leaf that never reads
+    /// `DebugInfo::stack` or `DispatchLimits::remaining`, skipping per-call
+    /// debug-mirror refreshes in the interpreter and JIT.
+    pub fn mark_pure_leaf(&self, nid: NativeId) {
+        let mut natives = self.ctx.state().natives.borrow_mut(&self.ctx);
+        if let Some(inner) = natives.get(nid.index()).copied().flatten()
+            && inner.needs_debug_stack()
+        {
+            natives[nid.index()] = Some(crate::native::wrap_pure_leaf(&self.ctx, inner));
+        }
+    }
+
     // must run before any `add(fn)` whose signature mentions `T`, or any add_adt::<U>
     // whose fields reference `T` -- field types resolve eagerly through the registry.
     //

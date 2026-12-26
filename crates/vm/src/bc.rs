@@ -736,15 +736,43 @@ pub mod jit {
         pub as_tag: usize,
         /// Discriminant width in bytes for `ArrayStore` (see `as_tag`).
         pub as_tsz: usize,
+        /// Discriminant value of `ArrayStore::Empty`.
+        pub as_empty: u64,
         /// Discriminant value of `ArrayStore::Ints`.
         pub as_ints: u64,
         /// Discriminant value of `ArrayStore::Floats`.
         pub as_floats: u64,
+        /// Discriminant value of `ArrayStore::U8`.
+        pub as_u8: u64,
+        /// Discriminant value of `ArrayStore::U16`.
+        pub as_u16: u64,
+        /// Discriminant value of `ArrayStore::U32`.
+        pub as_u32: u64,
+        /// Discriminant value of `ArrayStore::I32`.
+        pub as_i32: u64,
+        /// Discriminant value of `ArrayStore::F32`.
+        pub as_f32: u64,
+        /// Discriminant value of `ArrayStore::Bits`.
+        pub as_bits: u64,
         /// Byte offset of the `Vec<i64>` inside `ArrayStore::Ints` —
         /// `vec_ptr`/`vec_len` apply inside it.
         pub as_ints_vec: usize,
         /// Byte offset of the `Vec<f64>` inside `ArrayStore::Floats`.
         pub as_floats_vec: usize,
+        /// Byte offset of the `Vec<u8>` inside `ArrayStore::U8`.
+        pub as_u8_vec: usize,
+        /// Byte offset of the `Vec<u16>` inside `ArrayStore::U16`.
+        pub as_u16_vec: usize,
+        /// Byte offset of the `Vec<u32>` inside `ArrayStore::U32`.
+        pub as_u32_vec: usize,
+        /// Byte offset of the `Vec<i32>` inside `ArrayStore::I32`.
+        pub as_i32_vec: usize,
+        /// Byte offset of the `Vec<f32>` inside `ArrayStore::F32`.
+        pub as_f32_vec: usize,
+        /// Byte offset of the `Vec<u64>` words inside `ArrayStore::Bits`.
+        pub as_bits_vec: usize,
+        /// Byte offset of the logical bit count (`usize`) inside `ArrayStore::Bits`.
+        pub as_bits_len: usize,
         /// Discriminant value of `ArrayStore::Vals`.
         pub as_vals: u64,
         /// Byte offset of the `Array` inside `ArrayStore::Vals` — a `Gc`
@@ -1116,10 +1144,24 @@ pub mod jit {
             rl_flag_s,
             as_tag,
             as_tsz,
+            as_empty,
             as_ints,
             as_floats,
+            as_u8,
+            as_u16,
+            as_u32,
+            as_i32,
+            as_f32,
+            as_bits,
             as_ints_vec,
             as_floats_vec,
+            as_u8_vec,
+            as_u16_vec,
+            as_u32_vec,
+            as_i32_vec,
+            as_f32_vec,
+            as_bits_vec,
+            as_bits_len,
             as_vals,
             as_vals_arr,
             t_closure,
@@ -1216,16 +1258,35 @@ pub mod jit {
                 mc,
                 gc_arena::RefLock::new(vec![Val::Int(1)].into()),
             )));
-            let (ae_b, ai_b, af_b, av_b) = (
-                abytes(&ArrayStore::Empty),
-                abytes(&ArrayStore::Ints(vec![0])),
-                abytes(&ArrayStore::Floats(vec![0.0])),
-                abytes(&av),
-            );
+            let au8 = ArrayStore::U8(vec![1u8]);
+            let au16 = ArrayStore::U16(vec![1u16]);
+            let au32 = ArrayStore::U32(vec![1u32]);
+            let ai32 = ArrayStore::I32(vec![1i32]);
+            let af32 = ArrayStore::F32(vec![1.0f32]);
+            let abits = ArrayStore::Bits(vec![1u64], 1);
+            let ae_b = abytes(&ArrayStore::Empty);
+            let ai_b = abytes(&ArrayStore::Ints(vec![0]));
+            let af_b = abytes(&ArrayStore::Floats(vec![0.0]));
+            let au8_b = abytes(&au8);
+            let au16_b = abytes(&au16);
+            let au32_b = abytes(&au32);
+            let ai32_b = abytes(&ai32);
+            let af32_b = abytes(&af32);
+            let abits_b = abytes(&abits);
+            let av_b = abytes(&av);
+            let srcs: [&[u8; ASZ]; 10] = [
+                &ae_b, &ai_b, &af_b, &au8_b, &au16_b, &au32_b, &ai32_b, &af32_b, &abits_b, &av_b,
+            ];
             let discs = [
                 std::mem::discriminant(&ArrayStore::Empty),
                 std::mem::discriminant(&ArrayStore::Ints(vec![0])),
                 std::mem::discriminant(&ArrayStore::Floats(vec![0.0])),
+                std::mem::discriminant(&au8),
+                std::mem::discriminant(&au16),
+                std::mem::discriminant(&au32),
+                std::mem::discriminant(&ai32),
+                std::mem::discriminant(&af32),
+                std::mem::discriminant(&abits),
                 std::mem::discriminant(&av),
             ];
             let aclass = |raw: &[u8; ASZ]| -> Option<usize> {
@@ -1239,7 +1300,6 @@ pub mod jit {
                     continue;
                 }
                 for p in 0..=ASZ - w {
-                    let srcs: [&[u8; ASZ]; 4] = [&ae_b, &ai_b, &af_b, &av_b];
                     let mut ok = true;
                     for (j, src) in srcs.iter().enumerate() {
                         let mut raw = ae_b;
@@ -1264,9 +1324,23 @@ pub mod jit {
                 w[..as_tsz].copy_from_slice(&b[as_tag..as_tag + as_tsz]);
                 u64::from_le_bytes(w)
             };
+            let as_empty = stagv(&ae_b);
             let as_ints = stagv(&abytes(&*si.0.borrow()));
             let as_floats = stagv(&abytes(&*sf.0.borrow()));
-            assert_ne!(as_ints, as_floats, "indistinguishable ArrayStore tags");
+            let as_u8 = stagv(&au8_b);
+            let as_u16 = stagv(&au16_b);
+            let as_u32 = stagv(&au32_b);
+            let as_i32 = stagv(&ai32_b);
+            let as_f32 = stagv(&af32_b);
+            let as_bits = stagv(&abits_b);
+            let as_all = [
+                as_empty, as_ints, as_floats, as_u8, as_u16, as_u32, as_i32, as_f32, as_bits,
+            ];
+            for x in 0..as_all.len() {
+                for y in (x + 1)..as_all.len() {
+                    assert_ne!(as_all[x], as_all[y], "indistinguishable ArrayStore tags");
+                }
+            }
             // `Vec<T>` payload offsets inside each variant — the `vec_*`
             // header probes apply within them.
             let as_ints_vec = match &*si.0.borrow() {
@@ -1281,6 +1355,33 @@ pub mod jit {
                     let v: &Vec<f64> = v;
                     v as *const Vec<f64> as usize - (*sf.0).as_ptr() as usize
                 }
+                _ => unreachable!(),
+            };
+            let as_u8_vec = match &au8 {
+                ArrayStore::U8(v) => v as *const Vec<u8> as usize - &au8 as *const _ as usize,
+                _ => unreachable!(),
+            };
+            let as_u16_vec = match &au16 {
+                ArrayStore::U16(v) => v as *const Vec<u16> as usize - &au16 as *const _ as usize,
+                _ => unreachable!(),
+            };
+            let as_u32_vec = match &au32 {
+                ArrayStore::U32(v) => v as *const Vec<u32> as usize - &au32 as *const _ as usize,
+                _ => unreachable!(),
+            };
+            let as_i32_vec = match &ai32 {
+                ArrayStore::I32(v) => v as *const Vec<i32> as usize - &ai32 as *const _ as usize,
+                _ => unreachable!(),
+            };
+            let as_f32_vec = match &af32 {
+                ArrayStore::F32(v) => v as *const Vec<f32> as usize - &af32 as *const _ as usize,
+                _ => unreachable!(),
+            };
+            let (as_bits_vec, as_bits_len) = match &abits {
+                ArrayStore::Bits(v, n) => (
+                    v as *const Vec<u64> as usize - &abits as *const _ as usize,
+                    n as *const usize as usize - &abits as *const _ as usize,
+                ),
                 _ => unreachable!(),
             };
             // `Vals` holds an `Array` — the emitted code dereferences the
@@ -1314,10 +1415,24 @@ pub mod jit {
                 rl_flag_s,
                 as_tag,
                 as_tsz,
+                as_empty,
                 as_ints,
                 as_floats,
+                as_u8,
+                as_u16,
+                as_u32,
+                as_i32,
+                as_f32,
+                as_bits,
                 as_ints_vec,
                 as_floats_vec,
+                as_u8_vec,
+                as_u16_vec,
+                as_u32_vec,
+                as_i32_vec,
+                as_f32_vec,
+                as_bits_vec,
+                as_bits_len,
                 as_vals,
                 as_vals_arr,
                 t_closure,
@@ -1574,10 +1689,24 @@ pub mod jit {
             rl_flag_s,
             as_tag,
             as_tsz,
+            as_empty,
             as_ints,
             as_floats,
+            as_u8,
+            as_u16,
+            as_u32,
+            as_i32,
+            as_f32,
+            as_bits,
             as_ints_vec,
             as_floats_vec,
+            as_u8_vec,
+            as_u16_vec,
+            as_u32_vec,
+            as_i32_vec,
+            as_f32_vec,
+            as_bits_vec,
+            as_bits_len,
             as_vals,
             as_vals_arr,
             t_closure,
@@ -1627,8 +1756,10 @@ pub mod jit {
         fld_tag, fld_tsz, fld_inline, fld_len, fld_data, fld_spilled,
         out_tag, out_tsz, out_ret, out_ret_pay,
         t_intarray, t_floatarray, t_dict, seq_pay, dict_pay, str_pay,
-        rl_seq, rl_flag_s, as_tag, as_tsz, as_ints, as_floats,
-        as_ints_vec, as_floats_vec, as_vals, as_vals_arr,
+        rl_seq, rl_flag_s, as_tag, as_tsz, as_empty, as_ints, as_floats,
+        as_u8, as_u16, as_u32, as_i32, as_f32, as_bits,
+        as_ints_vec, as_floats_vec, as_u8_vec, as_u16_vec, as_u32_vec,
+        as_i32_vec, as_f32_vec, as_bits_vec, as_bits_len, as_vals, as_vals_arr,
         t_closure, cl_pay, cl_func, cl_caps, val_features,
     }
 
@@ -1779,9 +1910,15 @@ pub mod jit {
             // from the caller that built it exactly like `run_dispatch`'s
             // `window()`; `&t.frames` borrows a disjoint field.
             let window = std::slice::from_raw_parts_mut(regs, nregs);
-            *out = step(window, &mut *code, ctx, &*strs, &t.frames);
-            // 0 = Flow::Next (caller continues dispatching), 1 = propagate.
-            (!matches!(&*out, Ok(Flow::Next))) as u8
+            // `step` returns a wide `RtResult<Flow>`; skip copying `Ok(Flow::Next)`
+            // into `*out` since callers only read `*out` when we return `1`.
+            let res = step(window, &mut *code, ctx, &*strs, &t.frames);
+            if matches!(res, Ok(Flow::Next)) {
+                0
+            } else {
+                *out = res;
+                1
+            }
         }
     }
 
@@ -2126,6 +2263,59 @@ pub mod jit {
                 }
             }
         }
+    }
+
+    /// `Op::GetIndex` on a verified `(Val::Dict, Val::Str)` pair — no `ctx`,
+    /// no `out`, no shadow flush.
+    pub unsafe extern "C" fn dict_get_str<'gc>(
+        regs: *mut Val<'gc>,
+        d: usize,
+        s: usize,
+        i: usize,
+    ) {
+        unsafe {
+            let (Val::Dict(dict), Val::Str(key)) = (*regs.add(s), *regs.add(i)) else {
+                unreachable!("dict_get_str requires (Dict, Str)")
+            };
+            *regs.add(d) = dict.0.borrow().get(&key).copied().unwrap_or(Val::Null);
+        }
+    }
+
+    /// `Op::SetIndex` on a verified `(Val::Dict, Val::Str)` pair — carries the
+    /// write barrier via `ctx`, returns 1 only on `const_write` error.
+    pub unsafe extern "C" fn dict_set_str<'gc>(
+        regs: *mut Val<'gc>,
+        s: usize,
+        i: usize,
+        v: usize,
+        mc: *const Mutation<'gc>,
+        st: *const State<'gc>,
+        out: *mut RtResult<Flow<'gc>>,
+    ) -> u8 {
+        let ctx = unsafe { Ctx::from_parts(mc, st) };
+        unsafe {
+            let (Val::Dict(dict), Val::Str(key)) = (*regs.add(s), *regs.add(i)) else {
+                unreachable!("dict_set_str requires (Dict, Str)")
+            };
+            let value = *regs.add(v);
+            match dict.0.try_borrow_mut(&ctx) {
+                Ok(mut map) => {
+                    map.insert(key, value);
+                    0
+                }
+                Err(_) => {
+                    *out = Err(RtErr::const_write());
+                    1
+                }
+            }
+        }
+    }
+
+    /// Whether `Val::Null` equality is pure tag comparison (no `PlExpr`/`Tensor`
+    /// operator overrides compiled into `vm`).
+    #[inline]
+    pub fn null_eq_is_tag_only() -> bool {
+        !cfg!(any(feature = "dataframe", feature = "tensor"))
     }
 
     /// `Op::SetIndex`.
@@ -2522,10 +2712,6 @@ pub mod jit {
         unsafe {
             let ctx = Ctx::from_parts(mc, st);
             let t = &mut *thread;
-            let mut args = SmallVec::<[Val; 8]>::new();
-            for i in 0..nargs {
-                args.push(*regs.add(*args_idx.add(i) as usize));
-            }
             let native = {
                 let table = ctx.state().natives.borrow();
                 *table
@@ -2533,18 +2719,32 @@ pub mod jit {
                     .and_then(|o| o.as_ref())
                     .expect("native id has no installed entry")
             };
-            {
+            if native.needs_debug_stack() {
                 let mut stack = ctx.fixture::<DebugInfo>().stack.borrow_mut();
                 stack.clear();
                 stack.extend(t.frames.iter().map(|f| (f.chunk, f.ip as u32)));
                 if let Some(top) = stack.last_mut() {
                     top.1 = (*code).ip as u32;
                 }
+                drop(stack);
+                ctx.fixture::<crate::DispatchLimits>()
+                    .remaining
+                    .set(t.ops_left);
             }
-            ctx.fixture::<crate::DispatchLimits>()
-                .remaining
-                .set(t.ops_left);
-            match native.call(ctx, &args) {
+            let res = if nargs <= 4 {
+                let mut buf = [Val::Null; 4];
+                for i in 0..nargs {
+                    buf[i] = *regs.add(*args_idx.add(i) as usize);
+                }
+                native.call(ctx, &buf[..nargs])
+            } else {
+                let mut args = SmallVec::<[Val; 8]>::with_capacity(nargs);
+                for i in 0..nargs {
+                    args.push(*regs.add(*args_idx.add(i) as usize));
+                }
+                native.call(ctx, &args)
+            };
+            match res {
                 Ok(v) => {
                     *regs.add(d) = v;
                     0
@@ -2931,6 +3131,8 @@ pub mod nat {
         mj_unary = unary(regs: *mut Val<'gc>, d: usize, op: u8, s: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_get_index = get_index(regs: *mut Val<'gc>, d: usize, s: usize, i: usize, kind: u8, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_set_index = set_index(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
+        mj_dict_get_str = dict_get_str(regs: *mut Val<'gc>, d: usize, s: usize, i: usize);
+        mj_dict_set_str = dict_set_str(regs: *mut Val<'gc>, s: usize, i: usize, v: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_get_field = get_field(regs: *mut Val<'gc>, d: usize, src: usize, slot: usize, kind: u8, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_set_field = set_field(regs: *mut Val<'gc>, receiver: usize, slot: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;
         mj_push = push(regs: *mut Val<'gc>, array: usize, value: usize, mc: *const Mutation<'gc>, st: *const State<'gc>, out: *mut RtResult<Flow<'gc>>) -> u8;

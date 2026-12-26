@@ -544,3 +544,297 @@ let TEST_VALUE = [a, b];";
     );
     assert_eq!(plain, run(source, Some(j.bodies())));
 }
+
+// Direct JIT dict[str] get/set, inline Array len, and inline null equality
+// match the interpreter across inline ASCII, heap UTF-8, alternating keys,
+// DynCheck integer shadows, non-string keys, and frozen-dict write errors.
+#[test]
+fn dict_str_len_null_eq_parity() {
+    let source = r#"
+fn count_keys(keys: [str]) -> int {
+    let counts: {int} = {:};
+    let n = keys.len();
+    for i in 0..n {
+        let k = keys[i];
+        let prev = counts[k];
+        let cur: int = if prev != null { prev } else { 0 };
+        counts[k] = cur + 1;
+    }
+    let nulls = 0;
+    if counts["missing"] == null { nulls += 1; }
+    if null == counts["missing"] { nulls += 1; }
+    if counts["alpha"] != null { nulls += 1; }
+    if null != counts["alpha"] { nulls += 1; }
+    let sum = 0;
+    for (_, v) in counts { sum += v; }
+    let arr_len = keys.len();
+    let d_len = counts.len();
+    sum * 1000 + d_len * 100 + arr_len * 10 + nulls
+}
+let keys = ["a", "alpha", "long-utf8-日本語-key", "a", "1", "long-utf8-日本語-key", "🦀", "a", "1"];
+let TEST_VALUE = count_keys(keys);
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+#[test]
+fn dict_str_frozen_write_parity() {
+    let source = r#"
+fn put(d: {int}, k: str, v: int) -> int {
+    d[k] = v;
+    d[k] ?? 0
+}
+fn walk() -> int {
+    let d: {int} = {:};
+    d["a"] = 1;
+    freeze(d);
+    put(d, "a", 2)
+}
+let TEST_VALUE = walk();
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(
+        plain
+            .2
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot change a constant")),
+        "{plain:?}"
+    );
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+#[test]
+fn dict_mixed_key_and_dyn_check_parity() {
+    let source = r#"
+fn mix() -> int {
+    let d: {int: int} = {:};
+    d[1] = 10;
+    d[2] = 20;
+    let x: int = d[1] ?? 0;
+    let y: int = d[3] ?? 7;
+    let a = [1, 2, 3];
+    let n = a.len();
+    let z = if d[1] == null { 100 } else { 0 };
+    x + y + n + z + d.len()
+}
+let TEST_VALUE = mix();
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+// Regression test for dirty-shadow preservation across inline `Op::Len` and
+// `Op::Bin(Identity/NotEqual)` fast paths before `NewArray`/`Push` returns.
+#[test]
+fn inline_len_and_null_eq_preserve_dirty_shadow_before_return_tuple() {
+    let source = r#"
+fn run_loop(xs: [int]) -> (int, int) {
+    let dist = 0;
+    let count = 0;
+    let opt: int? = null;
+    for x in xs {
+        dist += x;
+        count += 1;
+    }
+    let _flag = opt != null;
+    (dist, count)
+}
+let xs: [int] = [];
+for i in 0..4000 { xs.push(i mod 6 + 1); }
+let TEST_VALUE = run_loop(xs);
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+// Combined #663 + #664 interaction: pure-loop ArrayStore hoisting, `Op::Len`
+// across Dict/Array/compact stores, mixed `DivFloat` + `ModInt`, `Dict[Str]`
+// direct get/set (including read-modify-write and missing null checks), and
+// dirty scalar shadows before tuple return.
+#[test]
+fn dict_str_pure_loop_len_div_and_dirty_shadow_parity() {
+    let source = r#"
+fn grid_and_dict(trees: [int], occupied: [bool], keys: [str], w: int) -> (int, int, int, int) {
+    let hits = 0;
+    let sum_rc = 0;
+    let n = trees.len();
+    let fsum = 0.0;
+    for i in 0..n {
+        let p = trees[i];
+        let q = p / w;
+        let c = p mod w;
+        fsum += q;
+        if occupied[p] {
+            hits += 1;
+            sum_rc += c;
+        }
+    }
+    let counts: {int} = {:};
+    let nulls = 0;
+    for j in 0..keys.len() {
+        let k = keys[j];
+        let prev = counts[k];
+        if prev == null { nulls += 1; }
+        let cur: int = if prev != null { prev } else { 0 };
+        counts[k] = cur + 1;
+    }
+    let a = trees.len();
+    let b = occupied.len();
+    let d = counts.len();
+    let miss_ok = counts["missing"] == null;
+    let _chk = miss_ok != false;
+    let fchk = if fsum > 0.0 { 1 } else { 0 };
+    (hits, sum_rc + nulls + fchk, a + b + d, counts["alpha"] ?? 0)
+}
+let trees: [int] = [];
+for i in 0..300 { trees.push((i * 7) mod 400); }
+let occupied: [bool] = [];
+for i in 0..400 { occupied.push(i mod 3 == 0); }
+let keys = ["alpha", "b", "alpha", "long-utf8-日本語-key", "alpha", "🦀", "b"];
+let TEST_VALUE = grid_and_dict(trees, occupied, keys, 20);
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+// Pure loop guard must reject a `Dict[Str]` receiver and still produce exact
+// results when the same function reads a compact `ArrayStore` and a `Dict`
+// through the same `Op::GetIndex` opcode (plus `d[k] == null` and `Len`).
+#[test]
+fn pure_loop_dict_fallback_and_bits_bool_forwarding_parity() {
+    let source = r#"
+fn lookup_dict(d: {int}, keys: [str]) -> int {
+    let total = 0;
+    for i in 0..keys.len() {
+        let k = keys[i];
+        let v = d[k];
+        if v != null {
+            total += v;
+        }
+    }
+    total + d.len()
+}
+fn scan_bits(bits: [bool], idxs: [int]) -> int {
+    let hits = 0;
+    for i in 0..idxs.len() {
+        let flag = bits[idxs[i]];
+        let copy = flag;
+        if copy { hits += 1; }
+    }
+    hits + bits.len()
+}
+let d: {int} = {:};
+d["a"] = 5;
+d["alpha"] = 10;
+d["long-utf8-key"] = 20;
+let keys = ["a", "miss", "alpha", "long-utf8-key", "a"];
+let bits: [bool] = [];
+for i in 0..130 { bits.push(i mod 2 == 0); }
+let idxs: [int] = [];
+for i in 0..300 { idxs.push(i mod 130); }
+let TEST_VALUE = (lookup_dict(d, keys), scan_bits(bits, idxs));
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+// Hoisted pure-loop out-of-bounds retry must flush shadow-only hoisted
+// `GetIndex` writes back to registers before taking the unspecialized retry
+// and raising, and must preserve `Dict[Str]` updates done before the loop.
+#[test]
+fn pure_loop_oob_retry_flushes_hoisted_shadow_after_dict_write() {
+    let source = r#"
+fn boom(xs: [int], idxs: [int], d: {int}) -> int {
+    d["before"] = 42;
+    let acc = 0;
+    for i in 0..idxs.len() {
+        let j = idxs[i];
+        acc += xs[j];
+    }
+    acc + (d["before"] ?? 0)
+}
+let xs: [int] = [];
+for i in 0..300 { xs.push(i); }
+let idxs: [int] = [];
+for i in 0..10 { idxs.push(i); }
+idxs.push(999);
+let d: {int} = {:};
+let TEST_VALUE = boom(xs, idxs, d);
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_some(), "expected OOB error, got {plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}
+
+// Direct `Dict[Str]` alias/self-assignment (`d[k] = d[k]`) and polymorphic
+// `Op::Len` + null checks across `Val::Array`, `ArrayStore::U8/U16/Bits/Ints`,
+// and `Dict`, including `DynCheck` int shadow refresh on dict lookup.
+#[test]
+fn dict_alias_and_polymorphic_len_parity() {
+    let source = r#"
+fn len_ints(x: [int]) -> int {
+    let dummy = 0;
+    dummy += 1;
+    let n = x.len();
+    n + dummy - 1
+}
+fn len_bools(x: [bool]) -> int {
+    let dummy = 0;
+    dummy += 1;
+    let n = x.len();
+    n + dummy - 1
+}
+fn len_dict(x: {int}) -> int {
+    let dummy = 0;
+    dummy += 1;
+    let n = x.len();
+    n + dummy - 1
+}
+fn len_opts(x: [int?]) -> int {
+    let dummy = 0;
+    dummy += 1;
+    let n = x.len();
+    n + dummy - 1
+}
+fn self_update_and_lens() -> (int, int, int, int) {
+    let d: {int} = {:};
+    d["a"] = 7;
+    d["b"] = 11;
+    d["a"] = d["a"] ?? 0;
+    let x: int = d["a"] ?? 0;
+    let y: int = d["missing"] ?? -1;
+    let u8s: [int] = [];
+    for i in 0..12 { u8s.push(i); }
+    let u16s: [int] = [];
+    for i in 0..300 { u16s.push(i); }
+    let u32s: [int] = [];
+    u32s.push(70000);
+    let i64s: [int] = [];
+    i64s.push(-5);
+    i64s.push(5000000000);
+    let bits: [bool] = [];
+    for i in 0..70 { bits.push(i mod 2 == 1); }
+    let mixed: [int?] = [1, null, 3, null];
+    let z = if mixed[1] == null { 10 } else { 0 };
+    (x + y + z, len_ints(u8s) + len_ints(u32s) + len_ints(i64s), len_ints(u16s) + len_bools(bits), len_dict(d) + len_opts(mixed))
+}
+let TEST_VALUE = self_update_and_lens();
+"#;
+    let j = jit_bodies(source);
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "{plain:?}");
+    assert_eq!(plain, run(source, Some(j.bodies())));
+}

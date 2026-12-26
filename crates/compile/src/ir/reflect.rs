@@ -698,6 +698,7 @@ fn reflect_inst(
         ),
         Inst::Len(v) => ("len", ReflectedOperands::UnaryInst { src: v.index() }),
         Inst::ToFloat(v) => ("to_float", ReflectedOperands::UnaryInst { src: v.index() }),
+        Inst::ToInt(v) => ("to_int", ReflectedOperands::UnaryInst { src: v.index() }),
         Inst::Sqrt(v) => ("sqrt", ReflectedOperands::UnaryInst { src: v.index() }),
         Inst::Unwrap(v) => ("unwrap", ReflectedOperands::UnaryInst { src: v.index() }),
         Inst::UnwrapUnit(v) => (

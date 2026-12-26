@@ -233,6 +233,18 @@ pub(crate) static SPECS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec!("mj_format", jit::format, [P, P, P, Ctx, P, P], U8),
         spec!("mj_enter_region", jit::enter_region, [Ctx], Void),
         spec!("mj_exit_region", jit::exit_region, [Ctx], Void),
+        spec!(
+            "mj_dict_get_str",
+            jit::dict_get_str,
+            [P, P, P, P],
+            Void
+        ),
+        spec!(
+            "mj_dict_set_str",
+            jit::dict_set_str,
+            [P, P, P, P, Ctx, P],
+            U8
+        ),
     ]
 });
 
@@ -300,6 +312,8 @@ pub(crate) enum H {
     Format,
     EnterRegion,
     ExitRegion,
+    DictGetStr,
+    DictSetStr,
 }
 
 impl H {

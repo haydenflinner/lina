@@ -529,6 +529,10 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
                 iread(src.index() as u32);
                 put(dst.index() as u32, W::Float);
             }
+            Op::ToInt { dst, src } => {
+                fread(src.index() as u32);
+                put(dst.index() as u32, W::Int);
+            }
             Op::Sqrt { dst, src } => {
                 fread(src.index() as u32);
                 put(dst.index() as u32, W::Float);
@@ -3414,6 +3418,13 @@ impl<'a> Em<'a> {
                 let iv = self.int_opnd(src.index() as u32);
                 let f = self.ev(format!("llvm.sitofp {iv} to {F64}"));
                 self.wr_float_dst(dst.index() as u32, &f);
+                let nb = self.next_blk(i);
+                self.br(&nb);
+            }
+            Op::ToInt { dst, src } => {
+                let f = self.float_opnd(src.index() as u32);
+                let iv = self.ev(format!("llvm.fptosi {f} to {I64}"));
+                self.wr_int_dst(dst.index() as u32, &iv);
                 let nb = self.next_blk(i);
                 self.br(&nb);
             }

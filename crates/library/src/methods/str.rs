@@ -4,35 +4,50 @@ use vm::{Ctx, RtErr, Str, api::Api, conversion::Raisable};
 
 pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     // r[impl lina.slice]
-    api.add_method_named("slice", str_slice);
-    api.add_method_named("slice_from", str_slice_from);
-    api.add_method_named("reversed", str_reversed);
+    let nid = api.add_method_named("slice", str_slice);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method_named("slice_from", str_slice_from);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method_named("reversed", str_reversed);
+    api.mark_pure_leaf(nid);
     let nid = api.add_method(len);
     api.mark_intrinsic(nid, api::Intrinsic::Len);
+    api.mark_pure_leaf(nid);
     let nid = api.add_method(contains);
     api.mark_intrinsic(nid, api::Intrinsic::In);
-    api.add_method(starts_with);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(starts_with);
+    api.mark_pure_leaf(nid);
     api.add_method(pad_start);
     api.add_method(pad_end);
-    api.add_method(ends_with);
+    let nid = api.add_method(ends_with);
+    api.mark_pure_leaf(nid);
     api.add_method(strip_prefix);
     api.add_method(strip_suffix);
     api.add_method(trim_end_matches);
-    api.add_method(index_of);
-    api.add_method(split_once);
-    api.add_method(rsplit_once);
-    api.add_method(to_upper);
-    api.add_method(to_lower);
-    api.add_method(trim);
+    let nid = api.add_method(index_of);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(split_once);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(rsplit_once);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(to_upper);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(to_lower);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(trim);
+    api.mark_pure_leaf(nid);
     api.add_method(to_snake);
     api.add_method(to_camel);
-    api.add_method(split);
+    let nid = api.add_method(split);
+    api.mark_pure_leaf(nid);
     api.add_glyph_method(shared::Ty::Str, "trim", "🧹");
     api.add_glyph_method(shared::Ty::Str, "split", "✂️");
     api.add_glyph_method(shared::Ty::Str, "to_snake", "🐍");
     api.add_glyph_method(shared::Ty::Str, "to_camel", "🐪");
     api.add_glyph_method(shared::Ty::Str, "reversed", "🔄");
-    api.add_method(chars);
+    let nid = api.add_method(chars);
+    api.mark_pure_leaf(nid);
     api.add_method(find);
     api.add_method(find_all);
     // r[impl lina.str.re-find] the regex names; `find`/`find_all` stay as
@@ -48,9 +63,12 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method(sed);
     api.add_method(sed_first);
     api.add_method(capitalize);
-    api.add_method(to_int);
-    api.add_method(ord);
-    api.add_method(is_empty);
+    let nid = api.add_method(to_int);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(ord);
+    api.mark_pure_leaf(nid);
+    let nid = api.add_method(is_empty);
+    api.mark_pure_leaf(nid);
     api.add_method(replace);
     api.add_method(repeat);
 }
@@ -228,6 +246,22 @@ fn split<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, delim: Str<'gc>) -> Vec<Str<'gc>> {
     let d = delim.as_str();
     if d.is_empty() {
         return chars_of(ctx, raw);
+    }
+    if d.len() == 1 {
+        let sep = d.as_bytes()[0];
+        if sep < 128 {
+            let bytes = raw.as_bytes();
+            let mut out = Vec::new();
+            let mut start = 0;
+            for (pos, &b) in bytes.iter().enumerate() {
+                if b == sep {
+                    out.push(ctx.intern(&raw[start..pos]));
+                    start = pos + 1;
+                }
+            }
+            out.push(ctx.intern(&raw[start..]));
+            return out;
+        }
     }
     let mut it = d.chars();
     if let (Some(ch), None) = (it.next(), it.next()) {
@@ -762,4 +796,27 @@ fn rsplit_once<'gc>(ctx: Ctx<'gc>, s: Str<'gc>, delim: Str<'gc>) -> Option<(Str<
     s.as_str()
         .rsplit_once(delim.as_str())
         .map(|(a, b)| (ctx.intern(a), ctx.intern(b)))
+}
+
+#[cfg(test)]
+mod split_tests {
+    use vm::Vm;
+
+    #[test]
+    fn ascii_single_byte_split_and_trim_match_semantics() {
+        let src = r#"
+check "".split("\n") == [""]
+check "abc".split("\n") == ["abc"]
+check "a\nb\nc".split("\n") == ["a", "b", "c"]
+check "\na\n\nb\n".split("\n") == ["", "a", "", "b", ""]
+check "héllo,🦀,日本語,,end".split(",") == ["héllo", "🦀", "日本語", "", "end"]
+check "a::b::c".split("::") == ["a", "b", "c"]
+check "ab".split("") == ["a", "b"]
+check "  42 \n".trim() == "42"
+check "héllo".trim() == "héllo"
+check "  héllo  ".trim() == "héllo"
+"#;
+        let mut vm = Vm::compile(src, crate::std).expect("compiles");
+        vm.run().expect("checks pass");
+    }
 }

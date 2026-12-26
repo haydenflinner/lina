@@ -336,6 +336,10 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
                 iread(*src);
                 put(*dst, W::Float);
             }
+            Op::ToInt { dst, src } => {
+                fread(*src);
+                put(*dst, W::Int);
+            }
             Op::Sqrt { dst, src } => {
                 fread(*src);
                 put(*dst, W::Float);
@@ -2032,6 +2036,29 @@ fn emit_op(
             } else {
                 wln!(
                     "wr(regs, {}, Val::Float({i} as f64)); code.ip = {next};",
+                    reg(*dst)
+                );
+            }
+        }
+        Op::ToInt { dst, src } => {
+            let f = match sh.float(*src) {
+                Some(v) => format!(
+                    "if r{}ok {{ {v} }} else {{ *io.op_ip = {offset}; return step(regs, code, ctx, strs, &thread.frames) }}",
+                    src.index()
+                ),
+                None => format!(
+                    "match rd(regs, {}) {{ Val::Float(x) => x, _ => unreachable!(\"to_int can only be placed on a float by the compiler!\") }}",
+                    reg(*src)
+                ),
+            };
+            if let Some(d) = sh.int(*dst) {
+                wln!(
+                    "{d} = {f} as i64; r{}ok = true; code.ip = {next};",
+                    dst.index(),
+                );
+            } else {
+                wln!(
+                    "wr(regs, {}, Val::Int({f} as i64)); code.ip = {next};",
                     reg(*dst)
                 );
             }

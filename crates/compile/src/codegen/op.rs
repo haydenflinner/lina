@@ -75,6 +75,7 @@ macro_rules! for_each_op {
             GetField     [ (dst, Reg, reg) (src, Reg, reg) (slot, u32, u32) (kind, AccessKind, enum8) ];
             Len          [ (dst, Reg, reg) (src, Reg, reg) ];
             ToFloat      [ (dst, Reg, reg) (src, Reg, reg) ];
+            ToInt        [ (dst, Reg, reg) (src, Reg, reg) ];
             Sqrt         [ (dst, Reg, reg) (src, Reg, reg) ];
             In           [ (dst, Reg, reg) (needle, Reg, reg) (haystack, Reg, reg) (condition, bool, bool) ];
             IsInstance   [ (dst, Reg, reg) (src, Reg, reg) (adt, AdtId, u32) ];
@@ -598,6 +599,10 @@ impl Op {
                 src: ctx.i2r(value),
             },
             Inst::ToFloat(value) => Op::ToFloat {
+                dst: ctx.reg(),
+                src: ctx.i2r(value),
+            },
+            Inst::ToInt(value) => Op::ToInt {
                 dst: ctx.reg(),
                 src: ctx.i2r(value),
             },

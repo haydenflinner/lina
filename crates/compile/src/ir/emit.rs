@@ -1085,6 +1085,7 @@ impl Emit for Call {
                     ir.current().constant(Constant::Null)
                 }
                 api::Intrinsic::ToFloat => ir.current().to_float(args[0]),
+                api::Intrinsic::ToInt => ir.current().to_int(args[0]),
                 api::Intrinsic::Sqrt => ir.current().sqrt(args[0]),
                 api::Intrinsic::File => {
                     let name = ir
@@ -3415,6 +3416,7 @@ fn dispatch_union_inherent_method(
                     ir.current().constant(Constant::Null)
                 }
                 Some(api::Intrinsic::ToFloat) => ir.current().to_float(args[0]),
+                Some(api::Intrinsic::ToInt) => ir.current().to_int(args[0]),
                 Some(api::Intrinsic::Sqrt) => ir.current().sqrt(args[0]),
                 Some(other) => panic!("union inherent method cannot lower intrinsic {other:?}"),
                 None => ir.current().call_native(nid, args.to_vec()),

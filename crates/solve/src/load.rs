@@ -147,6 +147,24 @@ impl Prepared {
     /// Take in `library` and its shipped sources. `Err` carries the shipped
     /// sources' own parse or solve errors — a broken prelude has no program.
     pub fn new(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, crate::lazy_std::enabled())
+    }
+
+    /// Like [`new`](Self::new), always checking all shipped stdlib bodies eagerly.
+    pub fn new_eager(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, false)
+    }
+
+    /// Like [`new`](Self::new), deferring eligible bundled stdlib bodies until
+    /// transitively reached by each program.
+    pub fn new_lazy(library: &Library<()>) -> std::result::Result<Self, Vec<Error>> {
+        Self::new_with_mode(library, true)
+    }
+
+    fn new_with_mode(
+        library: &Library<()>,
+        lazy: bool,
+    ) -> std::result::Result<Self, Vec<Error>> {
         let timing = std::env::var_os("LINA_SOLVE_TIMING")
             .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
             .is_some();
@@ -168,7 +186,7 @@ impl Prepared {
             .iter()
             .map(|(n, t)| (n.as_str(), t.as_str()))
             .collect();
-        let lazy_enabled = crate::lazy_std::enabled();
+        let lazy_enabled = lazy;
         let built_enabled = lazy_enabled && parse::built_decls::enabled();
         let prelude_hash = parse::built_decls::hash_bytes_128(parse::PRELUDE_SRC.as_bytes());
         let built_index = built_enabled
