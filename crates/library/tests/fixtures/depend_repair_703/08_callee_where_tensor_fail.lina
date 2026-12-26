@@ -1,0 +1,9 @@
+use std::tensor::*;
+
+fn forward(x: Tensor, w: Tensor) -> Tensor
+    where x.shape()[1] == w.shape()[0]
+{
+    x.matmul(w)!
+}
+
+let _ = forward(zeros([2, 3])!, zeros([5, 4])!);

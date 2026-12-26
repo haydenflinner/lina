@@ -1,0 +1,3 @@
+use std::tensor::*;
+
+let _ = cat([], 0)!;

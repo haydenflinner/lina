@@ -1,0 +1,8 @@
+use std::zc::{ schema, encode_rows, open_bytes };
+
+struct Tick { seq: int, sym: str }
+
+let s = schema("Tick", 1, [("seq", "int", false), ("sym", "str", false)])!;
+let b = encode_rows(s, "capnp_rel", [Tick { seq = 1, sym = "A" }], true)!;
+let v = open_bytes(b, s, "capnp_rel")!;
+let _ = v.sum_int("sym")!;

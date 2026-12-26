@@ -1,0 +1,3200 @@
+```
+cram-kit. CRAM, the Compact Reasoning Associative Memory of Benjamin
+Hoover, Hugh Blayney and James C. R. Whittington, "Classical Energies
+Learn to Reason 1,000x Faster than Looped Models" (arXiv 2611.17309,
+30 November 2026), written in Nina.
+
+The algorithm is a port of the authors' reference code,
+github.com/Prefrontal-AI/CRAM (files cram/cram_sudoku.py,
+cram/cram_sudoku_search.py, cram/cram_sudoku_general.py,
+cram/cram_maze.py, cram/maze_unique.py, cram/cram_nqueens.py,
+cram/cram_graph_coloring.py, cram/maze_h3.py, experiments/sudoku.py,
+experiments/nqueens_offset.py). That code is licensed under the Apache
+License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). This
+file is a derivative work: the PyTorch and Triton kernels became plain
+Nina loops over flat lists, and the data loaders became generators.
+Changes from the reference are named where they occur.
+
+The energy of a board y, one value y_i per cell (eq. 2 of the article
+on one-hot beliefs, where the entropy term is zero):
+
+    E(y) = 1/2 sum_(i != j) S[i, j, y_i, y_j] + sum_i B[i, y_i]
+
+Training is pseudolikelihood (eq. 3): for each free cell, a softmax
+cross-entropy of the true value against the energies of the boards
+with that one cell changed. Reasoning is focused heat-bath Gibbs on
+the same energy, from random boards, until the energy falls to the
+highest energy of a training solution.
+```
+
+use std::tensor::*;
+
+// ---------------------------------------------------------------------
+// 1. Random numbers
+
+```
+A seeded generator: two Lehmer generators subtracted (L'Ecuyer, 1988).
+Every draw on the page goes through one, so a page replays.
+```
+struct Dice { a: int, b: int }
+
+fn dice(seed: int) -> Dice {
+    Dice { a = 1 + (seed * 7919 + 17) mod 2147483562, b = 1 + (seed * 104729 + 71) mod 2147483398 }
+}
+
+/// The next number in (0, 1).
+fn roll(d: Dice) -> float {
+    d.a = (d.a * 40014) mod 2147483563
+    d.b = (d.b * 40692) mod 2147483399
+    let z = d.a - d.b
+    if z < 1 { z += 2147483562 }
+    z / 2147483563.0
+}
+
+/// A whole number in 0 .. n.
+fn pick(d: Dice, n: int) -> int {
+    let k = (roll(d) * n.to_float()).to_int()
+    if k >= n { n - 1 } else { k }
+}
+
+/// 0 .. n in a random order (Fisher and Yates).
+fn shuffled(d: Dice, n: int) -> [int] @scans {
+    let xs = for i in 0..n collect i
+    let i = n - 1
+    while i > 0 {
+        let j = pick(d, i + 1)
+        let t = xs[i]
+        xs[i] = xs[j]
+        xs[j] = t
+        i -= 1
+    }
+    xs
+}
+
+fn zeros(n: int) -> [float] @scans { for _ in 0..n collect 0.0 }
+
+check roll(dice(1)) > 0.0, roll(dice(1)) < 1.0
+check shuffled(dice(3), 9).len() == 9
+check { let s = shuffled(dice(3), 9); for i in 0..9 { if !s.contains(i) { return false } }; true }
+
+// ---------------------------------------------------------------------
+// 2. The pairwise energy
+
+```
+A coupling graph says which cell pairs have a cost table and where each
+table sits in the weight list `w`. The neighbours of cell i are
+`nbr[start[i] .. start[i + 1]]`; the k-th has its table at `tab[k]`,
+read transposed when `tr[k]` (the pair's table is stored once, for the
+cell with the lower index first). `bias[i]` is where cell i's input
+cost row starts, or -1.
+
+Three table kinds share the code:
+  FULL     a free C x C table per pair (Sudoku, Maze, graph colouring);
+  SAME     one number per pair, paid when the two cells hold the same
+           value (the same-digit Sudoku energy of cram/cram_sudoku.py);
+  BOTH_ON  one number per pair, paid when both cells hold value C - 1
+           (the "ising" N-Queens arm of experiments/nqueens_offset.py),
+           and one input cost paid by value C - 1.
+```
+const FULL = 0
+const SAME = 1
+const BOTH_ON = 2
+
+struct Graph {
+    n: int,
+    c: int,
+    kind: int,
+    start: [int],
+    nbr: [int],
+    tab: [int],
+    tr: [bool],
+    bias: [int],
+}
+
+/// The input cost of value a at cell i.
+fn bias_of(g: Graph, w: [float], i: int, a: int) -> float {
+    let bi = g.bias[i]
+    if bi < 0 { return 0.0 }
+    if g.kind == BOTH_ON { if a == g.c - 1 { w[bi] } else { 0.0 } } else { w[bi + a] }
+}
+
+/// The local energy of every value at cell i, into `out`:
+/// L[a] = B[i, a] + sum_j S[i, j, a, y_j]. Changing cell i from y_i to a
+/// changes the energy by L[a] - L[y_i].
+fn fields_at(g: Graph, w: [float], y: [int], i: int, out: [float]) @scans {
+    let c = g.c
+    let bi = g.bias[i]
+    for a in 0..c { out[a] = 0.0 }
+    if bi >= 0 {
+        if g.kind == BOTH_ON {
+            out[c - 1] = w[bi]
+        } else {
+            for a in 0..c { out[a] = w[bi + a] }
+        }
+    }
+    let k = g.start[i]
+    let end = g.start[i + 1]
+    if g.kind == SAME {
+        while k < end {
+            out[y[g.nbr[k]]] += w[g.tab[k]]
+            k += 1
+        }
+    } else if g.kind == BOTH_ON {
+        let on = 0.0
+        while k < end {
+            if y[g.nbr[k]] == c - 1 { on += w[g.tab[k]] }
+            k += 1
+        }
+        out[c - 1] += on
+    } else {
+        while k < end {
+            let b = y[g.nbr[k]]
+            let t = g.tab[k]
+            if g.tr[k] {
+                let base = t + b * c
+                for a in 0..c { out[a] += w[base + a] }
+            } else {
+                let base = t + b
+                for a in 0..c { out[a] += w[base + a * c] }
+            }
+            k += 1
+        }
+    }
+}
+
+/// The local energy of cell i's own value alone: L[y_i].
+fn own_at(g: Graph, w: [float], y: [int], i: int) -> float {
+    let c = g.c
+    let a = y[i]
+    let e = bias_of(g, w, i, a)
+    let k = g.start[i]
+    let end = g.start[i + 1]
+    if g.kind == SAME {
+        while k < end {
+            if y[g.nbr[k]] == a { e += w[g.tab[k]] }
+            k += 1
+        }
+    } else if g.kind == BOTH_ON {
+        if a == c - 1 {
+            while k < end {
+                if y[g.nbr[k]] == c - 1 { e += w[g.tab[k]] }
+                k += 1
+            }
+        }
+    } else {
+        while k < end {
+            let b = y[g.nbr[k]]
+            e += if g.tr[k] { w[g.tab[k] + b * c + a] } else { w[g.tab[k] + a * c + b] }
+            k += 1
+        }
+    }
+    e
+}
+
+/// E(y): half of every pair cost seen from each end, plus the input costs.
+fn energy(g: Graph, w: [float], y: [int]) -> float @scans {
+    let e = 0.0
+    for i in 0..g.n {
+        let b = bias_of(g, w, i, y[i])
+        e += 0.5 * (own_at(g, w, y, i) - b) + b
+    }
+    e
+}
+
+/// A graph from neighbour lists: for each cell, `(j, table, transposed)`.
+fn graph_of(n: int, c: int, kind: int, lists: [[(int, int, bool)]], bias: [int]) -> Graph {
+    let start = [0]
+    let nbr = []
+    let tab = []
+    let tr = []
+    for i in 0..n {
+        for e in lists[i] {
+            nbr.push(e.0)
+            tab.push(e.1)
+            tr.push(e.2)
+        }
+        start.push(nbr.len())
+    }
+    Graph { n, c, kind, start, nbr, tab, tr, bias }
+}
+
+/// The index of the unordered pair (i, j), i < j, of n cells, row-major.
+fn pair_index(n: int, i: int, j: int) -> int {
+    i * n - (i * (i + 1)) ~/ 2 + (j - i - 1)
+}
+
+check pair_index(4, 0, 1) == 0, pair_index(4, 0, 3) == 2, pair_index(4, 1, 2) == 3, pair_index(4, 2, 3) == 5
+
+// ---------------------------------------------------------------------
+// 3. Pseudolikelihood
+
+```
+A training example is a solved board, the cells the loss reads (the
+free cells; clues are clamped and take no loss), and a weight (how many
+data rows share this board and mask; 1 for most tasks). `cw`, when it
+is not empty, gives each cell its own weight instead: the number of
+data rows that hold this board with that cell free. That is how the
+reference code's N-Queens fit reduces thousands of rows to the distinct
+solutions (the same objective, as sufficient statistics).
+```
+struct Example { g: Graph, y: [int], free: [bool], weight: float, cw: [float] }
+
+fn example(g: Graph, y: [int], free: [bool]) -> Example { Example { g, y, free, weight = 1.0, cw = [] } }
+
+/// The loss weight of cell i.
+fn cell_weight(x: Example, i: int) -> float {
+    if x.cw.len() > 0 { x.cw[i] } else if x.free[i] { x.weight } else { 0.0 }
+}
+
+```
+The pseudolikelihood loss of eq. 3 and its gradient. For each free cell
+i: the local energies L, the softmax p = softmax(-beta L), the loss
+-log p[y_i], and dloss/dL[a] = beta (1[a = y_i] - p[a]). Each local
+energy entry is one weight, so the gradient is a scatter of those
+numbers into the entries the cell read. The mean runs over every free
+cell of every example (weighted). `grad` is overwritten.
+```
+fn pl_loss_grad(w: [float], xs: [Example], grad: [float], beta: float) -> float @scans {
+    for k in 0..grad.len() { grad[k] = 0.0 }
+    let total = 0.0
+    for x in xs {
+        for i in 0..x.g.n { total += cell_weight(x, i) }
+    }
+    if total <= 0.0 { return 0.0 }
+    pl_accumulate(w, xs, grad, beta, total)
+}
+
+/// The core of `pl_loss_grad`: adds each example's loss gradient, divided
+/// by `total` (the weight of every free cell of the whole batch), into
+/// `grad`, and returns the loss so divided. A batch can go through it in
+/// slices, one slice a frame, with the same result.
+fn pl_accumulate(w: [float], xs: [Example], grad: [float], beta: float, total: float) -> float {
+    let loss = 0.0
+    let cmax = 0
+    for x in xs { if x.g.c > cmax { cmax = x.g.c } }
+    let lf = zeros(cmax)
+    let d = zeros(cmax)
+    for x in xs {
+        let g = x.g
+        let c = g.c
+        let y = x.y
+        for i in 0..g.n {
+            let cwi = cell_weight(x, i)
+            if cwi <= 0.0 { continue }
+            let scale = cwi / total
+            fields_at(g, w, y, i, lf)
+            let m = beta * lf[0]
+            for a in 1..c { if beta * lf[a] < m { m = beta * lf[a] } }
+            let z = 0.0
+            for a in 0..c {
+                d[a] = (m - beta * lf[a]).exp()
+                z += d[a]
+            }
+            let yi = y[i]
+            loss += scale * (beta * lf[yi] - m + z.ln())
+            for a in 0..c { d[a] = -scale * beta * d[a] / z }
+            d[yi] += scale * beta
+            let bi = g.bias[i]
+            if bi >= 0 {
+                if g.kind == BOTH_ON { grad[bi] += d[c - 1] } else { for a in 0..c { grad[bi + a] += d[a] } }
+            }
+            let k = g.start[i]
+            let end = g.start[i + 1]
+            if g.kind == SAME {
+                while k < end {
+                    grad[g.tab[k]] += d[y[g.nbr[k]]]
+                    k += 1
+                }
+            } else if g.kind == BOTH_ON {
+                let dc = d[c - 1]
+                while k < end {
+                    if y[g.nbr[k]] == c - 1 { grad[g.tab[k]] += dc }
+                    k += 1
+                }
+            } else {
+                while k < end {
+                    let b = y[g.nbr[k]]
+                    let t = g.tab[k]
+                    if g.tr[k] {
+                        let base = t + b * c
+                        for a in 0..c { grad[base + a] += d[a] }
+                    } else {
+                        let base = t + b
+                        for a in 0..c { grad[base + a * c] += d[a] }
+                    }
+                    k += 1
+                }
+            }
+        }
+    }
+    loss
+}
+
+/// The loss alone (for the finite-difference check).
+fn pl_loss(w: [float], xs: [Example], beta: float) -> float @scans {
+    pl_loss_grad(w, xs, zeros(w.len()), beta)
+}
+
+// ---------------------------------------------------------------------
+// 4. Training
+
+```
+The fit of the reference code: full-batch (or mini-batch) SGD with
+heavy-ball momentum, a cosine learning rate lr_k = lr (1 + cos(pi k /
+K)) / 2, and after each step a proximal L1 step that shrinks every
+weight toward zero by lr_k lam (a soft threshold, which sets most
+weights to exactly zero). `relabel` gives every board a fresh random
+relabeling of its values at every update (the Sudoku augmentation
+`augment_digit`). `scale` multiplies each weight's gradient (the
+per-offset preconditioning of the N-Queens fit); empty means 1.
+```
+struct Recipe {
+    updates: int,
+    lr: float,
+    momentum: float,
+    lam: float,
+    beta: float,
+    cosine: bool,
+    relabel: bool,
+    batch: int,
+    seed: int,
+    scale: [float],
+}
+
+fn recipe(updates: int, lr: float) -> Recipe {
+    Recipe { updates, lr, momentum = 0.5, lam = 0.0, beta = 1.0, cosine = true, relabel = false, batch = 0, seed = 0, scale = [] }
+}
+
+/// The fitted weights, the loss before each update, and copies of the
+/// weights before the updates named in `snap_at` (and after the last).
+/// `tau` and `ebar` are filled by the dense fit, which reads them off
+/// its matrices (`prepare` computes them for the loop fit).
+struct Trained { w: [float], losses: [float], snaps: [[float]], snap_at: [int], tau: float, ebar: float }
+
+fn relabeled(x: Example, d: Dice) -> Example {
+    let p = shuffled(d, x.g.c)
+    Example { y = for v in x.y collect p[v], ..x }
+}
+
+fn train(nw: int, xs: [Example], r: Recipe, snap_at: [int]) -> Trained {
+    let w = zeros(nw)
+    let buf = zeros(nw)
+    let grad = zeros(nw)
+    let d = dice(r.seed + 1)
+    let losses = []
+    let snaps = []
+    let pi = 3.141592653589793
+    for k in 0..r.updates {
+        if snap_at.contains(k) { snaps.push(for v in w collect v) }
+        let batch = if r.batch > 0 && r.batch < xs.len() { for _ in 0..r.batch collect xs[pick(d, xs.len())] } else { xs }
+        let seen = if r.relabel { for x in batch collect relabeled(x, d) } else { batch }
+        losses.push(pl_loss_grad(w, seen, grad, r.beta))
+        let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * k / r.updates).cos()) } else { r.lr }
+        let thr = lr * r.lam
+        let scaled = r.scale.len() == nw
+        for q in 0..nw {
+            let gq = if scaled { grad[q] * r.scale[q] } else { grad[q] }
+            buf[q] = r.momentum * buf[q] + gq
+            let v = w[q] - lr * buf[q]
+            if thr > 0.0 {
+                if v > thr { v -= thr } else if v < -thr { v += thr } else { v = 0.0 }
+            }
+            w[q] = v
+        }
+    }
+    if snap_at.contains(r.updates) { snaps.push(for v in w collect v) }
+    Trained { w, losses, snaps, snap_at, tau = 0.0, ebar = 0.0 }
+}
+
+/// How many weights are not zero.
+fn nonzero(w: [float]) -> int {
+    let n = 0
+    for v in w { if v != 0.0 { n += 1 } }
+    n
+}
+
+// ---------------------------------------------------------------------
+// 5. The inference-ready model
+
+```
+`prepare` of experiments/sudoku.py: everything the search needs, read
+off the trained energy and the training solutions, with no network of
+its own.
+  tau    the highest energy of a training solution (the stopping
+         threshold: a board at or below it looks like a solution);
+  ebar   the mean local energy a training solution's cell has for its
+         own value (the reference for the focus flag);
+  unit   the mean positive weight (the unit of the search temperature);
+  delta  the smallest margin by which a training solution's free cell
+         prefers its own value (the "local" stop of the N-Queens search).
+```
+struct Model { w: [float], tau: float, ebar: float, unit: float, delta: float, thr: [float] = [] }
+
+fn margin_at(lf: [float], own: int, c: int) -> float {
+    let m = 1.0e300
+    for a in 0..c { if a != own && lf[a] - lf[own] < m { m = lf[a] - lf[own] } }
+    m
+}
+
+fn prepare(w: [float], xs: [Example]) -> Model @scans {
+    let tau = -1.0e300
+    let own = 0.0
+    let cells = 0
+    let delta = 1.0e300
+    let cmax = 0
+    for x in xs { if x.g.c > cmax { cmax = x.g.c } }
+    let lf = zeros(cmax)
+    for x in xs {
+        let e = energy(x.g, w, x.y)
+        if e > tau { tau = e }
+        for i in 0..x.g.n {
+            fields_at(x.g, w, x.y, i, lf)
+            own += lf[x.y[i]]
+            cells += 1
+            if x.free[i] {
+                let m = margin_at(lf, x.y[i], x.g.c)
+                if m < delta { delta = m }
+            }
+        }
+    }
+    let pos = 0.0
+    let npos = 0
+    for v in w { if v > 0.0 { pos += v; npos += 1 } }
+    Model {
+        w,
+        tau = tau + 0.001,
+        ebar = if cells > 0 { own / cells } else { 0.0 },
+        unit = if npos > 0 { pos / npos } else { 1.0 },
+        delta,
+    }
+}
+
+// ---------------------------------------------------------------------
+// 6. Reasoning: focused heat-bath Gibbs
+
+```
+The search of cram_sudoku_search.Search and its subclasses, one chain
+at a time. Each chain keeps the local energies f[i * C + a] of every
+cell, so a move costs one cell's neighbours, not the whole board.
+
+A move: pick a cell (FOCUS_OWN: a random free cell whose own local
+energy is above ebar + theta; FOCUS_FLIP: a random free cell whose value
+is not its cheapest by more than theta; if no cell is flagged, a random
+free cell), draw its new value from softmax(-f / T) (T = 0: the
+cheapest), and update the neighbours' local energies and the energy.
+The temperature falls geometrically from hi to lo over every `period`
+moves, then starts again at hi.
+
+Stops: STOP_TAU, the chain's energy is at most tau (the threshold
+fitted on the training solutions); STOP_LOCAL, every free cell prefers
+its own value by at least delta (a fixed point at least as sharp as the
+training solutions; delta = 0 is the Maze search's "no cell disagrees").
+A puzzle stops when its first chain stops, and returns that chain's
+board.
+```
+const FOCUS_NONE = 0
+const FOCUS_OWN = 1
+const FOCUS_FLIP = 2
+const STOP_TAU = 0
+const STOP_LOCAL = 1
+const STOP_TERMS = 2
+
+struct Chain { y: [int], f: [float], e: float, moves: int, done: bool, best: float, besty: [int] }
+
+struct Search {
+    g: Graph,
+    m: Model,
+    given: [bool],
+    cells: [int],
+    hi: float,
+    lo: float,
+    period: int,
+    theta: float,
+    focus: int,
+    stop: int,
+    cap: int,
+    chains: [Chain],
+    winner: int,
+    moves: int,
+    ops: float,
+    d: Dice,
+    lf: [float],
+    flag: [int],
+}
+
+struct Settings { hi: float, lo: float, period: int, theta: float, focus: int, stop: int, chains: int, cap: int, seed: int, start: int }
+
+/// Every free cell starts at `start`, or at random when `start` < 0.
+fn settings() -> Settings {
+    Settings { hi = 1.0, lo = 1.0, period = 524288, theta = 0.0, focus = FOCUS_OWN, stop = STOP_TAU, chains = 4, cap = 100000, seed = 0, start = -1 }
+}
+
+fn chain_of(g: Graph, w: [float], y: [int]) -> Chain @scans {
+    let c = g.c
+    let f = zeros(g.n * c)
+    let lf = zeros(c)
+    for i in 0..g.n {
+        fields_at(g, w, y, i, lf)
+        for a in 0..c { f[i * c + a] = lf[a] }
+    }
+    let e = energy(g, w, y)
+    Chain { y, f, e, moves = 0, done = false, best = e, besty = for v in y collect v }
+}
+
+/// A search over one puzzle: `clues[i]` is the given value of cell i, or
+/// -1 for a free cell.
+fn search(g: Graph, m: Model, clues: [int], s: Settings) -> Search {
+    let d = dice(s.seed + 7)
+    let given = for v in clues collect v >= 0
+    let cells = []
+    for i in 0..g.n { if clues[i] < 0 { cells.push(i) } }
+    let chains = []
+    for _ in 0..s.chains {
+        let y = for v in clues collect if v >= 0 { v } else if s.start >= 0 { s.start } else { pick(d, g.c) }
+        chains.push(chain_of(g, m.w, y))
+    }
+    Search {
+        g, m, given, cells,
+        hi = s.hi * m.unit, lo = s.lo * m.unit, period = s.period, theta = s.theta * m.unit,
+        focus = s.focus, stop = s.stop, cap = s.cap, chains, winner = -1, moves = 0, ops = 0.0,
+        d, lf = zeros(g.c), flag = for _ in 0..g.n collect 0,
+    }
+}
+
+fn temperature(s: Search) -> float {
+    if s.hi == s.lo || s.period <= 0 { return s.hi }
+    let t = (s.moves mod s.period).to_float() / s.period
+    s.hi * (s.lo / s.hi).pow(t)
+}
+
+/// The margin by which cell i prefers its own value (negative: another
+/// value is cheaper).
+fn cell_margin(s: Search, ch: Chain, i: int) -> float @scans {
+    let c = s.g.c
+    let own = ch.y[i]
+    let fo = ch.f[i * c + own]
+    let m = 1.0e300
+    for a in 0..c {
+        if a != own {
+            let v = ch.f[i * c + a] - fo
+            if v < m { m = v }
+        }
+    }
+    m
+}
+
+/// The chain passes the stopping test.
+fn passes(s: Search, ch: Chain) -> bool @scans {
+    if s.stop == STOP_TAU { return ch.e <= s.m.tau }
+    if s.stop == STOP_TERMS { return terms_ok(s, ch) }
+    for i in s.cells {
+        if cell_margin(s, ch, i) < s.m.delta { return false }
+    }
+    true
+}
+
+/// The "terms" stop of the colouring search (cram_graph_coloring.py
+/// `term_thresholds`): every pair term and every input cost is at most
+/// the highest value it takes on a training solution (`m.thr`: one per
+/// pair table, by table index / C^2, then one per cell), plus 1e-3.
+fn terms_ok(s: Search, ch: Chain) -> bool {
+    let g = s.g
+    let w = s.m.w
+    let c = g.c
+    let np = s.m.thr.len() - g.n
+    for i in 0..g.n {
+        let a = ch.y[i]
+        if bias_of(g, w, i, a) > s.m.thr[np + i] + 0.001 { return false }
+        let k = g.start[i]
+        while k < g.start[i + 1] {
+            let j = g.nbr[k]
+            if j > i {
+                let b = ch.y[j]
+                let v = if g.tr[k] { w[g.tab[k] + b * c + a] } else { w[g.tab[k] + a * c + b] }
+                if v > s.m.thr[g.tab[k] ~/ (c * c)] + 0.001 { return false }
+            }
+            k += 1
+        }
+    }
+    true
+}
+
+/// Set cell `cell` of chain `ch` to `new`, keeping f and e exact.
+fn set_cell(s: Search, ch: Chain, cell: int, new: int) {
+    let g = s.g
+    let w = s.m.w
+    let c = g.c
+    let old = ch.y[cell]
+    if new == old { return }
+    ch.e += ch.f[cell * c + new] - ch.f[cell * c + old]
+    let k = g.start[cell]
+    let end = g.start[cell + 1]
+    if g.kind == SAME {
+        while k < end {
+            let i = g.nbr[k]
+            let t = w[g.tab[k]]
+            ch.f[i * c + new] += t
+            ch.f[i * c + old] -= t
+            k += 1
+        }
+    } else if g.kind == BOTH_ON {
+        let on = c - 1
+        while k < end {
+            let i = g.nbr[k]
+            let t = w[g.tab[k]]
+            if new == on { ch.f[i * c + on] += t }
+            if old == on { ch.f[i * c + on] -= t }
+            k += 1
+        }
+    } else {
+        // the entry seen from `cell`: S[cell, i, v, a] is
+        // w[t + v * c + a] when not transposed, w[t + a * c + v] when it is
+        while k < end {
+            let i = g.nbr[k]
+            let t = g.tab[k]
+            let fi = i * c
+            if g.tr[k] {
+                for a in 0..c { ch.f[fi + a] += w[t + a * c + new] - w[t + a * c + old] }
+            } else {
+                let bn = t + new * c
+                let bo = t + old * c
+                for a in 0..c { ch.f[fi + a] += w[bn + a] - w[bo + a] }
+            }
+            k += 1
+        }
+    }
+    ch.y[cell] = new
+}
+
+/// The arithmetic one move costs (a multiply-add is 2), as the
+/// reference code's in-kernel estimate counts it.
+fn move_ops(s: Search, cell: int) -> float {
+    let deg = (s.g.start[cell + 1] - s.g.start[cell]).to_float()
+    let c = s.g.c.to_float()
+    let upd = if s.g.kind == FULL { 2.0 * deg * c } else { 2.0 * deg }
+    let focus = if s.focus == FOCUS_NONE { 0.0 } else { 2.0 * s.cells.len() }
+    upd + 5.0 * c + focus + 4.0
+}
+
+/// One move of chain `ch`.
+fn move(s: Search, ch: Chain) @scans {
+    let g = s.g
+    let c = g.c
+    let nfl = 0
+    if s.focus == FOCUS_OWN {
+        let thr = s.m.ebar + s.theta
+        for i in s.cells {
+            if ch.f[i * c + ch.y[i]] > thr {
+                s.flag[nfl] = i
+                nfl += 1
+            }
+        }
+    } else if s.focus == FOCUS_FLIP {
+        for i in s.cells {
+            if cell_margin(s, ch, i) < -s.theta {
+                s.flag[nfl] = i
+                nfl += 1
+            }
+        }
+    }
+    let cell = if nfl > 0 { s.flag[pick(s.d, nfl)] } else { s.cells[pick(s.d, s.cells.len())] }
+    let t = temperature(s)
+    let fi = cell * c
+    let lo = ch.f[fi]
+    let arg = 0
+    for a in 1..c {
+        if ch.f[fi + a] < lo {
+            lo = ch.f[fi + a]
+            arg = a
+        }
+    }
+    let new = arg
+    if t > 0.0 {
+        let z = 0.0
+        for a in 0..c {
+            s.lf[a] = ((lo - ch.f[fi + a]) / t).exp()
+            z += s.lf[a]
+        }
+        let u = roll(s.d) * z
+        let acc = 0.0
+        new = c - 1
+        for a in 0..c {
+            acc += s.lf[a]
+            if u < acc {
+                new = a
+                break
+            }
+        }
+    }
+    set_cell(s, ch, cell, new)
+    ch.moves += 1
+    s.ops += move_ops(s, cell)
+    if ch.e < ch.best {
+        ch.best = ch.e
+        ch.besty = for v in ch.y collect v
+    }
+}
+
+/// Run every live chain `n` more moves, round robin, stopping at the
+/// first chain that passes. Returns true when the search is over.
+fn advance(s: Search, n: int) -> bool {
+    if s.winner >= 0 || s.moves >= s.cap { return true }
+    if s.cells.is_empty() {
+        s.winner = 0
+        return true
+    }
+    for _ in 0..n {
+        for (ci, ch) in s.chains.enumerate() {
+            if s.stop == STOP_LOCAL && s.focus == FOCUS_FLIP && s.hi <= 0.0 {
+                // T = 0 on the maze: a fixed point is reached when nothing is flagged
+                if passes(s, ch) {
+                    s.winner = ci
+                    return true
+                }
+            }
+            move(s, ch)
+            if s.stop == STOP_TAU && ch.e <= s.m.tau {
+                s.winner = ci
+                return true
+            }
+        }
+        s.moves += 1
+        if s.stop != STOP_TAU && !(s.focus == FOCUS_FLIP && s.hi <= 0.0) {
+            for (ci, ch) in s.chains.enumerate() {
+                if passes(s, ch) {
+                    s.winner = ci
+                    return true
+                }
+            }
+        }
+        if s.moves >= s.cap { return true }
+    }
+    false
+}
+
+/// The board the search returns: the winner's, or else the lowest-energy
+/// board any chain visited.
+fn answer(s: Search) -> [int] {
+    if s.winner >= 0 { return s.chains[s.winner].y }
+    let best = 0
+    for (ci, ch) in s.chains.enumerate() { if ch.best < s.chains[best].best { best = ci } }
+    s.chains[best].besty
+}
+
+/// Search to the end in one go.
+fn solve(g: Graph, m: Model, clues: [int], st: Settings) -> Search @scans {
+    let s = search(g, m, clues, st)
+    while !advance(s, 256) {}
+    s
+}
+
+// ---------------------------------------------------------------------
+// 7. Sudoku
+
+```
+A board is 81 digits 0-8 in row-major order. The learned model of the
+paper (experiments/sudoku.py, table row `cram-0-fit`) has one free 9 x 9
+cost table per unordered cell pair and a free input cost per cell:
+3,240 x 81 + 81 x 9 = 263,169 weights, all zero at the start. Nothing
+in it names a row, a column or a box.
+```
+fn sudoku_graph_n(side: int) -> Graph {
+    let n = side * side
+    let c = side
+    let np = (n * (n - 1)) ~/ 2
+    let lists = []
+    for i in 0..n {
+        let l = []
+        for j in 0..n {
+            if j != i {
+                let p = if i < j { pair_index(n, i, j) } else { pair_index(n, j, i) }
+                l.push((j, p * c * c, i > j))
+            }
+        }
+        lists.push(l)
+    }
+    graph_of(n, c, FULL, lists, for i in 0..n collect np * c * c + i * c)
+}
+
+fn sudoku_graph() -> Graph { sudoku_graph_n(9) }
+
+fn graph_weights(g: Graph) -> int {
+    let hi = 0
+    for k in 0..g.nbr.len() {
+        let top = g.tab[k] + if g.kind == FULL { g.c * g.c } else { 1 }
+        if top > hi { hi = top }
+    }
+    for b in g.bias {
+        let top = b + if g.kind == BOTH_ON { 1 } else { g.c }
+        if top > hi { hi = top }
+    }
+    hi
+}
+
+check graph_weights(sudoku_graph()) == 263169
+
+```
+The same-digit energy (cram/cram_sudoku.py): one number per pair, paid
+when the two cells hold the same digit, and one shared input cost row.
+With the number set to 1 on the 810 pairs that share a row, a column or
+a box, it is the hand-set energy of the article's grey table row: one
+unique weight value.
+```
+fn sudoku_same_graph(side: int) -> Graph {
+    let n = side * side
+    let np = (n * (n - 1)) ~/ 2
+    let lists = []
+    for i in 0..n {
+        let l = []
+        for j in 0..n {
+            if j != i {
+                let p = if i < j { pair_index(n, i, j) } else { pair_index(n, j, i) }
+                l.push((j, p, false))
+            }
+        }
+        lists.push(l)
+    }
+    graph_of(n, side, SAME, lists, for _ in 0..n collect np)
+}
+
+/// The box side of a Sudoku of side `side` (2 for 4 x 4, 3 for 9 x 9).
+fn box_of(side: int) -> int { if side == 4 { 2 } else if side == 9 { 3 } else { 1 } }
+
+/// The rules, for scoring and for the hand-set energy only: two cells
+/// conflict when they share a row, a column or a box.
+fn conflict(side: int, i: int, j: int) -> bool {
+    if i == j { return false }
+    let b = box_of(side)
+    let ri = i ~/ side
+    let ci = i mod side
+    let rj = j ~/ side
+    let cj = j mod side
+    ri == rj || ci == cj || (ri ~/ b == rj ~/ b && ci ~/ b == cj ~/ b)
+}
+
+/// The hand-set same-digit weights: 1 on every conflict pair.
+fn sudoku_hand_weights(side: int) -> [float] {
+    let n = side * side
+    let np = (n * (n - 1)) ~/ 2
+    let w = zeros(np + side)
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if conflict(side, i, j) { w[pair_index(n, i, j)] = 1.0 }
+        }
+    }
+    w
+}
+
+check sudoku_hand_weights(9).sum() == 810.0
+
+/// A board breaks no rule.
+fn sudoku_valid(side: int, y: [int]) -> bool {
+    let n = side * side
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if y[i] == y[j] && conflict(side, i, j) { return false }
+        }
+    }
+    true
+}
+
+/// The cells that share a row, a column or a box with each cell.
+fn peer_lists(side: int) -> [[int]] {
+    let n = side * side
+    for i in 0..n collect for j in 0..n if conflict(side, i, j) collect j
+}
+
+/// Value v can go in cell i: no peer holds it.
+fn fits(y: [int], peers: [[int]], i: int, v: int) -> bool @scans {
+    for j in peers[i] { if y[j] == v { return false } }
+    true
+}
+
+/// A random solved board: backtracking with the digits of each cell in
+/// a random order.
+fn sudoku_solution(side: int, d: Dice) -> [int] {
+    let n = side * side
+    let peers = peer_lists(side)
+    let y = for _ in 0..n collect -1
+    let orders = for _ in 0..n collect shuffled(d, side)
+    let tried = for _ in 0..n collect 0
+    let i = 0
+    while i < n {
+        let placed = false
+        while tried[i] < side {
+            let v = orders[i][tried[i]]
+            tried[i] += 1
+            if fits(y, peers, i, v) {
+                y[i] = v
+                placed = true
+                break
+            }
+        }
+        if placed {
+            i += 1
+        } else {
+            tried[i] = 0
+            y[i] = -1
+            i -= 1
+        }
+    }
+    y
+}
+
+check sudoku_valid(9, sudoku_solution(9, dice(5)))
+check sudoku_valid(4, sudoku_solution(4, dice(5)))
+
+/// `sudoku_solution` as a stepper, for a page that may spend only so
+/// much a frame: `solgen_step` runs at most `iters` placement tries and
+/// says when the board is done. Same draws, same board.
+struct SolGen { side: int, peers: [[int]], y: [int], orders: [[int]], tried: [int], i: int }
+
+fn solgen(side: int, d: Dice) -> SolGen {
+    let n = side * side
+    SolGen { side, peers = peer_lists(side), y = for _ in 0..n collect -1, orders = for _ in 0..n collect shuffled(d, side), tried = for _ in 0..n collect 0, i = 0 }
+}
+
+fn solgen_step(s: SolGen, iters: int) -> bool @scans {
+    let n = s.side * s.side
+    let left = iters
+    while s.i < n && left > 0 {
+        left -= 1
+        let i = s.i
+        let placed = false
+        while s.tried[i] < s.side {
+            let v = s.orders[i][s.tried[i]]
+            s.tried[i] += 1
+            if fits(s.y, s.peers, i, v) {
+                s.y[i] = v
+                placed = true
+                break
+            }
+        }
+        if placed {
+            s.i += 1
+        } else {
+            s.tried[i] = 0
+            s.y[i] = -1
+            s.i -= 1
+        }
+    }
+    s.i >= n
+}
+
+check {
+    let g = solgen(9, dice(5))
+    while !solgen_step(g, 50) {}
+    g.y == sudoku_solution(9, dice(5))
+}
+
+/// How many solutions a puzzle has, counting no further than `limit`
+/// (depth-first, most constrained cell first).
+fn count_solutions(side: int, clues: [int], limit: int) -> int {
+    count_with(side, peer_lists(side), clues, limit)
+}
+
+fn count_rec(side: int, peers: [[int]], y: [int], found: int, limit: int) -> int @scans {
+    // Choose the empty cell with the fewest legal candidates (MRV).
+    let best = -1
+    let bestn = side + 1
+    for i in 0..(side * side) {
+        if y[i] < 0 {
+            let cnt = 0
+            for v in 0..side { if fits(y, peers, i, v) { cnt += 1 } }
+            if cnt < bestn {
+                bestn = cnt
+                best = i
+            }
+        }
+    }
+    if best < 0 { return found + 1 }
+    if bestn == 0 { return found }
+    let acc = found
+    for v in 0..side {
+        if fits(y, peers, best, v) {
+            y[best] = v
+            acc = count_rec(side, peers, y, acc, limit)
+            y[best] = -1
+            if acc >= limit { return acc }
+        }
+    }
+    acc
+}
+
+fn count_with(side: int, peers: [[int]], clues: [int], limit: int) -> int {
+    let y = for v in clues collect v
+    count_rec(side, peers, y, 0, limit)
+}
+
+check count_solutions(4, [0, 1, 2, 3, 2, 3, 0, 1, 1, 0, 3, 2, 3, 2, 1, -1], 2) == 1
+
+/// A puzzle from a solution: blank the cells in a random order, keeping
+/// each blank only while the puzzle still has one solution.
+fn sudoku_puzzle(side: int, sol: [int], d: Dice) -> [int] @scans {
+    let peers = peer_lists(side)
+    let clues = for v in sol collect v
+    for i in shuffled(d, side * side) {
+        let keep = clues[i]
+        clues[i] = -1
+        if count_with(side, peers, clues, 2) != 1 { clues[i] = keep }
+    }
+    clues
+}
+
+/// The examples of a Sudoku fit: each solution with its puzzle's blanks
+/// as the free cells.
+fn sudoku_examples(g: Graph, sols: [[int]], puzzles: [[int]]) -> [Example] {
+    for (k, y) in sols.enumerate() collect example(g, y, for v in puzzles[k] collect v < 0)
+}
+
+/// The paper's Sudoku recipe (experiments/sudoku.py FullConfig): 32
+/// full-batch updates, lr 540 with cosine decay, momentum 0.5, L1
+/// 3e-3 / 9 per entry, a fresh digit relabeling at every update.
+fn sudoku_recipe() -> Recipe {
+    Recipe { lam = 0.003 / 9.0, relabel = true, ..recipe(32, 540.0) }
+}
+
+/// The paper's search (sudoku.py, `--scale hbar --hi 0.40 --lo-t 0.31
+/// --theta 0.45 --stop fit`): 4 chains from random boards, temperature
+/// falling from 0.40 to 0.31 weight units over every 524,288 moves,
+/// focus on cells whose own local energy is 0.45 units above ebar.
+fn sudoku_settings(seed: int) -> Settings {
+    Settings { hi = 0.40, lo = 0.31, theta = 0.45, focus = FOCUS_OWN, stop = STOP_TAU, chains = 4, cap = 2000000, seed, ..settings() }
+}
+
+/// Text "53..7...." (a dot is a blank) to clues.
+fn parse_board(s: str) -> [int] {
+    for ch in s.chars() collect if ch == "." || ch == "0" { -1 } else { ch.to_int()! - 1 }
+}
+
+fn board_text(y: [int]) -> str {
+    (for v in y collect if v < 0 { "." } else { (v + 1).to_str() }).join("")
+}
+
+check parse_board("1.3").len() == 3, parse_board("1.3")[1] == -1, board_text([0, -1, 8]) == "1.9"
+
+// ---------------------------------------------------------------------
+// 8. Checks on the algorithm
+
+```
+These checks run on a 4 x 4 Sudoku so that they finish in moments on
+every edit. The article's sizes run on the article page itself.
+```
+
+/// `count` 4 x 4 solutions and a puzzle with one solution for each.
+fn sudoku4_data(count: int, seed: int) -> ([[int]], [[int]]) {
+    let d = dice(seed)
+    let sols = for _ in 0..count collect sudoku_solution(4, d)
+    let puz = for y in sols collect sudoku_puzzle(4, y, d)
+    (sols, puz)
+}
+
+fn sudoku4_recipe() -> Recipe { Recipe { lam = 0.002, relabel = true, ..recipe(32, 20.0) } }
+
+/// The general energy fitted on 40 solved 4 x 4 puzzles.
+fn sudoku4_model() -> Model {
+    let g = sudoku_graph_n(4)
+    let (sols, puz) = sudoku4_data(40, 1)
+    let xs = sudoku_examples(g, sols, puz)
+    prepare(dense_fit(4, sols, puz, sudoku4_recipe(), []).w, xs)
+}
+
+/// The energies of a chain after each move of a zero-temperature
+/// search: each move takes the cheapest value of one cell, so the
+/// energy can only stay or fall.
+fn descent_energies(g: Graph, m: Model, clues: [int], moves: int) -> [float] {
+    let s = search(g, m, clues, Settings { hi = 0.0, lo = 0.0, focus = FOCUS_NONE, stop = STOP_LOCAL, chains = 1, cap = moves, seed = 3, ..settings() })
+    let es = [s.chains[0].e]
+    for _ in 0..moves {
+        move(s, s.chains[0])
+        es.push(s.chains[0].e)
+    }
+    es
+}
+
+fn never_rises(es: [float]) -> bool {
+    for k in 1..es.len() { if es[k] > es[k - 1] + 1.0e-9 { return false } }
+    true
+}
+
+check never_rises(descent_energies(sudoku_graph_n(4), sudoku4_model(), [0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1], 60))
+
+/// The chain's kept energy equals the energy recomputed from its board.
+check {
+    let g = sudoku_graph_n(4)
+    let m = sudoku4_model()
+    let s = search(g, m, for _ in 0..16 collect -1, Settings { chains = 1, seed = 2, ..settings() })
+    for _ in 0..200 { move(s, s.chains[0]) }
+    (s.chains[0].e - energy(g, m.w, s.chains[0].y)).abs() < 1.0e-6
+}
+
+/// The pseudolikelihood gradient agrees with a central finite difference
+/// of the loss, weight by weight, at random weights.
+fn gradient_gap(kind_same: bool) -> float {
+    let g = if kind_same { sudoku_same_graph(4) } else { sudoku_graph_n(4) }
+    let (sols, puz) = sudoku4_data(6, 4)
+    let xs = sudoku_examples(g, sols, puz)
+    let nw = graph_weights(g)
+    let d = dice(11)
+    let w = for _ in 0..nw collect roll(d) - 0.5
+    let grad = zeros(nw)
+    pl_loss_grad(w, xs, grad, 1.0)
+    let worst = 0.0
+    let h = 1.0e-5
+    for _ in 0..12 {
+        let q = pick(d, nw)
+        let keep = w[q]
+        w[q] = keep + h
+        let up = pl_loss(w, xs, 1.0)
+        w[q] = keep - h
+        let dn = pl_loss(w, xs, 1.0)
+        w[q] = keep
+        let gap = ((up - dn) / (2.0 * h) - grad[q]).abs()
+        if gap > worst { worst = gap }
+    }
+    worst
+}
+
+check gradient_gap(false) < 1.0e-6
+check gradient_gap(true) < 1.0e-6
+
+/// The hand-set energy is zero at a solution and above zero at a board
+/// that breaks a rule.
+check {
+    let g = sudoku_same_graph(9)
+    let w = sudoku_hand_weights(9)
+    let y = sudoku_solution(9, dice(8))
+    let bad = for v in y collect v
+    bad[0] = bad[1]
+    energy(g, w, y) == 0.0 && energy(g, w, bad) > 0.0
+}
+
+/// A model trained on 40 puzzles solves 6 puzzles it never saw, and
+/// stops only at the true solution.
+fn held_out_solved() -> int {
+    let g = sudoku_graph_n(4)
+    let m = sudoku4_model()
+    let (sols, puz) = sudoku4_data(6, 99)
+    let right = 0
+    for (k, clues) in puz.enumerate() {
+        let s = solve(g, m, clues, Settings { hi = 0.4, lo = 0.31, theta = 0.45, chains = 4, cap = 3000, seed = k, ..settings() })
+        if s.winner >= 0 && answer(s) == sols[k] { right += 1 }
+    }
+    right
+}
+
+check held_out_solved() == 6
+
+/// The learned costs are the rules: the cost of two equal digits is
+/// positive wherever two cells share a row, a column or a box, and any
+/// positive cost elsewhere is at least ten times smaller. (On a 4 x 4
+/// board some pairs that share nothing tend to hold equal digits, so
+/// their costs come out negative: a reward, not a rule.)
+fn rules_learned() -> bool {
+    let m = sudoku4_model()
+    let low_conflict = 1.0e300
+    let high_other = 0.0
+    for i in 0..16 {
+        for j in (i + 1)..16 {
+            let base = pair_index(16, i, j) * 16
+            for a in 0..4 {
+                let v = m.w[base + a * 4 + a]
+                if conflict(4, i, j) {
+                    if v < low_conflict { low_conflict = v }
+                } else if v > high_other {
+                    high_other = v
+                }
+            }
+        }
+    }
+    low_conflict > 0.0 && low_conflict > 10.0 * high_other
+}
+
+check rules_learned()
+
+// ---------------------------------------------------------------------
+// 9. Maze-Unique
+
+```
+A maze is a square grid of tokens: WALL, OPEN, START (S) and GOAL (G).
+The answer marks each cell on (1) or off (0) the path. Walls are clamped
+off and S and G on; the open cells are free.
+
+The model of the paper's Maze-Unique row (cram/cram_maze.py
+CRAMMazeFreeEnergy at window 1, row `cram-sgd-fg`): a free 2 x 2 table
+for each of the four offset directions of the 3 x 3 window, shared by
+every cell, and a 2-value bias of an open cell: 4 x 4 + 2 = 18 weights.
+
+The mazes here come from a depth-first-search generator at the
+article's size, 30 x 30. EqR's Maze-Unique files carry no license, so
+this page does not ship them.
+```
+const WALL = 0
+const OPEN = 1
+const START = 2
+const GOAL = 3
+
+struct Maze { side: int, tok: [int], path: [int] }
+
+/// One offset of each pair {d, -d} of the 3 x 3 window.
+const HALF = [(0, 1), (1, -1), (1, 0), (1, 1)]
+
+fn half_index(dr: int, dc: int) -> int {
+    if dr == 0 && dc == 1 { 0 } else if dr == 1 && dc == -1 { 1 } else if dr == 1 && dc == 0 { 2 } else if dr == 1 && dc == 1 { 3 } else { -1 }
+}
+
+check { let ok = true; for (h, o) in HALF.enumerate() { if half_index(o.0, o.1) != h { ok = false } }; ok && half_index(0, -1) == -1 }
+
+fn maze_graph(side: int) -> Graph {
+    let n = side * side
+    let lists = []
+    for i in 0..n {
+        let r = i ~/ side
+        let c = i mod side
+        let l = []
+        for dr in -1..2 {
+            for dc in -1..2 {
+                let rr = r + dr
+                let cc = c + dc
+                if (dr != 0 || dc != 0) && rr >= 0 && rr < side && cc >= 0 && cc < side {
+                    let h = half_index(dr, dc)
+                    if h >= 0 { l.push((rr * side + cc, h * 4, false)) } else { l.push((rr * side + cc, half_index(-dr, -dc) * 4, true)) }
+                }
+            }
+        }
+        lists.push(l)
+    }
+    graph_of(n, 2, FULL, lists, for _ in 0..n collect 16)
+}
+
+check graph_weights(maze_graph(30)) == 18
+
+/// The four side neighbours of cell i, in the tie order of Maze-Hard's
+/// labels: down, left, right, up.
+fn sides(side: int, i: int) -> [int] {
+    let r = i ~/ side
+    let c = i mod side
+    let out = []
+    if r + 1 < side { out.push(i + side) }
+    if c > 0 { out.push(i - 1) }
+    if c + 1 < side { out.push(i + 1) }
+    if r > 0 { out.push(i - side) }
+    out
+}
+
+/// The path from S to G that breadth-first search finds first, with
+/// neighbours in the order down, left, right, up, as a 0/1 label.
+fn bfs_path(side: int, tok: [int]) -> [int] {
+    let n = side * side
+    let s = -1
+    let g = -1
+    for i in 0..n {
+        if tok[i] == START { s = i }
+        if tok[i] == GOAL { g = i }
+    }
+    let prev = for _ in 0..n collect -2
+    prev[s] = -1
+    let queue = [s]
+    let head = 0
+    while head < queue.len() {
+        let i = queue[head]
+        head += 1
+        if i == g { break }
+        for j in sides(side, i) {
+            if tok[j] != WALL && prev[j] == -2 {
+                prev[j] = i
+                queue.push(j)
+            }
+        }
+    }
+    let path = for _ in 0..n collect 0
+    let k = g
+    while k >= 0 {
+        path[k] = 1
+        k = prev[k]
+    }
+    path
+}
+
+fn carve_maze(cur: int, rooms: int, side: int, tok: [int], seen: [bool], d: Dice) {
+    let rr = cur ~/ rooms
+    let rc = cur mod rooms
+    loop {
+        let opts: [int] = []
+        if rr > 0 && !seen[cur - rooms] { opts.push(cur - rooms) }
+        if rr + 1 < rooms && !seen[cur + rooms] { opts.push(cur + rooms) }
+        if rc > 0 && !seen[cur - 1] { opts.push(cur - 1) }
+        if rc + 1 < rooms && !seen[cur + 1] { opts.push(cur + 1) }
+        if opts.is_empty() { return; }
+        let nx = opts[pick(d, opts.len())]
+        let nr = nx ~/ rooms
+        let nc = nx mod rooms
+        tok[(2 * nr + 1) * side + (2 * nc + 1)] = OPEN
+        tok[((2 * rr + 1) + (2 * nr + 1)) ~/ 2 * side + ((2 * rc + 1) + (2 * nc + 1)) ~/ 2] = OPEN
+        seen[nx] = true
+        carve_maze(nx, rooms, side, tok, seen, d)
+    }
+}
+
+/// A maze with one path: a depth-first-search maze over `rooms` x
+/// `rooms` rooms (a grid of 2 rooms + 1 cells), padded with walls to
+/// `side`, and S and G in two random rooms. `loops` knocks out that many
+/// more walls between rooms, which gives Maze-Hard's loops.
+fn make_maze(side: int, loops: int, d: Dice) -> Maze {
+    let rooms = (side - 1) ~/ 2
+    let n = side * side
+    let tok = for _ in 0..n collect WALL
+    let cell = |rr: int, rc: int| (2 * rr + 1) * side + (2 * rc + 1)
+    let seen = for _ in 0..(rooms * rooms) collect false
+    seen[0] = true
+    tok[cell(0, 0)] = OPEN
+    carve_maze(0, rooms, side, tok, seen, d)
+    let knocked = 0
+    let tries = 0
+    while knocked < loops && tries < loops * 50 {
+        tries += 1
+        let rr = pick(d, rooms)
+        let rc = pick(d, rooms)
+        let down = roll(d) < 0.5
+        if down && rr + 1 < rooms {
+            let wcell = (2 * rr + 2) * side + (2 * rc + 1)
+            if tok[wcell] == WALL {
+                tok[wcell] = OPEN
+                knocked += 1
+            }
+        } else if !down && rc + 1 < rooms {
+            let wcell = (2 * rr + 1) * side + (2 * rc + 2)
+            if tok[wcell] == WALL {
+                tok[wcell] = OPEN
+                knocked += 1
+            }
+        }
+    }
+    let a = pick(d, rooms * rooms)
+    let b = pick(d, rooms * rooms - 1)
+    if b >= a { b += 1 }
+    tok[cell(a ~/ rooms, a mod rooms)] = START
+    tok[cell(b ~/ rooms, b mod rooms)] = GOAL
+    Maze { side, tok, path = bfs_path(side, tok) }
+}
+
+/// The clues of a maze: walls off, S and G on, open cells free.
+fn maze_clues(m: Maze) -> [int] {
+    for t in m.tok collect if t == WALL { 0 } else if t == OPEN { -1 } else { 1 }
+}
+
+fn maze_example(g: Graph, m: Maze) -> Example {
+    example(g, m.path, for t in m.tok collect t == OPEN)
+}
+
+/// The paper's Maze-Unique recipe: 20 SGD updates on mini-batches of 64
+/// mazes, lr 1, momentum 0.5, cosine decay, no L1.
+fn maze_recipe() -> Recipe { Recipe { batch = 64, ..recipe(20, 1.0) } }
+
+/// The paper's maze search: focused Gibbs at T = 0 from every open cell
+/// on, one chain, until no cell would rather change (dead-end filling).
+fn maze_settings() -> Settings {
+    Settings { hi = 0.0, lo = 0.0, theta = 0.0, focus = FOCUS_FLIP, stop = STOP_LOCAL, chains = 1, cap = 100000, start = 1, ..settings() }
+}
+
+/// The model the maze search reads: the local stop at delta = 0.
+fn maze_model(w: [float], xs: [Example]) -> Model @scans { Model { delta = 0.0, ..prepare(w, xs) } }
+
+fn maze_solved(m: Maze, y: [int]) -> bool { y == m.path }
+
+/// The 18 maze weights `maze_recipe` fits on 1,000 generated 30 x 30
+/// mazes (`make_maze(30, 0, dice(5))` drawn in turn), recorded from
+/// the kit's own run (tools: host/eval/examples/frametime.rs,
+/// 2026-12-05). A figure reads them so that it need not refit the
+/// maze on every draw; the article page's theatre refits them live.
+/// Order: the four 2 x 2 tables (offsets (0,1), (1,-1), (1,0), (1,1);
+/// entries off-off, off-on, on-off, on-on), then the open-cell bias
+/// (off, on).
+const MAZE_W = [-0.7253803747665222, 1.046212053168851, 1.046212053168851, -1.3670437315718256, 0.2806276350956735, 0.04020404330795951, 0.04020404330795951, -0.3610357217109065, -0.729256055334588, 1.0500877337370036, 1.0500877337370036, -1.3709194121399684, 0.2857465281044362, 0.03508515029926763, 0.03508515029926761, -0.35591682870221825, 0.32083167840299026, -0.32083167840298965]
+
+check {
+    let g = maze_graph(30)
+    let ok = 0
+    let d = dice(123)
+    for _ in 0..3 {
+        let m = make_maze(30, 0, d)
+        let s = solve(g, maze_model(MAZE_W, [maze_example(g, m)]), maze_clues(m), maze_settings())
+        if maze_solved(m, answer(s)) { ok += 1 }
+    }
+    ok == 3
+}
+
+check {
+    let m = make_maze(30, 0, dice(4))
+    m.path.sum() >= 2 && m.tok.len() == 900
+}
+
+/// The hand-set maze energy (the article's grey row: three unique
+/// values): a cell on the path costs 1, each side neighbour on the path
+/// lowers that by 1, and S and G are clamped. A dead end, with one path
+/// neighbour, keeps a cost and switches off.
+fn maze_hand_weights() -> [float] {
+    let w = zeros(18)
+    // tables T_h[a][b] at h * 4 + a * 2 + b; side offsets (0, 1) and (1, 0)
+    w[0 * 4 + 3] = -1.0
+    w[2 * 4 + 3] = -1.0
+    w[16 + 1] = 1.5
+    w
+}
+
+check {
+    let g = maze_graph(15)
+    let m = make_maze(15, 0, dice(2))
+    let xs = [maze_example(g, m)]
+    let s = solve(g, maze_model(maze_hand_weights(), xs), maze_clues(m), maze_settings())
+    maze_solved(m, answer(s))
+}
+
+// ---------------------------------------------------------------------
+// 10. N-Queens
+
+```
+n x n cells, 1 for a queen. The paper's N-Queens rows use the
+offset-shared "ising" energy of experiments/nqueens_offset.py: one
+number J_d for each offset d between two cells, paid when both hold a
+queen, and one cost h for every queen: 2 n (n - 1) + 1 weights (113 at
+8 x 8, 181 at 10 x 10). Nothing says which offsets attack.
+
+The data follow GRAM's builder (dataset/build_nqueens_dataset.py of
+ahn-ml/gram-release): every valid board with all but 1, 2 or 3 of its
+queens removed, one row per (input, completion). At 8 x 8 that is
+8,464 rows, as GRAM's train and test splits hold together. GRAM splits
+by distinct input; this page splits distinct inputs by a fixed hash.
+```
+fn queens_offset_id(n: int, i: int, j: int) -> int {
+    let a = if i < j { i } else { j }
+    let b = if i < j { j } else { i }
+    let dr = b ~/ n - a ~/ n
+    let dc = b mod n - a mod n
+    dr * (2 * n - 1) + dc + n - 1
+}
+
+fn queens_graph(n: int) -> Graph {
+    let cells = n * n
+    let lists = for i in 0..cells collect for j in 0..cells if j != i collect (j, queens_offset_id(n, i, j), false)
+    let h = n * (2 * n - 1)
+    graph_of(cells, 2, BOTH_ON, lists, for _ in 0..cells collect h)
+}
+
+/// Every solution of n queens, as 0/1 boards (backtracking by row).
+fn queens_solutions(n: int) -> [[int]] {
+    let out = []
+    let cols = for _ in 0..n collect -1
+    let r = 0
+    cols[0] = -1
+    while r >= 0 {
+        let c = cols[r] + 1
+        let placed = false
+        while c < n && !placed {
+            let ok = true
+            for q in 0..r {
+                if cols[q] == c || (cols[q] - c).abs() == r - q {
+                    ok = false
+                    break
+                }
+            }
+            if ok { placed = true } else { c += 1 }
+        }
+        if placed {
+            cols[r] = c
+            if r == n - 1 {
+                let b = for _ in 0..(n * n) collect 0
+                for q in 0..n { b[q * n + cols[q]] = 1 }
+                out.push(b)
+            } else {
+                r += 1
+                cols[r] = -1
+            }
+        } else {
+            cols[r] = -1
+            r -= 1
+        }
+    }
+    out
+}
+
+check queens_solutions(8).len() == 92, queens_solutions(6).len() == 4
+
+/// A board is valid: n queens, no two on a row, a column or a diagonal.
+fn queens_valid(n: int, b: [int]) -> bool {
+    let qs = for i in 0..(n * n) if b[i] == 1 collect i
+    if qs.len() != n { return false }
+    for x in 0..n {
+        for y in (x + 1)..n {
+            let i = qs[x]
+            let j = qs[y]
+            let dr = (i ~/ n - j ~/ n).abs()
+            let dc = (i mod n - j mod n).abs()
+            if dr == 0 || dc == 0 || dr == dc { return false }
+        }
+    }
+    true
+}
+
+/// The puzzles: each solution with every subset of `keep` queens kept,
+/// for keep in 1 .. 3. Returns (inputs, labels), one row per completion.
+fn queens_rows(n: int, sols: [[int]]) -> ([[int]], [[int]]) {
+    let inputs = []
+    let labels = []
+    for y in sols {
+        let qs = for i in 0..(n * n) if y[i] == 1 collect i
+        for a in 0..n {
+            let one = for _ in 0..(n * n) collect 0
+            one[qs[a]] = 1
+            inputs.push(one)
+            labels.push(y)
+            for b in (a + 1)..n {
+                let two = for v in one collect v
+                two[qs[b]] = 1
+                inputs.push(two)
+                labels.push(y)
+                for c in (b + 1)..n {
+                    let three = for v in two collect v
+                    three[qs[c]] = 1
+                    inputs.push(three)
+                    labels.push(y)
+                }
+            }
+        }
+    }
+    (inputs, labels)
+}
+
+check queens_rows(8, queens_solutions(8)).0.len() == 8464
+
+/// A fixed split of the distinct inputs: an input is a test input when
+/// its hash falls in the last 15 of 100.
+fn queens_is_test(input: [int]) -> bool @scans {
+    let h = 7
+    for (i, v) in input.enumerate() { if v == 1 { h = (h * 31 + i + 1) mod 1000003 } }
+    h mod 100 >= 85
+}
+
+/// The training examples as sufficient statistics: one per solution,
+/// each cell weighted by the training rows that hold that solution with
+/// that cell free.
+fn queens_examples(g: Graph, n: int, inputs: [[int]], labels: [[int]], sols: [[int]]) -> [Example] {
+    let cells = n * n
+    // a solution is known by its queen cells; rows of one solution are
+    // consecutive in `queens_rows`, so match each row to its solution once
+    let cws = for _ in sols collect zeros(cells)
+    let any = for _ in sols collect false
+    let si = 0
+    for (r, inp) in inputs.enumerate() {
+        while labels[r] != sols[si] { si += 1 }
+        if !queens_is_test(inp) {
+            any[si] = true
+            for i in 0..cells { if inp[i] == 0 { cws[si][i] += 1.0 } }
+        }
+    }
+    let xs = []
+    for (k, y) in sols.enumerate() {
+        if any[k] { xs.push(Example { g, y, free = for v in cws[k] collect v > 0.0, weight = 1.0, cw = cws[k] }) }
+    }
+    xs
+}
+
+/// The per-offset preconditioning: each J_d's gradient sums over its
+/// pairs, so it is divided by its pair count over the mean count.
+fn queens_scale(g: Graph, n: int) -> [float] {
+    let nw = graph_weights(g)
+    let cnt = zeros(nw)
+    for k in 0..g.nbr.len() { cnt[g.tab[k]] += 1.0 }
+    let used = 0
+    let tot = 0.0
+    for v in cnt { if v > 0.0 { used += 1; tot += v } }
+    let mean = tot / used
+    let h = n * (2 * n - 1)
+    let out = for v in cnt collect if v > 0.0 { mean / v } else { 0.0 }
+    out[h] = 1.0
+    out
+}
+
+/// The paper's N-Queens recipe (recipes/nqueens-offset-n10.json, used
+/// at both sizes): pseudolikelihood, full-batch SGD, 4,000 updates, lr
+/// 30, momentum 0.5, cosine decay, per-offset preconditioning, no L1.
+fn queens_recipe(g: Graph, n: int) -> Recipe { Recipe { scale = queens_scale(g, n), ..recipe(4000, 30.0) } }
+
+/// The temperature unit of the N-Queens search: the mean size of the
+/// field difference |L[1] - L[0]| over the training cells.
+fn field_unit(w: [float], xs: [Example]) -> float {
+    let lf = zeros(2)
+    let tot = 0.0
+    let cnt = 0
+    for x in xs {
+        for i in 0..x.g.n {
+            fields_at(x.g, w, x.y, i, lf)
+            tot += (lf[1] - lf[0]).abs()
+            cnt += 1
+        }
+    }
+    tot / cnt
+}
+
+fn queens_model(w: [float], xs: [Example]) -> Model {
+    let m = prepare(w, xs)
+    Model { unit = field_unit(w, xs), delta = m.delta - 0.001, ..m }
+}
+
+/// The paper's N-Queens search: chains from the board that holds only
+/// the given queens, focus on cells whose state has the higher local
+/// energy, heat bath at T = 1 unit, the local stop, 20,000 moves.
+fn queens_settings(chains: int, seed: int) -> Settings {
+    Settings { hi = 1.0, lo = 1.0, theta = 0.0, focus = FOCUS_FLIP, stop = STOP_LOCAL, chains, cap = 20000, seed, start = 0, ..settings() }
+}
+
+fn queens_clues(input: [int]) -> [int] { for v in input collect if v == 1 { 1 } else { -1 } }
+
+// ---------------------------------------------------------------------
+// 11. Graph colouring
+
+```
+Colour each of n nodes with one of 3 colours so that no edge joins two
+nodes of one colour. The paper's arm "full" (cram/cram_graph_coloring.py):
+each node pair p has a 3 x 3 table that is an affine function of every
+adjacency token of the graph,
+    K_p(a) = W0_p + sum_t a_t D_(p, t),
+and each node a cost per colour B_i. No arm is told that adjacent nodes
+must differ: pair p is not even told that token p is its own edge.
+Weights: P x 9 + P x P x 9 + n x 3 (7,332 at n = 8, 18,660 at n = 10),
+most of them set to zero by the L1 step.
+
+The labels are colourings in canonical order (colours numbered by
+first use, node 0 first), one data row per canonical colouring, as
+GRAM's data hold them. GRAM's builder is not run here: the graphs come
+from a generator of random 3-colourable graphs at the article's sizes.
+```
+struct Colouring { n: int, edges: [int], sols: [[int]] }
+
+fn gc_pairs(n: int) -> int { (n * (n - 1)) ~/ 2 }
+
+/// Every proper colouring in canonical order (backtracking).
+fn canonical_colourings(n: int, edges: [int]) -> [[int]] @scans {
+    let out = []
+    let y = for _ in 0..n collect -1
+    let i = 0
+    y[0] = -1
+    while i >= 0 {
+        // the largest colour used before node i bounds node i's choice
+        let used = -1
+        for k in 0..i { if y[k] > used { used = y[k] } }
+        let top = if used + 1 < 2 { used + 1 } else { 2 }
+        let v = y[i] + 1
+        let placed = false
+        while v <= top && !placed {
+            let ok = true
+            for k in 0..i {
+                if y[k] == v && edges[pair_index(n, k, i)] == 1 {
+                    ok = false
+                    break
+                }
+            }
+            if ok { placed = true } else { v += 1 }
+        }
+        if placed {
+            y[i] = v
+            if i == n - 1 {
+                out.push(for c in y collect c)
+            } else {
+                i += 1
+                y[i] = -1
+            }
+        } else {
+            y[i] = -1
+            i -= 1
+        }
+    }
+    out
+}
+
+check canonical_colourings(3, [1, 1, 1]).len() == 1, canonical_colourings(3, [0, 0, 0]).len() == 5
+
+/// A random graph with edge probability p that has at least one proper
+/// 3-colouring.
+fn make_colouring(n: int, p: float, d: Dice) -> Colouring {
+    loop {
+        let edges = for _ in 0..gc_pairs(n) collect if roll(d) < p { 1 } else { 0 }
+        let sols = canonical_colourings(n, edges)
+        if !sols.is_empty() { return Colouring { n, edges, sols } }
+    }
+    Colouring { n, edges = [], sols = [] }
+}
+
+/// The edges whose two nodes share a colour.
+fn gc_conflicts(c: Colouring, y: [int]) -> int {
+    let k = 0
+    for i in 0..c.n {
+        for j in (i + 1)..c.n {
+            if c.edges[pair_index(c.n, i, j)] == 1 && y[i] == y[j] { k += 1 }
+        }
+    }
+    k
+}
+
+/// y in canonical colour order.
+fn canonical(y: [int]) -> [int] {
+    let map = [-1, -1, -1]
+    let next = 0
+    for v in y {
+        if map[v] < 0 {
+            map[v] = next
+            next += 1
+        }
+    }
+    for v in y collect map[v]
+}
+
+fn gc_param_count(n: int) -> int { gc_pairs(n) * 9 + gc_pairs(n) * gc_pairs(n) * 9 + n * 3 }
+
+/// The instance graph: complete, a table per pair at p * 9, node costs
+/// after the tables.
+fn gc_graph(n: int) -> Graph {
+    let lists = for i in 0..n collect for j in 0..n if j != i collect (j, (if i < j { pair_index(n, i, j) } else { pair_index(n, j, i) }) * 9, i > j)
+    graph_of(n, 3, FULL, lists, for i in 0..n collect gc_pairs(n) * 9 + i * 3)
+}
+
+/// The instance weights of one graph: K_p = W0_p + sum over edges t of D_(p, t).
+fn gc_instance(n: int, w: [float], edges: [int]) -> [float] @scans {
+    let np = gc_pairs(n)
+    let u = zeros(np * 9 + n * 3)
+    let on = for t in 0..np if edges[t] == 1 collect t
+    for p in 0..np {
+        for e in 0..9 {
+            let v = w[p * 9 + e]
+            for t in on { v += w[np * 9 + (p * np + t) * 9 + e] }
+            u[p * 9 + e] = v
+        }
+    }
+    let b0 = np * 9 + np * np * 9
+    for k in 0..(n * 3) { u[np * 9 + k] = w[b0 + k] }
+    u
+}
+
+/// The pseudolikelihood fit of the "full" arm: the gradient of each
+/// graph's instance weights, carried back to W0, D and B.
+fn gc_train(n: int, data: [Colouring], r: Recipe) -> Trained {
+    let g = gc_graph(n)
+    let np = gc_pairs(n)
+    let nw = gc_param_count(n)
+    let w = zeros(nw)
+    let buf = zeros(nw)
+    let grad = zeros(nw)
+    let gu = zeros(np * 9 + n * 3)
+    let losses = []
+    let rows = 0
+    for c in data { rows += c.sols.len() }
+    let pi = 3.141592653589793
+    for k in 0..r.updates {
+        for q in 0..nw { grad[q] = 0.0 }
+        let loss = 0.0
+        for c in data {
+            let u = gc_instance(n, w, c.edges)
+            let xs = for y in c.sols collect example(g, y, for _ in 0..n collect true)
+            let share = c.sols.len() / rows
+            loss += share * pl_loss_grad(u, xs, gu, r.beta)
+            let on = for t in 0..np if c.edges[t] == 1 collect t
+            for p in 0..np {
+                for e in 0..9 {
+                    let v = share * gu[p * 9 + e]
+                    grad[p * 9 + e] += v
+                    for t in on { grad[np * 9 + (p * np + t) * 9 + e] += v }
+                }
+            }
+            let b0 = np * 9 + np * np * 9
+            for q in 0..(n * 3) { grad[b0 + q] += share * gu[np * 9 + q] }
+        }
+        losses.push(loss)
+        let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * k / r.updates).cos()) } else { r.lr }
+        let thr = lr * r.lam
+        for q in 0..nw {
+            buf[q] = r.momentum * buf[q] + grad[q]
+            let v = w[q] - lr * buf[q]
+            if thr > 0.0 {
+                if v > thr { v -= thr } else if v < -thr { v += thr } else { v = 0.0 }
+            }
+            w[q] = v
+        }
+    }
+    Trained { w, losses, snaps = [], snap_at = [], tau = 0.0, ebar = 0.0 }
+}
+
+/// The paper's recipes (recipes/graph-coloring.json, arm full): n = 8,
+/// 1,024 updates, L1 1e-4; n = 10, 256 updates, L1 1e-3; both lr 10,
+/// momentum 0.5, cosine decay.
+fn gc_recipe(n: int) -> Recipe {
+    if n == 8 { Recipe { lam = 0.0001, ..recipe(1024, 10.0) } } else { Recipe { lam = 0.001, ..recipe(256, 10.0) } }
+}
+
+/// The highest energy of a training colouring under its own graph's
+/// instance weights, and the temperature unit, as one search model per
+/// graph.
+fn gc_model(n: int, w: [float], data: [Colouring], c: Colouring) -> Model @scans {
+    let g = gc_graph(n)
+    let tau = -1.0e300
+    for t in data {
+        let u = gc_instance(n, w, t.edges)
+        for y in t.sols {
+            let e = energy(g, u, y)
+            if e > tau { tau = e }
+        }
+    }
+    let u = gc_instance(n, w, c.edges)
+    let m = prepare(u, for y in c.sols collect example(g, y, for _ in 0..n collect true))
+    Model { tau = tau + 0.001, ..m }
+}
+
+/// The search of the paper's recipe: heat bath from random colourings,
+/// focus 0.45 units, the "terms" stop, 10,000 moves (temperature 2 at
+/// n = 8, 3 at n = 10).
+fn gc_settings(n: int, seed: int) -> Settings {
+    Settings { hi = if n == 8 { 2.0 } else { 3.0 }, lo = if n == 8 { 2.0 } else { 3.0 }, theta = 0.45, focus = FOCUS_OWN, stop = STOP_TERMS, chains = 1, cap = 10000, seed, ..settings() }
+}
+
+/// The term thresholds: for each pair position p, the highest value its
+/// table takes on a training colouring (over every training graph), then
+/// for each node, the highest input cost it pays.
+fn gc_terms(n: int, w: [float], data: [Colouring]) -> [float] {
+    let thr = gc_terms_empty(n)
+    gc_terms_add(n, w, data, 0, data.len(), thr)
+    thr
+}
+
+fn gc_terms_empty(n: int) -> [float] { for _ in 0..(gc_pairs(n) + n) collect -1.0e300 }
+
+/// `gc_terms` over graphs `from .. to`, raising the thresholds in `thr`
+/// (a page runs a slice a frame).
+fn gc_terms_add(n: int, w: [float], data: [Colouring], from: int, to: int, thr: [float]) {
+    let np = gc_pairs(n)
+    for gi in from..to.min(data.len()) {
+        let c = data[gi]
+        let u = gc_instance(n, w, c.edges)
+        for y in c.sols {
+            for i in 0..n {
+                thr[np + i] = thr[np + i].max(u[np * 9 + i * 3 + y[i]])
+                for j in (i + 1)..n {
+                    let p = pair_index(n, i, j)
+                    thr[p] = thr[p].max(u[p * 9 + y[i] * 3 + y[j]])
+                }
+            }
+        }
+    }
+}
+
+/// The search model of one test graph: its instance weights, the
+/// temperature unit, and the training term thresholds.
+fn gc_test_model(n: int, w: [float], thr: [float], c: Colouring) -> Model {
+    let u = gc_instance(n, w, c.edges)
+    let pos = 0.0
+    let npos = 0
+    for v in u { if v > 0.0 { pos += v; npos += 1 } }
+    Model { w = u, tau = 0.0, ebar = 0.0, unit = if npos > 0 { pos / npos } else { 1.0 }, delta = 0.0, thr }
+}
+
+// ---------------------------------------------------------------------
+// 12. Maze-Hard: a hidden layer
+
+```
+Maze-Hard (HRM's 30 x 30 mazes) has loops, and its label is the
+shortest path, ties broken by breadth-first search with neighbours in
+the order down, left, right, up. Which side of a loop to keep depends
+on the distance to G, and no local window holds it.
+
+The hidden layer (the article's equation for E_z): one neuron z_i per
+open cell, a mass m, a reward for neighbours that are both large, and a
+unit source at G:
+    E_z(z) = sum_i [ m/2 z_i^2 - 1/2 sum_(j in N(i)) z_i z_j ] - z_G.
+Its minimum solves m z_i = sum_j z_j + [i = G], so z falls off by about
+a factor m per step away from G. As in cram/maze_h3.py, the state is
+kept as psi = -log z, and the Jacobi update is a log-sum-exp:
+    psi_i <- log m - log( sum_j exp(-psi_j) + [i = G] ).
+Phase 1 relaxes psi until no neuron moves by more than 1e-9.
+
+Phase 2 relaxes the answer cells with the Maze-Unique energy plus a link
+between each pair of side neighbours whose strength is set by the
+settled hidden layer. Each open cell points at the open side neighbour
+nearest G (an attention over its neighbours and itself, softmax of
+-alpha (psi_j - psi_i)); a link i-j costs -kappa (a_ij + a_ji) when
+both cells are on, and every open cell pays b to be on. A path cell has
+two links, one to the cell it points at and one from the cell that
+points at it. The cell on a loop's far side has only one, so it turns
+off, and dead-end filling eats the rest of that side.
+
+Changes from the reference, stated. The reference model
+(cram_maze_hard_graph.GraphLatentEnergyMU, 29 weights) learns the
+latent's costs, a score table and alpha per offset, and trains through
+the adjoint of the relaxation. Here the mass, alpha, the self score,
+the tie bonus and the two link weights are set by hand
+(`hard_default`), on top of the 18 Maze-Unique weights. `hard_fit`,
+pseudolikelihood on kappa and b alone, does not work: at the labelled
+board the far side of every loop is already off, so the loss never
+sees the configuration the links exist to undo, and the fitted weights
+solve none of 100 test mazes. That is the limit of pseudolikelihood
+the article states (it shapes only the floor and rim of each well).
+```
+struct Hard { m: float, alpha: float, selfs: float, kappa: float, b: float }
+
+const TIE_BONUS = 3.0
+
+/// The hidden layer and links as this page sets them: a mass of 10^9
+/// makes z follow the shortest distance (a count of equally short paths
+/// shifts psi by its log, far below the log m that one step adds), and
+/// the link weights come from the energy argument above: a cell with two
+/// path neighbours costs about -2.9 under the 18 maze weights, so with
+/// kappa = 3 a cell with both links (-2.9 - 6 + b) must stay on and a
+/// loop's far cell with one link (-2.9 - 3 + b) must go off, which any
+/// b between 5.9 and 8.9 does; b = 7.4 is the middle.
+fn hard_default() -> Hard { Hard { m = 1.0e9, alpha = 1.0, selfs = -2.0, kappa = 3.0, b = 7.4 } }
+
+/// psi of a neuron no source has reached yet (z = 0).
+const PSI_CAP = 1.0e9
+
+/// One Jacobi sweep of the hidden layer. Returns how many neurons moved
+/// by more than `tol`.
+fn hidden_sweep(mz: Maze, h: Hard, psi: [float], tol: float) -> int @scans {
+    let side = mz.side
+    let lm = h.m.ln()
+    let moved = 0
+    let next = for v in psi collect v
+    for i in 0..(side * side) {
+        if mz.tok[i] == WALL { continue }
+        // log( sum_j exp(-psi_j) + [i = G] ), as a stable log-sum-exp
+        let top = if mz.tok[i] == GOAL { 0.0 } else { -PSI_CAP }
+        for j in sides(side, i) { if mz.tok[j] != WALL && -psi[j] > top { top = -psi[j] } }
+        let v = PSI_CAP
+        if top > -PSI_CAP {
+            let s = if mz.tok[i] == GOAL { (0.0 - top).exp() } else { 0.0 }
+            for j in sides(side, i) { if mz.tok[j] != WALL && psi[j] < PSI_CAP { s += (-psi[j] - top).exp() } }
+            v = (lm - top - s.ln()).min(PSI_CAP)
+        }
+        if (v - psi[i]).abs() > tol { moved += 1 }
+        next[i] = v
+    }
+    for i in 0..psi.len() { psi[i] = next[i] }
+    moved
+}
+
+/// Phase 1: settle the hidden layer from psi = 800 (z = 0) everywhere.
+/// Returns the settled psi and the count of unsettled neurons per sweep.
+fn settle(mz: Maze, h: Hard) -> ([float], [int]) {
+    let psi = for _ in mz.tok collect PSI_CAP
+    let trace = []
+    for _ in 0..4000 {
+        let k = hidden_sweep(mz, h, psi, 1.0e-9)
+        trace.push(k)
+        if k == 0 { break }
+    }
+    (psi, trace)
+}
+
+/// The attention of open cell i on side neighbour j (self included in
+/// the softmax).
+fn attend(mz: Maze, h: Hard, psi: [float], i: int, j: int) -> float {
+    let z = h.selfs.exp()
+    let num = 0.0
+    // `sides` lists down, left, right, up: the label's tie order. A bonus
+    // in that order settles a tie between two equally near neighbours the
+    // way breadth-first search settles it. It must make the choice crisp
+    // (a bonus of 0.05 left S split 0.51 / 0.49 between two equal routes)
+    // and stay below the gap one grid step makes in alpha * psi (about 30
+    // at alpha 6, m 150).
+    for (rank, k) in sides(mz.side, i).enumerate() {
+        if mz.tok[k] != WALL {
+            let e = (-h.alpha * (psi[k] - psi[i]) + TIE_BONUS * (3 - rank).to_float()).max(-60.0).min(60.0).exp()
+            z += e
+            if k == j { num = e }
+        }
+    }
+    num / z
+}
+
+/// The phase-2 instance: a graph with the 3 x 3 maze tables shared and a
+/// link table of its own for every side pair, and the weights for it.
+/// Link (i, j) has its table at 18 + 4 p; only the (on, on) entry is set.
+fn hard_instance(mz: Maze, h: Hard, psi: [float], w18: [float]) -> (Graph, [float], [float]) @scans {
+    let side = mz.side
+    let n = side * side
+    let lists = []
+    let links = []
+    let w = for v in w18 collect v
+    w[17] += h.b
+    for i in 0..n {
+        let r = i ~/ side
+        let c = i mod side
+        let l = []
+        for dr in -1..2 {
+            for dc in -1..2 {
+                let rr = r + dr
+                let cc = c + dc
+                if (dr != 0 || dc != 0) && rr >= 0 && rr < side && cc >= 0 && cc < side {
+                    let hh = half_index(dr, dc)
+                    if hh >= 0 { l.push((rr * side + cc, hh * 4, false)) } else { l.push((rr * side + cc, half_index(-dr, -dc) * 4, true)) }
+                }
+            }
+        }
+        lists.push(l)
+    }
+    // each open cell's attention over its side neighbours, computed once
+    let att = for _ in 0..(n * 4) collect 0.0
+    for i in 0..n {
+        if mz.tok[i] == WALL { continue }
+        let ss = sides(side, i)
+        let z = h.selfs.exp()
+        let es = zeros(4)
+        for (rank, k) in ss.enumerate() {
+            if mz.tok[k] != WALL {
+                es[rank] = (-h.alpha * (psi[k] - psi[i]) + TIE_BONUS * (3 - rank).to_float()).max(-60.0).min(60.0).exp()
+                z += es[rank]
+            }
+        }
+        for (rank, k) in ss.enumerate() {
+            let dir = if k == i + side { 0 } else if k == i - 1 { 1 } else if k == i + 1 { 2 } else { 3 }
+            att[i * 4 + dir] = es[rank] / z
+        }
+    }
+    let dir_of = |i: int, k: int| if k == i + side { 0 } else if k == i - 1 { 1 } else if k == i + 1 { 2 } else { 3 }
+    let strength = []
+    for i in 0..n {
+        if mz.tok[i] == WALL { continue }
+        for j in sides(side, i) {
+            if j > i && mz.tok[j] != WALL {
+                let a = att[i * 4 + dir_of(i, j)] + att[j * 4 + dir_of(j, i)]
+                let base = w.len()
+                for _ in 0..4 { w.push(0.0) }
+                w[base + 3] = -h.kappa * a
+                strength.push(a)
+                links.push(base)
+                lists[i].push((j, base, false))
+                lists[j].push((i, base, true))
+            }
+        }
+    }
+    (graph_of(n, 2, FULL, lists, for _ in 0..n collect 16), w, strength)
+}
+
+/// Fit kappa and b by pseudolikelihood on settled Maze-Hard training
+/// mazes, with the 18 Maze-Unique weights held fixed: a 2-weight logistic
+/// fit, by plain gradient descent.
+fn hard_fit(mazes: [Maze], h: Hard, w18: [float], steps: int, lr: float) -> Hard {
+    let kappa = 1.0
+    let b = 0.0
+    let lf = zeros(2)
+    let cases = []
+    // each case: (base field difference with kappa = 0 and b = 0, link sum, label)
+    for mz in mazes {
+        let (psi, _) = settle(mz, h)
+        let (g, w, _) = hard_instance(mz, Hard { kappa = 1.0, b = 0.0, ..h }, psi, w18)
+        let (g0, w0, _) = hard_instance(mz, Hard { kappa = 0.0, b = 0.0, ..h }, psi, w18)
+        for i in 0..(mz.side * mz.side) {
+            if mz.tok[i] != OPEN { continue }
+            fields_at(g0, w0, mz.path, i, lf)
+            let base = lf[1] - lf[0]
+            fields_at(g, w, mz.path, i, lf)
+            let link = base - (lf[1] - lf[0])
+            cases.push((base, link, mz.path[i]))
+        }
+    }
+    for _ in 0..steps {
+        let gk = 0.0
+        let gb = 0.0
+        for cs in cases {
+            // energy gap on - off; p(on) = sigmoid(-gap)
+            let gap = cs.0 - kappa * cs.1 + b
+            let pon = 1.0 / (1.0 + gap.min(60.0).max(-60.0).exp())
+            let err = pon - cs.2.to_float()
+            // dloss/dgap = -(pon - y) ... loss = -log p(y)
+            gk += err * cs.1
+            gb -= err
+        }
+        kappa -= lr * gk / cases.len()
+        b -= lr * gb / cases.len()
+    }
+    Hard { kappa, b, ..h }
+}
+
+/// Phase 2 search: T = 0 focused descent from every open cell on, as on
+/// Maze-Unique.
+fn hard_solve(mz: Maze, h: Hard, w18: [float]) -> (Search, [int], [float]) {
+    let (psi, trace) = settle(mz, h)
+    let (g, w, _) = hard_instance(mz, h, psi, w18)
+    let m = Model { w, tau = 0.0, ebar = 0.0, unit = 1.0, delta = 0.0 }
+    (solve(g, m, maze_clues(mz), maze_settings()), trace, psi)
+}
+
+// ---------------------------------------------------------------------
+// 13. Training data at the article's size
+
+```
+Sudoku-Extreme's training split holds 1,000 puzzles. The page builds
+1,000 solved boards with `sudoku_solution` and blanks `blanks` random
+cells of each for the loss, which stands in for the puzzles' own blanks
+(Sudoku-Extreme puzzles keep about 17 to 26 clues). Test puzzles keep
+the one-solution property: `sudoku_puzzle` blanks cells only while the
+solution stays unique.
+```
+fn random_blanks(d: Dice, n: int, blanks: int) -> [int] {
+    let order = shuffled(d, n)
+    let clues = for _ in 0..n collect 0
+    for k in 0..blanks { clues[order[k]] = -1 }
+    clues
+}
+
+/// `count` solved boards and their training masks (clues 1, blanks -1).
+fn sudoku_training(count: int, seed: int) -> ([[int]], [[int]]) {
+    let d = dice(seed)
+    let sols = []
+    let masks = []
+    for _ in 0..count {
+        let y = sudoku_solution(9, d)
+        sols.push(y)
+        let blanks = 55 + pick(d, 10)
+        let m = random_blanks(d, 81, blanks)
+        masks.push(for (i, v) in m.enumerate() collect if v < 0 { -1 } else { y[i] })
+    }
+    (sols, masks)
+}
+
+// ---------------------------------------------------------------------
+// 14. The dense fit: the same pseudolikelihood with matrix products
+
+```
+The all-pairs model (Sudoku's general energy) is dense: every cell is
+coupled to every other cell. The reference code computes its local
+energies and its gradient as two einsums (experiments/sudoku.py
+`digit_energies`, then autograd). With one-hot boards Y (boards x
+n C), the local energies are one matrix product,
+    L = Y S + B,    S[(i, a), (j, b)] = the cost of a at i with b at j,
+and the gradient of the pair costs is another,
+    G = D^T Y,   D = (Y - softmax(-L)) x free / (free cells),
+symmetrised, since S[(i, a), (j, b)] and S[(j, b), (i, a)] are one
+weight. `dense_fit` runs exactly the recipe of `train` (same relabeling
+draws, momentum, cosine rate and L1 step) on `std::tensor`, so a page
+can fit the 263,169 weights at the article's size. The check below
+holds it to `train` on a 4 x 4 Sudoku.
+```
+
+/// One-hot rows: board b's row has 1.0 at i * c + y_i.
+fn onehot_rows(ys: [[int]], c: int) -> [[float]] {
+    for y in ys collect {
+        let row = zeros(y.len() * c)
+        for (i, v) in y.enumerate() { row[i * c + v] = 1.0 }
+        row
+    }
+}
+
+/// The dense weights back in the layout of `sudoku_graph_n(side)`.
+fn dense_to_w(side: int, s: [[float]], b: [float]) -> [float] {
+    let n = side * side
+    let c = side
+    let np = (n * (n - 1)) ~/ 2
+    let w = zeros(np * c * c + n * c)
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let base = pair_index(n, i, j) * c * c
+            for a in 0..c {
+                let row = s[i * c + a]
+                for bb in 0..c { w[base + a * c + bb] = row[j * c + bb] }
+            }
+        }
+    }
+    for k in 0..(n * c) { w[np * c * c + k] = b[k] }
+    w
+}
+
+fn dense_fit(side: int, sols: [[int]], masks: [[int]], r: Recipe, snap_at: [int]) -> Trained @scans {
+    let n = side * side
+    let c = side
+    let nc = n * c
+    let nb = sols.len()
+    let own = std::tensor::eye(n)!.reshape([n, 1, n, 1])!.expand([n, c, n, c])!.reshape([nc, nc])!
+    let block = std::tensor::ones([nc, nc])! - own
+    let free = for m in masks collect for v in m collect if v < 0 { 1.0 } else { 0.0 }
+    let total = 0.0
+    for f in free { total += f.sum() }
+    let fm = std::tensor::tensor(free)!.reshape([nb, n, 1])!.expand([nb, n, c])!
+    let s = std::tensor::zeros([nc, nc])!
+    let bv = std::tensor::zeros([1, nc])!
+    let bs = std::tensor::zeros([nc, nc])!
+    let bb = std::tensor::zeros([1, nc])!
+    let d = dice(r.seed + 1)
+    let losses = []
+    let snaps = []
+    let pi = 3.141592653589793
+    for k in 0..r.updates {
+        if snap_at.contains(k) { snaps.push(dense_to_w(side, s.to_list(), bv.to_list()[0])) }
+        let ys = if r.relabel { for y in sols collect { let p = shuffled(d, c); for v in y collect p[v] } } else { sols }
+        let yt = std::tensor::tensor(onehot_rows(ys, c))!
+        let y3 = yt.reshape([nb, n, c])!
+        let l3 = (yt.matmul(s)! + bv).reshape([nb, n, c])!
+        let lp = l3.neg()!.log_softmax(2)!
+        losses.push(-(lp * y3 * fm).sum()!.item()! / total)
+        let dd = ((y3 - lp.exp()!) * fm / total).reshape([nb, nc])!
+        let g = dd.t()!.matmul(yt)!
+        let gs = (g + g.t()!) * block
+        let gb = dd.sum_dim(0)!
+        let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * k / r.updates).cos()) } else { r.lr }
+        bs = bs * r.momentum + gs
+        bb = bb * r.momentum + gb
+        s = s - bs * lr
+        bv = bv - bb * lr
+        let thr = lr * r.lam
+        if thr > 0.0 {
+            s = s.sign()! * (s.abs()! - thr).relu()!
+            bv = bv.sign()! * (bv.abs()! - thr).relu()!
+        }
+    }
+    let w = dense_to_w(side, s.to_list(), bv.to_list()[0])
+    if snap_at.contains(r.updates) { snaps.push(w) }
+    // tau and ebar of `prepare`, on the true labels, as matrix products
+    let y0 = std::tensor::tensor(onehot_rows(sols, c))!
+    let l0 = y0.matmul(s)!
+    let pair = (l0 * y0).sum_dim(1)!.to_list()
+    let inp = (y0 * bv).sum_dim(1)!.to_list()
+    let tau = -1.0e300
+    let own = 0.0
+    for b in 0..nb {
+        let e = 0.5 * pair[b][0] + inp[b][0]
+        if e > tau { tau = e }
+        own += pair[b][0] + inp[b][0]
+    }
+    Trained { w, losses, snaps, snap_at, tau = tau + 0.001, ebar = own / (nb * n).to_float() }
+}
+
+/// `prepare` for the dense model: tau and ebar from `dense_fit`, the
+/// unit (the mean positive weight) from the weights.
+fn dense_model(t: Trained) -> Model {
+    let pos = 0.0
+    let npos = 0
+    for v in t.w { if v > 0.0 { pos += v; npos += 1 } }
+    Model { w = t.w, tau = t.tau, ebar = t.ebar, unit = if npos > 0 { pos / npos } else { 1.0 }, delta = 0.0 }
+}
+
+/// The dense fit and the loop fit agree, weight for weight, on a 4 x 4
+/// Sudoku (the dense one works in 32-bit floats).
+fn dense_gap() -> float {
+    let g = sudoku_graph_n(4)
+    let (sols, puz) = sudoku4_data(12, 6)
+    let r = Recipe { updates = 6, ..sudoku4_recipe() }
+    let a = train(graph_weights(g), sudoku_examples(g, sols, puz), r, [])
+    let b = dense_fit(4, sols, puz, r, [])
+    let worst = 0.0
+    for k in 0..a.w.len() {
+        let gap = (a.w[k] - b.w[k]).abs()
+        if gap > worst { worst = gap }
+    }
+    worst
+}
+
+check dense_gap() < 1.0e-4
+
+```
+After the fit most pair tables are all zero (7,893 of the 263,169
+Sudoku weights stay nonzero). The reference search
+(cram_sudoku_general.GeneralSearch) keeps, for each cell, only the
+cells it is coupled to; `prune` does the same, so a move updates about
+30 neighbours instead of 80. The energy is unchanged.
+```
+fn prune(g: Graph, w: [float]) -> Graph {
+    let tsize = if g.kind == FULL { g.c * g.c } else { 1 }
+    let lists = []
+    for i in 0..g.n {
+        let l = []
+        let k = g.start[i]
+        while k < g.start[i + 1] {
+            let t = g.tab[k]
+            let any = false
+            for e in 0..tsize { if w[t + e] != 0.0 { any = true } }
+            if any { l.push((g.nbr[k], t, g.tr[k])) }
+            k += 1
+        }
+        lists.push(l)
+    }
+    graph_of(g.n, g.c, g.kind, lists, g.bias)
+}
+
+/// The largest number of cells one cell is coupled to.
+fn degree(g: Graph) -> int {
+    let d = 0
+    for i in 0..g.n { if g.start[i + 1] - g.start[i] > d { d = g.start[i + 1] - g.start[i] } }
+    d
+}
+
+check {
+    let g = sudoku_graph_n(4)
+    let m = sudoku4_model()
+    let p = prune(g, m.w)
+    let y = sudoku_solution(4, dice(12))
+    (energy(g, m.w, y) - energy(p, m.w, y)).abs() < 1.0e-9 && degree(p) <= degree(g)
+}
+
+```
+The N-Queens fit as matrix products. With the "ising" energy the local
+energy gap of cell i is linear in the weights:
+    L_i(queen) - L_i(empty) = h + sum_j A[i, j] Q[j],   A[i, j] = J_(offset(i, j)),
+so pseudolikelihood is a weighted logistic regression, and one update
+is Z = Q A^T for every distinct solution at once, then the gradient
+G^T Q carried back to the offsets. `queens_fit` runs the recipe of
+`train` (momentum, cosine rate, per-offset scale) this way; the check
+holds it to `train`.
+```
+fn queens_fit(n: int, xs: [Example], r: Recipe) -> Trained {
+    let cells = n * n
+    let h = n * (2 * n - 1)
+    let nw = h + 1
+    // O: one row per ordered cell pair (i, j), 1 at the pair's offset
+    let orows = []
+    for i in 0..cells {
+        for j in 0..cells {
+            let row = zeros(nw)
+            if i != j { row[queens_offset_id(n, i, j)] = 1.0 }
+            orows.push(row)
+        }
+    }
+    let o = std::tensor::tensor(orows)!
+    let q = std::tensor::tensor(for x in xs collect for v in x.y collect v.to_float())!
+    let total = 0.0
+    for x in xs { total += x.cw.sum() }
+    let cw = std::tensor::tensor(for x in xs collect for v in x.cw collect v / total)!
+    let scale = std::tensor::tensor([r.scale])!
+    let j = std::tensor::zeros([1, nw])!
+    let buf = std::tensor::zeros([1, nw])!
+    let losses = []
+    let pi = 3.141592653589793
+    for k in 0..r.updates {
+        let a = o.matmul(j.t()!)!.reshape([cells, cells])!
+        let hv = j.slice(1, h, h + 1)!
+        let gap = q.matmul(a.t()!)! + hv
+        let p1 = gap.neg()!.sigmoid()!
+        // loss = softplus(gap) at a queen, softplus(-gap) at an empty cell
+        let sgn = q * 2.0 - 1.0
+        let lossk = ((gap * sgn).neg()!.sigmoid()!.log()!.neg()! * cw).sum()!.item()!
+        losses.push(lossk)
+        let g = (q - p1) * cw
+        let da = g.t()!.matmul(q)!.reshape([1, cells * cells])!
+        let dj = da.matmul(o)!
+        let dh = g.sum()!.reshape([1, 1])!
+        let grad = dj.slice(1, 0, h)!
+        let gfull = std::tensor::cat([grad, dh], 1)! * scale
+        let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * k / r.updates).cos()) } else { r.lr }
+        buf = buf * r.momentum + gfull
+        j = j - buf * lr
+    }
+    let w = j.to_list()[0]
+    Trained { w, losses, snaps = [], snap_at = [], tau = 0.0, ebar = 0.0 }
+}
+
+/// The matrix fit and the loop fit agree on 6 x 6 boards.
+fn queens_gap() -> float {
+    let n = 6
+    let g = queens_graph(n)
+    let sols = queens_solutions(n)
+    let (inp, lab) = queens_rows(n, sols)
+    let xs = queens_examples(g, n, inp, lab, sols)
+    let r = Recipe { updates = 20, ..queens_recipe(g, n) }
+    let a = train(graph_weights(g), xs, r, [])
+    let b = queens_fit(n, xs, r)
+    let worst = 0.0
+    for k in 0..a.w.len() {
+        let gap = (a.w[k] - b.w[k]).abs()
+        if gap > worst { worst = gap }
+    }
+    worst
+}
+
+check queens_gap() < 1.0e-3
+
+// ---------------------------------------------------------------------
+// 15. Fits in slices, for a game frame
+
+```
+A game frame may run a million operations. The theatre on the article
+page fits each model at the article's size, so each fit is a stepper:
+`*_begin` sets it up, each `*_step` does a bounded slice of work and
+says how far along the fit is (0 to 1), and the result is read when it
+reaches 1. Run to the end, a stepper gives the same weights as the
+one-call fit.
+```
+
+/// The loop fit, a slice of examples at a time.
+struct LoopFit { nw: int, xs: [Example], r: Recipe, w: [float], buf: [float], grad: [float], d: Dice, k: int, batch: [Example], total: float, at: int, loss: float, losses: [float], wsums: [float] }
+
+fn loop_begin(nw: int, xs: [Example], r: Recipe) -> LoopFit {
+    loop_begin_w(nw, xs, r, [])
+}
+
+/// `loop_begin` with each example's total cell weight given (a page
+/// counts it while it builds the example, a slice a frame); empty means
+/// count it at each update.
+fn loop_begin_w(nw: int, xs: [Example], r: Recipe, wsums: [float]) -> LoopFit {
+    LoopFit { nw, xs, r, w = zeros(nw), buf = zeros(nw), grad = zeros(nw), d = dice(r.seed + 1), k = 0, batch = [], total = 0.0, at = 0, loss = 0.0, losses = [], wsums }
+}
+
+/// Work through `slice` examples. Returns the fraction of updates done.
+fn loop_step(f: LoopFit, slice: int) -> float @scans {
+    let r = f.r
+    if f.k >= r.updates { return 1.0 }
+    if f.at == 0 {
+        // a new update: draw its batch as `train` does
+        let idx = if r.batch > 0 && r.batch < f.xs.len() { for _ in 0..r.batch collect pick(f.d, f.xs.len()) } else { for i in 0..f.xs.len() collect i }
+        let batch = for i in idx collect f.xs[i]
+        f.batch = if r.relabel { for x in batch collect relabeled(x, f.d) } else { batch }
+        f.total = 0.0
+        if f.wsums.len() == f.xs.len() {
+            for i in idx { f.total += f.wsums[i] }
+        } else {
+            for x in f.batch { for i in 0..x.g.n { f.total += cell_weight(x, i) } }
+        }
+        for q in 0..f.nw { f.grad[q] = 0.0 }
+        f.loss = 0.0
+    }
+    let hi = (f.at + slice).min(f.batch.len())
+    f.loss += pl_accumulate(f.w, for i in f.at..hi collect f.batch[i], f.grad, r.beta, f.total)
+    f.at = hi
+    if f.at >= f.batch.len() {
+        f.losses.push(f.loss)
+        let pi = 3.141592653589793
+        let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * f.k / r.updates).cos()) } else { r.lr }
+        let thr = lr * r.lam
+        let scaled = r.scale.len() == f.nw
+        for q in 0..f.nw {
+            let gq = if scaled { f.grad[q] * r.scale[q] } else { f.grad[q] }
+            f.buf[q] = r.momentum * f.buf[q] + gq
+            let v = f.w[q] - lr * f.buf[q]
+            if thr > 0.0 {
+                if v > thr { v -= thr } else if v < -thr { v += thr } else { v = 0.0 }
+            }
+            f.w[q] = v
+        }
+        f.k += 1
+        f.at = 0
+    }
+    (f.k.to_float() + f.at / f.batch.len().max(1).to_float()) / r.updates
+}
+
+check {
+    let g = sudoku_graph_n(4)
+    let (sols, puz) = sudoku4_data(8, 21)
+    let xs = sudoku_examples(g, sols, puz)
+    let r = Recipe { updates = 3, ..sudoku4_recipe() }
+    let a = train(graph_weights(g), xs, r, [])
+    let f = loop_begin(graph_weights(g), xs, r)
+    while loop_step(f, 3) < 1.0 {}
+    let same = true
+    for k in 0..a.w.len() { if (a.w[k] - f.w[k]).abs() > 1.0e-12 { same = false } }
+    same
+}
+
+/// The dense fit, one update a step. Relabeling is a batched product
+/// with one permutation matrix per board, so a step builds 81 numbers a
+/// board, not the board's whole one-hot row.
+struct DenseFit {
+    side: int, nb: int, r: Recipe, y3: Tensor, fm: Tensor, block: Tensor, total: float,
+    s: Tensor, bv: Tensor, bs: Tensor, bb: Tensor, d: Dice, k: int, losses: [float], sols: [[int]],
+}
+
+fn dense_begin(side: int, sols: [[int]], masks: [[int]], r: Recipe) -> DenseFit {
+    dense_begin_rows(side, sols, onehot_rows(sols, side), masks, r)
+}
+
+/// `dense_begin` with the one-hot rows already built (a page builds
+/// them a slice a frame).
+fn dense_begin_rows(side: int, sols: [[int]], rows: [[float]], masks: [[int]], r: Recipe) -> DenseFit {
+    dense_begin_free(side, sols, rows, for m in masks collect for v in m collect if v < 0 { 1.0 } else { 0.0 }, r)
+}
+
+/// `dense_begin_rows` with the free-cell rows built too (1.0 at a blank).
+fn dense_begin_free(side: int, sols: [[int]], rows: [[float]], free: [[float]], r: Recipe) -> DenseFit {
+    let total = 0.0
+    for f in free { total += f.sum() }
+    dense_begin_parts(side, sols, [std::tensor::tensor(rows)!], [std::tensor::tensor(free)!], total, r)
+}
+
+/// `dense_begin_free` with the one-hot rows and the free-cell rows given
+/// as tensors of a few hundred boards each, joined here, and the count
+/// of free cells (a page converts a slice a frame).
+fn dense_begin_parts(side: int, sols: [[int]], parts: [Tensor], fparts: [Tensor], total: float, r: Recipe) -> DenseFit {
+    let n = side * side
+    let c = side
+    let nc = n * c
+    let nb = sols.len()
+    let own = std::tensor::eye(n)!.reshape([n, 1, n, 1])!.expand([n, c, n, c])!.reshape([nc, nc])!
+    let freet = if fparts.len() == 1 { fparts[0] } else { std::tensor::cat(fparts, 0)! }
+    DenseFit {
+        side, nb, r,
+        y3 = (if parts.len() == 1 { parts[0] } else { std::tensor::cat(parts, 0)! }).reshape([nb, n, c])!,
+        fm = freet.reshape([nb, n, 1])!.expand([nb, n, c])!,
+        block = std::tensor::ones([nc, nc])! - own,
+        total,
+        s = std::tensor::zeros([nc, nc])!, bv = std::tensor::zeros([1, nc])!,
+        bs = std::tensor::zeros([nc, nc])!, bb = std::tensor::zeros([1, nc])!,
+        d = dice(r.seed + 1), k = 0, losses = [], sols,
+    }
+}
+
+fn dense_step(f: DenseFit) -> float @scans {
+    let r = f.r
+    if f.k >= r.updates { return 1.0 }
+    let n = f.side * f.side
+    let c = f.side
+    let nc = n * c
+    let yt = if r.relabel {
+        let perms = for _ in 0..f.nb collect {
+            let p = shuffled(f.d, c)
+            let m = zeros(c * c)
+            for v in 0..c { m[v * c + p[v]] = 1.0 }
+            m
+        }
+        f.y3.matmul(std::tensor::tensor(perms)!.reshape([f.nb, c, c])!)!.reshape([f.nb, nc])!
+    } else {
+        f.y3.reshape([f.nb, nc])!
+    }
+    let y3 = yt.reshape([f.nb, n, c])!
+    let l3 = (yt.matmul(f.s)! + f.bv).reshape([f.nb, n, c])!
+    let lp = l3.neg()!.log_softmax(2)!
+    f.losses.push(-(lp * y3 * f.fm).sum()!.item()! / f.total)
+    let dd = ((y3 - lp.exp()!) * f.fm / f.total).reshape([f.nb, nc])!
+    let g = dd.t()!.matmul(yt)!
+    let gs = (g + g.t()!) * f.block
+    let gb = dd.sum_dim(0)!
+    let pi = 3.141592653589793
+    let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * f.k / r.updates).cos()) } else { r.lr }
+    f.bs = f.bs * r.momentum + gs
+    f.bb = f.bb * r.momentum + gb
+    f.s = f.s - f.bs * lr
+    f.bv = f.bv - f.bb * lr
+    let thr = lr * r.lam
+    if thr > 0.0 {
+        f.s = f.s.sign()! * (f.s.abs()! - thr).relu()!
+        f.bv = f.bv.sign()! * (f.bv.abs()! - thr).relu()!
+    }
+    f.k += 1
+    f.k / r.updates
+}
+
+/// The fitted weights, and tau and ebar on the true labels.
+fn dense_end(f: DenseFit) -> Trained {
+    let n = f.side * f.side
+    let w = dense_to_w(f.side, f.s.to_list(), f.bv.to_list()[0])
+    let y0 = f.y3.reshape([f.nb, n * f.side])!
+    let pair = (y0.matmul(f.s)! * y0).sum_dim(1)!.to_list()
+    let inp = (y0 * f.bv).sum_dim(1)!.to_list()
+    let tau = -1.0e300
+    let own = 0.0
+    for b in 0..f.nb {
+        let e = 0.5 * pair[b][0] + inp[b][0]
+        if e > tau { tau = e }
+        own += pair[b][0] + inp[b][0]
+    }
+    Trained { w, losses = f.losses, snaps = [], snap_at = [], tau = tau + 0.001, ebar = own / (f.nb * n).to_float() }
+}
+
+check {
+    let (sols, puz) = sudoku4_data(10, 31)
+    let r = Recipe { updates = 4, ..sudoku4_recipe() }
+    let a = dense_fit(4, sols, puz, r, [])
+    let f = dense_begin(4, sols, puz, r)
+    while dense_step(f) < 1.0 {}
+    let b = dense_end(f)
+    let worst = 0.0
+    for k in 0..a.w.len() { if (a.w[k] - b.w[k]).abs() > worst { worst = (a.w[k] - b.w[k]).abs() } }
+    worst < 1.0e-5 && (a.tau - b.tau).abs() < 1.0e-4
+}
+
+```
+Training boards for a page: a few boards from the backtracking
+generator, each turned into many by the symmetries of Sudoku (bands,
+rows within a band, stacks, columns within a stack, transposition and
+digit relabeling; the `augment_sudoku` group of cram/cram_sudoku.py).
+Every variant is a valid solution. A page builds 1,000 boards this way
+in a few hundred thousand operations; the backtracking generator alone
+costs about 300,000 a board.
+```
+fn sudoku_variant(base: [int], d: Dice) -> [int] @scans {
+    let bands = shuffled(d, 3)
+    let stacks = shuffled(d, 3)
+    let rows = for b in 0..3 collect for r in shuffled(d, 3) collect 3 * bands[b] + r
+    let cols = for b in 0..3 collect for r in shuffled(d, 3) collect 3 * stacks[b] + r
+    let flip = roll(d) < 0.5
+    let digits = shuffled(d, 9)
+    let out = for _ in 0..81 collect 0
+    for r in 0..9 {
+        for c in 0..9 {
+            let sr = rows[r ~/ 3][r mod 3]
+            let sc = cols[c ~/ 3][c mod 3]
+            let v = if flip { base[sc * 9 + sr] } else { base[sr * 9 + sc] }
+            out[r * 9 + c] = digits[v]
+        }
+    }
+    out
+}
+
+check sudoku_valid(9, sudoku_variant(sudoku_solution(9, dice(41)), dice(42)))
+
+/// `count` boards from `bases` backtracked boards and their symmetries,
+/// each with 55 to 64 random blanks for the loss.
+fn sudoku_boards(count: int, bases: int, seed: int) -> ([[int]], [[int]]) {
+    let d = dice(seed)
+    let roots = for _ in 0..bases collect sudoku_solution(9, d)
+    let sols = []
+    let masks = []
+    for k in 0..count {
+        let y = sudoku_variant(roots[k mod bases], d)
+        sols.push(y)
+        let m = random_blanks(d, 81, 55 + pick(d, 10))
+        masks.push(for (i, v) in m.enumerate() collect if v < 0 { -1 } else { y[i] })
+    }
+    (sols, masks)
+}
+
+/// The N-Queens matrix fit, `per` updates a step.
+struct QueensFit { n: int, r: Recipe, o: Tensor, q: Tensor, cw: Tensor, scale: Tensor, j: Tensor, buf: Tensor, k: int, losses: [float] }
+
+fn queens_begin(n: int, xs: [Example], r: Recipe) -> QueensFit {
+    let nw = n * (2 * n - 1) + 1
+    let total = 0.0
+    for x in xs { total += x.cw.sum() }
+    QueensFit {
+        n, r,
+        o = queens_offsets(n),
+        q = std::tensor::tensor(for x in xs collect for v in x.y collect v.to_float())!,
+        cw = std::tensor::tensor(for x in xs collect for v in x.cw collect v / total)!,
+        scale = std::tensor::tensor([r.scale])!,
+        j = std::tensor::zeros([1, nw])!, buf = std::tensor::zeros([1, nw])!, k = 0, losses = [],
+    }
+}
+
+fn queens_step(f: QueensFit, per: int) -> float {
+    let r = f.r
+    let cells = f.n * f.n
+    let h = f.n * (2 * f.n - 1)
+    let pi = 3.141592653589793
+    for _ in 0..per {
+        if f.k >= r.updates { return 1.0 }
+        let a = f.o.matmul(f.j.t()!)!.reshape([cells, cells])!
+        let gap = f.q.matmul(a.t()!)! + f.j.slice(1, h, h + 1)!
+        let p1 = gap.neg()!.sigmoid()!
+        let g = (f.q - p1) * f.cw
+        let dj = g.t()!.matmul(f.q)!.reshape([1, cells * cells])!.matmul(f.o)!.slice(1, 0, h)!
+        let gfull = std::tensor::cat([dj, g.sum()!.reshape([1, 1])!], 1)! * f.scale
+        let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * f.k / r.updates).cos()) } else { r.lr }
+        f.buf = f.buf * r.momentum + gfull
+        f.j = f.j - f.buf * lr
+        f.k += 1
+    }
+    f.k / r.updates
+}
+
+fn queens_end(f: QueensFit) -> [float] { f.j.to_list()[0] }
+
+/// The search model straight from a dense fit: only the coupled pairs
+/// (any nonzero entry) become tables, as `prune` would leave them, so
+/// the 263,169-weight list is never built.
+fn dense_graph(f: DenseFit) -> (Graph, Model) {
+    let (coords, vals) = dense_entries(f)
+    dense_graph_from(f, coords, vals)
+}
+
+/// The nonzero entries of a dense fit's pair matrix: their (row, column)
+/// and their values. Only these are read, not the whole matrix.
+fn dense_entries(f: DenseFit) -> ([[int]], [float]) {
+    let nc = f.side * f.side * f.side
+    let coords = f.s.nonzero()!
+    let vals: [float] = f.s.reshape([nc * nc])!.select(0, for rc in coords collect rc[0] * nc + rc[1])!.to_list()
+    (coords, vals)
+}
+
+/// `dense_graph` from the entries `dense_entries` read (a page reads them
+/// one frame and builds the tables a slice a frame, `dense_read_*`).
+fn dense_graph_from(f: DenseFit, coords: [[int]], vals: [float]) -> (Graph, Model) {
+    let r = dense_read_begin(f, coords, vals)
+    while !dense_read_step(r, coords.len()) {}
+    dense_read_end(f, r)
+}
+
+struct DenseRead { coords: [[int]], vals: [float], at: int, tab_of: {int: int}, w: [float], lists: [[(int, int, bool)]] }
+
+fn dense_read_begin(f: DenseFit, coords: [[int]], vals: [float]) -> DenseRead {
+    let n = f.side * f.side
+    DenseRead { coords, vals, at = 0, tab_of = {:}, w = [], lists = for _ in 0..n collect [] }
+}
+
+/// Place `k` more entries into their pair tables. Returns true at the end.
+fn dense_read_step(r: DenseRead, k: int) -> bool @scans {
+    let c = r.lists.len()
+    let side = (c.to_float().sqrt() + 0.5).to_int()
+    let n = c
+    let hi = (r.at + k).min(r.coords.len())
+    for ci in r.at..hi {
+        let rc = r.coords[ci]
+        let row = rc[0]
+        let q = rc[1]
+        let i = row ~/ side
+        let j = q ~/ side
+        if i < j {
+            let key = i * n + j
+            if r.tab_of[key] == null {
+                let t = r.w.len()
+                for _ in 0..(side * side) { r.w.push(0.0) }
+                r.tab_of[key] = t
+                r.lists[i].push((j, t, false))
+                r.lists[j].push((i, t, true))
+            }
+            r.w[r.tab_of[key]! + (row mod side) * side + (q mod side)] = r.vals[ci]
+        }
+    }
+    r.at = hi
+    r.at >= r.coords.len()
+}
+
+fn dense_read_end(f: DenseFit, r: DenseRead) -> (Graph, Model) {
+    let n = f.side * f.side
+    let c = f.side
+    let w = r.w
+    let b0 = w.len()
+    let bl: [float] = f.bv.to_list()[0]
+    for k in 0..(n * c) { w.push(bl[k]) }
+    let g = graph_of(n, c, FULL, r.lists, for i in 0..n collect b0 + i * c)
+    let t = dense_end_stats(f)
+    let pos = 0.0
+    let npos = 0
+    for v in w { if v > 0.0 { pos += v; npos += 1 } }
+    (g, Model { w, tau = t.0, ebar = t.1, unit = if npos > 0 { pos / npos } else { 1.0 }, delta = 0.0 })
+}
+
+/// (tau, ebar) of a dense fit on its true labels.
+fn dense_end_stats(f: DenseFit) -> (float, float) {
+    let n = f.side * f.side
+    let y0 = f.y3.reshape([f.nb, n * f.side])!
+    let pair = (y0.matmul(f.s)! * y0).sum_dim(1)!.to_list()
+    let inp = (y0 * f.bv).sum_dim(1)!.to_list()
+    let tau = -1.0e300
+    let own = 0.0
+    for b in 0..f.nb {
+        let e = 0.5 * pair[b][0] + inp[b][0]
+        if e > tau { tau = e }
+        own += pair[b][0] + inp[b][0]
+    }
+    (tau + 0.001, own / (f.nb * n).to_float())
+}
+
+check {
+    let (sols, puz) = sudoku4_data(20, 51)
+    let f = dense_begin(4, sols, puz, sudoku4_recipe())
+    while dense_step(f) < 1.0 {}
+    let full = dense_end(f)
+    let (g, m) = dense_graph(f)
+    let y = sudoku_solution(4, dice(52))
+    (energy(sudoku_graph_n(4), full.w, y) - energy(g, m.w, y)).abs() < 1.0e-4 && (m.tau - full.tau).abs() < 1.0e-6
+}
+
+/// The N-Queens training examples straight from the solutions: the same
+/// cell weights as `queens_examples` over `queens_rows`, without
+/// building the rows. `from .. to` limits the solutions (a slice a frame).
+fn queens_examples_direct(g: Graph, n: int, sols: [[int]], from: int, to: int) -> [Example] {
+    let cells = n * n
+    let xs = []
+    for k in from..to.min(sols.len()) {
+        let y = sols[k]
+        let qs = for i in 0..cells if y[i] == 1 collect i
+        let cw = zeros(cells)
+        let any = false
+        let add = |kept: [int]| {
+            let inp = for _ in 0..cells collect 0
+            for q in kept { inp[q] = 1 }
+            if !queens_is_test(inp) {
+                any = true
+                for i in 0..cells { if inp[i] == 0 { cw[i] += 1.0 } }
+            }
+        }
+        for a in 0..n {
+            add([qs[a]])
+            for b in (a + 1)..n {
+                add([qs[a], qs[b]])
+                for c in (b + 1)..n { add([qs[a], qs[b], qs[c]]) }
+            }
+        }
+        if any { xs.push(Example { g, y, free = for v in cw collect v > 0.0, weight = 1.0, cw }) }
+    }
+    xs
+}
+
+check {
+    let n = 6
+    let g = queens_graph(n)
+    let sols = queens_solutions(n)
+    let (inp, lab) = queens_rows(n, sols)
+    let a = queens_examples(g, n, inp, lab, sols)
+    let b = queens_examples_direct(g, n, sols, 0, sols.len())
+    a.len() == b.len() && a[0].cw == b[0].cw
+}
+
+/// The offset matrix of the N-Queens matrix fit, as a row selection of
+/// an identity matrix (one row per ordered cell pair; the diagonal pairs
+/// pick a row that the last column then cuts away).
+fn queens_offsets(n: int) -> Tensor {
+    let cells = n * n
+    let nw = n * (2 * n - 1) + 1
+    let idx = []
+    for i in 0..cells {
+        for j in 0..cells { idx.push(if i == j { nw } else { queens_offset_id(n, i, j) }) }
+    }
+    std::tensor::eye(nw + 1)!.select(0, idx)!.slice(1, 0, nw)!
+}
+
+check { let o = queens_offsets(4).to_list(); o[1][queens_offset_id(4, 0, 1)] == 1.0 && o[1].sum() == 1.0 && o[0].sum() == 0.0 && o.len() == 256 }
+
+/// The colouring fit in slices of graphs.
+struct GcFit { n: int, data: [Colouring], r: Recipe, w: [float], buf: [float], grad: [float], gu: [float], rows: int, k: int, at: int, loss: float, losses: [float] }
+
+fn gc_begin(n: int, data: [Colouring], r: Recipe) -> GcFit {
+    let nw = gc_param_count(n)
+    let rows = 0
+    for c in data { rows += c.sols.len() }
+    GcFit { n, data, r, w = zeros(nw), buf = zeros(nw), grad = zeros(nw), gu = zeros(gc_pairs(n) * 9 + n * 3), rows, k = 0, at = 0, loss = 0.0, losses = [] }
+}
+
+fn gc_step(f: GcFit, slice: int) -> float @scans {
+    let r = f.r
+    let n = f.n
+    if f.k >= r.updates { return 1.0 }
+    let g = gc_graph(n)
+    let np = gc_pairs(n)
+    let nw = f.w.len()
+    if f.at == 0 {
+        for q in 0..nw { f.grad[q] = 0.0 }
+        f.loss = 0.0
+    }
+    let hi = (f.at + slice).min(f.data.len())
+    for ci in f.at..hi {
+        let c = f.data[ci]
+        let u = gc_instance(n, f.w, c.edges)
+        let xs = for y in c.sols collect example(g, y, for _ in 0..n collect true)
+        let share = c.sols.len() / f.rows
+        f.loss += share * pl_loss_grad(u, xs, f.gu, r.beta)
+        let on = for t in 0..np if c.edges[t] == 1 collect t
+        for p in 0..np {
+            for e in 0..9 {
+                let v = share * f.gu[p * 9 + e]
+                f.grad[p * 9 + e] += v
+                for t in on { f.grad[np * 9 + (p * np + t) * 9 + e] += v }
+            }
+        }
+        let b0 = np * 9 + np * np * 9
+        for q in 0..(n * 3) { f.grad[b0 + q] += share * f.gu[np * 9 + q] }
+    }
+    f.at = hi
+    if f.at >= f.data.len() {
+        f.losses.push(f.loss)
+        let pi = 3.141592653589793
+        let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * f.k / r.updates).cos()) } else { r.lr }
+        let thr = lr * r.lam
+        for q in 0..nw {
+            f.buf[q] = r.momentum * f.buf[q] + f.grad[q]
+            let v = f.w[q] - lr * f.buf[q]
+            if thr > 0.0 {
+                if v > thr { v -= thr } else if v < -thr { v += thr } else { v = 0.0 }
+            }
+            f.w[q] = v
+        }
+        f.k += 1
+        f.at = 0
+    }
+    (f.k.to_float() + f.at / f.data.len().max(1).to_float()) / r.updates
+}
+
+check {
+    let d = dice(61)
+    let data = for _ in 0..4 collect make_colouring(5, 0.4, d)
+    let r = Recipe { lam = 0.001, ..recipe(3, 10.0) }
+    let a = gc_train(5, data, r)
+    let f = gc_begin(5, data, r)
+    while gc_step(f, 3) < 1.0 {}
+    let worst = 0.0
+    for k in 0..a.w.len() { if (a.w[k] - f.w[k]).abs() > worst { worst = (a.w[k] - f.w[k]).abs() } }
+    worst < 1.0e-12
+}
+
+/// The hidden layer's relaxation in slices of sweeps.
+struct Settle { mz: Maze, h: Hard, psi: [float], trace: [int], done: bool }
+
+fn settle_begin(mz: Maze, h: Hard) -> Settle { Settle { mz, h, psi = for _ in mz.tok collect PSI_CAP, trace = [], done = false } }
+
+fn settle_step(s: Settle, sweeps: int) -> bool {
+    for _ in 0..sweeps {
+        if s.done || s.trace.len() >= 4000 { s.done = true; return true }
+        let k = hidden_sweep(s.mz, s.h, s.psi, 1.0e-9)
+        s.trace.push(k)
+        if k == 0 { s.done = true }
+    }
+    s.done
+}
+
+/// The board is a shortest path from S to G: as many cells as the
+/// labelled path, S and G with one path neighbour, every other path
+/// cell with two. (Maze-Hard's label picks one of the shortest paths by
+/// breadth-first search order; this asks only for a shortest one.)
+fn is_shortest_path(m: Maze, y: [int]) -> bool {
+    if y.sum() != m.path.sum() { return false }
+    for i in 0..(m.side * m.side) {
+        if y[i] == 1 {
+            if m.tok[i] == WALL { return false }
+            let k = 0
+            for j in sides(m.side, i) { if y[j] == 1 { k += 1 } }
+            let want = if m.tok[i] == START || m.tok[i] == GOAL { 1 } else { 2 }
+            if k != want { return false }
+        }
+    }
+    true
+}
+
+/// The hidden layer and links solve a maze with loops exactly: the stop
+/// board is the labelled shortest path.
+check {
+    let mz = make_maze(30, 60, dice(99))
+    let (s, _, _) = hard_solve(mz, hard_default(), MAZE_W)
+    answer(s) == mz.path && is_shortest_path(mz, answer(s))
+}
+
+```
+The colouring fit with its affine map as matrix products: every
+graph's tables at once, U = W0 + A D (A: graphs x pairs, the adjacency
+tokens), and the gradient back, dD = A^T dU, dW0 = the sum of dU. The
+pseudolikelihood of each graph stays the loop code. Same recipe as
+`gc_train`; the check holds the two together.
+```
+struct GcDense { n: int, data: [Colouring], r: Recipe, a: Tensor, w0: Tensor, dd: Tensor, b: Tensor, bw0: Tensor, bdd: Tensor, bb: Tensor, rows: int, k: int, losses: [float], at: int, u: [[float]], bl: [float], grows: [[float]], gb: [float], loss: float }
+
+fn gc_dense_begin(n: int, data: [Colouring], r: Recipe) -> GcDense {
+    let np = gc_pairs(n)
+    let rows = 0
+    for c in data { rows += c.sols.len() }
+    GcDense {
+        n, data, r,
+        a = std::tensor::tensor(for c in data collect for t in 0..np collect c.edges[t].to_float())!,
+        w0 = std::tensor::zeros([1, np * 9])!, dd = std::tensor::zeros([np, np * 9])!, b = std::tensor::zeros([1, n * 3])!,
+        bw0 = std::tensor::zeros([1, np * 9])!, bdd = std::tensor::zeros([np, np * 9])!, bb = std::tensor::zeros([1, n * 3])!,
+        rows, k = 0, losses = [], at = 0, u = [], bl = [], grows = [], gb = [], loss = 0.0,
+    }
+}
+
+/// One update over every graph. Returns the fraction done.
+fn gc_dense_step(f: GcDense) -> float @scans { gc_dense_slice(f, f.data.len()) }
+
+/// Work through `slice` graphs of the current update; the update is
+/// applied when its last graph is done (a page runs a slice a frame).
+fn gc_dense_slice(f: GcDense, slice: int) -> float {
+    let r = f.r
+    if f.k >= r.updates { return 1.0 }
+    let n = f.n
+    let np = gc_pairs(n)
+    let g = gc_graph(n)
+    if f.at == 0 {
+        f.u = (f.a.matmul(f.dd)! + f.w0).to_list()
+        f.bl = f.b.to_list()[0]
+        f.grows = []
+        f.gb = zeros(n * 3)
+        f.loss = 0.0
+    }
+    let gu = zeros(np * 9 + n * 3)
+    let hi = (f.at + slice).min(f.data.len())
+    for gi in f.at..hi {
+        let c = f.data[gi]
+        let wv = for v in f.u[gi] collect v
+        wv.extend(f.bl)
+        let xs = for y in c.sols collect example(g, y, for _ in 0..n collect true)
+        let share = c.sols.len() / f.rows
+        f.loss += share * pl_loss_grad(wv, xs, gu, r.beta)
+        f.grows.push(for q in 0..(np * 9) collect share * gu[q])
+        for q in 0..(n * 3) { f.gb[q] += share * gu[np * 9 + q] }
+    }
+    f.at = hi
+    if f.at < f.data.len() { return (f.k.to_float() + f.at / f.data.len()) / r.updates }
+    f.at = 0
+    f.losses.push(f.loss)
+    let gb = f.gb
+    let gt = std::tensor::tensor(f.grows)!
+    let gw0 = gt.sum_dim(0)!
+    let gdd = f.a.t()!.matmul(gt)!
+    let gbt = std::tensor::tensor([gb])!
+    let pi = 3.141592653589793
+    let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * f.k / r.updates).cos()) } else { r.lr }
+    f.bw0 = f.bw0 * r.momentum + gw0
+    f.bdd = f.bdd * r.momentum + gdd
+    f.bb = f.bb * r.momentum + gbt
+    f.w0 = f.w0 - f.bw0 * lr
+    f.dd = f.dd - f.bdd * lr
+    f.b = f.b - f.bb * lr
+    let thr = lr * r.lam
+    if thr > 0.0 {
+        f.w0 = f.w0.sign()! * (f.w0.abs()! - thr).relu()!
+        f.dd = f.dd.sign()! * (f.dd.abs()! - thr).relu()!
+        f.b = f.b.sign()! * (f.b.abs()! - thr).relu()!
+    }
+    f.k += 1
+    f.k / r.updates
+}
+
+/// The weights in `gc_train`'s layout: W0, then D at (p * P + t) * 9, then B.
+fn gc_dense_w(f: GcDense) -> [float] {
+    let n = f.n
+    let np = gc_pairs(n)
+    let w: [float] = f.w0.to_list()[0]
+    let dl: [[float]] = f.dd.to_list()
+    let dpart = zeros(np * np * 9)
+    for t in 0..np {
+        let row = dl[t]
+        for p in 0..np { for e in 0..9 { dpart[(p * np + t) * 9 + e] = row[p * 9 + e] } }
+    }
+    // `+` on two float lists adds them item by item; join with extend
+    w.extend(dpart)
+    w.extend(f.b.to_list()[0])
+    w
+}
+
+fn gc_fit(n: int, data: [Colouring], r: Recipe) -> Trained {
+    let f = gc_dense_begin(n, data, r)
+    while gc_dense_step(f) < 1.0 {}
+    Trained { w = gc_dense_w(f), losses = f.losses, snaps = [], snap_at = [], tau = 0.0, ebar = 0.0 }
+}
+
+check {
+    let d = dice(71)
+    let data = for _ in 0..5 collect make_colouring(5, 0.4, d)
+    let r = Recipe { lam = 0.001, ..recipe(4, 10.0) }
+    let a = gc_train(5, data, r)
+    let b = gc_fit(5, data, r)
+    let worst = 0.0
+    for k in 0..a.w.len() { if (a.w[k] - b.w[k]).abs() > worst { worst = (a.w[k] - b.w[k]).abs() } }
+    worst < 1.0e-4
+}
+
+```
+The colouring fit fully batched. In `gc_train` every labelled colouring
+(a row) weighs the same: the loss is the mean, over every row and every
+node, of the cross-entropy of the node's colour. So one update can take
+all rows at once, as tensors over (rows, pairs, 3, 3):
+  T = the rows' pair tables (W0 + A D, then each row's graph picked out);
+  Yi, Yj = the colours of each pair's two nodes, one-hot;
+  L = B + the scatter, to each node, of T Yj (its pair partners seen from
+      the first node) and Yi T (from the second);
+  dL = (Y - softmax(-L)) / (rows x nodes);
+  dT = dLi (x) Yj + Yi (x) dLj, carried back to D as A^T dT and to W0
+      as its sum.
+No Nina loop runs per graph. Same recipe as `gc_train`; the check holds
+them together.
+```
+struct GcBatch {
+    n: int, r: Recipe, a: Tensor, arow: Tensor, gidx: [int], ii: [int], jj: [int], mi: Tensor, mj: Tensor,
+    y: Tensor, yi: Tensor, yj: Tensor, total: float,
+    w0: Tensor, dd: Tensor, b: Tensor, bw0: Tensor, bdd: Tensor, bb: Tensor, k: int, losses: [float],
+}
+
+fn gc_batch_begin(n: int, data: [Colouring], r: Recipe) -> GcBatch {
+    let np = gc_pairs(n)
+    let ii = []
+    let jj = []
+    for i in 0..n { for j in (i + 1)..n { ii.push(i); jj.push(j) } }
+    let gidx = []
+    let rows = []
+    for (gi, c) in data.enumerate() {
+        for y in c.sols {
+            gidx.push(gi)
+            let oh = zeros(n * 3)
+            for (v, col) in y.enumerate() { oh[v * 3 + col] = 1.0 }
+            rows.push(oh)
+        }
+    }
+    let nr = rows.len()
+    let y = std::tensor::tensor(rows)!.reshape([nr, n, 3])!
+    let a = std::tensor::tensor(for c in data collect for t in 0..np collect c.edges[t].to_float())!
+    // pair p -> node incidence, for the scatter back to nodes
+    let mi = std::tensor::eye(n)!.select(0, ii)!
+    let mj = std::tensor::eye(n)!.select(0, jj)!
+    GcBatch {
+        n, r, a, arow = a.select(0, gidx)!, gidx, ii, jj, mi, mj,
+        y, yi = y.select(1, ii)!, yj = y.select(1, jj)!, total = (nr * n).to_float(),
+        w0 = std::tensor::zeros([1, np * 9])!, dd = std::tensor::zeros([np, np * 9])!, b = std::tensor::zeros([1, n * 3])!,
+        bw0 = std::tensor::zeros([1, np * 9])!, bdd = std::tensor::zeros([np, np * 9])!, bb = std::tensor::zeros([1, n * 3])!,
+        k = 0, losses = [],
+    }
+}
+
+fn gc_batch_step(f: GcBatch) -> float {
+    let r = f.r
+    if f.k >= r.updates { return 1.0 }
+    let n = f.n
+    let np = gc_pairs(n)
+    let nr = f.gidx.len()
+    let t = (f.a.matmul(f.dd)! + f.w0).select(0, f.gidx)!.reshape([nr, np, 3, 3])!
+    // the 3 x 3 products as broadcast multiply-and-sum: a batch of 3 x 3
+    // matrix products dispatches one tiny gemm per (row, pair)
+    let ci = (t * f.yj.unsqueeze(2)!).sum_dim(3)!.reshape([nr, np, 3])!
+    let cj = (t * f.yi.unsqueeze(3)!).sum_dim(2)!.reshape([nr, np, 3])!
+    // scatter to nodes as one product: (rows x 3, pairs) x (pairs, n)
+    let si = ci.swap_dims(1, 2)!.reshape([nr * 3, np])!.matmul(f.mi)!
+    let sj = cj.swap_dims(1, 2)!.reshape([nr * 3, np])!.matmul(f.mj)!
+    let l = (si + sj).reshape([nr, 3, n])!.swap_dims(1, 2)! + f.b.reshape([1, n, 3])!
+    let lp = l.neg()!.log_softmax(2)!
+    f.losses.push(-(lp * f.y).sum()!.item()! / f.total)
+    let dl = (f.y - lp.exp()!) / f.total
+    let dli = dl.select(1, f.ii)!
+    let dlj = dl.select(1, f.jj)!
+    let dt = dli.unsqueeze(3)! * f.yj.unsqueeze(2)! + f.yi.unsqueeze(3)! * dlj.unsqueeze(2)!
+    let gu = dt.reshape([nr, np * 9])!
+    let gw0 = gu.sum_dim(0)!
+    let gdd = f.arow.t()!.matmul(gu)!
+    let gb = dl.sum_dim(0)!.reshape([1, n * 3])!
+    let pi = 3.141592653589793
+    let lr = if r.cosine { r.lr * 0.5 * (1.0 + (pi * f.k / r.updates).cos()) } else { r.lr }
+    f.bw0 = f.bw0 * r.momentum + gw0
+    f.bdd = f.bdd * r.momentum + gdd
+    f.bb = f.bb * r.momentum + gb
+    f.w0 = f.w0 - f.bw0 * lr
+    f.dd = f.dd - f.bdd * lr
+    f.b = f.b - f.bb * lr
+    let thr = lr * r.lam
+    if thr > 0.0 {
+        f.w0 = f.w0.sign()! * (f.w0.abs()! - thr).relu()!
+        f.dd = f.dd.sign()! * (f.dd.abs()! - thr).relu()!
+        f.b = f.b.sign()! * (f.b.abs()! - thr).relu()!
+    }
+    f.k += 1
+    f.k / r.updates
+}
+
+/// The weights in `gc_train`'s layout.
+fn gc_batch_w(f: GcBatch) -> [float] {
+    let n = f.n
+    let np = gc_pairs(n)
+    let w: [float] = f.w0.to_list()[0]
+    let dl: [[float]] = f.dd.to_list()
+    let dpart = zeros(np * np * 9)
+    for t in 0..np {
+        let row = dl[t]
+        for p in 0..np { for e in 0..9 { dpart[(p * np + t) * 9 + e] = row[p * 9 + e] } }
+    }
+    w.extend(dpart)
+    w.extend(f.b.to_list()[0])
+    w
+}
+
+fn gc_fit_batched(n: int, data: [Colouring], r: Recipe) -> Trained {
+    let f = gc_batch_begin(n, data, r)
+    while gc_batch_step(f) < 1.0 {}
+    Trained { w = gc_batch_w(f), losses = f.losses, snaps = [], snap_at = [], tau = 0.0, ebar = 0.0 }
+}
+
+check {
+    let d = dice(73)
+    let data = for _ in 0..5 collect make_colouring(5, 0.4, d)
+    let r = Recipe { lam = 0.001, ..recipe(4, 10.0) }
+    let a = gc_train(5, data, r)
+    let b = gc_fit_batched(5, data, r)
+    let worst = 0.0
+    for k in 0..a.w.len() { if (a.w[k] - b.w[k]).abs() > worst { worst = (a.w[k] - b.w[k]).abs() } }
+    worst < 1.0e-4 && (a.losses[3] - b.losses[3]).abs() < 1.0e-4
+}

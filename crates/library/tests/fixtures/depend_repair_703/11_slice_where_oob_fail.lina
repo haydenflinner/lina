@@ -1,0 +1,9 @@
+use std::tensor::*;
+
+fn f(m: int, k: int) -> Tensor! where m == 2 {
+    let x = zeros([m, k])?;
+    let s = x.slice(0, 0, 100)?;
+    s.matmul(zeros([k, 3])?)?
+}
+
+let _ = f(2, 4)!;

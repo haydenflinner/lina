@@ -1,0 +1,29 @@
+use std::bytes;
+use std::tensor::*;
+use std::zc;
+
+fn forward(x: Tensor, w: Tensor) -> Tensor
+    where x.shape()[1] == w.shape()[0]
+{
+    x.matmul(w)!
+}
+
+// Dynamic tensors passed through `where` must stay accepted at compile time.
+fn dyn_forward(x: Tensor, w: Tensor) -> Tensor {
+    forward(x, w)
+}
+
+// Symbolic slice with unproved upper bound stays dynamic (does not falsely reject valid runtime input).
+fn dyn_slice(m: int, k: int) -> Tensor! {
+    let x = zeros([m, k])?;
+    let s = x.slice(0, 0, 2)?;
+    s.matmul(zeros([k, 3])?)?
+}
+
+// Dynamic schema & layout in zc stay dynamic.
+fn dyn_zc_open(raw: bytes::Bytes, s: zc::ZcSchema, lay: str) -> zc::ZcView! {
+    zc::open_bytes(raw, s, lay)?
+}
+
+check dyn_forward(zeros([2, 3])!, zeros([3, 4])!).shape() == [2, 4]
+check dyn_slice(4, 3)!.shape() == [2, 3]

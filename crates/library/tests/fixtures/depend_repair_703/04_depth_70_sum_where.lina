@@ -1,0 +1,9 @@
+use std::tensor::*;
+
+fn sum70(k: int, p: int) -> Tensor! where k == p {
+    let s1 = k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k+k;
+    let s2 = p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p+p;
+    zeros([2, s1])?.matmul(zeros([s2, 3])?)?
+}
+
+check sum70(1, 1)!.shape() == [2, 3]

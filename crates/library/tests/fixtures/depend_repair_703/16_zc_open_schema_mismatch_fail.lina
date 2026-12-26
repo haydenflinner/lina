@@ -1,0 +1,8 @@
+use std::zc;
+
+struct A { seq: int }
+
+let sa = zc::schema("A", 1, [("seq", "int", false)])!;
+let sb = zc::schema("B", 1, [("sym", "str", false)])!;
+let buf = zc::encode_rows(sa, "capnp_rel", [A { seq = 1 }], true)!;
+let _v = zc::open_bytes(buf, sb, "capnp_rel")!;

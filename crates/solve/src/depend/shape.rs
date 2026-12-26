@@ -60,11 +60,11 @@ pub(crate) fn format_dim(dim: &Val, ctx: &ElabCtx) -> String {
     }
 }
 
-/// Reject statically negative extents (e.g. `zeros([-1, 2])`).
+/// Reject statically negative extents (e.g. `zeros([-1, 2])` or `where a == -1; zeros([a, 2])`).
 pub(crate) fn check_non_negative_dims(shape: &[Val], ctx: &ElabCtx, op: &str) -> Result<(), ShapeError> {
     for (i, d) in shape.iter().enumerate() {
-        if let Val::Int(n) = d
-            && *n < 0
+        if let Some(n) = ctx.known_int(d)
+            && n < 0
         {
             return Err(ShapeError::new(
                 format!("negative dimension `{n}` in `{op}` shape {}", format_shape(shape, ctx)),
@@ -138,9 +138,9 @@ pub(crate) fn infer_broadcast(
         let db = b.len().checked_sub(rank - i).and_then(|idx| b.get(idx));
         match (da, db) {
             (Some(x), Some(y)) => {
-                if matches!(x, Val::Int(1)) {
+                if matches!(ctx.prove_eq(x, &Val::Int(1)), Ok(Some(true))) {
                     out.push(y.clone());
-                } else if matches!(y, Val::Int(1)) {
+                } else if matches!(ctx.prove_eq(y, &Val::Int(1)), Ok(Some(true))) {
                     out.push(x.clone());
                 } else {
                     require_dim_eq(
@@ -625,24 +625,26 @@ pub(crate) fn infer_slice(
         ));
     }
     let extent = &s[d as usize];
-    if let Val::Int(n) = extent
-        && en > *n
-    {
-        return Err(ShapeError::new(
-            format!(
-                "`slice({d}, {st}, {en})` exceeds axis {d} length `{n}` in {}",
-                format_shape(s, ctx)
-            ),
-            format!("end `{en}` > extent `{n}`"),
-            format!("slice end must be <= {n}"),
-        ));
+    if let Some(n) = ctx.known_int(extent) {
+        if en > n {
+            return Err(ShapeError::new(
+                format!(
+                    "`slice({d}, {st}, {en})` exceeds axis {d} length `{n}` in {}",
+                    format_shape(s, ctx)
+                ),
+                format!("end `{en}` > extent `{n}`"),
+                format!("slice end must be <= {n}"),
+            ));
+        }
+        let mut out = s.clone();
+        out[d as usize] = Val::Int(en - st);
+        return Ok(Evidence::Static(out));
     }
-    let mut out = s.clone();
-    out[d as usize] = Val::Int(en - st);
-    Ok(Evidence::Static(out))
+    // Without a static upper bound on `extent`, do not fabricate a static post-slice shape.
+    Ok(Evidence::dynamic("unproved symbolic upper bound in `slice`"))
 }
 
-/// `unfold(dim, size, step)`: checks `size <= extent` when concrete.
+/// `unfold(dim, size, step)`: checks `size <= extent` when statically known.
 pub(crate) fn infer_unfold(
     ctx: &ElabCtx,
     input: &ShapeEv,
@@ -667,9 +669,10 @@ pub(crate) fn infer_unfold(
             "supply positive window and step".to_string(),
         ));
     }
-    if let Val::Int(n) = &s[d as usize]
-        && win > *n
-    {
+    let Some(n) = ctx.known_int(&s[d as usize]) else {
+        return Ok(Evidence::dynamic("symbolic unfold output length"));
+    };
+    if win > n {
         return Err(ShapeError::new(
             format!(
                 "`unfold` window `{win}` exceeds axis {d} length `{n}` in {}",
@@ -680,11 +683,7 @@ pub(crate) fn infer_unfold(
         ));
     }
     let mut out = s.clone();
-    if let Val::Int(n) = &s[d as usize] {
-        out[d as usize] = Val::Int((n - win) / st + 1);
-    } else {
-        return Ok(Evidence::dynamic("symbolic unfold output length"));
-    }
+    out[d as usize] = Val::Int((n - win) / st + 1);
     out.push(Val::Int(win));
     Ok(Evidence::Static(out))
 }

@@ -1,0 +1,38 @@
+use std::tensor::*;
+
+fn blowup_tensor_30(k: int) -> Tensor! {
+    let s0 = k;
+    let s1 = s0 + s0;
+    let s2 = s1 + s1;
+    let s3 = s2 + s2;
+    let s4 = s3 + s3;
+    let s5 = s4 + s4;
+    let s6 = s5 + s5;
+    let s7 = s6 + s6;
+    let s8 = s7 + s7;
+    let s9 = s8 + s8;
+    let s10 = s9 + s9;
+    let s11 = s10 + s10;
+    let s12 = s11 + s11;
+    let s13 = s12 + s12;
+    let s14 = s13 + s13;
+    let s15 = s14 + s14;
+    let s16 = s15 + s15;
+    let s17 = s16 + s16;
+    let s18 = s17 + s17;
+    let s19 = s18 + s18;
+    let s20 = s19 + s19;
+    let s21 = s20 + s20;
+    let s22 = s21 + s21;
+    let s23 = s22 + s22;
+    let s24 = s23 + s23;
+    let s25 = s24 + s24;
+    let s26 = s25 + s25;
+    let s27 = s26 + s26;
+    let s28 = s27 + s27;
+    let s29 = s28 + s28;
+    let s30 = s29 + s29;
+    zeros([1, s30])?.matmul(zeros([s30, 1])?)?
+}
+
+check blowup_tensor_30(0)!.shape() == [1, 1]

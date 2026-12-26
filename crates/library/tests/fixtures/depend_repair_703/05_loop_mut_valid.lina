@@ -1,0 +1,32 @@
+use std::tensor::*;
+
+fn loop_mut_valid_int() -> Tensor! {
+    let x = 3;
+    let out = zeros([2, 4])?;
+    let i = 0;
+    while i < 2 {
+        if i == 1 {
+            out = zeros([2, 5])?.matmul(zeros([x, 4])?)?;
+        }
+        x = 5;
+        i = i + 1;
+    }
+    out
+}
+
+fn loop_mut_valid_tensor() -> Tensor! {
+    let y = zeros([2, 3])?;
+    let out = zeros([2, 4])?;
+    let i = 0;
+    while i < 2 {
+        if i == 1 {
+            out = y.matmul(zeros([5, 4])?)?;
+        }
+        y = zeros([2, 5])?;
+        i = i + 1;
+    }
+    out
+}
+
+check loop_mut_valid_int()!.shape() == [2, 4]
+check loop_mut_valid_tensor()!.shape() == [2, 4]

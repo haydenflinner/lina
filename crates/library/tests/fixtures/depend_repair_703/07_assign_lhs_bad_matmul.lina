@@ -1,0 +1,4 @@
+use std::tensor::*;
+
+let arr = [0, 1, 2];
+arr[zeros([2, 3])!.matmul(zeros([5, 4])!)!.shape()[0]] = 99;
