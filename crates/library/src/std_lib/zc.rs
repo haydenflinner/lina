@@ -364,6 +364,22 @@ fn encode_rows<'gc>(
                         .map(|(&fv, spec)| extract_cell(fv, spec, r))
                         .collect::<Result<Vec<_>, _>>()?
                 }
+                Val::InlineStruct(st) => {
+                    let fields = st.to_vals();
+                    if fields.len() != s.fields.len() {
+                        return Err(format!(
+                            "zc::encode_rows row {r}: struct has {} fields, schema `{}` expects {}",
+                            fields.len(),
+                            s.name,
+                            s.fields.len()
+                        ));
+                    }
+                    fields
+                        .iter()
+                        .zip(&s.fields)
+                        .map(|(&fv, spec)| extract_cell(fv, spec, r))
+                        .collect::<Result<Vec<_>, _>>()?
+                }
                 Val::Array(arr) => {
                     let borrow = arr.0.borrow();
                     if borrow.len() != s.fields.len() {

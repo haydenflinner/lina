@@ -334,7 +334,7 @@ fn module_with_helpers(
 ) -> Result<(JITModule, cranelift_codegen::ir::Signature, Vec<FuncId>), Error> {
     debug_assert_eq!(
         SPECS.len(),
-        H::ExitRegion as usize + 1,
+        H::DictSetStr as usize + 1,
         "H/SPECS order drifted"
     );
     let mut flags = cranelift_codegen::settings::builder();
