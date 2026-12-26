@@ -1,0 +1,10 @@
+use std::tensor::*;
+
+fn unmutated_closure_bad() -> Tensor! {
+    let k = 3;
+    let f = || -> Tensor! {
+        zeros([2, k])?.matmul(zeros([5, 4])?)?
+    };
+    f()?
+}
+let _ = unmutated_closure_bad()!;

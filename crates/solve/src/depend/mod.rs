@@ -96,6 +96,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         std_zc_decs,
         fn_outer_muts: FxHashMap::default(),
         mutated_globals: FxHashSet::default(),
+        mutated_anywhere: FxHashSet::default(),
         mutated_decs: Vec::new(),
         stats: &mut stats,
     };
@@ -130,6 +131,8 @@ struct DependPass<'a> {
     fn_outer_muts: FxHashMap<DecId, Vec<DecId>>,
     /// All outer/global bindings mutated by any function in the program.
     mutated_globals: FxHashSet<DecId>,
+    /// All bindings (locals or globals) mutated anywhere via assignment or `inout` lend.
+    mutated_anywhere: FxHashSet<DecId>,
     /// Append-only log of bindings invalidated by assignment so nested blocks/branches propagate
     /// outer mutations on exit without leaking mutations across sibling branches.
     mutated_decs: Vec<DecId>,
@@ -224,6 +227,29 @@ impl<'a> DependPass<'a> {
         }
     }
 
+    fn record_summary_mutation(
+        &mut self,
+        target: DecId,
+        current_fn: Option<DecId>,
+        fn_locals: &FxHashSet<DecId>,
+        fn_direct_muts: &mut FxHashMap<DecId, Vec<DecId>>,
+    ) {
+        self.mutated_anywhere.insert(target);
+        if matches!(self.solver.decs[target].kind, DecKind::Global) {
+            self.mutated_globals.insert(target);
+        }
+        if let Some(fn_dec) = current_fn
+            && (matches!(self.solver.decs[target].kind, DecKind::Global)
+                || !fn_locals.contains(&target))
+        {
+            let list = fn_direct_muts.entry(fn_dec).or_default();
+            if !list.contains(&target) {
+                list.push(target);
+            }
+            self.mutated_globals.insert(target);
+        }
+    }
+
     fn index_stmt_summary(
         &mut self,
         stmt: &Stmt,
@@ -246,19 +272,7 @@ impl<'a> DependPass<'a> {
                 self.index_expr_summary(&assign.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
                 self.index_expr_summary(&assign.right, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
                 if let Some(target) = self.root_dec_of_place(&assign.left) {
-                    if matches!(self.solver.decs[target].kind, DecKind::Global) {
-                        self.mutated_globals.insert(target);
-                    }
-                    if let Some(fn_dec) = current_fn
-                        && (matches!(self.solver.decs[target].kind, DecKind::Global)
-                            || !fn_locals.contains(&target))
-                    {
-                        let list = fn_direct_muts.entry(fn_dec).or_default();
-                        if !list.contains(&target) {
-                            list.push(target);
-                        }
-                        self.mutated_globals.insert(target);
-                    }
+                    self.record_summary_mutation(target, current_fn, fn_locals, fn_direct_muts);
                 }
             }
             StmtKind::Expr(expr) => {
@@ -365,16 +379,29 @@ impl<'a> DependPass<'a> {
                 }
             }
             ExprKind::Call(call) => {
-                self.index_expr_summary(&call.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
-                for arg in &call.arguments {
-                    self.index_expr_summary(&arg.value, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
-                }
-                if let Some(fn_dec) = current_fn
-                    && let Some(callee) = self.callee_dec(call)
-                {
-                    let list = fn_direct_calls.entry(fn_dec).or_default();
-                    if !list.contains(&callee) {
-                        list.push(callee);
+                if let Some(place) = borrow_place_arg(expr) {
+                    self.index_expr_summary(place, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    if let Some((root_dec, _)) = self.solver.binding_borrows.get(&expr.id()).copied() {
+                        self.record_summary_mutation(root_dec, current_fn, fn_locals, fn_direct_muts);
+                    }
+                    if let Some(target) = self.root_dec_of_place(place) {
+                        self.record_summary_mutation(target, current_fn, fn_locals, fn_direct_muts);
+                    }
+                } else {
+                    self.index_expr_summary(&call.left, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    for arg in &call.arguments {
+                        self.index_expr_summary(&arg.value, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                    }
+                    for target in self.call_inout_targets(expr, call) {
+                        self.record_summary_mutation(target, current_fn, fn_locals, fn_direct_muts);
+                    }
+                    if let Some(fn_dec) = current_fn
+                        && let Some(callee) = self.callee_dec(call)
+                    {
+                        let list = fn_direct_calls.entry(fn_dec).or_default();
+                        if !list.contains(&callee) {
+                            list.push(callee);
+                        }
                     }
                 }
             }
@@ -418,6 +445,11 @@ impl<'a> DependPass<'a> {
             }
             ExprKind::While(w) => {
                 self.index_expr_summary(&w.header, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                if current_fn.is_some()
+                    && let Some(binding) = &w.binding
+                {
+                    self.collect_pat_decs(binding, fn_locals);
+                }
                 self.index_expr_summary(&w.body, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
             }
             ExprKind::Loop(l) => {
@@ -477,11 +509,17 @@ impl<'a> DependPass<'a> {
                 }
                 _ => {}
             },
-            ExprKind::Ident(_)
-            | ExprKind::Atom(_)
-            | ExprKind::Break(_)
-            | ExprKind::Continue(_)
-            | ExprKind::Poison(_) => {}
+            ExprKind::Atom(atom) => {
+                for v in atom.payload.values() {
+                    self.index_expr_summary(v, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+            }
+            ExprKind::Break(brk) => {
+                if let Some(v) = &brk.value {
+                    self.index_expr_summary(v, current_fn, fn_locals, fn_direct_muts, fn_direct_calls);
+                }
+            }
+            ExprKind::Ident(_) | ExprKind::Continue(_) | ExprKind::Poison(_) => {}
         }
     }
 
@@ -506,6 +544,42 @@ impl<'a> DependPass<'a> {
             }
             _ => self.dec_of_expr(expr),
         }
+    }
+
+    /// Collect root `DecId`s of places lent mutably (`inout` args or `inout self`) by `call_expr`.
+    fn call_inout_targets(&self, call_expr: &Expr, call: &Call) -> Vec<DecId> {
+        let mut targets = Vec::new();
+        let mut push_unique = |dec: DecId| {
+            if !targets.contains(&dec) {
+                targets.push(dec);
+            }
+        };
+        if let Some(writebacks) = self.solver.inout_writebacks.get(&call_expr.id()) {
+            for &(root_dec, _) in writebacks {
+                push_unique(root_dec);
+            }
+        }
+        if self.solver.self_place_mints.contains_key(&call_expr.id())
+            && let ExprKind::Access(Access::Dot { left: recv, .. }) = call.left.kind()
+            && let Some(dec) = self.root_dec_of_place(recv)
+        {
+            push_unique(dec);
+        }
+        for arg in &call.arguments {
+            let mut val = &arg.value;
+            while let ExprKind::Grouping(g) = val.kind() {
+                val = &g.inner;
+            }
+            if let Some(&(root_dec, _)) = self.solver.binding_borrows.get(&val.id()) {
+                push_unique(root_dec);
+            }
+            if let Some(place) = borrow_place_arg(val)
+                && let Some(dec) = self.root_dec_of_place(place)
+            {
+                push_unique(dec);
+            }
+        }
+        targets
     }
 
     fn collect_stmt_mutations(
@@ -578,29 +652,48 @@ impl<'a> DependPass<'a> {
                 }
             }
             ExprKind::Call(call) => {
-                self.collect_expr_mutations(&call.left, out, has_indirect_call);
-                for arg in &call.arguments {
-                    self.collect_expr_mutations(&arg.value, out, has_indirect_call);
-                }
-                match self.callee_dec(call) {
-                    Some(dec) => {
-                        if let Some(muts) = self.fn_outer_muts.get(&dec) {
-                            for &m in muts {
-                                if !out.contains(&m) {
-                                    out.push(m);
-                                }
-                            }
-                        }
-                        if !matches!(
-                            self.solver.decs[dec].kind,
-                            DecKind::Item { .. } | DecKind::Variant { .. }
-                        ) {
-                            *has_indirect_call = true;
+                if let Some(place) = borrow_place_arg(expr) {
+                    self.collect_expr_mutations(place, out, has_indirect_call);
+                    if let Some(&(root_dec, _)) = self.solver.binding_borrows.get(&expr.id())
+                        && !out.contains(&root_dec)
+                    {
+                        out.push(root_dec);
+                    }
+                    if let Some(target) = self.root_dec_of_place(place)
+                        && !out.contains(&target)
+                    {
+                        out.push(target);
+                    }
+                } else {
+                    self.collect_expr_mutations(&call.left, out, has_indirect_call);
+                    for arg in &call.arguments {
+                        self.collect_expr_mutations(&arg.value, out, has_indirect_call);
+                    }
+                    for target in self.call_inout_targets(expr, call) {
+                        if !out.contains(&target) {
+                            out.push(target);
                         }
                     }
-                    None => {
-                        if !matches!(call.left.kind(), ExprKind::Access(Access::Dot { .. })) {
-                            *has_indirect_call = true;
+                    match self.callee_dec(call) {
+                        Some(dec) => {
+                            if let Some(muts) = self.fn_outer_muts.get(&dec) {
+                                for &m in muts {
+                                    if !out.contains(&m) {
+                                        out.push(m);
+                                    }
+                                }
+                            }
+                            if !matches!(
+                                self.solver.decs[dec].kind,
+                                DecKind::Item { .. } | DecKind::Variant { .. }
+                            ) {
+                                *has_indirect_call = true;
+                            }
+                        }
+                        None => {
+                            if !matches!(call.left.kind(), ExprKind::Access(Access::Dot { .. })) {
+                                *has_indirect_call = true;
+                            }
                         }
                     }
                 }
@@ -684,11 +777,17 @@ impl<'a> DependPass<'a> {
                 }
                 _ => {}
             },
-            ExprKind::Ident(_)
-            | ExprKind::Atom(_)
-            | ExprKind::Break(_)
-            | ExprKind::Continue(_)
-            | ExprKind::Poison(_) => {}
+            ExprKind::Atom(atom) => {
+                for v in atom.payload.values() {
+                    self.collect_expr_mutations(v, out, has_indirect_call);
+                }
+            }
+            ExprKind::Break(brk) => {
+                if let Some(v) = &brk.value {
+                    self.collect_expr_mutations(v, out, has_indirect_call);
+                }
+            }
+            ExprKind::Ident(_) | ExprKind::Continue(_) | ExprKind::Poison(_) => {}
         }
     }
 
@@ -699,6 +798,18 @@ impl<'a> DependPass<'a> {
             if record_in_log {
                 self.mutated_decs.push(g);
             }
+        }
+    }
+
+    fn invalidate_tracked_mutated_anywhere(&mut self) {
+        let targets: Vec<DecId> = self
+            .decs
+            .keys()
+            .copied()
+            .filter(|d| self.mutated_anywhere.contains(d))
+            .collect();
+        for d in targets {
+            self.invalidate_dec(d);
         }
     }
 
@@ -738,6 +849,13 @@ impl<'a> DependPass<'a> {
                     self.invalidate_mutated_globals(true);
                 }
             }
+        }
+    }
+
+    fn apply_call_inout_mutations(&mut self, call_expr: &Expr, call: &Call) {
+        for dec in self.call_inout_targets(call_expr, call) {
+            self.invalidate_dec(dec);
+            self.mutated_decs.push(dec);
         }
     }
 
@@ -932,6 +1050,7 @@ impl<'a> DependPass<'a> {
             // Any module-level/outer binding mutated anywhere in the program may already have
             // changed before this function is invoked; never assume its pre-call static value.
             self.invalidate_mutated_globals(false);
+            self.invalidate_tracked_mutated_anywhere();
 
             // Bind each integer parameter as a rigid symbolic variable in the stratified index sort.
             for param in &func.parameters {
@@ -1087,6 +1206,18 @@ impl<'a> DependPass<'a> {
             ExprKind::Closure(cl) => self.check_closure_expr(expr, cl)?,
             ExprKind::For(f) => {
                 self.check_expr(&f.iterator)?;
+                if let Some(place) = borrow_place_arg(&f.iterator) {
+                    if let Some((root_dec, _)) =
+                        self.solver.binding_borrows.get(&f.iterator.id()).copied()
+                    {
+                        self.invalidate_dec(root_dec);
+                        self.mutated_decs.push(root_dec);
+                    }
+                    if let Some(dec) = self.root_dec_of_place(place) {
+                        self.invalidate_dec(dec);
+                        self.mutated_decs.push(dec);
+                    }
+                }
                 self.check_loop_body(&[&f.body], &f.body)?;
                 None
             }
@@ -1356,7 +1487,10 @@ impl<'a> DependPass<'a> {
         self.sql_tables.bind_params_sqlite(&cl.parameters, self.solver);
         let mut_start = self.mutated_decs.len();
         let res = (|| -> Result<()> {
+            // A closure may run after later mutations to any captured outer binding
+            // (including locals mutated after closure definition or via `inout` lends).
             self.invalidate_mutated_globals(false);
+            self.invalidate_tracked_mutated_anywhere();
             for param in &cl.parameters {
                 let Some(ident) = param.left.as_ident() else {
                     continue;
@@ -1486,6 +1620,31 @@ impl<'a> DependPass<'a> {
     }
 
     fn check_call(&mut self, call_expr: &Expr, call: &Call) -> Result<Option<Tracked>> {
+        // Desugared `&place` / `yield &place` markers are place loans, not indirect calls.
+        if let Some(place) = borrow_place_arg(call_expr) {
+            let _ = self.check_expr(place)?;
+            self.sql_tables.on_call(call_expr, call, self.solver);
+            if self.solver.kept_borrows.contains(&call_expr.id())
+                || self.solver.element_borrows.contains(&call_expr.id())
+                || call
+                    .left
+                    .as_ident()
+                    .is_some_and(|i| i.lexeme == "__yield_place")
+            {
+                if let Some((root_dec, _)) =
+                    self.solver.binding_borrows.get(&call_expr.id()).copied()
+                {
+                    self.invalidate_dec(root_dec);
+                    self.mutated_decs.push(root_dec);
+                }
+                if let Some(dec) = self.root_dec_of_place(place) {
+                    self.invalidate_dec(dec);
+                    self.mutated_decs.push(dec);
+                }
+            }
+            return Ok(None);
+        }
+
         // Recurse into arguments first, preserving per-argument tracked indices.
         let mut arg_tracked: Vec<Option<Tracked>> = Vec::with_capacity(call.arguments.len());
         for arg in &call.arguments {
@@ -1500,6 +1659,7 @@ impl<'a> DependPass<'a> {
             let recv_t = self.check_expr(recv)?;
             let method_dec = self.callee_dec(call);
             self.apply_call_outer_mutations(method_dec, true);
+            self.apply_call_inout_mutations(call_expr, call);
             if let Some(dec) = method_dec
                 && let DecKind::Item { wheres, .. } = &self.solver.decs[dec].kind
                 && !wheres.is_empty()
@@ -1529,6 +1689,7 @@ impl<'a> DependPass<'a> {
 
         let callee_dec = self.callee_dec(call);
         self.apply_call_outer_mutations(callee_dec, false);
+        self.apply_call_inout_mutations(call_expr, call);
 
         // 2. Exact `DecId` dispatch for `std::zc::*` and `std::tensor::*` free functions.
         // Works identically across `zc::fn`, `std::zc::fn`, `use std::zc::*`, and named imports
@@ -2738,6 +2899,23 @@ impl<'a> DependPass<'a> {
         }
         Some(out)
     }
+}
+
+/// If `expr` is a desugared `&place` (`__borrow_place(place)`) or `yield &place`
+/// (`__yield_place(place)`), return the borrowed place expression.
+fn borrow_place_arg(expr: &Expr) -> Option<&Expr> {
+    let mut inner = expr;
+    while let ExprKind::Grouping(g) = inner.kind() {
+        inner = &g.inner;
+    }
+    if let ExprKind::Call(c) = inner.kind()
+        && c.left
+            .as_ident()
+            .is_some_and(|i| i.lexeme == "__borrow_place" || i.lexeme == "__yield_place")
+    {
+        return c.arguments.first().map(|a| &a.value);
+    }
+    None
 }
 
 fn extract_shape_index(expr: &Expr) -> Option<(String, usize)> {

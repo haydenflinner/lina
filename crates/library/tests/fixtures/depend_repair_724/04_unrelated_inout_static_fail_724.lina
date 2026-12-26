@@ -1,0 +1,13 @@
+use std::tensor::*;
+
+fn bump(x: inout int) {
+    x = 5;
+}
+
+fn unrelated_inout_bad() -> Tensor! {
+    let k = 3;
+    let other = 3;
+    bump(&other);
+    zeros([2, k])?.matmul(zeros([5, 4])?)?
+}
+let _ = unrelated_inout_bad()!;
