@@ -1,0 +1,31 @@
+// Single-writer process for the two-process shared snapshot demo.
+// Usage: lina run examples/zero-copy/writer_proc.lina -- <store_dir> <gen_id>
+
+use std::sys;
+use std::zc;
+
+let args = sys::args()
+let dir = args[0]
+let gen_id = args[1].to_int()!
+
+struct Quote {
+    seq: int,
+    price: float,
+    sym: str,
+}
+
+let schema = zc::schema("Quote", 1, [
+    ("seq", "int", false),
+    ("price", "float", false),
+    ("sym", "str", false),
+])!
+
+let buf = zc::encode_rows(schema, "capnp_rel", [
+    Quote { seq = gen_id, price = gen_id * 10.25, sym = f"GEN{gen_id}" },
+    Quote { seq = gen_id + 100, price = gen_id * 20.5, sym = "SHARED" },
+], true)!
+
+let w = zc::writer_open(dir, 2, 4096)!
+let published = w.publish(buf)!
+print(f"published gen={published} bytes={buf.len()}")
+w.close()

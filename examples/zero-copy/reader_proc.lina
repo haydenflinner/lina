@@ -1,0 +1,27 @@
+// Immutable reader process for the two-process shared snapshot demo.
+// Usage: lina run examples/zero-copy/reader_proc.lina -- <store_dir>
+
+use std::sys;
+use std::zc;
+
+let args = sys::args()
+let dir = args[0]
+
+let schema = zc::schema("Quote", 1, [
+    ("seq", "int", false),
+    ("price", "float", false),
+    ("sym", "str", false),
+])!
+
+let r = zc::reader_open(dir)!
+let snap = r.snapshot(schema, "capnp_rel")!
+let v = snap.view()
+let gen = snap.generation()
+let sym = v.get_str_bytes(0, "sym")!!.to_utf8()!
+let sum = v.sum_int("seq")!
+let st = v.stats()!
+check st.copied_bytes == 0
+check st.materialized_rows == 0
+print(f"read gen={gen} sym={sym} sum={sum} backing={v.backing_kind()} copied={st.copied_bytes}")
+snap.close()
+r.close()

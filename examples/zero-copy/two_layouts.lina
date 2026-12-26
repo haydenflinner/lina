@@ -1,0 +1,87 @@
+// Demonstrates typed zero-copy storage in Lina:
+// - Ordinary unchanged struct `Tick` (no `@archive`, no derives, no annotations)
+// - External schema loaded separately from the struct definition
+// - Two binary representations (`capnp_rel` vs `arrow_col`) chosen at the use site
+// - Zero payload copies and zero full-row reconstruction verified via `stats()`
+// - Forward/backward schema evolution on `capnp_rel`
+
+use std::zc;
+
+struct Tick {
+    seq: int,
+    price: float,
+    qty: int,
+    sym: str,
+}
+
+let ticks = [
+    Tick { seq = 1, price = 100.5, qty = 10, sym = "AAPL" },
+    Tick { seq = 2, price = 250.25, qty = 25, sym = "GOOG" },
+    Tick { seq = 3, price = 42.75, qty = 100, sym = "MSFT" },
+    Tick { seq = 4, price = 512.0, qty = 5, sym = "NVDA" },
+    Tick { seq = 5, price = 18.5, qty = 40, sym = "café" },
+]
+
+// External schema — defined completely separately from `struct Tick`.
+let schema_text = "{\"name\":\"Tick\",\"version\":1,\"fields\":[{\"name\":\"seq\",\"type\":\"int\",\"nullable\":false},{\"name\":\"price\",\"type\":\"float\",\"nullable\":false},{\"name\":\"qty\",\"type\":\"int\",\"nullable\":false},{\"name\":\"sym\",\"type\":\"str\",\"nullable\":false}]}"
+let schema = zc::schema_json(schema_text)!
+
+// Encode the exact same unchanged `[Tick]` into two distinct layouts at the use site.
+let capnp_buf = zc::encode_rows(schema, "capnp_rel", ticks, true)!
+let arrow_buf = zc::encode_rows(schema, "arrow_col", ticks, true)!
+
+let capnp_view = zc::open_bytes(capnp_buf, schema, "capnp_rel")!
+let arrow_view = zc::open_bytes(arrow_buf, schema, "arrow_col")!
+
+check capnp_view.row_count() == 5
+check arrow_view.row_count() == 5
+check capnp_view.layout() == "capnp_rel"
+check arrow_view.layout() == "arrow_col"
+check capnp_view.backing_kind() == "shared"
+check arrow_view.backing_kind() == "shared"
+
+// Verify direct borrowed reads match identically across both representations.
+check capnp_view.sum_int("qty")! == 180
+check arrow_view.sum_int("qty")! == 180
+check capnp_view.sum_float("price")! ≈ 924.0
+check arrow_view.sum_float("price")! ≈ 924.0
+check capnp_view.find_int("seq", 4)! == 3
+check arrow_view.find_int("seq", 4)! == 3
+
+// Zero-copy slice borrowing shares the exact backing region.
+let sym_capnp = capnp_view.get_str_bytes(4, "sym")!!
+let sym_arrow = arrow_view.get_str_bytes(4, "sym")!!
+check sym_capnp.to_utf8()! == "café"
+check sym_arrow.to_utf8()! == "café"
+
+// Prove zero payload copies and zero full-row reconstruction during reads.
+let cstats = capnp_view.stats()!
+let astats = arrow_view.stats()!
+check cstats.copied_bytes == 0
+check cstats.materialized_rows == 0
+check astats.copied_bytes == 0
+check astats.materialized_rows == 0
+check cstats.borrowed_reads > 0
+check astats.borrowed_reads > 0
+
+print(f"capnp_rel bytes={capnp_buf.len()} copied={cstats.copied_bytes} mat_rows={cstats.materialized_rows}")
+print(f"arrow_col bytes={arrow_buf.len()} copied={astats.copied_bytes} mat_rows={astats.materialized_rows}")
+
+// Schema evolution on `capnp_rel` (v1 buffer read with a v2 superset schema).
+let schema_v2 = zc::schema("Tick", 2, [
+    ("seq", "int", false),
+    ("price", "float", false),
+    ("qty", "int", false),
+    ("sym", "str", false),
+    ("venue", "str", true),
+])!
+let evolved = zc::open_bytes_evolved(capnp_buf, schema_v2)!
+check evolved.writer_field_count() == 4
+check evolved.get_int(0, "seq")! == 1
+check evolved.is_null(0, "venue")! == true
+check evolved.stats()!.copied_bytes == 0
+
+// Close handles explicitly after checks run (in Lina, top-level `check`
+// expressions execute after top-level statements in the same file).
+// `Vm` teardown also drops/unmaps every open handle automatically.
+print("two_layouts ok")

@@ -14,6 +14,7 @@ pub mod schema;
 mod ty;
 pub mod units;
 pub mod weights;
+pub mod zc;
 
 pub use diag::*;
 pub use fx::*;

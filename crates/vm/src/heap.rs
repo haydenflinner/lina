@@ -764,6 +764,21 @@ impl<'gc> Ctx<'gc> {
         crate::val::Bytes::new(self, bytes)
     }
 
+    pub fn new_bytes_shared(self, bytes: std::sync::Arc<[u8]>) -> crate::val::Bytes<'gc> {
+        crate::val::Bytes::from_backing(self, crate::val::ByteBacking::Shared(bytes))
+    }
+
+    pub fn new_bytes_static(self, bytes: &'static [u8]) -> crate::val::Bytes<'gc> {
+        crate::val::Bytes::from_static(self, bytes)
+    }
+
+    pub fn new_bytes_region(
+        self,
+        region: std::sync::Arc<dyn shared::zc::ByteRegion>,
+    ) -> crate::val::Bytes<'gc> {
+        crate::val::Bytes::from_region(self, region)
+    }
+
     #[cfg(feature = "darkly")]
     pub fn new_darkly_image(self, image: crate::val::RawImage) -> crate::val::DarklyImage<'gc> {
         crate::val::DarklyImage(Gc::new(self.mutation, gc_arena::Static(image)))

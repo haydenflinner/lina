@@ -1580,11 +1580,59 @@ impl<'gc> Tensor<'gc> {
     }
 }
 
-/// A view keeps its immutable backing allocation alive across collections.
+/// Immutable backing storage behind a `Bytes` view. Keeping the backing as an
+/// enum separates storage ownership from views so static embedded bytes,
+/// shared `Arc<[u8]>`, and read-only OS file mappings (`Arc<dyn ByteRegion>`)
+/// never get copied into a `Box<[u8]>`.
+pub enum ByteBacking {
+    Owned(Box<[u8]>),
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+    Mapped(Arc<dyn shared::zc::ByteRegion>),
+}
+
+impl ByteBacking {
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(b) => b,
+            Self::Static(b) => b,
+            Self::Shared(b) => b,
+            Self::Mapped(r) => r.as_bytes(),
+        }
+    }
+
+    #[inline]
+    pub fn kind(&self) -> shared::zc::BackingKind {
+        match self {
+            Self::Owned(_) => shared::zc::BackingKind::Owned,
+            Self::Static(_) => shared::zc::BackingKind::Static,
+            Self::Shared(_) => shared::zc::BackingKind::Shared,
+            Self::Mapped(r) => r.kind(),
+        }
+    }
+
+    pub fn into_region(self) -> Arc<dyn shared::zc::ByteRegion> {
+        match self {
+            Self::Owned(b) => Arc::new(b),
+            Self::Static(b) => Arc::new(b),
+            Self::Shared(b) => Arc::new(b),
+            Self::Mapped(r) => r,
+        }
+    }
+}
+
+impl std::fmt::Debug for ByteBacking {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ByteBacking({:?}, len={})", self.kind(), self.as_slice().len())
+    }
+}
+
+/// A view keeps its immutable backing allocation or read-only map alive across collections.
 #[derive(Collect, Debug)]
 #[collect(no_drop)]
 pub struct ByteView<'gc> {
-    data: Gc<'gc, gc_arena::Static<Box<[u8]>>>,
+    data: Gc<'gc, gc_arena::Static<ByteBacking>>,
     start: usize,
     end: usize,
 }
@@ -1595,8 +1643,12 @@ pub struct Bytes<'gc>(pub Gc<'gc, ByteView<'gc>>);
 
 impl<'gc> Bytes<'gc> {
     pub(crate) fn new(ctx: Ctx<'gc>, bytes: Box<[u8]>) -> Self {
-        let end = bytes.len();
-        let data = Gc::new(ctx.mutation(), gc_arena::Static(bytes));
+        Self::from_backing(ctx, ByteBacking::Owned(bytes))
+    }
+
+    pub fn from_backing(ctx: Ctx<'gc>, backing: ByteBacking) -> Self {
+        let end = backing.as_slice().len();
+        let data = Gc::new(ctx.mutation(), gc_arena::Static(backing));
         Self(Gc::new(
             ctx.mutation(),
             ByteView {
@@ -1605,6 +1657,14 @@ impl<'gc> Bytes<'gc> {
                 end,
             },
         ))
+    }
+
+    pub fn from_static(ctx: Ctx<'gc>, bytes: &'static [u8]) -> Self {
+        Self::from_backing(ctx, ByteBacking::Static(bytes))
+    }
+
+    pub fn from_region(ctx: Ctx<'gc>, region: Arc<dyn shared::zc::ByteRegion>) -> Self {
+        Self::from_backing(ctx, ByteBacking::Mapped(region))
     }
 
     pub fn view(self, ctx: Ctx<'gc>, lo: usize, hi: usize) -> Self {
@@ -1622,7 +1682,24 @@ impl<'gc> Bytes<'gc> {
 
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
-        &self.0.data.0[self.0.start..self.0.end]
+        &self.0.data.0.as_slice()[self.0.start..self.0.end]
+    }
+
+    #[inline]
+    pub fn backing_kind(&self) -> shared::zc::BackingKind {
+        self.0.data.0.kind()
+    }
+
+    /// Returns a `Arc<dyn ByteRegion>` sharing the exact underlying memory when
+    /// possible (zero copy for `Shared` and `Mapped`/`Static`; clones `Owned`
+    /// only once if it was not already an `Arc`).
+    pub fn share_region(&self) -> Option<Arc<dyn shared::zc::ByteRegion>> {
+        match &self.0.data.0 {
+            ByteBacking::Static(s) => Some(Arc::new(*s)),
+            ByteBacking::Shared(a) => Some(Arc::new(Arc::clone(a))),
+            ByteBacking::Mapped(r) => Some(Arc::clone(r)),
+            ByteBacking::Owned(_) => None,
+        }
     }
 
     #[inline]
@@ -1642,7 +1719,7 @@ impl<'gc> Bytes<'gc> {
 
     #[inline]
     pub fn backing_len(&self) -> usize {
-        self.0.data.0.len()
+        self.0.data.0.as_slice().len()
     }
 
     #[inline]

@@ -71,6 +71,8 @@ mod std_lib {
     pub(crate) mod ws;
     #[cfg(feature = "xlsx")]
     pub(crate) mod xlsx;
+    pub(crate) mod zc;
+    pub(crate) mod zc_shm;
 }
 
 mod prelude;
@@ -105,6 +107,9 @@ pub fn fsum(xs: impl IntoIterator<Item = f64>) -> f64 {
 pub use std_lib::parse::Value as JsonValue;
 pub use std_lib::sys::{ExitTrap, ScriptArgs};
 pub use std_lib::child::ChildGrants;
+pub use std_lib::zc_shm::{
+    MappedFile as ZcMappedFile, SharedReader as ZcSharedReader, SharedWriter as ZcSharedWriter,
+};
 
 use vm::api::Api;
 
@@ -408,6 +413,7 @@ fn install_noting<'gc>(
     shared_with_child(api, spans, std_lib::parse::install);
     std_lib::process::install(api);
     std_lib::proto::install(api);
+    std_lib::zc::install(api);
     shared_with_child(api, spans, std_lib::regex::install);
     #[cfg(feature = "archive")]
     std_lib::archive::install(api);
