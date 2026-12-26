@@ -1168,3 +1168,118 @@ fn const_struct_default_field_errors_and_safety() {
         );
     }
 }
+
+test_success!(
+    const_structural_equality_alignment,
+    "struct S { x: int, y: int }
+     const A = S { x = 1, y = 2 };
+     const B = S { y = 2, x = 1 };
+     const D = S { y = 3, x = 1 };
+     const P_POS = S(1, 2);
+     const P_REC: S = { y: 2, x: 1 };
+     const P_TUP: S = (1, 2);
+     impl S { const SELF_S: S = Self { y = 2, x = 1 }; }
+     // Compile-time branch guards prove the exact folded boolean value during solve.
+     const CHK_EQ: int = if A == B { 1 } else { 1 ~/ 0 };
+     const CHK_NE: int = if A != B { 1 ~/ 0 } else { 1 };
+     const CHK_DIFF_EQ: int = if A == D { 1 ~/ 0 } else { 1 };
+     const CHK_DIFF_NE: int = if A != D { 1 } else { 1 ~/ 0 };
+     const CHK_POS: int = if P_POS == B { 1 } else { 1 ~/ 0 };
+     const CHK_REC: int = if P_REC == A { 1 } else { 1 ~/ 0 };
+     const CHK_TUP: int = if P_TUP == B { 1 } else { 1 ~/ 0 };
+     const CHK_SELF: int = if S::SELF_S == A { 1 } else { 1 ~/ 0 };
+
+     // Defaults and `..base` updates
+     struct Def { x: int = 1, y: int = 2 }
+     const D0 = Def {};
+     const D_PART = Def { y = 2 };
+     const D_EXPLICIT = Def { x = 1, y = 2 };
+     const D_UPD = Def { y = 9, ..D0 };
+     const D_UPD_EXP = Def { x = 1, y = 9 };
+     const CHK_DEF_1: int = if D_PART == D0 { 1 } else { 1 ~/ 0 };
+     const CHK_DEF_2: int = if D_PART == D_EXPLICIT { 1 } else { 1 ~/ 0 };
+     const CHK_DEF_NE: int = if D_PART != D_EXPLICIT { 1 ~/ 0 } else { 1 };
+     const CHK_UPD_EQ: int = if D_UPD == D_UPD_EXP { 1 } else { 1 ~/ 0 };
+     const CHK_UPD_NE: int = if D_UPD != D0 { 1 } else { 1 ~/ 0 };
+
+     // Nested structures & dicts
+     struct Outer { inner: Def, tag: int = 5 }
+     const O1 = Outer { inner = Def { y = 2 } };
+     const O2 = Outer { tag = 5, inner = Def { x = 1, y = 2 } };
+     const O3 = Outer { tag = 6, inner = Def {} };
+     const CHK_NEST_EQ: int = if O1 == O2 { 1 } else { 1 ~/ 0 };
+     const CHK_NEST_NE: int = if O1 != O3 { 1 } else { 1 ~/ 0 };
+     const ARR_EQ: int = if [A, B] == [B, A] { 1 } else { 1 ~/ 0 };
+     const REC1 = { a: 1, b: 2 };
+     const REC2 = { b: 2, a: 1 };
+     const CHK_DICT_EQ: int = if REC1 == REC2 { 1 } else { 1 ~/ 0 };
+     const CHK_DICT_NE: int = if REC1 != REC2 { 1 ~/ 0 } else { 1 };
+
+     // Enum variants (same variant vs distinct variants vs unit variants)
+     enum E { Empty, Other, V { a: int, b: int = 9 }, W { a: int, b: int = 9 } }
+     const EV1: E = E::V { b = 9, a = 1 };
+     const EV2: E = E::V(1);
+     const EW1: E = E::W { a = 1, b = 9 };
+     const EE1: E = E::Empty;
+     const EE2: E = E::Other;
+     const CHK_EV_EQ: int = if EV1 == EV2 { 1 } else { 1 ~/ 0 };
+     const CHK_EV_DIFF: int = if EV1 == EW1 { 1 ~/ 0 } else { 1 };
+     const CHK_EV_DIFF_NE: int = if EV1 != EW1 { 1 } else { 1 ~/ 0 };
+     const CHK_UNIT_EQ: int = if EE1 == E::Empty { 1 } else { 1 ~/ 0 };
+     const CHK_UNIT_NE: int = if EE1 != EE2 { 1 } else { 1 ~/ 0 };
+     const CHK_UNIT_VS_DATA: int = if EE1 == EV1 { 1 ~/ 0 } else { 1 };
+
+     // Numeric semantics inside reordered structs
+     struct F { x: float, y: float }
+     const INF = 1e308 * 10.0;
+     const NAN = INF - INF;
+     const FZ1 = F { x = -0.0, y = 1.0 };
+     const FZ2 = F { y = 1.0, x = 0.0 };
+     const FN1 = F { x = NAN, y = 1.0 };
+     const FN2 = F { y = 1.0, x = NAN };
+     const CHK_NEG_ZERO: int = if FZ1 == FZ2 { 1 } else { 1 ~/ 0 };
+     const CHK_NAN_EQ: int = if FN1 == FN2 { 1 ~/ 0 } else { 1 };
+     const CHK_NAN_NE: int = if FN1 != FN2 { 1 } else { 1 ~/ 0 };
+     const BIG1 = S { x = 9007199254740992, y = 0 };
+     const BIG2 = S { y = 0, x = 9007199254740993 };
+     const CHK_BIG_NE: int = if BIG1 != BIG2 { 1 } else { 1 ~/ 0 };
+
+     // Optional struct vs null
+     const OPT_SOME: S? = { y: 2, x: 1 };
+     const OPT_NONE: S? = null;
+     const CHK_OPT_NE: int = if OPT_SOME != OPT_NONE { 1 } else { 1 ~/ 0 };
+     const CHK_OPT_EQ: int = if OPT_SOME == A { 1 } else { 1 ~/ 0 };"
+);
+
+#[test]
+fn const_struct_equality_preserves_field_eval_order() {
+    use super::solve_test_utils::*;
+    let check_err = |src: &str, needle: &str| {
+        let _t = TestResetter;
+        let err = TEST_SESSION
+            .with(|s| s.borrow_mut().run(src, "test"))
+            .expect_err(&format!("expected `{src}` to fail"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+
+    check_err(
+        "struct S { x: int, y: int } const C = S { y = 1 ~/ 0, x = 9223372036854775807 + 1 } == S { x = 1, y = 2 };",
+        "attempted to divide by zero",
+    );
+    check_err(
+        "struct S { x: int, y: int } const C = S { x = 9223372036854775807 + 1, y = 1 ~/ 0 } == S { x = 1, y = 2 };",
+        "integer arithmetic overflows",
+    );
+    check_err(
+        "struct S { x: int, y: int } const C = S { x = 1, y = 2 } == S { y = 9223372036854775807 + 1, x = 1 ~/ 0 };",
+        "integer arithmetic overflows",
+    );
+    check_err(
+        "struct S { x: int, y: int } const C = S { x = 1, y = 2 } == S { y = 1 ~/ 0, x = 9223372036854775807 + 1 };",
+        "attempted to divide by zero",
+    );
+}
