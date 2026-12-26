@@ -1,0 +1,105 @@
+use std::tensor::*;
+
+fn mk_fallback(_e: any) -> Tensor {
+    zeros([5, 4])!
+}
+
+fn absolve_rhs_fallback_valid(k: int) -> Tensor! {
+    let t = zeros([3, k]) absolve |_| zeros([5, 4])!;
+    zeros([2, 5])?.matmul(t)?
+}
+
+fn absolve_lhs_fallback_valid(k: int) -> Tensor! {
+    let t = zeros([2, k]) absolve |_| zeros([2, 5])!;
+    t.matmul(zeros([5, 4])?)?
+}
+
+fn absolve_runtime_checked(k: int) -> Tensor! {
+    let a = zeros([2, 3])?;
+    let t = zeros([3, k]) absolve |_| zeros([5, 4])!;
+    a.matmul(t)?
+}
+
+fn absolve_non_closure_handler(k: int) -> Tensor! {
+    let t = zeros([3, k]) absolve mk_fallback;
+    zeros([2, 5])?.matmul(t)?
+}
+
+fn absolve_early_return_handler(k: int, use_alt: bool) -> Tensor! {
+    let t = zeros([3, k]) absolve |_| {
+        if use_alt {
+            return zeros([5, 4])!;
+        }
+        zeros([3, 4])!
+    };
+    zeros([2, 5])?.matmul(t)?
+}
+
+fn catch_bare_fallback_valid(k: int) -> Tensor! {
+    let t = zeros([3, k]) catch zeros([5, 4])!;
+    zeros([2, 5])?.matmul(t)?
+}
+
+fn catch_bound_fallback_valid(k: int) -> Tensor! {
+    let t = zeros([3, k]) catch |_e| zeros([5, 4])!;
+    zeros([2, 5])?.matmul(t)?
+}
+
+fn try_catch_fallback_valid(k: int) -> Tensor! {
+    let t = try {
+        zeros([3, k])?
+    } catch zeros([5, 4])!;
+    zeros([2, 5])?.matmul(t)?
+}
+
+fn try_catch_int_join_valid(ok: bool) -> Tensor! {
+    let n = try {
+        if !ok {
+            raise "fallback";
+        }
+        3
+    } catch 5;
+    zeros([2, 5])?.matmul(zeros([n, 4])?)?
+}
+
+fn matching_shapes_preserved(m: int, k: int, n: int) -> Tensor! {
+    let a = zeros([m, k]) absolve |_| ones([m, k])!;
+    let b = zeros([k, n]) catch ones([k, n])!;
+    a.matmul(b)?
+}
+
+fn diverging_catch_preserves_body(k: int) -> Tensor! {
+    let a = zeros([2, 3]) catch |e| {
+        if k < 0 {
+            raise e;
+        }
+        raise "abort"
+    };
+    a.matmul(zeros([3, 4])?)?
+}
+
+fn diverging_try_body_uses_handler() -> Tensor! {
+    let t = try {
+        raise "always"
+    } catch zeros([5, 4])!;
+    zeros([2, 5])?.matmul(t)?
+}
+
+check absolve_rhs_fallback_valid(-1)!.shape() == [2, 4]
+check absolve_lhs_fallback_valid(-1)!.shape() == [2, 4]
+check absolve_runtime_checked(4)!.shape() == [2, 4]
+let rt_err = "";
+let _ = absolve_runtime_checked(-1) absolve |e| {
+    rt_err = f"{e}";
+    zeros([1, 1])!
+};
+check rt_err.contains("matmul dim mismatch")
+check absolve_non_closure_handler(-1)!.shape() == [2, 4]
+check absolve_early_return_handler(-1, true)!.shape() == [2, 4]
+check catch_bare_fallback_valid(-1)!.shape() == [2, 4]
+check catch_bound_fallback_valid(-1)!.shape() == [2, 4]
+check try_catch_fallback_valid(-1)!.shape() == [2, 4]
+check try_catch_int_join_valid(false)!.shape() == [2, 4]
+check matching_shapes_preserved(2, 3, 4)!.shape() == [2, 4]
+check diverging_catch_preserves_body(1)!.shape() == [2, 4]
+check diverging_try_body_uses_handler()!.shape() == [2, 4]

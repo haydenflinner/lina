@@ -1,0 +1,5 @@
+use std::tensor::*;
+
+fn bad_inside_absolve_handler(k: int) -> Tensor! {
+    zeros([2, k]) absolve |_| zeros([2, 3])!.matmul(zeros([5, 4])!)!
+}

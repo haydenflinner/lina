@@ -1,0 +1,6 @@
+use std::tensor::*;
+
+fn bad_scalar_rhs() -> Tensor! {
+    let c = zeros([2, 3])? + 1.0;
+    c.matmul(zeros([5, 4])?)?
+}
