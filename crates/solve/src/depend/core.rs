@@ -1,0 +1,2241 @@
+//! Stratified dependent elaboration core with bounded Normalization by Evaluation (NbE)
+//! and bidirectional type checking.
+//!
+//! Design mirrors the core/semantic split in `brendanzab/language-garden/elab-dependent`:
+//! - Core terms use de Bruijn **indices** ([`Index`]); semantic values use de Bruijn **levels**
+//!   ([`Level`]), avoiding capture-avoiding substitution bugs.
+//! - Bidirectional elaboration separates `infer` (synthesize a type) from `check` (verify a term
+//!   against an expected semantic type) and compares types by semantic conversion.
+//! - **No `Type : Type`:** index sorts live strictly below `Type0`, and universes ascend strictly
+//!   `Type0 : Type1 : ... : TypeN` up to [`MAX_UNIVERSE_LEVEL`].
+//! - **Bounded termination:** evaluation, quotation, conversion, and unification all consume an
+//!   explicit step budget and depth cap; exhausting either fails with [`NormError`] rather than
+//!   diverging.
+//! - **Explicit evidence:** [`Evidence::Dynamic`] never coerces silently to [`Evidence::Static`].
+//!   Runtime-only indices must either be validated at runtime or remain dynamically typed.
+
+use std::collections::BTreeMap;
+
+/// Default maximum reduction/comparison steps per elaboration query.
+pub const DEFAULT_STEP_BUDGET: usize = 1024;
+/// Default maximum recursion depth per evaluation/quotation/conversion call.
+pub const DEFAULT_DEPTH_CAP: usize = 64;
+/// Highest universe level permitted (strictly finite; avoids `Type : Type`).
+pub const MAX_UNIVERSE_LEVEL: u8 = 4;
+
+/// De Bruijn index: distance from a variable occurrence to its enclosing binder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Index(pub usize);
+
+/// De Bruijn level: number of binders from the root of the context to the variable's binder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Level(pub usize);
+
+/// Unification metavariable identifier for bidirectional inference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MetaId(pub usize);
+
+#[inline]
+pub fn level_to_index(ctx_size: usize, level: Level) -> Index {
+    debug_assert!(ctx_size > level.0, "de Bruijn level out of scope");
+    Index(ctx_size - level.0 - 1)
+}
+
+/// Optional binder name hint (ignored for alpha-equivalence).
+pub type Name = Option<String>;
+
+/// Explicit provenance for an elaborated value index.
+///
+/// [`Evidence::Dynamic`] carries no static proof and never coerces implicitly to
+/// [`Evidence::Static`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Evidence<T> {
+    Static(T),
+    Dynamic { reason: String },
+}
+
+impl<T> Evidence<T> {
+    pub fn is_static(&self) -> bool {
+        matches!(self, Self::Static(_))
+    }
+
+    pub fn as_static(&self) -> Option<&T> {
+        match self {
+            Self::Static(v) => Some(v),
+            Self::Dynamic { .. } => None,
+        }
+    }
+
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Evidence<U> {
+        match self {
+            Self::Static(v) => Evidence::Static(f(v)),
+            Self::Dynamic { reason } => Evidence::Dynamic { reason },
+        }
+    }
+
+    pub fn dynamic(reason: impl Into<String>) -> Self {
+        Self::Dynamic {
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Pure, terminating value-index sorts living strictly below `Type0`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum IndexSort {
+    Nat,
+    Int,
+    Bool,
+    Sym,
+    Seq(Box<IndexSort>),
+    Tuple(Vec<IndexSort>),
+    Record(Vec<(String, IndexSort)>),
+    FiniteSet(Box<IndexSort>),
+}
+
+/// Stratified universes. `Index(_) : Type0`, and `Type(u) : Type(u + 1)`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Universe {
+    Index(IndexSort),
+    Ty(u8),
+}
+
+impl Universe {
+    /// Strict universe typing rule; returns `Err(NormError::TypeInTypeForbidden)` past
+    /// [`MAX_UNIVERSE_LEVEL`].
+    pub fn type_of(&self) -> Result<Universe, NormError> {
+        match self {
+            Self::Index(_) => Ok(Self::Ty(0)),
+            Self::Ty(u) if *u < MAX_UNIVERSE_LEVEL => Ok(Self::Ty(u + 1)),
+            Self::Ty(u) => Err(NormError::UniverseOverflow(*u)),
+        }
+    }
+}
+
+/// Pure terminating unary operations permitted inside index terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PureUnaryOp {
+    Neg,
+    Not,
+    Len,
+}
+
+/// Pure terminating binary operations permitted inside index terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PureBinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    IndexAt,
+}
+
+/// Core language syntax (nameless de Bruijn indices).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoreTerm {
+    Var(Index),
+    Meta(MetaId),
+    Let {
+        name: Name,
+        def_ty: Box<CoreTerm>,
+        def: Box<CoreTerm>,
+        body: Box<CoreTerm>,
+    },
+    Ann {
+        tm: Box<CoreTerm>,
+        ty: Box<CoreTerm>,
+    },
+    Sort(Universe),
+    Pi {
+        name: Name,
+        param_ty: Box<CoreTerm>,
+        body_ty: Box<CoreTerm>,
+    },
+    Lam {
+        name: Name,
+        body: Box<CoreTerm>,
+    },
+    App {
+        head: Box<CoreTerm>,
+        arg: Box<CoreTerm>,
+    },
+    Sigma {
+        name: Name,
+        fst_ty: Box<CoreTerm>,
+        snd_ty: Box<CoreTerm>,
+    },
+    Pair {
+        fst: Box<CoreTerm>,
+        snd: Box<CoreTerm>,
+    },
+    Fst(Box<CoreTerm>),
+    Snd(Box<CoreTerm>),
+    /// Constrained value index `{ x : base | pred(x) }`.
+    Refined {
+        name: Name,
+        base: Box<CoreTerm>,
+        pred: Box<CoreTerm>,
+    },
+    IntLit(i64),
+    BoolLit(bool),
+    SymLit(String),
+    SeqLit(Vec<CoreTerm>),
+    RecordLit(Vec<(String, CoreTerm)>),
+    Proj {
+        base: Box<CoreTerm>,
+        field: String,
+    },
+    Unary {
+        op: PureUnaryOp,
+        arg: Box<CoreTerm>,
+    },
+    Binary {
+        op: PureBinaryOp,
+        lhs: Box<CoreTerm>,
+        rhs: Box<CoreTerm>,
+    },
+    If {
+        cond: Box<CoreTerm>,
+        then_tm: Box<CoreTerm>,
+        else_tm: Box<CoreTerm>,
+    },
+}
+
+/// Environment for semantic evaluation, mapping de Bruijn indices to values.
+pub type Env = Vec<Val>;
+
+/// Semantic closure capturing its definition-time environment.
+#[derive(Clone, Debug)]
+pub struct Clos {
+    pub env: Env,
+    pub body: CoreTerm,
+}
+
+/// Semantic value in weak head normal form.
+#[derive(Clone, Debug)]
+pub enum Val {
+    Neu(Neutral),
+    Meta(MetaId),
+    Sort(Universe),
+    Pi {
+        name: Name,
+        param_ty: Box<Val>,
+        body_ty: Clos,
+    },
+    Lam {
+        name: Name,
+        body: Clos,
+    },
+    Sigma {
+        name: Name,
+        fst_ty: Box<Val>,
+        snd_ty: Clos,
+    },
+    Pair(Box<Val>, Box<Val>),
+    Refined {
+        name: Name,
+        base: Box<Val>,
+        pred: Clos,
+    },
+    Int(i64),
+    Bool(bool),
+    Sym(String),
+    Seq(Vec<Val>),
+    Record(Vec<(String, Val)>),
+}
+
+impl Val {
+    pub fn rigid_var(level: Level) -> Self {
+        Self::Neu(Neutral::Var(level))
+    }
+
+    pub fn sort_nat() -> Self {
+        Self::Sort(Universe::Index(IndexSort::Nat))
+    }
+
+    pub fn sort_int() -> Self {
+        Self::Sort(Universe::Index(IndexSort::Int))
+    }
+
+    pub fn sort_bool() -> Self {
+        Self::Sort(Universe::Index(IndexSort::Bool))
+    }
+
+    pub fn sort_sym() -> Self {
+        Self::Sort(Universe::Index(IndexSort::Sym))
+    }
+
+    pub fn sort_seq(elem: IndexSort) -> Self {
+        Self::Sort(Universe::Index(IndexSort::Seq(Box::new(elem))))
+    }
+
+    pub fn sort_ty(level: u8) -> Self {
+        Self::Sort(Universe::Ty(level))
+    }
+}
+
+/// Stuck term whose head cannot reduce further in the current context.
+#[derive(Clone, Debug)]
+pub enum Neutral {
+    Var(Level),
+    App(Box<Neutral>, Box<Val>),
+    Fst(Box<Neutral>),
+    Snd(Box<Neutral>),
+    Proj(Box<Neutral>, String),
+    Unary(PureUnaryOp, Box<Neutral>),
+    Binary(PureBinaryOp, Box<Val>, Box<Val>),
+    If(Box<Neutral>, Box<Val>, Box<Val>),
+}
+
+/// Explicit termination and purity limits for normalization.
+#[derive(Clone, Copy, Debug)]
+pub struct EvalLimits {
+    pub max_steps: usize,
+    pub max_depth: usize,
+}
+
+impl Default for EvalLimits {
+    fn default() -> Self {
+        Self {
+            max_steps: DEFAULT_STEP_BUDGET,
+            max_depth: DEFAULT_DEPTH_CAP,
+        }
+    }
+}
+
+/// Mutable step/depth counter threaded through NbE operations.
+#[derive(Clone, Debug)]
+pub struct EvalBudget {
+    pub steps: usize,
+    pub depth: usize,
+    pub limits: EvalLimits,
+}
+
+impl EvalBudget {
+    pub fn new(limits: EvalLimits) -> Self {
+        Self {
+            steps: 0,
+            depth: 0,
+            limits,
+        }
+    }
+
+    #[inline]
+    pub fn tick(&mut self) -> Result<(), NormError> {
+        self.steps += 1;
+        if self.steps > self.limits.max_steps {
+            return Err(NormError::StepBudgetExceeded {
+                limit: self.limits.max_steps,
+            });
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn enter(&mut self) -> Result<(), NormError> {
+        self.tick()?;
+        self.depth += 1;
+        if self.depth > self.limits.max_depth {
+            return Err(NormError::DepthExceeded {
+                limit: self.limits.max_depth,
+            });
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+}
+
+/// Failure during bounded pure normalization or universe checking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NormError {
+    StepBudgetExceeded { limit: usize },
+    DepthExceeded { limit: usize },
+    UnboundIndex(Index),
+    InvalidApplication,
+    InvalidProjection(String),
+    InvalidOperand(&'static str),
+    DivByZero,
+    Overflow,
+    UniverseOverflow(u8),
+    TypeInTypeForbidden,
+    ImpureTerm(String),
+}
+
+impl std::fmt::Display for NormError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StepBudgetExceeded { limit } => {
+                write!(f, "normalization exceeded step budget ({limit} steps)")
+            }
+            Self::DepthExceeded { limit } => {
+                write!(f, "normalization exceeded recursion depth cap ({limit})")
+            }
+            Self::UnboundIndex(idx) => write!(f, "unbound de Bruijn index {}", idx.0),
+            Self::InvalidApplication => write!(f, "cannot apply non-function term"),
+            Self::InvalidProjection(field) => write!(f, "missing field `{field}` in record index"),
+            Self::InvalidOperand(op) => write!(f, "invalid operand for pure operator `{op}`"),
+            Self::DivByZero => write!(f, "division by zero during index normalization"),
+            Self::Overflow => write!(f, "integer overflow during index normalization"),
+            Self::UniverseOverflow(u) => {
+                write!(
+                    f,
+                    "universe level Type{u} exceeds maximum stratified level Type{MAX_UNIVERSE_LEVEL}"
+                )
+            }
+            Self::TypeInTypeForbidden => {
+                write!(f, "`Type : Type` is forbidden; use a stratified index or universe level")
+            }
+            Self::ImpureTerm(why) => write!(f, "non-pure term in dependent index: {why}"),
+        }
+    }
+}
+
+/// Solved metavariable environment used by first-order unification.
+#[derive(Clone, Debug, Default)]
+pub struct MetaTable {
+    entries: Vec<Option<Val>>,
+}
+
+impl MetaTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn fresh(&mut self) -> MetaId {
+        let id = MetaId(self.entries.len());
+        self.entries.push(None);
+        id
+    }
+
+    pub fn get(&self, id: MetaId) -> Option<&Val> {
+        self.entries.get(id.0).and_then(Option::as_ref)
+    }
+
+    pub fn force(&self, mut val: Val) -> Val {
+        let mut hops = 0;
+        while let Val::Meta(id) = val {
+            if hops > DEFAULT_DEPTH_CAP {
+                break;
+            }
+            match self.get(id) {
+                Some(next) => {
+                    val = next.clone();
+                    hops += 1;
+                }
+                None => break,
+            }
+        }
+        val
+    }
+
+    pub fn solve(&mut self, id: MetaId, val: Val, budget: &mut EvalBudget) -> Result<(), UnifyError> {
+        let forced = self.force(val);
+        if let Val::Meta(other) = forced
+            && other == id
+        {
+            return Ok(());
+        }
+        if occurs_in(id, &forced, self, budget)? {
+            return Err(UnifyError::OccursCheck(id));
+        }
+        if let Some(slot) = self.entries.get_mut(id.0) {
+            *slot = Some(forced);
+            Ok(())
+        } else {
+            Err(UnifyError::UnknownMeta(id))
+        }
+    }
+}
+
+/// Occurs check preventing cyclic metavariable solutions.
+fn occurs_in(
+    target: MetaId,
+    val: &Val,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<bool, NormError> {
+    budget.enter()?;
+    let res = match metas.force(val.clone()) {
+        Val::Meta(id) => Ok(id == target),
+        Val::Neu(neu) => occurs_in_neutral(target, &neu, metas, budget),
+        Val::Sort(_) | Val::Int(_) | Val::Bool(_) | Val::Sym(_) => Ok(false),
+        Val::Pair(a, b) => {
+            Ok(occurs_in(target, &a, metas, budget)? || occurs_in(target, &b, metas, budget)?)
+        }
+        Val::Seq(xs) => {
+            let mut found = false;
+            for x in xs {
+                if occurs_in(target, &x, metas, budget)? {
+                    found = true;
+                    break;
+                }
+            }
+            Ok(found)
+        }
+        Val::Record(fs) => {
+            let mut found = false;
+            for (_, v) in fs {
+                if occurs_in(target, &v, metas, budget)? {
+                    found = true;
+                    break;
+                }
+            }
+            Ok(found)
+        }
+        Val::Pi { param_ty, .. } => occurs_in(target, &param_ty, metas, budget),
+        Val::Sigma { fst_ty, .. } => occurs_in(target, &fst_ty, metas, budget),
+        Val::Refined { base, .. } => occurs_in(target, &base, metas, budget),
+        Val::Lam { .. } => Ok(false),
+    };
+    budget.leave();
+    res
+}
+
+fn occurs_in_neutral(
+    target: MetaId,
+    neu: &Neutral,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<bool, NormError> {
+    match neu {
+        Neutral::Var(_) => Ok(false),
+        Neutral::App(h, a) => {
+            Ok(occurs_in_neutral(target, h, metas, budget)? || occurs_in(target, a, metas, budget)?)
+        }
+        Neutral::Fst(n) | Neutral::Snd(n) | Neutral::Proj(n, _) | Neutral::Unary(_, n) => {
+            occurs_in_neutral(target, n, metas, budget)
+        }
+        Neutral::Binary(_, l, r) => {
+            Ok(occurs_in(target, l, metas, budget)? || occurs_in(target, r, metas, budget)?)
+        }
+        Neutral::If(c, t, e) => Ok(occurs_in_neutral(target, c, metas, budget)?
+            || occurs_in(target, t, metas, budget)?
+            || occurs_in(target, e, metas, budget)?),
+    }
+}
+
+/// Evaluate a core term into WHNF under a strict step/depth budget.
+pub fn eval(
+    env: &Env,
+    tm: &CoreTerm,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<Val, NormError> {
+    budget.enter()?;
+    let res = match tm {
+        CoreTerm::Var(idx) => {
+            let pos = env
+                .len()
+                .checked_sub(idx.0 + 1)
+                .ok_or(NormError::UnboundIndex(*idx))?;
+            Ok(metas.force(env[pos].clone()))
+        }
+        CoreTerm::Meta(id) => Ok(metas.force(Val::Meta(*id))),
+        CoreTerm::Let { def, body, .. } => {
+            let def_val = eval(env, def, metas, budget)?;
+            let mut next = env.clone();
+            next.push(def_val);
+            eval(&next, body, metas, budget)
+        }
+        CoreTerm::Ann { tm, .. } => eval(env, tm, metas, budget),
+        CoreTerm::Sort(u) => Ok(Val::Sort(u.clone())),
+        CoreTerm::Pi {
+            name,
+            param_ty,
+            body_ty,
+        } => Ok(Val::Pi {
+            name: name.clone(),
+            param_ty: Box::new(eval(env, param_ty, metas, budget)?),
+            body_ty: Clos {
+                env: env.clone(),
+                body: (**body_ty).clone(),
+            },
+        }),
+        CoreTerm::Lam { name, body } => Ok(Val::Lam {
+            name: name.clone(),
+            body: Clos {
+                env: env.clone(),
+                body: (**body).clone(),
+            },
+        }),
+        CoreTerm::App { head, arg } => {
+            let h = eval(env, head, metas, budget)?;
+            let a = eval(env, arg, metas, budget)?;
+            apply(h, a, metas, budget)
+        }
+        CoreTerm::Sigma {
+            name,
+            fst_ty,
+            snd_ty,
+        } => Ok(Val::Sigma {
+            name: name.clone(),
+            fst_ty: Box::new(eval(env, fst_ty, metas, budget)?),
+            snd_ty: Clos {
+                env: env.clone(),
+                body: (**snd_ty).clone(),
+            },
+        }),
+        CoreTerm::Pair { fst, snd } => Ok(Val::Pair(
+            Box::new(eval(env, fst, metas, budget)?),
+            Box::new(eval(env, snd, metas, budget)?),
+        )),
+        CoreTerm::Fst(inner) => {
+            let v = eval(env, inner, metas, budget)?;
+            fst(v)
+        }
+        CoreTerm::Snd(inner) => {
+            let v = eval(env, inner, metas, budget)?;
+            snd(v)
+        }
+        CoreTerm::Refined { name, base, pred } => Ok(Val::Refined {
+            name: name.clone(),
+            base: Box::new(eval(env, base, metas, budget)?),
+            pred: Clos {
+                env: env.clone(),
+                body: (**pred).clone(),
+            },
+        }),
+        CoreTerm::IntLit(n) => Ok(Val::Int(*n)),
+        CoreTerm::BoolLit(b) => Ok(Val::Bool(*b)),
+        CoreTerm::SymLit(s) => Ok(Val::Sym(s.clone())),
+        CoreTerm::SeqLit(elems) => {
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems {
+                out.push(eval(env, e, metas, budget)?);
+            }
+            Ok(Val::Seq(out))
+        }
+        CoreTerm::RecordLit(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                out.push((k.clone(), eval(env, v, metas, budget)?));
+            }
+            Ok(Val::Record(out))
+        }
+        CoreTerm::Proj { base, field } => {
+            let v = eval(env, base, metas, budget)?;
+            proj(v, field)
+        }
+        CoreTerm::Unary { op, arg } => {
+            let v = eval(env, arg, metas, budget)?;
+            eval_unary(*op, v)
+        }
+        CoreTerm::Binary { op, lhs, rhs } => {
+            let l = eval(env, lhs, metas, budget)?;
+            let r = eval(env, rhs, metas, budget)?;
+            eval_binary(*op, l, r, metas, budget)
+        }
+        CoreTerm::If {
+            cond,
+            then_tm,
+            else_tm,
+        } => {
+            let c = eval(env, cond, metas, budget)?;
+            match c {
+                Val::Bool(true) => eval(env, then_tm, metas, budget),
+                Val::Bool(false) => eval(env, else_tm, metas, budget),
+                Val::Neu(neu) => {
+                    let t = eval(env, then_tm, metas, budget)?;
+                    let e = eval(env, else_tm, metas, budget)?;
+                    if is_convertible(env.len(), &t, &e, metas, budget)? {
+                        Ok(t)
+                    } else {
+                        Ok(Val::Neu(Neutral::If(
+                            Box::new(neu),
+                            Box::new(t),
+                            Box::new(e),
+                        )))
+                    }
+                }
+                _ => Err(NormError::InvalidOperand("if")),
+            }
+        }
+    };
+    budget.leave();
+    res
+}
+
+/// Instantiate a semantic closure with an argument value.
+pub fn inst_clos(
+    clos: &Clos,
+    arg: Val,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<Val, NormError> {
+    let mut env = clos.env.clone();
+    env.push(arg);
+    eval(&env, &clos.body, metas, budget)
+}
+
+pub fn apply(
+    head: Val,
+    arg: Val,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<Val, NormError> {
+    match metas.force(head) {
+        Val::Lam { body, .. } => inst_clos(&body, arg, metas, budget),
+        Val::Neu(neu) => Ok(Val::Neu(Neutral::App(Box::new(neu), Box::new(arg)))),
+        _ => Err(NormError::InvalidApplication),
+    }
+}
+
+pub fn fst(val: Val) -> Result<Val, NormError> {
+    match val {
+        Val::Pair(a, _) => Ok(*a),
+        Val::Neu(neu) => Ok(Val::Neu(Neutral::Fst(Box::new(neu)))),
+        _ => Err(NormError::InvalidProjection("0".into())),
+    }
+}
+
+pub fn snd(val: Val) -> Result<Val, NormError> {
+    match val {
+        Val::Pair(_, b) => Ok(*b),
+        Val::Neu(neu) => Ok(Val::Neu(Neutral::Snd(Box::new(neu)))),
+        _ => Err(NormError::InvalidProjection("1".into())),
+    }
+}
+
+pub fn proj(val: Val, field: &str) -> Result<Val, NormError> {
+    match val {
+        Val::Record(fields) => fields
+            .into_iter()
+            .find(|(k, _)| k == field)
+            .map(|(_, v)| v)
+            .ok_or_else(|| NormError::InvalidProjection(field.to_string())),
+        Val::Neu(neu) => Ok(Val::Neu(Neutral::Proj(Box::new(neu), field.to_string()))),
+        _ => Err(NormError::InvalidProjection(field.to_string())),
+    }
+}
+
+fn eval_unary(op: PureUnaryOp, v: Val) -> Result<Val, NormError> {
+    match (op, v) {
+        (PureUnaryOp::Neg, Val::Int(n)) => n.checked_neg().map(Val::Int).ok_or(NormError::Overflow),
+        (PureUnaryOp::Not, Val::Bool(b)) => Ok(Val::Bool(!b)),
+        (PureUnaryOp::Len, Val::Seq(xs)) => {
+            i64::try_from(xs.len()).map(Val::Int).map_err(|_| NormError::Overflow)
+        }
+        (op, Val::Neu(neu)) => Ok(Val::Neu(Neutral::Unary(op, Box::new(neu)))),
+        _ => Err(NormError::InvalidOperand("unary")),
+    }
+}
+
+fn eval_binary(
+    op: PureBinaryOp,
+    lhs: Val,
+    rhs: Val,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<Val, NormError> {
+    match op {
+        PureBinaryOp::Add => match (lhs, rhs) {
+            (Val::Int(a), Val::Int(b)) => a.checked_add(b).map(Val::Int).ok_or(NormError::Overflow),
+            (Val::Int(0), r) => Ok(r),
+            (l, Val::Int(0)) => Ok(l),
+            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+        },
+        PureBinaryOp::Sub => match (lhs, rhs) {
+            (Val::Int(a), Val::Int(b)) => a.checked_sub(b).map(Val::Int).ok_or(NormError::Overflow),
+            (l, Val::Int(0)) => Ok(l),
+            (l, r) => {
+                if let Some(0) = affine_diff_const(&l, &r) {
+                    Ok(Val::Int(0))
+                } else {
+                    Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r))))
+                }
+            }
+        },
+        PureBinaryOp::Mul => match (lhs, rhs) {
+            (Val::Int(a), Val::Int(b)) => a.checked_mul(b).map(Val::Int).ok_or(NormError::Overflow),
+            (Val::Int(0), _) | (_, Val::Int(0)) => Ok(Val::Int(0)),
+            (Val::Int(1), r) => Ok(r),
+            (l, Val::Int(1)) => Ok(l),
+            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+        },
+        PureBinaryOp::Eq => {
+            if let Some(eq) = decide_eq(&lhs, &rhs, metas, budget)? {
+                Ok(Val::Bool(eq))
+            } else {
+                Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs))))
+            }
+        }
+        PureBinaryOp::Ne => {
+            if let Some(eq) = decide_eq(&lhs, &rhs, metas, budget)? {
+                Ok(Val::Bool(!eq))
+            } else {
+                Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs))))
+            }
+        }
+        PureBinaryOp::Lt => match affine_diff_const(&lhs, &rhs) {
+            Some(d) => Ok(Val::Bool(d < 0)),
+            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+        },
+        PureBinaryOp::Le => match affine_diff_const(&lhs, &rhs) {
+            Some(d) => Ok(Val::Bool(d <= 0)),
+            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+        },
+        PureBinaryOp::Gt => match affine_diff_const(&lhs, &rhs) {
+            Some(d) => Ok(Val::Bool(d > 0)),
+            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+        },
+        PureBinaryOp::Ge => match affine_diff_const(&lhs, &rhs) {
+            Some(d) => Ok(Val::Bool(d >= 0)),
+            None => Ok(Val::Neu(Neutral::Binary(op, Box::new(lhs), Box::new(rhs)))),
+        },
+        PureBinaryOp::And => match (lhs, rhs) {
+            (Val::Bool(false), _) | (_, Val::Bool(false)) => Ok(Val::Bool(false)),
+            (Val::Bool(true), r) => Ok(r),
+            (l, Val::Bool(true)) => Ok(l),
+            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+        },
+        PureBinaryOp::Or => match (lhs, rhs) {
+            (Val::Bool(true), _) | (_, Val::Bool(true)) => Ok(Val::Bool(true)),
+            (Val::Bool(false), r) => Ok(r),
+            (l, Val::Bool(false)) => Ok(l),
+            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+        },
+        PureBinaryOp::IndexAt => match (lhs, rhs) {
+            (Val::Seq(xs), Val::Int(i)) if i >= 0 && (i as usize) < xs.len() => {
+                Ok(xs[i as usize].clone())
+            }
+            (l, r) => Ok(Val::Neu(Neutral::Binary(op, Box::new(l), Box::new(r)))),
+        },
+    }
+}
+
+/// Canonical monomial key for bounded algebraic normalization of symbolic index expressions.
+/// A monomial is a sorted list of symbolic factors so `m * k` and `k * m` share one key.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Monomial(Vec<String>);
+
+/// Affine linear combination `constant + sum_i coeff_i * monomial_i`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AffineForm {
+    constant: i64,
+    terms: BTreeMap<Monomial, i64>,
+}
+
+impl AffineForm {
+    fn constant(c: i64) -> Self {
+        Self {
+            constant: c,
+            terms: BTreeMap::new(),
+        }
+    }
+
+    fn atom(key: String) -> Self {
+        let mut terms = BTreeMap::new();
+        terms.insert(Monomial(vec![key]), 1);
+        Self { constant: 0, terms }
+    }
+
+    fn add_assign(&mut self, other: &Self, sign: i64) -> Option<()> {
+        let scaled_c = other.constant.checked_mul(sign)?;
+        self.constant = self.constant.checked_add(scaled_c)?;
+        for (k, &v) in &other.terms {
+            let scaled = v.checked_mul(sign)?;
+            let next = self.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+            if next == 0 {
+                self.terms.remove(k);
+            } else {
+                self.terms.insert(k.clone(), next);
+            }
+        }
+        Some(())
+    }
+
+    fn mul(&self, other: &Self) -> Option<Self> {
+        // Keep products bounded so normalization cannot blow up on high-degree polynomials.
+        if self.terms.len() > 8 || other.terms.len() > 8 {
+            return None;
+        }
+        let mut out = Self::constant(self.constant.checked_mul(other.constant)?);
+        for (k, &v) in &other.terms {
+            let scaled = v.checked_mul(self.constant)?;
+            if scaled != 0 {
+                let next = out.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+                if next == 0 {
+                    out.terms.remove(k);
+                } else {
+                    out.terms.insert(k.clone(), next);
+                }
+            }
+        }
+        for (k, &v) in &self.terms {
+            let scaled = v.checked_mul(other.constant)?;
+            if scaled != 0 {
+                let next = out.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+                if next == 0 {
+                    out.terms.remove(k);
+                } else {
+                    out.terms.insert(k.clone(), next);
+                }
+            }
+        }
+        for (kl, &vl) in &self.terms {
+            for (kr, &vr) in &other.terms {
+                let mut factors = Vec::with_capacity(kl.0.len() + kr.0.len());
+                factors.extend(kl.0.iter().cloned());
+                factors.extend(kr.0.iter().cloned());
+                if factors.len() > 6 {
+                    return None;
+                }
+                factors.sort();
+                let key = Monomial(factors);
+                let prod = vl.checked_mul(vr)?;
+                let next = out.terms.get(&key).copied().unwrap_or(0).checked_add(prod)?;
+                if next == 0 {
+                    out.terms.remove(&key);
+                } else {
+                    out.terms.insert(key, next);
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+fn neutral_atom_key(neu: &Neutral) -> String {
+    match neu {
+        Neutral::Var(lvl) => format!("v{}", lvl.0),
+        Neutral::Proj(base, field) => format!("{}.{field}", neutral_atom_key(base)),
+        Neutral::Fst(base) => format!("{}.0", neutral_atom_key(base)),
+        Neutral::Snd(base) => format!("{}.1", neutral_atom_key(base)),
+        Neutral::Unary(op, arg) => format!("({op:?} {})", neutral_atom_key(arg)),
+        Neutral::App(h, a) => format!("({} {:?})", neutral_atom_key(h), a),
+        Neutral::Binary(op, l, r) => format!("({op:?} {l:?} {r:?})"),
+        Neutral::If(c, t, e) => format!("(if {} {t:?} {e:?})", neutral_atom_key(c)),
+    }
+}
+
+fn to_affine(val: &Val) -> Option<AffineForm> {
+    match val {
+        Val::Int(n) => Some(AffineForm::constant(*n)),
+        Val::Neu(Neutral::Binary(PureBinaryOp::Add, l, r)) => {
+            let mut a = to_affine(l)?;
+            a.add_assign(&to_affine(r)?, 1)?;
+            Some(a)
+        }
+        Val::Neu(Neutral::Binary(PureBinaryOp::Sub, l, r)) => {
+            let mut a = to_affine(l)?;
+            a.add_assign(&to_affine(r)?, -1)?;
+            Some(a)
+        }
+        Val::Neu(Neutral::Binary(PureBinaryOp::Mul, l, r)) => to_affine(l)?.mul(&to_affine(r)?),
+        Val::Neu(Neutral::Unary(PureUnaryOp::Neg, inner)) => {
+            let mut a = AffineForm::constant(0);
+            a.add_assign(&to_affine(&Val::Neu((**inner).clone()))?, -1)?;
+            Some(a)
+        }
+        Val::Neu(neu) => Some(AffineForm::atom(neutral_atom_key(neu))),
+        _ => None,
+    }
+}
+
+/// Returns `Some(k)` when `lhs - rhs` simplifies algebraically to the constant `k`.
+/// In particular, `Some(0)` proves `lhs == rhs`, and `Some(k)` with `k != 0` refutes it.
+pub fn affine_diff_const(lhs: &Val, rhs: &Val) -> Option<i64> {
+    let mut diff = to_affine(lhs)?;
+    diff.add_assign(&to_affine(rhs)?, -1)?;
+    if diff.terms.is_empty() {
+        Some(diff.constant)
+    } else {
+        None
+    }
+}
+
+/// Decides semantic equality when statically decidable:
+/// - `Ok(Some(true))`: proved equal
+/// - `Ok(Some(false))`: proved unequal
+/// - `Ok(None)`: undecidable statically (e.g., two distinct rigid symbols without constraints)
+pub fn decide_eq(
+    lhs: &Val,
+    rhs: &Val,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<Option<bool>, NormError> {
+    let l = metas.force(lhs.clone());
+    let r = metas.force(rhs.clone());
+    if let Some(d) = affine_diff_const(&l, &r) {
+        return Ok(Some(d == 0));
+    }
+    match (&l, &r) {
+        (Val::Int(a), Val::Int(b)) => Ok(Some(a == b)),
+        (Val::Bool(a), Val::Bool(b)) => Ok(Some(a == b)),
+        (Val::Sym(a), Val::Sym(b)) => Ok(Some(a == b)),
+        (Val::Neu(Neutral::Var(a)), Val::Neu(Neutral::Var(b))) if a == b => Ok(Some(true)),
+        (Val::Seq(xs), Val::Seq(ys)) => {
+            if xs.len() != ys.len() {
+                return Ok(Some(false));
+            }
+            let mut all_proved = true;
+            for (x, y) in xs.iter().zip(ys.iter()) {
+                match decide_eq(x, y, metas, budget)? {
+                    Some(false) => return Ok(Some(false)),
+                    Some(true) => {}
+                    None => all_proved = false,
+                }
+            }
+            Ok(all_proved.then_some(true))
+        }
+        (Val::Record(xs), Val::Record(ys)) => {
+            if xs.len() != ys.len() {
+                return Ok(Some(false));
+            }
+            let mut all_proved = true;
+            for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
+                if kx != ky {
+                    return Ok(Some(false));
+                }
+                match decide_eq(vx, vy, metas, budget)? {
+                    Some(false) => return Ok(Some(false)),
+                    Some(true) => {}
+                    None => all_proved = false,
+                }
+            }
+            Ok(all_proved.then_some(true))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Quote a semantic value back into normal-form core syntax at context size `size`.
+pub fn quote(
+    size: usize,
+    val: &Val,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<CoreTerm, NormError> {
+    budget.enter()?;
+    let res = match metas.force(val.clone()) {
+        Val::Meta(id) => Ok(CoreTerm::Meta(id)),
+        Val::Neu(neu) => quote_neutral(size, &neu, metas, budget),
+        Val::Sort(u) => Ok(CoreTerm::Sort(u)),
+        Val::Pi {
+            name,
+            param_ty,
+            body_ty,
+        } => {
+            let p = quote(size, &param_ty, metas, budget)?;
+            let inst = inst_clos(&body_ty, Val::rigid_var(Level(size)), metas, budget)?;
+            let b = quote(size + 1, &inst, metas, budget)?;
+            Ok(CoreTerm::Pi {
+                name,
+                param_ty: Box::new(p),
+                body_ty: Box::new(b),
+            })
+        }
+        Val::Lam { name, body } => {
+            let inst = inst_clos(&body, Val::rigid_var(Level(size)), metas, budget)?;
+            let b = quote(size + 1, &inst, metas, budget)?;
+            Ok(CoreTerm::Lam {
+                name,
+                body: Box::new(b),
+            })
+        }
+        Val::Sigma {
+            name,
+            fst_ty,
+            snd_ty,
+        } => {
+            let f = quote(size, &fst_ty, metas, budget)?;
+            let inst = inst_clos(&snd_ty, Val::rigid_var(Level(size)), metas, budget)?;
+            let s = quote(size + 1, &inst, metas, budget)?;
+            Ok(CoreTerm::Sigma {
+                name,
+                fst_ty: Box::new(f),
+                snd_ty: Box::new(s),
+            })
+        }
+        Val::Pair(a, b) => Ok(CoreTerm::Pair {
+            fst: Box::new(quote(size, &a, metas, budget)?),
+            snd: Box::new(quote(size, &b, metas, budget)?),
+        }),
+        Val::Refined { name, base, pred } => {
+            let b = quote(size, &base, metas, budget)?;
+            let inst = inst_clos(&pred, Val::rigid_var(Level(size)), metas, budget)?;
+            let p = quote(size + 1, &inst, metas, budget)?;
+            Ok(CoreTerm::Refined {
+                name,
+                base: Box::new(b),
+                pred: Box::new(p),
+            })
+        }
+        Val::Int(n) => Ok(CoreTerm::IntLit(n)),
+        Val::Bool(b) => Ok(CoreTerm::BoolLit(b)),
+        Val::Sym(s) => Ok(CoreTerm::SymLit(s)),
+        Val::Seq(xs) => {
+            let mut out = Vec::with_capacity(xs.len());
+            for x in xs {
+                out.push(quote(size, &x, metas, budget)?);
+            }
+            Ok(CoreTerm::SeqLit(out))
+        }
+        Val::Record(fs) => {
+            let mut out = Vec::with_capacity(fs.len());
+            for (k, v) in fs {
+                out.push((k, quote(size, &v, metas, budget)?));
+            }
+            Ok(CoreTerm::RecordLit(out))
+        }
+    };
+    budget.leave();
+    res
+}
+
+fn quote_neutral(
+    size: usize,
+    neu: &Neutral,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<CoreTerm, NormError> {
+    match neu {
+        Neutral::Var(lvl) => Ok(CoreTerm::Var(level_to_index(size, *lvl))),
+        Neutral::App(h, a) => Ok(CoreTerm::App {
+            head: Box::new(quote_neutral(size, h, metas, budget)?),
+            arg: Box::new(quote(size, a, metas, budget)?),
+        }),
+        Neutral::Fst(n) => Ok(CoreTerm::Fst(Box::new(quote_neutral(size, n, metas, budget)?))),
+        Neutral::Snd(n) => Ok(CoreTerm::Snd(Box::new(quote_neutral(size, n, metas, budget)?))),
+        Neutral::Proj(n, f) => Ok(CoreTerm::Proj {
+            base: Box::new(quote_neutral(size, n, metas, budget)?),
+            field: f.clone(),
+        }),
+        Neutral::Unary(op, n) => Ok(CoreTerm::Unary {
+            op: *op,
+            arg: Box::new(quote_neutral(size, n, metas, budget)?),
+        }),
+        Neutral::Binary(op, l, r) => Ok(CoreTerm::Binary {
+            op: *op,
+            lhs: Box::new(quote(size, l, metas, budget)?),
+            rhs: Box::new(quote(size, r, metas, budget)?),
+        }),
+        Neutral::If(c, t, e) => Ok(CoreTerm::If {
+            cond: Box::new(quote_neutral(size, c, metas, budget)?),
+            then_tm: Box::new(quote(size, t, metas, budget)?),
+            else_tm: Box::new(quote(size, e, metas, budget)?),
+        }),
+    }
+}
+
+/// Normalize a core term under an environment and strict fuel/depth limits.
+pub fn normalize(
+    env: &Env,
+    tm: &CoreTerm,
+    metas: &MetaTable,
+    limits: EvalLimits,
+) -> Result<(CoreTerm, usize), NormError> {
+    let mut budget = EvalBudget::new(limits);
+    let val = eval(env, tm, metas, &mut budget)?;
+    let nf = quote(env.len(), &val, metas, &mut budget)?;
+    Ok((nf, budget.steps))
+}
+
+/// Semantic conversion checking (with function η-equivalence and affine index equivalence).
+pub fn is_convertible(
+    size: usize,
+    v1: &Val,
+    v2: &Val,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<bool, NormError> {
+    budget.enter()?;
+    let a = metas.force(v1.clone());
+    let b = metas.force(v2.clone());
+    let res = if let Some(0) = affine_diff_const(&a, &b) {
+        Ok(true)
+    } else {
+        match (a, b) {
+            (Val::Meta(m1), Val::Meta(m2)) => Ok(m1 == m2),
+            (Val::Sort(u1), Val::Sort(u2)) => Ok(u1 == u2),
+            (Val::Int(n1), Val::Int(n2)) => Ok(n1 == n2),
+            (Val::Bool(b1), Val::Bool(b2)) => Ok(b1 == b2),
+            (Val::Sym(s1), Val::Sym(s2)) => Ok(s1 == s2),
+            (Val::Neu(n1), Val::Neu(n2)) => is_convertible_neutral(size, &n1, &n2, metas, budget),
+            (
+                Val::Pi {
+                    param_ty: p1,
+                    body_ty: b1,
+                    ..
+                },
+                Val::Pi {
+                    param_ty: p2,
+                    body_ty: b2,
+                    ..
+                },
+            ) => {
+                let x = Val::rigid_var(Level(size));
+                Ok(is_convertible(size, &p1, &p2, metas, budget)?
+                    && is_convertible(
+                        size + 1,
+                        &inst_clos(&b1, x.clone(), metas, budget)?,
+                        &inst_clos(&b2, x, metas, budget)?,
+                        metas,
+                        budget,
+                    )?)
+            }
+            (
+                Val::Sigma {
+                    fst_ty: f1,
+                    snd_ty: s1,
+                    ..
+                },
+                Val::Sigma {
+                    fst_ty: f2,
+                    snd_ty: s2,
+                    ..
+                },
+            ) => {
+                let x = Val::rigid_var(Level(size));
+                Ok(is_convertible(size, &f1, &f2, metas, budget)?
+                    && is_convertible(
+                        size + 1,
+                        &inst_clos(&s1, x.clone(), metas, budget)?,
+                        &inst_clos(&s2, x, metas, budget)?,
+                        metas,
+                        budget,
+                    )?)
+            }
+            (Val::Lam { body: b1, .. }, Val::Lam { body: b2, .. }) => {
+                let x = Val::rigid_var(Level(size));
+                is_convertible(
+                    size + 1,
+                    &inst_clos(&b1, x.clone(), metas, budget)?,
+                    &inst_clos(&b2, x, metas, budget)?,
+                    metas,
+                    budget,
+                )
+            }
+            // Eta-conversion for functions.
+            (Val::Lam { body, .. }, other) | (other, Val::Lam { body, .. }) => {
+                let x = Val::rigid_var(Level(size));
+                let lhs = inst_clos(&body, x.clone(), metas, budget)?;
+                let rhs = apply(other, x, metas, budget)?;
+                is_convertible(size + 1, &lhs, &rhs, metas, budget)
+            }
+            (Val::Pair(a1, b1), Val::Pair(a2, b2)) => Ok(is_convertible(size, &a1, &a2, metas, budget)?
+                && is_convertible(size, &b1, &b2, metas, budget)?),
+            (
+                Val::Refined {
+                    base: b1,
+                    pred: p1,
+                    ..
+                },
+                Val::Refined {
+                    base: b2,
+                    pred: p2,
+                    ..
+                },
+            ) => {
+                let x = Val::rigid_var(Level(size));
+                Ok(is_convertible(size, &b1, &b2, metas, budget)?
+                    && is_convertible(
+                        size + 1,
+                        &inst_clos(&p1, x.clone(), metas, budget)?,
+                        &inst_clos(&p2, x, metas, budget)?,
+                        metas,
+                        budget,
+                    )?)
+            }
+            (Val::Seq(xs), Val::Seq(ys)) => {
+                if xs.len() != ys.len() {
+                    Ok(false)
+                } else {
+                    let mut ok = true;
+                    for (x, y) in xs.iter().zip(ys.iter()) {
+                        if !is_convertible(size, x, y, metas, budget)? {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    Ok(ok)
+                }
+            }
+            (Val::Record(xs), Val::Record(ys)) => {
+                if xs.len() != ys.len() {
+                    Ok(false)
+                } else {
+                    let mut ok = true;
+                    for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
+                        if kx != ky || !is_convertible(size, vx, vy, metas, budget)? {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    Ok(ok)
+                }
+            }
+            _ => Ok(false),
+        }
+    };
+    budget.leave();
+    res
+}
+
+fn is_convertible_neutral(
+    size: usize,
+    n1: &Neutral,
+    n2: &Neutral,
+    metas: &MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<bool, NormError> {
+    match (n1, n2) {
+        (Neutral::Var(l1), Neutral::Var(l2)) => Ok(l1 == l2),
+        (Neutral::App(h1, a1), Neutral::App(h2, a2)) => Ok(is_convertible_neutral(
+            size, h1, h2, metas, budget,
+        )? && is_convertible(
+            size, a1, a2, metas, budget,
+        )?),
+        (Neutral::Fst(a), Neutral::Fst(b)) | (Neutral::Snd(a), Neutral::Snd(b)) => {
+            is_convertible_neutral(size, a, b, metas, budget)
+        }
+        (Neutral::Proj(a, fa), Neutral::Proj(b, fb)) => {
+            Ok(fa == fb && is_convertible_neutral(size, a, b, metas, budget)?)
+        }
+        (Neutral::Unary(op1, a), Neutral::Unary(op2, b)) => {
+            Ok(op1 == op2 && is_convertible_neutral(size, a, b, metas, budget)?)
+        }
+        (Neutral::Binary(op1, l1, r1), Neutral::Binary(op2, l2, r2)) => Ok(op1 == op2
+            && is_convertible(size, l1, l2, metas, budget)?
+            && is_convertible(size, r1, r2, metas, budget)?),
+        (Neutral::If(c1, t1, e1), Neutral::If(c2, t2, e2)) => Ok(is_convertible_neutral(
+            size, c1, c2, metas, budget,
+        )? && is_convertible(
+            size, t1, t2, metas, budget,
+        )? && is_convertible(
+            size, e1, e2, metas, budget,
+        )?),
+        _ => Ok(false),
+    }
+}
+
+/// First-order unification error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnifyError {
+    Mismatch { lhs: String, rhs: String },
+    OccursCheck(MetaId),
+    UnknownMeta(MetaId),
+    Norm(NormError),
+}
+
+impl From<NormError> for UnifyError {
+    fn from(e: NormError) -> Self {
+        Self::Norm(e)
+    }
+}
+
+/// First-order unification over semantic values with occurs check and affine normalization.
+pub fn unify(
+    size: usize,
+    v1: &Val,
+    v2: &Val,
+    metas: &mut MetaTable,
+    budget: &mut EvalBudget,
+) -> Result<(), UnifyError> {
+    budget.enter()?;
+    let a = metas.force(v1.clone());
+    let b = metas.force(v2.clone());
+    let res = match (a, b) {
+        (Val::Meta(id), other) | (other, Val::Meta(id)) => metas.solve(id, other, budget),
+        (l, r) if matches!(affine_diff_const(&l, &r), Some(0)) => Ok(()),
+        (Val::Seq(xs), Val::Seq(ys)) if xs.len() == ys.len() => {
+            for (x, y) in xs.iter().zip(ys.iter()) {
+                unify(size, x, y, metas, budget)?;
+            }
+            Ok(())
+        }
+        (Val::Pair(a1, b1), Val::Pair(a2, b2)) => {
+            unify(size, &a1, &a2, metas, budget)?;
+            unify(size, &b1, &b2, metas, budget)
+        }
+        (Val::Record(xs), Val::Record(ys)) if xs.len() == ys.len() => {
+            let mut ok = Ok(());
+            for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
+                if kx != ky {
+                    ok = Err(UnifyError::Mismatch {
+                        lhs: kx.clone(),
+                        rhs: ky.clone(),
+                    });
+                    break;
+                }
+                if let Err(e) = unify(size, vx, vy, metas, budget) {
+                    ok = Err(e);
+                    break;
+                }
+            }
+            ok
+        }
+        (l, r) => {
+            if is_convertible(size, &l, &r, metas, budget)? {
+                Ok(())
+            } else {
+                Err(UnifyError::Mismatch {
+                    lhs: format_val(&l),
+                    rhs: format_val(&r),
+                })
+            }
+        }
+    };
+    budget.leave();
+    res
+}
+
+/// Concise human-readable formatting for semantic values in diagnostics.
+pub fn format_val(val: &Val) -> String {
+    match val {
+        Val::Int(n) => n.to_string(),
+        Val::Bool(b) => b.to_string(),
+        Val::Sym(s) => format!("\"{s}\""),
+        Val::Seq(xs) => {
+            let parts: Vec<String> = xs.iter().map(format_val).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Val::Record(fs) => {
+            let parts: Vec<String> = fs.iter().map(|(k, v)| format!("{k}: {}", format_val(v))).collect();
+            format!("{{ {} }}", parts.join(", "))
+        }
+        Val::Pair(a, b) => format!("({}, {})", format_val(a), format_val(b)),
+        Val::Meta(id) => format!("?{}", id.0),
+        Val::Sort(Universe::Ty(u)) => format!("Type{u}"),
+        Val::Sort(Universe::Index(s)) => format!("{s:?}"),
+        Val::Neu(Neutral::Var(lvl)) => format!("${}", lvl.0),
+        Val::Neu(Neutral::Binary(op, l, r)) => {
+            let sym = match op {
+                PureBinaryOp::Add => "+",
+                PureBinaryOp::Sub => "-",
+                PureBinaryOp::Mul => "*",
+                PureBinaryOp::Eq => "==",
+                PureBinaryOp::Ne => "!=",
+                PureBinaryOp::Lt => "<",
+                PureBinaryOp::Le => "<=",
+                PureBinaryOp::Gt => ">",
+                PureBinaryOp::Ge => ">=",
+                PureBinaryOp::And => "&&",
+                PureBinaryOp::Or => "||",
+                PureBinaryOp::IndexAt => "[]",
+            };
+            format!("({} {sym} {})", format_val(l), format_val(r))
+        }
+        Val::Neu(n) => format!("{n:?}"),
+        Val::Pi { name, .. } => format!("Π({}. ...)", name.as_deref().unwrap_or("_")),
+        Val::Sigma { name, .. } => format!("Σ({}. ...)", name.as_deref().unwrap_or("_")),
+        Val::Lam { name, .. } => format!("λ{}. ...", name.as_deref().unwrap_or("_")),
+        Val::Refined { name, base, .. } => {
+            format!("{{ {}: {} | ... }}", name.as_deref().unwrap_or("_"), format_val(base))
+        }
+    }
+}
+
+/// Surface syntax for the bidirectional dependent elaboration kernel.
+#[derive(Clone, Debug)]
+pub enum SurfTerm {
+    Name(String),
+    Let {
+        name: Name,
+        def_ty: Box<SurfTerm>,
+        def: Box<SurfTerm>,
+        body: Box<SurfTerm>,
+    },
+    Ann {
+        tm: Box<SurfTerm>,
+        ty: Box<SurfTerm>,
+    },
+    Sort(Universe),
+    Pi {
+        params: Vec<(Name, SurfTerm)>,
+        body: Box<SurfTerm>,
+    },
+    Sigma {
+        name: Name,
+        fst_ty: Box<SurfTerm>,
+        snd_ty: Box<SurfTerm>,
+    },
+    Lam {
+        params: Vec<Name>,
+        body: Box<SurfTerm>,
+    },
+    App {
+        head: Box<SurfTerm>,
+        args: Vec<SurfTerm>,
+    },
+    Pair {
+        fst: Box<SurfTerm>,
+        snd: Box<SurfTerm>,
+    },
+    Fst(Box<SurfTerm>),
+    Snd(Box<SurfTerm>),
+    Refined {
+        name: Name,
+        base: Box<SurfTerm>,
+        pred: Box<SurfTerm>,
+    },
+    Int(i64),
+    Bool(bool),
+    Sym(String),
+    Seq(Vec<SurfTerm>),
+    Record(Vec<(String, SurfTerm)>),
+    Proj {
+        base: Box<SurfTerm>,
+        field: String,
+    },
+    Unary {
+        op: PureUnaryOp,
+        arg: Box<SurfTerm>,
+    },
+    Binary {
+        op: PureBinaryOp,
+        lhs: Box<SurfTerm>,
+        rhs: Box<SurfTerm>,
+    },
+    If {
+        cond: Box<SurfTerm>,
+        then_tm: Box<SurfTerm>,
+        else_tm: Box<SurfTerm>,
+    },
+}
+
+/// Error from bidirectional elaboration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ElabError {
+    UnboundName(String),
+    AmbiguousLambda,
+    TypeMismatch { expected: String, found: String },
+    TooManyParams,
+    UnexpectedArg,
+    ExpectedSigma(String),
+    RefinementViolated { pred: String },
+    Norm(NormError),
+    Unify(UnifyError),
+}
+
+impl From<NormError> for ElabError {
+    fn from(e: NormError) -> Self {
+        Self::Norm(e)
+    }
+}
+
+impl From<UnifyError> for ElabError {
+    fn from(e: UnifyError) -> Self {
+        Self::Unify(e)
+    }
+}
+
+/// Bidirectional elaboration context mirroring `elab-dependent`'s unzipped environments.
+#[derive(Clone, Debug)]
+pub struct ElabCtx {
+    pub names: Vec<Name>,
+    pub ty_env: Vec<Val>,
+    pub tm_env: Env,
+    pub metas: MetaTable,
+    pub limits: EvalLimits,
+    /// Facts assumed in the current scope (e.g. from `where` clauses or `if` guards).
+    pub facts: Vec<(Val, Val)>,
+}
+
+impl Default for ElabCtx {
+    fn default() -> Self {
+        Self::new(EvalLimits::default())
+    }
+}
+
+impl ElabCtx {
+    pub fn new(limits: EvalLimits) -> Self {
+        Self {
+            names: Vec::new(),
+            ty_env: Vec::new(),
+            tm_env: Vec::new(),
+            metas: MetaTable::new(),
+            limits,
+            facts: Vec::new(),
+        }
+    }
+
+    pub fn size(&self) -> usize {
+        self.tm_env.len()
+    }
+
+    pub fn push_param(&mut self, name: Name, ty: Val) -> Val {
+        let var = Val::rigid_var(Level(self.size()));
+        self.names.push(name);
+        self.ty_env.push(ty);
+        self.tm_env.push(var.clone());
+        var
+    }
+
+    pub fn push_def(&mut self, name: Name, ty: Val, val: Val) {
+        self.names.push(name);
+        self.ty_env.push(ty);
+        self.tm_env.push(val);
+    }
+
+    pub fn pop(&mut self) {
+        self.names.pop();
+        self.ty_env.pop();
+        self.tm_env.pop();
+    }
+
+    pub fn assume_eq(&mut self, lhs: Val, rhs: Val) {
+        self.facts.push((lhs, rhs));
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<(Index, &Val)> {
+        for (rev_i, entry) in self.names.iter().rev().enumerate() {
+            if entry.as_deref() == Some(name) {
+                let pos = self.ty_env.len() - 1 - rev_i;
+                return Some((Index(rev_i), &self.ty_env[pos]));
+            }
+        }
+        None
+    }
+
+    pub fn lookup_val(&self, name: &str) -> Option<&Val> {
+        for (rev_i, entry) in self.names.iter().rev().enumerate() {
+            if entry.as_deref() == Some(name) {
+                let pos = self.tm_env.len() - 1 - rev_i;
+                return Some(&self.tm_env[pos]);
+            }
+        }
+        None
+    }
+
+    pub fn eval_core(&self, tm: &CoreTerm) -> Result<Val, NormError> {
+        let mut budget = EvalBudget::new(self.limits);
+        eval(&self.tm_env, tm, &self.metas, &mut budget)
+    }
+
+    pub fn is_convertible(&self, a: &Val, b: &Val) -> Result<bool, NormError> {
+        let mut budget = EvalBudget::new(self.limits);
+        is_convertible(self.size(), a, b, &self.metas, &mut budget)
+    }
+
+    /// Check equality using NbE conversion, affine algebra, and assumed scope facts
+    /// (reflexive, symmetric, and single-hop transitive closure).
+    pub fn prove_eq(&self, a: &Val, b: &Val) -> Result<Option<bool>, NormError> {
+        let mut budget = EvalBudget::new(self.limits);
+        if is_convertible(self.size(), a, b, &self.metas, &mut budget)? {
+            return Ok(Some(true));
+        }
+        // Check direct and transitive facts recorded by guards / `where` clauses.
+        for (fl, fr) in &self.facts {
+            if (is_convertible(self.size(), a, fl, &self.metas, &mut budget)?
+                && is_convertible(self.size(), b, fr, &self.metas, &mut budget)?)
+                || (is_convertible(self.size(), a, fr, &self.metas, &mut budget)?
+                    && is_convertible(self.size(), b, fl, &self.metas, &mut budget)?)
+            {
+                return Ok(Some(true));
+            }
+        }
+        decide_eq(a, b, &self.metas, &mut budget)
+    }
+
+    /// Bidirectional **check** mode: verify `tm` against an expected semantic type `expected`.
+    pub fn check(&mut self, tm: &SurfTerm, expected: &Val) -> Result<CoreTerm, ElabError> {
+        let expected = self.metas.force(expected.clone());
+        match tm {
+            SurfTerm::Let {
+                name,
+                def_ty,
+                def,
+                body,
+            } => {
+                let def_ty_core = self.check_is_type(def_ty)?;
+                let def_vty = self.eval_core(&def_ty_core)?;
+                let def_core = self.check(def, &def_vty)?;
+                let def_val = self.eval_core(&def_core)?;
+                self.push_def(name.clone(), def_vty, def_val);
+                let body_res = self.check(body, &expected);
+                self.pop();
+                Ok(CoreTerm::Let {
+                    name: name.clone(),
+                    def_ty: Box::new(def_ty_core),
+                    def: Box::new(def_core),
+                    body: Box::new(body_res?),
+                })
+            }
+            SurfTerm::Lam { params, body } => {
+                let mut cur_ty = expected;
+                let mut pushed = 0;
+                for p in params {
+                    match cur_ty {
+                        Val::Pi {
+                            param_ty, body_ty, ..
+                        } => {
+                            let var = self.push_param(p.clone(), *param_ty);
+                            pushed += 1;
+                            let mut budget = EvalBudget::new(self.limits);
+                            cur_ty = inst_clos(&body_ty, var, &self.metas, &mut budget)?;
+                        }
+                        _ => {
+                            for _ in 0..pushed {
+                                self.pop();
+                            }
+                            return Err(ElabError::TooManyParams);
+                        }
+                    }
+                }
+                let res = self.check(body, &cur_ty);
+                for _ in 0..pushed {
+                    self.pop();
+                }
+                let mut core = res?;
+                for p in params.iter().rev() {
+                    core = CoreTerm::Lam {
+                        name: p.clone(),
+                        body: Box::new(core),
+                    };
+                }
+                Ok(core)
+            }
+            SurfTerm::Pair { fst, snd } => match expected {
+                Val::Sigma { fst_ty, snd_ty, .. } => {
+                    let fst_core = self.check(fst, &fst_ty)?;
+                    let fst_val = self.eval_core(&fst_core)?;
+                    let mut budget = EvalBudget::new(self.limits);
+                    let snd_expected = inst_clos(&snd_ty, fst_val, &self.metas, &mut budget)?;
+                    let snd_core = self.check(snd, &snd_expected)?;
+                    Ok(CoreTerm::Pair {
+                        fst: Box::new(fst_core),
+                        snd: Box::new(snd_core),
+                    })
+                }
+                other => Err(ElabError::ExpectedSigma(format_val(&other))),
+            },
+            _ => {
+                // Check against a refinement type `{ x : base | pred(x) }`.
+                if let Val::Refined { base, pred, .. } = &expected {
+                    let core = self.check(tm, base)?;
+                    let val = self.eval_core(&core)?;
+                    let mut budget = EvalBudget::new(self.limits);
+                    let check_val = inst_clos(pred, val, &self.metas, &mut budget)?;
+                    return match check_val {
+                        Val::Bool(true) => Ok(core),
+                        Val::Bool(false) => Err(ElabError::RefinementViolated {
+                            pred: format!("{:?}", pred.body),
+                        }),
+                        other => Err(ElabError::RefinementViolated {
+                            pred: format!("unproved predicate: {}", format_val(&other)),
+                        }),
+                    };
+                }
+
+                // Fallback: infer and check conversion against `expected`.
+                let (core, found) = self.infer(tm)?;
+                let mut budget = EvalBudget::new(self.limits);
+                if is_convertible(self.size(), &found, &expected, &self.metas, &mut budget)? {
+                    Ok(core)
+                } else {
+                    Err(ElabError::TypeMismatch {
+                        expected: format_val(&expected),
+                        found: format_val(&found),
+                    })
+                }
+            }
+        }
+    }
+
+    /// Ensure `tm` elaborates to a valid universe/index type (never `Type : Type`).
+    pub fn check_is_type(&mut self, tm: &SurfTerm) -> Result<CoreTerm, ElabError> {
+        let (core, ty) = self.infer(tm)?;
+        match self.metas.force(ty) {
+            Val::Sort(Universe::Ty(_)) => Ok(core),
+            other => Err(ElabError::TypeMismatch {
+                expected: "a stratified type universe".into(),
+                found: format_val(&other),
+            }),
+        }
+    }
+
+    /// Bidirectional **infer** mode: synthesize a core term and its semantic type.
+    pub fn infer(&mut self, tm: &SurfTerm) -> Result<(CoreTerm, Val), ElabError> {
+        match tm {
+            SurfTerm::Name(name) => {
+                if name == "Type" {
+                    // Reject unstratified `Type : Type`; callers must specify a level.
+                    return Err(ElabError::Norm(NormError::TypeInTypeForbidden));
+                }
+                let Some((idx, ty)) = self.lookup(name) else {
+                    return Err(ElabError::UnboundName(name.clone()));
+                };
+                Ok((CoreTerm::Var(idx), ty.clone()))
+            }
+            SurfTerm::Sort(u) => {
+                let ty = u.type_of()?;
+                Ok((CoreTerm::Sort(u.clone()), Val::Sort(ty)))
+            }
+            SurfTerm::Ann { tm, ty } => {
+                let ty_core = self.check_is_type(ty)?;
+                let vty = self.eval_core(&ty_core)?;
+                let tm_core = self.check(tm, &vty)?;
+                Ok((
+                    CoreTerm::Ann {
+                        tm: Box::new(tm_core),
+                        ty: Box::new(ty_core),
+                    },
+                    vty,
+                ))
+            }
+            SurfTerm::Let {
+                name,
+                def_ty,
+                def,
+                body,
+            } => {
+                let def_ty_core = self.check_is_type(def_ty)?;
+                let def_vty = self.eval_core(&def_ty_core)?;
+                let def_core = self.check(def, &def_vty)?;
+                let def_val = self.eval_core(&def_core)?;
+                self.push_def(name.clone(), def_vty, def_val);
+                let body_res = self.infer(body);
+                self.pop();
+                let (body_core, body_ty) = body_res?;
+                Ok((
+                    CoreTerm::Let {
+                        name: name.clone(),
+                        def_ty: Box::new(def_ty_core),
+                        def: Box::new(def_core),
+                        body: Box::new(body_core),
+                    },
+                    body_ty,
+                ))
+            }
+            SurfTerm::Pi { params, body } => {
+                let mut param_cores = Vec::with_capacity(params.len());
+                let mut max_u = 0u8;
+                for (name, pty) in params {
+                    let (pcore, psort) = self.infer(pty)?;
+                    let u = match self.metas.force(psort) {
+                        Val::Sort(Universe::Ty(l)) => l,
+                        other => {
+                            return Err(ElabError::TypeMismatch {
+                                expected: "universe".into(),
+                                found: format_val(&other),
+                            });
+                        }
+                    };
+                    max_u = max_u.max(u);
+                    let pvty = self.eval_core(&pcore)?;
+                    self.push_param(name.clone(), pvty);
+                    param_cores.push((name.clone(), pcore));
+                }
+                let body_res = self.infer(body);
+                for _ in 0..params.len() {
+                    self.pop();
+                }
+                let (mut core, bsort) = body_res?;
+                let bu = match self.metas.force(bsort) {
+                    Val::Sort(Universe::Ty(l)) => l,
+                    other => {
+                        return Err(ElabError::TypeMismatch {
+                            expected: "universe".into(),
+                            found: format_val(&other),
+                        });
+                    }
+                };
+                max_u = max_u.max(bu);
+                for (name, pcore) in param_cores.into_iter().rev() {
+                    core = CoreTerm::Pi {
+                        name,
+                        param_ty: Box::new(pcore),
+                        body_ty: Box::new(core),
+                    };
+                }
+                Ok((core, Val::sort_ty(max_u)))
+            }
+            SurfTerm::Sigma {
+                name,
+                fst_ty,
+                snd_ty,
+            } => {
+                let (fc, fs) = self.infer(fst_ty)?;
+                let fu = match self.metas.force(fs) {
+                    Val::Sort(Universe::Ty(l)) => l,
+                    other => {
+                        return Err(ElabError::TypeMismatch {
+                            expected: "universe".into(),
+                            found: format_val(&other),
+                        });
+                    }
+                };
+                let fvty = self.eval_core(&fc)?;
+                self.push_param(name.clone(), fvty);
+                let snd_res = self.infer(snd_ty);
+                self.pop();
+                let (sc, ss) = snd_res?;
+                let su = match self.metas.force(ss) {
+                    Val::Sort(Universe::Ty(l)) => l,
+                    other => {
+                        return Err(ElabError::TypeMismatch {
+                            expected: "universe".into(),
+                            found: format_val(&other),
+                        });
+                    }
+                };
+                Ok((
+                    CoreTerm::Sigma {
+                        name: name.clone(),
+                        fst_ty: Box::new(fc),
+                        snd_ty: Box::new(sc),
+                    },
+                    Val::sort_ty(fu.max(su)),
+                ))
+            }
+            SurfTerm::Lam { .. } => Err(ElabError::AmbiguousLambda),
+            SurfTerm::App { head, args } => {
+                let (mut hcore, mut hty) = self.infer(head)?;
+                for arg in args {
+                    match self.metas.force(hty) {
+                        Val::Pi {
+                            param_ty, body_ty, ..
+                        } => {
+                            let acore = self.check(arg, &param_ty)?;
+                            let aval = self.eval_core(&acore)?;
+                            let mut budget = EvalBudget::new(self.limits);
+                            hty = inst_clos(&body_ty, aval, &self.metas, &mut budget)?;
+                            hcore = CoreTerm::App {
+                                head: Box::new(hcore),
+                                arg: Box::new(acore),
+                            };
+                        }
+                        _ => return Err(ElabError::UnexpectedArg),
+                    }
+                }
+                Ok((hcore, hty))
+            }
+            SurfTerm::Pair { fst, snd } => {
+                let (fc, fty) = self.infer(fst)?;
+                let (sc, sty) = self.infer(snd)?;
+                let sty_core = quote(self.size(), &sty, &self.metas, &mut EvalBudget::new(self.limits))?;
+                Ok((
+                    CoreTerm::Pair {
+                        fst: Box::new(fc),
+                        snd: Box::new(sc),
+                    },
+                    Val::Sigma {
+                        name: None,
+                        fst_ty: Box::new(fty),
+                        snd_ty: Clos {
+                            env: self.tm_env.clone(),
+                            body: sty_core,
+                        },
+                    },
+                ))
+            }
+            SurfTerm::Fst(inner) => {
+                let (ic, ity) = self.infer(inner)?;
+                match self.metas.force(ity) {
+                    Val::Sigma { fst_ty, .. } => Ok((CoreTerm::Fst(Box::new(ic)), *fst_ty)),
+                    other => Err(ElabError::ExpectedSigma(format_val(&other))),
+                }
+            }
+            SurfTerm::Snd(inner) => {
+                let (ic, ity) = self.infer(inner)?;
+                match self.metas.force(ity) {
+                    Val::Sigma { snd_ty, .. } => {
+                        let fst_val = fst(self.eval_core(&ic)?)?;
+                        let mut budget = EvalBudget::new(self.limits);
+                        let res_ty = inst_clos(&snd_ty, fst_val, &self.metas, &mut budget)?;
+                        Ok((CoreTerm::Snd(Box::new(ic)), res_ty))
+                    }
+                    other => Err(ElabError::ExpectedSigma(format_val(&other))),
+                }
+            }
+            SurfTerm::Refined { name, base, pred } => {
+                let base_core = self.check_is_type(base)?;
+                let base_vty = self.eval_core(&base_core)?;
+                self.push_param(name.clone(), base_vty);
+                let pred_res = self.check(pred, &Val::sort_bool());
+                self.pop();
+                let pred_core = pred_res?;
+                Ok((
+                    CoreTerm::Refined {
+                        name: name.clone(),
+                        base: Box::new(base_core),
+                        pred: Box::new(pred_core),
+                    },
+                    Val::sort_ty(0),
+                ))
+            }
+            SurfTerm::Int(n) => Ok((CoreTerm::IntLit(*n), Val::sort_int())),
+            SurfTerm::Bool(b) => Ok((CoreTerm::BoolLit(*b), Val::sort_bool())),
+            SurfTerm::Sym(s) => Ok((CoreTerm::SymLit(s.clone()), Val::sort_sym())),
+            SurfTerm::Seq(elems) => {
+                let mut cores = Vec::with_capacity(elems.len());
+                let mut elem_sort = IndexSort::Int;
+                for (i, e) in elems.iter().enumerate() {
+                    let (ec, ety) = self.infer(e)?;
+                    if i == 0
+                        && let Val::Sort(Universe::Index(s)) = ety
+                    {
+                        elem_sort = s;
+                    }
+                    cores.push(ec);
+                }
+                Ok((CoreTerm::SeqLit(cores), Val::sort_seq(elem_sort)))
+            }
+            SurfTerm::Record(fields) => {
+                let mut cores = Vec::with_capacity(fields.len());
+                let mut sorts = Vec::with_capacity(fields.len());
+                for (k, v) in fields {
+                    let (vc, vty) = self.infer(v)?;
+                    let s = match vty {
+                        Val::Sort(Universe::Index(ix)) => ix,
+                        _ => IndexSort::Sym,
+                    };
+                    cores.push((k.clone(), vc));
+                    sorts.push((k.clone(), s));
+                }
+                Ok((
+                    CoreTerm::RecordLit(cores),
+                    Val::Sort(Universe::Index(IndexSort::Record(sorts))),
+                ))
+            }
+            SurfTerm::Proj { base, field } => {
+                let (bc, bty) = self.infer(base)?;
+                match bty {
+                    Val::Sort(Universe::Index(IndexSort::Record(fields))) => {
+                        let (_, fs) = fields
+                            .into_iter()
+                            .find(|(k, _)| k == field)
+                            .ok_or_else(|| {
+                                ElabError::Norm(NormError::InvalidProjection(field.clone()))
+                            })?;
+                        Ok((
+                            CoreTerm::Proj {
+                                base: Box::new(bc),
+                                field: field.clone(),
+                            },
+                            Val::Sort(Universe::Index(fs)),
+                        ))
+                    }
+                    other => Err(ElabError::TypeMismatch {
+                        expected: "record index".into(),
+                        found: format_val(&other),
+                    }),
+                }
+            }
+            SurfTerm::Unary { op, arg } => {
+                let (ac, _) = self.infer(arg)?;
+                let ret = match op {
+                    PureUnaryOp::Neg | PureUnaryOp::Len => Val::sort_int(),
+                    PureUnaryOp::Not => Val::sort_bool(),
+                };
+                Ok((
+                    CoreTerm::Unary {
+                        op: *op,
+                        arg: Box::new(ac),
+                    },
+                    ret,
+                ))
+            }
+            SurfTerm::Binary { op, lhs, rhs } => {
+                let (lc, _) = self.infer(lhs)?;
+                let (rc, _) = self.infer(rhs)?;
+                let ret = match op {
+                    PureBinaryOp::Add | PureBinaryOp::Sub | PureBinaryOp::Mul => Val::sort_int(),
+                    PureBinaryOp::Eq
+                    | PureBinaryOp::Ne
+                    | PureBinaryOp::Lt
+                    | PureBinaryOp::Le
+                    | PureBinaryOp::Gt
+                    | PureBinaryOp::Ge
+                    | PureBinaryOp::And
+                    | PureBinaryOp::Or => Val::sort_bool(),
+                    PureBinaryOp::IndexAt => Val::sort_int(),
+                };
+                Ok((
+                    CoreTerm::Binary {
+                        op: *op,
+                        lhs: Box::new(lc),
+                        rhs: Box::new(rc),
+                    },
+                    ret,
+                ))
+            }
+            SurfTerm::If {
+                cond,
+                then_tm,
+                else_tm,
+            } => {
+                let cc = self.check(cond, &Val::sort_bool())?;
+                let (tc, tty) = self.infer(then_tm)?;
+                let ec = self.check(else_tm, &tty)?;
+                Ok((
+                    CoreTerm::If {
+                        cond: Box::new(cc),
+                        then_tm: Box::new(tc),
+                        else_tm: Box::new(ec),
+                    },
+                    tty,
+                ))
+            }
+        }
+    }
+}
+
+/// Shared outcome for checking a constrained value index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstraintStatus {
+    Proved,
+    Deferred { reason: String },
+    Violated { message: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn universe_is_stratified_and_rejects_type_in_type() {
+        let idx = Universe::Index(IndexSort::Nat);
+        let t0 = idx.type_of().unwrap();
+        assert_eq!(t0, Universe::Ty(0));
+        let t1 = t0.type_of().unwrap();
+        assert_eq!(t1, Universe::Ty(1));
+        assert_ne!(t0, t1);
+        assert!(matches!(
+            Universe::Ty(MAX_UNIVERSE_LEVEL).type_of(),
+            Err(NormError::UniverseOverflow(_))
+        ));
+
+        let mut ctx = ElabCtx::default();
+        assert!(matches!(
+            ctx.infer(&SurfTerm::Name("Type".into())),
+            Err(ElabError::Norm(NormError::TypeInTypeForbidden))
+        ));
+    }
+
+    #[test]
+    fn bidirectional_check_and_infer_identity_pi() {
+        let mut ctx = ElabCtx::default();
+        // Π(A : Type0) (x : A) -> A
+        let id_ty_surf = SurfTerm::Pi {
+            params: vec![(Some("A".into()), SurfTerm::Sort(Universe::Ty(0)))],
+            body: Box::new(SurfTerm::Pi {
+                params: vec![(Some("x".into()), SurfTerm::Name("A".into()))],
+                body: Box::new(SurfTerm::Name("A".into())),
+            }),
+        };
+        let id_ty_core = ctx.check_is_type(&id_ty_surf).unwrap();
+        let id_vty = ctx.eval_core(&id_ty_core).unwrap();
+        // Unannotated lambda requires checking mode (`infer` rejects it).
+        let id_lam = SurfTerm::Lam {
+            params: vec![Some("A".into()), Some("x".into())],
+            body: Box::new(SurfTerm::Name("x".into())),
+        };
+        assert!(matches!(ctx.infer(&id_lam), Err(ElabError::AmbiguousLambda)));
+        let _core = ctx.check(&id_lam, &id_vty).unwrap();
+
+        // Applying `id` to `Int` and `42` normalizes cleanly.
+        let app = SurfTerm::App {
+            head: Box::new(SurfTerm::Ann {
+                tm: Box::new(id_lam),
+                ty: Box::new(id_ty_surf),
+            }),
+            args: vec![SurfTerm::Sort(Universe::Index(IndexSort::Int)), SurfTerm::Int(42)],
+        };
+        let (app_core, app_ty) = ctx.infer(&app).unwrap();
+        let (nf, steps) = normalize(&ctx.tm_env, &app_core, &ctx.metas, EvalLimits::default()).unwrap();
+        assert_eq!(nf, CoreTerm::IntLit(42));
+        assert!(steps > 0);
+        assert!(ctx.is_convertible(&app_ty, &Val::sort_int()).unwrap());
+    }
+
+    #[test]
+    fn affine_symbolic_normalization_and_refutation() {
+        let mut ctx = ElabCtx::default();
+        let m = ctx.push_param(Some("m".into()), Val::sort_int());
+        let n = ctx.push_param(Some("n".into()), Val::sort_int());
+        let mut budget = EvalBudget::new(ctx.limits);
+        // m + n == n + m
+        let mn = eval_binary(PureBinaryOp::Add, m.clone(), n.clone(), &ctx.metas, &mut budget).unwrap();
+        let nm = eval_binary(PureBinaryOp::Add, n.clone(), m.clone(), &ctx.metas, &mut budget).unwrap();
+        assert_eq!(decide_eq(&mn, &nm, &ctx.metas, &mut budget).unwrap(), Some(true));
+        // (m + n) - n == m
+        let back = eval_binary(PureBinaryOp::Sub, mn, n, &ctx.metas, &mut budget).unwrap();
+        assert_eq!(decide_eq(&back, &m, &ctx.metas, &mut budget).unwrap(), Some(true));
+        // m != m + 1
+        let m1 = eval_binary(PureBinaryOp::Add, m.clone(), Val::Int(1), &ctx.metas, &mut budget).unwrap();
+        assert_eq!(decide_eq(&m, &m1, &ctx.metas, &mut budget).unwrap(), Some(false));
+        // m * k == k * m
+        let k = ctx.push_param(Some("k".into()), Val::sort_int());
+        let mk = eval_binary(PureBinaryOp::Mul, m.clone(), k.clone(), &ctx.metas, &mut budget).unwrap();
+        let km = eval_binary(PureBinaryOp::Mul, k, m, &ctx.metas, &mut budget).unwrap();
+        assert_eq!(decide_eq(&mk, &km, &ctx.metas, &mut budget).unwrap(), Some(true));
+    }
+
+    #[test]
+    fn normalization_enforces_step_and_depth_bounds() {
+        // Construct a non-trivial nested term and run with a tiny budget.
+        let mut tm = CoreTerm::IntLit(1);
+        for _ in 0..20 {
+            tm = CoreTerm::Binary {
+                op: PureBinaryOp::Add,
+                lhs: Box::new(tm),
+                rhs: Box::new(CoreTerm::IntLit(1)),
+            };
+        }
+        let metas = MetaTable::new();
+        let err = normalize(
+            &Env::new(),
+            &tm,
+            &metas,
+            EvalLimits {
+                max_steps: 5,
+                max_depth: 64,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, NormError::StepBudgetExceeded { limit: 5 }));
+
+        let err_depth = normalize(
+            &Env::new(),
+            &tm,
+            &metas,
+            EvalLimits {
+                max_steps: 1000,
+                max_depth: 4,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err_depth, NormError::DepthExceeded { limit: 4 }));
+    }
+
+    #[test]
+    fn unification_solves_metas_and_enforces_occurs_check() {
+        let mut metas = MetaTable::new();
+        let mut budget = EvalBudget::new(EvalLimits::default());
+        let m0 = metas.fresh();
+        let lhs = Val::Seq(vec![Val::Meta(m0), Val::Int(4)]);
+        let rhs = Val::Seq(vec![Val::Int(3), Val::Int(4)]);
+        unify(0, &lhs, &rhs, &mut metas, &mut budget).unwrap();
+        assert_eq!(format_val(&metas.force(Val::Meta(m0))), "3");
+
+        let m1 = metas.fresh();
+        let cyclic = Val::Seq(vec![Val::Meta(m1)]);
+        assert!(matches!(
+            unify(0, &Val::Meta(m1), &cyclic, &mut metas, &mut budget),
+            Err(UnifyError::OccursCheck(_))
+        ));
+    }
+
+    #[test]
+    fn dynamic_evidence_never_fabricates_static() {
+        let dyn_ev: Evidence<i64> = Evidence::dynamic("runtime argument");
+        assert!(!dyn_ev.is_static());
+        assert_eq!(dyn_ev.as_static(), None);
+        let static_ev: Evidence<i64> = Evidence::Static(8);
+        assert!(static_ev.is_static());
+        assert_eq!(static_ev.as_static(), Some(&8));
+    }
+}
