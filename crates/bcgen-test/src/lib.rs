@@ -55,4 +55,7 @@ pub mod generated {
     pub mod bulk_collect {
         include!(concat!(env!("OUT_DIR"), "/bulk_collect.rs"));
     }
+    pub mod rem_parity {
+        include!(concat!(env!("OUT_DIR"), "/rem_parity.rs"));
+    }
 }

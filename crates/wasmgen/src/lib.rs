@@ -22,7 +22,8 @@
 //! - out-of-range int shifts (`count < 0 || count >= 64`) trap (`unreachable`)
 //!   in wasm where the interpreter raises `RtErr::InvalidShift` — same halt,
 //!   different payload.
-//! - `i64::MIN % -1` returns 0 in wasm; the interpreter raises overflow.
+//! - `i64::MIN % -1` traps (`unreachable`) in wasm where the interpreter
+//!   raises `RtErr::IntegerOverflow` — same halt, different payload.
 //! - an inline `x.clamp(lo, hi)` with a NaN bound or `lo > hi` traps where
 //!   the interpreter raises `InvalidArgument` ([`MathOp::Clamp`]).
 //! - a `raise` writes its payload to the exported raise record

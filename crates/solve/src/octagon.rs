@@ -14,7 +14,10 @@
 use crate::{FxHashMap, FxHashSet, Result, Solver};
 use parse::{
     Ast, Expr, ExprKind, Function, Item, ItemKind, Literal, NodeId, Stmt, StmtKind,
+    components::{Pat, PatKind},
     expr::{Access, EqualityOp, EvaluationOp, LogicalOp, UnaryOp},
+    stmt::AssignmentOp,
+    visit::{Visitor, walk_expr, walk_pat},
 };
 use shared::{CheckedOp, Located, ProvedTrap, TrapKind};
 
@@ -214,10 +217,52 @@ impl Octagon {
         self.proves_diff_le(x, y, -1)
     }
 
+    /// Soundly project out (forget) all constraints involving variable `x`.
+    /// Closes the DBM first so transitive constraints among remaining variables
+    /// are preserved before clearing `x`'s rows and columns.
+    pub fn forget(&mut self, x: usize) {
+        if self.m.is_empty() || x >= self.n {
+            return;
+        }
+        self.close();
+        let dim = self.n * 2;
+        let stride = self.stride;
+        let u0 = 2 * x;
+        let u1 = 2 * x + 1;
+        for i in 0..dim {
+            self.m[u0 * stride + i] = None;
+            self.m[u1 * stride + i] = None;
+            self.m[i * stride + u0] = None;
+            self.m[i * stride + u1] = None;
+        }
+        self.m[u0 * stride + u0] = Some(0);
+        self.m[u1 * stride + u1] = Some(0);
+    }
+
     /// Proves `x != 0` (`x > 0` or `x < 0`).
     pub fn proves_non_zero(&self, x: usize) -> bool {
         let (lo, hi) = self.interval(x);
         lo.is_some_and(|l| l > 0) || hi.is_some_and(|h| h < 0)
+    }
+
+    /// Proves signed 64-bit integer division or remainder (`a ~/ b`, `a ÷ b`,
+    /// `a mod b`) cannot trap: the divisor is non-zero AND the checked overflow
+    /// pair `(i64::MIN, -1)` is impossible (`b > 0`, `b <= -2`, or `a > i64::MIN`).
+    pub fn proves_div_rem_safe(
+        &self,
+        lhs: Option<(Option<i64>, Option<i64>)>,
+        rhs: Option<(Option<i64>, Option<i64>)>,
+    ) -> bool {
+        let Some((bl, bh)) = rhs else {
+            return false;
+        };
+        if bl.is_some_and(|l| l > 0) || bh.is_some_and(|h| h < -1) {
+            return true;
+        }
+        if bh.is_some_and(|h| h < 0) {
+            return lhs.is_some_and(|(al, _)| al.is_some_and(|l| l > i64::MIN));
+        }
+        false
     }
 
     /// Proves array index `idx` is strictly within `0 <= idx < len`.
@@ -362,8 +407,10 @@ impl<'a> ProverCtx<'a> {
             StmtKind::Expr(e) => self.expr(e, oct),
             StmtKind::Let(l) => {
                 self.expr(&l.right, oct);
+                let rhs_iv = expr_interval(&l.right, oct);
+                forget_pat(&l.left, oct);
                 if let Some(id) = l.left.as_ident() {
-                    if let Some((lo, hi)) = expr_interval(&l.right, oct)
+                    if let Some((lo, hi)) = rhs_iv
                         && let Some(v) = oct.var(&id.lexeme)
                     {
                         if let Some(lo) = lo {
@@ -381,6 +428,27 @@ impl<'a> ProverCtx<'a> {
             }
             StmtKind::Assignment(a) => {
                 self.expr(&a.right, oct);
+                let rhs_iv = if a.op == AssignmentOp::Identity {
+                    expr_interval(&a.right, oct)
+                } else {
+                    None
+                };
+                if let Some(id) = a.left.as_ident() {
+                    if let Some(v) = oct.lookup(&id.lexeme) {
+                        oct.forget(v);
+                    }
+                    if let Some((lo, hi)) = rhs_iv
+                        && let Some(v) = oct.var(&id.lexeme)
+                    {
+                        if let Some(lo) = lo {
+                            oct.assume_ge(v, lo);
+                        }
+                        if let Some(hi) = hi {
+                            oct.assume_le_const(v, hi);
+                        }
+                        oct.close();
+                    }
+                }
             }
             _ => {}
         }
@@ -396,6 +464,7 @@ impl<'a> ProverCtx<'a> {
                 if let Some(tail) = &b.yielded_expr {
                     self.expr(tail, &mut scoped);
                 }
+                forget_assigned_in_expr(expr, oct);
             }
             ExprKind::If(i) => {
                 self.expr(&i.condition, oct);
@@ -413,10 +482,16 @@ impl<'a> ProverCtx<'a> {
                         self.expr(el, &mut else_oct);
                     }
                 }
+                forget_assigned_in_expr(&i.main_body, oct);
+                if let Some(el) = &i.else_expr {
+                    forget_assigned_in_expr(el, oct);
+                }
             }
             ExprKind::For(fo) => {
                 self.expr(&fo.iterator, oct);
                 let mut body_oct = oct.clone();
+                forget_assigned_in_expr(&fo.body, &mut body_oct);
+                forget_pat(&fo.binding, &mut body_oct);
                 // For `for i in lo..hi` / `for i in 0..xs.len()`, seed exact loop-var bounds.
                 if let Some(id) = fo.binding.as_ident()
                     && let ExprKind::Range(r) = fo.iterator.kind()
@@ -438,6 +513,7 @@ impl<'a> ProverCtx<'a> {
                     body_oct.close();
                 }
                 self.expr(&fo.body, &mut body_oct);
+                forget_assigned_in_expr(&fo.body, oct);
             }
             ExprKind::Access(Access::Square { left, key, .. }) => {
                 self.expr(left, oct);
@@ -482,26 +558,20 @@ impl<'a> ProverCtx<'a> {
                         }
                     }
                     EvaluationOp::Modulo => {
-                        let non_zero = r_iv.is_some_and(|(lo, hi)| {
-                            lo.is_some_and(|l| l > 0) || hi.is_some_and(|h| h < 0)
-                        });
-                        if non_zero {
+                        if oct.proves_div_rem_safe(l_iv, r_iv) {
                             self.record(
                                 expr,
                                 TrapKind::ModByZero,
-                                "octagon proved modulo divisor is non-zero",
+                                "octagon proved modulo divisor is non-zero and cannot overflow",
                             );
                         }
                     }
                     EvaluationOp::Div | EvaluationOp::Obelus => {
-                        let non_zero = r_iv.is_some_and(|(lo, hi)| {
-                            lo.is_some_and(|l| l > 0) || hi.is_some_and(|h| h < 0)
-                        });
-                        if non_zero {
+                        if oct.proves_div_rem_safe(l_iv, r_iv) {
                             self.record(
                                 expr,
                                 TrapKind::DivByZero,
-                                "octagon proved divisor is non-zero",
+                                "octagon proved divisor is non-zero and cannot overflow",
                             );
                         }
                     }
@@ -535,6 +605,7 @@ impl<'a> ProverCtx<'a> {
                     }
                     self.expr(case.body(), &mut arm_oct);
                 }
+                forget_assigned_in_expr(expr, oct);
             }
             ExprKind::Return(r) => {
                 if let Some(v) = &r.value {
@@ -545,15 +616,53 @@ impl<'a> ProverCtx<'a> {
             ExprKind::Unwrap(u) => self.expr(&u.expr, oct),
             ExprKind::Access(Access::Dot { left, .. }) => self.expr(left, oct),
             ExprKind::While(w) => {
-                self.expr(&w.header, oct);
                 let mut body_oct = oct.clone();
+                forget_assigned_in_expr(&w.header, &mut body_oct);
+                forget_assigned_in_expr(&w.body, &mut body_oct);
+                self.expr(&w.header, &mut body_oct);
                 assume_expr(&w.header, true, &mut body_oct);
                 body_oct.close();
-                self.expr(&w.body, &mut body_oct);
+                if !body_oct.is_unsat() {
+                    self.expr(&w.body, &mut body_oct);
+                }
+                forget_assigned_in_expr(&w.header, oct);
+                forget_assigned_in_expr(&w.body, oct);
+            }
+            ExprKind::Loop(_) | ExprKind::Closure(_) => {
+                forget_assigned_in_expr(expr, oct);
             }
             _ => {}
         }
     }
+}
+
+fn forget_pat(pat: &Pat, oct: &mut Octagon) {
+    struct PatForget<'a>(&'a mut Octagon);
+    impl Visitor for PatForget<'_> {
+        fn pat(&mut self, pat: &Pat) {
+            if let PatKind::Ident(id) = pat.kind()
+                && let Some(v) = self.0.lookup(&id.lexeme)
+            {
+                self.0.forget(v);
+            }
+        }
+    }
+    walk_pat(pat, &mut PatForget(oct));
+}
+
+fn forget_assigned_in_expr(expr: &Expr, oct: &mut Octagon) {
+    struct AssignedForget<'a>(&'a mut Octagon);
+    impl Visitor for AssignedForget<'_> {
+        fn stmt(&mut self, stmt: &Stmt) {
+            if let StmtKind::Assignment(a) = stmt.kind()
+                && let Some(id) = a.left.as_ident()
+                && let Some(v) = self.0.lookup(&id.lexeme)
+            {
+                self.0.forget(v);
+            }
+        }
+    }
+    walk_expr(expr, &mut AssignedForget(oct));
 }
 
 fn const_i64(expr: &Expr) -> Option<i64> {

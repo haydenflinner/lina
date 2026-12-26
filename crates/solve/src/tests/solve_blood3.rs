@@ -162,3 +162,118 @@ test_fail!(
     total_rejects_while_loop,
     "fn wait(n: int) -> int @total { while n > 0 { n = n - 1; } n }"
 );
+
+// --- Remainder / integer division octagon soundness (#758) ---
+
+fn solved_trap_kinds(src: &str) -> Vec<shared::TrapKind> {
+    let mut session = crate::tests::solve_test_utils::TestSession(crate::Solver::new());
+    session.run(src, "octagon_rem.lina").expect("source solves");
+    session.0.proved_traps().iter().map(|t| t.kind).collect()
+}
+
+// r[verify lina.blood3.octagon]
+#[test]
+fn octagon_proves_div_rem_safe_rules_out_min_neg1_and_zero() {
+    let oct = Octagon::new();
+    // Divisor strictly positive or <= -2: safe regardless of dividend.
+    assert!(oct.proves_div_rem_safe(None, Some((Some(1), None))));
+    assert!(oct.proves_div_rem_safe(None, Some((Some(2), Some(2)))));
+    assert!(oct.proves_div_rem_safe(None, Some((None, Some(-2)))));
+    assert!(oct.proves_div_rem_safe(None, Some((Some(i64::MIN), Some(i64::MIN)))));
+
+    // Divisor may be 0: never safe.
+    assert!(!oct.proves_div_rem_safe(Some((Some(0), Some(10))), Some((Some(0), Some(10)))));
+    assert!(!oct.proves_div_rem_safe(Some((Some(1), Some(1))), Some((Some(-2), Some(2)))));
+    assert!(!oct.proves_div_rem_safe(None, None));
+
+    // Divisor may be -1 (non-zero, hi == -1): unsafe unless dividend > i64::MIN.
+    assert!(!oct.proves_div_rem_safe(None, Some((Some(-1), Some(-1)))));
+    assert!(!oct.proves_div_rem_safe(None, Some((None, Some(-1)))));
+    assert!(!oct.proves_div_rem_safe(Some((Some(i64::MIN), Some(i64::MAX))), Some((Some(-1), Some(-1)))));
+    assert!(!oct.proves_div_rem_safe(Some((None, Some(0))), Some((Some(-5), Some(-1)))));
+
+    // Divisor may be -1, dividend provably > i64::MIN: safe.
+    assert!(oct.proves_div_rem_safe(Some((Some(0), None)), Some((None, Some(-1)))));
+    assert!(oct.proves_div_rem_safe(Some((Some(-100), Some(100))), Some((Some(-1), Some(-1)))));
+    assert!(oct.proves_div_rem_safe(Some((Some(i64::MIN + 1), None)), Some((Some(-1), Some(-1)))));
+}
+
+// r[verify lina.blood3.octagon]
+#[test]
+fn octagon_forget_preserves_other_vars_and_clears_target() {
+    let mut oct = Octagon::new();
+    let x = oct.var("x").unwrap();
+    let y = oct.var("y").unwrap();
+    oct.assume_ge(x, 1);
+    oct.assume_diff_le(x, y, 0); // x <= y => y >= 1 after closure
+    oct.close();
+    assert!(oct.proves_non_zero(x));
+    assert!(oct.proves_non_zero(y));
+
+    oct.forget(x);
+    assert_eq!(oct.interval(x), (None, None));
+    assert!(!oct.proves_non_zero(x));
+    // Transitive lower bound y >= 1 survives projection of x.
+    assert!(oct.proves_non_zero(y));
+}
+
+// r[verify lina.blood3.octagon]
+#[test]
+fn octagon_mod_and_div_reject_unbounded_neg1_and_prove_safe_refinements() {
+    use shared::TrapKind::{DivByZero, ModByZero};
+
+    // Unbounded LHS with divisor that can be -1 MUST NOT be proved.
+    for src in [
+        "fn f(x: int) -> int { x mod -1 }",
+        "fn f(x: int, d: int where it < 0) -> int { x mod d }",
+        "fn f(x: int, d: int where -5 <= it <= -1) -> int { x mod d }",
+        "fn f(x: int, d: int where it == -1) -> int { x mod d }",
+        "fn f(x: int, d: int) -> int { if d < 0 { x mod d } else { 0 } }",
+        "fn f(x: int) -> int { x ~/ -1 }",
+        "fn f(x: int, d: int where it < 0) -> int { x ~/ d }",
+    ] {
+        let traps = solved_trap_kinds(src);
+        assert!(
+            !traps.contains(&ModByZero) && !traps.contains(&DivByZero),
+            "expected no div/mod proof for `{src}`, got {traps:?}"
+        );
+    }
+
+    // Safe refinements: d > 0, d <= -2, or (x > i64::MIN && d < 0) MUST still prove.
+    for (src, want) in [
+        ("fn f(x: int, d: int where it > 0) -> int { x mod d }", ModByZero),
+        ("fn f(x: int, d: int where it <= -2) -> int { x mod d }", ModByZero),
+        ("fn f(x: int) -> int { x mod -2 }", ModByZero),
+        ("fn f(x: int where it >= 0, d: int where it < 0) -> int { x mod d }", ModByZero),
+        ("fn f(x: int where it >= -100) -> int { x mod -1 }", ModByZero),
+        ("fn f(x: int, d: int where it > 0) -> int { x ~/ d }", DivByZero),
+        ("fn f(x: int where it >= 0, d: int where it < 0) -> int { x ~/ d }", DivByZero),
+    ] {
+        let traps = solved_trap_kinds(src);
+        assert!(
+            traps.contains(&want),
+            "expected `{want:?}` proof for `{src}`, got {traps:?}"
+        );
+    }
+}
+
+// r[verify lina.blood3.octagon]
+#[test]
+fn octagon_forgets_reassigned_shadowed_and_loop_mutated_vars() {
+    use shared::TrapKind::ModByZero;
+
+    for src in [
+        "fn f(x: int) -> int { let d = 2; d = 0; x mod d }",
+        "fn f(x: int) -> int { let a = 1; a = x; a mod -1 }",
+        "fn f(x: int) -> int { let a = 1; let a = x; a mod -1 }",
+        "fn f(flag: bool, x: int) -> int { let a = 1; if flag { a = x; } a mod -1 }",
+        "fn f(x: int) -> int { let d = 2; { d = 0; } x mod d }",
+        "fn f(x: int) -> int { let d = 2; let acc = 0; while d > 0 { d = d - 1; acc = acc + (x mod d); } acc }",
+    ] {
+        let traps = solved_trap_kinds(src);
+        assert!(
+            !traps.contains(&ModByZero),
+            "expected no ModByZero proof after mutation in `{src}`, got {traps:?}"
+        );
+    }
+}

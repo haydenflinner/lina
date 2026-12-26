@@ -1,0 +1,136 @@
+// Focused bcgen parity fixture for signed integer remainder (#758):
+// covers valid dynamic & immediate remainders (including -1, -2, i64::MIN),
+// MIN % -1 checked overflow semantics (#749), divisor zero (dynamic & immediate,
+// including untaken branch compilation), dependent octagon proofs (safe vs
+// unsafe d < 0), and mutated/shadowed locals.
+
+const MIN_I64: int = -9223372036854775807 - 1;
+const MAX_I64: int = 9223372036854775807;
+
+fn do_mod(a: int, b: int) -> int { a mod b }
+fn mod_m1(a: int) -> int { a mod -1 }
+fn mod_m2(a: int) -> int { a mod -2 }
+fn mod_0(a: int) -> int { a mod 0 }
+fn mod_min(a: int) -> int { a mod MIN_I64 }
+fn mod_pos(x: int, d: int where it > 0) -> int { x mod d }
+fn mod_le_neg2(x: int, d: int where it <= -2) -> int { x mod d }
+fn mod_nonneg_neg(x: int where it >= 0, d: int where it < 0) -> int { x mod d }
+fn mod_bounded_m1(x: int where it >= -100) -> int { x mod -1 }
+fn mod_neg_unbounded(x: int, d: int where it < 0) -> int { x mod d }
+fn mod_neg_range(x: int, d: int where -5 <= it <= -1) -> int { x mod d }
+fn mod_if_neg(x: int, d: int) -> int {
+    if d < 0 { x mod d } else { 0 }
+}
+fn guarded_imm_zero(flag: bool, x: int) -> int {
+    if flag { x mod 0 } else { x + 1 }
+}
+
+fn run_valid() -> int {
+    let mn = MIN_I64;
+    let mn1 = -9223372036854775807;
+    let mx = MAX_I64;
+    keep(do_mod(42, 7));
+    keep(do_mod(-42, 7));
+    keep(do_mod(42, -7));
+    keep(do_mod(-42, -7));
+    keep(do_mod(7, 3));
+    keep(do_mod(-7, 3));
+    keep(do_mod(7, -3));
+    keep(do_mod(-7, -3));
+    keep(do_mod(mn, 2));
+    keep(do_mod(mn, -2));
+    keep(do_mod(mn, 7));
+    keep(do_mod(mn, -7));
+    keep(do_mod(mn, mn));
+    keep(do_mod(mx, -1));
+    keep(do_mod(mn1, -1));
+    keep(do_mod(0, -1));
+    keep(mod_m1(mx));
+    keep(mod_m1(mn1));
+    keep(mod_m1(-42));
+    keep(mod_m2(mn));
+    keep(mod_min(mx));
+    keep(mod_min(mn));
+    keep(mod_min(-42));
+    keep(mod_pos(mn, 3));
+    keep(mod_le_neg2(mn, -3));
+    keep(mod_nonneg_neg(42, -1));
+    keep(mod_bounded_m1(-100));
+    let g = guarded_imm_zero(false, 99);
+    keep(g);
+    g
+}
+
+fn run_min_neg1_dyn() -> int {
+    keep(101);
+    do_mod(MIN_I64, -1)
+}
+
+fn run_min_neg1_imm() -> int {
+    keep(102);
+    mod_m1(MIN_I64)
+}
+
+fn run_div_zero_dyn() -> int {
+    keep(103);
+    do_mod(MIN_I64, 0)
+}
+
+fn run_div_zero_imm() -> int {
+    keep(104);
+    mod_0(42)
+}
+
+fn run_div_zero_imm_taken_branch() -> int {
+    keep(105);
+    guarded_imm_zero(true, 42)
+}
+
+fn run_octagon_neg_trap() -> int {
+    keep(106);
+    mod_neg_unbounded(MIN_I64, -1)
+}
+
+fn run_octagon_range_trap() -> int {
+    keep(107);
+    mod_neg_range(MIN_I64, -1)
+}
+
+fn run_octagon_if_trap() -> int {
+    keep(108);
+    mod_if_neg(MIN_I64, -1)
+}
+
+fn run_reassign_zero() -> int {
+    keep(109);
+    let d = 2;
+    d = 0;
+    42 mod d
+}
+
+fn run_reassign_min() -> int {
+    keep(110);
+    let a = 1;
+    a = MIN_I64;
+    a mod -1
+}
+
+fn run_shadow_min() -> int {
+    keep(111);
+    let a = 1;
+    let a = MIN_I64;
+    a mod -1
+}
+
+fn run_while_zero() -> int {
+    keep(112);
+    let d = 2;
+    let acc = 0;
+    while d > 0 {
+        d = d - 1;
+        acc = acc + (42 mod d);
+    }
+    acc
+}
+
+let TEST_VALUE = run_valid();
