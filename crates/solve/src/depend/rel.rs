@@ -931,7 +931,7 @@ impl SqlTableState {
             Ty::Option(o) => o.ungraded(),
             other => other,
         };
-        matches!(inner, Ty::Adt(id, _) if solver.adts[*id].name == "Sqlite")
+        matches!(inner, Ty::Adt(id, _) | Ty::Identity(id, _) if solver.adts[*id].name == "Sqlite")
     }
 
     /// Record a freshly constructed SQLite handle (`Sqlite::memory`, `open`, `open_rw`, `from_bytes`).
@@ -969,7 +969,7 @@ impl SqlTableState {
                     Ty::Option(o) => o.ungraded(),
                     other => other,
                 };
-                if matches!(inner, Ty::Adt(id, _) if solver.adts[*id].name == "Sqlite") {
+                if matches!(inner, Ty::Adt(id, _) | Ty::Identity(id, _) if solver.adts[*id].name == "Sqlite") {
                     self.bind_sqlite_param(dec);
                 }
             }

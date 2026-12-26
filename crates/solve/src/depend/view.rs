@@ -263,7 +263,11 @@ pub(crate) fn check_struct_matches_schema_with_args(
             // Runtime `extract_cell` widens `int` into `float` columns.
             (ZcFieldKind::Float, Ty::Float | Ty::Int) => true,
             (ZcFieldKind::Str, Ty::Str) => true,
-            (ZcFieldKind::Bytes, Ty::Adt(id, _)) if solver.adts[*id].name == "Bytes" => true,
+            (ZcFieldKind::Bytes, Ty::Adt(id, _) | Ty::Identity(id, _))
+                if solver.adts[*id].name == "Bytes" =>
+            {
+                true
+            }
             // Unresolved inference variables defer rather than falsely rejecting.
             (_, Ty::Vid(_) | Ty::Any) => true,
             _ => false,

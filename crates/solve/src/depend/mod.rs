@@ -786,7 +786,7 @@ impl<'a> DependPass<'a> {
             Ty::Option(o) => o.ungraded(),
             other => other,
         };
-        matches!(inner, Ty::Adt(id, _) if self.solver.adts[*id].name == name)
+        matches!(inner, Ty::Adt(id, _) | Ty::Identity(id, _) if self.solver.adts[*id].name == name)
     }
 
     fn unwrap_node_ty(&self, id: parse::NodeId) -> Option<Ty> {
@@ -801,7 +801,7 @@ impl<'a> DependPass<'a> {
     fn elem_struct_adt_with_args(&self, expr: &Expr) -> Option<(AdtId, Vec<Ty>)> {
         let ty = self.expr_ty(expr)?;
         if let Ty::Array(elem, _) = ty.ungraded()
-            && let Ty::Adt(id, args) = elem.ungraded()
+            && let (Ty::Adt(id, args) | Ty::Identity(id, args)) = elem.ungraded()
             && self.solver.adts[*id].try_as_struct().is_some()
         {
             return Some((*id, args.clone()));
