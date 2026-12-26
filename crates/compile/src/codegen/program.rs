@@ -697,7 +697,7 @@ impl Decode for AccessKind {
     fn decode(decoder: &mut Decoder) -> Self {
         let b = decoder.u8();
         debug_assert!(
-            (b as usize) <= AccessKind::Entry as usize,
+            (b as usize) <= AccessKind::OptionalMask as usize,
             "invalid AccessKind byte {b}: bytecode desync"
         );
         unsafe { std::mem::transmute::<u8, AccessKind>(b) }

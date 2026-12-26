@@ -1231,6 +1231,9 @@ impl<'a> WFx<'a> {
             // always has here: wasmgen's dicts are string-keyed
             compile::AccessKind::Direct | compile::AccessKind::Entry => Ok(()),
             compile::AccessKind::Option => bail!("optional access needs Null values"),
+            compile::AccessKind::Mask | compile::AccessKind::OptionalMask => {
+                bail!("boolean selection needs a mask gather")
+            }
         }
     }
 

@@ -154,7 +154,12 @@ impl std::fmt::Display for Op {
                     dst,
                     set,
                     index,
-                    if kind == &AccessKind::Direct { "" } else { "?" },
+                    match kind {
+                        AccessKind::Mask => "mask",
+                        AccessKind::OptionalMask => "?mask",
+                        AccessKind::Direct => "",
+                        _ => "?",
+                    },
                 )
             }
 

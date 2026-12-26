@@ -10,14 +10,14 @@ Each position names one tree node. Its subtree size includes itself, so a size o
 {{#include ../../../examples/leaf_links.lina}}
 ```
 
-Run these from the repository root with the local Lina CLI on your path.
-On the release build based on `a4ffe1f`, eager standard library checking avoids an IR lowering error for the skipped `items` body. The default mode also fails on `print(1)` in that build.
+Run these from the repository root with the local Lina CLI on your path. To compare eager and lazy compilation, repeat the commands with `LINA_LAZY_STD=0`. The tally check exercises an eager table helper that depends on deferred methods.
 
 ```sh
-export LINA_LAZY_STD=0
 lina run examples/leaf_links.lina
 lina run examples/leaf_queries.lina
 lina run examples/mask_gather.lina
+lina run examples/empty_masks.lina
+lina run examples/lazy_tally.lina
 lina run examples/vector_dispatch.lina
 lina run examples/array_lifting.lina
 lina run examples/reflected_columns.lina
@@ -40,7 +40,7 @@ This also serves `Columns.mask` in `library/src/array_ops.lina`, which selects f
 
 Selection still builds an independent result. The native `sum_int` checks every addition in order. An intermediate overflow fails even if a later value would cancel it. `sum_float` uses compensated `fsum` in `library/src/lib.rs`. Changing the grouping can change the answer.
 
-A packed mask of the wrong length fails before selection. An empty boolean list can lose its element tag. For example, `let m: [bool] = []` followed by `[2,3][m]` returns an empty selection through the index path. Pass equal-length columns even when empty.
+For a read, a boolean mask must match the source length, even when the mask has no elements. During lowering, `compile/src/ir/emit.rs` marks a boolean key so `get_index` can check the length without reading a first element. With `let m: [bool] = []`, `[2,3][m]` fails. With `let ids: [int] = []`, `[2,3][ids]` selects zero positions. An untyped `[]` alone leaves the index type ambiguous.
 
 ### Which loops remain?
 

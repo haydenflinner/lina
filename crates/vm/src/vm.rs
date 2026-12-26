@@ -3759,8 +3759,13 @@ pub fn get_index<'gc>(
     index: Val<'gc>,
     kind: AccessKind,
 ) -> RtResult<Val<'gc>> {
-    if kind == AccessKind::Option && set == Val::Null {
+    if matches!(kind, AccessKind::Option | AccessKind::OptionalMask) && set == Val::Null {
         return Ok(Val::Null);
+    }
+    if matches!(kind, AccessKind::Mask | AccessKind::OptionalMask)
+        && set.seq_len() != index.seq_len()
+    {
+        return Err(crate::indices::mismatch());
     }
     fn pos(i: i64, len: usize) -> RtResult<usize> {
         let u = usize::try_from(i).map_err(|_| RtErr::IndexOutOfBounds)?;

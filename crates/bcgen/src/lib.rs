@@ -1392,6 +1392,8 @@ fn access_kind(k: compile::AccessKind) -> &'static str {
         compile::AccessKind::Direct => "AccessKind::Direct",
         compile::AccessKind::Option => "AccessKind::Option",
         compile::AccessKind::Entry => "AccessKind::Entry",
+        compile::AccessKind::Mask => "AccessKind::Mask",
+        compile::AccessKind::OptionalMask => "AccessKind::OptionalMask",
     }
 }
 

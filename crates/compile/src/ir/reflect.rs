@@ -269,6 +269,8 @@ fn access_name(kind: AccessKind) -> &'static str {
         AccessKind::Direct => "direct",
         AccessKind::Option => "option",
         AccessKind::Entry => "entry",
+        AccessKind::Mask => "mask",
+        AccessKind::OptionalMask => "optional_mask",
     }
 }
 

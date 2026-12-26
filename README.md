@@ -21,7 +21,7 @@
 
 Lina is a statically typed scripting language. You embed it in a Rust program, and Vannevar Memex runs it in its pages. Lina keeps much of Rust's syntax and feel. It changes the rest to suit a scripting layer: you iterate fast, compiles are quick, and the runtime stays flexible. You keep the type safety that catches mistakes before the script runs.
 
-Graydon Hoare's [Vectorized Interpreters: MRT for PL](https://venge.net/graydon/talks/VectorizedInterpretersTalk-2023-05-12.pdf) (Spring 2023) helped shape Lina and Memex. One instruction can select a whole column. Run `LINA_LAZY_STD=0 lina run examples/leaf_links.lina` to [try it](examples/leaf_links.lina). [Count links in a tree](book/src/introduction/vector-dispatch.md) to see which operations still dispatch once per row.
+Graydon Hoare's [Vectorized Interpreters: MRT for PL](https://venge.net/graydon/talks/VectorizedInterpretersTalk-2023-05-12.pdf) (Spring 2023) helped shape Lina and Memex. One instruction can select a whole column. Run `lina run examples/leaf_links.lina` to [try it](examples/leaf_links.lina). [Count links in a tree](book/src/introduction/vector-dispatch.md) to see which operations still dispatch once per row.
 
 ```rust
 enum Shape {

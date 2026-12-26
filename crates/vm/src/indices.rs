@@ -177,7 +177,7 @@ impl<'gc> Store<'gc> {
     }
 }
 
-fn mismatch() -> RtErr {
+pub(crate) fn mismatch() -> RtErr {
     RtErr::Custom("index and value lengths differ".into())
 }
 

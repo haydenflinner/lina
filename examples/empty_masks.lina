@@ -1,0 +1,36 @@
+// r[verify lina.array.mask]
+use std::vm;
+
+// The same empty storage can represent either a mask or a list of positions.
+let none_selected: [bool] = []
+let no_positions: [int] = []
+let empty_values: [str] = []
+check empty_values[none_selected] == empty_values
+check ["first","second"][no_positions] == empty_values
+check [1,2][iota(0)] == no_positions
+check {
+    let absent: [int]? = null
+    absent?[none_selected] == null
+}
+check {
+    let present: [int]? = [9,8]
+    present?[[false,true]] == [8]
+}
+
+fn mask_mismatch(source: str) -> bool {
+    let result = vm::run_source(source)
+    !result.ok && result.diagnostics.any(|d|
+        d.stage == "runtime" && d.message == "index and value lengths differ")
+}
+check mask_mismatch("let m: [bool] = []; print([1,2][m])")
+check mask_mismatch("let m: [bool] = []; let xs: [int]? = [1]; print(xs?[m])")
+check mask_mismatch("let xs: [int] = []; print([2,3][xs > 0])")
+check mask_mismatch("fn pick(m: [bool]) -> [float] { [1.5][m] }; print(pick([]))")
+check mask_mismatch("let xs: [int] = []; print(xs[[false]])")
+check mask_mismatch("struct Row { n: int }; columns!(Row); let m: [bool] = []; print([Row { n = 1 }].columns().mask(m).len())")
+
+// The ambiguous key still fails during type checking.
+check {
+    let result = vm::run_source("let k = []; print([1,2][k])")
+    !result.ok && result.diagnostics.any(|d| d.stage == "compile" && d.message == "invalid access")
+}
