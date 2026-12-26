@@ -30,11 +30,111 @@ test_fail!(
     "let m = -9223372036854775807 - 1; print(m.abs());",
     "print(int::MIN ~/ -1);",
     "print(int::MIN mod -1);",
+    "print(int::MIN rem -1);",
+    "const X = int::MIN rem -1; print(X);",
     "print(2 ^ 63);",
     "print((-2) ^ 64);",
     "print(2 ^ int::MAX);",
     "print(int::MIN ^ 2);"
 );
+
+// r[verify lina.op.wrap] r[verify lina.int.checked]
+#[test]
+fn int_wrap_zero_faults_and_mod_abs_overflow_preserved() {
+    let zero_cases = [
+        ("zero_zero", "let _ = (0).wrap(0);", "0.wrap(0): there is no range to wrap into"),
+        ("pos_zero", "let _ = (3).wrap(0);", "3.wrap(0): there is no range to wrap into"),
+        ("neg_zero", "let _ = (-1).wrap(0);", "-1.wrap(0): there is no range to wrap into"),
+        (
+            "min_zero_const",
+            "let _ = int::MIN.wrap(0);",
+            "-9223372036854775808.wrap(0): there is no range to wrap into",
+        ),
+        (
+            "min_zero_local",
+            "let n = -9223372036854775807 - 1; let m = 0; let _ = n.wrap(m);",
+            "-9223372036854775808.wrap(0): there is no range to wrap into",
+        ),
+        (
+            "max_zero",
+            "let _ = int::MAX.wrap(0);",
+            "9223372036854775807.wrap(0): there is no range to wrap into",
+        ),
+        (
+            "helper_zero",
+            "fn wrap_in_helper(n: int, m: int) -> int { n.wrap(m) }\nlet _ = wrap_in_helper(int::MIN, 0);",
+            "-9223372036854775808.wrap(0): there is no range to wrap into",
+        ),
+    ];
+
+    for (label, src, expected_msg) in zero_cases {
+        let mut vm = vm::Vm::compile(src, library::std)
+            .unwrap_or_else(|e| panic!("{label}: compile failed: {e}"));
+        let err = vm
+            .run()
+            .expect_err(&format!("{label}: expected wrap(0) InvalidArgument fault"));
+        let rt = err
+            .downcast_ref::<vm::LocatedRtErr>()
+            .unwrap_or_else(|| panic!("{label}: expected LocatedRtErr, got {err:?}"));
+        match &rt.kind {
+            vm::RtErr::InvalidArgument(msg) => {
+                assert_eq!(msg, expected_msg, "{label}: unexpected InvalidArgument message");
+            }
+            other => panic!("{label}: expected RtErr::InvalidArgument, got {other:?}"),
+        }
+        if label == "helper_zero" {
+            assert!(
+                rt.backtrace
+                    .iter()
+                    .any(|f| f.function.as_deref() == Some("wrap_in_helper")),
+                "helper_zero backtrace missing wrap_in_helper frame: {:?}",
+                rt.backtrace
+            );
+        }
+    }
+
+    // Preserve checked R0102 overflow on `mod`, `rem`, and `abs` at `i64::MIN`,
+    // contrasting directly with `wrap(-1) == 0`.
+    let overflow_cases = [
+        ("min_mod_neg1_const", "let _ = int::MIN mod -1;"),
+        (
+            "min_mod_neg1_local",
+            "let n = -9223372036854775807 - 1; let m = -1; let _ = n mod m;",
+        ),
+        ("min_rem_neg1_const", "let _ = int::MIN rem -1;"),
+        (
+            "min_rem_neg1_local",
+            "let n = -9223372036854775807 - 1; let m = -1; let _ = n rem m;",
+        ),
+        (
+            "min_abs_local",
+            "let n = -9223372036854775807 - 1; let _ = n.abs();",
+        ),
+    ];
+
+    for (label, src) in overflow_cases {
+        let mut vm = vm::Vm::compile(src, library::std)
+            .unwrap_or_else(|e| panic!("{label}: compile failed: {e}"));
+        let err = vm
+            .run()
+            .expect_err(&format!("{label}: expected R0102 overflow fault"));
+        let rt = err
+            .downcast_ref::<vm::LocatedRtErr>()
+            .unwrap_or_else(|| panic!("{label}: expected LocatedRtErr, got {err:?}"));
+        assert!(
+            matches!(rt.kind, vm::RtErr::IntegerOverflow),
+            "{label}: expected RtErr::IntegerOverflow, got {:?}",
+            rt.kind
+        );
+        let diag = rt.to_agent_diagnostic();
+        assert_eq!(diag.code, "R0102", "{label}: wrong diagnostic code");
+        assert_eq!(
+            diag.spec_ref.as_deref(),
+            Some("lina.int.checked"),
+            "{label}: wrong spec_ref"
+        );
+    }
+}
 
 // r[verify lina.int.checked]
 #[test]
