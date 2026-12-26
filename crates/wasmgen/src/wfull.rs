@@ -2916,20 +2916,44 @@ impl<'a> WFx<'a> {
                     self.store_dst(dst, v, K::Bool)?;
                     return Ok(());
                 }
-                BinOp::BitAnd
-                | BinOp::BitOr
-                | BinOp::BitXor
-                | BinOp::BitShiftLeft
-                | BinOp::BitShiftRight => {
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
                     let i = match op {
                         BinOp::BitAnd => WOp::I64And,
                         BinOp::BitOr => WOp::I64Or,
                         BinOp::BitXor => WOp::I64Xor,
-                        BinOp::BitShiftLeft => WOp::I64Shl,
-                        BinOp::BitShiftRight => WOp::I64ShrS,
                         _ => unreachable!(),
                     };
                     let v = self.cmp(l, r, K::Int, K::Int, i)?;
+                    self.store_dst(dst, v, K::Int)?;
+                    return Ok(());
+                }
+                BinOp::BitShiftLeft | BinOp::BitShiftRight => {
+                    let i = if op == BinOp::BitShiftLeft {
+                        WOp::I64Shl
+                    } else {
+                        WOp::I64ShrS
+                    };
+                    // Match `BinOp::eval_int` / `RtErr::InvalidShift`: valid
+                    // shift counts are strictly `0 <= count < 64` (unsigned
+                    // `< 64`). Wasm `i64.shl`/`i64.shr_s` silently mask
+                    // `count mod 64`, so guard out-of-range/negative counts.
+                    let v = if let Some(c) = self.imm(r, OperandKind::Int) {
+                        if (c as u64) >= 64 {
+                            self.emit(WOp::Unreachable, &[], &[]);
+                            // unreachable code still needs a value for the record —
+                            // dead on every path that reaches it
+                            self.k64(0)
+                        } else {
+                            self.cmp_imm(l, c, K::Int, K::Int, i)?
+                        }
+                    } else {
+                        let a = self.get(l, K::Int)?;
+                        let b = self.get(r, K::Int)?;
+                        let lim = self.k64(64);
+                        let bad = self.emit(WOp::I64GeU, &[b, lim], &[WTy::I32]);
+                        self.trap_if(bad);
+                        self.emit(i, &[a, b], &[WTy::I64])
+                    };
                     self.store_dst(dst, v, K::Int)?;
                     return Ok(());
                 }
