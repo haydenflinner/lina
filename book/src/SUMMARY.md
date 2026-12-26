@@ -41,6 +41,8 @@
   - [Memory](./reference/memory.md)
   - [Reflection](./reference/reflection.md)
   - [Notable Exclusions](./reference/notable-exclusions.md)
+- [Standard Library](./standard-library.md)
+  - [Disjoint Set Union (`std::dsu`)](./standard-library/dsu.md)
 - [Extension with Rust](./extension-with-rust.md)
   - [Basics](./extension/basics.md)
   - [Working With Types](./extension/working-with-types.md)

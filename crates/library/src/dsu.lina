@@ -1,0 +1,330 @@
+module std::dsu;
+
+// Disjoint set union-find (`std::dsu`), shipped as an always-available pure Lina
+// standard library module.
+//
+// Two types are provided so callers never pay for undo history when they do not
+// need rollback, and never corrupt rollback history with unlogged path compression:
+//
+// - `Dsu`: ordinary disjoint set union using union by size (ties broken
+//   deterministically by smaller root index) and path halving.
+// - `RollbackDsu`: disjoint set union using union by size (same deterministic
+//   tie-break) with an explicit undo log and zero path compression.
+//
+// Checkpoint token validity:
+// A `Checkpoint` token created by `checkpoint(sets)` (or `sets.checkpoint()`) is
+// valid only for the exact `RollbackDsu` instance that created it, and remains
+// valid until an earlier checkpoint on that instance is rolled back. Calling
+// `rollback(sets, cp)` restores all merges performed after `cp`, invalidates
+// every checkpoint created strictly after `cp`, and keeps `cp` itself valid so
+// callers may branch repeatedly from the same checkpoint. Passing a checkpoint
+// from another `RollbackDsu`, a default-initialized token, or a stale token
+// invalidated by an earlier rollback raises an error without mutating `sets`.
+
+/// Ordinary disjoint set union-find (union by size + path halving).
+pub struct Dsu {
+    parent: [int],
+    sizes: [int],
+    components: int,
+}
+
+/// Opaque rollback checkpoint token for a `RollbackDsu`.
+pub struct Checkpoint {
+    id: int,
+    mark: int,
+    probe: [int],
+}
+
+/// Rollback-capable disjoint set union-find (union by size + undo log, no path compression).
+pub struct RollbackDsu {
+    parent: [int],
+    sizes: [int],
+    components: int,
+    hist_child: [int],
+    hist_parent: [int],
+    next_cp_id: int,
+    live_cp_ids: [int],
+    live_cp_marks: [int],
+    probe: [int],
+}
+
+fn check_index(n: int, x: int, op: str) -> ()! {
+    if x < 0 || x >= n {
+        raise f"std::dsu::{op}: index {x} out of bounds for len {n}"
+    }
+}
+
+fn check_pair(n: int, a: int, b: int, op: str) -> ()! {
+    if a < 0 || a >= n {
+        raise f"std::dsu::{op}: index {a} out of bounds for len {n}"
+    }
+    if b < 0 || b >= n {
+        raise f"std::dsu::{op}: index {b} out of bounds for len {n}"
+    }
+}
+
+fn find_halving(sets: Dsu, x: int) -> int @scans {
+    let r = x
+    let p = sets.parent[r]
+    while p != r {
+        let gp = sets.parent[p]
+        if gp != p {
+            sets.parent[r] = gp
+        }
+        r = gp
+        p = sets.parent[r]
+    }
+    r
+}
+
+fn find_no_compress(sets: RollbackDsu, x: int) -> int @scans {
+    let r = x
+    while sets.parent[r] != r {
+        r = sets.parent[r]
+    }
+    r
+}
+
+// ── Ordinary Dsu API (explicit operands) ─────────────────────────────
+
+/// Create a disjoint set of `n` singleton elements `0 .. n`.
+/// Raises if `n < 0`.
+pub fn new(n: int) -> Dsu! {
+    if n < 0 {
+        raise f"std::dsu::new: negative size {n}"
+    }
+    Dsu {
+        parent = iota(n),
+        sizes = array::new_filled(1, n),
+        components = n,
+    }
+}
+
+/// Total number of elements in `sets`.
+pub fn len(sets: Dsu) -> int {
+    sets.parent.len()
+}
+
+/// Current number of disjoint components in `sets`.
+pub fn count(sets: Dsu) -> int {
+    sets.components
+}
+
+/// Return the canonical root of `x`, applying path halving.
+/// Checks bounds before any mutation.
+pub fn find(sets: Dsu, x: int) -> int! @scans {
+    check_index(sets.parent.len(), x, "find")?
+    find_halving(sets, x)
+}
+
+/// Merge the components containing `a` and `b`.
+/// Returns `true` if a merge happened, or `false` if they were already connected.
+/// Checks both indices before any mutation. Merges by size and breaks ties
+/// deterministically by keeping the smaller root index.
+pub fn union(sets: Dsu, a: int, b: int) -> bool! @scans {
+    check_pair(sets.parent.len(), a, b, "union")?
+    let ra = find_halving(sets, a)
+    let rb = find_halving(sets, b)
+    if ra == rb {
+        return false
+    }
+    let sa = sets.sizes[ra]
+    let sb = sets.sizes[rb]
+    let keep = ra
+    let drop = rb
+    if sa < sb || (sa == sb && rb < ra) {
+        keep = rb
+        drop = ra
+    }
+    sets.parent[drop] = keep
+    sets.sizes[keep] = sa + sb
+    sets.components -= 1
+    true
+}
+
+/// Return whether `a` and `b` belong to the same component.
+/// Checks both indices before any mutation.
+pub fn connected(sets: Dsu, a: int, b: int) -> bool! @scans {
+    check_pair(sets.parent.len(), a, b, "connected")?
+    find_halving(sets, a) == find_halving(sets, b)
+}
+
+/// Return the number of elements in the component containing `x`.
+/// Checks bounds before any mutation.
+pub fn size(sets: Dsu, x: int) -> int! @scans {
+    check_index(sets.parent.len(), x, "size")?
+    sets.sizes[find_halving(sets, x)]
+}
+
+impl Dsu {
+    /// Create a disjoint set of `n` singleton elements `0 .. n`.
+    pub fn new(n: int) -> Dsu! { std::dsu::new(n) }
+    /// Total number of elements.
+    pub fn len(self) -> int { std::dsu::len(self) }
+    /// Current number of disjoint components.
+    pub fn count(self) -> int { std::dsu::count(self) }
+    /// Canonical root of `x` (with path halving).
+    pub fn find(self, x: int) -> int! @scans { std::dsu::find(self, x) }
+    /// Merge components of `a` and `b`, returning whether they merged.
+    pub fn union(self, a: int, b: int) -> bool! @scans { std::dsu::union(self, a, b) }
+    /// Whether `a` and `b` are in the same component.
+    pub fn connected(self, a: int, b: int) -> bool! @scans { std::dsu::connected(self, a, b) }
+    /// Number of elements in `x`'s component.
+    pub fn size(self, x: int) -> int! @scans { std::dsu::size(self, x) }
+}
+
+// ── RollbackDsu API (explicit operands + methods) ────────────────────
+
+/// Create a rollback-capable disjoint set of `n` singleton elements `0 .. n`.
+/// Raises if `n < 0`.
+pub fn rollback_new(n: int) -> RollbackDsu! {
+    if n < 0 {
+        raise f"std::dsu::rollback_new: negative size {n}"
+    }
+    RollbackDsu {
+        parent = iota(n),
+        sizes = array::new_filled(1, n),
+        components = n,
+        hist_child = [],
+        hist_parent = [],
+        next_cp_id = 1,
+        live_cp_ids = [],
+        live_cp_marks = [],
+        probe = [0],
+    }
+}
+
+/// Total number of elements in `sets`.
+pub fn rollback_len(sets: RollbackDsu) -> int {
+    sets.parent.len()
+}
+
+/// Current number of disjoint components in `sets`.
+pub fn rollback_count(sets: RollbackDsu) -> int {
+    sets.components
+}
+
+/// Current number of logged merges in `sets`'s undo history.
+pub fn history_len(sets: RollbackDsu) -> int {
+    sets.hist_child.len()
+}
+
+/// Return the canonical root of `x` without mutating parent links.
+pub fn rollback_find(sets: RollbackDsu, x: int) -> int! @scans {
+    check_index(sets.parent.len(), x, "rollback_find")?
+    find_no_compress(sets, x)
+}
+
+/// Merge the components containing `a` and `b`, recording one undo entry if merged.
+/// Returns `true` if a merge happened, or `false` (recording no history) if already connected.
+/// Checks both indices before any mutation. Merges by size and breaks ties
+/// deterministically by keeping the smaller root index.
+pub fn rollback_union(sets: RollbackDsu, a: int, b: int) -> bool! @scans {
+    check_pair(sets.parent.len(), a, b, "rollback_union")?
+    let ra = find_no_compress(sets, a)
+    let rb = find_no_compress(sets, b)
+    if ra == rb {
+        return false
+    }
+    let sa = sets.sizes[ra]
+    let sb = sets.sizes[rb]
+    let keep = ra
+    let drop = rb
+    if sa < sb || (sa == sb && rb < ra) {
+        keep = rb
+        drop = ra
+    }
+    sets.parent[drop] = keep
+    sets.sizes[keep] = sa + sb
+    sets.components -= 1
+    sets.hist_child.push(drop)
+    sets.hist_parent.push(keep)
+    true
+}
+
+/// Return whether `a` and `b` belong to the same component (read-only).
+pub fn rollback_connected(sets: RollbackDsu, a: int, b: int) -> bool! @scans {
+    check_pair(sets.parent.len(), a, b, "rollback_connected")?
+    find_no_compress(sets, a) == find_no_compress(sets, b)
+}
+
+/// Return the number of elements in the component containing `x` (read-only).
+pub fn rollback_size(sets: RollbackDsu, x: int) -> int! @scans {
+    check_index(sets.parent.len(), x, "rollback_size")?
+    sets.sizes[find_no_compress(sets, x)]
+}
+
+/// Record a lightweight checkpoint token for `sets` (no full snapshot).
+/// Valid until an earlier checkpoint on `sets` is rolled back.
+pub fn checkpoint(sets: RollbackDsu) -> Checkpoint {
+    if sets.probe.len() == 0 {
+        sets.probe.push(0)
+    }
+    let id = sets.next_cp_id
+    if id <= 0 {
+        id = 1
+    }
+    sets.next_cp_id = id + 1
+    let mark = sets.hist_child.len()
+    sets.live_cp_ids.push(id)
+    sets.live_cp_marks.push(mark)
+    Checkpoint { id, mark, probe = sets.probe }
+}
+
+/// Roll back all merges performed after `cp` on `sets`.
+/// Validates ownership and token liveness before any mutation.
+/// Invalidates checkpoints created strictly after `cp` and keeps `cp` itself valid.
+pub fn rollback(sets: RollbackDsu, cp: Checkpoint) -> ()! @scans {
+    if cp.probe.len() != 1 || sets.probe.len() != 1 {
+        raise "std::dsu::rollback: invalid uninitialized checkpoint token"
+    }
+    sets.probe[0] = 1
+    let same_owner = cp.probe[0] == 1
+    sets.probe[0] = 0
+    if !same_owner {
+        raise "std::dsu::rollback: checkpoint belongs to a different RollbackDsu"
+    }
+    let idx = sets.live_cp_ids.len() - 1
+    while idx >= 0 && sets.live_cp_ids[idx] > cp.id {
+        idx -= 1
+    }
+    if idx < 0 || sets.live_cp_ids[idx] != cp.id || sets.live_cp_marks[idx] != cp.mark || cp.mark > sets.hist_child.len() {
+        raise f"std::dsu::rollback: stale or invalid checkpoint token {cp.id}"
+    }
+    while sets.hist_child.len() > cp.mark {
+        let drop = sets.hist_child.pop()!
+        let keep = sets.hist_parent.pop()!
+        sets.parent[drop] = drop
+        sets.sizes[keep] -= sets.sizes[drop]
+        sets.components += 1
+    }
+    while sets.live_cp_ids.len() > idx + 1 {
+        let _ = sets.live_cp_ids.pop()
+        let _ = sets.live_cp_marks.pop()
+    }
+}
+
+impl RollbackDsu {
+    /// Create a rollback-capable disjoint set of `n` singleton elements `0 .. n`.
+    pub fn new(n: int) -> RollbackDsu! { std::dsu::rollback_new(n) }
+    /// Create an empty rollback-capable disjoint set (`0` elements).
+    pub fn default() -> RollbackDsu { std::dsu::rollback_new(0)! }
+    /// Total number of elements.
+    pub fn len(self) -> int { std::dsu::rollback_len(self) }
+    /// Current number of disjoint components.
+    pub fn count(self) -> int { std::dsu::rollback_count(self) }
+    /// Current number of logged merges in the undo history.
+    pub fn history_len(self) -> int { std::dsu::history_len(self) }
+    /// Canonical root of `x` without path compression.
+    pub fn find(self, x: int) -> int! @scans { std::dsu::rollback_find(self, x) }
+    /// Merge components of `a` and `b`, recording history if merged.
+    pub fn union(self, a: int, b: int) -> bool! @scans { std::dsu::rollback_union(self, a, b) }
+    /// Whether `a` and `b` are in the same component.
+    pub fn connected(self, a: int, b: int) -> bool! @scans { std::dsu::rollback_connected(self, a, b) }
+    /// Number of elements in `x`'s component.
+    pub fn size(self, x: int) -> int! @scans { std::dsu::rollback_size(self, x) }
+    /// Record a lightweight checkpoint token.
+    pub fn checkpoint(self) -> Checkpoint { std::dsu::checkpoint(self) }
+    /// Roll back merges performed after `cp`.
+    pub fn rollback(self, cp: Checkpoint) -> ()! @scans { std::dsu::rollback(self, cp) }
+}

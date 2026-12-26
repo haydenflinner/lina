@@ -35,6 +35,7 @@ fn main() {
         ("<std::incremental>", manifest_dir.join("src/incremental.lina")),
         ("<std::autodiff>", manifest_dir.join("src/autodiff.lina")),
         ("<std::array_ops>", manifest_dir.join("src/array_ops.lina")),
+        ("<std::dsu>", manifest_dir.join("src/dsu.lina")),
         ("<ui>", manifest_dir.join("src/ui.lina")),
         ("<std::ecs>", manifest_dir.join("src/ecs.lina")),
         ("<std::meta>", manifest_dir.join("src/meta.lina")),
