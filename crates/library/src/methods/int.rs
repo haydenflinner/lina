@@ -52,6 +52,7 @@ fn wrap<'gc>(n: i64, m: i64) -> Result<i64, RtErr> {
     Ok(if r != 0 && (r < 0) != (m < 0) { r + m } else { r })
 }
 
+// r[impl lina.int.checked]
 #[native]
 #[effects()]
 /// Returns the absolute value.
@@ -59,8 +60,8 @@ fn wrap<'gc>(n: i64, m: i64) -> Result<i64, RtErr> {
 /// ```lina
 /// let a = (-7).abs(); // 7
 /// ```
-fn abs<'gc>(n: i64) -> i64 {
-    n.abs()
+fn abs<'gc>(n: i64) -> Result<i64, RtErr> {
+    n.checked_abs().ok_or(RtErr::IntegerOverflow)
 }
 
 #[native]

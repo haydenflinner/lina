@@ -23,9 +23,130 @@ test_fail!(
     "const X = int::MIN mod -1; print(X);",
     "print(-int::MIN);",
     "print(+int::MIN);",
+    "print(int::MIN.abs());",
+    "let m = -9223372036854775807 - 1; print(m.abs());",
     "print(int::MIN ~/ -1);",
     "print(int::MIN mod -1);"
 );
+
+// r[verify lina.int.checked]
+#[test]
+fn int_min_abs_scalar_and_bulk_trap_with_r0102() {
+    let count_bulk_eval = |src: &str| -> usize {
+        let (_prog, ir, _sources) =
+            vm::Vm::compile_parts_ir(&[("<test>", src)], library::std).expect("compile failed");
+        ir.bodies
+            .values()
+            .map(|b| {
+                b.blocks
+                    .values()
+                    .flat_map(|blk| blk.stream.iter().map(|&id| &b.instructions[id]))
+                    .filter(|inst| matches!(inst, compile::Inst::BulkEval { .. }))
+                    .count()
+            })
+            .sum()
+    };
+
+    let repro_scalar = "\
+fn run_scalar(xs: [int]) -> [int] {
+    let out: [int] = [];
+    for x in xs {
+        out.push(x.abs());
+    }
+    out
+}
+let min_i = -9223372036854775807 - 1;
+let _ = run_scalar([min_i]);
+";
+    let repro_bulk = "\
+fn run_bulk(xs: [int]) -> [int] {
+    for x in xs collect x.abs()
+}
+let min_i = -9223372036854775807 - 1;
+let _ = run_bulk([min_i]);
+";
+
+    assert_eq!(
+        count_bulk_eval(repro_scalar),
+        0,
+        "scalar repro must exercise native scalar int::abs, not BulkEval"
+    );
+    assert!(
+        count_bulk_eval(repro_bulk) >= 1,
+        "bulk repro must exercise BulkEval"
+    );
+
+    let cases = [
+        ("direct_const", "let _ = int::MIN.abs();"),
+        (
+            "computed_local",
+            "let min_i = -9223372036854775807 - 1; let _ = min_i.abs();",
+        ),
+        (
+            "helper_scalar",
+            "fn f(x: int) -> int { x.abs() }\nlet _ = f(int::MIN);",
+        ),
+        ("repro_scalar", repro_scalar),
+        ("repro_bulk", repro_bulk),
+        (
+            "mixed_scalar",
+            "fn run_scalar(xs: [int]) -> [int] { let out: [int] = []; for x in xs { out.push(x.abs()); } out }\nlet _ = run_scalar([int::MIN + 1, -1, 0, int::MIN]);",
+        ),
+        (
+            "mixed_bulk",
+            "fn run_bulk(xs: [int]) -> [int] { for x in xs collect x.abs() }\nlet _ = run_bulk([int::MIN + 1, -1, 0, int::MIN]);",
+        ),
+        (
+            "lifted_helper",
+            "fn my_abs(x: int) -> int { x.abs() }\nlet _ = my_abs([int::MIN]);",
+        ),
+    ];
+
+    for (label, src) in cases {
+        let mut vm = vm::Vm::compile(src, library::std)
+            .unwrap_or_else(|e| panic!("{label}: compile failed: {e}"));
+        let err = vm
+            .run()
+            .expect_err(&format!("{label}: expected R0102 overflow fault"));
+        let rt = err
+            .downcast_ref::<vm::LocatedRtErr>()
+            .unwrap_or_else(|| panic!("{label}: expected LocatedRtErr, got {err:?}"));
+        assert!(
+            matches!(rt.kind, vm::RtErr::IntegerOverflow),
+            "{label}: expected RtErr::IntegerOverflow, got {:?}",
+            rt.kind
+        );
+        let diag = rt.to_agent_diagnostic();
+        assert_eq!(diag.code, "R0102", "{label}: wrong diagnostic code");
+        assert_eq!(
+            diag.spec_ref.as_deref(),
+            Some("lina.int.checked"),
+            "{label}: wrong spec_ref"
+        );
+        assert_eq!(
+            diag.message, "integer arithmetic overflowed",
+            "{label}: wrong diagnostic message"
+        );
+        if label == "repro_scalar" {
+            assert!(
+                rt.backtrace
+                    .iter()
+                    .any(|f| f.function.as_deref() == Some("run_scalar")),
+                "repro_scalar backtrace missing run_scalar frame: {:?}",
+                rt.backtrace
+            );
+        }
+        if label == "repro_bulk" {
+            assert!(
+                rt.backtrace
+                    .iter()
+                    .any(|f| f.function.as_deref() == Some("run_bulk")),
+                "repro_bulk backtrace missing run_bulk frame: {:?}",
+                rt.backtrace
+            );
+        }
+    }
+}
 
 // r[verify lina.int.checked]
 test_fail!(
