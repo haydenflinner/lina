@@ -8777,10 +8777,14 @@ impl<'s> Parser<'s> {
     fn square_access(&mut self, left: Expr) -> Expr {
         let start = left.span().start();
         let kind = AccessKind::try_from(self.advance().kind()).expect("dispatched on a square");
-        // `xs[..b]`: a slice from the start (r[impl lina.slice])
-        if kind == AccessKind::Direct && (self.at(TokKind::DoubleDot) || self.at(TokKind::DoubleDotEqual)) {
+        // Empty lower bound. Leave :: alone so qualified names still parse.
+        if kind == AccessKind::Direct && (self.at(TokKind::DoubleDot) || self.at(TokKind::DoubleDotEqual) || self.at(TokKind::Colon)) {
             let inclusive = self.at(TokKind::DoubleDotEqual);
             self.advance();
+            if !inclusive && self.eat(TokKind::RightSquare) {
+                let zero = self.new_expr(Literal::Int(0), start);
+                return self.slice_call(left, zero, None, false, start);
+            }
             let end = self.struct_literals(true, Self::expr);
             self.expect(TokKind::RightSquare);
             let zero = self.new_expr(Literal::Int(0), start);
@@ -8789,8 +8793,8 @@ impl<'s> Parser<'s> {
         let outer = std::mem::replace(&mut self.range_values, false);
         let key = self.struct_literals(true, Self::expr);
         self.range_values = outer;
-        // `xs[a..b]`, `xs[a..=b]`, `xs[a..]`
-        if kind == AccessKind::Direct && (self.at(TokKind::DoubleDot) || self.at(TokKind::DoubleDotEqual)) {
+        // `xs[a..b]`, `xs[a..=b]`, `xs[a..]` and half-open colon aliases.
+        if kind == AccessKind::Direct && (self.at(TokKind::DoubleDot) || self.at(TokKind::DoubleDotEqual) || self.at(TokKind::Colon)) {
             let inclusive = self.at(TokKind::DoubleDotEqual);
             self.advance();
             let end = if self.at(TokKind::RightSquare) {

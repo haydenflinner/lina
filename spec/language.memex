@@ -2843,6 +2843,8 @@ intervals comes out with honest error bars and no extra code.
   `a` up to but not including `b`; `xs[a..=b]` MUST include `b`, `xs[a..]` MUST run to
   the end, and `xs[..b]` MUST start at 0. Bounds past either end MUST be clamped, and a
   slice that runs backward MUST be empty. A slice is a new list; `xs` is evaluated once.
+  `xs[..]` MUST select the entire sequence. A single colon MAY replace the half-open
+  separator, so `xs[a:b]`, `xs[:b]`, `xs[a:]` and `xs[:]` use the same bounds.
 ]
 
 #r("lina.sorted", title: "A sorted copy", level: "must", refines: "model.language")[

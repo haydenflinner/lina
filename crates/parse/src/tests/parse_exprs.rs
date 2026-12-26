@@ -2730,3 +2730,20 @@ let arr = [0x0_1 0x0_2];
         let _ = parse(&prefix_src[..i]);
     }
 }
+
+#[test]
+fn slice_aliases_lower_to_the_same_calls() {
+    fn parse(s: &str) -> String {
+        let mut parser = crate::Parser::new(crate::lex::Lexer::new(s, 0, "test".into()));
+        let value = parser.expr();
+        assert!(parser.errors().is_empty(), "{s} {:?}", parser.errors());
+        value.to_string()
+    }
+    for (alias, canonical) in [
+        ("xs[:]", "xs[0..]"), ("xs[..]", "xs[0..]"), ("xs[:b]", "xs[..b]"),
+        ("xs[a:]", "xs[a..]"), ("xs[a:b]", "xs[a..b]"),
+        ("f()[i+1:j][0]", "f()[i+1..j][0]"),
+    ] {
+        assert_eq!(parse(alias), parse(canonical));
+    }
+}

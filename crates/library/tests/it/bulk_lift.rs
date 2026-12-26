@@ -1374,3 +1374,16 @@ let names = for r in log collect r.tag
     assert_eq!(count_bulk_eval(filtered), 0);
     run_with_ops(filtered);
 }
+
+#[test]
+fn slice_colon_and_full_range_use_existing_copy_semantics() {
+    let (mut vm, _) = run_with_ops(r#"
+let xs = [1,2,3,4]
+let ys = xs[:]
+let zs = xs[..]
+ys[1] = 0
+zs[2] = 0
+let good = xs == [1,2,3,4] && xs[:2] == [1,2] && xs[1:3] == [2,3] && xs[2:] == [3,4] && xs[3:2].len() == 0 && "aλc"[1:2] == "λ"
+"#);
+    assert_eq!(vm.resolve_name("good").unwrap().to_string(), "true");
+}
