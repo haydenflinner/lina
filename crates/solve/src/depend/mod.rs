@@ -801,7 +801,7 @@ impl<'a> DependPass<'a> {
     fn elem_struct_adt_with_args(&self, expr: &Expr) -> Option<(AdtId, Vec<Ty>)> {
         let ty = self.expr_ty(expr)?;
         if let Ty::Array(elem, _) = ty.ungraded()
-            && let (Ty::Adt(id, args) | Ty::Identity(id, args)) = elem.ungraded()
+            && let Ty::Adt(id, args) | Ty::Identity(id, args) = elem.ungraded()
             && self.solver.adts[*id].try_as_struct().is_some()
         {
             return Some((*id, args.clone()));
@@ -1022,185 +1022,11 @@ impl<'a> DependPass<'a> {
             }
             ExprKind::Ident(ident) => self.lookup_dec_tracked(expr.id(), ident),
             ExprKind::Literal(lit) => self.check_literal(expr, lit)?,
-            ExprKind::Block(b) => {
-                let cp = self.ctx.checkpoint();
-                let saved = self.decs.clone();
-                let mut_start = self.mutated_decs.len();
-                let res = (|| -> Result<Option<Tracked>> {
-                    for s in &b.body {
-                        self.check_stmt(s)?;
-                    }
-                    match &b.yielded_expr {
-                        Some(y) => self.check_expr(y),
-                        None => Ok(None),
-                    }
-                })();
-                self.ctx.rollback(cp);
-                self.decs = saved;
-                self.apply_mutations_since(mut_start);
-                if let Some(y) = &b.yielded_expr {
-                    self.sql_tables.propagate_node(expr.id(), y, self.solver);
-                }
-                res?
-            }
-            ExprKind::If(if_e) => {
-                self.check_expr(&if_e.condition)?;
-                let cp = self.ctx.checkpoint();
-                let saved_decs = self.decs.clone();
-                let saved_sql = self.sql_tables.clone();
-                let mut_start = self.mutated_decs.len();
-                self.assume_guard_facts(&if_e.condition);
-                let then_res = self.check_expr(&if_e.main_body);
-                let then_sql = self.sql_tables.clone();
-                self.ctx.rollback(cp);
-                self.decs = saved_decs;
-                self.sql_tables = saved_sql.clone();
-                let then_t = then_res?;
-                let (else_t, else_sql) = match &if_e.else_expr {
-                    Some(el) => {
-                        let else_cp = self.ctx.checkpoint();
-                        let else_saved = self.decs.clone();
-                        let else_res = self.check_expr(el);
-                        let esql = self.sql_tables.clone();
-                        self.ctx.rollback(else_cp);
-                        self.decs = else_saved;
-                        self.sql_tables = saved_sql;
-                        (else_res?, esql)
-                    }
-                    None => (None, saved_sql),
-                };
-                self.sql_tables = SqlTableState::join_branches(&[then_sql, else_sql]);
-                if let Some(el) = &if_e.else_expr {
-                    self.sql_tables
-                        .join_node_conns(expr.id(), &[&if_e.main_body, el], self.solver);
-                }
-                self.apply_mutations_since(mut_start);
-                self.join_tracked(then_t, else_t)
-            }
-            ExprKind::Match(m) => {
-                self.check_expr(&m.identity)?;
-                let mut sym_set: Vec<String> = Vec::new();
-                let mut all_static_syms = !m.cases.is_empty();
-                let mut pred_cols: Vec<String> = Vec::new();
-                let mut pred_kind: Option<RelColKind> = None;
-                let mut all_static_preds = !m.cases.is_empty();
-                let mut joined_shape: Option<Tracked> = None;
-                let mut_start = self.mutated_decs.len();
-                let saved_sql = self.sql_tables.clone();
-                let mut arm_sql_states: Vec<SqlTableState> = Vec::with_capacity(m.cases.len());
-
-                for case in &m.cases {
-                    let arm_cp = self.ctx.checkpoint();
-                    let arm_saved = self.decs.clone();
-                    self.sql_tables = saved_sql.clone();
-                    let arm_res = (|| -> Result<Option<Tracked>> {
-                        if let Some(g) = case.guard() {
-                            self.check_expr(g)?;
-                            self.assume_guard_facts(g);
-                        }
-                        self.check_expr(case.body())
-                    })();
-                    let arm_sql = self.sql_tables.clone();
-                    self.ctx.rollback(arm_cp);
-                    self.decs = arm_saved;
-                    self.sql_tables = saved_sql.clone();
-                    let arm = arm_res?;
-                    arm_sql_states.push(arm_sql);
-                    // Collect finite string allowlist sets (e.g. `match by { By::Region => "region", ... }`).
-                    match &arm {
-                        Some(Tracked::Sym(Evidence::Static(vs))) => {
-                            for v in vs {
-                                if !sym_set.contains(v) {
-                                    sym_set.push(v.clone());
-                                }
-                            }
-                        }
-                        _ => all_static_syms = false,
-                    }
-                    // Collect finite predicate allowlist sets.
-                    match &arm {
-                        Some(Tracked::RelPred(p)) => match &p.columns {
-                            Evidence::Static(cs) => {
-                                for c in cs {
-                                    if !pred_cols.contains(c) {
-                                        pred_cols.push(c.clone());
-                                    }
-                                }
-                                pred_kind = match pred_kind {
-                                    None => Some(p.expected_kind),
-                                    Some(k) if k == p.expected_kind => Some(k),
-                                    Some(_) => Some(RelColKind::Unknown),
-                                };
-                            }
-                            Evidence::Dynamic { .. } => all_static_preds = false,
-                        },
-                        _ => all_static_preds = false,
-                    }
-                    joined_shape = match (joined_shape, arm) {
-                        (None, a) => a,
-                        (Some(a), b) => self.join_tracked(Some(a), b),
-                    };
-                }
-                if arm_sql_states.is_empty() {
-                    self.sql_tables = saved_sql;
-                } else {
-                    self.sql_tables = SqlTableState::join_branches(&arm_sql_states);
-                    let bodies: Vec<&Expr> = m.cases.iter().map(|c| c.body()).collect();
-                    self.sql_tables.join_node_conns(expr.id(), &bodies, self.solver);
-                }
-                self.apply_mutations_since(mut_start);
-
-                if all_static_syms {
-                    Some(Tracked::Sym(Evidence::Static(sym_set)))
-                } else if all_static_preds {
-                    Some(Tracked::RelPred(RelPredicateInfo {
-                        columns: Evidence::Static(pred_cols),
-                        expected_kind: pred_kind.unwrap_or(RelColKind::Unknown),
-                    }))
-                } else {
-                    joined_shape
-                }
-            }
+            ExprKind::Block(b) => self.check_block_expr(expr, b)?,
+            ExprKind::If(if_e) => self.check_if_expr(expr, if_e)?,
+            ExprKind::Match(m) => self.check_match_expr(expr, m)?,
             ExprKind::Call(call) => self.check_call(expr, call)?,
-            ExprKind::Evaluation(ev) => {
-                let l = self.check_expr(&ev.left)?;
-                let r = self.check_expr(&ev.right)?;
-                let ty = self.unwrap_node_ty(expr.id());
-                if self.is_ty_named(ty.as_ref(), "Tensor") {
-                    let ls = self.as_shape_ev(l.as_ref());
-                    let rs = self.as_shape_ev(r.as_ref());
-                    let op = format!("{}", ev.op);
-                    let res = match (ls, rs) {
-                        (Some(a), Some(b)) => shape::infer_broadcast(&self.ctx, &a, &b, &op)
-                            .map_err(|e| self.err(expr.location(), e.msg, e.label, e.help))?,
-                        (Some(a), None) => a,
-                        (None, Some(b)) => b,
-                        (None, None) => Evidence::dynamic("untracked tensor operand"),
-                    };
-                    self.stats.calls_elaborated += 1;
-                    Some(Tracked::Shape(res))
-                } else if let Some(op) = match ev.op {
-                    EvaluationOp::Plus => Some(PureBinaryOp::Add),
-                    EvaluationOp::Minus => Some(PureBinaryOp::Sub),
-                    EvaluationOp::Multiply => Some(PureBinaryOp::Mul),
-                    _ => None,
-                } {
-                    let lhs_ev = match l {
-                        Some(Tracked::Int(v)) => v,
-                        _ => Evidence::dynamic("dynamic operand in index expression"),
-                    };
-                    let rhs_ev = match r {
-                        Some(Tracked::Int(v)) => v,
-                        _ => Evidence::dynamic("dynamic operand in index expression"),
-                    };
-                    match self.eval_int_binary(op, lhs_ev, rhs_ev) {
-                        Evidence::Static(v) => Some(Tracked::Int(Evidence::Static(v))),
-                        Evidence::Dynamic { .. } => None,
-                    }
-                } else {
-                    None
-                }
-            }
+            ExprKind::Evaluation(ev) => self.check_evaluation_expr(expr, ev)?,
             ExprKind::Equality(eq) => {
                 let l = self.check_expr(&eq.left)?;
                 let r = self.check_expr(&eq.right)?;
@@ -1258,95 +1084,20 @@ impl<'a> DependPass<'a> {
                 }
                 Access::DoubleColon { .. } | Access::Identity { .. } => None,
             },
-            ExprKind::Closure(cl) => {
-                let cp = self.ctx.checkpoint();
-                let saved_decs = self.decs.clone();
-                let saved_sql = self.sql_tables.enter_closure();
-                self.sql_tables.bind_params_sqlite(&cl.parameters, self.solver);
-                let mut_start = self.mutated_decs.len();
-                let res = (|| -> Result<()> {
-                    self.invalidate_mutated_globals(false);
-                    for param in &cl.parameters {
-                        let Some(ident) = param.left.as_ident() else {
-                            continue;
-                        };
-                        let dec = self
-                            .solver
-                            .node_decs
-                            .get(&param.left.id())
-                            .or_else(|| self.solver.node_decs.get(&ident.id))
-                            .copied();
-                        if let Some(dec) = dec {
-                            let ty = Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver);
-                            if matches!(ty.ungraded(), Ty::Int) {
-                                let sym = self
-                                    .ctx
-                                    .push_param(Some(ident.lexeme.clone()), Val::sort_int());
-                                self.decs.insert(dec, Tracked::Int(Evidence::Static(sym)));
-                                self.stats.bindings_tracked += 1;
-                            }
-                        }
-                    }
-                    self.check_expr(&cl.body)?;
-                    Ok(())
-                })();
-                self.ctx.rollback(cp);
-                self.decs = saved_decs;
-                self.sql_tables.exit_closure(saved_sql, expr.id());
-                self.apply_mutations_since(mut_start);
-                res?;
-                None
-            }
+            ExprKind::Closure(cl) => self.check_closure_expr(expr, cl)?,
             ExprKind::For(f) => {
                 self.check_expr(&f.iterator)?;
-                // Pre-invalidate every binding mutated anywhere in the loop body before checking
-                // the body so uses before an assignment cannot see stale pre-loop static indices.
-                self.invalidate_loop_mutations(&[&f.body]);
-                self.sql_tables.pre_invalidate_loop(&f.body, self.solver);
-                let cp = self.ctx.checkpoint();
-                let saved_decs = self.decs.clone();
-                let saved_sql = self.sql_tables.clone();
-                let mut_start = self.mutated_decs.len();
-                let res = self.check_expr(&f.body);
-                self.ctx.rollback(cp);
-                self.decs = saved_decs;
-                self.sql_tables =
-                    SqlTableState::join_branches(&[saved_sql, self.sql_tables.clone()]);
-                self.apply_mutations_since(mut_start);
-                res?;
+                self.check_loop_body(&[&f.body], &f.body)?;
                 None
             }
             ExprKind::While(w) => {
                 self.invalidate_loop_mutations(&[&w.header, &w.body]);
                 self.check_expr(&w.header)?;
-                self.sql_tables.pre_invalidate_loop(&w.body, self.solver);
-                let cp = self.ctx.checkpoint();
-                let saved_decs = self.decs.clone();
-                let saved_sql = self.sql_tables.clone();
-                let mut_start = self.mutated_decs.len();
-                let res = self.check_expr(&w.body);
-                self.ctx.rollback(cp);
-                self.decs = saved_decs;
-                self.sql_tables =
-                    SqlTableState::join_branches(&[saved_sql, self.sql_tables.clone()]);
-                self.apply_mutations_since(mut_start);
-                res?;
+                self.check_loop_body(&[], &w.body)?;
                 None
             }
             ExprKind::Loop(l) => {
-                self.invalidate_loop_mutations(&[&l.body]);
-                self.sql_tables.pre_invalidate_loop(&l.body, self.solver);
-                let cp = self.ctx.checkpoint();
-                let saved_decs = self.decs.clone();
-                let saved_sql = self.sql_tables.clone();
-                let mut_start = self.mutated_decs.len();
-                let res = self.check_expr(&l.body);
-                self.ctx.rollback(cp);
-                self.decs = saved_decs;
-                self.sql_tables =
-                    SqlTableState::join_branches(&[saved_sql, self.sql_tables.clone()]);
-                self.apply_mutations_since(mut_start);
-                res?;
+                self.check_loop_body(&[&l.body], &l.body)?;
                 None
             }
             ExprKind::Return(r) => {
@@ -1399,6 +1150,262 @@ impl<'a> DependPass<'a> {
             self.nodes.insert(expr.id(), t.clone());
         }
         Ok(out)
+    }
+
+    #[inline(never)]
+    fn check_block_expr(&mut self, expr: &Expr, b: &parse::expr::Block) -> Result<Option<Tracked>> {
+        let cp = self.ctx.checkpoint();
+        let saved = self.decs.clone();
+        let mut_start = self.mutated_decs.len();
+        let res = (|| -> Result<Option<Tracked>> {
+            for s in &b.body {
+                self.check_stmt(s)?;
+            }
+            match &b.yielded_expr {
+                Some(y) => self.check_expr(y),
+                None => Ok(None),
+            }
+        })();
+        self.ctx.rollback(cp);
+        self.decs = saved;
+        self.apply_mutations_since(mut_start);
+        if let Some(y) = &b.yielded_expr {
+            self.sql_tables.propagate_node(expr.id(), y, self.solver);
+        }
+        res
+    }
+
+    #[inline(never)]
+    fn check_if_expr(&mut self, expr: &Expr, if_e: &parse::expr::If) -> Result<Option<Tracked>> {
+        self.check_expr(&if_e.condition)?;
+        let cp = self.ctx.checkpoint();
+        let saved_decs = self.decs.clone();
+        let saved_sql = self.sql_tables.clone();
+        let mut_start = self.mutated_decs.len();
+        self.assume_guard_facts(&if_e.condition);
+        let then_res = self.check_expr(&if_e.main_body);
+        let then_sql = self.sql_tables.clone();
+        self.ctx.rollback(cp);
+        self.decs = saved_decs;
+        self.sql_tables = saved_sql.clone();
+        let then_t = then_res?;
+        let (else_t, else_sql) = match &if_e.else_expr {
+            Some(el) => {
+                let else_cp = self.ctx.checkpoint();
+                let else_saved = self.decs.clone();
+                let else_res = self.check_expr(el);
+                let esql = self.sql_tables.clone();
+                self.ctx.rollback(else_cp);
+                self.decs = else_saved;
+                self.sql_tables = saved_sql;
+                (else_res?, esql)
+            }
+            None => (None, saved_sql),
+        };
+        self.sql_tables = SqlTableState::join_branches(&[then_sql, else_sql]);
+        if let Some(el) = &if_e.else_expr {
+            self.sql_tables
+                .join_node_conns(expr.id(), &[&if_e.main_body, el], self.solver);
+        }
+        self.apply_mutations_since(mut_start);
+        Ok(self.join_tracked(then_t, else_t))
+    }
+
+    #[inline(never)]
+    fn check_match_expr(
+        &mut self,
+        expr: &Expr,
+        m: &parse::expr::Match,
+    ) -> Result<Option<Tracked>> {
+        self.check_expr(&m.identity)?;
+        let mut sym_set: Vec<String> = Vec::new();
+        let mut all_static_syms = !m.cases.is_empty();
+        let mut pred_cols: Vec<String> = Vec::new();
+        let mut pred_kind: Option<RelColKind> = None;
+        let mut all_static_preds = !m.cases.is_empty();
+        let mut joined_shape: Option<Tracked> = None;
+        let mut_start = self.mutated_decs.len();
+        let saved_sql = self.sql_tables.clone();
+        let mut arm_sql_states: Vec<SqlTableState> = Vec::with_capacity(m.cases.len());
+
+        for case in &m.cases {
+            let arm_cp = self.ctx.checkpoint();
+            let arm_saved = self.decs.clone();
+            self.sql_tables = saved_sql.clone();
+            let arm_res = (|| -> Result<Option<Tracked>> {
+                if let Some(g) = case.guard() {
+                    self.check_expr(g)?;
+                    self.assume_guard_facts(g);
+                }
+                self.check_expr(case.body())
+            })();
+            let arm_sql = self.sql_tables.clone();
+            self.ctx.rollback(arm_cp);
+            self.decs = arm_saved;
+            self.sql_tables = saved_sql.clone();
+            let arm = arm_res?;
+            arm_sql_states.push(arm_sql);
+            match &arm {
+                Some(Tracked::Sym(Evidence::Static(vs))) => {
+                    for v in vs {
+                        if !sym_set.contains(v) {
+                            sym_set.push(v.clone());
+                        }
+                    }
+                }
+                _ => all_static_syms = false,
+            }
+            match &arm {
+                Some(Tracked::RelPred(p)) => match &p.columns {
+                    Evidence::Static(cs) => {
+                        for c in cs {
+                            if !pred_cols.contains(c) {
+                                pred_cols.push(c.clone());
+                            }
+                        }
+                        pred_kind = match pred_kind {
+                            None => Some(p.expected_kind),
+                            Some(k) if k == p.expected_kind => Some(k),
+                            Some(_) => Some(RelColKind::Unknown),
+                        };
+                    }
+                    Evidence::Dynamic { .. } => all_static_preds = false,
+                },
+                _ => all_static_preds = false,
+            }
+            joined_shape = match (joined_shape, arm) {
+                (None, a) => a,
+                (Some(a), b) => self.join_tracked(Some(a), b),
+            };
+        }
+        if arm_sql_states.is_empty() {
+            self.sql_tables = saved_sql;
+        } else {
+            self.sql_tables = SqlTableState::join_branches(&arm_sql_states);
+            let bodies: Vec<&Expr> = m.cases.iter().map(|c| c.body()).collect();
+            self.sql_tables.join_node_conns(expr.id(), &bodies, self.solver);
+        }
+        self.apply_mutations_since(mut_start);
+
+        if all_static_syms {
+            Ok(Some(Tracked::Sym(Evidence::Static(sym_set))))
+        } else if all_static_preds {
+            Ok(Some(Tracked::RelPred(RelPredicateInfo {
+                columns: Evidence::Static(pred_cols),
+                expected_kind: pred_kind.unwrap_or(RelColKind::Unknown),
+            })))
+        } else {
+            Ok(joined_shape)
+        }
+    }
+
+    #[inline(never)]
+    fn check_evaluation_expr(
+        &mut self,
+        expr: &Expr,
+        ev: &parse::expr::Evaluation,
+    ) -> Result<Option<Tracked>> {
+        let l = self.check_expr(&ev.left)?;
+        let r = self.check_expr(&ev.right)?;
+        let ty = self.unwrap_node_ty(expr.id());
+        if self.is_ty_named(ty.as_ref(), "Tensor") {
+            let ls = self.as_shape_ev(l.as_ref());
+            let rs = self.as_shape_ev(r.as_ref());
+            let op = format!("{}", ev.op);
+            let res = match (ls, rs) {
+                (Some(a), Some(b)) => shape::infer_broadcast(&self.ctx, &a, &b, &op)
+                    .map_err(|e| self.err(expr.location(), e.msg, e.label, e.help))?,
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => Evidence::dynamic("untracked tensor operand"),
+            };
+            self.stats.calls_elaborated += 1;
+            Ok(Some(Tracked::Shape(res)))
+        } else if let Some(op) = match ev.op {
+            EvaluationOp::Plus => Some(PureBinaryOp::Add),
+            EvaluationOp::Minus => Some(PureBinaryOp::Sub),
+            EvaluationOp::Multiply => Some(PureBinaryOp::Mul),
+            _ => None,
+        } {
+            let lhs_ev = match l {
+                Some(Tracked::Int(v)) => v,
+                _ => Evidence::dynamic("dynamic operand in index expression"),
+            };
+            let rhs_ev = match r {
+                Some(Tracked::Int(v)) => v,
+                _ => Evidence::dynamic("dynamic operand in index expression"),
+            };
+            match self.eval_int_binary(op, lhs_ev, rhs_ev) {
+                Evidence::Static(v) => Ok(Some(Tracked::Int(Evidence::Static(v)))),
+                Evidence::Dynamic { .. } => Ok(None),
+            }
+        } else {
+            Ok(None)
+        }
+    }
+
+    #[inline(never)]
+    fn check_closure_expr(
+        &mut self,
+        expr: &Expr,
+        cl: &parse::expr::Closure,
+    ) -> Result<Option<Tracked>> {
+        let cp = self.ctx.checkpoint();
+        let saved_decs = self.decs.clone();
+        let saved_sql = self.sql_tables.enter_closure();
+        self.sql_tables.bind_params_sqlite(&cl.parameters, self.solver);
+        let mut_start = self.mutated_decs.len();
+        let res = (|| -> Result<()> {
+            self.invalidate_mutated_globals(false);
+            for param in &cl.parameters {
+                let Some(ident) = param.left.as_ident() else {
+                    continue;
+                };
+                let dec = self
+                    .solver
+                    .node_decs
+                    .get(&param.left.id())
+                    .or_else(|| self.solver.node_decs.get(&ident.id))
+                    .copied();
+                if let Some(dec) = dec {
+                    let ty = Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver);
+                    if matches!(ty.ungraded(), Ty::Int) {
+                        let sym = self
+                            .ctx
+                            .push_param(Some(ident.lexeme.clone()), Val::sort_int());
+                        self.decs.insert(dec, Tracked::Int(Evidence::Static(sym)));
+                        self.stats.bindings_tracked += 1;
+                    }
+                }
+            }
+            self.check_expr(&cl.body)?;
+            Ok(())
+        })();
+        self.ctx.rollback(cp);
+        self.decs = saved_decs;
+        self.sql_tables.exit_closure(saved_sql, expr.id());
+        self.apply_mutations_since(mut_start);
+        res?;
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn check_loop_body(&mut self, pre_invalidate: &[&Expr], body: &Expr) -> Result<()> {
+        if !pre_invalidate.is_empty() {
+            self.invalidate_loop_mutations(pre_invalidate);
+        }
+        self.sql_tables.pre_invalidate_loop(body, self.solver);
+        let cp = self.ctx.checkpoint();
+        let saved_decs = self.decs.clone();
+        let saved_sql = self.sql_tables.clone();
+        let mut_start = self.mutated_decs.len();
+        let res = self.check_expr(body);
+        self.ctx.rollback(cp);
+        self.decs = saved_decs;
+        self.sql_tables = SqlTableState::join_branches(&[saved_sql, self.sql_tables.clone()]);
+        self.apply_mutations_since(mut_start);
+        res?;
+        Ok(())
     }
 
     fn check_literal(&mut self, expr: &Expr, lit: &Literal) -> Result<Option<Tracked>> {
