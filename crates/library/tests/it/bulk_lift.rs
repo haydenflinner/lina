@@ -1345,3 +1345,32 @@ let out = for i in 0..4 collect inv(i);
     assert!(bdiag.rationale.contains("0: inv ("), "{}", bdiag.rationale);
     assert!(bdiag.rationale.contains("1: <entry> ("), "{}", bdiag.rationale);
 }
+
+#[test]
+fn record_collect_projects_slots_and_keeps_filters_scalar() {
+    let src = r#"
+struct LogRow { t: int, tag: str, stw: float, depth: float }
+let log = [LogRow { t=7,tag="a",stw=1.5,depth=4.0 }, LogRow { t=3,tag="b",stw=2.0,depth=6.0 }]
+let speeds = for r in log collect r.stw
+let delta = for r in log collect r.depth - r.stw
+let times = for r in log collect r.t
+let empty: [LogRow] = []
+let none = for r in empty collect r.stw
+let total = speeds.sum() + delta.sum()
+let size = none.len()
+let second = times[1]
+"#;
+    assert_eq!(count_bulk_eval(src), 4);
+    let (mut vm, _) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("size").unwrap().to_string(), "0");
+    assert_eq!(vm.resolve_name("second").unwrap().to_string(), "3");
+    assert_eq!(vm.resolve_name("total").unwrap().to_string().parse::<f64>().unwrap(), 10.0);
+    let filtered = r#"
+struct Row { t: int, tag: str }
+let log = [Row { t=3,tag="b" }]
+let times = for r in log if r.tag == "b" collect r.t
+let names = for r in log collect r.tag
+"#;
+    assert_eq!(count_bulk_eval(filtered), 0);
+    run_with_ops(filtered);
+}

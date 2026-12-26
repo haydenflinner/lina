@@ -372,6 +372,8 @@ enum BoundInput<'a, 'gc> {
     },
     Count,
     SeqLen {
+        ctx: Ctx<'gc>,
+        rows: Val<'gc>,
         len: usize,
     },
     IndexedInt {
@@ -477,7 +479,7 @@ impl<'a, 'gc> BoundInput<'a, 'gc> {
             | Self::IndexedInt { len, .. }
             | Self::IndexedFloat { len, .. }
             | Self::IndexedBool { len, .. }
-            | Self::SeqLen { len } => Ok(*len as i64),
+            | Self::SeqLen { len, .. } => Ok(*len as i64),
             _ => Err(RtErr::Custom("bulk len on non-array input".into())),
         }
     }
@@ -856,6 +858,19 @@ fn eval_lane(
             BulkStep::LoadInput { dst, input } => {
                 regs[*dst as usize] = bound[*input as usize].load(lane)?;
             }
+            BulkStep::LoadField { dst, slot, ty } => {
+                let Some(BoundInput::SeqLen { ctx, rows, .. }) = bound.first() else {
+                    return Err(RtErr::Custom("missing record driver".into()).into());
+                };
+                let slot = *slot as usize;
+                let v = match rows.seq_get(lane) {
+                    Some(Val::Instance(i)) => i.0.borrow().fields[slot],
+                    Some(Val::InlineStruct(s)) => s.get_field(slot),
+                    Some(Val::RegionInstance(r)) => ctx.region_get_field(r, slot)?,
+                    _ => return Err(RtErr::Custom("expected a record in bulk input".into()).into()),
+                };
+                regs[*dst as usize] = read_val_as_bits(v, *ty)?;
+            }
             BulkStep::IndexArray { dst, input, idx } => {
                 let i = regs[*idx as usize] as i64;
                 regs[*dst as usize] = bound[*input as usize]
@@ -961,6 +976,7 @@ fn plan_can_fault(plan: &BulkPlan) -> bool {
 
 /// Bind all runtime inputs to zero-copy typed views for lane evaluation.
 fn bind_inputs<'a, 'gc>(
+    ctx: Ctx<'gc>,
     plan: &BulkPlan,
     args: &[Val<'gc>],
     arg_offsets: &[usize],
@@ -1011,6 +1027,8 @@ fn bind_inputs<'a, 'gc>(
             }
             BulkInputKind::Count => BoundInput::Count,
             BulkInputKind::SeqLen | BulkInputKind::RefLen => BoundInput::SeqLen {
+                ctx,
+                rows: args[pos],
                 len: input_lens[i],
             },
             BulkInputKind::IndexedArray(BulkType::Int) => BoundInput::IndexedInt {
@@ -1191,7 +1209,7 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> BulkExecR
                 };
                 store_refs.push(borrowed);
             }
-            let bound = bind_inputs(plan, args, &arg_offsets, &input_lens, &store_refs)?;
+            let bound = bind_inputs(ctx, plan, args, &arg_offsets, &input_lens, &store_refs)?;
             let mut regs = [0u64; MAX_BULK_REGS];
             let result_reg = plan.result_reg as usize;
             for lane in 0..probe_cap {
@@ -1238,7 +1256,7 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> BulkExecR
             store_refs.push(borrowed);
         }
 
-        let bound = bind_inputs(plan, args, &arg_offsets, &input_lens, &store_refs)?;
+        let bound = bind_inputs(ctx, plan, args, &arg_offsets, &input_lens, &store_refs)?;
 
         match plan.output {
             BulkType::Int => {

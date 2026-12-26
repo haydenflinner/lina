@@ -173,6 +173,8 @@ pub enum BulkFloatUnary {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BulkStep {
     LoadInput { dst: u16, input: u16 },
+    /// Read a statically resolved scalar slot from the current record in driver 0.
+    LoadField { dst: u16, slot: u32, ty: BulkType },
     IndexArray { dst: u16, input: u16, idx: u16 },
     ArrayLen { dst: u16, input: u16 },
     ConstInt { dst: u16, val: i64 },
@@ -542,6 +544,7 @@ struct BulkBuilder<'a> {
     /// as outer scalar/array/length runtime arguments, even when absent from `env`
     /// (e.g. non-numeric `SeqLen` loop bindings).
     scoped_decs: HashSet<DecId>,
+    record_driver: Option<DecId>,
     axis_ctx: Option<AxisContext>,
 }
 
@@ -562,6 +565,7 @@ impl<'a> BulkBuilder<'a> {
             outer_arrays: HashMap::new(),
             outer_ref_lens: HashMap::new(),
             scoped_decs: HashSet::new(),
+            record_driver: None,
             axis_ctx: None,
         }
     }
@@ -777,6 +781,22 @@ impl<'a> BulkBuilder<'a> {
         }
         match expr.kind() {
             ExprKind::Grouping(g) => self.lower_expr(&g.inner, env, depth, loc),
+            ExprKind::Access(Access::Dot { left, right, kind: AccessKind::Direct })
+                if matches!(left.kind(), ExprKind::Ident(_))
+                    && self.record_driver.is_some()
+                    && ir.try_node_dec(left.id()) == self.record_driver
+                    && !ir.resolutions.union_field_accesses.contains_key(&id)
+                    && !ir.resolutions.rewrites.contains_key(&left.id()) =>
+            {
+                let ExprKind::Ident(field) = right.kind() else { return None };
+                let Ty::Adt(adt, _) = ir.resolutions.node_ty(&left.id())? else { return None };
+                let pos = ir.resolutions.adts[*adt].fields.iter().position(|s| s == &field.lexeme)?;
+                let slot = u32::try_from(pos).ok()?;
+                let ty = BulkType::from_ty(ir.resolutions.node_ty(&id)?)?;
+                let dst = self.alloc_reg()?;
+                self.push_step(BulkStep::LoadField { dst, slot, ty })?;
+                Some((dst, ty))
+            }
             ExprKind::Literal(Literal::Int(val)) if ir.resolutions.int_as_float.contains(&id) => {
                 let dst = self.alloc_reg()?;
                 self.push_step(BulkStep::ConstFloat {
@@ -2161,9 +2181,11 @@ pub(crate) fn try_lower_bulk_for_collect(
                         }
                         Some(et)
                     } else {
-                        // Non-numeric `[T]` array: only eligible when the loop binding is unused.
-                        if binding_dec.is_some_and(|dec| expr_mentions_dec(ir, &for_expr.body, dec))
-                        {
+                        // Keep the original sequence as driver. Only direct field reads can
+                        // consume its binding. Whole records fail the scoped_decs guard.
+                        if matches!(inner.as_ref(), Ty::Adt(..)) {
+                            b.record_driver = binding_dec;
+                        } else if binding_dec.is_some_and(|dec| expr_mentions_dec(ir, &for_expr.body, dec)) {
                             return None;
                         }
                         let inp =
@@ -2451,6 +2473,7 @@ fn expand_one_bulk_eval(
                 };
                 reg_kinds[dst as usize] = k;
             }
+            BulkStep::LoadField { dst, ty, .. } => reg_kinds[dst as usize] = bulk_type_kind(ty),
             BulkStep::IndexArray { dst, input, .. } => {
                 let k = match plan.inputs[input as usize] {
                     BulkInputKind::IndexedArray(t) | BulkInputKind::Array(t) => bulk_type_kind(t),
@@ -2655,6 +2678,16 @@ fn expand_one_bulk_eval(
                     _ => unreachable!(),
                 };
                 set_reg(body, cur_blk, dst, val);
+            }
+            BulkStep::LoadField { dst, slot, ty } => {
+                let index = push_ir_inst(body, cur_blk, Inst::GetLocal(idx_local), loc, Some(OperandKind::Int));
+                let src = push_ir_inst(body, cur_blk, Inst::GetIndex {
+                    set: args[0], index, kind: AccessKind::Direct,
+                }, loc, Some(OperandKind::Generic));
+                let value = push_ir_inst(body, cur_blk, Inst::GetField {
+                    src, slot, kind: AccessKind::Direct,
+                }, loc, Some(bulk_type_kind(ty)));
+                set_reg(body, cur_blk, dst, value);
             }
             BulkStep::IndexArray { dst, input, idx } => {
                 let inp_idx = input as usize;
