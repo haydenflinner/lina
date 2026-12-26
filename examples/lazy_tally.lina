@@ -1,0 +1,13 @@
+// tally_table is lowered even when the user never mentions Tally.
+// Keep the first child free of direct references to the deferred methods.
+use std::vm;
+check {
+    let plain = vm::run_source("print(1)")
+    plain.ok && plain.stdout.trim() == "1"
+}
+check tally_table(tally(["x","x","y"]), "item") == query z {
+    table { item, w
+        "x", 2
+        "y", 1
+    }
+}
