@@ -1786,6 +1786,7 @@ impl<'a> DependPass<'a> {
             if res.is_ok() {
                 let h_dec = self.dec_of_expr(handler_expr);
                 self.apply_call_outer_mutations(h_dec, false);
+                self.sql_tables.on_callable_expr(handler_expr, self.solver);
             }
             res.map(|_| None)
         };
@@ -1831,7 +1832,7 @@ impl<'a> DependPass<'a> {
         let handler_t = match handler_res {
             Ok(val) => val,
             Err(err) => {
-                self.sql_tables = post_body_sql;
+                self.sql_tables.restore_diverging_branch(post_body_sql);
                 self.apply_mutations_since(mut_start);
                 return Err(err);
             }
@@ -1839,8 +1840,10 @@ impl<'a> DependPass<'a> {
 
         if handler_diverges {
             // Handler never falls through (`return`/`raise`/`break`/`continue`); only the
-            // normal `body` path reaches subsequent statements.
-            self.sql_tables = post_body_sql;
+            // normal `body` path reaches subsequent statements, while any outer SQLite
+            // effects recorded on the diverging path stay visible to callers of an
+            // enclosing function or closure.
+            self.sql_tables.restore_diverging_branch(post_body_sql);
             if body_diverges {
                 Ok(None)
             } else {

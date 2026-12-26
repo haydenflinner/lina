@@ -604,3 +604,171 @@ fn repair_725_sqlite_query_query_one_and_scalar_ddl() {
         loop_query_ddl.depend_stats()
     );
 }
+
+#[test]
+fn non_inline_absolve_handlers_and_diverging_catch_closures_track_sqlite_effects_precisely() {
+    // v01: named function handler in `absolve fix_db` invalidates `sales`.
+    let v01 = solve_with_rel_stub_725(
+        r#"
+        use std::rel::*;
+        let db = Sqlite::memory()!;
+        db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+        fn maybe_fail() -> int! { raise "boom"; 0 }
+        fn fix_db(_e: any) -> int {
+            db.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")!;
+            0
+        }
+        let _ = maybe_fail() absolve fix_db;
+        let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+        let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }!;
+        "#,
+    )
+    .expect("named fn absolve handler must invalidate sales schema");
+    assert!(
+        v01.depend_stats().constraints_deferred >= 1
+            && v01.depend_stats().constraints_proved == 0,
+        "v01 must defer instead of keeping stale schema: {:?}",
+        v01.depend_stats()
+    );
+
+    // v02: stored closure variable in `absolve fix_cl` invalidates `sales`.
+    let v02 = solve_with_rel_stub_725(
+        r#"
+        use std::rel::*;
+        let db = Sqlite::memory()!;
+        db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+        fn maybe_fail() -> int! { raise "boom"; 0 }
+        let fix_cl = |_e: any| -> int {
+            db.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")!;
+            0
+        };
+        let _ = maybe_fail() absolve fix_cl;
+        let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+        let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }!;
+        "#,
+    )
+    .expect("stored closure absolve handler must invalidate sales schema");
+    assert!(
+        v02.depend_stats().constraints_deferred >= 1
+            && v02.depend_stats().constraints_proved == 0,
+        "v02 must defer instead of keeping stale schema: {:?}",
+        v02.depend_stats()
+    );
+
+    // v03: forward-defined function in `absolve fix_db_later` invalidates `sales`.
+    let v03 = solve_with_rel_stub_725(
+        r#"
+        use std::rel::*;
+        let db = Sqlite::memory()!;
+        db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+        fn maybe_fail() -> int! { raise "boom"; 0 }
+        let _ = maybe_fail() absolve fix_db_later;
+        let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+        let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }!;
+        fn fix_db_later(_e: any) -> int {
+            db.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")!;
+            0
+        }
+        "#,
+    )
+    .expect("forward fn absolve handler must invalidate sales schema");
+    assert!(
+        v03.depend_stats().constraints_deferred >= 1
+            && v03.depend_stats().constraints_proved == 0,
+        "v03 must defer instead of keeping stale schema: {:?}",
+        v03.depend_stats()
+    );
+
+    // v18: stale-schema twin — `absolve break_db` (ALTER TABLE) must defer (`constraints_proved == 0`)
+    // rather than falsely proving `sum(amount)` against the pre-ALTER schema.
+    let v18 = solve_with_rel_stub_725(
+        r#"
+        use std::rel::*;
+        let db = Sqlite::memory()!;
+        db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")!;
+        fn maybe_fail() -> int! { raise "boom"; 0 }
+        fn break_db(_e: any) -> int {
+            db.exec_batch("ALTER TABLE sales RENAME COLUMN amount TO price;")!;
+            0
+        }
+        let _ = maybe_fail() absolve break_db;
+        let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+        let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }!;
+        "#,
+    )
+    .expect("v18 absolve break_db must degrade to dynamic");
+    assert!(
+        v18.depend_stats().constraints_deferred >= 1
+            && v18.depend_stats().constraints_proved == 0,
+        "v18 must not keep stale pre-ALTER schema: {:?}",
+        v18.depend_stats()
+    );
+
+    // v07: closure whose diverging `catch` mutates outer `db` preserves `active_fn_effects`.
+    let v07 = solve_with_rel_stub_725(
+        r#"
+        use std::rel::*;
+        let db = Sqlite::memory()!;
+        db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+        fn maybe_fail() -> int! { raise "boom"; 0 }
+        let run_cl = || -> int {
+            let _ = maybe_fail() catch {
+                db.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")!;
+                return 0;
+            };
+            1
+        };
+        let _ = run_cl();
+        let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+        let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }!;
+        "#,
+    )
+    .expect("closure with diverging catch mutating outer db must invalidate sales for callers");
+    assert!(
+        v07.depend_stats().constraints_deferred >= 1
+            && v07.depend_stats().constraints_proved == 0,
+        "v07 must defer instead of keeping stale schema: {:?}",
+        v07.depend_stats()
+    );
+
+    // Valid unchanged schema control 1: read-only/noop named, forward, and closure `absolve`
+    // handlers do NOT invalidate `sales`, so `sum(region)` is still rejected statically.
+    assert_solve_err_725(
+        r#"
+        use std::rel::*;
+        let db = Sqlite::memory()!;
+        db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")!;
+        fn maybe_fail() -> int! { raise "boom"; 0 }
+        fn noop_named(_e: any) -> int { 0 }
+        let noop_cl = |_e: any| -> int { 0 };
+        let _ = maybe_fail() absolve noop_named;
+        let _ = maybe_fail() absolve noop_cl;
+        let _ = maybe_fail() absolve noop_forward;
+        let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+        let _ = query rel { s group label = region { aggregate { total = sum(region) } } }!;
+        fn noop_forward(_e: any) -> int { 0 }
+        "#,
+        "requires an `int` column",
+    );
+
+    // Valid unchanged schema control 2: DDL inside a diverging `catch` branch does NOT leak
+    // onto the fallthrough path inside the same function/closure.
+    assert_solve_err_725(
+        r#"
+        use std::rel::*;
+        fn maybe_fail() -> int! { raise "boom"; 0 }
+        fn check_fallthrough() -> int! {
+            let db = Sqlite::memory()?;
+            db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")?;
+            let _ = maybe_fail() catch {
+                db.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region INTEGER, amount TEXT);")?;
+                return 0;
+            };
+            let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+            let _ = query rel { s group label = region { aggregate { total = sum(region) } } }?;
+            1
+        }
+        "#,
+        "requires an `int` column",
+    );
+}

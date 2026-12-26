@@ -981,11 +981,11 @@ impl SqlTableState {
         )
     }
 
-    fn call_callee_dec(call: &Call, solver: &Solver) -> Option<DecId> {
-        if let Some(&d) = solver.node_decs.get(&call.left.id()) {
+    fn callable_expr_dec(expr: &Expr, solver: &Solver) -> Option<DecId> {
+        if let Some(&d) = solver.node_decs.get(&expr.id()) {
             return Some(d);
         }
-        match call.left.kind() {
+        match expr.kind() {
             ExprKind::Ident(ident) => solver.node_decs.get(&ident.id).copied(),
             ExprKind::Access(Access::Dot { right, .. }) => right
                 .as_ident()
@@ -995,6 +995,10 @@ impl SqlTableState {
             }
             _ => None,
         }
+    }
+
+    fn call_callee_dec(call: &Call, solver: &Solver) -> Option<DecId> {
+        Self::callable_expr_dec(&call.left, solver)
     }
 
     fn static_sql_str(expr: &Expr, solver: &Solver) -> Option<String> {
@@ -1798,6 +1802,40 @@ impl SqlTableState {
         }
     }
 
+    /// Apply recorded or pre-indexed outer SQLite effects when a non-inline callable
+    /// expression (named function, forward-defined function, or stored closure variable)
+    /// is invoked implicitly — e.g. as the handler of `expr absolve handler`.
+    pub(crate) fn on_callable_expr(&mut self, mut callee: &Expr, solver: &Solver) {
+        while let ExprKind::Grouping(g) = callee.kind() {
+            callee = &g.inner;
+        }
+        if let Some(dec) = Self::callable_expr_dec(callee, solver) {
+            if matches!(solver.decs[dec].kind, DecKind::Variant { .. }) {
+                return;
+            }
+            if let Some(effs) = self.fn_effects.get(&dec).cloned() {
+                for eff in &effs {
+                    self.apply_fn_effect(eff);
+                }
+            }
+            if let Some(effs) = self.static_fn_effects.get(&dec).cloned() {
+                for eff in &effs {
+                    self.apply_static_fn_effect(eff);
+                }
+            }
+            if let Some(effs) = self.closure_decs.get(&dec).cloned() {
+                for eff in &effs {
+                    self.apply_fn_effect(eff);
+                }
+            }
+        }
+        if let Some(effs) = self.closure_nodes.get(&callee.id()).cloned() {
+            for eff in &effs {
+                self.apply_fn_effect(eff);
+            }
+        }
+    }
+
     /// Pre-invalidate SQLite tables mutated anywhere inside a loop body before checking the
     /// loop body so iteration 2+ cannot rely on pre-loop static SQLite schemas.
     pub(crate) fn pre_invalidate_loop(&mut self, body: &Expr, solver: &Solver) {
@@ -1833,7 +1871,16 @@ impl SqlTableState {
             ExprKind::Unwrap(u) => self.scan_loop_expr(&u.expr, solver),
             ExprKind::Absolve(a) => {
                 self.scan_loop_expr(&a.left, solver);
-                self.scan_loop_expr(&a.handler, solver);
+                let mut handler = &a.handler;
+                while let ExprKind::Grouping(g) = handler.kind() {
+                    handler = &g.inner;
+                }
+                if let ExprKind::Closure(cl) = handler.kind() {
+                    self.scan_loop_expr(&cl.body, solver);
+                } else {
+                    self.scan_loop_expr(&a.handler, solver);
+                    self.on_callable_expr(handler, solver);
+                }
             }
             ExprKind::Catch(c) => {
                 self.scan_loop_expr(&c.body, solver);
@@ -2627,6 +2674,19 @@ impl<'a> SqlAstIndexer<'a> {
             ExprKind::Absolve(a) => {
                 self.scan_fn_expr(&a.left, fn_dec, info);
                 self.scan_fn_expr(&a.handler, fn_dec, info);
+                let mut handler = &a.handler;
+                while let ExprKind::Grouping(g) = handler.kind() {
+                    handler = &g.inner;
+                }
+                if !matches!(handler.kind(), ExprKind::Closure(_))
+                    && let Some(callee) = SqlTableState::callable_expr_dec(handler, self.solver)
+                {
+                    if matches!(self.solver.decs[callee].kind, DecKind::Item { .. }) {
+                        self.push_call(fn_dec, callee);
+                    } else if !info.locals.contains(&callee) {
+                        self.push_effect(fn_dec, StaticSqlFnEffect::CallClosureDec(callee));
+                    }
+                }
             }
             ExprKind::Catch(c) => {
                 self.scan_fn_expr(&c.body, fn_dec, info);
