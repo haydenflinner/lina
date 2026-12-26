@@ -1,0 +1,15 @@
+// Compile-fail fixture for repair-702:
+// Verifies that unrelated DDL in a branch preserves the outer `sales` static schema,
+// so `sum(region)` is still rejected statically.
+
+use std::polars::*;
+use std::rel::*;
+use std::Sqlite;
+
+let db = Sqlite::memory()!;
+db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);")!;
+if false {
+    db.exec_batch("CREATE TABLE other(x INTEGER);")!;
+}
+let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+let _ = query rel { s group label = region { aggregate { total = sum(region) } } }!;

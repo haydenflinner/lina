@@ -41,7 +41,7 @@ use self::core::{
     ElabCtx, EvalBudget, EvalLimits, Evidence, Neutral, PureBinaryOp, PureUnaryOp, Val,
     eval_binary,
 };
-use self::rel::{RelColKind, RelPredicateInfo, RelQueryPlan, RelSchema};
+use self::rel::{RelColKind, RelPredicateInfo, RelQueryPlan, RelSchema, SqlTableState};
 use self::shape::ShapeEv;
 use self::view::{ZcField, ZcFieldKind, ZcLayoutKind, ZcSchemaInfo, ZcViewInfo};
 
@@ -89,7 +89,7 @@ pub(crate) fn check(solver: &mut Solver, asts: &[&Ast]) -> Result<()> {
         ctx: ElabCtx::new(EvalLimits::default()),
         decs: FxHashMap::default(),
         nodes: FxHashMap::default(),
-        sql_tables: FxHashMap::default(),
+        sql_tables: SqlTableState::default(),
         fn_params: FxHashMap::default(),
         mutated_decs: Vec::new(),
         stats: &mut stats,
@@ -115,8 +115,8 @@ struct DependPass<'a> {
     ctx: ElabCtx,
     decs: FxHashMap<DecId, Tracked>,
     nodes: FxHashMap<parse::NodeId, Tracked>,
-    /// Tracks static SQLite `CREATE TABLE` schemas per database binding.
-    sql_tables: FxHashMap<DecId, FxHashMap<String, RelSchema>>,
+    /// Scoped, alias-aware static SQLite table schema tracker.
+    sql_tables: SqlTableState,
     /// Declared parameter names per function dec, for positional `where` matching.
     fn_params: FxHashMap<DecId, Vec<String>>,
     /// Append-only log of bindings invalidated by assignment so nested blocks/branches propagate
@@ -243,6 +243,8 @@ impl<'a> DependPass<'a> {
                 if let Some(tracked) = val {
                     self.bind_pat(&let_stmt.left, tracked);
                 }
+                self.sql_tables
+                    .bind_pat(&let_stmt.left, &let_stmt.right, self.solver);
                 if let Some(else_br) = &let_stmt.else_branch {
                     self.check_expr(else_br)?;
                 }
@@ -254,6 +256,8 @@ impl<'a> DependPass<'a> {
                     self.invalidate_dec(dec);
                     self.mutated_decs.push(dec);
                 }
+                self.sql_tables
+                    .on_assign(&assign.left, &assign.right, self.solver);
             }
             StmtKind::Expr(expr) => {
                 self.check_expr(expr)?;
@@ -271,8 +275,23 @@ impl<'a> DependPass<'a> {
                 if let Some(tracked) = val {
                     self.bind_pat(&con.left, tracked);
                 }
+                self.sql_tables
+                    .bind_pat(&con.left, &con.right, self.solver);
             }
-            ItemKind::Function(func) => self.check_function(func)?,
+            ItemKind::Function(func) => {
+                let fn_dec = self
+                    .solver
+                    .node_decs
+                    .get(&item.id())
+                    .or_else(|| self.solver.node_decs.get(&func.name.id))
+                    .copied();
+                let saved_sql = self.sql_tables.enter_function();
+                self.sql_tables
+                    .bind_params_sqlite(&func.parameters, self.solver);
+                let res = self.check_function(func);
+                self.sql_tables.exit_function(saved_sql, fn_dec);
+                res?;
+            }
             ItemKind::Impl(imp) => {
                 for sub in &imp.items {
                     self.check_item(sub)?;
@@ -311,7 +330,7 @@ impl<'a> DependPass<'a> {
                 }
             }
         }
-        self.sql_tables.remove(&dec);
+        self.sql_tables.unbind_dec(dec);
     }
 
     fn apply_mutations_since(&mut self, start: usize) {
@@ -434,29 +453,42 @@ impl<'a> DependPass<'a> {
                 self.ctx.rollback(cp);
                 self.decs = saved;
                 self.apply_mutations_since(mut_start);
+                if let Some(y) = &b.yielded_expr {
+                    self.sql_tables.propagate_node(expr.id(), y, self.solver);
+                }
                 res?
             }
             ExprKind::If(if_e) => {
                 self.check_expr(&if_e.condition)?;
                 let cp = self.ctx.checkpoint();
                 let saved_decs = self.decs.clone();
+                let saved_sql = self.sql_tables.clone();
                 let mut_start = self.mutated_decs.len();
                 self.assume_guard_facts(&if_e.condition);
                 let then_res = self.check_expr(&if_e.main_body);
+                let then_sql = self.sql_tables.clone();
                 self.ctx.rollback(cp);
                 self.decs = saved_decs;
+                self.sql_tables = saved_sql.clone();
                 let then_t = then_res?;
-                let else_t = match &if_e.else_expr {
+                let (else_t, else_sql) = match &if_e.else_expr {
                     Some(el) => {
                         let else_cp = self.ctx.checkpoint();
                         let else_saved = self.decs.clone();
                         let else_res = self.check_expr(el);
+                        let esql = self.sql_tables.clone();
                         self.ctx.rollback(else_cp);
                         self.decs = else_saved;
-                        else_res?
+                        self.sql_tables = saved_sql;
+                        (else_res?, esql)
                     }
-                    None => None,
+                    None => (None, saved_sql),
                 };
+                self.sql_tables = SqlTableState::join_branches(&[then_sql, else_sql]);
+                if let Some(el) = &if_e.else_expr {
+                    self.sql_tables
+                        .join_node_conns(expr.id(), &[&if_e.main_body, el], self.solver);
+                }
                 self.apply_mutations_since(mut_start);
                 self.join_tracked(then_t, else_t)
             }
@@ -469,10 +501,13 @@ impl<'a> DependPass<'a> {
                 let mut all_static_preds = !m.cases.is_empty();
                 let mut joined_shape: Option<Tracked> = None;
                 let mut_start = self.mutated_decs.len();
+                let saved_sql = self.sql_tables.clone();
+                let mut arm_sql_states: Vec<SqlTableState> = Vec::with_capacity(m.cases.len());
 
                 for case in &m.cases {
                     let arm_cp = self.ctx.checkpoint();
                     let arm_saved = self.decs.clone();
+                    self.sql_tables = saved_sql.clone();
                     let arm_res = (|| -> Result<Option<Tracked>> {
                         if let Some(g) = case.guard() {
                             self.check_expr(g)?;
@@ -480,9 +515,12 @@ impl<'a> DependPass<'a> {
                         }
                         self.check_expr(case.body())
                     })();
+                    let arm_sql = self.sql_tables.clone();
                     self.ctx.rollback(arm_cp);
                     self.decs = arm_saved;
+                    self.sql_tables = saved_sql.clone();
                     let arm = arm_res?;
+                    arm_sql_states.push(arm_sql);
                     // Collect finite string allowlist sets (e.g. `match by { By::Region => "region", ... }`).
                     match &arm {
                         Some(Tracked::Sym(Evidence::Static(vs))) => {
@@ -517,6 +555,13 @@ impl<'a> DependPass<'a> {
                         (None, a) => a,
                         (Some(a), b) => self.join_tracked(Some(a), b),
                     };
+                }
+                if arm_sql_states.is_empty() {
+                    self.sql_tables = saved_sql;
+                } else {
+                    self.sql_tables = SqlTableState::join_branches(&arm_sql_states);
+                    let bodies: Vec<&Expr> = m.cases.iter().map(|c| c.body()).collect();
+                    self.sql_tables.join_node_conns(expr.id(), &bodies, self.solver);
                 }
                 self.apply_mutations_since(mut_start);
 
@@ -606,6 +651,8 @@ impl<'a> DependPass<'a> {
             ExprKind::Closure(cl) => {
                 let cp = self.ctx.checkpoint();
                 let saved_decs = self.decs.clone();
+                let saved_sql = self.sql_tables.enter_closure();
+                self.sql_tables.bind_params_sqlite(&cl.parameters, self.solver);
                 let mut_start = self.mutated_decs.len();
                 let res = (|| -> Result<()> {
                     for param in &cl.parameters {
@@ -634,22 +681,32 @@ impl<'a> DependPass<'a> {
                 })();
                 self.ctx.rollback(cp);
                 self.decs = saved_decs;
+                self.sql_tables.exit_closure(saved_sql, expr.id());
                 self.apply_mutations_since(mut_start);
                 res?;
                 None
             }
             ExprKind::For(f) => {
                 self.check_expr(&f.iterator)?;
+                self.sql_tables.pre_invalidate_loop(&f.body, self.solver);
+                let saved_sql = self.sql_tables.clone();
                 self.check_expr(&f.body)?;
+                self.sql_tables = SqlTableState::join_branches(&[saved_sql, self.sql_tables.clone()]);
                 None
             }
             ExprKind::While(w) => {
                 self.check_expr(&w.header)?;
+                self.sql_tables.pre_invalidate_loop(&w.body, self.solver);
+                let saved_sql = self.sql_tables.clone();
                 self.check_expr(&w.body)?;
+                self.sql_tables = SqlTableState::join_branches(&[saved_sql, self.sql_tables.clone()]);
                 None
             }
             ExprKind::Loop(l) => {
+                self.sql_tables.pre_invalidate_loop(&l.body, self.solver);
+                let saved_sql = self.sql_tables.clone();
                 self.check_expr(&l.body)?;
+                self.sql_tables = SqlTableState::join_branches(&[saved_sql, self.sql_tables.clone()]);
                 None
             }
             ExprKind::Return(r) => {
@@ -739,6 +796,14 @@ impl<'a> DependPass<'a> {
                 }
                 let ty_name = sl.name.to_string();
                 if ty_name.ends_with("Scoped") {
+                    for (key, val) in &sl.fields {
+                        if let parse::FieldKey::Ident(id) = key
+                            && id.lexeme == "source"
+                        {
+                            self.sql_tables
+                                .propagate_scoped_source(expr.id(), val, self.solver);
+                        }
+                    }
                     let (table_name, schema) = match field_vals.get("source").and_then(|o| o.as_ref()) {
                         Some(Tracked::RelSource { table_name, schema }) => {
                             (table_name.clone(), schema.clone())
@@ -799,6 +864,7 @@ impl<'a> DependPass<'a> {
             if self.is_ty_named(recv_ty.as_ref(), "Sqlite") {
                 return self.check_sqlite_method(recv, call, method);
             }
+            self.sql_tables.on_call(call_expr, call, self.solver);
             return Ok(None);
         }
 
@@ -806,11 +872,18 @@ impl<'a> DependPass<'a> {
         if let ExprKind::Access(Access::DoubleColon { left, right }) = call.left.kind() {
             let path = left.to_string();
             let name = right.lexeme.as_str();
+            if path == "Sqlite" || path.ends_with("::Sqlite") {
+                self.sql_tables.record_sqlite_ctor(call_expr.id(), name);
+                return Ok(None);
+            }
+            if (path == "rel" || path.ends_with("::rel")) && name == "__rel_query" {
+                return self.check_rel_query_call(call_expr, call, &arg_tracked);
+            }
             if path == "zc" || path.ends_with("::zc") {
                 return self.check_zc_fn(call_expr, call, &arg_tracked, name);
             }
             if path == "Relation" || path.ends_with("::Relation") {
-                return self.check_relation_ctor(call, &arg_tracked, name);
+                return self.check_relation_ctor(call_expr.id(), call, &arg_tracked, name);
             }
             if path == "Predicate" || path.ends_with("::Predicate") {
                 return Ok(self.check_predicate_ctor(call, &arg_tracked, name));
@@ -818,6 +891,7 @@ impl<'a> DependPass<'a> {
             if path == "tensor" || path.ends_with("::tensor") {
                 return self.check_tensor_ctor(call_expr, call, name);
             }
+            self.sql_tables.on_call(call_expr, call, self.solver);
             return Ok(None);
         }
 
@@ -826,6 +900,9 @@ impl<'a> DependPass<'a> {
             let cname = callee.lexeme.as_str();
             if cname == "__rel_query" {
                 return self.check_rel_query_call(call_expr, call, &arg_tracked);
+            }
+            if cname != "__rel_metric" {
+                self.sql_tables.on_call(call_expr, call, self.solver);
             }
             let ret_ty = self.unwrap_node_ty(call_expr.id());
             if self.is_ty_named(ret_ty.as_ref(), "Tensor") {
@@ -844,6 +921,8 @@ impl<'a> DependPass<'a> {
                     self.check_callee_shape_wheres(call_expr, &wheres_clone, &arg_tracked, dec)?;
                 }
             }
+        } else {
+            self.sql_tables.on_call(call_expr, call, self.solver);
         }
 
         Ok(None)
@@ -1384,30 +1463,15 @@ impl<'a> DependPass<'a> {
         if !matches!(method, "exec" | "exec_batch") {
             return Ok(None);
         }
-        let Some(sql) = self.eval_static_str(call.arguments.first().map(|a| &a.value)) else {
-            return Ok(None);
-        };
-        let tables = rel::parse_sqlite_create_tables(&sql);
-        if tables.is_empty() {
-            return Ok(None);
-        }
-        if let Some(ident) = recv.as_ident()
-            && let Some(&dec) = self
-                .solver
-                .node_decs
-                .get(&recv.id())
-                .or_else(|| self.solver.node_decs.get(&ident.id))
-        {
-            let entry = self.sql_tables.entry(dec).or_default();
-            for (name, schema) in tables {
-                entry.insert(name, schema);
-            }
-        }
+        let sql = self.eval_static_str(call.arguments.first().map(|a| &a.value));
+        self.sql_tables
+            .apply_sqlite_method(recv, method, sql.as_deref(), self.solver);
         Ok(None)
     }
 
     fn check_relation_ctor(
         &mut self,
+        call_node: parse::NodeId,
         call: &Call,
         _args: &[Option<Tracked>],
         variant: &str,
@@ -1432,18 +1496,13 @@ impl<'a> DependPass<'a> {
                 };
                 let schema_ev = match (&table_ev, call.arguments.first()) {
                     (Evidence::Static(tname), Some(db_arg)) => {
-                        let dec = db_arg.value.as_ident().and_then(|id| {
-                            self.solver
-                                .node_decs
-                                .get(&db_arg.value.id())
-                                .or_else(|| self.solver.node_decs.get(&id.id))
-                                .copied()
-                        });
-                        if let Some(d) = dec
-                            && let Some(tables) = self.sql_tables.get(&d)
-                            && let Some(schema) = tables.get(tname)
-                        {
-                            Evidence::Static(schema.clone())
+                        if let Some(schema) = self.sql_tables.record_and_lookup_relation_db(
+                            call_node,
+                            &db_arg.value,
+                            tname,
+                            self.solver,
+                        ) {
+                            Evidence::Static(schema)
                         } else {
                             Evidence::dynamic("unknown SQLite table schema")
                         }
@@ -1489,7 +1548,7 @@ impl<'a> DependPass<'a> {
         self.stats.calls_elaborated += 1;
         let loc = call_expr.location();
         // `__rel_query(scoped, [filters], key, label, [metrics], [order], [down])`
-        let (table_name, source_schema, scope_pred) = match args.first().and_then(Option::as_ref) {
+        let (table_name, mut source_schema, scope_pred) = match args.first().and_then(Option::as_ref) {
             Some(Tracked::RelScoped {
                 table_name,
                 schema,
@@ -1501,6 +1560,15 @@ impl<'a> DependPass<'a> {
                 None,
             ),
         };
+        // Re-verify live SQLite table state so DDL/alias mutations after `let s = Scoped { ... }`
+        // invalidate `s` instead of using a stale schema snapshot.
+        if let Some(scoped_arg) = call.arguments.first()
+            && let Some(live_schema) = self
+                .sql_tables
+                .lookup_live_scoped_db_schema(&scoped_arg.value, self.solver)
+        {
+            source_schema = live_schema;
+        }
 
         let mut filters = Vec::new();
         if let Some(s) = scope_pred {

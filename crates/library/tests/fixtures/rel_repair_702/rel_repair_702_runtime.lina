@@ -1,0 +1,211 @@
+// End-to-end regression fixture for repair-702:
+// - Both P0 report repros (dynamic Frame int group key & float aggregate) safely raise
+// - Dynamic Frame bool/null/str/filter mismatches safely raise; 0-row outputs keep typed schema
+// - Dynamic SQLite int/blob key, real/text/null aggregate mismatches safely raise; 0-row outputs ok
+// - Valid dynamic Frame + SQLite paths (and guarded view) preserve parity
+// - P1 sql_tables dead-branch & uncalled-fn isolation, alias ALTER TABLE invalidation
+// - P2 SQLite DEFAULT ')' DDL parsing
+
+use std::polars::*;
+use std::rel::*;
+use std::Sqlite;
+
+// ── Report P0 Repro 1: dynamic Frame with `int` group key ────────────────────
+fn run_frame_str_repro(df: DataFrame) -> str! {
+    let s = Scoped { source = Relation::Frame(df), scope = Predicate::IntEq("owner", 1) };
+    let rows = query rel { s group label = code { aggregate { total = sum(amount) } } }?;
+    let ls: [str] = rows.pull("label")?;
+    ls[0].to_upper()
+}
+
+let df_int_key = table { owner code amount
+    1 100 10
+};
+let err_r1 = run_frame_str_repro(df_int_key) absolve |e| f"RAISED:{e}";
+check err_r1.contains("RAISED:") and err_r1.contains("expected text group key label")
+
+// ── Report P0 Repro 2: dynamic Frame with `float` aggregate ──────────────────
+fn run_frame_int_repro(df: DataFrame) -> int! {
+    let s = Scoped { source = Relation::Frame(df), scope = Predicate::IntEq("owner", 1) };
+    let rows = query rel { s group label = region { aggregate { total = sum(amount) } } }?;
+    let xs: [int] = rows.pull("total")?;
+    xs[0] mod 2
+}
+
+fn run_frame_int_msg(df: DataFrame) -> str! {
+    let v = run_frame_int_repro(df)?;
+    f"OK:{v}"
+}
+
+let df_float_agg = table { owner region amount
+    1 "East" 10.5
+    1 "East" 2.25
+};
+let err_r2 = run_frame_int_msg(df_float_agg) absolve |e| f"RAISED:{e}";
+check err_r2.contains("RAISED:") and err_r2.contains("expected integer aggregate total")
+
+// ── Dynamic Frame additional escapes: bool sum, str max, null agg, float filter ─
+fn run_frame_bool_sum(df: DataFrame) -> str! {
+    let s = Scoped { source = Relation::Frame(df), scope = Predicate::IntEq("owner", 1) };
+    let _ = query rel { s group label = region { aggregate { total = sum(flag) } } }?;
+    "OK"
+}
+let df_bool = table { owner region flag
+    1 "East" true
+    1 "East" false
+};
+check (run_frame_bool_sum(df_bool) absolve |e| f"{e}").contains("expected integer aggregate total")
+
+fn run_frame_str_max(df: DataFrame) -> str! {
+    let s = Scoped { source = Relation::Frame(df), scope = Predicate::IntEq("owner", 1) };
+    let _ = query rel { s group label = region { aggregate { peak = max(region) } } }?;
+    "OK"
+}
+let df_valid = table { owner region amount
+    1 "East" 10
+    1 "West" 15
+    1 "East" 2
+    2 "East" 900
+};
+check (run_frame_str_max(df_valid) absolve |e| f"{e}").contains("expected integer aggregate peak")
+
+fn run_frame_null_max(df: DataFrame) -> str! {
+    let s = Scoped { source = Relation::Frame(df), scope = Predicate::IntEq("owner", 1) };
+    let _ = query rel { s group label = region { aggregate { peak = max(amount) } } }?;
+    "OK"
+}
+let ldf = table { owner region
+    1 "East"
+    1 "West"
+};
+let rdf = table { region amount
+    "East" 10
+};
+let jdf = ldf.join(rdf, ["region"], "left")!;
+check (run_frame_null_max(jdf) absolve |e| f"{e}").contains("expected integer aggregate peak")
+
+fn run_frame_float_filter(df: DataFrame) -> str! {
+    let s = Scoped { source = Relation::Frame(df), scope = Predicate::IntEq("owner", 1) };
+    let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }?;
+    "OK"
+}
+let df_float_owner = table { owner region amount
+    1.0 "East" 10
+};
+check (run_frame_float_filter(df_float_owner) absolve |e| f"{e}").contains("expected integer filter column owner")
+
+// Dynamic Frame 0-row output preserves exact Polars dtypes (String / Int64).
+fn run_frame_empty(df: DataFrame) -> DataFrame! {
+    let s = Scoped { source = Relation::Frame(df), scope = Predicate::IntEq("owner", 999) };
+    query rel { s group label = code { aggregate { total = sum(amount) } } }?
+}
+let empty_fr = run_frame_empty(df_int_key)!;
+let empty_ls: [str] = empty_fr.pull("label")!;
+let empty_xs: [int] = empty_fr.pull("total")!;
+check empty_ls == []
+check empty_xs == []
+check empty_fr.filter(col("label") == "East")!.pull("label")! == []
+
+// ── Dynamic SQLite type escapes (int/blob key, real/text/null aggregate) ─────
+fn run_sql_key_code(db: Sqlite) -> str! {
+    let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+    let rows = query rel { s group label = code { aggregate { total = sum(amount) } } }?;
+    let ls: [str] = rows.pull("label")?;
+    ls[0].to_upper()
+}
+fn run_sql_agg(db: Sqlite) -> str! {
+    let s = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+    let rows = query rel { s group label = region { aggregate { total = sum(amount) } } }?;
+    let xs: [int] = rows.pull("total")?;
+    f"OK:{xs[0]}"
+}
+
+let db_int_key = Sqlite::memory()!;
+db_int_key.exec_batch("CREATE TABLE sales(owner INTEGER, code INTEGER, amount INTEGER); INSERT INTO sales VALUES (1, 100, 10);")!;
+check (run_sql_key_code(db_int_key) absolve |e| f"{e}").contains("expected text group key label")
+
+let db_real_agg = Sqlite::memory()!;
+db_real_agg.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount REAL); INSERT INTO sales VALUES (1, 'East', 10.5), (1, 'East', 2.25);")!;
+check (run_sql_agg(db_real_agg) absolve |e| f"{e}").contains("expected integer aggregate total")
+
+let db_text_num_agg = Sqlite::memory()!;
+db_text_num_agg.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT); INSERT INTO sales VALUES (1, 'East', '10');")!;
+check (run_sql_agg(db_text_num_agg) absolve |e| f"{e}").contains("expected integer aggregate total")
+
+let db_null_agg = Sqlite::memory()!;
+db_null_agg.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1, 'East', NULL);")!;
+check (run_sql_agg(db_null_agg) absolve |e| f"{e}").contains("expected integer aggregate total")
+
+let db_blob_key = Sqlite::memory()!;
+db_blob_key.exec_batch("CREATE TABLE sales(owner INTEGER, region BLOB, amount INTEGER); INSERT INTO sales VALUES (1, X'4142', 10);")!;
+check (run_sql_agg(db_blob_key) absolve |e| f"{e}").contains("expected text group key label")
+
+// ── Valid dynamic paths on BOTH Frame and SQLite ─────────────────────────────
+fn run_dynamic_both(src: Relation, key: str) -> ([str], [int], [int])! {
+    let s = Scoped { source = src, scope = Predicate::IntEq("owner", 1) };
+    let rows = query rel {
+        s
+        group label = $key { aggregate { total = sum(amount), peak = max(amount) } }
+        sort label
+    }?;
+    let ls: [str] = rows.pull("label")?;
+    let ts: [int] = rows.pull("total")?;
+    let ps: [int] = rows.pull("peak")?;
+    (ls, ts, ps)
+}
+
+let db_valid = Sqlite::memory()!;
+db_valid.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER);
+    INSERT INTO sales VALUES (1,'East',10),(1,'West',15),(1,'East',2),(2,'East',900);")!;
+let fr_res = run_dynamic_both(Relation::Frame(df_valid), "region")!;
+let sq_res = run_dynamic_both(Relation::Database(db_valid, "sales"), "region")!;
+check fr_res == sq_res
+check fr_res == (["East", "West"], [12, 15], [10, 15])
+
+// ── Report P1 Repro 3a: dead `if false` branch must not leak schema ──────────
+let db_branch = Sqlite::memory()!;
+db_branch.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',10);")!;
+if false {
+    db_branch.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+}
+let s_branch = Scoped { source = Relation::Database(db_branch, "sales"), scope = Predicate::IntEq("owner", 1) };
+let r_branch = query rel { s_branch group label = region { aggregate { total = sum(amount) } } }!;
+check r_branch.pull("total")! == [10]
+
+// ── Report P1 Repro 3b: uncalled fn must not leak schema onto outer db ───────
+let db_fn = Sqlite::memory()!;
+db_fn.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',10);")!;
+fn never_called() -> ()! {
+    db_fn.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")?;
+    ()
+}
+let s_fn = Scoped { source = Relation::Database(db_fn, "sales"), scope = Predicate::IntEq("owner", 1) };
+let r_fn = query rel { s_fn group label = region { aggregate { total = sum(amount) } } }!;
+check r_fn.pull("total")! == [10]
+
+// ── Report P1 Repro 4: alias ALTER TABLE invalidates db cleanly ──────────────
+let db_alias = Sqlite::memory()!;
+db_alias.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',10);")!;
+let db_alias2 = db_alias;
+db_alias2.exec_batch("ALTER TABLE sales RENAME COLUMN amount TO price;")!;
+// Direct top-level query on `db_alias` must not hold stale `{ region: str }` schema
+// after alias `db_alias2` altered `sales` (and fails safely at runtime via `absolve`).
+let s_alias_direct = Scoped { source = Relation::Database(db_alias, "sales"), scope = Predicate::IntEq("owner", 1) };
+let alias_direct_err = (query rel { s_alias_direct group label = region { aggregate { total = sum(amount) } } }) absolve |_| table { label total };
+let _ = alias_direct_err;
+fn query_altered(conn: Sqlite) -> str! {
+    let s = Scoped { source = Relation::Database(conn, "sales"), scope = Predicate::IntEq("owner", 1) };
+    let _ = query rel { s group label = region { aggregate { total = sum(amount) } } }?;
+    "OK"
+}
+check (query_altered(db_alias) absolve |e| f"{e}").contains("no such column")
+
+// ── Report P2 Repro 5: DEFAULT ')' in CREATE TABLE parses all columns ────────
+let db_paren = Sqlite::memory()!;
+db_paren.exec_batch("CREATE TABLE sales(owner INTEGER, note TEXT DEFAULT ')', region TEXT, amount INTEGER); INSERT INTO sales(owner, region, amount) VALUES (1,'East',10);")!;
+let s_paren = Scoped { source = Relation::Database(db_paren, "sales"), scope = Predicate::IntEq("owner", 1) };
+let r_paren = query rel { s_paren group label = region { aggregate { total = sum(amount) } } }!;
+check r_paren.pull("label")! == ["East"]
+check r_paren.pull("total")! == [10]
+
+print("rel_repair_702_runtime ok");

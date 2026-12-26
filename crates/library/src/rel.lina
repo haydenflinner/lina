@@ -34,6 +34,20 @@ fn field(p: Predicate) -> str {
     }
 }
 
+fn check_frame_str_values(df: DataFrame, col_name: str, report_name: str, kind: str) -> ()! @scans {
+    let vals = df.pull(col_name)?;
+    for v in vals {
+        if !(v is str) { raise f"expected text {kind} {report_name}"; }
+    }
+}
+
+fn check_frame_int_values(df: DataFrame, col_name: str, report_name: str, kind: str) -> ()! @scans {
+    let vals = df.pull(col_name)?;
+    for v in vals {
+        if !(v is int) { raise f"expected integer {kind} {report_name}"; }
+    }
+}
+
 fn frame_query(frame: DataFrame, filters: [Predicate], key: str, label: str,
     metrics: [Metric], order: [str], down: [bool]) -> DataFrame! {
     let selected = frame;
@@ -45,8 +59,28 @@ fn frame_query(frame: DataFrame, filters: [Predicate], key: str, label: str,
         };
         selected = selected.filter(test)?;
     }
+    // Validate input column types on filtered rows so Polars cannot silently
+    // coerce `float`/`bool` into integer predicates or `sum(bool)` aggregates.
+    for p in filters {
+        match p {
+            Predicate::TextEq(c, _) => {
+                let sample = selected.drop_nulls([c])?.head(1);
+                check_frame_str_values(sample, c, c, "filter column")?;
+            },
+            Predicate::IntEq(c, _) => {
+                let sample = selected.drop_nulls([c])?.head(1);
+                check_frame_int_values(sample, c, c, "filter column")?;
+            },
+            Predicate::AtLeast(c, _) => {
+                let sample = selected.drop_nulls([c])?.head(1);
+                check_frame_int_values(sample, c, c, "filter column")?;
+            },
+        };
+    }
     let exprs: [PlExpr] = [];
     for m in metrics {
+        let sample = selected.drop_nulls([m.column])?.head(1);
+        check_frame_int_values(sample, m.column, m.name, "aggregate")?;
         let x = col(m.column);
         let value = match m.op {
             "sum" => x.sum(),
@@ -59,7 +93,18 @@ fn frame_query(frame: DataFrame, filters: [Predicate], key: str, label: str,
     let result = selected.group_by([key]).agg(exprs)?;
     if label != key { result = result.rename(key, label)?; }
     if order.len() > 0 { result = result.arrange(order, down)?; }
-    result
+    // Validate every output cell before returning so dynamic DataFrame sources
+    // enforce the same `{ label: str, metrics: int }` contract as SQLite's
+    // `__rel_frame` (blocking wrong dtypes and nulls before typed `pull`).
+    check_frame_str_values(result, label, label, "group key")?;
+    let spec_parts = [f"{label}:str"];
+    for m in metrics {
+        check_frame_int_values(result, m.name, m.name, "aggregate")?;
+        spec_parts.push(f"{m.name}:int");
+    }
+    // Enforce exact Polars column dtypes (`String` / `Int64`), including for
+    // empty 0-row outputs. Already-matching dtypes are an O(1) no-op.
+    result.schema(spec_parts.join(" "))?
 }
 
 fn sql_query(db: Sqlite, table_name: str, filters: [Predicate], key: str, label: str,
@@ -74,7 +119,9 @@ fn sql_query(db: Sqlite, table_name: str, filters: [Predicate], key: str, label:
             "max" => "MAX",
             _ => raise "Unsupported aggregate",
         };
-        sql += f", {op}(src.[{m.column}]) AS [{m.name}]";
+        // Reject non-integer non-null values (e.g. SQLite numeric TEXT coerced
+        // by SUM) by yielding NULL so `__rel_frame` raises cleanly.
+        sql += f", CASE WHEN MAX(CASE WHEN src.[{m.column}] IS NOT NULL AND typeof(src.[{m.column}]) != 'integer' THEN 1 ELSE 0 END) = 1 THEN NULL ELSE {op}(src.[{m.column}]) END AS [{m.name}]";
         names.push(m.name);
     }
     sql += f" FROM [{table_name}] AS src WHERE ";
@@ -83,15 +130,15 @@ fn sql_query(db: Sqlite, table_name: str, filters: [Predicate], key: str, label:
     for p in filters {
         match p {
             Predicate::TextEq(c, v) => {
-                terms.push(f"src.[{c}] COLLATE BINARY = ?");
+                terms.push(f"typeof(src.[{c}]) = 'text' AND src.[{c}] COLLATE BINARY = ?");
                 args.push(SqlValue::Text(v));
             },
             Predicate::IntEq(c, v) => {
-                terms.push(f"src.[{c}] = ?");
+                terms.push(f"typeof(src.[{c}]) = 'integer' AND src.[{c}] = ?");
                 args.push(SqlValue::Int(v));
             },
             Predicate::AtLeast(c, v) => {
-                terms.push(f"src.[{c}] >= ?");
+                terms.push(f"typeof(src.[{c}]) = 'integer' AND src.[{c}] >= ?");
                 args.push(SqlValue::Int(v));
             },
         };
