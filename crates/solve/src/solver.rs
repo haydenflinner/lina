@@ -2359,7 +2359,7 @@ impl Solver {
         let at = item.location();
         let ambient_shipped = item.public()
             && rib.kind == RibKind::Import
-            && crate::components::rib::is_shipped_file(at.file_id());
+            && crate::components::is_shipped_file(at.file_id());
         for (name, dec) in bindings {
             let ident = if ambient_shipped {
                 Ident::synthetic(name)
