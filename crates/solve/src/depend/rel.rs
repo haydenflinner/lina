@@ -7,7 +7,16 @@
 
 use std::collections::BTreeMap;
 
+use parse::{
+    Access, Call, Expr, ExprKind, ItemKind, Literal, NodeId, Stmt, StmtKind,
+    components::{Pat, PatKind},
+};
 use shared::Ty;
+
+use crate::{
+    FxHashMap, FxHashSet, Solver,
+    components::{DecId, DecKind, TyExt},
+};
 
 use super::core::{Evidence, Val};
 
@@ -129,6 +138,33 @@ pub(crate) fn infer_rel_output_schema(
         );
     }
     crate::frames::FrameSchema { cols, closed: true }
+}
+
+/// Checked variant used by `frames.rs` before stamping a closed output schema onto a
+/// `std::rel::__rel_query` call: validates identifiers, aggregate operations, non-empty
+/// metric list, and case-insensitive uniqueness of output column names.
+pub(crate) fn infer_rel_output_schema_checked(
+    label: &str,
+    metrics: &[(String, String, String)],
+) -> Option<crate::frames::FrameSchema> {
+    if !is_valid_rel_ident(label) || metrics.is_empty() {
+        return None;
+    }
+    let mut seen_lower = vec![label.to_ascii_lowercase()];
+    for (name, op, column) in metrics {
+        if !is_valid_rel_ident(name)
+            || !is_valid_rel_ident(column)
+            || !matches!(op.as_str(), "sum" | "min" | "max")
+        {
+            return None;
+        }
+        let lower = name.to_ascii_lowercase();
+        if seen_lower.contains(&lower) {
+            return None;
+        }
+        seen_lower.push(lower);
+    }
+    Some(infer_rel_output_schema(label, metrics))
 }
 
 /// A single statically known predicate descriptor from `std::rel::Predicate`.
@@ -334,132 +370,188 @@ pub(crate) fn check_rel_query(plan: &RelQueryPlan) -> Result<RelOutputInfo, Stri
     })
 }
 
-/// Extract static table schemas from SQLite `CREATE TABLE` statements inside string literals.
-pub(crate) fn parse_sqlite_create_tables(sql: &str) -> Vec<(String, RelSchema)> {
-    let mut out = Vec::new();
-    let bytes = sql.as_bytes();
-    let upper = sql.to_ascii_uppercase();
-    let mut search_from = 0usize;
-    while let Some(rel_pos) = upper[search_from..].find("CREATE TABLE") {
-        let mut i = search_from + rel_pos + "CREATE TABLE".len();
-        search_from = i;
-        i = skip_ws(bytes, i);
-        // Optional `IF NOT EXISTS`
-        if upper[i..].starts_with("IF NOT EXISTS") {
-            i = skip_ws(bytes, i + "IF NOT EXISTS".len());
-        }
-        let (table_name, next_i) = read_sql_ident(sql, i);
-        if table_name.is_empty() {
-            continue;
-        }
-        i = skip_ws(bytes, next_i);
-        if bytes.get(i) != Some(&b'(') {
-            continue;
-        }
-        let Some(end_paren) = find_matching_paren(bytes, i) else {
-            continue;
-        };
-        let body = &sql[i + 1..end_paren];
-        let mut cols = BTreeMap::new();
-        for item in split_top_level_commas(body) {
-            let trimmed = item.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let head_up = trimmed.to_ascii_uppercase();
-            if head_up.starts_with("PRIMARY KEY")
-                || head_up.starts_with("FOREIGN KEY")
-                || head_up.starts_with("UNIQUE")
-                || head_up.starts_with("CHECK")
-                || head_up.starts_with("CONSTRAINT")
-            {
-                continue;
-            }
-            let (cname, after_name) = read_sql_ident(trimmed, 0);
-            if cname.is_empty() {
-                continue;
-            }
-            let rest = trimmed[after_name..].trim().to_ascii_uppercase();
-            let first_ty = rest.split_whitespace().next().unwrap_or("");
-            let kind = if first_ty.contains("INT") {
-                RelColKind::Int
-            } else if first_ty.contains("TEXT")
-                || first_ty.contains("CHAR")
-                || first_ty.contains("CLOB")
-                || first_ty == "STR"
-            {
-                RelColKind::Str
-            } else if first_ty.contains("REAL")
-                || first_ty.contains("FLOA")
-                || first_ty.contains("DOUB")
-            {
-                RelColKind::Float
-            } else if first_ty.contains("BOOL") {
-                RelColKind::Bool
-            } else {
-                RelColKind::Unknown
-            };
-            cols.insert(cname, kind);
-        }
-        if !cols.is_empty() {
-            out.push((
-                table_name,
-                RelSchema {
-                    cols,
-                    closed: true,
-                },
-            ));
-        }
-        search_from = end_paren + 1;
-    }
-    out
+/// Ordered schema-mutating effect extracted from static SQLite DDL statements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SqlDdlEffect {
+    CreateTable {
+        name: String,
+        schema: RelSchema,
+        if_not_exists: bool,
+    },
+    InvalidateTable(String),
+    InvalidateAll,
 }
 
-fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
-    while let Some(&b) = bytes.get(i) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SqlTok {
+    Word(String),
+    QuotedIdent(String),
+    StringLit,
+    LParen,
+    RParen,
+    Comma,
+    Dot,
+    Other,
+}
+
+impl SqlTok {
+    fn is_word(&self, kw: &str) -> bool {
+        matches!(self, Self::Word(w) if w.eq_ignore_ascii_case(kw))
+    }
+
+    fn as_ident(&self) -> Option<&str> {
+        match self {
+            Self::Word(s) | Self::QuotedIdent(s) if !s.is_empty() => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// Tokenize SQLite SQL into semicolon-separated statements, skipping `--` and `/* ... */`
+/// comments and respecting single-quoted strings (`''`), double-quoted (`""`), bracketed
+/// (`[...]`), and backtick (`` `` ``) identifiers so literals/comments never spoof DDL or
+/// prematurely close `CREATE TABLE (...)`.
+fn lex_sql_statements(sql: &str) -> Vec<Vec<SqlTok>> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut stmts: Vec<Vec<SqlTok>> = Vec::new();
+    let mut cur: Vec<SqlTok> = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
         if b.is_ascii_whitespace() {
             i += 1;
-        } else {
-            break;
+            continue;
         }
-    }
-    i
-}
-
-fn read_sql_ident(s: &str, start: usize) -> (String, usize) {
-    let bytes = s.as_bytes();
-    let i = skip_ws(bytes, start);
-    let Some(&first) = bytes.get(i) else {
-        return (String::new(), i);
-    };
-    if matches!(first, b'[' | b'"' | b'`') {
-        let close = if first == b'[' { b']' } else { first };
-        let mut j = i + 1;
-        while let Some(&b) = bytes.get(j) {
-            if b == close {
-                return (s[i + 1..j].to_string(), j + 1);
+        // Line comment: `-- ... \n`
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
             }
-            j += 1;
+            continue;
         }
-        return (String::new(), i);
-    }
-    let mut j = i;
-    while let Some(&b) = bytes.get(j) {
-        if b.is_ascii_alphanumeric() || b == b'_' {
-            j += 1;
-        } else {
-            break;
+        // Block comment: `/* ... */`
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
         }
+        // Single-quoted string literal (including `''` escapes)
+        if b == b'\'' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            cur.push(SqlTok::StringLit);
+            continue;
+        }
+        // Quoted identifiers: `"..."`, `` `...` ``, `[...]`
+        if matches!(b, b'"' | b'`' | b'[') {
+            let close = if b == b'[' { b']' } else { b };
+            i += 1;
+            let mut name = String::new();
+            let mut closed = false;
+            while i < len {
+                if bytes[i] == close {
+                    if close != b']' && bytes.get(i + 1) == Some(&close) {
+                        name.push(close as char);
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    let ch = sql[i..].chars().next().unwrap();
+                    name.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            if closed {
+                cur.push(SqlTok::QuotedIdent(name));
+            } else {
+                cur.push(SqlTok::Other);
+            }
+            continue;
+        }
+        // Blob literal `X'...'` / `x'...'`
+        if matches!(b, b'x' | b'X') && bytes.get(i + 1) == Some(&b'\'') {
+            i += 2;
+            while i < len {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            cur.push(SqlTok::StringLit);
+            continue;
+        }
+        // Unquoted identifier / keyword
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            cur.push(SqlTok::Word(sql[start..i].to_string()));
+            continue;
+        }
+        match b {
+            b';' => {
+                if !cur.is_empty() {
+                    stmts.push(std::mem::take(&mut cur));
+                }
+            }
+            b'(' => cur.push(SqlTok::LParen),
+            b')' => cur.push(SqlTok::RParen),
+            b',' => cur.push(SqlTok::Comma),
+            b'.' => cur.push(SqlTok::Dot),
+            _ => cur.push(SqlTok::Other),
+        }
+        i += 1;
     }
-    (s[i..j].to_string(), j)
+    if !cur.is_empty() {
+        stmts.push(cur);
+    }
+    stmts
 }
 
-fn find_matching_paren(bytes: &[u8], open: usize) -> Option<usize> {
+fn read_qualified_table_name(toks: &[SqlTok], pos: usize) -> Option<(String, usize)> {
+    let first = toks.get(pos)?.as_ident()?;
+    if matches!(toks.get(pos + 1), Some(SqlTok::Dot))
+        && let Some(second) = toks.get(pos + 2).and_then(SqlTok::as_ident)
+    {
+        return Some((second.to_string(), pos + 3));
+    }
+    Some((first.to_string(), pos + 1))
+}
+
+fn find_matching_rparen_tok(toks: &[SqlTok], open: usize) -> Option<usize> {
     let mut depth = 0usize;
-    for (idx, &b) in bytes.iter().enumerate().skip(open) {
-        match b {
-            b'(' => depth += 1,
-            b')' => {
+    for (idx, tok) in toks.iter().enumerate().skip(open) {
+        match tok {
+            SqlTok::LParen => depth += 1,
+            SqlTok::RParen => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     return Some(idx);
@@ -471,21 +563,1274 @@ fn find_matching_paren(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-fn split_top_level_commas(s: &str) -> Vec<&str> {
+fn split_top_level_comma_toks(toks: &[SqlTok]) -> Vec<&[SqlTok]> {
     let mut parts = Vec::new();
     let mut start = 0usize;
     let mut depth = 0usize;
-    for (idx, b) in s.bytes().enumerate() {
-        match b {
-            b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => {
-                parts.push(&s[start..idx]);
+    for (idx, tok) in toks.iter().enumerate() {
+        match tok {
+            SqlTok::LParen => depth += 1,
+            SqlTok::RParen => depth = depth.saturating_sub(1),
+            SqlTok::Comma if depth == 0 => {
+                parts.push(&toks[start..idx]);
                 start = idx + 1;
             }
             _ => {}
         }
     }
-    parts.push(&s[start..]);
+    parts.push(&toks[start..]);
     parts
 }
+
+fn is_sql_col_constraint_kw(word: &str) -> bool {
+    matches!(
+        word.to_ascii_uppercase().as_str(),
+        "CONSTRAINT"
+            | "PRIMARY"
+            | "NOT"
+            | "NULL"
+            | "UNIQUE"
+            | "CHECK"
+            | "DEFAULT"
+            | "COLLATE"
+            | "REFERENCES"
+            | "GENERATED"
+            | "AS"
+            | "AUTO_INCREMENT"
+            | "AUTOINCREMENT"
+    )
+}
+
+fn is_sql_table_constraint_start(toks: &[SqlTok]) -> bool {
+    let Some(first) = toks.first() else {
+        return true;
+    };
+    first.is_word("PRIMARY")
+        || first.is_word("FOREIGN")
+        || first.is_word("UNIQUE")
+        || first.is_word("CHECK")
+        || first.is_word("CONSTRAINT")
+}
+
+/// Classify a SQLite column type token sequence (before column constraints) without
+/// substring false positives such as matching `POINT` as `Int`.
+fn classify_sqlite_col_type(toks: &[SqlTok]) -> RelColKind {
+    let mut words: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        match &toks[i] {
+            SqlTok::LParen => {
+                // Skip length/precision specifier like `VARCHAR(255)` or `DECIMAL(10, 2)`.
+                if let Some(end) = find_matching_rparen_tok(toks, i) {
+                    i = end + 1;
+                    continue;
+                }
+                break;
+            }
+            SqlTok::Word(w) => {
+                if is_sql_col_constraint_kw(w) {
+                    break;
+                }
+                words.push(w.to_ascii_uppercase());
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    if words.is_empty() {
+        return RelColKind::Unknown;
+    }
+    let joined = words.join(" ");
+    match joined.as_str() {
+        "INT"
+        | "INTEGER"
+        | "TINYINT"
+        | "SMALLINT"
+        | "MEDIUMINT"
+        | "BIGINT"
+        | "INT2"
+        | "INT8"
+        | "UNSIGNED BIG INT"
+        | "UNSIGNED INT"
+        | "UNSIGNED INTEGER"
+        | "SIGNED INT"
+        | "SIGNED INTEGER" => RelColKind::Int,
+        "TEXT"
+        | "CLOB"
+        | "CHAR"
+        | "CHARACTER"
+        | "VARCHAR"
+        | "NCHAR"
+        | "NVARCHAR"
+        | "VARYING CHARACTER"
+        | "CHARACTER VARYING"
+        | "NATIVE CHARACTER"
+        | "STR"
+        | "STRING" => RelColKind::Str,
+        "REAL" | "FLOAT" | "DOUBLE" | "DOUBLE PRECISION" => RelColKind::Float,
+        "BOOL" | "BOOLEAN" => RelColKind::Bool,
+        _ => RelColKind::Unknown,
+    }
+}
+
+/// Parse ordered DDL effects (`CREATE TABLE`, `DROP TABLE`, `ALTER TABLE`, `CREATE/DROP VIEW`,
+/// `ATTACH`/`DETACH`, `PRAGMA writable_schema`) from a static SQLite SQL string.
+pub(crate) fn parse_sqlite_ddl_effects(sql: &str) -> Vec<SqlDdlEffect> {
+    let mut effects = Vec::new();
+    for toks in lex_sql_statements(sql) {
+        if toks.is_empty() {
+            continue;
+        }
+        if toks[0].is_word("ATTACH") || toks[0].is_word("DETACH") {
+            effects.push(SqlDdlEffect::InvalidateAll);
+            continue;
+        }
+        if toks[0].is_word("PRAGMA")
+            && toks.get(1).is_some_and(|t| t.is_word("WRITABLE_SCHEMA"))
+        {
+            effects.push(SqlDdlEffect::InvalidateAll);
+            continue;
+        }
+        if toks[0].is_word("CREATE") {
+            let mut pos = 1usize;
+            if toks
+                .get(pos)
+                .is_some_and(|t| t.is_word("TEMP") || t.is_word("TEMPORARY"))
+            {
+                pos += 1;
+            }
+            if toks.get(pos).is_some_and(|t| t.is_word("TABLE")) {
+                pos += 1;
+                let mut if_not_exists = false;
+                if toks.get(pos).is_some_and(|t| t.is_word("IF"))
+                    && toks.get(pos + 1).is_some_and(|t| t.is_word("NOT"))
+                    && toks.get(pos + 2).is_some_and(|t| t.is_word("EXISTS"))
+                {
+                    if_not_exists = true;
+                    pos += 3;
+                }
+                let Some((table_name, after_name)) = read_qualified_table_name(&toks, pos) else {
+                    continue;
+                };
+                if matches!(toks.get(after_name), Some(SqlTok::LParen)) {
+                    let Some(end_paren) = find_matching_rparen_tok(&toks, after_name) else {
+                        // Unclosed/malformed DDL must invalidate rather than fabricate a truncated schema.
+                        effects.push(SqlDdlEffect::InvalidateTable(table_name));
+                        continue;
+                    };
+                    let body = &toks[after_name + 1..end_paren];
+                    let mut cols = BTreeMap::new();
+                    for item in split_top_level_comma_toks(body) {
+                        if item.is_empty() || is_sql_table_constraint_start(item) {
+                            continue;
+                        }
+                        let Some(cname) = item[0].as_ident() else {
+                            continue;
+                        };
+                        let kind = classify_sqlite_col_type(&item[1..]);
+                        cols.insert(cname.to_string(), kind);
+                    }
+                    if cols.is_empty() {
+                        effects.push(SqlDdlEffect::InvalidateTable(table_name));
+                    } else {
+                        effects.push(SqlDdlEffect::CreateTable {
+                            name: table_name,
+                            schema: RelSchema { cols, closed: true },
+                            if_not_exists,
+                        });
+                    }
+                } else {
+                    // e.g. `CREATE TABLE sales AS SELECT ...`
+                    effects.push(SqlDdlEffect::InvalidateTable(table_name));
+                }
+            } else if toks.get(pos).is_some_and(|t| t.is_word("VIEW")) {
+                pos += 1;
+                if toks.get(pos).is_some_and(|t| t.is_word("IF"))
+                    && toks.get(pos + 1).is_some_and(|t| t.is_word("NOT"))
+                    && toks.get(pos + 2).is_some_and(|t| t.is_word("EXISTS"))
+                {
+                    pos += 3;
+                }
+                if let Some((view_name, _)) = read_qualified_table_name(&toks, pos) {
+                    effects.push(SqlDdlEffect::InvalidateTable(view_name));
+                }
+            }
+            continue;
+        }
+        if toks[0].is_word("DROP") {
+            let mut pos = 1usize;
+            if toks
+                .get(pos)
+                .is_some_and(|t| t.is_word("TABLE") || t.is_word("VIEW"))
+            {
+                pos += 1;
+                if toks.get(pos).is_some_and(|t| t.is_word("IF"))
+                    && toks.get(pos + 1).is_some_and(|t| t.is_word("EXISTS"))
+                {
+                    pos += 2;
+                }
+                if let Some((name, _)) = read_qualified_table_name(&toks, pos) {
+                    effects.push(SqlDdlEffect::InvalidateTable(name));
+                }
+            }
+            continue;
+        }
+        if toks[0].is_word("ALTER") && toks.get(1).is_some_and(|t| t.is_word("TABLE")) {
+            if let Some((table_name, after_name)) = read_qualified_table_name(&toks, 2) {
+                effects.push(SqlDdlEffect::InvalidateTable(table_name));
+                // `ALTER TABLE old RENAME TO new` invalidates both old and new table names.
+                if toks.get(after_name).is_some_and(|t| t.is_word("RENAME"))
+                    && toks.get(after_name + 1).is_some_and(|t| t.is_word("TO"))
+                    && let Some((new_name, _)) = read_qualified_table_name(&toks, after_name + 2)
+                {
+                    effects.push(SqlDdlEffect::InvalidateTable(new_name));
+                }
+            }
+        }
+    }
+    effects
+}
+
+/// Extract static table schemas from SQLite `CREATE TABLE` statements inside string literals.
+pub(crate) fn parse_sqlite_create_tables(sql: &str) -> Vec<(String, RelSchema)> {
+    let mut out = Vec::new();
+    for eff in parse_sqlite_ddl_effects(sql) {
+        if let SqlDdlEffect::CreateTable { name, schema, .. } = eff {
+            out.push((name, schema));
+        }
+    }
+    out
+}
+
+// ── Scoped & alias-aware SQLite table state for DependPass ───────────────────
+
+/// Identity of an underlying SQLite connection handle. Aliases (`let db2 = db`) share
+/// the same `SqlConnId` so DDL through any alias invalidates or updates the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SqlConnId(usize);
+
+/// May-alias set of SQLite connections reachable through an expression or binding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SqlConnSet {
+    pub conns: Vec<SqlConnId>,
+    pub unknown: bool,
+}
+
+impl SqlConnSet {
+    fn exact(id: SqlConnId) -> Self {
+        Self {
+            conns: vec![id],
+            unknown: false,
+        }
+    }
+
+    fn unknown_conn() -> Self {
+        Self {
+            conns: Vec::new(),
+            unknown: true,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.conns.is_empty() && !self.unknown
+    }
+
+    fn as_single_known(&self) -> Option<SqlConnId> {
+        if !self.unknown && self.conns.len() == 1 {
+            Some(self.conns[0])
+        } else {
+            None
+        }
+    }
+
+    fn union_with(&mut self, other: &Self) {
+        self.unknown |= other.unknown;
+        for &c in &other.conns {
+            if !self.conns.contains(&c) {
+                self.conns.push(c);
+            }
+        }
+    }
+}
+
+/// Recorded SQLite invalidation effect performed inside a function or closure body so
+/// calling it later invalidates affected outer connections while defining it never leaks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SqlFnEffect {
+    InvalidateTable(SqlConnId, String),
+    InvalidateConn(SqlConnId),
+    InvalidateTableAll(String),
+    InvalidateEverything,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SqlTableState {
+    next_conn_id: usize,
+    /// Known static table schemas per connection (table names normalized to ASCII lowercase).
+    tables: FxHashMap<SqlConnId, FxHashMap<String, RelSchema>>,
+    /// Tables on a connection whose state became unknown (dropped/altered/branch-diverged),
+    /// so `CREATE TABLE IF NOT EXISTS` does not fabricate a schema over an unknown table.
+    unknown_tables: FxHashMap<SqlConnId, FxHashSet<String>>,
+    /// Connections that may contain pre-existing or unknown tables (`Sqlite::open`, dynamic SQL).
+    any_unknown: FxHashSet<SqlConnId>,
+    /// May-alias SQLite connections bound to each `DecId`.
+    dec_conns: FxHashMap<DecId, SqlConnSet>,
+    /// May-alias SQLite connections produced by expression nodes (`Sqlite::memory()`, `if`, etc.).
+    node_conns: FxHashMap<NodeId, SqlConnSet>,
+    /// Live `(SqlConnSet, table_name)` provenance for `Relation::Database(db, t)` / `Scoped`.
+    rel_db_nodes: FxHashMap<NodeId, (SqlConnSet, String)>,
+    rel_db_decs: FxHashMap<DecId, (SqlConnSet, String)>,
+    /// Outer SQLite invalidations performed by function/closure bodies.
+    fn_effects: FxHashMap<DecId, Vec<SqlFnEffect>>,
+    closure_nodes: FxHashMap<NodeId, Vec<SqlFnEffect>>,
+    closure_decs: FxHashMap<DecId, Vec<SqlFnEffect>>,
+    active_fn_effects: Vec<Vec<SqlFnEffect>>,
+}
+
+impl SqlTableState {
+    fn alloc_conn(&mut self, preexisting: bool) -> SqlConnId {
+        let id = SqlConnId(self.next_conn_id);
+        self.next_conn_id += 1;
+        if preexisting {
+            self.any_unknown.insert(id);
+        }
+        id
+    }
+
+    fn push_active_effect(&mut self, eff: SqlFnEffect) {
+        if let Some(frame) = self.active_fn_effects.last_mut()
+            && !frame.contains(&eff)
+        {
+            frame.push(eff);
+        }
+    }
+
+    fn dec_of_expr(expr: &Expr, solver: &Solver) -> Option<DecId> {
+        if let Some(&d) = solver.node_decs.get(&expr.id()) {
+            return Some(d);
+        }
+        if let Some(ident) = expr.as_ident() {
+            return solver.node_decs.get(&ident.id).copied();
+        }
+        None
+    }
+
+    fn is_sqlite_ty(expr: &Expr, solver: &Solver) -> bool {
+        let raw = solver
+            .node_ty(expr.id())
+            .or_else(|| expr.as_ident().and_then(|id| solver.node_ty(id.id)))
+            .or_else(|| {
+                let dec = Self::dec_of_expr(expr, solver)?;
+                Some(Ty::Vid(solver.decs[dec].vid).normalized(solver))
+            });
+        let Some(ty) = raw else {
+            return false;
+        };
+        let inner = match ty.ungraded() {
+            Ty::Result(r) => r.ungraded(),
+            Ty::Option(o) => o.ungraded(),
+            other => other,
+        };
+        matches!(inner, Ty::Adt(id, _) if solver.adts[*id].name == "Sqlite")
+    }
+
+    /// Record a freshly constructed SQLite handle (`Sqlite::memory`, `open`, `open_rw`, `from_bytes`).
+    pub(crate) fn record_sqlite_ctor(&mut self, node_id: NodeId, ctor_name: &str) {
+        let preexisting = ctor_name != "memory";
+        let conn = self.alloc_conn(preexisting);
+        self.node_conns.insert(node_id, SqlConnSet::exact(conn));
+    }
+
+    /// Bind a function/closure `Sqlite` parameter to a fresh local connection so DDL on
+    /// the parameter stays local to that parameter rather than globally invalidating unrelated DBs.
+    pub(crate) fn bind_sqlite_param(&mut self, dec: DecId) {
+        let conn = self.alloc_conn(true);
+        self.dec_conns.insert(dec, SqlConnSet::exact(conn));
+    }
+
+    pub(crate) fn bind_params_sqlite(
+        &mut self,
+        params: &[parse::components::Binding],
+        solver: &Solver,
+    ) {
+        for param in params {
+            let Some(ident) = param.left.as_ident() else {
+                continue;
+            };
+            let dec = solver
+                .node_decs
+                .get(&param.left.id())
+                .or_else(|| solver.node_decs.get(&ident.id))
+                .copied();
+            if let Some(dec) = dec {
+                let ty = Ty::Vid(solver.decs[dec].vid).normalized(solver);
+                let inner = match ty.ungraded() {
+                    Ty::Result(r) => r.ungraded(),
+                    Ty::Option(o) => o.ungraded(),
+                    other => other,
+                };
+                if matches!(inner, Ty::Adt(id, _) if solver.adts[*id].name == "Sqlite") {
+                    self.bind_sqlite_param(dec);
+                }
+            }
+        }
+    }
+
+    /// Resolve the direct SQLite connection set of an expression (unwrapping grouping/try/unwrap).
+    pub(crate) fn expr_conns(&self, expr: &Expr, solver: &Solver) -> SqlConnSet {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.expr_conns(&g.inner, solver),
+            ExprKind::Propagate(p) => self.expr_conns(&p.expr, solver),
+            ExprKind::Unwrap(u) => self.expr_conns(&u.expr, solver),
+            ExprKind::Absolve(a) => {
+                let mut out = self.expr_conns(&a.left, solver);
+                out.union_with(&self.expr_conns(&a.handler, solver));
+                out
+            }
+            ExprKind::Catch(c) => {
+                let mut out = self.expr_conns(&c.body, solver);
+                out.union_with(&self.expr_conns(&c.handler, solver));
+                out
+            }
+            ExprKind::Ident(_) => {
+                if let Some(dec) = Self::dec_of_expr(expr, solver)
+                    && let Some(cs) = self.dec_conns.get(&dec)
+                {
+                    return cs.clone();
+                }
+                if Self::is_sqlite_ty(expr, solver) {
+                    SqlConnSet::unknown_conn()
+                } else {
+                    SqlConnSet::default()
+                }
+            }
+            _ => {
+                if let Some(cs) = self.node_conns.get(&expr.id()) {
+                    return cs.clone();
+                }
+                if Self::is_sqlite_ty(expr, solver) {
+                    SqlConnSet::unknown_conn()
+                } else {
+                    SqlConnSet::default()
+                }
+            }
+        }
+    }
+
+    /// Collect all SQLite connections reachable anywhere inside an expression (including
+    /// containers such as `Source::Database(db)`, `[db]`, `(db, 1)`, `Box { conn = db }`).
+    fn collect_expr_conns(&self, expr: &Expr, solver: &Solver, out: &mut SqlConnSet) {
+        let direct = self.expr_conns(expr, solver);
+        out.union_with(&direct);
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.collect_expr_conns(&g.inner, solver, out),
+            ExprKind::Propagate(p) => self.collect_expr_conns(&p.expr, solver, out),
+            ExprKind::Unwrap(u) => self.collect_expr_conns(&u.expr, solver, out),
+            ExprKind::Absolve(a) => {
+                self.collect_expr_conns(&a.left, solver, out);
+                self.collect_expr_conns(&a.handler, solver, out);
+            }
+            ExprKind::Catch(c) => {
+                self.collect_expr_conns(&c.body, solver, out);
+                self.collect_expr_conns(&c.handler, solver, out);
+            }
+            ExprKind::Literal(Literal::Array(elems) | Literal::Tuple(elems)) => {
+                for e in elems {
+                    self.collect_expr_conns(e, solver, out);
+                }
+            }
+            ExprKind::Literal(Literal::Record(fields)) => {
+                for (_, e) in fields {
+                    self.collect_expr_conns(e, solver, out);
+                }
+            }
+            ExprKind::Literal(Literal::Struct(sl)) => {
+                for (_, e) in &sl.fields {
+                    self.collect_expr_conns(e, solver, out);
+                }
+                if let Some(base) = &sl.base {
+                    self.collect_expr_conns(base, solver, out);
+                }
+            }
+            ExprKind::Call(call) => {
+                // Propagate wrapped connections inside enum variant constructors like `Source::Database(db)`.
+                if let Some(dec) = Self::dec_of_expr(&call.left, solver)
+                    && matches!(solver.decs[dec].kind, DecKind::Variant { .. })
+                {
+                    for arg in &call.arguments {
+                        self.collect_expr_conns(&arg.value, solver, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn expr_rel_db_source(&self, expr: &Expr, solver: &Solver) -> Option<(SqlConnSet, String)> {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.expr_rel_db_source(&g.inner, solver),
+            ExprKind::Propagate(p) => self.expr_rel_db_source(&p.expr, solver),
+            ExprKind::Unwrap(u) => self.expr_rel_db_source(&u.expr, solver),
+            ExprKind::Ident(_) => {
+                let dec = Self::dec_of_expr(expr, solver)?;
+                self.rel_db_decs.get(&dec).cloned()
+            }
+            _ => self.rel_db_nodes.get(&expr.id()).cloned(),
+        }
+    }
+
+    fn expr_closure_effects(&self, expr: &Expr, solver: &Solver) -> Option<Vec<SqlFnEffect>> {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.expr_closure_effects(&g.inner, solver),
+            ExprKind::Ident(_) => {
+                let dec = Self::dec_of_expr(expr, solver)?;
+                self.closure_decs.get(&dec).cloned()
+            }
+            _ => self.closure_nodes.get(&expr.id()).cloned(),
+        }
+    }
+
+    /// Propagate SQLite connection aliases, live `Relation::Database` provenance, and
+    /// closure SQL effects onto a `let`/`const` pattern binding.
+    pub(crate) fn bind_pat(&mut self, pat: &Pat, rhs: &Expr, solver: &Solver) {
+        match pat.kind() {
+            PatKind::Ident(ident) => {
+                let Some(&dec) = solver
+                    .node_decs
+                    .get(&pat.id())
+                    .or_else(|| solver.node_decs.get(&ident.id))
+                else {
+                    return;
+                };
+                let mut conns = SqlConnSet::default();
+                self.collect_expr_conns(rhs, solver, &mut conns);
+                if !conns.is_empty() {
+                    self.dec_conns.insert(dec, conns);
+                }
+                if let Some(src) = self.expr_rel_db_source(rhs, solver) {
+                    self.rel_db_decs.insert(dec, src);
+                }
+                if let Some(effs) = self.expr_closure_effects(rhs, solver) {
+                    self.closure_decs.insert(dec, effs);
+                }
+            }
+            PatKind::NullBind(inner) => self.bind_pat(inner, rhs, solver),
+            _ => {}
+        }
+    }
+
+    /// Rebind a mutable target on assignment without destroying tables on the previously
+    /// aliased connection.
+    pub(crate) fn on_assign(&mut self, lhs: &Expr, rhs: &Expr, solver: &Solver) {
+        let Some(dec) = Self::dec_of_expr(lhs, solver) else {
+            return;
+        };
+        let mut conns = SqlConnSet::default();
+        self.collect_expr_conns(rhs, solver, &mut conns);
+        if conns.is_empty() {
+            self.dec_conns.remove(&dec);
+        } else {
+            self.dec_conns.insert(dec, conns);
+        }
+        if let Some(src) = self.expr_rel_db_source(rhs, solver) {
+            self.rel_db_decs.insert(dec, src);
+        } else {
+            self.rel_db_decs.remove(&dec);
+        }
+        if let Some(effs) = self.expr_closure_effects(rhs, solver) {
+            self.closure_decs.insert(dec, effs);
+        } else {
+            self.closure_decs.remove(&dec);
+        }
+    }
+
+    /// Clear binding-level SQL aliases when a binding is invalidated by mutation.
+    pub(crate) fn unbind_dec(&mut self, dec: DecId) {
+        self.dec_conns.remove(&dec);
+        self.rel_db_decs.remove(&dec);
+        self.closure_decs.remove(&dec);
+    }
+
+    pub(crate) fn propagate_node(&mut self, target: NodeId, inner: &Expr, solver: &Solver) {
+        let mut conns = SqlConnSet::default();
+        self.collect_expr_conns(inner, solver, &mut conns);
+        if !conns.is_empty() {
+            self.node_conns.insert(target, conns);
+        }
+        if let Some(src) = self.expr_rel_db_source(inner, solver) {
+            self.rel_db_nodes.insert(target, src);
+        }
+        if let Some(effs) = self.expr_closure_effects(inner, solver) {
+            self.closure_nodes.insert(target, effs);
+        }
+    }
+
+    pub(crate) fn join_node_conns(&mut self, target: NodeId, exprs: &[&Expr], solver: &Solver) {
+        let mut joined = SqlConnSet::default();
+        for e in exprs {
+            self.collect_expr_conns(e, solver, &mut joined);
+        }
+        if !joined.is_empty() {
+            self.node_conns.insert(target, joined);
+        }
+    }
+
+    /// Enter a function body: save the outer state, clear outer static table assumptions
+    /// (since outer DBs may be altered before the function is called), and start recording
+    /// outer SQL mutations performed inside this function.
+    pub(crate) fn enter_function(&mut self) -> Self {
+        let saved = self.clone();
+        self.tables.clear();
+        self.active_fn_effects.push(Vec::new());
+        saved
+    }
+
+    /// Exit a function body: restore the outer SQL table state so uncalled functions never
+    /// leak schema changes, while preserving newly allocated conn IDs and recording any
+    /// outer SQL invalidations under `fn_dec` for future call sites.
+    pub(crate) fn exit_function(&mut self, mut saved: Self, fn_dec: Option<DecId>) {
+        let recorded = self.active_fn_effects.pop().unwrap_or_default();
+        saved.next_conn_id = saved.next_conn_id.max(self.next_conn_id);
+        for (k, v) in &self.fn_effects {
+            saved.fn_effects.insert(*k, v.clone());
+        }
+        if let Some(dec) = fn_dec
+            && !recorded.is_empty()
+        {
+            saved.fn_effects.insert(dec, recorded);
+        }
+        *self = saved;
+    }
+
+    pub(crate) fn enter_closure(&mut self) -> Self {
+        self.enter_function()
+    }
+
+    pub(crate) fn exit_closure(&mut self, mut saved: Self, closure_id: NodeId) {
+        let recorded = self.active_fn_effects.pop().unwrap_or_default();
+        saved.next_conn_id = saved.next_conn_id.max(self.next_conn_id);
+        for (k, v) in &self.fn_effects {
+            saved.fn_effects.insert(*k, v.clone());
+        }
+        if !recorded.is_empty() {
+            saved.closure_nodes.insert(closure_id, recorded);
+        }
+        *self = saved;
+    }
+
+    /// Sound dataflow join across control-flow branches:
+    /// - `tables`: intersection (keep `(conn, table)` only when every branch agrees on `RelSchema`)
+    /// - `dec_conns`: union (may-alias across branches)
+    /// - `unknown_tables` / `any_unknown`: union (plus any table dropped by intersection)
+    pub(crate) fn join_branches(branches: &[Self]) -> Self {
+        let Some(first) = branches.first() else {
+            return Self::default();
+        };
+        if branches.len() == 1 {
+            return first.clone();
+        }
+        let mut out = Self::default();
+        out.next_conn_id = branches.iter().map(|b| b.next_conn_id).max().unwrap_or(0);
+
+        // 1. Intersect static tables.
+        for (&conn, first_tbls) in &first.tables {
+            for (tname, schema) in first_tbls {
+                let agrees = branches[1..]
+                    .iter()
+                    .all(|b| b.tables.get(&conn).and_then(|m| m.get(tname)) == Some(schema));
+                if agrees {
+                    out.tables
+                        .entry(conn)
+                        .or_default()
+                        .insert(tname.clone(), schema.clone());
+                }
+            }
+        }
+
+        // 2. Union unknown sets + mark any diverged/branch-only table as unknown.
+        for b in branches {
+            for &c in &b.any_unknown {
+                out.any_unknown.insert(c);
+            }
+            for (&c, tbls) in &b.unknown_tables {
+                let entry = out.unknown_tables.entry(c).or_default();
+                for t in tbls {
+                    entry.insert(t.clone());
+                }
+            }
+            for (&c, tbls) in &b.tables {
+                for t in tbls.keys() {
+                    if !out.tables.get(&c).is_some_and(|m| m.contains_key(t)) {
+                        out.unknown_tables.entry(c).or_default().insert(t.clone());
+                    }
+                }
+            }
+        }
+
+        // 3. Union may-alias binding connections.
+        for b in branches {
+            for (&dec, cs) in &b.dec_conns {
+                out.dec_conns.entry(dec).or_default().union_with(cs);
+            }
+            for (&nid, cs) in &b.node_conns {
+                out.node_conns.entry(nid).or_default().union_with(cs);
+            }
+            for (&dec, effs) in &b.fn_effects {
+                let entry = out.fn_effects.entry(dec).or_default();
+                for eff in effs {
+                    if !entry.contains(eff) {
+                        entry.push(eff.clone());
+                    }
+                }
+            }
+            for (&nid, effs) in &b.closure_nodes {
+                let entry = out.closure_nodes.entry(nid).or_default();
+                for eff in effs {
+                    if !entry.contains(eff) {
+                        entry.push(eff.clone());
+                    }
+                }
+            }
+            for (&dec, effs) in &b.closure_decs {
+                let entry = out.closure_decs.entry(dec).or_default();
+                for eff in effs {
+                    if !entry.contains(eff) {
+                        entry.push(eff.clone());
+                    }
+                }
+            }
+        }
+
+        // 4. Preserve `rel_db_decs` when all branches containing a binding agree on the table name.
+        for (&dec, (first_cs, first_tbl)) in &first.rel_db_decs {
+            let mut cs = first_cs.clone();
+            let mut same_table = true;
+            for b in &branches[1..] {
+                match b.rel_db_decs.get(&dec) {
+                    Some((other_cs, other_tbl)) if other_tbl == first_tbl => {
+                        cs.union_with(other_cs);
+                    }
+                    _ => {
+                        same_table = false;
+                        break;
+                    }
+                }
+            }
+            if same_table {
+                out.rel_db_decs.insert(dec, (cs, first_tbl.clone()));
+            }
+        }
+
+        // 5. Merge active function effect stacks across branches.
+        let stack_len = branches
+            .iter()
+            .map(|b| b.active_fn_effects.len())
+            .max()
+            .unwrap_or(0);
+        out.active_fn_effects = vec![Vec::new(); stack_len];
+        for b in branches {
+            for (depth, frame) in b.active_fn_effects.iter().enumerate() {
+                for eff in frame {
+                    if !out.active_fn_effects[depth].contains(eff) {
+                        out.active_fn_effects[depth].push(eff.clone());
+                    }
+                }
+            }
+        }
+
+        out
+    }
+
+    fn invalidate_table_on_conn(&mut self, conn: SqlConnId, table_lower: &str) {
+        if let Some(tbls) = self.tables.get_mut(&conn) {
+            tbls.remove(table_lower);
+        }
+        self.unknown_tables
+            .entry(conn)
+            .or_default()
+            .insert(table_lower.to_string());
+        self.push_active_effect(SqlFnEffect::InvalidateTable(conn, table_lower.to_string()));
+    }
+
+    fn invalidate_conn(&mut self, conn: SqlConnId) {
+        self.tables.remove(&conn);
+        self.any_unknown.insert(conn);
+        self.push_active_effect(SqlFnEffect::InvalidateConn(conn));
+    }
+
+    fn invalidate_table_all(&mut self, table_lower: &str) {
+        let conns: Vec<SqlConnId> = self.tables.keys().copied().collect();
+        for conn in conns {
+            if let Some(tbls) = self.tables.get_mut(&conn) {
+                tbls.remove(table_lower);
+            }
+            self.unknown_tables
+                .entry(conn)
+                .or_default()
+                .insert(table_lower.to_string());
+        }
+        self.push_active_effect(SqlFnEffect::InvalidateTableAll(table_lower.to_string()));
+    }
+
+    fn invalidate_everything(&mut self) {
+        let conns: Vec<SqlConnId> = self.tables.keys().copied().collect();
+        self.tables.clear();
+        for conn in conns {
+            self.any_unknown.insert(conn);
+        }
+        self.push_active_effect(SqlFnEffect::InvalidateEverything);
+    }
+
+    fn apply_fn_effect(&mut self, eff: &SqlFnEffect) {
+        match eff {
+            SqlFnEffect::InvalidateTable(conn, tbl) => self.invalidate_table_on_conn(*conn, tbl),
+            SqlFnEffect::InvalidateConn(conn) => self.invalidate_conn(*conn),
+            SqlFnEffect::InvalidateTableAll(tbl) => self.invalidate_table_all(tbl),
+            SqlFnEffect::InvalidateEverything => self.invalidate_everything(),
+        }
+    }
+
+    fn invalidate_conns(&mut self, target: &SqlConnSet) {
+        if target.unknown {
+            self.invalidate_everything();
+            return;
+        }
+        for &conn in &target.conns {
+            self.invalidate_conn(conn);
+        }
+    }
+
+    /// Apply a `Sqlite::exec` / `Sqlite::exec_batch` call onto the receiver's connection set.
+    /// Static SQL strings apply ordered DDL effects (`CREATE`/`DROP`/`ALTER`/`VIEW`/`ATTACH`);
+    /// dynamic SQL strings conservatively invalidate all tables on the target connection(s).
+    pub(crate) fn apply_sqlite_method(
+        &mut self,
+        recv: &Expr,
+        method: &str,
+        sql_opt: Option<&str>,
+        solver: &Solver,
+    ) {
+        if !matches!(method, "exec" | "exec_batch") {
+            return;
+        }
+        let mut target = self.expr_conns(recv, solver);
+        // If `recv` is a fresh binding that was not created via `Sqlite::memory()` (e.g. a
+        // stubbed constructor in unit tests), bind a fresh `SqlConnId` so straight-line DDL works.
+        if target.is_empty()
+            && let Some(dec) = Self::dec_of_expr(recv, solver)
+        {
+            let conn = self.alloc_conn(false);
+            let cs = SqlConnSet::exact(conn);
+            self.dec_conns.insert(dec, cs.clone());
+            target = cs;
+        }
+
+        let Some(sql) = sql_opt else {
+            // Dynamic SQL string may DROP/ALTER any table on this connection.
+            if target.is_empty() || target.unknown {
+                self.invalidate_everything();
+            } else {
+                self.invalidate_conns(&target);
+            }
+            return;
+        };
+
+        let effects = parse_sqlite_ddl_effects(sql);
+        if effects.is_empty() {
+            return;
+        }
+
+        if let Some(conn) = target.as_single_known() {
+            for eff in effects {
+                match eff {
+                    SqlDdlEffect::CreateTable {
+                        name,
+                        schema,
+                        if_not_exists,
+                    } => {
+                        let key = name.to_ascii_lowercase();
+                        let already_known =
+                            self.tables.get(&conn).is_some_and(|m| m.contains_key(&key));
+                        let may_exist_unknown = self.any_unknown.contains(&conn)
+                            || self
+                                .unknown_tables
+                                .get(&conn)
+                                .is_some_and(|s| s.contains(&key));
+                        if if_not_exists && (already_known || may_exist_unknown) {
+                            // `CREATE TABLE IF NOT EXISTS` does not overwrite an existing table.
+                            self.push_active_effect(SqlFnEffect::InvalidateTable(conn, key));
+                            continue;
+                        }
+                        self.tables.entry(conn).or_default().insert(key.clone(), schema);
+                        if let Some(unk) = self.unknown_tables.get_mut(&conn) {
+                            unk.remove(&key);
+                        }
+                        self.push_active_effect(SqlFnEffect::InvalidateTable(conn, key));
+                    }
+                    SqlDdlEffect::InvalidateTable(name) => {
+                        self.invalidate_table_on_conn(conn, &name.to_ascii_lowercase());
+                    }
+                    SqlDdlEffect::InvalidateAll => {
+                        self.invalidate_conn(conn);
+                    }
+                }
+            }
+        } else if !target.unknown && !target.conns.is_empty() {
+            for eff in effects {
+                match eff {
+                    SqlDdlEffect::CreateTable { name, .. }
+                    | SqlDdlEffect::InvalidateTable(name) => {
+                        let key = name.to_ascii_lowercase();
+                        for &conn in &target.conns {
+                            self.invalidate_table_on_conn(conn, &key);
+                        }
+                    }
+                    SqlDdlEffect::InvalidateAll => {
+                        for &conn in &target.conns {
+                            self.invalidate_conn(conn);
+                        }
+                    }
+                }
+            }
+        } else {
+            // Untracked/escaped receiver (`arr[0].exec_batch(...)`): conservatively invalidate.
+            for eff in effects {
+                match eff {
+                    SqlDdlEffect::CreateTable { name, .. }
+                    | SqlDdlEffect::InvalidateTable(name) => {
+                        self.invalidate_table_all(&name.to_ascii_lowercase());
+                    }
+                    SqlDdlEffect::InvalidateAll => {
+                        self.invalidate_everything();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Handle a non-`Sqlite`-method / non-`Relation::Database` call:
+    /// - Enum variant constructors propagate contained `SqlConnSet`s without invalidating.
+    /// - Calls to functions/closures with recorded outer SQL effects apply those invalidations.
+    /// - Calls passing a `Sqlite` handle (directly or wrapped) invalidate that handle's tables.
+    pub(crate) fn on_call(&mut self, call_expr: &Expr, call: &Call, solver: &Solver) {
+        if let Some(dec) = Self::dec_of_expr(&call.left, solver) {
+            if matches!(solver.decs[dec].kind, DecKind::Variant { .. }) {
+                let mut wrapped = SqlConnSet::default();
+                for arg in &call.arguments {
+                    self.collect_expr_conns(&arg.value, solver, &mut wrapped);
+                }
+                if !wrapped.is_empty() {
+                    self.node_conns.insert(call_expr.id(), wrapped);
+                }
+                return;
+            }
+            if let Some(effs) = self.fn_effects.get(&dec).cloned() {
+                for eff in &effs {
+                    self.apply_fn_effect(eff);
+                }
+            }
+            if let Some(effs) = self.closure_decs.get(&dec).cloned() {
+                for eff in &effs {
+                    self.apply_fn_effect(eff);
+                }
+            }
+        }
+        if let Some(effs) = self.closure_nodes.get(&call.left.id()).cloned() {
+            for eff in &effs {
+                self.apply_fn_effect(eff);
+            }
+        }
+        // Invalidate any SQLite connection passed to an arbitrary function/method call,
+        // and also apply effects of any SQL-mutating closure passed as a callback.
+        let mut arg_conns = SqlConnSet::default();
+        let mut cb_effects = Vec::new();
+        for arg in &call.arguments {
+            self.collect_expr_conns(&arg.value, solver, &mut arg_conns);
+            if let Some(effs) = self.expr_closure_effects(&arg.value, solver) {
+                cb_effects.extend(effs);
+            }
+        }
+        if !arg_conns.is_empty() {
+            self.invalidate_conns(&arg_conns);
+        }
+        for eff in &cb_effects {
+            self.apply_fn_effect(eff);
+        }
+    }
+
+    /// Pre-invalidate SQLite tables mutated anywhere inside a loop body before checking the
+    /// loop body so iteration 2+ cannot rely on pre-loop static SQLite schemas.
+    pub(crate) fn pre_invalidate_loop(&mut self, body: &Expr, solver: &Solver) {
+        self.scan_loop_expr(body, solver);
+    }
+
+    fn scan_loop_stmt(&mut self, stmt: &Stmt, solver: &Solver) {
+        match stmt.kind() {
+            StmtKind::Let(l) => {
+                self.scan_loop_expr(&l.right, solver);
+                if let Some(el) = &l.else_branch {
+                    self.scan_loop_expr(el, solver);
+                }
+            }
+            StmtKind::Assignment(a) => {
+                self.scan_loop_expr(&a.left, solver);
+                self.scan_loop_expr(&a.right, solver);
+            }
+            StmtKind::Expr(e) => self.scan_loop_expr(e, solver),
+            StmtKind::Item(item) => {
+                if let ItemKind::Const(c) = item.kind() {
+                    self.scan_loop_expr(&c.right, solver);
+                }
+            }
+            StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => {}
+        }
+    }
+
+    fn scan_loop_expr(&mut self, expr: &Expr, solver: &Solver) {
+        match expr.kind() {
+            ExprKind::Grouping(g) => self.scan_loop_expr(&g.inner, solver),
+            ExprKind::Propagate(p) => self.scan_loop_expr(&p.expr, solver),
+            ExprKind::Unwrap(u) => self.scan_loop_expr(&u.expr, solver),
+            ExprKind::Absolve(a) => {
+                self.scan_loop_expr(&a.left, solver);
+                self.scan_loop_expr(&a.handler, solver);
+            }
+            ExprKind::Catch(c) => {
+                self.scan_loop_expr(&c.body, solver);
+                self.scan_loop_expr(&c.handler, solver);
+            }
+            ExprKind::Block(b) => {
+                for s in &b.body {
+                    self.scan_loop_stmt(s, solver);
+                }
+                if let Some(y) = &b.yielded_expr {
+                    self.scan_loop_expr(y, solver);
+                }
+            }
+            ExprKind::If(i) => {
+                self.scan_loop_expr(&i.condition, solver);
+                self.scan_loop_expr(&i.main_body, solver);
+                if let Some(el) = &i.else_expr {
+                    self.scan_loop_expr(el, solver);
+                }
+            }
+            ExprKind::Match(m) => {
+                self.scan_loop_expr(&m.identity, solver);
+                for c in &m.cases {
+                    if let Some(g) = c.guard() {
+                        self.scan_loop_expr(g, solver);
+                    }
+                    self.scan_loop_expr(c.body(), solver);
+                }
+            }
+            ExprKind::For(f) => {
+                self.scan_loop_expr(&f.iterator, solver);
+                self.scan_loop_expr(&f.body, solver);
+            }
+            ExprKind::While(w) => {
+                self.scan_loop_expr(&w.header, solver);
+                self.scan_loop_expr(&w.body, solver);
+            }
+            ExprKind::Loop(l) => self.scan_loop_expr(&l.body, solver),
+            ExprKind::Call(call) => {
+                for arg in &call.arguments {
+                    self.scan_loop_expr(&arg.value, solver);
+                }
+                match call.left.kind() {
+                    ExprKind::Access(Access::Dot {
+                        left: recv, right, ..
+                    }) => {
+                        self.scan_loop_expr(recv, solver);
+                        if let Some(method) = right.as_ident().map(|i| i.lexeme.as_str())
+                            && matches!(method, "exec" | "exec_batch")
+                            && Self::is_sqlite_ty(recv, solver)
+                        {
+                            let target = self.expr_conns(recv, solver);
+                            let sql_lit = call.arguments.first().and_then(|a| match a.value.kind() {
+                                ExprKind::Literal(Literal::String(s)) => Some(s.as_str()),
+                                _ => None,
+                            });
+                            if let Some(sql) = sql_lit {
+                                for eff in parse_sqlite_ddl_effects(sql) {
+                                    match eff {
+                                        SqlDdlEffect::CreateTable { name, .. }
+                                        | SqlDdlEffect::InvalidateTable(name) => {
+                                            let key = name.to_ascii_lowercase();
+                                            if target.unknown || target.is_empty() {
+                                                self.invalidate_table_all(&key);
+                                            } else {
+                                                for &c in &target.conns {
+                                                    self.invalidate_table_on_conn(c, &key);
+                                                }
+                                            }
+                                        }
+                                        SqlDdlEffect::InvalidateAll => {
+                                            if target.unknown || target.is_empty() {
+                                                self.invalidate_everything();
+                                            } else {
+                                                self.invalidate_conns(&target);
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if target.unknown || target.is_empty() {
+                                self.invalidate_everything();
+                            } else {
+                                self.invalidate_conns(&target);
+                            }
+                        } else if !Self::is_sqlite_ty(recv, solver) {
+                            self.on_call(expr, call, solver);
+                        }
+                    }
+                    ExprKind::Access(Access::DoubleColon { left, .. }) => {
+                        let path = left.to_string();
+                        if path != "Relation"
+                            && !path.ends_with("::Relation")
+                            && path != "Sqlite"
+                            && !path.ends_with("::Sqlite")
+                        {
+                            self.on_call(expr, call, solver);
+                        }
+                    }
+                    ExprKind::Ident(callee) => {
+                        if callee.lexeme != "__rel_query" && callee.lexeme != "__rel_metric" {
+                            self.on_call(expr, call, solver);
+                        }
+                    }
+                    _ => self.on_call(expr, call, solver),
+                }
+            }
+            ExprKind::Evaluation(ev) => {
+                self.scan_loop_expr(&ev.left, solver);
+                self.scan_loop_expr(&ev.right, solver);
+            }
+            ExprKind::Equality(eq) => {
+                self.scan_loop_expr(&eq.left, solver);
+                self.scan_loop_expr(&eq.right, solver);
+            }
+            ExprKind::Logical(l) => {
+                self.scan_loop_expr(&l.left, solver);
+                self.scan_loop_expr(&l.right, solver);
+            }
+            ExprKind::Unary(u) => self.scan_loop_expr(&u.right, solver),
+            ExprKind::Access(Access::Dot { left, .. }) => self.scan_loop_expr(left, solver),
+            ExprKind::Access(Access::Square { left, key, .. }) => {
+                self.scan_loop_expr(left, solver);
+                self.scan_loop_expr(key, solver);
+            }
+            ExprKind::Literal(Literal::Array(es) | Literal::Tuple(es)) => {
+                for e in es {
+                    self.scan_loop_expr(e, solver);
+                }
+            }
+            ExprKind::Literal(Literal::Record(fs)) => {
+                for (_, e) in fs {
+                    self.scan_loop_expr(e, solver);
+                }
+            }
+            ExprKind::Literal(Literal::Struct(sl)) => {
+                for (_, e) in &sl.fields {
+                    self.scan_loop_expr(e, solver);
+                }
+                if let Some(base) = &sl.base {
+                    self.scan_loop_expr(base, solver);
+                }
+            }
+            ExprKind::Return(r) => {
+                if let Some(v) = &r.value {
+                    self.scan_loop_expr(v, solver);
+                }
+            }
+            ExprKind::Raise(r) => self.scan_loop_expr(&r.value, solver),
+            ExprKind::Collect(c) => self.scan_loop_expr(&c.value, solver),
+            ExprKind::Coalescence(c) => {
+                self.scan_loop_expr(&c.left, solver);
+                self.scan_loop_expr(&c.right, solver);
+            }
+            ExprKind::Range(r) => {
+                self.scan_loop_expr(&r.start, solver);
+                self.scan_loop_expr(&r.end, solver);
+            }
+            ExprKind::In(i) => {
+                self.scan_loop_expr(&i.left, solver);
+                self.scan_loop_expr(&i.right, solver);
+            }
+            ExprKind::Is(i) => self.scan_loop_expr(&i.left, solver),
+            ExprKind::FString(fs) => {
+                for p in &fs.parts {
+                    if let parse::FStringPart::Expr(e) = p {
+                        self.scan_loop_expr(e, solver);
+                    }
+                }
+            }
+            // Do not execute nested closure bodies during loop pre-scan.
+            ExprKind::Closure(_)
+            | ExprKind::Ident(_)
+            | ExprKind::Literal(_)
+            | ExprKind::Access(_)
+            | ExprKind::Atom(_)
+            | ExprKind::Break(_)
+            | ExprKind::Continue(_)
+            | ExprKind::Poison(_) => {}
+        }
+    }
+
+    fn lookup_table_on_conns(&self, target: &SqlConnSet, table_name: &str) -> Option<RelSchema> {
+        if target.unknown || target.conns.is_empty() {
+            return None;
+        }
+        let key = table_name.to_ascii_lowercase();
+        let first = self.tables.get(&target.conns[0])?.get(&key)?;
+        for c in &target.conns[1..] {
+            if self.tables.get(c).and_then(|m| m.get(&key)) != Some(first) {
+                return None;
+            }
+        }
+        Some(first.clone())
+    }
+
+    /// Record live SQLite provenance on a `Relation::Database(db, table)` node and return its
+    /// current static schema if every aliased connection agrees on it.
+    pub(crate) fn record_and_lookup_relation_db(
+        &mut self,
+        call_node: NodeId,
+        db_expr: &Expr,
+        table_name: &str,
+        solver: &Solver,
+    ) -> Option<RelSchema> {
+        let conns = self.expr_conns(db_expr, solver);
+        self.rel_db_nodes
+            .insert(call_node, (conns.clone(), table_name.to_string()));
+        self.lookup_table_on_conns(&conns, table_name)
+    }
+
+    /// Propagate live SQLite provenance from `Scoped.source` onto the `Scoped { ... }` literal.
+    pub(crate) fn propagate_scoped_source(
+        &mut self,
+        scoped_node: NodeId,
+        source_expr: &Expr,
+        solver: &Solver,
+    ) {
+        if let Some(src) = self.expr_rel_db_source(source_expr, solver) {
+            self.rel_db_nodes.insert(scoped_node, src);
+        }
+    }
+
+    /// Re-verify a `Scoped` expression backed by `Relation::Database` against the CURRENT
+    /// `SqlTableState` at `query rel` time so DDL executed after `let s = Scoped { ... }`
+    /// invalidates `s` too.
+    pub(crate) fn lookup_live_scoped_db_schema(
+        &self,
+        scoped_expr: &Expr,
+        solver: &Solver,
+    ) -> Option<Evidence<RelSchema>> {
+        let (conns, table_name) = self.expr_rel_db_source(scoped_expr, solver)?;
+        Some(match self.lookup_table_on_conns(&conns, &table_name) {
+            Some(schema) => Evidence::Static(schema),
+            None => Evidence::dynamic("invalidated or unknown SQLite table schema"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod rel_repair_702_tests;

@@ -1043,6 +1043,78 @@ impl Solver {
         }
     }
 
+    /// Returns `true` only when `call` resolves to `std::rel::<expected_name>`.
+    /// Prevents user-defined functions named `__rel_query` / `__rel_metric` from
+    /// inheriting the runtime-enforced `{ label: str, metrics: int }` output schema.
+    fn is_std_rel_fn(&self, call: &Call, expected_name: &str) -> bool {
+        let dec = match call.left.kind() {
+            ExprKind::Ident(callee) => self
+                .node_decs
+                .get(&call.left.id())
+                .or_else(|| self.node_decs.get(&callee.id)),
+            ExprKind::Access(Access::DoubleColon { .. }) => self.node_decs.get(&call.left.id()),
+            _ => None,
+        };
+        let Some(&dec_id) = dec else {
+            return false;
+        };
+        let d = &self.decs[dec_id];
+        if d.name != expected_name {
+            return false;
+        }
+        let Some(&std_adt) = self.library.get("std") else {
+            return false;
+        };
+        let Some(&rel_adt) = self.adts[std_adt]
+            .try_as_struct()
+            .and_then(|s| s.fields.get("rel"))
+            .and_then(|f| f.ty.as_adt())
+        else {
+            return false;
+        };
+        d.module == rel_adt
+    }
+
+    /// Record the closed `{ label: str, metrics: int }` output schema for a genuine
+    /// `std::rel::__rel_query` call whose output columns are statically valid.
+    /// Runtime validation in `std::rel` (`frame_query` and SQLite's `sql_query`/`__rel_frame`)
+    /// enforces these exact column types on every returned `DataFrame`.
+    fn record_rel_query_schema(&mut self, id: NodeId, call: &Call) {
+        if call.arguments.len() != 7 || !self.is_std_rel_fn(call, "__rel_query") {
+            return;
+        }
+        let Some(label) = Self::str_arg(call, 3) else {
+            return;
+        };
+        let Some(m_arg) = call.arguments.get(4).map(|a| &a.value) else {
+            return;
+        };
+        let ExprKind::Literal(Literal::Array(items)) = m_arg.kind() else {
+            return;
+        };
+        let mut metrics = Vec::with_capacity(items.len());
+        let mut ok = !items.is_empty();
+        for item in items {
+            if let ExprKind::Call(mc) = item.kind()
+                && mc.arguments.len() == 3
+                && self.is_std_rel_fn(mc, "__rel_metric")
+                && let (Some(n), Some(op), Some(col)) = (
+                    Self::str_arg(mc, 0),
+                    Self::str_arg(mc, 1),
+                    Self::str_arg(mc, 2),
+                )
+            {
+                metrics.push((n.to_string(), op.to_string(), col.to_string()));
+            } else {
+                ok = false;
+            }
+        }
+        if ok && let Some(out) = crate::depend::rel::infer_rel_output_schema_checked(label, &metrics)
+        {
+            self.frame_schemas.insert(id, Rc::new(out));
+        }
+    }
+
     fn frame_call_shapes(&mut self, id: NodeId, call: &Call, ty: Ty) -> Result<Ty> {
         match call.left.kind() {
             // `df.pull("x")`, `df.schema("…")`, `df.filter(…)`, `gb.agg(…)`
@@ -1054,6 +1126,13 @@ impl Solver {
                 };
                 self.frame_method_call(id, call, recv, &method, ty)
             }
+            // module-qualified `std::rel::__rel_query(...)` / `rel::__rel_query(...)`
+            ExprKind::Access(Access::DoubleColon { right, .. }) => {
+                if right.lexeme == "__rel_query" {
+                    self.record_rel_query_schema(id, call);
+                }
+                Ok(ty)
+            }
             // query-mode natives: `__q_filter(df, …)`, `__table_col(df, "x", […])`
             ExprKind::Ident(callee) => {
                 let arg = |n: usize| call.arguments.get(n).map(|a| &a.value);
@@ -1064,30 +1143,7 @@ impl Solver {
                     "__table_col" => self.table_col(id, call)?,
                     "__data" => self.data_source_call(id, call)?,
                     "__rel_query" => {
-                        if let Some(label) = Self::str_arg(call, 3)
-                            && let Some(m_arg) = arg(4)
-                            && let ExprKind::Literal(Literal::Array(items)) = m_arg.kind()
-                        {
-                            let mut metrics = Vec::with_capacity(items.len());
-                            let mut ok = !items.is_empty();
-                            for item in items {
-                                if let ExprKind::Call(mc) = item.kind()
-                                    && let (Some(n), Some(op), Some(col)) = (
-                                        Self::str_arg(mc, 0),
-                                        Self::str_arg(mc, 1),
-                                        Self::str_arg(mc, 2),
-                                    )
-                                {
-                                    metrics.push((n.to_string(), op.to_string(), col.to_string()));
-                                } else {
-                                    ok = false;
-                                }
-                            }
-                            if ok {
-                                let out = crate::depend::infer_rel_output_schema(label, &metrics);
-                                self.frame_schemas.insert(id, Rc::new(out));
-                            }
-                        }
+                        self.record_rel_query_schema(id, call);
                     }
                     "__q_filter" => {
                         if let Some(schema) = arg(0).and_then(|a| self.frame_schema_of(a)) {
