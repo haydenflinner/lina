@@ -6201,8 +6201,7 @@ impl<'s> Parser<'s> {
 
     /// `base ^ e`: the power binds tighter than a unary minus and than `*`,
     /// and groups to the right, so `-x^2` is `-(x^2)` and `2^3^2` is `2^9`.
-    /// The exponent is a unary operand, so `2^-1` reads. Two number
-    /// literals fold now. r[impl lina.op.pow]
+    /// The exponent is a unary operand, so `2^-1` reads. r[impl lina.op.pow]
     fn power(&mut self, base: Expr, start: usize) -> Expr {
         if !self.at(TokKind::Caret) || !self.infix_continues() {
             return base;
@@ -6211,9 +6210,6 @@ impl<'s> Parser<'s> {
         let exp = self
             .nested(Self::unary)
             .unwrap_or_else(|| self.poison_expr(self.cursor()));
-        if let Some(folded) = caret_pow(&base, &exp) {
-            return self.new_expr(folded, start);
-        }
         self.new_expr(Evaluation::new(base, EvaluationOp::Pow, exp), start)
     }
 
@@ -10978,75 +10974,6 @@ fn unique_test_name(seen: &mut std::collections::HashSet<String>, name: String) 
         }
         n += 1;
     }
-}
-
-/// A signed number literal — `2`, `0.5`, `-3` — as `caret_pow`'s operand.
-#[derive(Clone, Copy)]
-enum SignedLit {
-    Int(i64),
-    Float(f64),
-}
-impl SignedLit {
-    fn as_f64(&self) -> f64 {
-        match self {
-            SignedLit::Int(n) => *n as f64,
-            SignedLit::Float(n) => *n,
-        }
-    }
-}
-
-/// Reads `2`, `0.5`, `-3` (and `+3`, parenthesized forms) as a number;
-/// anything else is `None`.
-fn num_lit(e: &Expr) -> Option<SignedLit> {
-    match e.kind() {
-        ExprKind::Literal(Literal::Int(n)) => Some(SignedLit::Int(*n)),
-        ExprKind::Literal(Literal::Float(n)) => Some(SignedLit::Float(*n)),
-        ExprKind::Unary(Unary {
-            op: UnaryOp::Negative,
-            right,
-        }) => match num_lit(right)? {
-            SignedLit::Int(n) => n.checked_neg().map(SignedLit::Int),
-            SignedLit::Float(n) => Some(SignedLit::Float(-n)),
-        },
-        ExprKind::Unary(Unary {
-            op: UnaryOp::Positive,
-            right,
-        }) => num_lit(right),
-        ExprKind::Grouping(g) => num_lit(&g.inner),
-        _ => None,
-    }
-}
-
-/// `lit ^ lit` folds to the literal's power at desugar — `2^10` is `1024`.
-/// A bare signed base keeps the math reading — `-2^2` is `-(2^2)`, while
-/// `(-2)^2` squares the negative. Ints stay ints when the exponent is
-/// non-negative and the value fits; a float side, negative exponent, or
-/// overflow falls back to float.
-fn caret_pow(left: &Expr, right: &Expr) -> Option<Literal> {
-    let (negated, base) = match left.kind() {
-        ExprKind::Unary(Unary {
-            op: UnaryOp::Negative,
-            right,
-        }) => (true, num_lit(right)?),
-        ExprKind::Unary(Unary {
-            op: UnaryOp::Positive,
-            right,
-        }) => (false, num_lit(right)?),
-        _ => (false, num_lit(left)?),
-    };
-    let exp = num_lit(right)?;
-    let sign = if negated { -1.0 } else { 1.0 };
-    Some(
-        if let (SignedLit::Int(b), SignedLit::Int(e)) = (base, exp) {
-            match u32::try_from(e).ok().and_then(|e| b.checked_pow(e)) {
-                // a `checked_pow` result can't be `i64::MIN`, so `-n` can't overflow
-                Some(n) => Literal::Int(if negated { -n } else { n }),
-                None => Literal::Float((b as f64).powf(e as f64) * sign),
-            }
-        } else {
-            Literal::Float(base.as_f64().powf(exp.as_f64()) * sign)
-        },
-    )
 }
 
 /// `FIELD_(X, Y, W, H)` desugars to `(FIELD_X, FIELD_Y, FIELD_W, FIELD_H)`: a

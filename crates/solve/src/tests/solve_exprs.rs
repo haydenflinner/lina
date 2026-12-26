@@ -1283,3 +1283,180 @@ fn const_struct_equality_preserves_field_eval_order() {
         "attempted to divide by zero",
     );
 }
+
+// Integer exponentiation (`lina.op.pow.types` & `lina.int.checked`):
+// const vs variable, negative literal vs const/computed, float promotion,
+// overflow, dead branches, widened float slots, and left-to-right error order.
+#[test]
+fn int_pow_const_types_boundaries_and_error_order() {
+    use crate::{Solver, components::Ty};
+    use parse::{Parser, lex::Lexer};
+
+    let run = |src: &str| -> crate::Result<()> {
+        let mut solver = Solver::new();
+        let mut lib = api::Library::new();
+        let make_method = |recv_ty: Ty, name: &str, params: Vec<std::option::Option<Ty>>, ret: Ty| api::ApiMethod {
+            recv_ty,
+            name: name.into(),
+            parameters: params.clone(),
+            param_dims: vec![None; params.len()],
+            param_names: (0..params.len()).map(|i| format!("arg{i}")).collect(),
+            return_ty: Some(ret),
+            return_dim: None,
+            takes_self: true,
+            mutates_recv: false,
+            effects: Some(shared::Fx::empty()),
+            consumes: vec![false; params.len()],
+            consumes_recv: false,
+            must_use: false,
+            ctor: None,
+            doc: String::new(),
+            validate: None,
+            src: None,
+            call: (),
+        };
+        lib.method(make_method(Ty::Int, "pow", vec![Some(Ty::Int)], Ty::Int));
+        lib.method(make_method(Ty::Float, "pow", vec![Some(Ty::Float)], Ty::Float));
+        lib.method(make_method(Ty::Int, "to_float", vec![], Ty::Float));
+        solver.install_library(&lib);
+
+        let mut sources = std::collections::HashMap::new();
+        sources.insert(
+            0,
+            miette::NamedSource::new("test", std::sync::Arc::<str>::from(src)),
+        );
+        solver.set_sources(sources);
+        let ast = Parser::new(Lexer::new(src, 0, "test".into()))
+            .try_into_ast()
+            .unwrap();
+        solver.solve(&ast)?;
+        Ok(())
+    };
+
+    let check_err = |src: &str, needle: &str| {
+        let err = run(src).expect_err(&format!("expected `{src}` to fail"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(needle),
+            "for `{src}` expected error containing `{needle}`, got `{msg}`"
+        );
+    };
+
+    run(
+        "const P62: int = 2 ^ 62;
+         const N63: int = (-2) ^ 63;
+         const BASE: int = 2;
+         const EXP62: int = 62;
+         const P62_VAR: int = BASE ^ EXP62;
+         const P10_EXPR: int = (1 + 1) ^ (5 + 5);
+         const ZERO_BIG: int = 0 ^ 5000000000;
+         const ONE_BIG: int = 1 ^ 5000000000;
+         const NEG1_EVEN: int = (-1) ^ 5000000000;
+         const NEG1_ODD: int = (-1) ^ 5000000001;
+         const POS_NEG1: int = 2 ^ +(-1);
+         const POS_BASE: int = (+(-2)) ^ 3;
+         const NEG_LIT: float = 2 ^ -1;
+         const NEG_PAREN: float = 2 ^ (-1);
+         const NEG_HEX: float = 2 ^ -0x1;
+         const NEG_BASE_CONST: float = BASE ^ (-1);
+         const FLT_LHS: float = 2.0 ^ 63;
+         const FLT_RHS: float = 2 ^ 63.0;
+         const EXP_NEG: int = -1;
+         const FLT_LHS_NEG_CONST: float = 2.0 ^ EXP_NEG;
+         struct F { x: float }
+         const WIDEN_FIELD: F = F { x = BASE ^ EXP62 };
+         const ARR_POW: [int] = [BASE ^ 10, 2 ^ 62];
+         fn sq(x: int) -> int { x ^ 2 }
+         const FN_POW: int = sq(9);
+         const CHK_P62: int = if P62 == 4611686018427387904 { 1 } else { 1 ~/ 0 };
+         const CHK_N63: int = if N63 == (-9223372036854775807 - 1) { 1 } else { 1 ~/ 0 };
+         const CHK_VAR: int = if P62_VAR == P62 { 1 } else { 1 ~/ 0 };
+         const CHK_EXPR: int = if P10_EXPR == 1024 { 1 } else { 1 ~/ 0 };
+         const CHK_BIG: int = if ZERO_BIG == 0 && ONE_BIG == 1 && NEG1_EVEN == 1 && NEG1_ODD == -1 { 1 } else { 1 ~/ 0 };
+         const CHK_POS: int = if POS_NEG1 == 2 && POS_BASE == 8 { 1 } else { 1 ~/ 0 };
+         const CHK_NEG_LIT: int = if NEG_LIT == 0.5 && NEG_PAREN == 0.5 && NEG_HEX == 0.5 && NEG_BASE_CONST == 0.5 { 1 } else { 1 ~/ 0 };
+         const CHK_FN: int = if FN_POW == 81 { 1 } else { 1 ~/ 0 };
+         const DEAD_OVER: int = if false { 2 ^ 63 } else { 7 };
+         const DEAD_NEG: int = if false { 2 ^ EXP_NEG } else { 7 };
+         const DEAD_AND: bool = false && ((2 ^ 63) == 0);
+         const DEAD_OR: bool = true || ((2 ^ (1 - 2)) == 0);
+         let rt_over_int: int = 2 ^ 63;
+         let rt_over_float: float = 2 ^ 63;
+         let rt_dead_if: int = if false { 2 ^ 63 } else { 1 };
+         let a = 2;
+         let e = -1;
+         let rt_neg_lit: float = a ^ -1;
+         let rt_neg_paren: float = a ^ (-1);
+         let rt_neg_hex: float = a ^ -0x1;
+         let rt_neg_var: int = a ^ e;
+         let rt_neg_const: int = a ^ EXP_NEG;
+         let rt_neg_expr: int = 2 ^ (1 - 2);
+         let rt_neg_pow_expr: int = 2 ^ ((-2) ^ 3);
+         let rt_neg_unary_pow: int = 2 ^ -2 ^ 3;",
+    )
+    .unwrap();
+
+    // Overflowing `int ^ int` in const fails with ConstOverflow (never float).
+    for src in [
+        "const C = 2 ^ 63;",
+        "const C: int = 2 ^ 63;",
+        "struct F { x: float } const C: F = F { x = 2 ^ 63 };",
+        "const A = 2; const B = 63; const C = A ^ B;",
+        "struct F { x: float } const A = 2; const B = 63; const C: F = F { x = A ^ B };",
+        "const C = (1 + 1) ^ (30 + 33);",
+        "const C = 2 ^ 2 ^ 6;",
+        "const C = -2 ^ 63;",
+        "const C = -(-2) ^ 63;",
+        "const C = (-2) ^ 64;",
+        "const C = 2 ^ 5000000000;",
+        "const C = (2 ^ 63) ^ -1;",
+        "const C = (2 ^ 63) ^ 0;",
+        "const C = 0 ^ (2 ^ 63);",
+        "const C = [2 ^ 63];",
+        "fn p63(x: int) -> int { x ^ 63 } const C = p63(2);",
+        "fn f(x: int = 2 ^ 63) -> int { x }",
+        "struct S { x: int = 2 ^ 63 } const S0 = S {};",
+        "const C = (2 ^ 63) + (1 ~/ 0);",
+        "const C = (2 ^ 63) + (1 << 64);",
+        "const C = (2 ^ 63) ^ (1 ~/ 0);",
+    ] {
+        check_err(src, "integer arithmetic overflows");
+    }
+
+    // Non-literal negative exponents on `int ^ int` in const fail with NegativePow.
+    for src in [
+        "const E = -1; const C = 2 ^ E;",
+        "const C = 2 ^ (1 - 2);",
+        "const C = 2 ^ ((-2) ^ 3);",
+        "const C = 2 ^ -2 ^ 3;",
+        "fn p(x: int, e: int) -> int { x ^ e } const C = p(2, -1);",
+        "const C = (2 ^ (1 - 2)) + (1 ~/ 0);",
+    ] {
+        check_err(src, "negative exponent on integer power");
+    }
+
+    // Left-to-right fault order: div-by-zero and shift fail before later pow errors.
+    for src in [
+        "const C = (1 ~/ 0) + (2 ^ 63);",
+        "const C = (1 ~/ 0) + (2 ^ (1 - 2));",
+        "const C = (1 ~/ 0) ^ 0;",
+        "const C = (1 ~/ 0) ^ (2 ^ 63);",
+        "const C = (1 ~/ 0) ^ -1;",
+        "const C = (1 ~/ 0) ^ 2 ^ 63;",
+    ] {
+        check_err(src, "attempted to divide by zero");
+    }
+
+    check_err(
+        "const C = (1 << 64) + (2 ^ 63);",
+        "attempted to shift by an invalid integer",
+    );
+
+    // Type checks: `2 ^ 63` is `int`, `2 ^ -1` is `float`.
+    check_err("let x: str = 2 ^ 63;", "mismatched types");
+    check_err("const C: float = 2 ^ 63;", "mismatched types");
+    check_err("let x: int = 2 ^ -1;", "mismatched types");
+    check_err("let a = 2; let x: int = a ^ (-1);", "mismatched types");
+    check_err("const C: int = 2 ^ -1;", "mismatched types");
+    check_err("const C = (2.to_float()) ^ 3;", "non-constant value");
+}

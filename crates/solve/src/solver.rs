@@ -396,6 +396,10 @@ pub struct Solver {
     /// The `pow` calls `a ^ b` became: the dims pass holds their exponent
     /// to an integer literal on a quantity (`mimas.op.pow.units`).
     pub(crate) caret_pows: FxHashSet<NodeId>,
+    /// Synthetic `inner.to_float()` calls inserted by `solve_pow` when
+    /// promoting an `int` operand to `float`, so const reduction unwraps them
+    /// without treating user-written `.to_float()` calls as const.
+    pub(crate) pow_to_floats: FxHashSet<NodeId>,
     /// (instance, adt) answered by an impl of a sibling instance
     /// (`impl Add<T> for Box<T>` for `Add<int>`): the impl's instance.
     pub(crate) inst_alias: FxHashMap<(PactId, AdtId), PactId>,
@@ -1085,6 +1089,7 @@ impl Solver {
             pact_insts: FxHashMap::default(),
             call_args: FxHashMap::default(),
             caret_pows: FxHashSet::default(),
+            pow_to_floats: FxHashSet::default(),
             inst_alias: FxHashMap::default(),
             inst_of: FxHashMap::default(),
             bound_assoc: FxHashMap::default(),
@@ -7144,6 +7149,48 @@ impl Solver {
         Some(left)
     }
 
+    /// Unwraps a synthetic `inner.to_float()` call inserted by `solve_pow`.
+    fn unwrap_pow_to_float<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        if !self.pow_to_floats.contains(&expr.id()) {
+            return None;
+        }
+        let ExprKind::Call(call) = expr.kind() else {
+            return None;
+        };
+        let ExprKind::Access(Access::Dot { left, .. }) = call.left.kind() else {
+            return None;
+        };
+        Some(left)
+    }
+
+    /// If `expr` is the rewritten `base.pow(exp)` call that `solve_pow` made
+    /// for built-in `int` or `float`, returns `(base, exp, is_float)`.
+    fn numeric_caret_pow<'e>(&self, expr: &'e Expr) -> Option<(&'e Expr, &'e Expr, bool)> {
+        if !self.caret_pows.contains(&expr.id()) {
+            return None;
+        }
+        let ExprKind::Call(call) = expr.kind() else {
+            return None;
+        };
+        let ExprKind::Access(Access::Dot { left, right, .. }) = call.left.kind() else {
+            return None;
+        };
+        let [arg] = call.arguments.as_slice() else {
+            return None;
+        };
+        let dec = self
+            .node_decs
+            .get(&call.left.id())
+            .or_else(|| right.as_ident().and_then(|i| self.node_decs.get(&i.id)))?;
+        let binding = self.dec_to_native.get(dec)?;
+        let recv = binding.sig.recv.as_ref()?.clone().normalized(self);
+        match recv {
+            Ty::Int => Some((left, &arg.value, false)),
+            Ty::Float => Some((left, &arg.value, true)),
+            _ => None,
+        }
+    }
+
     /// `reduce` with a param/`let` env: resolves idents from `env` before the
     /// const table, follows solver AST rewrites (defaulted struct/variant
     /// fields, positional variant calls, `FromList`/`FromMap`, operator
@@ -7271,6 +7318,28 @@ impl Solver {
                     }
                     _ => None,
                 }
+            }
+            ExprKind::Call(_) if self.numeric_caret_pow(expr).is_some() => {
+                let (base, exp, is_float) = self.numeric_caret_pow(expr).unwrap();
+                let reduce_pow_operand =
+                    |op: &Expr| -> crate::utils::ReduceResult<Option<Literal>> {
+                        if let Some(inner) = self.unwrap_pow_to_float(op) {
+                            Ok(match self.reduce_const_in(inner, env)? {
+                                Some(Literal::Int(n)) => Some(Literal::Float(n as f64)),
+                                Some(Literal::Float(n)) => Some(Literal::Float(n)),
+                                _ => None,
+                            })
+                        } else {
+                            self.reduce_const_in(op, env)
+                        }
+                    };
+                let Some(lhs) = reduce_pow_operand(base)? else {
+                    return Ok(None);
+                };
+                let Some(rhs) = reduce_pow_operand(exp)? else {
+                    return Ok(None);
+                };
+                crate::utils::evaluate_pow(lhs, rhs, is_float, expr.location())?
             }
             _ => {
                 let lit = if self.is_unit_variant(expr) {
@@ -8453,6 +8522,12 @@ impl Solver {
                 self.is_const_expr_in(&l.left, scope) && self.is_const_expr_in(&l.right, scope)
             }
             ExprKind::Call(call) => {
+                if let Some((base, exp, _)) = self.numeric_caret_pow(expr) {
+                    let base = self.unwrap_pow_to_float(base).unwrap_or(base);
+                    let exp = self.unwrap_pow_to_float(exp).unwrap_or(exp);
+                    return self.is_const_expr_in(base, scope)
+                        && self.is_const_expr_in(exp, scope);
+                }
                 // `Vec2::new(1.0, 2.0)`: a field-constructor call whose args are
                 // all const reduces to the struct literal (r[lina.const.ctor])
                 let ctor = self

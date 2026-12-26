@@ -298,6 +298,12 @@ test_run!(
     "(-3).pow(3)" => "-27",
     "(0).pow(0)" => "1",
     "(1).pow(62)" => "1",
+    "(2).pow(62)" => "4611686018427387904",
+    "(-2).pow(63)" => "-9223372036854775808",
+    "(1).pow(5000000000)" => "1",
+    "(0).pow(5000000000)" => "0",
+    "(-1).pow(5000000000)" => "1",
+    "(-1).pow(5000000001)" => "-1",
 );
 
 // a negative exponent is a fraction, and a power past int::MAX is an
@@ -306,7 +312,9 @@ test_fail!(
     int_pow_rejects,
     "let x = (2).pow(-1);",
     "let x = (2).pow(63);",
+    "let x = (-2).pow(64);",
     "let x = (10).pow(19);",
+    "let x = (2).pow(5000000000);",
 );
 
 // a float-only method on an int widens the receiver (`lina.num.widen`)

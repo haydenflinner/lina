@@ -90,19 +90,29 @@ fn max<'gc>(a: i64, b: i64) -> i64 {
 #[native]
 #[effects()]
 /// Returns the number raised to the power `exponent`, an int. The exponent must not be
-/// negative (`2.pow(-1)` is a half: write `2.0.pow(-1.0)`), and a power past `int::MAX`
-/// is an error rather than a wrapped number.
+/// negative (`2.pow(-1)` is a half: write `2.0.pow(-1.0)`), and a power outside signed
+/// 64-bit integer range is an overflow error rather than a wrapped number or float.
 ///
 /// ```lina
 /// let a = 2.pow(10); // 1024
 /// let b = 7.pow(0);  // 1
 /// let c = (-3).pow(3); // -27
 /// ```
+// r[impl lina.op.pow.types] r[impl lina.int.checked]
 fn pow<'gc>(n: i64, exponent: i64) -> Result<i64, RtErr> {
-    let e = u32::try_from(exponent)
-        .map_err(|_| RtErr::InvalidArgument(format!("pow needs an exponent of 0 or more, got {exponent}; a negative power is a float (`{n}.0.pow({exponent}.0)`)")))?;
-    n.checked_pow(e)
-        .ok_or_else(|| RtErr::InvalidArgument(format!("{n}.pow({exponent}) overflows int")))
+    if exponent < 0 {
+        return Err(RtErr::InvalidArgument(format!(
+            "pow needs an exponent of 0 or more, got {exponent}; a negative power is a float (`{n}.0.pow({exponent}.0)`)"
+        )));
+    }
+    let result = match (n, exponent) {
+        (_, 0) | (1, _) => Some(1),
+        (0, _) => Some(0),
+        (-1, e) => Some(if e & 1 == 0 { 1 } else { -1 }),
+        (b, 1) => Some(b),
+        (b, e) => u32::try_from(e).ok().and_then(|e| b.checked_pow(e)),
+    };
+    result.ok_or(RtErr::IntegerOverflow)
 }
 
 #[native]

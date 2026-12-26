@@ -21,12 +21,19 @@ test_fail!(
     "const X = +int::MIN; print(X);",
     "const X = int::MIN ~/ -1; print(X);",
     "const X = int::MIN mod -1; print(X);",
+    "const X = 2 ^ 63; print(X);",
+    "const X = (-2) ^ 64; print(X);",
+    "const X = 2 ^ int::MAX; print(X);",
     "print(-int::MIN);",
     "print(+int::MIN);",
     "print(int::MIN.abs());",
     "let m = -9223372036854775807 - 1; print(m.abs());",
     "print(int::MIN ~/ -1);",
-    "print(int::MIN mod -1);"
+    "print(int::MIN mod -1);",
+    "print(2 ^ 63);",
+    "print((-2) ^ 64);",
+    "print(2 ^ int::MAX);",
+    "print(int::MIN ^ 2);"
 );
 
 // r[verify lina.int.checked]

@@ -16,6 +16,11 @@ pub enum ReduceError {
     DivideByZero(Location),
     InvalidShift(Location),
     Overflow(Location),
+    NegativePow {
+        location: Location,
+        base: i64,
+        exponent: i64,
+    },
 }
 
 pub type ReduceResult<T> = std::result::Result<T, ReduceError>;
@@ -44,8 +49,91 @@ impl ReduceError {
                 at: loc.into(),
             }
             .into(),
+            Self::NegativePow {
+                location,
+                base,
+                exponent,
+            } => errors::NegativePow {
+                src: solver.src(location),
+                at: location.into(),
+                base,
+                exponent,
+            }
+            .into(),
         }
     }
+}
+
+/// Checked 64-bit signed integer exponentiation for `exp >= 0`.
+/// Handles `-1`, `0`, `1` for any non-negative `i64` exponent without
+/// spuriously truncating exponents above `u32::MAX`, and returns `None` on
+/// signed 64-bit overflow (r[impl lina.int.checked]).
+pub(crate) fn checked_int_pow(base: i64, exp: i64) -> Option<i64> {
+    debug_assert!(exp >= 0);
+    match (base, exp) {
+        (_, 0) | (1, _) => Some(1),
+        (0, _) => Some(0),
+        (-1, e) => Some(if e & 1 == 0 { 1 } else { -1 }),
+        (b, 1) => Some(b),
+        (b, e) => u32::try_from(e).ok().and_then(|e| b.checked_pow(e)),
+    }
+}
+
+/// Evaluates a signed integer literal (`2`, `-1`, `(-1)`, `-(1)`, `-0x1`,
+/// `+(-1)`, `--1`) without consulting variables or binary operators. Returns
+/// `None` for any non-literal expression or overflowing unary op.
+pub(crate) fn signed_int_lit(e: &Expr) -> Option<i64> {
+    match e.kind() {
+        ExprKind::Literal(Literal::Int(n)) => Some(*n),
+        ExprKind::Literal(Literal::Hex(s)) => {
+            i64::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+        }
+        ExprKind::Grouping(g) => signed_int_lit(&g.inner),
+        ExprKind::Unary(Unary {
+            op: UnaryOp::Negative,
+            right,
+        }) => signed_int_lit(right)?.checked_neg(),
+        ExprKind::Unary(Unary {
+            op: UnaryOp::Positive,
+            right,
+        }) => signed_int_lit(right)?.checked_abs(),
+        _ => None,
+    }
+}
+
+/// Constant-folds numeric `lhs ^ rhs` per `lina.op.pow.types` and
+/// `lina.int.checked`. `allow_float_neg` is true only when `rhs` was a
+/// negative integer literal (or already typed as `float`), never for a
+/// variable, const identifier, or compound expression.
+pub(crate) fn evaluate_pow(
+    lhs: Literal,
+    rhs: Literal,
+    allow_float_neg: bool,
+    location: Location,
+) -> ReduceResult<Option<Literal>> {
+    Ok(match (lhs, rhs) {
+        (Int(a), Int(b)) => {
+            if b < 0 {
+                if allow_float_neg {
+                    Some(Float((a as f64).powf(b as f64)))
+                } else {
+                    return Err(ReduceError::NegativePow {
+                        location,
+                        base: a,
+                        exponent: b,
+                    });
+                }
+            } else {
+                Some(Int(
+                    checked_int_pow(a, b).ok_or(ReduceError::Overflow(location))?,
+                ))
+            }
+        }
+        (Float(a), Float(b)) => Some(Float(a.powf(b))),
+        (Int(a), Float(b)) => Some(Float((a as f64).powf(b))),
+        (Float(a), Int(b)) => Some(Float(a.powf(b as f64))),
+        _ => None,
+    })
 }
 
 /// Constant-folds an expression. The single source of truth for reduction shape -- `resolve`
@@ -89,6 +177,10 @@ pub fn reduce<F: Fn(&Expr) -> Option<Literal>>(
             let Some(r) = lit(&e.right)? else {
                 return Ok(None);
             };
+            if e.op == Pow {
+                let negative_lit = signed_int_lit(&e.right).is_some_and(|n| n < 0);
+                return evaluate_pow(l, r, negative_lit, expr.location());
+            }
             evaluate(l, e.op, r, expr.location())
         }
         ExprKind::Equality(e) => {
