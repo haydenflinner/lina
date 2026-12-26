@@ -178,6 +178,54 @@ test_run!(
     "zeros([3])!.any()!" => "false",
 );
 
+// Regression tests for #739 drift_4: structural `Val::eq` on `Tensor` inside
+// containers uses exact IEEE-754 `f32` cell equality without short-circuiting
+// on `Gc::ptr_eq`, so aliased and copied NaN tensors agree (`false`), matching
+// pervasive `(t == u).all()!`.
+test_run!(
+    structural_tensor_equality_ignores_pointer_identity_for_nan,
+    "use std::tensor::*;
+     struct TBox { t: Tensor }
+     enum TWrap { One(Tensor) }",
+    // Aliased vs copied NaN tensor inside fresh lists (`==` and `!=`).
+    "{ let a = tensor([0.0 / 0.0])!; [a] == [a] }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; [a] != [a] }" => "true",
+    "{ let a = tensor([0.0 / 0.0])!; let b = tensor([0.0 / 0.0])!; [a] == [b] }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; let b = tensor([0.0 / 0.0])!; [a] != [b] }" => "true",
+    // Mixed finite + NaN and rank-0 NaN tensors.
+    "{ let a = tensor([1.0, 0.0 / 0.0])!; [a] == [a] }" => "false",
+    "{ let a = tensor(0.0 / 0.0)!; [a] == [a] }" => "false",
+    // Nested lists, structs, dicts, tuples, enums, and option lists.
+    "{ let a = tensor([0.0 / 0.0])!; [[a]] == [[a]] }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; TBox { t = a } == TBox { t = a } }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; let b = tensor([0.0 / 0.0])!; TBox { t = a } == TBox { t = b } }" => "false",
+    r#"{ let a = tensor([0.0 / 0.0])!; let d1 = {"k": a}; let d2 = {"k": a}; d1 == d2 }"# => "false",
+    r#"{ let a = tensor([0.0 / 0.0])!; let b = tensor([0.0 / 0.0])!; let d1 = {"k": a}; let d2 = {"k": b}; d1 == d2 }"# => "false",
+    "{ let a = tensor([0.0 / 0.0])!; (a, 1) == (a, 1) }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; TWrap::One(a) == TWrap::One(a) }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; let xs: [Tensor?] = [a]; let ys: [Tensor?] = [a]; xs == ys }" => "false",
+    // Membership (`in`, `!in`, `.contains`) matches `nan in [nan] == false`.
+    "{ let a = tensor([0.0 / 0.0])!; a in [a] }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; a !in [a] }" => "true",
+    "{ let a = tensor([0.0 / 0.0])!; [a].contains(a) }" => "false",
+    "{ let a = tensor([0.0 / 0.0])!; let b = tensor([0.0 / 0.0])!; b in [a] }" => "false",
+    // Signed zero, finite, infinite, views, and shapes.
+    "{ let p = tensor([0.0])!; let n = tensor([-0.0])!; [p] == [n] && p in [n] }" => "true",
+    "{ let a = tensor([1.0, 2.0])!; let b = tensor([1.0, 2.0])!; [a] == [a] && [a] == [b] && b in [a] }" => "true",
+    "{ let a = tensor([1.0 / 0.0, -1.0 / 0.0])!; let b = tensor([1.0 / 0.0, -1.0 / 0.0])!; [a] == [a] && [a] == [b] }" => "true",
+    // Views: transposed finite agrees with contiguous; transposed NaN disagrees even when aliased.
+    "{ let m = tensor([[1.0, 2.0], [3.0, 4.0]])!.t()!; [m] == [m] && [m] == [tensor([[1.0, 3.0], [2.0, 4.0]])!] }" => "true",
+    "{ let m = tensor([[1.0, 0.0 / 0.0], [3.0, 4.0]])!.t()!; [m] == [m] }" => "false",
+    // Sliced view excluding vs including NaN in the backing tensor.
+    "{ let base = tensor([1.0, 0.0 / 0.0, 2.0])!; let ok = base.slice(0, 0, 1)!; let bad = base.slice(0, 1, 2)!; [ok] == [ok] && [ok] == [tensor([1.0])!] && !([bad] == [bad]) }" => "true",
+    // Shape mismatches (structural equality never broadcasts) and empty shapes.
+    "{ [tensor(1.0)!] == [tensor([1.0])!] }" => "false",
+    "{ [tensor([[1.0], [1.0]])!] == [tensor([[1.0, 1.0]])!] }" => "false",
+    "{ [zeros([0])!] == [zeros([0])!] && [zeros([2, 0])!] == [zeros([2, 0])!] && !([zeros([2, 0])!] == [zeros([0, 2])!]) }" => "true",
+    // Pervasive comparison stays IEEE-754 elementwise 0/1 masks.
+    "{ let a = tensor([0.0 / 0.0])!; !(a == a).all()! && (a != a).all()! }" => "true",
+);
+
 // Regression tests for per-cell `!= 0.0` truthiness across `all`, `any`,
 // `inf`/`⨅`, and `sup`/`⨆` (replacing raw `min`/`max` reductions that
 // misclassified negative+zero and NaN+zero tensors and failed on empty).
