@@ -17,9 +17,9 @@
 //! continue to require runtime validation; static evidence is never fabricated.
 
 pub mod core;
-mod rel;
-mod shape;
-mod view;
+pub(crate) mod rel;
+pub(crate) mod shape;
+pub(crate) mod view;
 
 pub(crate) use rel::infer_rel_output_schema;
 

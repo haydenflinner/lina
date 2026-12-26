@@ -1,0 +1,158 @@
+// Dependent elaboration example 3: shared `query rel` output schema inference across
+// both DataFrame (Polars) and SQLite, preserving parameter binding, permissions, and allowlists.
+//
+// Run with (requires `dataframe` and `sqlite` features):
+//   lina run examples/dependent/relational_schema.lina
+//   lina run examples/dependent/relational_schema.lina -- region product Tea
+//
+// What the elaborator checks statically:
+// - Infers the closed output schema `{ label: str, total: int, peak: int }` from `query rel`
+//   and propagates it directly into `rows.pull(...)` (`[str]!` / `[int]!`)
+// - Checks finite enum-driven allowlists (`match by { By::Region => "region", ... }`) against
+//   static source schemas (both `table {}` and SQLite `CREATE TABLE`)
+// - Rejects duplicate output columns, unknown sort columns, invalid identifiers, and type mismatches
+// - Keeps parameter binding, mandatory `Scoped.scope`, and runtime allowlist checks intact
+
+use std::polars::*;
+use std::rel::*;
+use std::Sqlite;
+use std::sys;
+
+pub enum Source { Frame(DataFrame), Database(Sqlite) }
+pub enum By { Region, Product }
+pub enum Filter { Product(str), AtLeast(int) }
+pub struct Summary { label: str, total: int, peak: int }
+
+fn scoped(source: Source, account: int) -> Scoped {
+    let data = match source {
+        Source::Frame(frame) => Relation::Frame(frame),
+        Source::Database(db) => Relation::Database(db, "sales"),
+    };
+    Scoped { source = data, scope = Predicate::IntEq("owner", account) }
+}
+
+// One query serves both DataFrame and SQLite; output columns `label`, `total`, `peak`
+// are inferred statically into `rows.pull(...)`.
+pub fn report(source: Source, account: int, pick: Filter, by: By) -> [Summary]! {
+    let sales = scoped(source, account);
+    let keep = match pick {
+        Filter::Product(p) => Predicate::TextEq("product", p),
+        Filter::AtLeast(n) => Predicate::AtLeast("amount", n),
+    };
+    let key = match by {
+        By::Region => "region",
+        By::Product => "product",
+    };
+    let rows = query rel {
+        sales
+        filter $keep
+        group label = $key { aggregate { total = sum(amount), peak = max(amount) } }
+        sort label
+    }?;
+    let labels = rows.pull("label")?;
+    let totals = rows.pull("total")?;
+    let peaks = rows.pull("peak")?;
+    for i in labels.len() collect Summary {
+        label = labels[i],
+        total = totals[i],
+        peak = peaks[i],
+    }
+}
+
+let frame = table {
+    owner region product amount
+    1 "East" "Tea" 10
+    1 "West" "Tea" 15
+    1 "East" "Coffee" 20
+    1 "East" "Tea" 2
+    2 "East" "Tea" 900
+};
+
+let db = Sqlite::memory()!;
+db.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, product TEXT, amount INTEGER);
+    INSERT INTO sales VALUES (1,'East','Tea',10),(1,'West','Tea',15),
+    (1,'East','Coffee',20),(1,'East','Tea',2),(2,'East','Tea',900);")!;
+
+// Direct static-schema queries on both backends yield identical inferred output schemas.
+let frame_scoped = Scoped { source = Relation::Frame(frame), scope = Predicate::IntEq("owner", 1) };
+let sql_scoped = Scoped { source = Relation::Database(db, "sales"), scope = Predicate::IntEq("owner", 1) };
+
+let df_direct = query rel {
+    frame_scoped
+    group label = region { aggregate { total = sum(amount), peak = max(amount) } }
+    sort label
+}!;
+let sq_direct = query rel {
+    sql_scoped
+    group label = region { aggregate { total = sum(amount), peak = max(amount) } }
+    sort label
+}!;
+check df_direct.col_names() == ["label", "total", "peak"]
+check sq_direct.col_names() == ["label", "total", "peak"]
+check df_direct.pull("label")! == sq_direct.pull("label")!
+check df_direct.pull("total")! == sq_direct.pull("total")!
+check df_direct.pull("peak")! == sq_direct.pull("peak")!
+
+// Shared function parity across both backends + account isolation + parameter binding.
+let tea = Filter::Product("Tea");
+let df_rep = report(Source::Frame(frame), 1, tea, By::Region)!;
+let sq_rep = report(Source::Database(db), 1, tea, By::Region)!;
+check df_rep == sq_rep
+check df_rep == [
+    Summary { label = "East", total = 12, peak = 10 },
+    Summary { label = "West", total = 15, peak = 15 },
+]
+
+// SQL injection attempts are safely bound as values, never concatenated as SQL.
+check report(Source::Database(db), 1, Filter::Product("Tea' OR 1=1 --"), By::Region)! == []
+check report(Source::Frame(frame), 1, Filter::Product("Tea' OR 1=1 --"), By::Region)! == []
+check db.scalar("SELECT COUNT(*) FROM sales")!.int_or(-1) == 5
+
+// Tenant isolation enforced by mandatory `Scoped.scope`.
+check report(Source::Database(db), 2, tea, By::Region)!
+    == [Summary { label = "East", total = 900, peak = 900 }]
+check report(Source::Frame(frame), 2, tea, By::Region)!
+    == [Summary { label = "East", total = 900, peak = 900 }]
+
+// Runtime-only controls must pass through explicit allowlist decoding.
+fn decode_controls(group: str, field: str, value: str) -> (By, Filter)! {
+    let by = match group {
+        "region" => By::Region,
+        "product" => By::Product,
+        _ => raise "Unknown grouping",
+    };
+    let pick = match field {
+        "product" => Filter::Product(value),
+        "minimum" => {
+            let n? = value.to_int() else { raise "Expected integer minimum" };
+            Filter::AtLeast(n)
+        },
+        _ => raise "Unknown filter",
+    };
+    (by, pick)
+}
+
+fn accepts_controls(group: str, field: str, value: str) -> bool! {
+    decode_controls(group, field, value)?;
+    true
+}
+check !(accepts_controls("owner; DROP TABLE sales", "product", "Tea") absolve |_| false)
+check !(accepts_controls("region", "owner", "2") absolve |_| false)
+
+fn run_cli(args: [str]) -> ()! {
+    if args.len() == 0 {
+        print(f"relational_schema ok: rows={df_rep.len()} parity=true")
+        return ()
+    }
+    if args.len() != 3 {
+        raise "usage: relational_schema.lina -- <region|product> <product|minimum> <value>"
+    }
+    let (by, pick) = decode_controls(args[0], args[1], args[2])?
+    print(report(Source::Frame(frame), 1, pick, by)?)
+    print(report(Source::Database(db), 1, pick, by)?)
+}
+
+run_cli(sys::args()) absolve |err| {
+    sys::eprint(f"{err}")
+    sys::exit(2)
+}

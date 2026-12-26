@@ -1,0 +1,95 @@
+// Dependent elaboration example 1: symbolic shapes for matrix multiply and tensor ops.
+//
+// Run with (requires `tensor` feature):
+//   lina run examples/dependent/shapes.lina
+//   lina run examples/dependent/shapes.lina -- 2 3 4
+//
+// What the elaborator checks statically (via the shared NbE core):
+// - Concrete & symbolic `matmul`: `[...b, m, k] × [...b, k, n] -> [...b, m, n]`
+// - Tensor ops: `cat` sums the concatenated axis, `t` swaps the last two axes,
+//   `reshape` checks product conservation (`m * k == k * m` via affine normalization)
+// - Guarded equalities (`if k == p` / `where k == p`) discharge symbolic dimension matches
+// - Runtime-only dimensions from `sys::args()` stay dynamic and are validated at runtime
+
+use std::sys;
+use std::tensor::*;
+
+// Symbolic dimensions: `k` matches `k` without concrete numbers.
+// Output shape inferred statically:
+//   x: [m, k], w: [k, n] => y: [m, n], yt: [n, m], doubled: [m + m, n]
+fn linear_block(m: int, k: int, n: int) -> Tensor! {
+    let x = zeros([m, k])?;
+    let w = zeros([k, n])?;
+    let y = x.matmul(w)?;
+    let yt = y.t()?;
+    let _restored = yt.reshape([m, n])?;
+    cat([y, y], 0)?
+}
+
+// Affine equivalence: `a + b` and `b + a` normalize to the same symbolic dimension.
+fn affine_block(a: int, b: int, n: int) -> Tensor! {
+    let x = ones([n, a + b])?;
+    let w = ones([b + a, n])?;
+    x.matmul(w)?
+}
+
+// Explicit runtime guard discharges `k == p` in the `then` branch.
+fn guarded_matmul(m: int, k: int, p: int, n: int) -> Tensor! {
+    let a = zeros([m, k])?;
+    let b = zeros([p, n])?;
+    if k == p {
+        a.matmul(b)?
+    } else {
+        raise f"incompatible matmul dims: [{m}, {k}] x [{p}, {n}]"
+    }
+}
+
+// `where` shape contract verified statically when call-site shapes are known.
+fn forward(x: Tensor, w: Tensor) -> Tensor
+    where x.shape()[1] == w.shape()[0]
+{
+    x.matmul(w)!
+}
+
+// Concrete checks matching statically inferred output shapes.
+let a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])!   // [2, 3]
+let b = eye(3)!                                        // [3, 3]
+let c = forward(a, b)                                  // inferred [2, 3]
+check c.shape() == [2, 3]
+
+let d = linear_block(2, 3, 4)!                         // inferred [4, 4]
+check d.shape() == [4, 4]
+
+let e = affine_block(2, 1, 5)!                         // inferred [5, 5]
+check e.shape() == [5, 5]
+
+let g = guarded_matmul(2, 3, 3, 4)!                    // inferred [2, 4]
+check g.shape() == [2, 4]
+
+// Runtime validation for mismatched guarded dims (never fabricates static proof).
+let rejected = (guarded_matmul(2, 3, 5, 4) absolve |_| zeros([0])!)
+check rejected.shape() == [0]
+
+// Runtime-only dimensions parsed from CLI args remain Dynamic and require validation.
+fn run_cli(args: [str]) -> ()! {
+    if args.len() == 0 {
+        print(f"shapes ok: c={c.shape()} d={d.shape()} e={e.shape()} g={g.shape()}")
+        return ()
+    }
+    if args.len() != 3 {
+        raise "usage: shapes.lina -- <m> <k> <n>"
+    }
+    let m? = args[0].to_int() else { raise "m must be an int" }
+    let k? = args[1].to_int() else { raise "k must be an int" }
+    let n? = args[2].to_int() else { raise "n must be an int" }
+    if m <= 0 or k <= 0 or n <= 0 {
+        raise "dimensions must be positive"
+    }
+    let out = linear_block(m, k, n)?
+    print(f"dynamic shapes ok: out={out.shape()}")
+}
+
+run_cli(sys::args()) absolve |err| {
+    sys::eprint(f"{err}")
+    sys::exit(2)
+}

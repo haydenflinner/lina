@@ -1,0 +1,114 @@
+// Dependent elaboration example 2: statically derived zero-copy views from external
+// schema and layout for an unchanged, unannotated struct across BOTH layouts.
+//
+// Run with:
+//   lina run examples/dependent/zero_copy_view.lina
+//   lina run examples/dependent/zero_copy_view.lina -- capnp_rel
+//   lina run examples/dependent/zero_copy_view.lina -- arrow_col
+//
+// What the elaborator checks statically:
+// - `struct Tick` stays ordinary (no `@archive`, no derives, no annotations)
+// - External schema JSON / tuple spec is validated at compile time when static
+// - `zc::encode_rows` verifies struct field count, order, names, types, and nullability
+// - Both `"capnp_rel"` and `"arrow_col"` layouts are checked at the use site
+// - View accessors (`get_int`, `sum_int`, `sum_float`, `find_int`, `get_str_bytes`) are
+//   checked against the derived schema while preserving zero-copy borrowing (`copied_bytes == 0`)
+// - Dynamic wire bytes remain fallible (`ZcView!`) and are validated at runtime
+
+use std::bytes;
+use std::sys;
+use std::zc;
+
+struct Tick {
+    seq: int,
+    price: float,
+    qty: int,
+    sym: str,
+}
+
+let ticks = [
+    Tick { seq = 1, price = 100.5, qty = 10, sym = "AAPL" },
+    Tick { seq = 2, price = 250.25, qty = 25, sym = "GOOG" },
+    Tick { seq = 3, price = 42.75, qty = 100, sym = "MSFT" },
+    Tick { seq = 4, price = 512.0, qty = 5, sym = "NVDA" },
+    Tick { seq = 5, price = 18.5, qty = 40, sym = "café" },
+]
+
+let schema_json = "{\"name\":\"Tick\",\"version\":1,\"fields\":[{\"name\":\"seq\",\"type\":\"int\",\"nullable\":false},{\"name\":\"price\",\"type\":\"float\",\"nullable\":false},{\"name\":\"qty\",\"type\":\"int\",\"nullable\":false},{\"name\":\"sym\",\"type\":\"str\",\"nullable\":false}]}"
+let schema = zc::schema_json(schema_json)!
+
+// Encode the exact same unchanged struct into BOTH existing layouts.
+let capnp_buf = zc::encode_rows(schema, "capnp_rel", ticks, true)!
+let arrow_buf = zc::encode_rows(schema, "arrow_col", ticks, true)!
+
+// Derive validated borrowed views over immutable bytes (still fallible: bytes are checked).
+let capnp_view = zc::open_bytes(capnp_buf, schema, "capnp_rel")!
+let arrow_view = zc::open_bytes(arrow_buf, schema, "arrow_col")!
+
+// Typed field reads verified statically against the external schema and equal across layouts.
+check capnp_view.sum_int("qty")! == 180
+check arrow_view.sum_int("qty")! == 180
+check capnp_view.sum_float("price")! ≈ 924.0
+check arrow_view.sum_float("price")! ≈ 924.0
+check capnp_view.find_int("seq", 4)! == 3
+check arrow_view.find_int("seq", 4)! == 3
+
+// Zero-copy borrowed string slice shares the backing region on both layouts.
+let sym_c = capnp_view.get_str_bytes(4, "sym")!!
+let sym_a = arrow_view.get_str_bytes(4, "sym")!!
+check sym_c.to_utf8()! == "café"
+check sym_a.to_utf8()! == "café"
+
+let cs = capnp_view.stats()!
+let as_ = arrow_view.stats()!
+check cs.copied_bytes == 0
+check cs.materialized_rows == 0
+check as_.copied_bytes == 0
+check as_.materialized_rows == 0
+check cs.borrowed_reads > 0
+check as_.borrowed_reads > 0
+
+// Forward/backward schema evolution on `capnp_rel`.
+let schema_v2 = zc::schema("Tick", 2, [
+    ("seq", "int", false),
+    ("price", "float", false),
+    ("qty", "int", false),
+    ("sym", "str", false),
+    ("venue", "str", true),
+])!
+let evolved = zc::open_bytes_evolved(capnp_buf, schema_v2)!
+check evolved.writer_field_count() == 4
+check evolved.get_int(0, "seq")! == 1
+check evolved.is_null(0, "venue")! == true
+check evolved.stats()!.copied_bytes == 0
+
+// Dynamic malformed bytes are rejected explicitly by runtime validation.
+fn accepts_bytes(raw: Bytes, s: zc::ZcSchema, lay: str) -> bool! {
+    let _v = zc::open_bytes(raw, s, lay)?
+    true
+}
+let bad = bytes::from_list([1, 2, 3, 4])!
+check !(accepts_bytes(bad, schema, "capnp_rel") absolve |_| false)
+check !(accepts_bytes(bad, schema, "arrow_col") absolve |_| false)
+check !(accepts_bytes(capnp_buf, schema, "unknown_layout") absolve |_| false)
+
+// Runtime-only layout selection stays dynamic and validates at runtime.
+fn run_cli(args: [str]) -> ()! {
+    if args.len() == 0 {
+        print(f"zero_copy_view ok: capnp={capnp_buf.len()}B arrow={arrow_buf.len()}B copied=0")
+        return ()
+    }
+    let lay = args[0]
+    if lay != "capnp_rel" and lay != "arrow_col" {
+        raise f"unsupported layout: {lay}"
+    }
+    let buf = zc::encode_rows(schema, lay, ticks, true)?
+    let view = zc::open_bytes(buf, schema, lay)?
+    let total = view.sum_int("qty")?
+    print(f"dynamic layout ok: layout={lay} qty={total} copied={view.stats()?.copied_bytes}")
+}
+
+run_cli(sys::args()) absolve |err| {
+    sys::eprint(f"{err}")
+    sys::exit(2)
+}
