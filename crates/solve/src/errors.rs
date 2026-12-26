@@ -1199,7 +1199,7 @@ pub struct ConstOverflow {
 pub struct InvalidShift {
     #[source_code]
     pub src: NamedSource<Arc<str>>,
-    #[label("bit shifts can only be done by unsigned 32 bit integers")]
+    #[label("bit shift count must be between 0 and 63")]
     pub at: SourceSpan,
 }
 

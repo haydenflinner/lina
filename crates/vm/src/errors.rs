@@ -242,7 +242,7 @@ impl RtErr {
             Self::MatchPanicReached => "no arm matched this value".to_string(),
             Self::DivByZero => "the divisor is zero".to_string(),
             Self::ModByZero => "the right-hand side is zero".to_string(),
-            Self::InvalidShift => "shifts take an unsigned 32 bit integer".to_string(),
+            Self::InvalidShift => "bit shift count must be between 0 and 63".to_string(),
             Self::IndexOutOfBounds => "this index is past the end".to_string(),
             Self::UnwrappedNull => "this unwrap found null".to_string(),
             Self::UnwrappedRaised(_) => "this unwrap found a raised error".to_string(),
@@ -362,5 +362,18 @@ impl RtErr {
             set: set.capture(),
             index: index.capture(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RtErr;
+
+    #[test]
+    fn invalid_shift_tag_states_valid_range() {
+        let tag = RtErr::InvalidShift.tag();
+        assert_eq!(tag, "bit shift count must be between 0 and 63");
+        assert!(!tag.contains("unsigned 32 bit"));
+        assert_eq!(RtErr::InvalidShift.to_string(), "shift amount out of range");
     }
 }

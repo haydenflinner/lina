@@ -88,18 +88,19 @@ pub fn reduce<F: Fn(&Expr) -> Option<Literal>>(
             Ok(compare(l, e.op, r))
         }
         ExprKind::Logical(l) => {
-            let (Some(lhs), Some(rhs)) = (lit(&l.left)?, lit(&l.right)?) else {
+            let Some(lhs) = lit(&l.left)? else {
                 return Ok(None);
             };
-            Ok(match (lhs, rhs) {
-                (True, True) => Some(True),
-                (False, False) => Some(False),
-                (True, False) | (False, True) => match l.op {
-                    LogicalOp::And => Some(False),
-                    LogicalOp::Or => Some(True),
+            match (l.op, lhs) {
+                (LogicalOp::And, False) => Ok(Some(False)),
+                (LogicalOp::Or, True) => Ok(Some(True)),
+                (LogicalOp::And, True) | (LogicalOp::Or, False) => match lit(&l.right)? {
+                    Some(True) => Ok(Some(True)),
+                    Some(False) => Ok(Some(False)),
+                    _ => Ok(None),
                 },
-                _ => None,
-            })
+                _ => Ok(None),
+            }
         }
         // anything without an arm above (calls like `xs.len()`, accesses, ...) still gets a
         // shot through `resolve` -- callers without an opinion answer `None` as before.
@@ -217,14 +218,18 @@ fn evaluate(
             Xor => Some(Int(a ^ b)),
             Nand => Some(Int(!(a & b))),
             Nor => Some(Int(!(a | b))),
-            BitShiftLeft => Some(Int(a.wrapping_shl(
-                b.try_into()
-                    .map_err(|_| ReduceError::InvalidShift(location))?,
-            ))),
-            BitShiftRight => Some(Int(a.wrapping_shr(
-                b.try_into()
-                    .map_err(|_| ReduceError::InvalidShift(location))?,
-            ))),
+            BitShiftLeft => {
+                let s: u32 = b.try_into().map_err(|_| ReduceError::InvalidShift(location))?;
+                Some(Int(a
+                    .checked_shl(s)
+                    .ok_or(ReduceError::InvalidShift(location))?))
+            }
+            BitShiftRight => {
+                let s: u32 = b.try_into().map_err(|_| ReduceError::InvalidShift(location))?;
+                Some(Int(a
+                    .checked_shr(s)
+                    .ok_or(ReduceError::InvalidShift(location))?))
+            }
             // a named operator has no built-in meaning on numbers: nothing to fold
             Wedge | Vee | Dot | Cross | Compose | Tensor | Odot | Intersect | Union | Ominus
             | Uplus | Boxplus | Boxminus | Approx | Pow => None,

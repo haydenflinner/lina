@@ -220,7 +220,11 @@ fn const_fold_int_ops() {
     folds_to("6 | 1", Int(7));
     folds_to("6 ⊕ 3", Int(5));
     folds_to("1 << 4", Int(16));
+    folds_to("1 << 0", Int(1));
+    folds_to("1 << 63", Int(i64::MIN));
     folds_to("32 >> 2", Int(8));
+    folds_to("1 >> 63", Int(0));
+    folds_to("(0 - 1) >> 63", Int(-1));
     folds_to("3 < 5", Bool(true));
     folds_to("5 < 3", Bool(false));
     folds_to("3 <= 3", Bool(true));
@@ -228,6 +232,29 @@ fn const_fold_int_ops() {
     folds_to("3 >= 5", Bool(false));
     folds_to("3 == 3", Bool(true));
     folds_to("3 != 3", Bool(false));
+}
+
+#[test]
+fn const_fold_does_not_fold_invalid_shifts() {
+    for src in [
+        "let x = 1 << 64;",
+        "let x = 1 >> 64;",
+        "let x = 1 << -1;",
+        "let x = 1 >> -1;",
+        "let x = 1 << 4294967296;",
+    ] {
+        let ops = compile_ops(src);
+        assert!(
+            ops.iter().any(|op| matches!(
+                op,
+                Op::Bin {
+                    op: crate::BinOp::BitShiftLeft | crate::BinOp::BitShiftRight,
+                    ..
+                }
+            )),
+            "invalid literal shift `{src}` must stay a runtime shift op, not fold:\n{ops:#?}"
+        );
+    }
 }
 
 #[test]
