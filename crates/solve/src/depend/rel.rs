@@ -1833,4 +1833,5 @@ impl SqlTableState {
 }
 
 #[cfg(test)]
+#[path = "rel_repair_702_tests.rs"]
 mod rel_repair_702_tests;
