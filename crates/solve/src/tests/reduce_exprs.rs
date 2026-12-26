@@ -533,6 +533,128 @@ fn structural_equality_field_order_numeric_and_type_distinctions() {
     ));
 }
 
+#[test]
+fn int_pow_types_boundaries_and_error_order() {
+    use super::solve_test_utils::*;
+    use crate::utils::{ReduceError, reduce_simple};
+
+    let eval = |src: &str| {
+        let _t = TestResetter;
+        let lexer = parse::lex::Lexer::new(src, 0, "test".into());
+        let mut parser = parse::Parser::new(lexer);
+        let expr = parser.expr();
+        assert!(parser.errors().is_empty(), "{src}: {:?}", parser.errors());
+        reduce_simple(&expr)
+    };
+
+    // Exact 64-bit integer exponentiation boundaries stay `Int`.
+    for (src, want) in [
+        ("2 ^ 0", 1i64),
+        ("0 ^ 0", 1),
+        ("0 ^ 1", 0),
+        ("0 ^ 5000000000", 0),
+        ("1 ^ 5000000000", 1),
+        ("(-1) ^ 5000000000", 1),
+        ("(-1) ^ 5000000001", -1),
+        ("2 ^ 10", 1024),
+        ("2 ^ 3 ^ 2", 512),
+        ("-2 ^ 2", -4),
+        ("(-2) ^ 2", 4),
+        ("(-2) ^ 3", -8),
+        ("2 ^ 62", 4_611_686_018_427_387_904),
+        ("(-2) ^ 63", i64::MIN),
+        ("(-9223372036854775807 - 1) ^ 0", 1),
+        ("(-9223372036854775807 - 1) ^ 1", i64::MIN),
+        ("0x2 ^ 0x3e", 4_611_686_018_427_387_904),
+        ("2 ^ -0", 1),
+        ("2 ^ --1", 2),
+        ("2 ^ +(-1)", 2),
+        ("2 ^ +(-2)", 4),
+        ("(+(-2)) ^ 3", 8),
+        ("+(-2) ^ 3", 8),
+    ] {
+        assert_eq!(eval(src).unwrap(), Some(Int(want)), "failed on `{src}`");
+    }
+
+    // Negative integer literal or any float operand gives `Float`.
+    for (src, want) in [
+        ("2 ^ -1", 0.5f64),
+        ("2 ^ (-1)", 0.5),
+        ("2 ^ -(1)", 0.5),
+        ("2 ^ -0x1", 0.5),
+        ("2 ^ ---1", 0.5),
+        ("(-2) ^ -1", -0.5),
+        ("-2 ^ -1", -0.5),
+        ("(-2) ^ -2", 0.25),
+        ("0 ^ -1", f64::INFINITY),
+        ("2.0 ^ 63", (2.0_f64).powf(63.0)),
+        ("2 ^ 63.0", (2.0_f64).powf(63.0)),
+        ("2.0 ^ 0.5", std::f64::consts::SQRT_2),
+        ("2.0 ^ (1 - 2)", 0.5),
+        ("2 ^ (-1.0)", 0.5),
+    ] {
+        assert_eq!(eval(src).unwrap(), Some(Float(want)), "failed on `{src}`");
+    }
+
+    // Overflowing `int ^ int` fails with `ReduceError::Overflow` (never promotes to float).
+    for bad in [
+        "2 ^ 63",
+        "2 ^ 64",
+        "2 ^ 2 ^ 6",
+        "-2 ^ 63",
+        "-(-2) ^ 63",
+        "(-2) ^ 64",
+        "10 ^ 19",
+        "2 ^ 5000000000",
+        "0x2 ^ 0x3f",
+        "(-9223372036854775807 - 1) ^ 2",
+        "(1 + 1) ^ (30 + 33)",
+    ] {
+        assert!(
+            matches!(eval(bad), Err(ReduceError::Overflow(_))),
+            "expected ReduceError::Overflow for `{bad}`, got {:?}",
+            eval(bad)
+        );
+    }
+
+    // Non-literal negative exponents on `int ^ int` fail with `ReduceError::NegativePow`.
+    for bad in [
+        "2 ^ (1 - 2)",
+        "2 ^ ((-2) ^ 3)",
+        "2 ^ -2 ^ 3",
+        "0 ^ (1 - 2)",
+        "1 ^ (1 - 2)",
+    ] {
+        assert!(
+            matches!(eval(bad), Err(ReduceError::NegativePow { .. })),
+            "expected ReduceError::NegativePow for `{bad}`, got {:?}",
+            eval(bad)
+        );
+    }
+
+    // Short-circuit & unknown LHS stay silent.
+    assert_eq!(eval("false && ((2 ^ 63) == 0)").unwrap(), Some(False));
+    assert_eq!(eval("true || ((2 ^ (1 - 2)) == 0)").unwrap(), Some(True));
+    assert_eq!(eval("x ^ (2 ^ 63)").unwrap(), None);
+    assert_eq!(eval("x + (2 ^ 63)").unwrap(), None);
+
+    // Left-to-right error order across pow overflow, negative pow, div-by-zero, and shift.
+    assert!(matches!(eval("(2 ^ 63) + (1 ~/ 0)"), Err(ReduceError::Overflow(_))));
+    assert!(matches!(eval("(1 ~/ 0) + (2 ^ 63)"), Err(ReduceError::DivideByZero(_))));
+    assert!(matches!(eval("(2 ^ 63) + (1 << 64)"), Err(ReduceError::Overflow(_))));
+    assert!(matches!(eval("(1 << 64) + (2 ^ 63)"), Err(ReduceError::InvalidShift(_))));
+    assert!(matches!(eval("(2 ^ (1 - 2)) + (1 ~/ 0)"), Err(ReduceError::NegativePow { .. })));
+    assert!(matches!(eval("(1 ~/ 0) + (2 ^ (1 - 2))"), Err(ReduceError::DivideByZero(_))));
+    assert!(matches!(eval("(1 ~/ 0) ^ 0"), Err(ReduceError::DivideByZero(_))));
+    assert!(matches!(eval("(1 ~/ 0) ^ (2 ^ 63)"), Err(ReduceError::DivideByZero(_))));
+    assert!(matches!(eval("(2 ^ 63) ^ (1 ~/ 0)"), Err(ReduceError::Overflow(_))));
+    assert!(matches!(eval("(2 ^ 63) ^ 0"), Err(ReduceError::Overflow(_))));
+    assert!(matches!(eval("0 ^ (2 ^ 63)"), Err(ReduceError::Overflow(_))));
+    assert!(matches!(eval("(2 ^ 63) ^ -1"), Err(ReduceError::Overflow(_))));
+    assert!(matches!(eval("(1 ~/ 0) ^ -1"), Err(ReduceError::DivideByZero(_))));
+    assert!(matches!(eval("(1 ~/ 0) ^ 2 ^ 63"), Err(ReduceError::DivideByZero(_))));
+}
+
 // Cannot be reduced
 test_reduction!(access, "foo.bar" => None);
 test_reduction!(block_with_stmts, "{ let a = 0; 0 }" => None);

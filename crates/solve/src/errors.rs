@@ -1195,6 +1195,17 @@ pub struct ConstOverflow {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[error("negative exponent on integer power")]
+pub struct NegativePow {
+    #[source_code]
+    pub src: NamedSource<Arc<str>>,
+    #[label("exponent is {exponent}, must be 0 or more; a negative power is a float (`{base}.0 ^ {exponent}` or `{base}.0.pow({exponent}.0)`)")]
+    pub at: SourceSpan,
+    pub base: i64,
+    pub exponent: i64,
+}
+
+#[derive(Error, Debug, Diagnostic)]
 #[error("attempted to shift by an invalid integer")]
 pub struct InvalidShift {
     #[source_code]

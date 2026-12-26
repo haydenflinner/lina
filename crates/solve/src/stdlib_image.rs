@@ -1014,6 +1014,7 @@ pub fn encode_prepared(
         };
     }
     check_empty!(solver.rewrites, "rewrites");
+    check_empty!(solver.pow_to_floats, "pow_to_floats");
     check_empty!(solver.self_place_mints, "self_place_mints");
     check_empty!(solver.flip_args, "flip_args");
     check_empty!(solver.computed_consts, "computed_consts");

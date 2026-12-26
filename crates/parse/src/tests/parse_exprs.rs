@@ -813,29 +813,65 @@ expr_test!(
     )
 );
 
-// `lit ^ lit` reads as a power — both sides are const, so the fold
-// happens at desugar and no error fires.
-expr_test!(caret_folds_lit_pow, "2^10", Literal::Int(1024));
+// `lit ^ lit` stays an `EvaluationOp::Pow` AST node so type checking,
+// checked integer arithmetic (`2^63`), units, and const reduction all see the
+// exact operands without premature parser folding or silent float fallback.
 expr_test!(
-    caret_folds_float_pow,
-    "2.0 ^ 0.5",
-    Literal::Float(std::f64::consts::SQRT_2)
+    caret_keeps_lit_pow,
+    "2^10",
+    Evaluation::new(int!(2), EvaluationOp::Pow, int!(10))
 );
-expr_test!(caret_folds_neg_exp, "2^-1", Literal::Float(0.5));
 expr_test!(
-    caret_folds_overflow_to_float,
+    caret_keeps_float_pow,
+    "2.0 ^ 0.5",
+    Evaluation::new(
+        Literal::Float(2.0).into_expr(),
+        EvaluationOp::Pow,
+        Literal::Float(0.5).into_expr(),
+    )
+);
+expr_test!(
+    caret_keeps_neg_exp,
+    "2^-1",
+    Evaluation::new(
+        int!(2),
+        EvaluationOp::Pow,
+        Unary::new(UnaryOp::Negative, int!(1)).into_expr(),
+    )
+);
+expr_test!(
+    caret_keeps_overflow_as_pow,
     "2^63",
-    Literal::Float(9.223372036854776e18)
+    Evaluation::new(int!(2), EvaluationOp::Pow, int!(63))
 );
 // `-2^2` reads as `-(2^2)` per math convention; the parenthesized
 // `(-2)^2` squares the negative.
 expr_test!(
     caret_neg_base_hoists,
     "-2^2",
-    Unary::new(UnaryOp::Negative, int!(4))
+    Unary::new(
+        UnaryOp::Negative,
+        Evaluation::new(int!(2), EvaluationOp::Pow, int!(2)).into_expr(),
+    )
 );
-expr_test!(caret_paren_neg_base, "(-2)^2", Literal::Int(4));
-expr_test!(caret_paren_neg_cube, "(-2)^3", Literal::Int(-8));
+expr_test!(
+    caret_paren_neg_base,
+    "(-2)^2",
+    Evaluation::new(
+        Grouping::new(Unary::new(UnaryOp::Negative, int!(2)).into_expr()).into_expr(),
+        EvaluationOp::Pow,
+        int!(2),
+    )
+);
+expr_test!(
+    caret_paren_neg_cube,
+    "(-2)^3",
+    Evaluation::new(
+        Grouping::new(Unary::new(UnaryOp::Negative, int!(2)).into_expr()).into_expr(),
+        EvaluationOp::Pow,
+        int!(3),
+    )
+);
 
 // a non-literal side keeps the power for the checker to type
 #[test]
