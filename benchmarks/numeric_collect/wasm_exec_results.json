@@ -279,7 +279,7 @@
       "kind": "value",
       "status": "PASS",
       "bulk_eval_in_ir": 6,
-      "wasm_bytes": 36913,
+      "wasm_bytes": 36973,
       "elements": 17,
       "imports": [
         "echo:n19_w_i",
@@ -570,22 +570,14 @@
     },
     {
       "name": "gap_shift_oob_bulk_vs_scalar",
-      "kind": "preexisting_gap",
-      "status": "DOCUMENTED_PARITY_WITH_SCALAR_WASMGEN",
+      "kind": "trap_bulk_and_scalar",
+      "status": "PASS",
       "bulk_eval_in_ir": 1,
-      "wasm_bytes": 10935,
+      "wasm_bytes": 10965,
       "vm_error": "shift amount out of range",
-      "wasm_bulk_output": [
-        "4611686018427387904",
-        "-9223372036854775808",
-        "1"
-      ],
-      "wasm_scalar_output": [
-        "4611686018427387904",
-        "-9223372036854775808",
-        "1"
-      ],
-      "note": "wfull.rs:2917-2930 lowers BitShiftLeft/Right to raw Wasm I64Shl/I64ShrS (mod-64 masked) without trap; expanded BulkEval matches scalar wasmgen identically",
+      "wasm_bulk_trap": "unreachable",
+      "wasm_scalar_trap": "unreachable",
+      "note": "Resolved in #746: wfull.rs now guards BitShiftLeft/Right with (count as u64) >= 64 trap so both expanded BulkEval and scalar wasmgen trap matching VM",
       "imports": [
         "echo:n19_w_i",
         "unused-decl:__contract_fail:n24_wi_i"

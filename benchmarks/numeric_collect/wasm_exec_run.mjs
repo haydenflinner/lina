@@ -351,42 +351,55 @@ for (const c of manifest.cases) {
       console.error(`FAIL [trap]  ${c.name}: ${err?.message || err}`);
     }
   } else if (c.kind === "preexisting_gap") {
-    // Compare expanded BulkEval export vs plain scalar control export in Wasm to confirm
-    // parity with scalar wasmgen, while recording the pre-existing wasmgen vs VM divergence.
+    // Previously a pre-existing wasmgen shift-masking gap on 69c8f68; fixed in
+    // #746 so both expanded BulkEval and scalar_control now trap in Wasm,
+    // matching the native VM (`RtErr::InvalidShift`).
     try {
-      const { inst, importSummary } = instantiateStrict(bytes, "int", []);
-      const bulkWord = inst.exports[c.run_case_export]();
-      const bulkArr = readWasmArray(inst.exports.memory, bulkWord, "int");
-      const { inst: instS } = instantiateStrict(bytes, "int", []);
-      const scalarWord = instS.exports[c.scalar_control_export]();
-      const scalarArr = readWasmArray(instS.exports.memory, scalarWord, "int");
-      const diff = compareValues(c.name, "int", bulkArr, scalarArr, "bulk_vs_scalar_wasm");
-      if (diff) throw new Error(diff);
+      const { inst, importSummary } = instantiateStrict(bytes, "trap", []);
+      let bulkTrapped = null;
+      try {
+        inst.exports[c.run_case_export]();
+      } catch (trapErr) {
+        bulkTrapped = String(trapErr?.message || trapErr);
+      }
+      if (!bulkTrapped) {
+        throw new Error(`expected BulkEval ${c.run_case_export}() to trap matching VM (${c.vm_error}), but it returned normally`);
+      }
+      const { inst: instS } = instantiateStrict(bytes, "trap", []);
+      let scalarTrapped = null;
+      try {
+        instS.exports[c.scalar_control_export]();
+      } catch (trapErr) {
+        scalarTrapped = String(trapErr?.message || trapErr);
+      }
+      if (!scalarTrapped) {
+        throw new Error(`expected scalar_control ${c.scalar_control_export}() to trap matching VM (${c.vm_error}), but it returned normally`);
+      }
       passed++;
       reportRows.push({
         name: c.name,
-        kind: "preexisting_gap",
-        status: "DOCUMENTED_PARITY_WITH_SCALAR_WASMGEN",
+        kind: "trap_bulk_and_scalar",
+        status: "PASS",
         bulk_eval_in_ir: c.bulk_eval_in_ir,
         wasm_bytes: c.wasm_bytes,
         vm_error: c.vm_error,
-        wasm_bulk_output: bulkArr,
-        wasm_scalar_output: scalarArr,
-        note: "wfull.rs:2917-2930 lowers BitShiftLeft/Right to raw Wasm I64Shl/I64ShrS (mod-64 masked) without trap; expanded BulkEval matches scalar wasmgen identically",
+        wasm_bulk_trap: bulkTrapped,
+        wasm_scalar_trap: scalarTrapped,
+        note: "Resolved in #746: wfull.rs now guards BitShiftLeft/Right with (count as u64) >= 64 trap so both expanded BulkEval and scalar wasmgen trap matching VM",
         imports: importSummary,
       });
       console.log(
-        `PASS [gap]   ${c.name}: expanded BulkEval matches scalar wasmgen (${JSON.stringify(bulkArr)}), pre-existing wfull.rs shift-masking vs VM (${c.vm_error})`,
+        `PASS [trap]  ${c.name}: both expanded BulkEval (${bulkTrapped}) and scalar_control (${scalarTrapped}) trapped matching VM (${c.vm_error})`,
       );
     } catch (err) {
       failed++;
       reportRows.push({
         name: c.name,
-        kind: "preexisting_gap",
+        kind: "trap_bulk_and_scalar",
         status: "FAIL",
         error: String(err?.stack || err),
       });
-      console.error(`FAIL [gap]   ${c.name}: ${err?.message || err}`);
+      console.error(`FAIL [trap]  ${c.name}: ${err?.message || err}`);
     }
   }
 }

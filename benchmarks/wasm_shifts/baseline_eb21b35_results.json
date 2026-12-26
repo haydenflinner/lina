@@ -1,0 +1,885 @@
+{
+  "node_version": "v26.12.1",
+  "strict_import_guard_ok": true,
+  "allow_divergence_mode": true,
+  "passed": 6,
+  "diverged": 30,
+  "total": 36,
+  "results": [
+    {
+      "name": "valid_scalar_shl_matrix",
+      "category": "valid_scalar",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 19563,
+      "elements": 63,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "1"
+      ]
+    },
+    {
+      "name": "valid_scalar_shr_matrix",
+      "category": "valid_scalar",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 19563,
+      "elements": 63,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "1"
+      ]
+    },
+    {
+      "name": "valid_scalar_const_rhs_shifts",
+      "category": "valid_scalar_const",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 17634,
+      "elements": 84,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    {
+      "name": "valid_collected_all_64_counts",
+      "category": "valid_collected",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 8,
+      "wasm_bytes": 32885,
+      "elements": 256,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "1",
+        "2",
+        "4",
+        "8",
+        "16",
+        "32",
+        "64",
+        "128"
+      ]
+    },
+    {
+      "name": "valid_collected_word_array_operands",
+      "category": "valid_collected",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 34827,
+      "elements": 42,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "8",
+        "-8",
+        "336",
+        "-336",
+        "-8",
+        "0",
+        "0"
+      ]
+    },
+    {
+      "name": "valid_untaken_and_empty_invalid_shifts",
+      "category": "valid_control",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 32071,
+      "elements": 4,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "187",
+        "55",
+        "55",
+        "0"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_64",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10534,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_65_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10565,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-2"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-2\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_neg1",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10564,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-9223372036854775808"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-9223372036854775808\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_neg64_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10596,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-42"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-42\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_u32_wrap",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10537,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_i64_max_zero_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10542,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "0"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"0\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_i64_min",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10651,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_64",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10535,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "256"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"256\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_65_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10567,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-128"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-128\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_neg1_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10594,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_neg64_min_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10653,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-9223372036854775808"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-9223372036854775808\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_u32_wrap_plus1",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10568,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-21"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-21\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_i64_max_zero_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10542,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "0"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"0\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_i64_min",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10621,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "42"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"42\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shl_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10497,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shl_neg1",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10581,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-9223372036854775808"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-9223372036854775808\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shr_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10530,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-256"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"-256\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shr_neg1",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10552,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "0"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"0\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_both_shl_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10469,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shl_u32_wrap",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10503,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_taken_branch_shl_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10608,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b22() returned [\"1\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shl_64_with_scalar_control",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10935,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "4611686018427387904",
+        "-9223372036854775808",
+        "1"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": [
+        "4611686018427387904",
+        "-9223372036854775808",
+        "1"
+      ],
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"4611686018427387904\",\"-9223372036854775808\",\"1\"] instead of trapping (VM: shift amount out of range)",
+        "scalar_control b22() returned [\"4611686018427387904\",\"-9223372036854775808\",\"1\"] instead of trapping"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shl_neg1",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11087,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-9223372036854775808",
+        "-1",
+        "-2",
+        "-4"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": [
+        "-9223372036854775808",
+        "-1",
+        "-2",
+        "-4"
+      ],
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"-9223372036854775808\",\"-1\",\"-2\",\"-4\"] instead of trapping (VM: shift amount out of range)",
+        "scalar_control b22() returned [\"-9223372036854775808\",\"-1\",\"-2\",\"-4\"] instead of trapping"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shr_64",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11026,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-1",
+        "-1",
+        "-256"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": [
+        "-1",
+        "-1",
+        "-256"
+      ],
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"-1\",\"-1\",\"-256\"] instead of trapping (VM: shift amount out of range)",
+        "scalar_control b22() returned [\"-1\",\"-1\",\"-256\"] instead of trapping"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shr_neg1",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11092,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-1",
+        "-256",
+        "-128",
+        "-64"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": [
+        "-1",
+        "-256",
+        "-128",
+        "-64"
+      ],
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"-1\",\"-256\",\"-128\",\"-64\"] instead of trapping (VM: shift amount out of range)",
+        "scalar_control b22() returned [\"-1\",\"-256\",\"-128\",\"-64\"] instead of trapping"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_array_shl_u32_wrap",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11196,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "7",
+        "14",
+        "7"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"7\",\"14\",\"7\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_array_shr_i64_min",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11340,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "-7",
+        "-1",
+        "-7"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"-7\",\"-1\",\"-7\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_const_rhs_shl_64",
+      "category": "invalid_collected_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11221,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "1",
+        "-1",
+        "0"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"1\",\"-1\",\"0\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_const_rhs_shr_neg1",
+      "category": "invalid_collected_const",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11279,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "0",
+        "-1",
+        "0"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": null,
+      "problems": [
+        "b21() returned [\"0\",\"-1\",\"0\"] instead of trapping (VM: shift amount out of range)"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_order_echo_before_invalid_shift",
+      "category": "trap_order",
+      "kind": "trap",
+      "status": "DIVERGED",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10665,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": null,
+      "wasm_returned": [
+        "4611686018427387904",
+        "-9223372036854775808",
+        "1",
+        "2"
+      ],
+      "scalar_control_trap": null,
+      "scalar_control_returned": null,
+      "observed_prefix_echoes": [
+        "4611686018427387904",
+        "-9223372036854775808",
+        "1",
+        "2",
+        "999"
+      ],
+      "problems": [
+        "b22() returned [\"4611686018427387904\",\"-9223372036854775808\",\"1\",\"2\"] instead of trapping (VM: shift amount out of range)",
+        "emit_all returned normally with echoes [\"4611686018427387904\",\"-9223372036854775808\",\"1\",\"2\",\"999\"] instead of trapping after [\"4611686018427387904\",\"-9223372036854775808\"]"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i",
+        "echo:n19_i_i"
+      ]
+    }
+  ]
+}

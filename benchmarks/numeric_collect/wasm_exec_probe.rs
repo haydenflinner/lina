@@ -584,11 +584,10 @@ fn run_case() -> [int] {
 let OUT = run_case();
 "#,
         },
-        // ---- Pre-existing wasmgen gap control (NOT a BulkEval regression) ----
-        // wfull.rs:2917-2930 lowers BinOp::BitShiftLeft/Right directly to Wasm I64Shl/I64ShrS
-        // (mod-64 masked per WebAssembly spec) without a <0 || >=64 trap check.
-        // We emit BOTH a for..collect BulkEval version and a plain scalar control to prove
-        // expanded BulkEval matches scalar wasmgen identically.
+        // ---- Out-of-range shift trap control (BulkEval vs scalar wasmgen) ----
+        // Previously a pre-existing wasmgen shift-masking gap on 69c8f68 (original
+        // evidence preserved in wasm_exec_results_69c8f68.json); resolved in #746
+        // so both expanded BulkEval and scalar_control now trap matching the VM.
         CaseSpec {
             name: "gap_shift_oob_bulk_vs_scalar",
             kind: CaseKind::PreexistingGap("shift"),

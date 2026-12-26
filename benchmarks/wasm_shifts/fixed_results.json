@@ -1,0 +1,802 @@
+{
+  "node_version": "v26.12.1",
+  "strict_import_guard_ok": true,
+  "allow_divergence_mode": false,
+  "passed": 46,
+  "diverged": 0,
+  "total": 46,
+  "results": [
+    {
+      "name": "valid_scalar_shl_matrix",
+      "category": "valid_scalar",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 19611,
+      "elements": 63,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "1"
+      ]
+    },
+    {
+      "name": "valid_scalar_shr_matrix",
+      "category": "valid_scalar",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 19611,
+      "elements": 63,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "1"
+      ]
+    },
+    {
+      "name": "valid_scalar_const_rhs_shifts",
+      "category": "valid_scalar_const",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 17634,
+      "elements": 84,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    {
+      "name": "valid_collected_all_64_counts",
+      "category": "valid_collected",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 8,
+      "wasm_bytes": 33005,
+      "elements": 256,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "1",
+        "2",
+        "4",
+        "8",
+        "16",
+        "32",
+        "64",
+        "128"
+      ]
+    },
+    {
+      "name": "valid_collected_word_array_operands",
+      "category": "valid_collected",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 34917,
+      "elements": 42,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "8",
+        "-8",
+        "336",
+        "-336",
+        "-8",
+        "0",
+        "0"
+      ]
+    },
+    {
+      "name": "valid_untaken_and_empty_invalid_shifts",
+      "category": "valid_control",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 32365,
+      "elements": 4,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "187",
+        "55",
+        "55",
+        "0"
+      ]
+    },
+    {
+      "name": "valid_self_shift_phi_and_nested",
+      "category": "valid_scalar",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 26561,
+      "elements": 36,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "2",
+        "0",
+        "8",
+        "0",
+        "24",
+        "0"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_64",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10568,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_65_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10598,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_neg1",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10597,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_neg64_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10629,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_u32_wrap",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10571,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_i64_max_zero_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10576,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shl_i64_min",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10684,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_64",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10569,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_65_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10600,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_neg1_neg_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10627,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_neg64_min_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10686,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_u32_wrap_plus1",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10601,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_i64_max_zero_lhs",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10576,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_scalar_shr_i64_min",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10654,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shl_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10483,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shl_neg1",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10623,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shr_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10516,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shr_neg1",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10594,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_both_shl_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10457,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_shl_u32_wrap",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10483,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_const_rhs_taken_branch_shl_64",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10592,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shl_64_with_scalar_control",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10965,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": "unreachable",
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shl_neg1",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11117,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": "unreachable",
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shr_64",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11056,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": "unreachable",
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_shr_neg1",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11122,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": "unreachable",
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_array_shl_u32_wrap",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11211,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_array_shr_i64_min",
+      "category": "invalid_collected",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11355,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_const_rhs_shl_64",
+      "category": "invalid_collected_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11237,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_collect_const_rhs_shr_neg1",
+      "category": "invalid_collected_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11294,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_order_echo_before_invalid_shift",
+      "category": "trap_order",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10695,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": [
+        "4611686018427387904",
+        "-9223372036854775808"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i",
+        "echo:n19_i_i"
+      ]
+    },
+    {
+      "name": "trap_self_shift_64",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10530,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_self_shift_neg1",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10559,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_phi_shift_count_64",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10736,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_nested_inner_invalid_shift",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10495,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_nested_outer_invalid_shift",
+      "category": "invalid_scalar_const",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10501,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_order_side_effect_lhs_const_rhs_64",
+      "category": "trap_order",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10679,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": [
+        "123"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i",
+        "echo:n19_i_i"
+      ]
+    },
+    {
+      "name": "trap_order_side_effect_both_dyn_64",
+      "category": "trap_order",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10914,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": [
+        "7",
+        "64"
+      ],
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i",
+        "echo:n19_i_i"
+      ]
+    },
+    {
+      "name": "trap_discard_let_shift_64",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10534,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_discard_stmt_shift_neg1",
+      "category": "invalid_scalar_dyn",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 0,
+      "wasm_bytes": 10615,
+      "vm_error": "shift amount out of range",
+      "wasm_trap": "unreachable",
+      "scalar_control_trap": null,
+      "observed_prefix_echoes": null,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    }
+  ]
+}

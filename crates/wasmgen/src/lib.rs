@@ -19,6 +19,9 @@
 //!   `RtErr::IntegerOverflow` — same halt, different payload.
 //! - `x % 0` / `x / 0` trap in wasm where the interpreter raises
 //!   `ModByZero`/`DivByZero` — same control transfer, no `RtErr`.
+//! - out-of-range int shifts (`count < 0 || count >= 64`) trap (`unreachable`)
+//!   in wasm where the interpreter raises `RtErr::InvalidShift` — same halt,
+//!   different payload.
 //! - `i64::MIN % -1` returns 0 in wasm; the interpreter raises overflow.
 //! - an inline `x.clamp(lo, hi)` with a NaN bound or `lo > hi` traps where
 //!   the interpreter raises `InvalidArgument` ([`MathOp::Clamp`]).
