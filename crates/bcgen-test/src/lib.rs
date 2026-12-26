@@ -52,4 +52,7 @@ pub mod generated {
     pub mod caught_many {
         include!(concat!(env!("OUT_DIR"), "/caught_many.rs"));
     }
+    pub mod bulk_collect {
+        include!(concat!(env!("OUT_DIR"), "/bulk_collect.rs"));
+    }
 }

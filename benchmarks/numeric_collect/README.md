@@ -97,5 +97,50 @@ All tests executed with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PRO
 2. **Bool-output comprehensions (`for x in xs collect x > 0`)**: Intentionally fall back until `BulkEval` emits packed `ArrayStore::Bits`.
 3. **In-place / accumulate `for` loops and `.map(...).sum()` fusion**: Out of scope for pure `for ... collect` (e.g., `spectral-tv.memex`'s `rebuild` AXPY loop and `speeds` inner `while`, `wave-kit`'s FFT loops).
 4. **Optional-feature / browser-hosted lessons**: `dcic/growth.memex` and `dcic/memo.memex` (which import `DataFrame` via `dcic-kit.lina`) and browser-only lessons (`Img`/`ui`/`game`) were not run on the `--no-default-features` CLI; default-features and `--release` measurements remain for centralized validation.
-5. **Other backends (`bcgen` / `jit` / `wasmgen` / `plgen`)**: No new opcodes were added, so `bcgen`/`jit`/`plgen` inherit `Op::BulkEval` delegation to `step` unchanged (`wasmgen` keeps its existing `Err("bulk_eval")` fallback); full cross-backend test suites were not rebuilt in this focused run.
+5. **Other backends (`bcgen` / `jit` / `wasmgen` / `plgen`)**: Resolved for `wasmgen`, `bcgen`, and `jit` in the follow-up child commit below; remaining unexercised backend test harnesses are documented there.
 6. **Shared-host timing noise**: Alternating AB/BA inner timings ran on an active shared macOS host (IQR up to `148–164ms` on `tree_preorder_scale`); VM op counts are strictly deterministic.
+
+---
+
+## Backend Parity & Fault-Order Follow-Up (Child Commit over `01c075d`)
+
+Commit `01c075d` and both matched binaries (`lina-b2576ab` SHA-256 `0b57a5597f85acab7ae11cf6e439513b67cd49d5f542bcf17dfb244c45da0018`, `lina-01c075d` SHA-256 `ef69e2f993fe9e35eda1692bdd48070cfe5f42c9cadd625df7a8ff2d5c636cbe`) are preserved unchanged.
+
+### 1. Confirmed `wasmgen` Regression on `01c075d` vs `b2576ab` — and Fix
+
+- **Diagnosis**: Direct unchanged `for ... collect` functions (`squares`, `copy_ints`, `stencil`, `zeros`) emit `0` `Inst::BulkEval` on `b2576ab` (ordinary scalar `NewArray`/`ForNext`/`Push`/`GetIndex` IR supported by `wfull::emit_waffle_ir`), whereas `01c075d` emits `4` `Inst::BulkEval` instructions (`#0..#3`). Because `crates/wasmgen/src/wfull.rs:2104-2105` bails on `Inst::BulkEval { .. } => Err("bulk_eval".to_string())?;`, all 4 bodies (and any callers) regressed to skipped in `wasmgen` on `01c075d`.
+- **Fix (preserving VM `BulkEval` savings untouched)**:
+  - Added `native: Option<api::NativeId>` to `BulkStep::FloatBin` and `BulkStep::FloatUnary` and implemented `compile::expand_bulk_eval_body(body, bulk_plans)` in `crates/compile/src/ir/bulk.rs`, expanding single-driver `Inst::BulkEval` plans (`Range { inclusive }`, `Count`, `Array`, `SeqLen` plus `Scalar`, `IndexedArray`, `RefLen`) back into standard scalar `NewArray` + `ForNext` + `Push` + `GetIndex` + `CallNative` IR blocks while preserving checked `end + 1` inclusive overflow, `Phi` predecessor rewiring on block split, `locs`, and `kinds`.
+  - Wired `compile::expand_bulk_eval_body` at the top of `crates/wasmgen/src/wfull.rs::emit_waffle_ir` before `analyze_body`, native import collection, and `wbody_full`, fixing every `emit_waffle_ir` caller without touching DSA or degrading VM bytecode.
+  - Unexpandable multi-array / `Gather` plans stay unexpanded and continue to hit `wfull.rs:2105` `Err("bulk_eval")` cleanly.
+
+### 2. Real `bcgen` Typed-Array Parity Bug Found & Fixed
+
+- Running the new `bulk_collect_parity` fixture in `crates/bcgen-test` immediately caught that `crates/bcgen/src/lib.rs` only matched `Val::Array` (omitting `Val::IntArray | Val::FloatArray` returned by `BulkEval`) in `Op::Len`, `Op::Push`, `Op::GetField`, and `Op::SetField` — failing with `len: Array(...) has no length` when iterating a `BulkEval` result inside a `bcgen`-compiled body.
+- Added `Val::IntArray(a) | Val::FloatArray(a)` arms in `crates/bcgen/src/lib.rs` (and switched `Op::Push` to `seq_push` with the frozen check) matching `vm::vm` and `vm::bc::jit`.
+
+### 3. Bounded Controls: Inclusive Endpoint Overflow & First-Fault vs Allocation Order
+
+- **First-fault vs allocation order (`crates/vm/src/bulk.rs`)**: On `01c075d`, `ctx.check_alloc_n(out_len, 8)?` ran before any lane executed, so e.g. `for i in 0..1048576 collect (10 ÷ i)` or `for i in 0..1048576 collect xs[i]` (with `xs = []`) under `set_mem_budget(1 << 20)` returned `TooLarge` instead of `DivByZero`/`IndexOutOfBounds` as scalar `b2576ab` does. Updated `exec_bulk_eval` so when `check_alloc_n` fails with `TooLarge` on a potentially faulting plan (`plan_can_fault(plan)`), it probes up to `out_len.min(max_elems).min(131_072)` lanes with zero heap allocation so earlier arithmetic/shift/bounds faults win over `TooLarge`, while non-faulting huge ranges still fail in O(1) with `TooLarge`.
+- **Inclusive endpoint overflow**: Verified exact parity with scalar `For::emit` (`end.checked_add(1)`) across `5..=i64::MAX` (overflow), `i64::MAX..=i64::MAX` (overflow), `(i64::MAX-2)..=(i64::MAX-1)` (succeeds with 2 elements), and `i64::MAX..=(i64::MAX-1)` (succeeds with `[]` without evaluating body).
+
+### 4. Focused Backend Parity & Verification Results
+
+All builds and tests ran with existing `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`, normal DSA `tools/build-lock --cpus 2 --mem 4G`, `DSA_LOCK_DISKPRUNE=/usr/bin/false`, `--offline --locked -j2`, zero pruning, and zero broad builds:
+
+| Target | Result | Key Coverage |
+| --- | --- | --- |
+| `lina-compile --lib` | **93/93 passed** | Includes 3 unit tests for `expand_bulk_eval_body` (inclusive `end + 1`, branches, `Phi` rewiring, `Gather`/multi-array guard) |
+| `lina-vm --lib` | **4/4 passed** | VM core unit suite |
+| `lina-library --test it bulk_lift` | **18/18 passed** | Includes `for_collect_inclusive_endpoint_overflow_and_boundary_controls` and `for_collect_first_fault_precedes_allocation_budget_error` |
+| `lina-bcgen-test --test parity` | **18/18 passed** | Includes `bulk_collect_parity` (proves `Op::BulkEval` executed in bcgen bodies, typed-array `Len` parity, inclusive upper bounds, stencil, fallback) |
+| `lina-jit --lib` | **12/12 passed** | Includes `for_collect_bulk_eval_jit_parity_and_fault_controls` (Cranelift JIT vs VM parity for normal `for..collect`, inclusive overflow, and first-fault vs allocation order under 1 MB budget) |
+| `lina-wasmgen --lib` + standalone `emit_waffle_ir` probe | **built & verified** | 10 `for..collect` functions (`bulk_eval_in_ir=10`, `emitted_bodies=13`, `wasm_bytes=15471`, `user_skips=0`, `wasmparser::validate` OK) + negative control (`Gather` -> `neg_ctrl_bulk_eval_skips=1`). Regression test also added to `crates/wasmgen/tests/emit_waffle.rs`. |
+| Unchanged witness op-savings check (`child` vs `01c075d` vs `b2576ab`) | **exact match with `01c075d`** | `bulk_lift_bench.lina`: `6263 → 1256 → 1256`; `spectral-tv`: `76769 → 54173 → 54173`; `tree-kit`: `680 → 636 → 636`; `cpm-kit`: `31020 → 29484 → 29484`; `wave-kit`: `6109645 → 6086311 → 6086311` |
+
+### 5. Documented Unexercised Backend Coverage
+
+- **`cargo test -p lina-wasmgen --test emit_waffle` and `wasmtime` execution of emitted Wasm**: Not executed here because `crates/wasmgen/Cargo.toml` lists `lina` (with default features: `polars`, `burn`, `darkly`, `xlsx`, `parquet`, `http`, `sqlite`, `archive`) and `wasmtime` in `[dev-dependencies]`, which would trigger a broad workspace build. `lina-wasmgen --lib` compilation, `emit_waffle_ir` zero-skip emission, and `wasmparser::validate` bytecode validation were executed directly against the compiled rlibs; runtime execution of the expanded Wasm loops under `wasmtime` remains for centralized/full-feature CI.
+- **`cargo test -p lina-jit-test --test it`**: Not executed for the same `[dev-dependencies]` (`lina` default features) reason; Cranelift JIT compilation and runtime parity against the VM were executed directly via `cargo test -p lina-jit --lib`.
+- **`lina-plgen` (pliron/MLIR) and `wasm32` target builds**: Not built or exercised in this focused run.
+- **DSA host callers (`host/eval/src/wgame.rs`, `host/eval/src/jit.rs`)**: Not rebuilt (DSA worktree kept completely untouched); both invoke `lina_wasmgen::wfull::emit_waffle_ir` directly and inherit the expansion automatically when Lina is pinned.

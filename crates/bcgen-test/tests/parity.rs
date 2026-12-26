@@ -72,6 +72,27 @@ fn basic_parity() {
     assert_eq!(run(source, None), run(source, Some(bodies)));
 }
 
+#[test]
+fn bulk_collect_parity() {
+    let source = include_str!("../fixtures/bulk_collect.lina");
+    let plain = run(source, None);
+    assert!(plain.2.is_none(), "plain bulk_collect errored: {:?}", plain.2);
+    assert!(
+        matches!(plain.0, Some(Captured::Int(1322))),
+        "unexpected TEST_VALUE: {:?}",
+        plain.0
+    );
+
+    vm::bc::record_delegated();
+    let bc = run(source, Some(generated!(bulk_collect)));
+    let handed = vm::bc::take_delegated();
+    assert_eq!(plain, bc, "bcgen bulk_collect diverged from interpreter");
+    assert!(
+        handed.get("BulkEval").copied().unwrap_or(0) >= 5,
+        "expected BulkEval ops executed inside bcgen bodies, saw: {handed:?}"
+    );
+}
+
 /// Recursion past `INLINE_CALL_DEPTH` — the body fast-path hands off to
 /// `Flow::Call` at the cap; both lanes must still land the same answer.
 #[test]

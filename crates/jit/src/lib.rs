@@ -904,4 +904,86 @@ mod tests {
         assert_eq!(c1.code_size, c2.code_size);
         cache_clear();
     }
+
+    #[test]
+    fn for_collect_bulk_eval_jit_parity_and_fault_controls() {
+        let run_both = |src: &str, budget: Option<usize>| -> (Result<Option<vm::Captured>, String>, Result<Option<vm::Captured>, String>, usize) {
+            let (program, sources) =
+                vm::Vm::compile_parts(&[("main.lina", src)], |_| {}).expect("compile");
+            let bulk_plans = program.bulk_plans.len();
+            let jit = compile(&program).expect("jit compile");
+
+            let mut vm_plain = vm::Vm::new();
+            vm_plain.load_prebuilt(program.clone(), sources.clone(), |_| {});
+            if let Some(b) = budget {
+                vm_plain.set_mem_budget(b);
+            }
+            let plain = vm_plain
+                .run()
+                .map(|_| vm_plain.resolve_name("OUT"))
+                .map_err(|e| e.to_string());
+
+            let mut vm_jit = vm::Vm::new();
+            vm_jit.load_prebuilt(program, sources, |_| {});
+            vm_jit.install_bc(jit.bodies());
+            if let Some(b) = budget {
+                vm_jit.set_mem_budget(b);
+            }
+            let jitted = vm_jit
+                .run()
+                .map(|_| vm_jit.resolve_name("OUT"))
+                .map_err(|e| e.to_string());
+
+            (plain, jitted, bulk_plans)
+        };
+
+        // Normal pure numeric `for..collect` + inclusive upper boundaries + indexed stencil + fallback.
+        let ok_src = "\
+fn sum(xs: [int]) -> int { let s = 0; for x in xs { s = s + x; } s }
+let a = for i in 0..16 collect i * i;
+let b = for i in 9223372036854775805..=9223372036854775806 collect i - 9223372036854775805;
+let c = for i in 9223372036854775807..=9223372036854775806 collect 10 ÷ 0;
+let base = [1, 2, 3, 4];
+let d = for i in 0..4 collect if i == 0 { base[0] } else { base[i] + base[i - 1] };
+let e = for x in base collect x * 3;
+let f = for i in 0..8 if i mod 2 == 0 collect i;
+let OUT = sum(a) + sum(b) + sum(c) + sum(d) + sum(e) + sum(f);
+";
+        let (plain, jitted, bulk_ops) = run_both(ok_src, None);
+        assert!(bulk_ops >= 5, "expected BulkEval ops in program, got {bulk_ops}");
+        assert_eq!(plain, Ok(Some(vm::Captured::Int(1299))));
+        assert_eq!(plain, jitted, "JIT diverged from VM on for..collect");
+
+        // Inclusive endpoint overflow controls (with and without tight budget).
+        for src in [
+            "let OUT = for i in 5..=9223372036854775807 collect i;",
+            "let OUT = for i in 9223372036854775807..=9223372036854775807 collect i;",
+        ] {
+            let (plain, jitted, bulk_ops) = run_both(src, Some(1 << 20));
+            assert_eq!(bulk_ops, 1);
+            let pe = plain.as_ref().unwrap_err().to_lowercase();
+            assert!(pe.contains("overflow"), "expected overflow for `{src}`, got {pe}");
+            assert_eq!(plain, jitted, "JIT diverged from VM on `{src}`");
+        }
+
+        // First-fault vs allocation order controls under 1 MB budget.
+        for (src, needle) in [
+            ("let OUT = for i in 0..1048576 collect (10 ÷ i);", "zero"),
+            ("let OUT = for i in 0..1048576 collect (10 ÷ (i - 5));", "zero"),
+            (
+                "let xs = [1, 2, 3]; let OUT = for i in 0..1048576 collect xs[i];",
+                "bounds",
+            ),
+            ("let OUT = for i in 0..1048576 collect i;", "memory"),
+        ] {
+            let (plain, jitted, bulk_ops) = run_both(src, Some(1 << 20));
+            assert_eq!(bulk_ops, 1);
+            let pe = plain.as_ref().unwrap_err().to_lowercase();
+            assert!(
+                pe.contains(needle) || (needle == "memory" && (pe.contains("mb") || pe.contains("bigger than"))),
+                "expected `{needle}` for `{src}`, got {pe}"
+            );
+            assert_eq!(plain, jitted, "JIT diverged from VM on `{src}`");
+        }
+    }
 }

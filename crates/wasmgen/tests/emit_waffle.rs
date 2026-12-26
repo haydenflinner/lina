@@ -58,6 +58,61 @@ fn emits_valid_wasm() {
     wasmparser::validate(&w.bytes).expect("invalid wasm");
 }
 
+#[test]
+fn for_collect_numeric_emits_valid_wasm_without_bulk_eval_skip() {
+    const BULK_SRC: &str = r#"
+fn squares(n: int) -> [int] {
+    for i in 0..n collect i * i
+}
+fn inclusive(a: int, b: int) -> [int] {
+    for i in a..=b collect i * 2 + 1
+}
+fn copy_ints(xs: [int]) -> [int] {
+    for x in xs collect x + 1
+}
+fn stencil(xs: [int]) -> [int] {
+    let n = xs.len();
+    for i in 0..n collect {
+        let prev = if i == 0 { xs[0] } else { xs[i - 1] };
+        let next = if i + 1 == n { xs[n - 1] } else { xs[i + 1] };
+        prev + xs[i] * 2 + next
+    }
+}
+fn zeros(n: int) -> [float] {
+    for _ in 0..n collect 0.0
+}
+fn trig(n: int) -> [float] {
+    for i in 0..n collect (i.to_float() * 0.5).sin() + (i.to_float() * 0.5).cos()
+}
+let out = squares(8).len() + inclusive(1, 5).len() + copy_ints([1, 2, 3]).len()
+    + stencil([1, 2, 3, 4]).len() + zeros(4).len() + trig(4).len();
+"#;
+    let (program, ir, _s) =
+        Vm::compile_parts_ir(&[("<t>", BULK_SRC)], |api| lina::library::std(api)).expect("compile");
+    let bulk_count: usize = ir
+        .bodies
+        .iter()
+        .flat_map(|(_, b)| b.instructions.iter())
+        .filter(|(_, inst)| matches!(inst, compile::Inst::BulkEval { .. }))
+        .count();
+    assert!(
+        bulk_count >= 6,
+        "expected for..collect bodies to keep Inst::BulkEval in IR for VM, got {bulk_count}"
+    );
+    let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0)
+        .expect("emit_waffle_ir");
+    let skips = own_skips(
+        &program,
+        &w,
+        &["squares", "inclusive", "copy_ints", "stencil", "zeros", "trig"],
+    );
+    assert!(
+        skips.is_empty(),
+        "for..collect numeric bodies must not regress with bulk_eval skip: {skips:?}"
+    );
+    wasmparser::validate(&w.bytes).expect("invalid wasm");
+}
+
 /// The skips among the bodies the test source defines: the functions in
 /// `names` and the entry body. A body that calls a skipped body skips too,
 /// so this also catches a prelude body the source needs. The std

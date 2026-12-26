@@ -1,0 +1,58 @@
+// Focused bcgen parity fixture for pure numeric `for..collect` BulkEval lowering,
+// inclusive upper-boundary ranges, indexed stencils, and scalar fallback.
+
+fn squares(n: int) -> [int] {
+    for i in 0..n collect i * i
+}
+
+fn inc_range(a: int, b: int) -> [int] {
+    for i in a..=b collect i - a
+}
+
+fn stencil(xs: [int], n: int) -> [int] {
+    for i in 0..n collect {
+        let prev = if i == 0 { xs[0] } else { xs[i - 1] };
+        let next = if i + 1 == n { xs[n - 1] } else { xs[i + 1] };
+        prev + xs[i] * 2 + next
+    }
+}
+
+fn copy_floats(xs: [float]) -> [float] {
+    for x in xs collect x * 1.5 + 0.25
+}
+
+fn evens(n: int) -> [int] {
+    for i in 0..n if i mod 2 == 0 collect i
+}
+
+fn sum_ints(xs: [int]) -> int {
+    let s = 0;
+    for x in xs {
+        s = s + x;
+    }
+    s
+}
+
+fn len_ints(xs: [int]) -> int {
+    let k = 0;
+    for _ in xs {
+        k = k + 1;
+    }
+    k
+}
+
+let sq = squares(16);
+let inc = inc_range(9223372036854775805, 9223372036854775806);
+let empty_inc = inc_range(9223372036854775807, 9223372036854775806);
+let st = stencil([1, 2, 3, 4, 5], 5);
+let fl = copy_floats([1.0, 2.0, 3.0]);
+let ev = evens(10);
+
+keep(sq);
+keep(inc);
+keep(empty_inc);
+keep(st);
+keep(fl);
+keep(ev);
+
+let TEST_VALUE = sum_ints(sq) + sum_ints(st) + sum_ints(ev) + len_ints(inc) + len_ints(empty_inc);

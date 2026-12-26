@@ -731,3 +731,120 @@ fn for_collect_unsupported_shapes_fall_back_cleanly_without_bulk_eval() {
         "[0, 1, 2, 3, 4]"
     );
 }
+
+#[test]
+fn for_collect_inclusive_endpoint_overflow_and_boundary_controls() {
+    // Upper-boundary inclusive ranges that do NOT overflow `end + 1`:
+    let ok_src = "\
+let near_max_inc = for i in 9223372036854775805..=9223372036854775806 collect i;
+let empty_max_inc = for i in 9223372036854775807..=9223372036854775806 collect (10 ÷ 0);
+let single_near_max = for i in 9223372036854775806..=9223372036854775806 collect i - 9223372036854775800;
+";
+    assert_eq!(count_bulk_eval(ok_src), 3);
+    let (mut vm, _) = run_with_ops(ok_src);
+    assert_eq!(
+        vm.resolve_name("near_max_inc").unwrap().to_string(),
+        "[9223372036854775805, 9223372036854775806]"
+    );
+    assert_eq!(
+        vm.resolve_name("empty_max_inc").unwrap().to_string(),
+        "[]"
+    );
+    assert_eq!(
+        vm.resolve_name("single_near_max").unwrap().to_string(),
+        "[6]"
+    );
+
+    // Inclusive ranges with `end == i64::MAX` must raise integer overflow immediately
+    // on `end + 1` (matching scalar `For::emit`), even when combined with a tight memory
+    // budget or a faulting body expression.
+    for (src, budget) in [
+        (
+            "let v = for i in 5..=9223372036854775807 collect i;",
+            Some(1 << 20),
+        ),
+        (
+            "let v = for i in 9223372036854775807..=9223372036854775807 collect i;",
+            Some(1 << 20),
+        ),
+        (
+            "let v = for i in 9223372036854775806..=9223372036854775807 collect (10 ÷ 0);",
+            None,
+        ),
+    ] {
+        assert_eq!(count_bulk_eval(src), 1, "expected BulkEval for `{src}`");
+        let mut vm = Vm::compile(src, |api| library::std(api)).expect("compile failed");
+        if let Some(b) = budget {
+            vm.set_mem_budget(b);
+        }
+        let err = vm.run().unwrap_err().to_string().to_lowercase();
+        assert!(
+            err.contains("overflow"),
+            "expected inclusive endpoint overflow for `{src}`, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn for_collect_first_fault_precedes_allocation_budget_error() {
+    // Under a 1 MB memory budget, a 1,048,576-element output array exceeds the budget
+    // (8 MB > 1 MB). Scalar execution pushes elements one by one, so an arithmetic or
+    // bounds fault in an early lane MUST surface instead of `TooLarge`.
+    let fault_first_cases = [
+        (
+            "let v = for i in 0..1048576 collect (10 ÷ i);",
+            "zero",
+        ),
+        (
+            "let v = for i in 0..1048576 collect (10 ÷ (i - 5));",
+            "zero",
+        ),
+        (
+            "let v = for i in 0..1048576 collect (10 mod i);",
+            "zero",
+        ),
+        (
+            "let xs = [1, 2, 3]; let v = for i in 0..1048576 collect xs[i];",
+            "bounds",
+        ),
+        (
+            "let v = for i in 0..1048576 collect (9223372036854775807 + 1);",
+            "overflow",
+        ),
+        (
+            "let v = for i in 0..1048576 collect (1 << 64);",
+            "shift",
+        ),
+        (
+            "let v = for i in 1048576 collect (10 ÷ i);",
+            "zero",
+        ),
+    ];
+    for (src, needle) in fault_first_cases {
+        assert_eq!(count_bulk_eval(src), 1, "expected BulkEval for `{src}`");
+        let mut vm = Vm::compile(src, |api| library::std(api)).expect("compile failed");
+        vm.set_mem_budget(1 << 20);
+        let err = vm.run().unwrap_err().to_string().to_lowercase();
+        assert!(
+            err.contains(needle),
+            "expected early lane fault `{needle}` before TooLarge for `{src}`, got: {err}"
+        );
+    }
+
+    // Conversely, non-faulting huge ranges (or faults only after the budget threshold)
+    // must still fail cleanly with the memory budget error in bounded time.
+    for budget_src in [
+        "let v = for i in 0..1048576 collect i;",
+        "let v = for i in 0..1048576 collect i * 2;",
+        "let v = for i in 0..1048576 collect (if i == 500000 { 10 ÷ 0 } else { i });",
+    ] {
+        assert_eq!(count_bulk_eval(budget_src), 1);
+        let mut vm = Vm::compile(budget_src, |api| library::std(api)).expect("compile failed");
+        vm.set_mem_budget(1 << 20);
+        let err = vm.run().unwrap_err().to_string();
+        assert!(
+            err.contains("MB") || err.contains("memory") || err.contains("bigger than"),
+            "expected memory budget error for `{budget_src}`, got: {err}"
+        );
+    }
+}

@@ -18,7 +18,7 @@
 //! overloaded operators, or unsupported operations/types returns `None` and falls back to
 //! the ordinary scalar lowering with zero IR emitted.
 
-use super::{InstId, Ir, Lower};
+use super::{BinOp, Block, BlockId, Body, Constant, Inst, InstId, Ir, Local, Lower, OperandKind, UnaryOp};
 use parse::{
     Access, AccessKind, Call, Closure, EqualityOp, EvaluationOp, Expr, ExprKind, For, ItemKind,
     Literal, LogicalOp, NodeId, Range, Stmt, StmtKind, UnaryOp as ParseUnaryOp,
@@ -181,9 +181,9 @@ pub enum BulkStep {
     IntDivFloat { dst: u16, lhs: u16, rhs: u16 },
     IntCmp { dst: u16, op: BulkCmp, lhs: u16, rhs: u16 },
     IntUnary { dst: u16, op: BulkIntUnary, src: u16 },
-    FloatBin { dst: u16, op: BulkFloatBin, lhs: u16, rhs: u16 },
+    FloatBin { dst: u16, op: BulkFloatBin, lhs: u16, rhs: u16, native: Option<api::NativeId> },
     FloatCmp { dst: u16, op: BulkCmp, lhs: u16, rhs: u16 },
-    FloatUnary { dst: u16, op: BulkFloatUnary, src: u16 },
+    FloatUnary { dst: u16, op: BulkFloatUnary, src: u16, native: Option<api::NativeId> },
     BoolBin { dst: u16, op: BulkBoolBin, lhs: u16, rhs: u16 },
     BoolNot { dst: u16, src: u16 },
     IntToFloat { dst: u16, src: u16 },
@@ -730,6 +730,7 @@ impl<'a> BulkBuilder<'a> {
                             dst,
                             op: BulkFloatUnary::Neg,
                             src,
+                            native: None,
                         })?;
                         Some((dst, BulkType::Float))
                     }
@@ -800,6 +801,7 @@ impl<'a> BulkBuilder<'a> {
                             op,
                             lhs: fl,
                             rhs: fr,
+                            native: None,
                         })?;
                         Some((dst, BulkType::Float))
                     }
@@ -1074,6 +1076,7 @@ impl<'a> BulkBuilder<'a> {
                             dst,
                             op: BulkFloatUnary::Sqrt,
                             src: recv,
+                            native: Some(nid),
                         })?;
                         Some((dst, BulkType::Float))
                     }
@@ -1097,6 +1100,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Abs,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1106,6 +1110,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Floor,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1115,6 +1120,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Ceil,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1124,6 +1130,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Round,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1133,6 +1140,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Sin,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1142,6 +1150,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Cos,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1151,6 +1160,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Tan,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1160,6 +1170,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Exp,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1169,6 +1180,7 @@ impl<'a> BulkBuilder<'a> {
                         dst,
                         op: BulkFloatUnary::Ln,
                         src: recv,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1181,6 +1193,7 @@ impl<'a> BulkBuilder<'a> {
                         op: BulkFloatBin::Pow,
                         lhs: recv,
                         rhs: fa,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1198,6 +1211,7 @@ impl<'a> BulkBuilder<'a> {
                         op,
                         lhs: recv,
                         rhs: fa,
+                        native: Some(nid),
                     })?;
                     return Some((dst, BulkType::Float));
                 }
@@ -1931,4 +1945,1106 @@ pub(crate) fn try_lower_bulk_for_collect(
         b.finish(res_reg, out_ty, None)
     };
     emit_plan(ir, built.0, built.1)
+}
+
+fn bulk_type_kind(ty: BulkType) -> OperandKind {
+    match ty {
+        BulkType::Int => OperandKind::Int,
+        BulkType::Float => OperandKind::Float,
+        BulkType::Bool => OperandKind::Bool,
+    }
+}
+
+fn bulk_cmp_binop(op: BulkCmp) -> BinOp {
+    match op {
+        BulkCmp::Eq => BinOp::Identity,
+        BulkCmp::Ne => BinOp::NotEqual,
+        BulkCmp::Lt => BinOp::LessThan,
+        BulkCmp::Le => BinOp::LessEqual,
+        BulkCmp::Gt => BinOp::GreaterThan,
+        BulkCmp::Ge => BinOp::GreaterEqual,
+    }
+}
+
+/// Whether `plan` is a single-driver bulk plan (such as a `for ... collect` comprehension or
+/// unary `.map`) whose lane steps can be expanded back to ordinary scalar `Body` IR for
+/// backends (such as `wasmgen`) that do not execute `Inst::BulkEval` natively.
+fn plan_expandable_to_scalar(plan: &BulkPlan) -> bool {
+    if !plan.output.is_numeric() || plan.inputs.is_empty() {
+        return false;
+    }
+    let driver_ok = matches!(
+        plan.inputs[0],
+        BulkInputKind::Range { .. }
+            | BulkInputKind::Count
+            | BulkInputKind::Array(_)
+            | BulkInputKind::SeqLen
+    );
+    if !driver_ok {
+        return false;
+    }
+    if !plan.inputs[1..].iter().all(|k| {
+        matches!(
+            k,
+            BulkInputKind::Scalar(_) | BulkInputKind::IndexedArray(_) | BulkInputKind::RefLen
+        )
+    }) {
+        return false;
+    }
+    for step in &plan.steps {
+        match step {
+            BulkStep::FloatUnary {
+                op:
+                    BulkFloatUnary::Floor
+                    | BulkFloatUnary::Ceil
+                    | BulkFloatUnary::Round
+                    | BulkFloatUnary::Sin
+                    | BulkFloatUnary::Cos
+                    | BulkFloatUnary::Tan
+                    | BulkFloatUnary::Exp
+                    | BulkFloatUnary::Ln,
+                native: None,
+                ..
+            } => return false,
+            BulkStep::FloatBin {
+                op: BulkFloatBin::Min | BulkFloatBin::Max | BulkFloatBin::Pow,
+                native: None,
+                ..
+            } => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Expand all single-driver `Inst::BulkEval` instructions in `body` back into ordinary
+/// scalar `NewArray` + `ForNext` + `Push` IR blocks so backends without native `BulkEval`
+/// (notably `wasmgen::wfull::emit_waffle_ir`) preserve full emission parity without
+/// altering VM bytecode lowering.
+///
+/// Returns `None` when `body` contains no expandable `Inst::BulkEval` instructions.
+pub fn expand_bulk_eval_body(body: &Body, bulk_plans: &[BulkPlan]) -> Option<Body> {
+    let has_expandable = body.blocks.values().any(|blk| {
+        blk.stream.iter().any(|&iid| {
+            matches!(
+                &body.instructions[iid],
+                Inst::BulkEval { plan, .. }
+                    if bulk_plans
+                        .get(*plan as usize)
+                        .is_some_and(plan_expandable_to_scalar)
+            )
+        })
+    });
+    if !has_expandable {
+        return None;
+    }
+
+    let mut out = body.clone();
+    loop {
+        let mut found: Option<(BlockId, usize, InstId, u32, Vec<InstId>)> = None;
+        'scan: for (bid, blk) in out.blocks.iter() {
+            for (pos, &iid) in blk.stream.iter().enumerate() {
+                if let Inst::BulkEval { plan, args } = &out.instructions[iid]
+                    && bulk_plans
+                        .get(*plan as usize)
+                        .is_some_and(plan_expandable_to_scalar)
+                {
+                    found = Some((bid, pos, iid, *plan, args.clone()));
+                    break 'scan;
+                }
+            }
+        }
+        let Some((bid, pos, bulk_iid, plan_idx, args)) = found else {
+            break;
+        };
+        let plan = &bulk_plans[plan_idx as usize];
+        expand_one_bulk_eval(&mut out, bid, pos, bulk_iid, plan, &args);
+    }
+    Some(out)
+}
+
+fn push_ir_inst(
+    body: &mut Body,
+    blk: BlockId,
+    inst: Inst,
+    loc: shared::Location,
+    kind: Option<OperandKind>,
+) -> InstId {
+    let iid = body.instructions.push(inst);
+    body.locs.push(loc);
+    if let Some(k) = kind {
+        body.kinds.insert(iid, k);
+    }
+    body.blocks[blk].stream.push(iid);
+    iid
+}
+
+fn expand_one_bulk_eval(
+    body: &mut Body,
+    bid: BlockId,
+    pos: usize,
+    bulk_iid: InstId,
+    plan: &BulkPlan,
+    args: &[InstId],
+) {
+    let loc = body.locs[bulk_iid];
+    // Split `bid` right after `bulk_iid`: `bid` becomes setup + NewArray, `cont_blk` keeps
+    // everything after `bulk_iid` (including the original terminator).
+    let tail: Vec<InstId> = body.blocks[bid].stream.split_off(pos + 1);
+    let cont_blk = body.blocks.push(Block { stream: tail });
+
+    // Any Phi in any block that listed `bid` as a predecessor now receives control from `cont_blk`.
+    for (_, inst) in body.instructions.iter_mut() {
+        if let Inst::Phi(entries) = inst {
+            for (pred, _) in entries.iter_mut() {
+                if *pred == bid {
+                    *pred = cont_blk;
+                }
+            }
+        }
+    }
+
+    // Rewrite `bulk_iid` in place to `Inst::NewArray` so all downstream users keep `bulk_iid`.
+    body.instructions[bulk_iid] = Inst::NewArray;
+    body.kinds.insert(bulk_iid, OperandKind::Generic);
+
+    // Map each logical input index to its starting offset in `args`.
+    let mut arg_offsets = Vec::with_capacity(plan.inputs.len());
+    let mut cursor = 0usize;
+    for kind in &plan.inputs {
+        arg_offsets.push(cursor);
+        cursor += match kind {
+            BulkInputKind::Gather(_) | BulkInputKind::Range { .. } => 2,
+            _ => 1,
+        };
+    }
+
+    // Allocate synthetic locals for the loop index and each virtual lane register.
+    let idx_local: Local = body.locals.push(DecId::DANGLING);
+    let reg_locals: Vec<Local> = (0..plan.num_regs as usize)
+        .map(|_| body.locals.push(DecId::DANGLING))
+        .collect();
+
+    // Derive each virtual register's static OperandKind so `GetLocal` carries exact types.
+    let mut reg_kinds = vec![OperandKind::Int; plan.num_regs as usize];
+    for step in &plan.steps {
+        match *step {
+            BulkStep::LoadInput { dst, input } => {
+                let k = match plan.inputs[input as usize] {
+                    BulkInputKind::Scalar(t) | BulkInputKind::Array(t) => bulk_type_kind(t),
+                    BulkInputKind::Range { .. } | BulkInputKind::Count => OperandKind::Int,
+                    _ => OperandKind::Generic,
+                };
+                reg_kinds[dst as usize] = k;
+            }
+            BulkStep::IndexArray { dst, input, .. } => {
+                let k = match plan.inputs[input as usize] {
+                    BulkInputKind::IndexedArray(t) | BulkInputKind::Array(t) => bulk_type_kind(t),
+                    _ => OperandKind::Generic,
+                };
+                reg_kinds[dst as usize] = k;
+            }
+            BulkStep::ArrayLen { dst, .. }
+            | BulkStep::ConstInt { dst, .. }
+            | BulkStep::IntBin { dst, .. }
+            | BulkStep::IntUnary { dst, .. }
+            | BulkStep::FloatToInt { dst, .. } => reg_kinds[dst as usize] = OperandKind::Int,
+            BulkStep::ConstFloat { dst, .. }
+            | BulkStep::IntDivFloat { dst, .. }
+            | BulkStep::FloatBin { dst, .. }
+            | BulkStep::FloatUnary { dst, .. }
+            | BulkStep::IntToFloat { dst, .. } => reg_kinds[dst as usize] = OperandKind::Float,
+            BulkStep::ConstBool { dst, .. }
+            | BulkStep::IntCmp { dst, .. }
+            | BulkStep::FloatCmp { dst, .. }
+            | BulkStep::BoolBin { dst, .. }
+            | BulkStep::BoolNot { dst, .. } => reg_kinds[dst as usize] = OperandKind::Bool,
+            BulkStep::Move { dst, src } => reg_kinds[dst as usize] = reg_kinds[src as usize],
+            BulkStep::JumpIfFalse { .. } | BulkStep::Jump { .. } => {}
+        }
+    }
+
+    // Emit loop entry setup in `bid` matching `For::emit` semantics (including checked `end + 1`
+    // overflow for inclusive `..=` ranges).
+    let (start_iid, bound_iid) = match plan.inputs[0] {
+        BulkInputKind::Range { inclusive: false } => (args[0], args[1]),
+        BulkInputKind::Range { inclusive: true } => {
+            let one = push_ir_inst(
+                body,
+                bid,
+                Inst::Constant(Constant::Int(1)),
+                loc,
+                Some(OperandKind::Int),
+            );
+            let bound = push_ir_inst(
+                body,
+                bid,
+                Inst::BinOp {
+                    left: args[1],
+                    op: BinOp::Add,
+                    right: one,
+                    kind: OperandKind::Int,
+                },
+                loc,
+                Some(OperandKind::Int),
+            );
+            (args[0], bound)
+        }
+        BulkInputKind::Count => {
+            let zero = push_ir_inst(
+                body,
+                bid,
+                Inst::Constant(Constant::Int(0)),
+                loc,
+                Some(OperandKind::Int),
+            );
+            (zero, args[0])
+        }
+        BulkInputKind::Array(_) | BulkInputKind::SeqLen => {
+            let zero = push_ir_inst(
+                body,
+                bid,
+                Inst::Constant(Constant::Int(0)),
+                loc,
+                Some(OperandKind::Int),
+            );
+            let len = push_ir_inst(body, bid, Inst::Len(args[0]), loc, Some(OperandKind::Int));
+            (zero, len)
+        }
+        _ => unreachable!("plan_expandable_to_scalar gated driver"),
+    };
+
+    push_ir_inst(body, bid, Inst::SetLocal(idx_local, start_iid), loc, None);
+    let entered = push_ir_inst(
+        body,
+        bid,
+        Inst::BinOp {
+            left: start_iid,
+            op: BinOp::LessThan,
+            right: bound_iid,
+            kind: OperandKind::Int,
+        },
+        loc,
+        Some(OperandKind::Bool),
+    );
+
+    // Pre-create blocks for pc = 0 (loop header), every branch target / post-branch pc, and
+    // pc = steps.len() (push + ForNext latch).
+    let nsteps = plan.steps.len();
+    let mut need_block = vec![false; nsteps + 1];
+    need_block[0] = true;
+    need_block[nsteps] = true;
+    for (pc, step) in plan.steps.iter().enumerate() {
+        match *step {
+            BulkStep::JumpIfFalse { target, .. } => {
+                need_block[target as usize] = true;
+                if pc + 1 <= nsteps {
+                    need_block[pc + 1] = true;
+                }
+            }
+            BulkStep::Jump { target } => {
+                need_block[target as usize] = true;
+                if pc + 1 <= nsteps {
+                    need_block[pc + 1] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut pc_blocks: Vec<Option<BlockId>> = vec![None; nsteps + 1];
+    for pc in 0..=nsteps {
+        if need_block[pc] {
+            pc_blocks[pc] = Some(body.blocks.push(Block { stream: Vec::new() }));
+        }
+    }
+    let header_blk = pc_blocks[0].unwrap();
+    let latch_blk = pc_blocks[nsteps].unwrap();
+
+    push_ir_inst(
+        body,
+        bid,
+        Inst::JumpIfFalse {
+            condition: entered,
+            target: cont_blk,
+        },
+        loc,
+        None,
+    );
+    push_ir_inst(body, bid, Inst::Jump { target: header_blk }, loc, None);
+
+    // Emit each BulkStep into its block.
+    let mut cur_blk = header_blk;
+    let mut terminated = false;
+    for (pc, step) in plan.steps.iter().enumerate() {
+        if pc > 0
+            && let Some(next_blk) = pc_blocks[pc]
+        {
+            if !terminated {
+                push_ir_inst(body, cur_blk, Inst::Jump { target: next_blk }, loc, None);
+            }
+            cur_blk = next_blk;
+            terminated = false;
+        }
+        if terminated {
+            continue;
+        }
+        let get_reg = |body: &mut Body, blk: BlockId, r: u16| -> InstId {
+            push_ir_inst(
+                body,
+                blk,
+                Inst::GetLocal(reg_locals[r as usize]),
+                loc,
+                Some(reg_kinds[r as usize]),
+            )
+        };
+        let set_reg = |body: &mut Body, blk: BlockId, r: u16, val: InstId| {
+            push_ir_inst(
+                body,
+                blk,
+                Inst::SetLocal(reg_locals[r as usize], val),
+                loc,
+                None,
+            );
+        };
+        match *step {
+            BulkStep::LoadInput { dst, input } => {
+                let inp_idx = input as usize;
+                let val = match plan.inputs[inp_idx] {
+                    BulkInputKind::Range { .. } | BulkInputKind::Count => push_ir_inst(
+                        body,
+                        cur_blk,
+                        Inst::GetLocal(idx_local),
+                        loc,
+                        Some(OperandKind::Int),
+                    ),
+                    BulkInputKind::Array(elem_ty) => {
+                        let i = push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::GetLocal(idx_local),
+                            loc,
+                            Some(OperandKind::Int),
+                        );
+                        push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::GetIndex {
+                                set: args[arg_offsets[inp_idx]],
+                                index: i,
+                                kind: AccessKind::Direct,
+                            },
+                            loc,
+                            Some(bulk_type_kind(elem_ty)),
+                        )
+                    }
+                    BulkInputKind::Scalar(_) => args[arg_offsets[inp_idx]],
+                    _ => unreachable!(),
+                };
+                set_reg(body, cur_blk, dst, val);
+            }
+            BulkStep::IndexArray { dst, input, idx } => {
+                let inp_idx = input as usize;
+                let iv = get_reg(body, cur_blk, idx);
+                let elem_kind = reg_kinds[dst as usize];
+                let val = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::GetIndex {
+                        set: args[arg_offsets[inp_idx]],
+                        index: iv,
+                        kind: AccessKind::Direct,
+                    },
+                    loc,
+                    Some(elem_kind),
+                );
+                set_reg(body, cur_blk, dst, val);
+            }
+            BulkStep::ArrayLen { dst, input } => {
+                let val = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::Len(args[arg_offsets[input as usize]]),
+                    loc,
+                    Some(OperandKind::Int),
+                );
+                set_reg(body, cur_blk, dst, val);
+            }
+            BulkStep::ConstInt { dst, val } => {
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::Constant(Constant::Int(val)),
+                    loc,
+                    Some(OperandKind::Int),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::ConstFloat { dst, bits } => {
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::Constant(Constant::Float(f64::from_bits(bits))),
+                    loc,
+                    Some(OperandKind::Float),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::ConstBool { dst, val } => {
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::Constant(Constant::Bool(val)),
+                    loc,
+                    Some(OperandKind::Bool),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::IntBin { dst, op, lhs, rhs } => {
+                let l = get_reg(body, cur_blk, lhs);
+                let r = get_reg(body, cur_blk, rhs);
+                match op {
+                    BulkIntBin::Min | BulkIntBin::Max => {
+                        let cmp_op = if op == BulkIntBin::Min {
+                            BinOp::LessThan
+                        } else {
+                            BinOp::GreaterThan
+                        };
+                        let cond = push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::BinOp {
+                                left: l,
+                                op: cmp_op,
+                                right: r,
+                                kind: OperandKind::Int,
+                            },
+                            loc,
+                            Some(OperandKind::Bool),
+                        );
+                        let then_blk = body.blocks.push(Block { stream: Vec::new() });
+                        let else_blk = body.blocks.push(Block { stream: Vec::new() });
+                        let join_blk = body.blocks.push(Block { stream: Vec::new() });
+                        push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::JumpIfFalse {
+                                condition: cond,
+                                target: else_blk,
+                            },
+                            loc,
+                            None,
+                        );
+                        push_ir_inst(body, cur_blk, Inst::Jump { target: then_blk }, loc, None);
+                        set_reg(body, then_blk, dst, l);
+                        push_ir_inst(body, then_blk, Inst::Jump { target: join_blk }, loc, None);
+                        set_reg(body, else_blk, dst, r);
+                        push_ir_inst(body, else_blk, Inst::Jump { target: join_blk }, loc, None);
+                        cur_blk = join_blk;
+                    }
+                    BulkIntBin::Nand | BulkIntBin::Nor => {
+                        let inner_op = if op == BulkIntBin::Nand {
+                            BinOp::BitAnd
+                        } else {
+                            BinOp::BitOr
+                        };
+                        let t = push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::BinOp {
+                                left: l,
+                                op: inner_op,
+                                right: r,
+                                kind: OperandKind::Int,
+                            },
+                            loc,
+                            Some(OperandKind::Int),
+                        );
+                        let v = push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::UnaryOp {
+                                op: UnaryOp::BitwiseNot,
+                                right: t,
+                            },
+                            loc,
+                            Some(OperandKind::Int),
+                        );
+                        set_reg(body, cur_blk, dst, v);
+                    }
+                    _ => {
+                        let bin_op = match op {
+                            BulkIntBin::Add => BinOp::Add,
+                            BulkIntBin::Sub => BinOp::Sub,
+                            BulkIntBin::Mul => BinOp::Mult,
+                            BulkIntBin::IDiv => BinOp::IDiv,
+                            BulkIntBin::Mod => BinOp::Mod,
+                            BulkIntBin::BitAnd => BinOp::BitAnd,
+                            BulkIntBin::BitOr => BinOp::BitOr,
+                            BulkIntBin::BitXor => BinOp::BitXor,
+                            BulkIntBin::Shl => BinOp::BitShiftLeft,
+                            BulkIntBin::Shr => BinOp::BitShiftRight,
+                            BulkIntBin::Nand | BulkIntBin::Nor | BulkIntBin::Min | BulkIntBin::Max => {
+                                unreachable!()
+                            }
+                        };
+                        let v = push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::BinOp {
+                                left: l,
+                                op: bin_op,
+                                right: r,
+                                kind: OperandKind::Int,
+                            },
+                            loc,
+                            Some(OperandKind::Int),
+                        );
+                        set_reg(body, cur_blk, dst, v);
+                    }
+                }
+            }
+            BulkStep::IntDivFloat { dst, lhs, rhs } => {
+                let l = get_reg(body, cur_blk, lhs);
+                let r = get_reg(body, cur_blk, rhs);
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::BinOp {
+                        left: l,
+                        op: BinOp::Div,
+                        right: r,
+                        kind: OperandKind::Int,
+                    },
+                    loc,
+                    Some(OperandKind::Float),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::IntCmp { dst, op, lhs, rhs } => {
+                let l = get_reg(body, cur_blk, lhs);
+                let r = get_reg(body, cur_blk, rhs);
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::BinOp {
+                        left: l,
+                        op: bulk_cmp_binop(op),
+                        right: r,
+                        kind: OperandKind::Int,
+                    },
+                    loc,
+                    Some(OperandKind::Bool),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::IntUnary { dst, op, src } => {
+                let s = get_reg(body, cur_blk, src);
+                let uop = match op {
+                    BulkIntUnary::Neg => UnaryOp::Negative,
+                    BulkIntUnary::Pos => UnaryOp::Positive,
+                    BulkIntUnary::BitNot => UnaryOp::BitwiseNot,
+                };
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::UnaryOp { op: uop, right: s },
+                    loc,
+                    Some(OperandKind::Int),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::FloatBin {
+                dst,
+                op,
+                lhs,
+                rhs,
+                native,
+            } => {
+                let l = get_reg(body, cur_blk, lhs);
+                let r = get_reg(body, cur_blk, rhs);
+                let v = match op {
+                    BulkFloatBin::Min | BulkFloatBin::Max | BulkFloatBin::Pow => push_ir_inst(
+                        body,
+                        cur_blk,
+                        Inst::CallNative {
+                            id: native.expect("plan_expandable_to_scalar checked native"),
+                            args: vec![l, r],
+                        },
+                        loc,
+                        Some(OperandKind::Float),
+                    ),
+                    _ => {
+                        let bin_op = match op {
+                            BulkFloatBin::Add => BinOp::Add,
+                            BulkFloatBin::Sub => BinOp::Sub,
+                            BulkFloatBin::Mul => BinOp::Mult,
+                            BulkFloatBin::Div => BinOp::Div,
+                            BulkFloatBin::IDiv => BinOp::IDiv,
+                            BulkFloatBin::Mod => BinOp::Mod,
+                            BulkFloatBin::Min | BulkFloatBin::Max | BulkFloatBin::Pow => {
+                                unreachable!()
+                            }
+                        };
+                        push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::BinOp {
+                                left: l,
+                                op: bin_op,
+                                right: r,
+                                kind: OperandKind::Float,
+                            },
+                            loc,
+                            Some(OperandKind::Float),
+                        )
+                    }
+                };
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::FloatCmp { dst, op, lhs, rhs } => {
+                let l = get_reg(body, cur_blk, lhs);
+                let r = get_reg(body, cur_blk, rhs);
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::BinOp {
+                        left: l,
+                        op: bulk_cmp_binop(op),
+                        right: r,
+                        kind: OperandKind::Float,
+                    },
+                    loc,
+                    Some(OperandKind::Bool),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::FloatUnary {
+                dst,
+                op,
+                src,
+                native,
+            } => {
+                let s = get_reg(body, cur_blk, src);
+                let v = match op {
+                    BulkFloatUnary::Neg => push_ir_inst(
+                        body,
+                        cur_blk,
+                        Inst::UnaryOp {
+                            op: UnaryOp::Negative,
+                            right: s,
+                        },
+                        loc,
+                        Some(OperandKind::Float),
+                    ),
+                    BulkFloatUnary::Abs => push_ir_inst(
+                        body,
+                        cur_blk,
+                        Inst::UnaryOp {
+                            op: UnaryOp::Positive,
+                            right: s,
+                        },
+                        loc,
+                        Some(OperandKind::Float),
+                    ),
+                    BulkFloatUnary::Sqrt => push_ir_inst(
+                        body,
+                        cur_blk,
+                        Inst::Sqrt(s),
+                        loc,
+                        Some(OperandKind::Float),
+                    ),
+                    BulkFloatUnary::Floor
+                    | BulkFloatUnary::Ceil
+                    | BulkFloatUnary::Round
+                    | BulkFloatUnary::Sin
+                    | BulkFloatUnary::Cos
+                    | BulkFloatUnary::Tan
+                    | BulkFloatUnary::Exp
+                    | BulkFloatUnary::Ln => push_ir_inst(
+                        body,
+                        cur_blk,
+                        Inst::CallNative {
+                            id: native.expect("plan_expandable_to_scalar checked native"),
+                            args: vec![s],
+                        },
+                        loc,
+                        Some(OperandKind::Float),
+                    ),
+                };
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::BoolBin { dst, op, lhs, rhs } => {
+                let l = get_reg(body, cur_blk, lhs);
+                let r = get_reg(body, cur_blk, rhs);
+                let v = match op {
+                    BulkBoolBin::Nand | BulkBoolBin::Nor => {
+                        let inner_op = if op == BulkBoolBin::Nand {
+                            BinOp::And
+                        } else {
+                            BinOp::Or
+                        };
+                        let t = push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::BinOp {
+                                left: l,
+                                op: inner_op,
+                                right: r,
+                                kind: OperandKind::Bool,
+                            },
+                            loc,
+                            Some(OperandKind::Bool),
+                        );
+                        push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::UnaryOp {
+                                op: UnaryOp::Not,
+                                right: t,
+                            },
+                            loc,
+                            Some(OperandKind::Bool),
+                        )
+                    }
+                    _ => {
+                        let bin_op = match op {
+                            BulkBoolBin::And => BinOp::And,
+                            BulkBoolBin::Or => BinOp::Or,
+                            BulkBoolBin::Xor => BinOp::Xor,
+                            BulkBoolBin::Eq => BinOp::Identity,
+                            BulkBoolBin::Ne => BinOp::NotEqual,
+                            BulkBoolBin::Nand | BulkBoolBin::Nor => unreachable!(),
+                        };
+                        push_ir_inst(
+                            body,
+                            cur_blk,
+                            Inst::BinOp {
+                                left: l,
+                                op: bin_op,
+                                right: r,
+                                kind: OperandKind::Bool,
+                            },
+                            loc,
+                            Some(OperandKind::Bool),
+                        )
+                    }
+                };
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::BoolNot { dst, src } => {
+                let s = get_reg(body, cur_blk, src);
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::UnaryOp {
+                        op: UnaryOp::Not,
+                        right: s,
+                    },
+                    loc,
+                    Some(OperandKind::Bool),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::IntToFloat { dst, src } => {
+                let s = get_reg(body, cur_blk, src);
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::ToFloat(s),
+                    loc,
+                    Some(OperandKind::Float),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::FloatToInt { dst, src } => {
+                let s = get_reg(body, cur_blk, src);
+                let v = push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::ToInt(s),
+                    loc,
+                    Some(OperandKind::Int),
+                );
+                set_reg(body, cur_blk, dst, v);
+            }
+            BulkStep::Move { dst, src } => {
+                let s = get_reg(body, cur_blk, src);
+                set_reg(body, cur_blk, dst, s);
+            }
+            BulkStep::JumpIfFalse { cond, target } => {
+                let c = get_reg(body, cur_blk, cond);
+                let false_blk = pc_blocks[target as usize].unwrap();
+                let next_blk = pc_blocks[pc + 1].unwrap();
+                push_ir_inst(
+                    body,
+                    cur_blk,
+                    Inst::JumpIfFalse {
+                        condition: c,
+                        target: false_blk,
+                    },
+                    loc,
+                    None,
+                );
+                push_ir_inst(body, cur_blk, Inst::Jump { target: next_blk }, loc, None);
+                terminated = true;
+            }
+            BulkStep::Jump { target } => {
+                let tgt = pc_blocks[target as usize].unwrap();
+                push_ir_inst(body, cur_blk, Inst::Jump { target: tgt }, loc, None);
+                terminated = true;
+            }
+        }
+    }
+
+    if !terminated {
+        push_ir_inst(body, cur_blk, Inst::Jump { target: latch_blk }, loc, None);
+    }
+
+    // Push result and advance loop index in `latch_blk`.
+    let res = push_ir_inst(
+        body,
+        latch_blk,
+        Inst::GetLocal(reg_locals[plan.result_reg as usize]),
+        loc,
+        Some(bulk_type_kind(plan.output)),
+    );
+    push_ir_inst(
+        body,
+        latch_blk,
+        Inst::Push {
+            array: bulk_iid,
+            value: res,
+        },
+        loc,
+        None,
+    );
+    let i = push_ir_inst(
+        body,
+        latch_blk,
+        Inst::GetLocal(idx_local),
+        loc,
+        Some(OperandKind::Int),
+    );
+    push_ir_inst(
+        body,
+        latch_blk,
+        Inst::ForNext {
+            idx: i,
+            bound: bound_iid,
+            target: header_blk,
+        },
+        loc,
+        None,
+    );
+    push_ir_inst(body, latch_blk, Inst::Jump { target: cont_blk }, loc, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::Location;
+
+    fn make_body_with_bulk(plan: BulkPlan, arg_consts: &[Constant]) -> (Body, Vec<BulkPlan>) {
+        let mut body = Body::new();
+        let entry = BlockId::ZERO;
+        let loc = Location::default();
+        let mut args = Vec::new();
+        for c in arg_consts {
+            let k = match c {
+                Constant::Int(_) => OperandKind::Int,
+                Constant::Float(_) => OperandKind::Float,
+                Constant::Bool(_) => OperandKind::Bool,
+                _ => OperandKind::Generic,
+            };
+            args.push(push_ir_inst(
+                &mut body,
+                entry,
+                Inst::Constant(c.clone()),
+                loc,
+                Some(k),
+            ));
+        }
+        let bulk = push_ir_inst(
+            &mut body,
+            entry,
+            Inst::BulkEval { plan: 0, args },
+            loc,
+            Some(OperandKind::Generic),
+        );
+        push_ir_inst(&mut body, entry, Inst::Return(bulk), loc, None);
+        (body, vec![plan])
+    }
+
+    #[test]
+    fn expand_bulk_eval_rewrites_range_inclusive_and_branches() {
+        // `for i in 0..=4 collect if i < 2 { i } else { i * 10 }`
+        let plan = BulkPlan {
+            inputs: vec![BulkInputKind::Range { inclusive: true }],
+            output: BulkType::Int,
+            reuse_input: None,
+            num_regs: 5,
+            result_reg: 4,
+            has_branch: true,
+            steps: vec![
+                BulkStep::LoadInput { dst: 0, input: 0 },
+                BulkStep::ConstInt { dst: 1, val: 2 },
+                BulkStep::IntCmp {
+                    dst: 2,
+                    op: BulkCmp::Lt,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                BulkStep::JumpIfFalse { cond: 2, target: 6 },
+                BulkStep::Move { dst: 4, src: 0 },
+                BulkStep::Jump { target: 8 },
+                BulkStep::ConstInt { dst: 3, val: 10 },
+                BulkStep::IntBin {
+                    dst: 4,
+                    op: BulkIntBin::Mul,
+                    lhs: 0,
+                    rhs: 3,
+                },
+            ],
+        };
+        let (body, plans) = make_body_with_bulk(plan, &[Constant::Int(0), Constant::Int(4)]);
+        let expanded = expand_bulk_eval_body(&body, &plans).expect("should expand");
+        assert!(
+            !expanded
+                .instructions
+                .iter()
+                .any(|(_, inst)| matches!(inst, Inst::BulkEval { .. })),
+            "expanded body must have zero BulkEval"
+        );
+        assert!(
+            expanded
+                .instructions
+                .iter()
+                .any(|(_, inst)| matches!(inst, Inst::NewArray))
+        );
+        assert!(
+            expanded
+                .instructions
+                .iter()
+                .any(|(_, inst)| matches!(inst, Inst::Push { .. }))
+        );
+        assert!(
+            expanded
+                .instructions
+                .iter()
+                .any(|(_, inst)| matches!(inst, Inst::ForNext { .. }))
+        );
+        // Inclusive range must emit checked `end + 1` addition in the entry block.
+        assert!(
+            expanded.blocks[BlockId::ZERO].stream.iter().any(|&iid| matches!(
+                expanded.instructions[iid],
+                Inst::BinOp {
+                    op: BinOp::Add,
+                    kind: OperandKind::Int,
+                    ..
+                }
+            )),
+            "inclusive range must emit checked end + 1"
+        );
+        assert_eq!(expanded.instructions.len(), expanded.locs.len());
+    }
+
+    #[test]
+    fn expand_bulk_eval_rewires_phi_predecessors_on_split() {
+        let mut body = Body::new();
+        let entry = BlockId::ZERO;
+        let join = body.blocks.push(Block { stream: Vec::new() });
+        let loc = Location::default();
+        let n = push_ir_inst(
+            &mut body,
+            entry,
+            Inst::Constant(Constant::Int(3)),
+            loc,
+            Some(OperandKind::Int),
+        );
+        let bulk = push_ir_inst(
+            &mut body,
+            entry,
+            Inst::BulkEval {
+                plan: 0,
+                args: vec![n],
+            },
+            loc,
+            Some(OperandKind::Generic),
+        );
+        push_ir_inst(&mut body, entry, Inst::Jump { target: join }, loc, None);
+        let phi = push_ir_inst(
+            &mut body,
+            join,
+            Inst::Phi(vec![(entry, bulk)]),
+            loc,
+            Some(OperandKind::Generic),
+        );
+        push_ir_inst(&mut body, join, Inst::Return(phi), loc, None);
+
+        let plan = BulkPlan {
+            inputs: vec![BulkInputKind::Count],
+            output: BulkType::Int,
+            reuse_input: None,
+            num_regs: 1,
+            result_reg: 0,
+            has_branch: false,
+            steps: vec![BulkStep::LoadInput { dst: 0, input: 0 }],
+        };
+        let expanded = expand_bulk_eval_body(&body, &[plan]).expect("should expand");
+        let Inst::Phi(entries) = &expanded.instructions[phi] else {
+            panic!("expected Phi");
+        };
+        assert_ne!(
+            entries[0].0, entry,
+            "Phi predecessor must be rewired from entry to continuation block"
+        );
+        assert!(
+            expanded.blocks[entries[0].0]
+                .stream
+                .iter()
+                .any(|&iid| matches!(expanded.instructions[iid], Inst::Jump { target } if target == join)),
+            "rewired predecessor must be the block jumping to join"
+        );
+    }
+
+    #[test]
+    fn expand_bulk_eval_leaves_gather_and_multi_array_unexpanded() {
+        let gather_plan = BulkPlan {
+            inputs: vec![BulkInputKind::Gather(BulkType::Int)],
+            output: BulkType::Int,
+            reuse_input: None,
+            num_regs: 1,
+            result_reg: 0,
+            has_branch: false,
+            steps: vec![BulkStep::LoadInput { dst: 0, input: 0 }],
+        };
+        let (body, plans) =
+            make_body_with_bulk(gather_plan, &[Constant::Null, Constant::Null]);
+        assert!(expand_bulk_eval_body(&body, &plans).is_none());
+
+        let broadcast_plan = BulkPlan {
+            inputs: vec![
+                BulkInputKind::Array(BulkType::Int),
+                BulkInputKind::Array(BulkType::Int),
+            ],
+            output: BulkType::Int,
+            reuse_input: None,
+            num_regs: 3,
+            result_reg: 2,
+            has_branch: false,
+            steps: vec![
+                BulkStep::LoadInput { dst: 0, input: 0 },
+                BulkStep::LoadInput { dst: 1, input: 1 },
+                BulkStep::IntBin {
+                    dst: 2,
+                    op: BulkIntBin::Add,
+                    lhs: 0,
+                    rhs: 1,
+                },
+            ],
+        };
+        let (body2, plans2) =
+            make_body_with_bulk(broadcast_plan, &[Constant::Null, Constant::Null]);
+        assert!(expand_bulk_eval_body(&body2, &plans2).is_none());
+    }
 }

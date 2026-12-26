@@ -1675,9 +1675,12 @@ fn emit_op(
             );
         }
         Op::Push { array, value } => {
-            wln!("let arr = rd(regs, {}).as_array().unwrap();", reg(*array));
+            wln!("let arr = rd(regs, {});", reg(*array));
             wln!("let value = rd(regs, {});", reg(*value));
-            wln!("arr.0.borrow_mut(&ctx).push(value);");
+            wln!(
+                "if ctx.is_frozen(arr) {{ *io.op_ip = {offset}; return Err(RtErr::const_write()); }}"
+            );
+            wln!("seq_push(ctx, arr, value);");
             wln!("code.ip = {next};");
         }
         Op::Insert { dict, key, value } => {
@@ -1760,6 +1763,7 @@ fn emit_op(
                 "        Val::RegionInstance(r) => match ctx.region_get_field(r, {slot}) {{ Ok(v) => v, Err(e) => {{ *io.op_ip = {offset}; return Err(e); }} }},"
             );
             wln!("        Val::Array(a) => a.0.borrow()[{slot}],");
+            wln!("        Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow().at({slot}),");
             wln!(
                 "        Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}"
             );
@@ -1792,6 +1796,9 @@ fn emit_op(
                 "    Val::RegionInstance(r) => if let Err(e) = ctx.region_set_field(r, {slot}, value) {{ *io.op_ip = {offset}; return Err(e); }},"
             );
             wln!("    Val::Array(a) => a.0.borrow_mut(&ctx)[{slot}] = value,");
+            wln!(
+                "    Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow_mut(&ctx).set(ctx, {slot}, value),"
+            );
             wln!("    Val::Null => {{ *io.op_ip = {offset}; return Err(RtErr::UnwrappedNull); }}");
             wln!(
                 "    other => {{ *io.op_ip = {offset}; return Err(RtErr::Custom(format!(\"no fields on {{:?}}\", other.capture()))); }}"
@@ -2091,6 +2098,7 @@ fn emit_op(
         Op::Len { dst, src } => {
             wln!("let len = match rd(regs, {}) {{", reg(*src));
             wln!("    Val::Array(a) => a.0.borrow().len(),");
+            wln!("    Val::IntArray(a) | Val::FloatArray(a) => a.0.borrow().len(),");
             wln!("    Val::Dict(d) => d.0.borrow().len(),");
             wln!("    Val::Str(s) => s.as_str().chars().count(),");
             wln!("    Val::Int(i) => i as usize,");

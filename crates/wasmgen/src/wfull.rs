@@ -218,7 +218,23 @@ pub fn emit_waffle_ir(
             }
         }
     }
-    let bodies: Vec<&IrBody> = ir.bodies.iter().map(|(_, b)| b).collect();
+    // Expand single-driver `Inst::BulkEval` (such as pure numeric `for ... collect`
+    // comprehensions and unary `.map`) back into ordinary scalar IR so wasm emission
+    // stays intact without weakening VM bytecode bulk lowering.
+    let expanded_bodies: Vec<Option<IrBody>> = if ir.bulk_plans.is_empty() {
+        (0..nbodies).map(|_| None).collect()
+    } else {
+        ir.bodies
+            .iter()
+            .map(|(_, b)| compile::expand_bulk_eval_body(b, &ir.bulk_plans))
+            .collect()
+    };
+    let bodies: Vec<&IrBody> = ir
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, (_, b))| expanded_bodies[i].as_ref().unwrap_or(b))
+        .collect();
     let ninsts: Vec<usize> = bodies
         .iter()
         .map(|b| {
@@ -728,6 +744,7 @@ pub fn emit_waffle_ir(
             &module,
             wsig[b].unwrap(),
             ir,
+            bodies[b],
             b,
             &anas[b].as_ref().unwrap(),
             &sigs,
@@ -3317,7 +3334,8 @@ struct Raised {
 fn wbody_full(
     module: &Module,
     sig: Signature,
-    ir: &Ir,
+    _ir: &Ir,
+    body: &IrBody,
     bid: usize,
     ana: &AnaI,
     sigs: &[Option<Sig>],
@@ -3340,7 +3358,6 @@ fn wbody_full(
     math: &crate::MathNatives,
     cov: Option<&CovCtx>,
 ) -> Result<FunctionBody, Bail> {
-    let body = &ir.bodies[compile::BodyId::from(bid as u32)];
     let no_locals = HashSet::new();
     let memory_locals = if bid == 0 { entry_locals } else { &no_locals };
     let flow = crate::wraise::raise_flow(body, raisy, &ana.lused, memory_locals)?;
