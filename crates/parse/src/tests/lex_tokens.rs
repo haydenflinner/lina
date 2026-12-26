@@ -13,8 +13,22 @@ tok_test!(int_trailing_underscore: "1_" => Int(1));
 tok_test!(int_doubled_underscore: "1__2" => Int(12));
 // a `_` where a number can't start is an identifier, same as Rust
 tok_test!(leading_underscore_is_ident: "_1" => Ident("_1"));
-// hex literals take no separators: the digits stop at `_`, which then leads an identifier
-tok_test!(hex_underscore_tail: "0xFF_FF" => Hex("FF"), Ident("_FF"));
+// r[verify lina.int.range]
+// hex literals accept `_` between hex digits, keeping the raw digit slice in the token
+tok_test!(hex_underscore_sep: "0xFF_FF" => Hex("FF_FF"));
+tok_test!(hex_i64_max_grouped: "0x7fff_ffff_ffff_ffff" => Hex("7fff_ffff_ffff_ffff"));
+tok_test!(hex_mixed_case_grouped: "0xAb_Cd_Ef 0x7fFf_FfFf_FfFf_FfFf 0xDE_ad_BE_ef" =>
+    Hex("Ab_Cd_Ef"), Hex("7fFf_FfFf_FfFf_FfFf"), Hex("DE_ad_BE_ef"));
+tok_test!(hex_bounds_and_leading_zeros: "0x0 0x0_0 0x0000_7fff_ffff_ffff_ffff 0x8000_0000_0000_0000 0xffff_ffff_ffff_ffff" =>
+    Hex("0"), Hex("0_0"), Hex("0000_7fff_ffff_ffff_ffff"), Hex("8000_0000_0000_0000"), Hex("ffff_ffff_ffff_ffff"));
+tok_test!(hex_boundaries_and_adjacent_ops: "0x1_e+2 0x1_e-1 0x0_0..0xf_f 0xff_ff.to_float 0xffz 0Xff" =>
+    Hex("1_e"), Plus, Int(2),
+    Hex("1_e"), Minus, Int(1),
+    Hex("0_0"), DoubleDot, Hex("f_f"),
+    Hex("ff_ff"), Dot, Ident("to_float"),
+    Hex("ff"), Ident("z"),
+    Int(0), Ident("Xff"));
+tok_test!(decimal_leading_zero_with_underscore: "0_1 0_000" => Int(1), Int(0));
 // float exponents: signed or not, separators allowed, and the number ends where the
 // exponent does -- `1.5e2+1` is three tokens, not one (chompy's own exponent scan used
 // to drop a char per digit and eat the tail)
@@ -357,4 +371,98 @@ fn wave1_zwj_and_vs16_tokens() {
     assert!(!crate::lex::is_glyph_spelling("fold"));
     assert!(!crate::lex::is_glyph_spelling(""));
     assert!(!crate::lex::is_glyph_spelling("a b"));
+}
+
+// r[verify lina.int.range]
+#[test]
+fn hex_separator_spans_and_malformed_inputs() {
+    use chompy::lex::Token;
+    use chompy::utils::Located;
+
+    // Valid token spans cover the full `0x...` literal, separators included.
+    let src = "let a = 0x7fff_ffff_ffff_ffff;\nlet b = 0xAb_Cd_Ef + 0x0_0;";
+    let mut lexer = crate::lex::Lexer::new(src, 0, "test".into());
+    let toks: Vec<_> = lexer.by_ref().collect();
+    assert!(lexer.take_errors().is_empty());
+    let hex_slices: Vec<_> = toks
+        .iter()
+        .filter(|t| matches!(t.kind(), Hex(_)))
+        .map(|t| (t.kind(), &src[t.span().start()..t.span().end()]))
+        .collect();
+    assert_eq!(
+        hex_slices,
+        vec![
+            (Hex("7fff_ffff_ffff_ffff"), "0x7fff_ffff_ffff_ffff"),
+            (Hex("Ab_Cd_Ef"), "0xAb_Cd_Ef"),
+            (Hex("0_0"), "0x0_0"),
+        ]
+    );
+
+    // Malformed hex literals: missing digits, leading/trailing/doubled underscores.
+    let bad_single = [
+        ("0x", "0x"),
+        ("0x_", "0x_"),
+        ("0x___", "0x___"),
+        ("0x_ff", "0x_ff"),
+        ("0xff_", "0xff_"),
+        ("0xff__ff", "0xff__ff"),
+        ("0x_f_f_", "0x_f_f_"),
+        ("0x1__2_3", "0x1__2_3"),
+        ("0x7fff_ffff_ffff_ffff_", "0x7fff_ffff_ffff_ffff_"),
+    ];
+    for (input, expected_span_text) in bad_single {
+        let mut lx = crate::lex::Lexer::new(input, 0, "test".into());
+        let toks: Vec<_> = lx.by_ref().collect();
+        let errs = lx.take_errors();
+        assert_eq!(toks.len(), 1, "expected 1 recovery token for {input:?}, got {toks:?}");
+        assert_eq!(toks[0].kind(), Hex(""), "expected Hex(\"\") recovery for {input:?}");
+        assert_eq!(
+            &input[toks[0].span().start()..toks[0].span().end()],
+            expected_span_text,
+            "token span mismatch for {input:?}"
+        );
+        assert_eq!(errs.len(), 1, "expected 1 lex error for {input:?}, got {errs:?}");
+        let (diag, loc) = &errs[0];
+        assert_eq!(
+            &input[loc.span().start()..loc.span().end()],
+            expected_span_text,
+            "error span mismatch for {input:?}"
+        );
+        assert!(
+            format!("{diag:?}").contains("this is not a valid hexidecimal value"),
+            "unexpected diagnostic for {input:?}: {diag:?}"
+        );
+    }
+
+    // Trailing non-hex identifier char after malformed hex splits cleanly after the hex run.
+    for (input, bad_span, tail_ident) in [("0xz", "0x", "z"), ("0xff_z", "0xff_", "z")] {
+        let mut lx = crate::lex::Lexer::new(input, 0, "test".into());
+        let toks: Vec<_> = lx.by_ref().collect();
+        let errs = lx.take_errors();
+        assert_eq!(toks.len(), 2, "expected 2 tokens for {input:?}, got {toks:?}");
+        assert_eq!(toks[0].kind(), Hex(""));
+        assert_eq!(&input[toks[0].span().start()..toks[0].span().end()], bad_span);
+        assert_eq!(toks[1].kind(), Ident(tail_ident));
+        assert_eq!(errs.len(), 1, "expected 1 lex error for {input:?}");
+        let (_, loc) = &errs[0];
+        assert_eq!(&input[loc.span().start()..loc.span().end()], bad_span);
+    }
+
+    // Decimal bounds and underscore behavior stay untouched.
+    let mut ok_dec = crate::lex::Lexer::new("9_223_372_036_854_775_807 1_000_ 1__2 3_i", 0, "test".into());
+    let dec_toks: Vec<_> = ok_dec.by_ref().map(|t| t.kind()).collect();
+    assert!(ok_dec.take_errors().is_empty());
+    assert_eq!(dec_toks, vec![Int(i64::MAX), Int(1000), Int(12), Quantity(3.0, "_i")]);
+
+    let over_src = "9_223_372_036_854_775_808";
+    let mut over_dec = crate::lex::Lexer::new(over_src, 0, "test".into());
+    let over_toks: Vec<_> = over_dec.by_ref().collect();
+    let over_errs = over_dec.take_errors();
+    assert_eq!(over_toks.len(), 1);
+    assert_eq!(over_toks[0].kind(), Int(0));
+    assert_eq!(over_errs.len(), 1);
+    assert_eq!(
+        &over_src[over_errs[0].1.span().start()..over_errs[0].1.span().end()],
+        over_src
+    );
 }

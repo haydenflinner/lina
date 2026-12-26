@@ -122,7 +122,12 @@ impl TryFrom<TokKind<'_>> for Literal {
                     }
                 })
                 .ok_or(()),
-            TokKind::Hex(n) => Ok(Literal::Hex(n.to_string())),
+            // r[impl lina.int.range]
+            TokKind::Hex(n) => Ok(Literal::Hex(if n.contains('_') {
+                n.replace('_', "")
+            } else {
+                n.to_string()
+            })),
             _ => Err(()),
         }
     }

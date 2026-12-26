@@ -1785,6 +1785,35 @@ expr_test!(
     "0xa0f9a0",
     ExprKind::Literal(Literal::Hex("a0f9a0".into()))
 );
+// r[verify lina.int.range]
+expr_test!(
+    hex_i64_max_with_underscores,
+    "0x7fff_ffff_ffff_ffff",
+    ExprKind::Literal(Literal::Hex("7fffffffffffffff".into()))
+);
+expr_test!(
+    hex_mixed_case_with_underscores,
+    "0xAb_Cd_Ef",
+    ExprKind::Literal(Literal::Hex("AbCdEf".into()))
+);
+expr_test!(
+    hex_zero_with_underscores,
+    "0x0_0",
+    ExprKind::Literal(Literal::Hex("00".into()))
+);
+expr_test!(
+    hex_leading_zeros_with_underscores,
+    "0x0000_7fff_ffff_ffff_ffff",
+    ExprKind::Literal(Literal::Hex("00007fffffffffffffff".into()))
+);
+expr_test!(
+    neg_hex_with_underscores,
+    "-0x7fff_ffff_ffff_ffff",
+    Unary::new(
+        UnaryOp::Negative,
+        Literal::Hex("7fffffffffffffff".into()).into_expr()
+    )
+);
 
 expr_test!(
     logically_joined_expressions,
@@ -2553,3 +2582,115 @@ expr_test!(
     "{ e, }",
     Literal::Record(vec![(ident!("e"), ident_expr!("e"))])
 );
+
+// r[verify lina.int.range]
+#[test]
+fn hex_separator_parse_spans_recovery_and_prefixes() {
+    use crate::tests::utils::{file_stmts, label_text, parse};
+    use shared::Located;
+
+    // Single literal expression (not a juxtaposition call) with exact span.
+    let src = "0x7fff_ffff_ffff_ffff";
+    let (ast, errs) = parse(src);
+    assert!(errs.is_empty(), "{errs:?}");
+    let stmts = file_stmts(&ast);
+    assert_eq!(stmts.len(), 1);
+    let crate::StmtKind::Expr(expr) = stmts[0].kind() else {
+        panic!("expected expr stmt, got {:?}", stmts[0]);
+    };
+    assert_eq!(
+        expr.kind(),
+        &ExprKind::Literal(Literal::Hex("7fffffffffffffff".into()))
+    );
+    let sp = expr.location().span();
+    assert_eq!(&src[sp.start()..sp.end()], "0x7fff_ffff_ffff_ffff");
+
+    // Verify normalized Literal::Hex payloads satisfy signed 64-bit radix parsing bounds.
+    for (lit_src, expected_val) in [
+        ("0x0_0", Some(0_i64)),
+        ("0x0000_0000_0000_0000", Some(0_i64)),
+        ("0xAb_Cd_Ef", Some(0x00ab_cdef_i64)),
+        ("0x7fff_ffff_ffff_ffff", Some(i64::MAX)),
+        ("0x7fFf_FfFf_FfFf_FfFf", Some(i64::MAX)),
+        ("0x0000_7fff_ffff_ffff_ffff", Some(i64::MAX)),
+        ("0x8000_0000_0000_0000", None),
+        ("0xffff_ffff_ffff_ffff", None),
+    ] {
+        let (ast, errs) = parse(lit_src);
+        assert!(errs.is_empty(), "{lit_src}: {errs:?}");
+        let crate::StmtKind::Expr(e) = file_stmts(&ast)[0].kind() else {
+            panic!("expected expr stmt for {lit_src}");
+        };
+        let ExprKind::Literal(Literal::Hex(raw)) = e.kind() else {
+            panic!("expected Literal::Hex for {lit_src}, got {:?}", e.kind());
+        };
+        assert!(!raw.contains('_'), "underscores leaked into Literal::Hex: {raw:?}");
+        assert_eq!(
+            i64::from_str_radix(raw, 16).ok(),
+            expected_val,
+            "radix parse mismatch for {lit_src} -> {raw:?}"
+        );
+        let esp = e.location().span();
+        assert_eq!(&lit_src[esp.start()..esp.end()], lit_src);
+    }
+
+    // Statements, consts, calls, match arms, and f-string interpolations all parse cleanly.
+    let prog = r#"
+let max_i = 0x7fff_ffff_ffff_ffff;
+const MASK: int = 0xDe_Ad_Be_Ef;
+let neg = -0x7fff_ffff_ffff_ffff;
+let over = 0x8000_0000_0000_0000;
+let call_ok = print(0x7fff_ffff_ffff_ffff);
+let interp = f"{0x7fff_ffff_ffff_ffff}";
+let m = match max_i { 0x00_ff => 1, _ => 0 };
+let arr = [0x0_1 0x0_2];
+"#;
+    let (_ast, errs) = parse(prog);
+    assert!(errs.is_empty(), "unexpected parse errors: {errs:?}");
+
+    // F-string interpolation keeps exact span of the grouped hex literal.
+    let fsrc = "let s = f\"v={0x7fff_ffff_ffff_ffff}\";";
+    let (fast, ferrs) = parse(fsrc);
+    assert!(ferrs.is_empty(), "{ferrs:?}");
+    let crate::StmtKind::Let(let_stmt) = file_stmts(&fast)[0].kind() else {
+        panic!("expected let stmt");
+    };
+    let ExprKind::FString(fstr) = let_stmt.right.kind() else {
+        panic!("expected fstring");
+    };
+    let crate::FStringPart::Expr(hex_expr) = &fstr.parts[1] else {
+        panic!("expected expr hole");
+    };
+    let fsp = hex_expr.location().span();
+    assert_eq!(&fsrc[fsp.start()..fsp.end()], "0x7fff_ffff_ffff_ffff");
+
+    // Malformed hex separators report accurate spans and allow subsequent statements to parse.
+    for (bad_src, expected_label) in [
+        ("let a = 0x_;\nlet b = 1;", "0x_"),
+        ("let a = 0x_ff;\nlet b = 1;", "0x_ff"),
+        ("let a = 0xff_;\nlet b = 1;", "0xff_"),
+        ("let a = 0xff__ff;\nlet b = 1;", "0xff__ff"),
+        ("let a = 0xff_é;\nlet b = 1;", "0xff_"),
+        ("let s = f\"val={0x_ff}\";", "0x_ff"),
+    ] {
+        let (ast, errs) = parse(bad_src);
+        assert_eq!(errs.len(), 1, "expected 1 error for {bad_src:?}, got {errs:?}");
+        assert_eq!(label_text(bad_src, &errs[0]), expected_label);
+        assert!(
+            errs[0]
+                .to_string()
+                .contains("this is not a valid hexidecimal value"),
+            "unexpected error for {bad_src:?}: {}",
+            errs[0]
+        );
+        if bad_src.contains("let b = 1;") {
+            assert_eq!(file_stmts(&ast).len(), 2);
+        }
+    }
+
+    // Every byte prefix of a grouped hex statement terminates cleanly.
+    let prefix_src = "let x = 0x7fff_ffff_ffff_ffff;";
+    for i in 0..=prefix_src.len() {
+        let _ = parse(&prefix_src[..i]);
+    }
+}

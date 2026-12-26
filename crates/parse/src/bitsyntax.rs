@@ -242,12 +242,19 @@ pub fn validate_bit_segments(segments: &[BitSegment], is_match: bool) -> Vec<Bit
     errors
 }
 
+// r[impl lina.int.range]
 fn parse_hex_i64(text: &str) -> Option<i64> {
     let raw = text
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))
         .unwrap_or(text);
-    u64::from_str_radix(raw, 16).ok().map(|v| v as i64)
+    if raw.contains('_') {
+        u64::from_str_radix(&raw.replace('_', ""), 16)
+            .ok()
+            .map(|v| v as i64)
+    } else {
+        u64::from_str_radix(raw, 16).ok().map(|v| v as i64)
+    }
 }
 
 fn synth_expr(kind: ExprKind, loc: Location) -> Expr {

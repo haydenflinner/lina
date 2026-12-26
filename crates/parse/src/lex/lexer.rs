@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use chompy::{
     define_error,
     diagnostics::{Builder, DiagBox, Result as ChompyResult},
-    lex::{CharStream, Lex, Tok, UnterminatedString},
+    lex::{CharStream, InvalidHex, Lex, Tok, UnterminatedString},
     utils::*,
 };
 
@@ -1113,6 +1113,37 @@ impl<'s> Lexer<'s> {
         self.cut_short = true;
     }
 
+    /// Lexes a `0x...` hexadecimal integer literal. An underscore between hex
+    /// digits is a visual separator (`0x7fff_ffff_ffff_ffff`). Missing digits
+    /// (`0x`, `0x_`) or misplaced separators (`0x_ff`, `0xff_`, `0xff__ff`)
+    /// record `InvalidHex` across the consumed run and recover with `Hex("")`.
+    // r[impl lina.int.range]
+    fn lex_hex(&mut self, start: usize) -> Option<TokKind<'s>> {
+        if !self.source[start..].starts_with("0x") {
+            return None;
+        }
+        self.char_stream.chomp();
+        self.char_stream.chomp();
+        let digits_start = self.cur_pos();
+        while self
+            .char_stream
+            .match_chomp_with(|c| c.is_ascii_hexdigit() || c == '_')
+        {}
+        let end = self.cur_pos();
+        let raw = &self.source[digits_start..end];
+        let valid = !raw.is_empty()
+            && !raw.starts_with('_')
+            && !raw.ends_with('_')
+            && !raw.contains("__");
+        if valid {
+            Some(TokKind::Hex(raw))
+        } else {
+            let location = self.location(start, end);
+            self.errors.push((InvalidHex(location).into(), location));
+            Some(TokKind::Hex(""))
+        }
+    }
+
     /// Chomps the string or f-string opened at `start`. `body` is everything after the opening
     /// quote, and `end` is where in it the closing quote is (when there is one). Returns what's
     /// between the quotes.
@@ -1320,16 +1351,8 @@ impl<'s> Lex<'s, Tok<TokKind<'s>>, TokKind<'s>> for Lexer<'s> {
         while self.char_stream.match_chomp_with(|c| c.is_whitespace()) {}
         let start = self.cur_pos();
         let rest = &self.source[start..];
-        let kind = if let Some(hex) = self.construct_hex("0x") {
-            match hex {
-                Ok(hex) => TokKind::Hex(hex),
-                // a `0x` with no digits after it is still a hex literal, just an empty one
-                Err(diag) => {
-                    let location = self.location(start, self.cur_pos());
-                    self.errors.push((diag, location));
-                    TokKind::Hex("")
-                }
-            }
+        let kind = if let Some(hex) = self.lex_hex(start) {
+            hex
         } else if let Some((len, text, is_float)) = grouped_number(rest).filter(|_| {
             // a run that failed the leading-group rule (`0,128,255`) splits
             // whole: a number right after `digit,` never starts a group
@@ -2052,23 +2075,29 @@ mod fast_path_tests {
     use crate::Parser;
     use chompy::lex::Token;
 
-    fn collect_canonical(src: &str, shadowed: [bool; 3]) -> (Vec<(TokKind<'_>, Span)>, usize) {
+    fn collect_canonical(
+        src: &str,
+        shadowed: [bool; 3],
+    ) -> (Vec<(TokKind<'_>, Span)>, Vec<Span>) {
         let mut lx = Lexer::new(src, 0, "t".into()).with_shadowed(shadowed);
         let mut out = Vec::new();
         while let Ok(Some(tok)) = lx.lex() {
             out.push((tok.kind(), tok.span()));
         }
-        let errs = lx.take_errors().len();
+        let errs = lx.take_errors().into_iter().map(|(_, loc)| loc.span()).collect();
         (out, errs)
     }
 
-    fn collect_fast(src: &str, shadowed: [bool; 3]) -> (Vec<(TokKind<'_>, Span, bool)>, usize) {
+    fn collect_fast(
+        src: &str,
+        shadowed: [bool; 3],
+    ) -> (Vec<(TokKind<'_>, Span, bool)>, Vec<Span>) {
         let mut lx = Lexer::new(src, 0, "t".into()).with_shadowed(shadowed);
         let mut out = Vec::new();
         while let Some((tok, nl)) = lx.next_with_newline() {
             out.push((tok.kind(), tok.span(), nl));
         }
-        let errs = lx.take_errors().len();
+        let errs = lx.take_errors().into_iter().map(|(_, loc)| loc.span()).collect();
         (out, errs)
     }
 
@@ -2078,7 +2107,7 @@ mod fast_path_tests {
 /// outer doc
 /// * bullet
 fn foo(a: int, b: str = "hello") -> int {
-    let my-var = 1_000 + 1,234 + 0xFF + 1.5e2+1 + 10px + 0;
+    let my-var = 1_000 + 1,234 + 0xFF + 0x7fff_ffff_ffff_ffff + 0xAb_Cd_Ef + 1.5e2+1 + 10px + 0;
     let s = f"hi {a} {b}";
     let t = t"tpl {a}";
     let p = pat"bd sd";
@@ -2121,11 +2150,21 @@ line "quote" doc""";
 
     #[test]
     fn fast_path_unterminated_block_comment_and_string_preserve_errors() {
-        for bad in ["let x = 1; /* never closed", "let s = \"unterminated", "let b = /* a /* b */"] {
+        for bad in [
+            "let x = 1; /* never closed",
+            "let s = \"unterminated",
+            "let b = /* a /* b */",
+            "let h1 = 0x;",
+            "let h2 = 0x_;",
+            "let h3 = 0x_ff;",
+            "let h4 = 0xff_;",
+            "let h5 = 0xff__ff;",
+            "let h6 = 0xff_z;",
+        ] {
             let (canon, cerrs) = collect_canonical(bad, [false; 3]);
             let (fast, ferrs) = collect_fast(bad, [false; 3]);
-            assert_eq!(ferrs, cerrs, "err count mismatch on {bad:?}");
-            assert_eq!(ferrs, 1, "expected 1 error on {bad:?}");
+            assert_eq!(ferrs, cerrs, "err spans mismatch on {bad:?}");
+            assert_eq!(ferrs.len(), 1, "expected 1 error on {bad:?}");
             let fast_stripped: Vec<_> = fast.into_iter().map(|(k, s, _)| (k, s)).collect();
             assert_eq!(fast_stripped, canon, "tokens mismatch on {bad:?}");
         }

@@ -95,3 +95,23 @@ fn validate_bit_segments_accepts_valid_and_rejects_bad_unit() {
     }];
     assert_eq!(crate::validate_bit_segments(&bad_unit, false).len(), 1);
 }
+
+// r[verify lina.int.range]
+#[test]
+fn parses_bit_construct_hex_with_underscores_and_rejects_malformed() {
+    let ok = "let frame = <<0x89_Ab:16-big, 0x7fff_ffff_ffff_ffff:64, 0xffff_ffff_ffff_ffff:64>>;";
+    let (_ast, errs) = parse_src(ok);
+    assert!(errs.is_empty(), "unexpected parse errors: {errs:?}");
+
+    let (_ast_over, errs_over) = parse_src("let bad = <<0x1_0000_0000_0000_0000:64>>;");
+    assert!(
+        !errs_over.is_empty(),
+        "65-bit grouped hex must be rejected in bit-syntax"
+    );
+
+    let (_ast_bad, errs_bad) = parse_src("let bad = <<0x_ff:8>>;");
+    assert!(
+        !errs_bad.is_empty(),
+        "malformed hex separator must be rejected in bit-syntax"
+    );
+}

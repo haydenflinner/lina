@@ -72,3 +72,14 @@ fn comprehension_spans_its_bracket() {
     let at = source.find("for").unwrap();
     assert_eq!(node_text_at(source, at).as_deref(), Some("[a for x in xs]"));
 }
+
+// r[verify lina.int.range]
+#[test]
+fn hex_separator_literal_spans_whole_token() {
+    let source = "let x = 0x7fff_ffff_ffff_ffff;";
+    let underscore = source.find('_').unwrap();
+    assert_eq!(
+        node_text_at(source, underscore).as_deref(),
+        Some("0x7fff_ffff_ffff_ffff")
+    );
+}
