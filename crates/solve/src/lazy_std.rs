@@ -702,7 +702,29 @@ impl Solver {
         let mut parsed_meta: FxHashMap<usize, Vec<parse::built_decls::ParsedBodySliceMeta>> =
             FxHashMap::default();
 
-        while let Some(dec) = queue.pop_front() {
+        loop {
+            // Each body can constrain earlier type variables. Scan all local
+            // types once at the end of a wave of direct dependencies instead
+            // of once per function. Implicit methods can themselves introduce
+            // new types, so keep going until both dependency sets are closed.
+            if queue.is_empty() && !force_all {
+                let mut newly_seen = FxHashSet::default();
+                for (_, vid) in self.node_to_vid.local_iter() {
+                    let ty = Ty::Vid(*vid).normalized(self);
+                    collect_adts_in_ty(&ty, &mut newly_seen);
+                }
+                for aid in newly_seen {
+                    if checked_adts.insert(aid)
+                        && let Some(list) = index.adt_implicit_methods.get(&aid)
+                    {
+                        for &d in list {
+                            enqueue(d, &mut queue, &mut enqueued, &mut eager_queue, &mut seen_eager);
+                        }
+                    }
+                }
+                drain_eager(&mut eager_queue, &mut queue, &mut enqueued, &mut seen_eager);
+            }
+            let Some(dec) = queue.pop_front() else { break };
             if !self.materialized_std_bodies.insert(dec) {
                 continue;
             }
@@ -786,20 +808,6 @@ impl Solver {
                 }
                 pact_ops_cursor = self.pact_ops.len();
 
-                let mut newly_seen = FxHashSet::default();
-                for (_, vid) in self.node_to_vid.local_iter() {
-                    let ty = Ty::Vid(*vid).normalized(self);
-                    collect_adts_in_ty(&ty, &mut newly_seen);
-                }
-                for aid in newly_seen {
-                    if checked_adts.insert(aid)
-                        && let Some(list) = index.adt_implicit_methods.get(&aid)
-                    {
-                        for &d in list {
-                            enqueue(d, &mut queue, &mut enqueued, &mut eager_queue, &mut seen_eager);
-                        }
-                    }
-                }
                 drain_eager(&mut eager_queue, &mut queue, &mut enqueued, &mut seen_eager);
             }
         }

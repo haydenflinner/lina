@@ -265,6 +265,8 @@ print(dsu::find(s, 5)!);
 print(dsu::connected(s, 3, 5)!);
 print(dsu::size(s, 5)!);
 print(dsu::count(s));
+check dsu::roots(s) == [0, 1, 2, 1, 4, 1];
+check s.roots() == dsu::roots(s);
 
 let r = dsu::rollback_new(4)!;
 let cp = dsu::checkpoint(r);
