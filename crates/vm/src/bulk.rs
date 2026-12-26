@@ -847,10 +847,12 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
     ctx.check_alloc_n(out_len, 8)?;
 
     // 3. Zero-allocation in-place float fast path when single-input reused `Store::Floats`.
+    // Note: `new_seq()` gives every `[]` literal a `Val::IntArray` tag whose inner
+    // `ArrayStore` becomes `Floats` on first float push, so accept either seq tag.
     if plan.output == BulkType::Float
         && plan.inputs.len() == 1
         && matches!(plan.inputs[0], BulkInputKind::Array(BulkType::Float))
-        && let Some(dst_val @ Val::FloatArray(dst_seq)) = reuse_val
+        && let Some(dst_val @ (Val::FloatArray(dst_seq) | Val::IntArray(dst_seq))) = reuse_val
         && let Ok(mut dst_guard) = dst_seq.0.try_borrow_mut(&ctx)
         && let ArrayStore::Floats(ref mut v) = *dst_guard
     {
@@ -959,7 +961,7 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
     //    or wrap in a fresh typed IntArray / FloatArray.
     match computed {
         BulkOut::Ints(out) => {
-            if let Some(dst_val @ Val::IntArray(dst_seq)) = reuse_val
+            if let Some(dst_val @ (Val::IntArray(dst_seq) | Val::FloatArray(dst_seq))) = reuse_val
                 && let Ok(mut dst) = dst_seq.0.try_borrow_mut(&ctx)
             {
                 *dst = ArrayStore::integers(out);
@@ -968,7 +970,7 @@ pub fn exec<'gc>(ctx: Ctx<'gc>, plan: &BulkPlan, args: &[Val<'gc>]) -> RtResult<
             Ok(Val::IntArray(ctx.new_int_array(out)))
         }
         BulkOut::Floats(out) => {
-            if let Some(dst_val @ Val::FloatArray(dst_seq)) = reuse_val
+            if let Some(dst_val @ (Val::FloatArray(dst_seq) | Val::IntArray(dst_seq))) = reuse_val
                 && let Ok(mut dst) = dst_seq.0.try_borrow_mut(&ctx)
             {
                 *dst = ArrayStore::Floats(out);

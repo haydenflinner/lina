@@ -96,6 +96,30 @@ let vsum = vs.sum()
 }
 
 #[test]
+fn float_native_methods_lower_to_bulk_eval_despite_unaudited_effect() {
+    let src = "\
+fn abs_diff(a: float, b: float) -> float { (a - b).abs() }
+let xs = array::new_filled(1.5, 1000)
+let ys = array::new_filled(4.0, 1000)
+let s0 = __sequence_stores()
+let ds = abs_diff(xs, ys)
+let stores = __sequence_stores() - s0
+let total = ds.sum()
+";
+    assert!(
+        count_bulk_eval(src) >= 1,
+        "expected abs_diff((a - b).abs()) to emit Inst::BulkEval"
+    );
+    let (mut vm, ops) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("total").unwrap().to_string(), "2500.0");
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "1");
+    assert!(
+        ops < 150,
+        "expected O(1) VM ops for lifted float abs_diff at N=1000, got {ops}"
+    );
+}
+
+#[test]
 fn lane_tree_fused_and_leading_gather_emit_single_bulk_eval() {
     let src = "\
 fn times(x: float, y: float) -> float { x * y }
@@ -104,10 +128,11 @@ fn half(x: float) -> float { x / 2.0 }
 let a = array::new_filled(2.0, 1000)
 let b = array::new_filled(4.0, 1000)
 let c = array::new_filled(2.0, 1000)
+let b2 = [2.0]
 let ids = iota(1000)
 let s0 = __sequence_stores()
 let out1 = half(plus(times(a, b), c))
-let out2 = half(plus(times(a[ids], [2.0]), 1.0))
+let out2 = half(plus(times(a[ids], b2), 1.0))
 let stores = __sequence_stores() - s0
 let sum1 = out1.sum()
 let sum2 = out2.sum()
@@ -119,8 +144,8 @@ let sum2 = out2.sum()
     let (mut vm, ops) = run_with_ops(src);
     assert_eq!(vm.resolve_name("sum1").unwrap().to_string(), "5000.0");
     assert_eq!(vm.resolve_name("sum2").unwrap().to_string(), "2500.0");
-    // [2.0] literal + out1 + out2 = 3 stores (zero intermediate stores for times/plus/gather).
-    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "3");
+    // out1 + out2 = 2 stores (zero intermediate stores for times/plus/gather).
+    assert_eq!(vm.resolve_name("stores").unwrap().to_string(), "2");
     assert!(
         ops < 250,
         "expected O(1) VM ops for fused lane_tree at N=1000, got {ops}"

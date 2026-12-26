@@ -15,7 +15,7 @@
 use super::{InstId, Ir, Lower};
 use parse::{
     Access, AccessKind, Call, Closure, EqualityOp, EvaluationOp, Expr, ExprKind, ItemKind, Literal,
-    LogicalOp, NodeId, PatKind, Stmt, StmtKind, UnaryOp as ParseUnaryOp,
+    LogicalOp, NodeId, Stmt, StmtKind, UnaryOp as ParseUnaryOp, components::PatKind,
 };
 use solve::{
     ResolvedDeclKind,
@@ -271,6 +271,7 @@ fn register_fn(ir: &mut Ir, item: &parse::Item, f: &parse::Function) {
         return;
     }
     if let Some(fx) = ir.resolutions.fn_effects.get(&dec)
+        && !fx.contains(shared::Fx::UNAUDITED)
         && !fx.is_pure()
     {
         return;
@@ -1186,7 +1187,27 @@ pub(crate) fn try_lower_bulk_broadcast(
         return None;
     }
 
-    let unwrap_singleton = |expr: &Expr, ty: BulkType| -> Option<&Expr> {
+    fn scalar_expr_bulk_type(ir: &Ir, expr: &Expr) -> Option<BulkType> {
+        if ir.resolutions.dec_literals.contains(&expr.id()) {
+            return None;
+        }
+        if let Some(ty) = ir.resolutions.node_ty(&expr.id()) {
+            return BulkType::from_ty(ty);
+        }
+        match expr.kind() {
+            ExprKind::Literal(Literal::Int(_))
+                if ir.resolutions.int_as_float.contains(&expr.id()) =>
+            {
+                Some(BulkType::Float)
+            }
+            ExprKind::Literal(Literal::Int(_) | Literal::Hex(_)) => Some(BulkType::Int),
+            ExprKind::Literal(Literal::Float(_)) => Some(BulkType::Float),
+            ExprKind::Literal(Literal::True | Literal::False) => Some(BulkType::Bool),
+            _ => None,
+        }
+    }
+
+    fn unwrap_singleton<'a>(ir: &Ir, expr: &'a Expr, ty: BulkType) -> Option<&'a Expr> {
         if ir.resolutions.rewrites.contains_key(&expr.id()) {
             return None;
         }
@@ -1197,15 +1218,18 @@ pub(crate) fn try_lower_bulk_broadcast(
             return None;
         }
         let item = &items[0];
-        if BulkType::from_ty(ir.resolutions.node_ty(&item.id())?) == Some(ty) {
+        if ir.resolutions.rewrites.contains_key(&item.id()) {
+            return None;
+        }
+        if scalar_expr_bulk_type(ir, item) == Some(ty) {
             Some(item)
         } else {
             None
         }
-    };
+    }
 
-    let scalar_a = unwrap_singleton(arg_a, ta);
-    let scalar_b = unwrap_singleton(arg_b, tb);
+    let scalar_a = unwrap_singleton(ir, arg_a, ta);
+    let scalar_b = unwrap_singleton(ir, arg_b, tb);
     // Keep at least one Array input so `out_len` is always well-defined (e.g. `add([1], [2])`).
     let (kind_a, expr_a, kind_b, expr_b) = match (scalar_a, scalar_b) {
         (Some(sa), None) => (

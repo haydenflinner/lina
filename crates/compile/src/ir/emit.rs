@@ -1673,7 +1673,15 @@ impl Emit for Call {
         // (`__axis_collect` / `__axis_into`) calls into a single typed `BulkEval` op.
         if let Some(StaticCallee::Body(_)) = static_callee
             && let Some(dec) = callee_dec
-            && ir.resolutions.decs[dec].location.file_id == shared::PRELUDE_FILE
+            && {
+                let fid = ir.resolutions.decs[dec].location.file_id;
+                fid == shared::PRELUDE_FILE
+                    || ir
+                        .resolutions
+                        .sources
+                        .get(&fid)
+                        .is_some_and(|s| s.name().starts_with("<std"))
+            }
             && self.arguments.iter().all(|a| a.name.is_none())
         {
             match (

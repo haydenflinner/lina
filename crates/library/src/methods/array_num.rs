@@ -151,7 +151,7 @@ fn ensure_owned_floats<'gc>(ctx: Ctx<'gc>, store: &mut ArrayStore<'gc>) -> Resul
             *store = ArrayStore::Floats(out);
             Ok(())
         }
-        other if other.is_empty() => {
+        ref other if other.is_empty() => {
             *store = ArrayStore::Floats(Vec::new());
             Ok(())
         }

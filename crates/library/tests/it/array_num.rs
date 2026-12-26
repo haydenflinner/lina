@@ -137,7 +137,7 @@ test_fail!(
 test_fail!(
     float_array_type_rejections,
     "let xs = [1, 2]; xs.add_scaled(1.0, [3, 4]);",
-    "let xs = [1.0, 2.0]; xs.add_scaled(1.0, [3, 4]);",
+    "let xs = [1.0, 2.0]; let ys = [3, 4]; xs.add_scaled(1.0, ys);",
     "let xs = [1, 2]; xs.scale(2.0);",
     "let _ = [1, 2].scaled(2.0);",
     "let _ = [1, 2].add_elem([3, 4]);",

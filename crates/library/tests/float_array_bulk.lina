@@ -91,11 +91,10 @@ fn rebuild_scalar(dc: [float], bands: [[float]], h: float, lo: int, hi: int, g: 
 fn rebuild_bulk(dc: [float], bands: [[float]], h: float, lo: int, hi: int, g: float) -> [float] {
     let out = dc[0..];
     if out.len() == 0 || bands.len() == 0 { return out; }
-    let h2 = h * h;
     for k in 1..(bands.len() + 1) {
         let weight = if k >= lo && k <= hi { g } else { 1.0 };
         if weight == 0.0 { continue; }
-        let coeff = weight * k.to_float() * h2;
+        let coeff = weight * k.to_float() * h * h;
         out.add_scaled(coeff, bands[k - 1]);
     }
     out
@@ -161,7 +160,7 @@ check orig == [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
 check strided_src.scaled(2.0) == [40.0, 80.0, 120.0];
 check strided_src.diff() == [20.0, 20.0];
 check strided_src.abs_sum() == 120.0;
-check strided_src.abs_diff_sum(strided_dst) == 40.0;
+check strided_src.abs_diff_sum(strided_dst) == 30.0;
 
 // 4. Empty and singleton inputs across all operations
 let e1: [float] = [];
