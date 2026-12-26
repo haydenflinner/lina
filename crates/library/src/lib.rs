@@ -176,6 +176,9 @@ pub const VOCAB_IMPLS_SRC: &str = include_str!("vocab_impls.lina");
 
 /// Typed `Log` pact effect, `LogRecord`, `MemLog`, and `HostLog` (`log.lina`).
 pub const LOG_SRC: &str = include_str!("log.lina");
+/// Build Systems à la Carte (`std::build`): typed artifacts, derived edges,
+/// separated scheduler & rebuilder, canonical serialization, and Zig 0.16 eject.
+pub const BUILD_SRC: &str = include_str!("build.lina");
 
 /// The natives generated code can call into: `inout` arms defer
 /// cleanup through `__cleanup_*` and guard borrows with
@@ -326,6 +329,7 @@ fn install_noting<'gc>(
         api.library.add_stdlib_source("<std::path>", PATH_SRC);
         api.library.add_stdlib_source("<std::moment>", include_str!("moment.lina"));
         api.library.add_stdlib_source("<std::log>", LOG_SRC);
+        api.library.add_stdlib_source("<std::build>", BUILD_SRC);
         #[cfg(feature = "sqlite")]
         api.library.add_stdlib_source("<std::sqlite>", SQLITE_SRC);
     }

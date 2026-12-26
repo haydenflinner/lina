@@ -1,0 +1,3169 @@
+module std::build;
+
+// std::build — Build Systems à la Carte in pure Lina with explicit artifacts,
+// derived dependency edges, separated scheduler and rebuilder, canonical
+// versioned project serialization, fail-closed untrusted import validation,
+// trusted local tool bindings, and standalone Zig 0.16 build.zig ejection.
+//
+// Bootstrap source copy for the stock Lina CLI (`use "./std_build" as build;`).
+// Kept byte-identical (after the `module std::build;` header) to
+// `crates/library/src/build.lina` in the Lina stdlib worktree.
+
+use std::bytes::Bytes;
+use std::crypto;
+use std::fs;
+use std::parse;
+use std::parse::Value;
+use std::process;
+use std::time;
+
+pub fn schema_version() -> str { "std.build.project.v1" }
+fn action_schema() -> str { "std.build.action.v1" }
+fn trace_schema() -> str { "std.build.traces.v1" }
+
+// ---------------------------------------------------------------------------
+// Core data types
+// ---------------------------------------------------------------------------
+
+pub enum ArtifactKind {
+    Source,
+    Generated,
+    Installed,
+}
+
+pub struct Artifact {
+    id: str,
+    kind: ArtifactKind,
+    path: str,
+    producer: str?,
+}
+
+pub struct BuildOption {
+    name: str,
+    default_value: str,
+    description: str,
+}
+
+/// Portable logical tool declaration. Contains zero host paths or executables.
+pub struct ToolDecl {
+    name: str,
+    description: str,
+}
+
+/// Local trusted tool binding supplied by the host before execution.
+/// Never deserialized from untrusted project data.
+pub struct ToolBinding {
+    name: str,
+    exe: str,
+    prefix_args: [str],
+    fingerprint_files: [str],
+    trusted: bool,
+}
+
+pub enum ArgPart {
+    Lit { value: str },
+    Input { artifact_id: str },
+    Output { artifact_id: str },
+    Option { name: str },
+    PrefixedInput { prefix: str, artifact_id: str },
+    PrefixedOutput { prefix: str, artifact_id: str },
+    PrefixedOption { prefix: str, name: str },
+}
+
+pub enum StepKind {
+    Run {
+        tool: str,
+        args: [ArgPart],
+    },
+    Install {
+        source_artifact_id: str,
+        dest_path: str,
+    },
+    Check {
+        tool: str,
+        args: [ArgPart],
+        capture_stdout_id: str?,
+    },
+}
+
+pub struct Step {
+    id: str,
+    name: str,
+    kind: StepKind,
+    extra_inputs: [str],
+    extra_options: [str],
+    after: [str],
+    outputs: [str],
+}
+
+/// Minimal bootstrap inventory entry for one logical source artifact.
+pub struct SourceRef {
+    artifact_id: str,
+    path: str,
+    content_ref: str,
+    bytes: int,
+}
+
+/// Explicit summary of what a fresh host must still supply locally to rebuild
+/// a serialized project description.
+pub struct RebuildRequirements {
+    required_tools: [str],
+    required_sources: [SourceRef],
+    required_options: [str],
+    local_state_notes: [str],
+}
+
+pub struct Graph {
+    schema: str,
+    name: str,
+    options: [BuildOption],
+    tools: [ToolDecl],
+    artifacts: [Artifact],
+    steps: [Step],
+    default_targets: [str],
+    bootstrap_sources: [SourceRef],
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling and rebuilding separation (Build Systems à la Carte)
+// ---------------------------------------------------------------------------
+
+pub enum SchedulePolicy {
+    /// Kahn topological order with deterministic lexicographic tie-breaking.
+    TopoLex,
+    /// Post-order DFS demand scheduler over target dependencies.
+    DemandDfs,
+}
+
+pub struct SchedulePlan {
+    targets: [str],
+    order: [str],
+    edges: [(str, str)],
+}
+
+pub enum RebuildPolicy {
+    /// Content-addressed constructive traces: remembers past action keys and
+    /// cached output payloads so warm builds, undo, and tampered/missing
+    /// outputs can hit or restore without re-running commands.
+    ConstructiveTraces,
+    /// Single-slot verifying traces per step (Shake/Bazel style).
+    VerifyingTraces,
+    /// Always execute every scheduled step.
+    AlwaysRebuild,
+}
+
+pub struct TraceEntry {
+    step_id: str,
+    action_key: str,
+    input_hashes: {str},
+    option_values: {str},
+    tool_digest: str,
+    output_hashes: {str},
+    stdout_digest: str,
+}
+
+pub struct TraceStore {
+    latest: {TraceEntry},
+    by_key: {TraceEntry},
+    blobs: {str},
+}
+
+pub enum RebuildDecision {
+    CacheHit { key: str, reason: str },
+    RestoreFromCache { key: str, reason: str },
+    Rebuild { key: str, reason: str },
+}
+
+pub struct StepOutcome {
+    step_id: str,
+    action_key: str,
+    decision: str,
+    ran_command: bool,
+    exit_code: int,
+    duration_ms: int,
+    output_hashes: {str},
+}
+
+pub struct BuildReport {
+    ok: bool,
+    error: str?,
+    plan_order: [str],
+    executed: [str],
+    restored: [str],
+    cached: [str],
+    outcomes: [StepOutcome],
+    output_hashes: {str},
+    total_ms: int,
+}
+
+/// Pure in-memory command execution result for sealed / model testing.
+pub struct MemCmdResult {
+    exit_code: int,
+    stdout: str,
+    stderr: str,
+    written_files: {str},
+}
+
+// ---------------------------------------------------------------------------
+// Strict identifier, logical path, and content-ref validation
+// ---------------------------------------------------------------------------
+
+fn is_ascii_alpha(code: int) -> bool {
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+fn is_ascii_digit(code: int) -> bool {
+    code >= 48 && code <= 57
+}
+
+fn is_hex_lower(code: int) -> bool {
+    is_ascii_digit(code) || (code >= 97 && code <= 102)
+}
+
+fn is_ident_char(code: int) -> bool {
+    is_ascii_alpha(code) || is_ascii_digit(code) || code == 95 || code == 45 || code == 46
+}
+
+fn is_safe_arg_lit_char(code: int) -> bool {
+    // Printable ASCII excluding control chars, NUL, CR, LF.
+    code >= 32 && code <= 126
+}
+
+/// Validate a logical identifier (`step.id`, `artifact.id`, `option.name`, `tool.name`).
+pub fn validate_id(id: str, label: str) -> ()! {
+    if id.len() == 0 {
+        raise f"std::build: empty {label}";
+    }
+    if id.len() > 128 {
+        raise f"std::build: {label} `{id}` exceeds 128 characters";
+    }
+    if id.contains("..") {
+        raise f"std::build: hostile {label} `{id}` contains `..`";
+    }
+    let first = id[0].ord() ?? -1;
+    if !(is_ascii_alpha(first) || is_ascii_digit(first)) {
+        raise f"std::build: hostile {label} `{id}` must start with ASCII letter or digit";
+    }
+    for ch in id.chars() {
+        let c = ch.ord() ?? -1;
+        if !is_ident_char(c) {
+            raise f"std::build: hostile {label} `{id}` contains forbidden character";
+        }
+    }
+}
+
+/// Validate a portable logical relative path (POSIX `/`, no traversal, no host roots,
+/// no control/shell metacharacters, no leading `-` on any segment).
+pub fn validate_logical_path(path: str, label: str) -> ()! {
+    if path.len() == 0 {
+        raise f"std::build: empty {label} path";
+    }
+    if path.len() > 256 {
+        raise f"std::build: {label} path `{path}` exceeds 256 characters";
+    }
+    if path.starts_with("/") || path.ends_with("/") {
+        raise f"std::build: hostile {label} path `{path}` must be relative without leading or trailing slash";
+    }
+    if path.contains("\\") {
+        raise f"std::build: hostile {label} path `{path}` contains backslash";
+    }
+    if path.len() >= 2 && path[1] == ":" {
+        raise f"std::build: hostile {label} path `{path}` contains drive prefix";
+    }
+    let segs = path.split("/");
+    for seg in segs {
+        if seg.len() == 0 {
+            raise f"std::build: hostile {label} path `{path}` contains empty segment";
+        }
+        if seg == "." || seg == ".." {
+            raise f"std::build: hostile {label} path `{path}` contains traversal segment `{seg}`";
+        }
+        if seg.starts_with("-") {
+            raise f"std::build: hostile {label} path `{path}` has segment starting with `-`";
+        }
+        for ch in seg.chars() {
+            let c = ch.ord() ?? -1;
+            if !is_ident_char(c) {
+                raise f"std::build: hostile {label} path `{path}` contains forbidden character";
+            }
+        }
+    }
+}
+
+/// Validate a `sha256:<64-lowercase-hex>` content reference.
+pub fn validate_content_ref(cref: str, label: str) -> ()! {
+    if !cref.starts_with("sha256:") {
+        raise f"std::build: invalid {label} content_ref `{cref}` (expected `sha256:<64-hex>`)";
+    }
+    let hex = cref.slice_from(7);
+    if hex.len() != 64 {
+        raise f"std::build: invalid {label} content_ref `{cref}` (expected 64 hex chars)";
+    }
+    for ch in hex.chars() {
+        let c = ch.ord() ?? -1;
+        if !is_hex_lower(c) {
+            raise f"std::build: invalid {label} content_ref `{cref}` (non-hex char)";
+        }
+    }
+}
+
+fn validate_lit_text(text: str, label: str) -> ()! {
+    if text.len() > 1024 {
+        raise f"std::build: {label} exceeds 1024 characters";
+    }
+    for ch in text.chars() {
+        let c = ch.ord() ?? -1;
+        if !is_safe_arg_lit_char(c) {
+            raise f"std::build: hostile {label} contains control character";
+        }
+    }
+}
+
+pub fn content_ref_of_text(text: str) -> str {
+    "sha256:" + crypto::sha256(text)
+}
+
+pub fn content_ref_of_bytes(data: Bytes) -> str {
+    "sha256:" + crypto::sha256_bytes(data)
+}
+
+pub fn hex_of_content_ref(cref: str) -> str! {
+    validate_content_ref(cref, "content_ref")?;
+    cref.slice_from(7)
+}
+
+// ---------------------------------------------------------------------------
+// Graph construction helpers
+// ---------------------------------------------------------------------------
+
+pub fn new_graph(name: str) -> Graph! {
+    validate_id(name, "project name")?;
+    Graph {
+        schema = schema_version(),
+        name,
+        options = [],
+        tools = [],
+        artifacts = [],
+        steps = [],
+        default_targets = [],
+        bootstrap_sources = [],
+    }
+}
+
+pub fn new_trace_store() -> TraceStore {
+    TraceStore {
+        latest = dict::new(),
+        by_key = dict::new(),
+        blobs = dict::new(),
+    }
+}
+
+/// Construct a locally trusted tool binding. Host callers construct this
+/// explicitly; imported project descriptions can never forge a binding.
+pub fn bind_tool(
+    name: str,
+    exe: str,
+    prefix_args: [str],
+    fingerprint_files: [str],
+) -> ToolBinding! {
+    validate_id(name, "tool binding name")?;
+    if exe.trim() == "" {
+        raise f"std::build: tool binding `{name}` has empty executable";
+    }
+    ToolBinding {
+        name,
+        exe,
+        prefix_args,
+        fingerprint_files,
+        trusted = true,
+    }
+}
+
+pub fn add_option(g: Graph, name: str, default_value: str, description: str) -> Graph! {
+    validate_id(name, "option name")?;
+    validate_lit_text(default_value, f"option `{name}` default_value")?;
+    validate_lit_text(description, f"option `{name}` description")?;
+    for o in g.options {
+        if o.name == name {
+            raise f"std::build: duplicate option `{name}`";
+        }
+    }
+    let next = g.options.slice(0, g.options.len());
+    next.push(BuildOption { name, default_value, description });
+    Graph { options = next, ..g }
+}
+
+pub fn add_tool(g: Graph, name: str, description: str) -> Graph! {
+    validate_id(name, "tool name")?;
+    validate_lit_text(description, f"tool `{name}` description")?;
+    for t in g.tools {
+        if t.name == name {
+            raise f"std::build: duplicate tool `{name}`";
+        }
+    }
+    let next = g.tools.slice(0, g.tools.len());
+    next.push(ToolDecl { name, description });
+    Graph { tools = next, ..g }
+}
+
+pub fn add_source(g: Graph, id: str, path: str) -> Graph! {
+    validate_id(id, "source artifact id")?;
+    validate_logical_path(path, f"source artifact `{id}`")?;
+    for a in g.artifacts {
+        if a.id == id {
+            raise f"std::build: duplicate artifact id `{id}`";
+        }
+        if a.path == path {
+            raise f"std::build: duplicate artifact path `{path}`";
+        }
+    }
+    let next = g.artifacts.slice(0, g.artifacts.len());
+    next.push(Artifact { id, kind = ArtifactKind::Source, path, producer = null });
+    Graph { artifacts = next, ..g }
+}
+
+pub fn add_source_ref(g: Graph, artifact_id: str, path: str, content_ref: str, bytes: int) -> Graph! {
+    validate_id(artifact_id, "source_ref artifact_id")?;
+    validate_logical_path(path, f"source_ref `{artifact_id}`")?;
+    validate_content_ref(content_ref, f"source_ref `{artifact_id}`")?;
+    if bytes < 0 {
+        raise f"std::build: negative byte count on source_ref `{artifact_id}`";
+    }
+    let next: [SourceRef] = [];
+    for sr in g.bootstrap_sources {
+        if sr.artifact_id != artifact_id {
+            next.push(sr);
+        }
+    }
+    next.push(SourceRef { artifact_id, path, content_ref, bytes });
+    Graph { bootstrap_sources = next, ..g }
+}
+
+/// Record content refs for every `ArtifactKind::Source` artifact by hashing
+/// the files under `root_dir`.
+pub fn snapshot_sources(g: Graph, root_dir: str) -> Graph! {
+    let refs: [SourceRef] = [];
+    for a in g.artifacts {
+        match a.kind {
+            ArtifactKind::Source => {
+                let full = join_host_path(root_dir, a.path);
+                let data = fs::read_bytes(full)?;
+                let cref = content_ref_of_bytes(data);
+                let sz = fs::size(full)?;
+                refs.push(SourceRef {
+                    artifact_id = a.id,
+                    path = a.path,
+                    content_ref = cref,
+                    bytes = sz,
+                });
+            },
+            _ => {},
+        }
+    }
+    Graph { bootstrap_sources = refs, ..g }
+}
+
+pub fn add_run(
+    g: Graph,
+    id: str,
+    name: str,
+    tool: str,
+    args: [ArgPart],
+    output_decls: [(str, str)],
+    extra_inputs: [str],
+    extra_options: [str],
+    after: [str],
+) -> Graph! {
+    validate_id(id, "step id")?;
+    validate_lit_text(name, f"step `{id}` name")?;
+    validate_id(tool, f"step `{id}` tool")?;
+    let next_arts = g.artifacts.slice(0, g.artifacts.len());
+    let out_ids: [str] = [];
+    for pair in output_decls {
+        let aid = pair.0;
+        let apath = pair.1;
+        validate_id(aid, f"step `{id}` output artifact id")?;
+        validate_logical_path(apath, f"step `{id}` output `{aid}`")?;
+        next_arts.push(Artifact {
+            id = aid,
+            kind = ArtifactKind::Generated,
+            path = apath,
+            producer = id,
+        });
+        out_ids.push(aid);
+    }
+    let next_steps = g.steps.slice(0, g.steps.len());
+    next_steps.push(Step {
+        id,
+        name,
+        kind = StepKind::Run { tool, args },
+        extra_inputs,
+        extra_options,
+        after,
+        outputs = out_ids,
+    });
+    Graph { artifacts = next_arts, steps = next_steps, ..g }
+}
+
+pub fn add_install(
+    g: Graph,
+    id: str,
+    name: str,
+    source_artifact_id: str,
+    installed_artifact_id: str,
+    dest_path: str,
+    after: [str],
+) -> Graph! {
+    validate_id(id, "install step id")?;
+    validate_lit_text(name, f"install step `{id}` name")?;
+    validate_id(source_artifact_id, f"install `{id}` source_artifact_id")?;
+    validate_id(installed_artifact_id, f"install `{id}` installed_artifact_id")?;
+    validate_logical_path(dest_path, f"install `{id}` dest_path")?;
+    let next_arts = g.artifacts.slice(0, g.artifacts.len());
+    next_arts.push(Artifact {
+        id = installed_artifact_id,
+        kind = ArtifactKind::Installed,
+        path = dest_path,
+        producer = id,
+    });
+    let next_steps = g.steps.slice(0, g.steps.len());
+    next_steps.push(Step {
+        id,
+        name,
+        kind = StepKind::Install { source_artifact_id, dest_path },
+        extra_inputs = [],
+        extra_options = [],
+        after,
+        outputs = [installed_artifact_id],
+    });
+    Graph { artifacts = next_arts, steps = next_steps, ..g }
+}
+
+pub fn add_check(
+    g: Graph,
+    id: str,
+    name: str,
+    tool: str,
+    args: [ArgPart],
+    capture_stdout_decl: (str, str)?,
+    extra_inputs: [str],
+    extra_options: [str],
+    after: [str],
+) -> Graph! {
+    validate_id(id, "check step id")?;
+    validate_lit_text(name, f"check step `{id}` name")?;
+    validate_id(tool, f"check step `{id}` tool")?;
+    let next_arts = g.artifacts.slice(0, g.artifacts.len());
+    let out_ids: [str] = [];
+    let cap_id: str? = null;
+    match capture_stdout_decl {
+        null => {},
+        pair? => {
+            validate_id(pair.0, f"check `{id}` stdout artifact id")?;
+            validate_logical_path(pair.1, f"check `{id}` stdout artifact `{pair.0}`")?;
+            next_arts.push(Artifact {
+                id = pair.0,
+                kind = ArtifactKind::Generated,
+                path = pair.1,
+                producer = id,
+            });
+            out_ids.push(pair.0);
+            cap_id = pair.0;
+        },
+    }
+    let next_steps = g.steps.slice(0, g.steps.len());
+    next_steps.push(Step {
+        id,
+        name,
+        kind = StepKind::Check { tool, args, capture_stdout_id = cap_id },
+        extra_inputs,
+        extra_options,
+        after,
+        outputs = out_ids,
+    });
+    Graph { artifacts = next_arts, steps = next_steps, ..g }
+}
+
+pub fn set_default_targets(g: Graph, targets: [str]) -> Graph! {
+    for t in targets {
+        validate_id(t, "default target")?;
+    }
+    Graph { default_targets = targets.slice(0, targets.len()), ..g }
+}
+
+// ---------------------------------------------------------------------------
+// Derived edges, graph lookup, and fail-closed validation
+// ---------------------------------------------------------------------------
+
+fn step_input_artifact_ids(s: Step) -> [str] {
+    let seen: {bool} = dict::new();
+    let out: [str] = [];
+    let push_uniq = |aid: str| {
+        if !(aid in seen) {
+            seen[aid] = true;
+            out.push(aid);
+        }
+    };
+    match s.kind {
+        StepKind::Run { tool = _, args } => {
+            for part in args {
+                match part {
+                    ArgPart::Input { artifact_id } => push_uniq(artifact_id),
+                    ArgPart::PrefixedInput { prefix = _, artifact_id } => push_uniq(artifact_id),
+                    _ => {},
+                }
+            }
+        },
+        StepKind::Install { source_artifact_id, dest_path = _ } => {
+            push_uniq(source_artifact_id);
+        },
+        StepKind::Check { tool = _, args, capture_stdout_id = _ } => {
+            for part in args {
+                match part {
+                    ArgPart::Input { artifact_id } => push_uniq(artifact_id),
+                    ArgPart::PrefixedInput { prefix = _, artifact_id } => push_uniq(artifact_id),
+                    _ => {},
+                }
+            }
+        },
+    }
+    for aid in s.extra_inputs {
+        push_uniq(aid);
+    }
+    out.sorted()
+}
+
+fn step_output_arg_ids(s: Step) -> [str] {
+    let out: [str] = [];
+    match s.kind {
+        StepKind::Run { tool = _, args } => {
+            for part in args {
+                match part {
+                    ArgPart::Output { artifact_id } => out.push(artifact_id),
+                    ArgPart::PrefixedOutput { prefix = _, artifact_id } => out.push(artifact_id),
+                    _ => {},
+                }
+            }
+        },
+        StepKind::Check { tool = _, args, capture_stdout_id = _ } => {
+            for part in args {
+                match part {
+                    ArgPart::Output { artifact_id } => out.push(artifact_id),
+                    ArgPart::PrefixedOutput { prefix = _, artifact_id } => out.push(artifact_id),
+                    _ => {},
+                }
+            }
+        },
+        StepKind::Install { source_artifact_id = _, dest_path = _ } => {},
+    }
+    out
+}
+
+fn step_option_names(s: Step) -> [str] {
+    let seen: {bool} = dict::new();
+    let out: [str] = [];
+    let push_uniq = |oname: str| {
+        if !(oname in seen) {
+            seen[oname] = true;
+            out.push(oname);
+        }
+    };
+    match s.kind {
+        StepKind::Run { tool = _, args } => {
+            for part in args {
+                match part {
+                    ArgPart::Option { name } => push_uniq(name),
+                    ArgPart::PrefixedOption { prefix = _, name } => push_uniq(name),
+                    _ => {},
+                }
+            }
+        },
+        StepKind::Check { tool = _, args, capture_stdout_id = _ } => {
+            for part in args {
+                match part {
+                    ArgPart::Option { name } => push_uniq(name),
+                    ArgPart::PrefixedOption { prefix = _, name } => push_uniq(name),
+                    _ => {},
+                }
+            }
+        },
+        StepKind::Install { source_artifact_id = _, dest_path = _ } => {},
+    }
+    for oname in s.extra_options {
+        push_uniq(oname);
+    }
+    out.sorted()
+}
+
+/// Derive all `(producer_step_id, consumer_step_id)` edges from artifact flow
+/// and explicit `after` dependencies. Sorted and deduplicated.
+pub fn derive_edges(g: Graph) -> [(str, str)]! {
+    let art_by_id: {Artifact} = dict::new();
+    for a in g.artifacts {
+        art_by_id[a.id] = a;
+    }
+    let step_exists: {bool} = dict::new();
+    for s in g.steps {
+        step_exists[s.id] = true;
+    }
+    let seen: {bool} = dict::new();
+    let keys: [str] = [];
+    let edge_map: {(str, str)} = dict::new();
+    let add_edge = |from_id: str, to_id: str| {
+        let k = f"{from_id}\t{to_id}";
+        if !(k in seen) {
+            seen[k] = true;
+            keys.push(k);
+            edge_map[k] = (from_id, to_id);
+        }
+    };
+    for s in g.steps {
+        for aid in step_input_artifact_ids(s) {
+            if !(aid in art_by_id) {
+                raise f"std::build: step `{s.id}` references unknown input artifact `{aid}`";
+            }
+            let art = art_by_id[aid]!;
+            match art.producer {
+                null => {},
+                prod? => {
+                    if !(prod in step_exists) {
+                        raise f"std::build: artifact `{aid}` names unknown producer step `{prod}`";
+                    }
+                    add_edge(prod, s.id);
+                },
+            }
+        }
+        for dep in s.after {
+            if !(dep in step_exists) {
+                raise f"std::build: step `{s.id}` has invalid after edge to unknown step `{dep}`";
+            }
+            add_edge(dep, s.id);
+        }
+    }
+    let out: [(str, str)] = [];
+    for k in keys.sorted() {
+        out.push(edge_map[k]!);
+    }
+    out
+}
+
+/// Validate every invariant of a graph: schema, IDs, logical paths, duplicate
+/// IDs/paths, tool/option/artifact references, producer coherence, bootstrap
+/// source refs, default targets, and acyclicity.
+pub fn validate(g: Graph) -> ()! {
+    if g.schema != schema_version() {
+        raise f"std::build: unsupported schema `{g.schema}` (expected `{schema_version()}`)";
+    }
+    validate_id(g.name, "project name")?;
+
+    let opt_seen: {bool} = dict::new();
+    for o in g.options {
+        validate_id(o.name, "option name")?;
+        validate_lit_text(o.default_value, f"option `{o.name}` default_value")?;
+        validate_lit_text(o.description, f"option `{o.name}` description")?;
+        if o.name in opt_seen {
+            raise f"std::build: duplicate option `{o.name}`";
+        }
+        opt_seen[o.name] = true;
+    }
+
+    let tool_seen: {bool} = dict::new();
+    for t in g.tools {
+        validate_id(t.name, "tool name")?;
+        validate_lit_text(t.description, f"tool `{t.name}` description")?;
+        if t.name in tool_seen {
+            raise f"std::build: duplicate tool `{t.name}`";
+        }
+        tool_seen[t.name] = true;
+    }
+
+    let art_by_id: {Artifact} = dict::new();
+    let path_owner: {str} = dict::new();
+    for a in g.artifacts {
+        validate_id(a.id, "artifact id")?;
+        validate_logical_path(a.path, f"artifact `{a.id}`")?;
+        if a.id in art_by_id {
+            raise f"std::build: duplicate artifact id `{a.id}`";
+        }
+        if a.path in path_owner {
+            raise f"std::build: duplicate artifact path `{a.path}` (claimed by `{path_owner[a.path]!}` and `{a.id}`)";
+        }
+        match a.kind {
+            ArtifactKind::Source => {
+                if a.producer != null {
+                    raise f"std::build: source artifact `{a.id}` must not have a producer";
+                }
+            },
+            ArtifactKind::Generated => {
+                if a.producer == null {
+                    raise f"std::build: generated artifact `{a.id}` must name a producer step";
+                }
+            },
+            ArtifactKind::Installed => {
+                if a.producer == null {
+                    raise f"std::build: installed artifact `{a.id}` must name a producer step";
+                }
+            },
+        }
+        art_by_id[a.id] = a;
+        path_owner[a.path] = a.id;
+    }
+
+    let step_by_id: {Step} = dict::new();
+    for s in g.steps {
+        validate_id(s.id, "step id")?;
+        validate_lit_text(s.name, f"step `{s.id}` name")?;
+        if s.id in step_by_id {
+            raise f"std::build: duplicate step id `{s.id}`";
+        }
+        step_by_id[s.id] = s;
+    }
+
+    // Verify artifact producers exist and appear in their producer's `outputs`.
+    for a in g.artifacts {
+        match a.producer {
+            null => {},
+            pid? => {
+                if !(pid in step_by_id) {
+                    raise f"std::build: artifact `{a.id}` references unknown producer step `{pid}`";
+                }
+                let ps = step_by_id[pid]!;
+                if !ps.outputs.contains(a.id) {
+                    raise f"std::build: artifact `{a.id}` claims producer `{pid}` which does not list it in outputs";
+                }
+            },
+        }
+    }
+
+    // Verify each step's kind, tool, args, inputs, outputs, options, and after deps.
+    for s in g.steps {
+        let out_seen: {bool} = dict::new();
+        for oid in s.outputs {
+            if oid in out_seen {
+                raise f"std::build: step `{s.id}` lists output `{oid}` twice";
+            }
+            out_seen[oid] = true;
+            if !(oid in art_by_id) {
+                raise f"std::build: step `{s.id}` declares unknown output artifact `{oid}`";
+            }
+            let oa = art_by_id[oid]!;
+            if oa.producer != s.id {
+                raise f"std::build: output artifact `{oid}` has mismatched producer";
+            }
+        }
+
+        match s.kind {
+            StepKind::Run { tool, args } => {
+                if !(tool in tool_seen) {
+                    raise f"std::build: step `{s.id}` references undeclared tool `{tool}`";
+                }
+                if s.outputs.len() == 0 {
+                    raise f"std::build: run step `{s.id}` must declare at least one output artifact";
+                }
+                validate_args(s.id, args, art_by_id, opt_seen, out_seen, true)?;
+                // Every declared output of a Run step must appear in args so Zig & Lina agree.
+                let arg_outs = step_output_arg_ids(s);
+                for oid in s.outputs {
+                    if !arg_outs.contains(oid) {
+                        raise f"std::build: run step `{s.id}` output `{oid}` is not bound by an Output arg";
+                    }
+                }
+            },
+            StepKind::Check { tool, args, capture_stdout_id } => {
+                if !(tool in tool_seen) {
+                    raise f"std::build: check step `{s.id}` references undeclared tool `{tool}`";
+                }
+                validate_args(s.id, args, art_by_id, opt_seen, out_seen, false)?;
+                match capture_stdout_id {
+                    null => {
+                        if s.outputs.len() > 0 {
+                            raise f"std::build: check step `{s.id}` has outputs without capture_stdout_id";
+                        }
+                    },
+                    cid? => {
+                        if !(cid in out_seen) || s.outputs.len() != 1 {
+                            raise f"std::build: check step `{s.id}` capture_stdout_id `{cid}` must match its sole output";
+                        }
+                    },
+                }
+            },
+            StepKind::Install { source_artifact_id, dest_path } => {
+                validate_logical_path(dest_path, f"install `{s.id}` dest_path")?;
+                if !(source_artifact_id in art_by_id) {
+                    raise f"std::build: install step `{s.id}` references unknown source artifact `{source_artifact_id}`";
+                }
+                if s.outputs.len() != 1 {
+                    raise f"std::build: install step `{s.id}` must have exactly one installed output artifact";
+                }
+                let out_art = art_by_id[s.outputs[0]]!;
+                if out_art.path != dest_path {
+                    raise f"std::build: install step `{s.id}` dest_path `{dest_path}` disagrees with artifact path `{out_art.path}`";
+                }
+                match out_art.kind {
+                    ArtifactKind::Installed => {},
+                    _ => raise f"std::build: install step `{s.id}` output `{out_art.id}` must be Installed",
+                }
+            },
+        }
+
+        for ei in s.extra_inputs {
+            if !(ei in art_by_id) {
+                raise f"std::build: step `{s.id}` references unknown extra_input `{ei}`";
+            }
+        }
+        for eo in s.extra_options {
+            if !(eo in opt_seen) {
+                raise f"std::build: step `{s.id}` references unknown extra_option `{eo}`";
+            }
+        }
+        for dep in s.after {
+            if !(dep in step_by_id) {
+                raise f"std::build: step `{s.id}` references unknown after step `{dep}`";
+            }
+            if dep == s.id {
+                raise f"std::build: step `{s.id}` cannot depend on itself";
+            }
+        }
+    }
+
+    // Validate bootstrap source inventory.
+    let ref_seen: {bool} = dict::new();
+    for sr in g.bootstrap_sources {
+        validate_id(sr.artifact_id, "bootstrap source artifact_id")?;
+        validate_logical_path(sr.path, f"bootstrap source `{sr.artifact_id}`")?;
+        validate_content_ref(sr.content_ref, f"bootstrap source `{sr.artifact_id}`")?;
+        if sr.bytes < 0 {
+            raise f"std::build: bootstrap source `{sr.artifact_id}` has negative bytes";
+        }
+        if sr.artifact_id in ref_seen {
+            raise f"std::build: duplicate bootstrap source ref `{sr.artifact_id}`";
+        }
+        ref_seen[sr.artifact_id] = true;
+        if !(sr.artifact_id in art_by_id) {
+            raise f"std::build: bootstrap source ref `{sr.artifact_id}` references unknown artifact";
+        }
+        let a = art_by_id[sr.artifact_id]!;
+        match a.kind {
+            ArtifactKind::Source => {},
+            _ => raise f"std::build: bootstrap source ref `{sr.artifact_id}` must refer to a Source artifact",
+        }
+        if a.path != sr.path {
+            raise f"std::build: bootstrap source ref `{sr.artifact_id}` path `{sr.path}` disagrees with artifact path `{a.path}`";
+        }
+    }
+
+    // Validate default targets exist.
+    for dt in g.default_targets {
+        if !(dt in step_by_id) {
+            raise f"std::build: default target `{dt}` is not a step in the graph";
+        }
+    }
+
+    // Validate acyclicity across the whole graph (all steps, not just default targets).
+    let all_steps: [str] = [];
+    for s in g.steps { all_steps.push(s.id); }
+    if all_steps.len() > 0 {
+        let _ = schedule_validated(g, all_steps, SchedulePolicy::TopoLex)?;
+    }
+}
+
+fn validate_args(
+    step_id: str,
+    args: [ArgPart],
+    art_by_id: {Artifact},
+    opt_seen: {bool},
+    out_seen: {bool},
+    allow_output_args: bool,
+) -> ()! {
+    let used_out: {bool} = dict::new();
+    for part in args {
+        match part {
+            ArgPart::Lit { value } => validate_lit_text(value, f"step `{step_id}` literal arg")?,
+            ArgPart::Input { artifact_id } => {
+                if !(artifact_id in art_by_id) {
+                    raise f"std::build: step `{step_id}` references unknown input artifact `{artifact_id}`";
+                }
+                if artifact_id in out_seen {
+                    raise f"std::build: step `{step_id}` cannot take its own output `{artifact_id}` as input";
+                }
+            },
+            ArgPart::Output { artifact_id } => {
+                if !allow_output_args {
+                    raise f"std::build: check step `{step_id}` cannot declare Output arg `{artifact_id}`";
+                }
+                if !(artifact_id in out_seen) {
+                    raise f"std::build: step `{step_id}` Output arg `{artifact_id}` is not a declared output of this step";
+                }
+                if artifact_id in used_out {
+                    raise f"std::build: step `{step_id}` binds output `{artifact_id}` more than once";
+                }
+                used_out[artifact_id] = true;
+            },
+            ArgPart::Option { name } => {
+                if !(name in opt_seen) {
+                    raise f"std::build: step `{step_id}` references undeclared option `{name}`";
+                }
+            },
+            ArgPart::PrefixedInput { prefix, artifact_id } => {
+                validate_lit_text(prefix, f"step `{step_id}` prefixed input")?;
+                if !(artifact_id in art_by_id) {
+                    raise f"std::build: step `{step_id}` references unknown input artifact `{artifact_id}`";
+                }
+                if artifact_id in out_seen {
+                    raise f"std::build: step `{step_id}` cannot take its own output `{artifact_id}` as input";
+                }
+            },
+            ArgPart::PrefixedOutput { prefix, artifact_id } => {
+                validate_lit_text(prefix, f"step `{step_id}` prefixed output")?;
+                if !allow_output_args {
+                    raise f"std::build: check step `{step_id}` cannot declare PrefixedOutput arg `{artifact_id}`";
+                }
+                if !(artifact_id in out_seen) {
+                    raise f"std::build: step `{step_id}` PrefixedOutput arg `{artifact_id}` is not a declared output of this step";
+                }
+                if artifact_id in used_out {
+                    raise f"std::build: step `{step_id}` binds output `{artifact_id}` more than once";
+                }
+                used_out[artifact_id] = true;
+            },
+            ArgPart::PrefixedOption { prefix, name } => {
+                validate_lit_text(prefix, f"step `{step_id}` prefixed option")?;
+                if !(name in opt_seen) {
+                    raise f"std::build: step `{step_id}` references undeclared option `{name}`";
+                }
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheduler (completely decoupled from cache/rebuild logic)
+// ---------------------------------------------------------------------------
+
+/// Compute the deterministic schedule for `targets` (or `g.default_targets`
+/// when `targets` is empty) under the chosen `SchedulePolicy`.
+/// Rejects unknown targets and dependency cycles.
+pub fn schedule(g: Graph, targets: [str], policy: SchedulePolicy) -> SchedulePlan! {
+    validate(g)?;
+    let chosen = if targets.len() > 0 { targets } else { g.default_targets };
+    if chosen.len() == 0 {
+        raise "std::build: no targets specified and graph has no default_targets";
+    }
+    schedule_validated(g, chosen, policy)
+}
+
+fn schedule_validated(g: Graph, targets: [str], policy: SchedulePolicy) -> SchedulePlan! @scans {
+    let step_exists: {bool} = dict::new();
+    for s in g.steps {
+        step_exists[s.id] = true;
+    }
+    for t in targets {
+        if !(t in step_exists) {
+            raise f"std::build: unknown target step `{t}`";
+        }
+    }
+    let all_edges = derive_edges(g)?;
+
+    // Build reverse adjacency (`consumer -> [producers]`) to find reachable subgraph.
+    let preds: {[str]} = dict::new();
+    for s in g.steps {
+        preds[s.id] = [];
+    }
+    for e in all_edges {
+        let arr = preds[e.1]!;
+        arr.push(e.0);
+        preds[e.1] = arr;
+    }
+    for s in g.steps {
+        preds[s.id] = preds[s.id]!.sorted();
+    }
+
+    // BFS backward from targets to find reachable nodes.
+    let reach: {bool} = dict::new();
+    let stack: [str] = [];
+    for t in targets {
+        if !(t in reach) {
+            reach[t] = true;
+            stack.push(t);
+        }
+    }
+    while stack.len() > 0 {
+        let cur = stack.pop()!;
+        for p in preds[cur]! {
+            if !(p in reach) {
+                reach[p] = true;
+                stack.push(p);
+            }
+        }
+    }
+
+    let reach_nodes = reach.keys().sorted();
+    let sub_edges: [(str, str)] = [];
+    for e in all_edges {
+        if (e.0 in reach) && (e.1 in reach) {
+            sub_edges.push(e);
+        }
+    }
+
+    let order = match policy {
+        SchedulePolicy::TopoLex => topo_lex(reach_nodes, sub_edges)?,
+        SchedulePolicy::DemandDfs => demand_dfs(targets.sorted(), preds)?,
+    };
+
+    SchedulePlan {
+        targets = targets.slice(0, targets.len()),
+        order,
+        edges = sub_edges,
+    }
+}
+
+fn topo_lex(nodes: [str], edges: [(str, str)]) -> [str]! @scans {
+    let indeg: {int} = dict::new();
+    let succs: {[str]} = dict::new();
+    for n in nodes {
+        indeg[n] = 0;
+        succs[n] = [];
+    }
+    for e in edges {
+        indeg[e.1] = indeg[e.1]! + 1;
+        let arr = succs[e.0]!;
+        arr.push(e.1);
+        succs[e.0] = arr;
+    }
+    let ready: [str] = [];
+    for n in nodes {
+        if indeg[n]! == 0 {
+            ready.push(n);
+        }
+    }
+    ready = ready.sorted();
+    let order: [str] = [];
+    while ready.len() > 0 {
+        // Pop lexicographically smallest ready node.
+        let cur = ready[0];
+        ready = ready.slice(1, ready.len());
+        order.push(cur);
+        for nxt in succs[cur]! {
+            let d = indeg[nxt]! - 1;
+            indeg[nxt] = d;
+            if d == 0 {
+                ready.push(nxt);
+                ready = ready.sorted();
+            }
+        }
+    }
+    if order.len() != nodes.len() {
+        let stuck: [str] = [];
+        for n in nodes {
+            if indeg[n]! > 0 {
+                stuck.push(n);
+            }
+        }
+        raise "std::build: cycle detected involving steps: " + stuck.join(", ");
+    }
+    order
+}
+
+fn demand_dfs(targets: [str], preds: {[str]}) -> [str]! @scans {
+    // 0 = unvisited, 1 = visiting (on stack), 2 = done
+    let state: {int} = dict::new();
+    let order: [str] = [];
+    // Iterative DFS with explicit trail to avoid recursion depth limits and produce clear cycle errors.
+    for root in targets {
+        if (state.get(root) ?? 0) == 2 {
+            continue;
+        }
+        // Frame: (node_id, next_pred_index)
+        let frames: [(str, int)] = [(root, 0)];
+        state[root] = 1;
+        while frames.len() > 0 {
+            let top = frames[frames.len() - 1];
+            let u = top.0;
+            let idx = top.1;
+            let ps = preds[u]!;
+            if idx < ps.len() {
+                frames[frames.len() - 1] = (u, idx + 1);
+                let p = ps[idx];
+                let st = state.get(p) ?? 0;
+                if st == 1 {
+                    raise f"std::build: cycle detected on dependency edge `{p}` -> `{u}`";
+                }
+                if st == 0 {
+                    state[p] = 1;
+                    frames.push((p, 0));
+                }
+            } else {
+                let _ = frames.pop();
+                state[u] = 2;
+                order.push(u);
+            }
+        }
+    }
+    order
+}
+
+// ---------------------------------------------------------------------------
+// Rebuilder (completely decoupled from graph scheduling & OS execution)
+// ---------------------------------------------------------------------------
+
+/// Compute a canonical, collision-resistant action key for one step given its
+/// resolved input digests, option values, and trusted tool fingerprint.
+pub fn compute_action_key(
+    g: Graph,
+    s: Step,
+    input_hashes: {str},
+    option_values: {str},
+    tool_digest: str,
+) -> str! {
+    let art_by_id: {Artifact} = dict::new();
+    for a in g.artifacts {
+        art_by_id[a.id] = a;
+    }
+    let obj: {Value} = dict::new();
+    obj["schema"] = Value::String(action_schema());
+    obj["step_id"] = Value::String(s.id);
+    match s.kind {
+        StepKind::Run { tool, args } => {
+            obj["kind"] = Value::String("run");
+            obj["tool"] = Value::String(tool);
+            obj["tool_digest"] = Value::String(tool_digest);
+            obj["args"] = Value::Array(canonical_arg_values(args, art_by_id, input_hashes, option_values)?);
+        },
+        StepKind::Check { tool, args, capture_stdout_id } => {
+            obj["kind"] = Value::String("check");
+            obj["tool"] = Value::String(tool);
+            obj["tool_digest"] = Value::String(tool_digest);
+            obj["args"] = Value::Array(canonical_arg_values(args, art_by_id, input_hashes, option_values)?);
+            obj["capture_stdout_id"] = match capture_stdout_id {
+                null => Value::Null,
+                cid? => Value::String(cid),
+            };
+        },
+        StepKind::Install { source_artifact_id, dest_path } => {
+            obj["kind"] = Value::String("install");
+            obj["source_artifact_id"] = Value::String(source_artifact_id);
+            obj["source_hash"] = Value::String(input_hashes.get(source_artifact_id) ?? "");
+            obj["dest_path"] = Value::String(dest_path);
+        },
+    }
+    let ein: [Value] = [];
+    for aid in s.extra_inputs.sorted() {
+        let pair: {Value} = dict::new();
+        pair["id"] = Value::String(aid);
+        pair["sha256"] = Value::String(input_hashes.get(aid) ?? "");
+        ein.push(Value::Object(pair));
+    }
+    obj["extra_inputs"] = Value::Array(ein);
+
+    let eopt: [Value] = [];
+    for oname in s.extra_options.sorted() {
+        let pair: {Value} = dict::new();
+        pair["name"] = Value::String(oname);
+        pair["value"] = Value::String(option_values.get(oname) ?? "");
+        eopt.push(Value::Object(pair));
+    }
+    obj["extra_options"] = Value::Array(eopt);
+
+    let outs: [Value] = [];
+    for oid in s.outputs.sorted() {
+        let pair: {Value} = dict::new();
+        pair["id"] = Value::String(oid);
+        pair["path"] = Value::String(art_by_id[oid]!.path);
+        outs.push(Value::Object(pair));
+    }
+    obj["outputs"] = Value::Array(outs);
+
+    let raw = canonical_json_value(Value::Object(obj));
+    crypto::sha256(raw)
+}
+
+fn canonical_arg_values(
+    args: [ArgPart],
+    art_by_id: {Artifact},
+    input_hashes: {str},
+    option_values: {str},
+) -> [Value]! {
+    let out: [Value] = [];
+    for part in args {
+        let d: {Value} = dict::new();
+        match part {
+            ArgPart::Lit { value } => {
+                d["tag"] = Value::String("lit");
+                d["value"] = Value::String(value);
+            },
+            ArgPart::Input { artifact_id } => {
+                d["tag"] = Value::String("input");
+                d["artifact_id"] = Value::String(artifact_id);
+                d["sha256"] = Value::String(input_hashes.get(artifact_id) ?? "");
+            },
+            ArgPart::Output { artifact_id } => {
+                d["tag"] = Value::String("output");
+                d["artifact_id"] = Value::String(artifact_id);
+                d["path"] = Value::String(art_by_id[artifact_id]!.path);
+            },
+            ArgPart::Option { name } => {
+                d["tag"] = Value::String("option");
+                d["name"] = Value::String(name);
+                d["value"] = Value::String(option_values.get(name) ?? "");
+            },
+            ArgPart::PrefixedInput { prefix, artifact_id } => {
+                d["tag"] = Value::String("prefixed_input");
+                d["prefix"] = Value::String(prefix);
+                d["artifact_id"] = Value::String(artifact_id);
+                d["sha256"] = Value::String(input_hashes.get(artifact_id) ?? "");
+            },
+            ArgPart::PrefixedOutput { prefix, artifact_id } => {
+                d["tag"] = Value::String("prefixed_output");
+                d["prefix"] = Value::String(prefix);
+                d["artifact_id"] = Value::String(artifact_id);
+                d["path"] = Value::String(art_by_id[artifact_id]!.path);
+            },
+            ArgPart::PrefixedOption { prefix, name } => {
+                d["tag"] = Value::String("prefixed_option");
+                d["prefix"] = Value::String(prefix);
+                d["name"] = Value::String(name);
+                d["value"] = Value::String(option_values.get(name) ?? "");
+            },
+        }
+        out.push(Value::Object(d));
+    }
+    out
+}
+
+/// Pure rebuild decision function (Build Systems à la Carte rebuilder).
+/// Compares `action_key`, stored traces, actual current output digests on disk
+/// (`current_output_hashes`, where absence or mismatch fails hit), and cached
+/// blob availability (`has_blob`).
+pub fn decide_rebuild(
+    policy: RebuildPolicy,
+    step_id: str,
+    outputs: [str],
+    action_key: str,
+    current_output_hashes: {str},
+    store: TraceStore,
+    has_blob: (str) -> bool,
+) -> RebuildDecision {
+    match policy {
+        RebuildPolicy::AlwaysRebuild => {
+            return RebuildDecision::Rebuild { key = action_key, reason = "policy: always rebuild" };
+        },
+        RebuildPolicy::VerifyingTraces => {
+            if !(step_id in store.latest) {
+                return RebuildDecision::Rebuild { key = action_key, reason = "no prior trace" };
+            }
+            let tr = store.latest[step_id]!;
+            if tr.action_key != action_key {
+                return RebuildDecision::Rebuild { key = action_key, reason = "inputs, options, or tool changed" };
+            }
+            for oid in outputs {
+                let want = tr.output_hashes.get(oid) ?? "";
+                let got = current_output_hashes.get(oid) ?? "";
+                if want == "" || got != want {
+                    return RebuildDecision::Rebuild { key = action_key, reason = f"output `{oid}` missing or tampered" };
+                }
+            }
+            return RebuildDecision::CacheHit { key = action_key, reason = "verifying trace matched" };
+        },
+        RebuildPolicy::ConstructiveTraces => {
+            let ck = f"{step_id}|{action_key}";
+            if !(ck in store.by_key) {
+                return RebuildDecision::Rebuild { key = action_key, reason = "cache miss: unseen action key" };
+            }
+            let tr = store.by_key[ck]!;
+            let all_on_disk = true;
+            for oid in outputs {
+                let want = tr.output_hashes.get(oid) ?? "";
+                let got = current_output_hashes.get(oid) ?? "";
+                if want == "" || got != want {
+                    all_on_disk = false;
+                }
+            }
+            if all_on_disk {
+                return RebuildDecision::CacheHit { key = action_key, reason = "constructive trace and outputs verified" };
+            }
+            // Output is missing or stale/tampered on disk (e.g. undo or tampered file):
+            // check if every expected output blob is available to restore without re-running.
+            let can_restore = true;
+            for oid in outputs {
+                let want = tr.output_hashes.get(oid) ?? "";
+                if want == "" || !has_blob(want) {
+                    can_restore = false;
+                }
+            }
+            if can_restore {
+                return RebuildDecision::RestoreFromCache { key = action_key, reason = "restored verified outputs from constructive cache" };
+            }
+            return RebuildDecision::Rebuild { key = action_key, reason = "output missing/tampered and cache blob unavailable" };
+        },
+    }
+}
+
+pub fn record_trace(store: TraceStore, entry: TraceEntry) -> TraceStore {
+    store.latest[entry.step_id] = entry;
+    store.by_key[f"{entry.step_id}|{entry.action_key}"] = entry;
+    store
+}
+
+// ---------------------------------------------------------------------------
+// Options, bindings, and rebuild requirements
+// ---------------------------------------------------------------------------
+
+/// Compute effective options from declared defaults + overrides, failing closed
+/// on any undeclared override key.
+pub fn resolve_options(g: Graph, overrides: {str}) -> {str}! {
+    let eff: {str} = dict::new();
+    for o in g.options {
+        eff[o.name] = o.default_value;
+    }
+    for k in overrides.keys().sorted() {
+        if !(k in eff) {
+            raise f"std::build: unknown option override `{k}`";
+        }
+        let v = overrides[k]!;
+        validate_lit_text(v, f"option override `{k}`")?;
+        eff[k] = v;
+    }
+    eff
+}
+
+/// Require trusted local bindings for every tool used by steps in `order`.
+pub fn require_trusted_bindings(g: Graph, order: [str], bindings: {ToolBinding}) -> ()! {
+    let step_by_id: {Step} = dict::new();
+    for s in g.steps { step_by_id[s.id] = s; }
+    for sid in order {
+        let s = step_by_id[sid]!;
+        let tname: str? = match s.kind {
+            StepKind::Run { tool, args = _ } => tool,
+            StepKind::Check { tool, args = _, capture_stdout_id = _ } => tool,
+            StepKind::Install { source_artifact_id = _, dest_path = _ } => null,
+        };
+        match tname {
+            null => {},
+            tn? => {
+                if !(tn in bindings) {
+                    raise f"std::build: refused execution of step `{sid}`: missing trusted local binding for tool `{tn}`";
+                }
+                let b = bindings[tn]!;
+                if !b.trusted || b.exe.trim() == "" || b.name != tn {
+                    raise f"std::build: refused execution of step `{sid}`: untrusted or invalid binding for tool `{tn}`";
+                }
+            },
+        }
+    }
+}
+
+/// Report precisely what a fresh host must still provide locally to rebuild
+/// this project description after a document/CRDT roundtrip.
+pub fn rebuild_requirements(g: Graph) -> RebuildRequirements! {
+    validate(g)?;
+    let tools: [str] = [];
+    for t in g.tools { tools.push(t.name); }
+    let opts: [str] = [];
+    for o in g.options { opts.push(o.name); }
+    let refs: [SourceRef] = [];
+    let ref_by_id: {SourceRef} = dict::new();
+    for sr in g.bootstrap_sources {
+        ref_by_id[sr.artifact_id] = sr;
+    }
+    let src_ids: [str] = [];
+    for a in g.artifacts {
+        match a.kind {
+            ArtifactKind::Source => src_ids.push(a.id),
+            _ => {},
+        }
+    }
+    for sid in src_ids.sorted() {
+        if sid in ref_by_id {
+            refs.push(ref_by_id[sid]!);
+        }
+    }
+    RebuildRequirements {
+        required_tools = tools.sorted(),
+        required_sources = refs,
+        required_options = opts.sorted(),
+        local_state_notes = [
+            "Trusted local ToolBinding (exe, prefix_args, optional fingerprint_files) for each required tool.",
+            "Source bytes for each required source logical path matching its sha256 content_ref.",
+            "Writable local workspace directory for generated outputs, installed outputs, and optional local trace/blob cache.",
+            "Optional option value overrides (otherwise declared defaults apply).",
+        ],
+    }
+}
+
+/// Verify that source files on disk under `root_dir` exist and match every
+/// `bootstrap_sources` content ref.
+pub fn verify_source_inventory(g: Graph, root_dir: str) -> ()! {
+    for sr in g.bootstrap_sources {
+        let full = join_host_path(root_dir, sr.path);
+        if !fs::is_file(full) {
+            raise f"std::build: missing required source `{sr.path}` (expected {sr.content_ref})";
+        }
+        let data = fs::read_bytes(full)?;
+        let got = content_ref_of_bytes(data);
+        if got != sr.content_ref {
+            raise f"std::build: source `{sr.path}` content_ref mismatch (expected {sr.content_ref}, got {got})";
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure in-memory execution (for sealed tests, property checks, state machines)
+// ---------------------------------------------------------------------------
+
+/// Execute a build purely in memory against a virtual file map `files: {str}`
+/// (logical_path -> text) using a caller-supplied pure command runner
+/// `run_cmd(tool_binding, argv, files) -> MemCmdResult`.
+/// Performs ZERO host filesystem or subprocess IO, so it runs cleanly inside
+/// sealed Lina VMs (`lina test --sealed`).
+pub fn execute_memory(
+    g: Graph,
+    targets: [str],
+    option_overrides: {str},
+    bindings: {ToolBinding},
+    sched_policy: SchedulePolicy,
+    rebuild_policy: RebuildPolicy,
+    store: TraceStore,
+    files: {str},
+    run_cmd: (ToolBinding, [str], {str}) -> MemCmdResult,
+) -> BuildReport! @scans {
+    let plan = schedule(g, targets, sched_policy)?;
+    let eff_opts = resolve_options(g, option_overrides)?;
+    require_trusted_bindings(g, plan.order, bindings)?;
+
+    let art_by_id: {Artifact} = dict::new();
+    for a in g.artifacts { art_by_id[a.id] = a; }
+    let step_by_id: {Step} = dict::new();
+    for s in g.steps { step_by_id[s.id] = s; }
+
+    let executed: [str] = [];
+    let restored: [str] = [];
+    let cached: [str] = [];
+    let outcomes: [StepOutcome] = [];
+
+    for sid in plan.order {
+        let s = step_by_id[sid]!;
+        // Hash all declared inputs from virtual files.
+        let in_hashes: {str} = dict::new();
+        for aid in step_input_artifact_ids(s) {
+            let ap = art_by_id[aid]!.path;
+            if !(ap in files) {
+                return BuildReport {
+                    ok = false,
+                    error = f"step `{sid}` missing input artifact `{aid}` at `{ap}`",
+                    plan_order = plan.order,
+                    executed,
+                    restored,
+                    cached,
+                    outcomes,
+                    output_hashes = collect_mem_output_hashes(g, files),
+                    total_ms = 0,
+                };
+            }
+            in_hashes[aid] = crypto::sha256(files[ap]!);
+        }
+
+        // Gather relevant option values.
+        let step_opts: {str} = dict::new();
+        for oname in step_option_names(s) {
+            step_opts[oname] = eff_opts[oname]!;
+        }
+
+        let tdig = mem_tool_digest(s, bindings);
+        let akey = compute_action_key(g, s, in_hashes, step_opts, tdig)?;
+
+        // Check current outputs in virtual files.
+        let cur_out: {str} = dict::new();
+        for oid in s.outputs {
+            let op = art_by_id[oid]!.path;
+            if op in files {
+                cur_out[oid] = crypto::sha256(files[op]!);
+            }
+        }
+
+        let has_blob = |h: str| -> bool {
+            if !(h in store.blobs) { return false; }
+            crypto::sha256(store.blobs[h]!) == h
+        };
+        let dec = decide_rebuild(rebuild_policy, sid, s.outputs, akey, cur_out, store, has_blob);
+        match dec {
+            RebuildDecision::CacheHit { key, reason = _ } => {
+                cached.push(sid);
+                outcomes.push(StepOutcome {
+                    step_id = sid,
+                    action_key = key,
+                    decision = "hit",
+                    ran_command = false,
+                    exit_code = 0,
+                    duration_ms = 0,
+                    output_hashes = cur_out,
+                });
+            },
+            RebuildDecision::RestoreFromCache { key, reason = _ } => {
+                let tr = store.by_key[f"{sid}|{key}"]!;
+                let out_h: {str} = dict::new();
+                for oid in s.outputs {
+                    let h = tr.output_hashes[oid]!;
+                    let payload = store.blobs[h]!;
+                    files[art_by_id[oid]!.path] = payload;
+                    out_h[oid] = h;
+                }
+                let _ = record_trace(store, tr);
+                restored.push(sid);
+                outcomes.push(StepOutcome {
+                    step_id = sid,
+                    action_key = key,
+                    decision = "restore",
+                    ran_command = false,
+                    exit_code = 0,
+                    duration_ms = 0,
+                    output_hashes = out_h,
+                });
+            },
+            RebuildDecision::Rebuild { key, reason = _ } => {
+                match s.kind {
+                    StepKind::Install { source_artifact_id, dest_path } => {
+                        let sp = art_by_id[source_artifact_id]!.path;
+                        let content = files[sp]!;
+                        files[dest_path] = content;
+                        let h = crypto::sha256(content);
+                        store.blobs[h] = content;
+                        let out_h: {str} = dict::new();
+                        out_h[s.outputs[0]] = h;
+                        let _ = record_trace(store, TraceEntry {
+                            step_id = sid,
+                            action_key = key,
+                            input_hashes = in_hashes,
+                            option_values = step_opts,
+                            tool_digest = tdig,
+                            output_hashes = out_h,
+                            stdout_digest = "",
+                        });
+                        executed.push(sid);
+                        outcomes.push(StepOutcome {
+                            step_id = sid,
+                            action_key = key,
+                            decision = "rebuild",
+                            ran_command = true,
+                            exit_code = 0,
+                            duration_ms = 0,
+                            output_hashes = out_h,
+                        });
+                    },
+                    StepKind::Run { tool, args } => {
+                        let b = bindings[tool]!;
+                        let argv = resolve_argv_logical(b, args, art_by_id, eff_opts);
+                        let res = run_cmd(b, argv, files);
+                        if res.exit_code != 0 {
+                            outcomes.push(StepOutcome {
+                                step_id = sid,
+                                action_key = key,
+                                decision = "rebuild",
+                                ran_command = true,
+                                exit_code = res.exit_code,
+                                duration_ms = 0,
+                                output_hashes = dict::new(),
+                            });
+                            return BuildReport {
+                                ok = false,
+                                error = f"step `{sid}` failed with exit code {res.exit_code}: {res.stderr}",
+                                plan_order = plan.order,
+                                executed,
+                                restored,
+                                cached,
+                                outcomes,
+                                output_hashes = collect_mem_output_hashes(g, files),
+                                total_ms = 0,
+                            };
+                        }
+                        for wp in res.written_files.keys().sorted() {
+                            files[wp] = res.written_files[wp]!;
+                        }
+                        let out_h: {str} = dict::new();
+                        for oid in s.outputs {
+                            let op = art_by_id[oid]!.path;
+                            if !(op in files) {
+                                return BuildReport {
+                                    ok = false,
+                                    error = f"step `{sid}` did not produce declared output `{oid}` at `{op}`",
+                                    plan_order = plan.order,
+                                    executed,
+                                    restored,
+                                    cached,
+                                    outcomes,
+                                    output_hashes = collect_mem_output_hashes(g, files),
+                                    total_ms = 0,
+                                };
+                            }
+                            let content = files[op]!;
+                            let h = crypto::sha256(content);
+                            store.blobs[h] = content;
+                            out_h[oid] = h;
+                        }
+                        let _ = record_trace(store, TraceEntry {
+                            step_id = sid,
+                            action_key = key,
+                            input_hashes = in_hashes,
+                            option_values = step_opts,
+                            tool_digest = tdig,
+                            output_hashes = out_h,
+                            stdout_digest = crypto::sha256(res.stdout),
+                        });
+                        executed.push(sid);
+                        outcomes.push(StepOutcome {
+                            step_id = sid,
+                            action_key = key,
+                            decision = "rebuild",
+                            ran_command = true,
+                            exit_code = 0,
+                            duration_ms = 0,
+                            output_hashes = out_h,
+                        });
+                    },
+                    StepKind::Check { tool, args, capture_stdout_id } => {
+                        let b = bindings[tool]!;
+                        let argv = resolve_argv_logical(b, args, art_by_id, eff_opts);
+                        let res = run_cmd(b, argv, files);
+                        if res.exit_code != 0 {
+                            outcomes.push(StepOutcome {
+                                step_id = sid,
+                                action_key = key,
+                                decision = "rebuild",
+                                ran_command = true,
+                                exit_code = res.exit_code,
+                                duration_ms = 0,
+                                output_hashes = dict::new(),
+                            });
+                            return BuildReport {
+                                ok = false,
+                                error = f"check step `{sid}` failed with exit code {res.exit_code}: {res.stderr}",
+                                plan_order = plan.order,
+                                executed,
+                                restored,
+                                cached,
+                                outcomes,
+                                output_hashes = collect_mem_output_hashes(g, files),
+                                total_ms = 0,
+                            };
+                        }
+                        let out_h: {str} = dict::new();
+                        match capture_stdout_id {
+                            null => {},
+                            cid? => {
+                                let op = art_by_id[cid]!.path;
+                                files[op] = res.stdout;
+                                let h = crypto::sha256(res.stdout);
+                                store.blobs[h] = res.stdout;
+                                out_h[cid] = h;
+                            },
+                        }
+                        let _ = record_trace(store, TraceEntry {
+                            step_id = sid,
+                            action_key = key,
+                            input_hashes = in_hashes,
+                            option_values = step_opts,
+                            tool_digest = tdig,
+                            output_hashes = out_h,
+                            stdout_digest = crypto::sha256(res.stdout),
+                        });
+                        executed.push(sid);
+                        outcomes.push(StepOutcome {
+                            step_id = sid,
+                            action_key = key,
+                            decision = "rebuild",
+                            ran_command = true,
+                            exit_code = 0,
+                            duration_ms = 0,
+                            output_hashes = out_h,
+                        });
+                    },
+                }
+            },
+        }
+    }
+
+    BuildReport {
+        ok = true,
+        error = null,
+        plan_order = plan.order,
+        executed,
+        restored,
+        cached,
+        outcomes,
+        output_hashes = collect_mem_output_hashes(g, files),
+        total_ms = 0,
+    }
+}
+
+fn mem_tool_digest(s: Step, bindings: {ToolBinding}) -> str {
+    let tname: str? = match s.kind {
+        StepKind::Run { tool, args = _ } => tool,
+        StepKind::Check { tool, args = _, capture_stdout_id = _ } => tool,
+        StepKind::Install { source_artifact_id = _, dest_path = _ } => null,
+    };
+    match tname {
+        null => "builtin:install",
+        tn? => {
+            let b = bindings[tn]!;
+            let parts = [b.name, b.exe, b.prefix_args.join("\u001f"), b.fingerprint_files.join("\u001f")];
+            crypto::sha256(parts.join("\u001e"))
+        },
+    }
+}
+
+fn resolve_argv_logical(
+    b: ToolBinding,
+    args: [ArgPart],
+    art_by_id: {Artifact},
+    eff_opts: {str},
+) -> [str] {
+    let argv: [str] = [];
+    for pa in b.prefix_args { argv.push(pa); }
+    for part in args {
+        match part {
+            ArgPart::Lit { value } => argv.push(value),
+            ArgPart::Input { artifact_id } => argv.push(art_by_id[artifact_id]!.path),
+            ArgPart::Output { artifact_id } => argv.push(art_by_id[artifact_id]!.path),
+            ArgPart::Option { name } => argv.push(eff_opts[name]!),
+            ArgPart::PrefixedInput { prefix, artifact_id } => argv.push(prefix + art_by_id[artifact_id]!.path),
+            ArgPart::PrefixedOutput { prefix, artifact_id } => argv.push(prefix + art_by_id[artifact_id]!.path),
+            ArgPart::PrefixedOption { prefix, name } => argv.push(prefix + eff_opts[name]!),
+        }
+    }
+    argv
+}
+
+fn collect_mem_output_hashes(g: Graph, files: {str}) -> {str} {
+    let out: {str} = dict::new();
+    for a in g.artifacts {
+        match a.kind {
+            ArtifactKind::Installed => {
+                if a.path in files {
+                    out[a.path] = crypto::sha256(files[a.path]!);
+                }
+            },
+            ArtifactKind::Generated => {
+                if a.path in files {
+                    out[a.path] = crypto::sha256(files[a.path]!);
+                }
+            },
+            ArtifactKind::Source => {},
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Host filesystem & subprocess execution (with persistent trace + blob cache)
+// ---------------------------------------------------------------------------
+
+fn join_host_path(root: str, rel: str) -> str {
+    let r = if root.ends_with("/") { root.slice(0, root.len() - 1) } else { root };
+    f"{r}/{rel}"
+}
+
+fn parent_dir_of(path: str) -> str {
+    match path.rsplit_once("/") {
+        null => ".",
+        pair? => if pair.0 == "" { "/" } else { pair.0 },
+    }
+}
+
+fn ensure_parent_dir(path: str) -> ()! {
+    let d = parent_dir_of(path);
+    if d != "." && d != "/" && !fs::is_dir(d) {
+        fs::make_dir(d)?;
+    }
+}
+
+fn hash_host_file(path: str) -> str? {
+    if !fs::is_file(path) {
+        return null;
+    }
+    let hashed = hash_host_file_fallible(path) absolve |_| "";
+    if hashed == "" { null } else { hashed }
+}
+
+fn hash_host_file_fallible(path: str) -> str! {
+    let raw = fs::read_bytes(path)?;
+    crypto::sha256_bytes(raw)
+}
+
+fn host_blob_valid(blobs_dir: str, expected_hex: str) -> bool {
+    let bp = join_host_path(blobs_dir, expected_hex);
+    match hash_host_file(bp) {
+        null => false,
+        got? => got == expected_hex,
+    }
+}
+
+fn host_tool_digest(s: Step, bindings: {ToolBinding}) -> str! {
+    let tname: str? = match s.kind {
+        StepKind::Run { tool, args = _ } => tool,
+        StepKind::Check { tool, args = _, capture_stdout_id = _ } => tool,
+        StepKind::Install { source_artifact_id = _, dest_path = _ } => null,
+    };
+    match tname {
+        null => "builtin:install",
+        tn? => {
+            let b = bindings[tn]!;
+            let fps: [str] = [];
+            for fpath in b.fingerprint_files.sorted() {
+                let bytes = fs::read_bytes(fpath)?;
+                fps.push(f"{fpath}={crypto::sha256_bytes(bytes)}");
+            }
+            let parts = [b.name, b.exe, b.prefix_args.join("\u001f"), fps.join("\u001f")];
+            crypto::sha256(parts.join("\u001e"))
+        },
+    }
+}
+
+fn bound_text(text: str, max_len: int) -> str {
+    let t = text.trim();
+    if t.len() <= max_len {
+        return t;
+    }
+    t.slice(0, max_len) + "... [truncated]"
+}
+
+fn atomic_write_bytes(path: str, raw: Bytes, nonce: str) -> ()! {
+    ensure_parent_dir(path)?;
+    let tmp = f"{path}.tmp.{nonce}";
+    fs::write_bytes(tmp, raw)?;
+    fs::rename(tmp, path)?;
+}
+
+fn atomic_write_text(path: str, text: str, nonce: str) -> ()! {
+    ensure_parent_dir(path)?;
+    let tmp = f"{path}.tmp.{nonce}";
+    fs::write(tmp, text)?;
+    fs::rename(tmp, path)?;
+}
+
+fn atomic_commit_staged_file(staged_path: str, dst_path: str, raw: Bytes, nonce: str) -> ()! {
+    ensure_parent_dir(dst_path)?;
+    let moved = move_file_fallible(staged_path, dst_path) absolve |_| false;
+    if !moved {
+        atomic_write_bytes(dst_path, raw, nonce)?;
+    }
+}
+
+fn move_file_fallible(src: str, dst: str) -> bool! {
+    fs::rename(src, dst)?;
+    true
+}
+
+fn resolve_argv_host_staged(
+    workspace_dir: str,
+    b: ToolBinding,
+    args: [ArgPart],
+    art_by_id: {Artifact},
+    eff_opts: {str},
+    staged_outputs: {str},
+) -> [str] {
+    let argv: [str] = [];
+    for pa in b.prefix_args { argv.push(pa); }
+    for part in args {
+        match part {
+            ArgPart::Lit { value } => argv.push(value),
+            ArgPart::Input { artifact_id } => argv.push(join_host_path(workspace_dir, art_by_id[artifact_id]!.path)),
+            ArgPart::Output { artifact_id } => {
+                let p = staged_outputs.get(artifact_id) ?? join_host_path(workspace_dir, art_by_id[artifact_id]!.path);
+                argv.push(p);
+            },
+            ArgPart::Option { name } => argv.push(eff_opts[name]!),
+            ArgPart::PrefixedInput { prefix, artifact_id } => argv.push(prefix + join_host_path(workspace_dir, art_by_id[artifact_id]!.path)),
+            ArgPart::PrefixedOutput { prefix, artifact_id } => {
+                let p = staged_outputs.get(artifact_id) ?? join_host_path(workspace_dir, art_by_id[artifact_id]!.path);
+                argv.push(prefix + p);
+            },
+            ArgPart::PrefixedOption { prefix, name } => argv.push(prefix + eff_opts[name]!),
+        }
+    }
+    argv
+}
+
+/// Execute `g` against a real local workspace directory with a persistent
+/// local trace & content-addressed blob cache under `cache_dir`.
+/// Refuses execution if any required tool lacks a trusted local binding,
+/// or if `verify_sources` is true and any bootstrap source ref mismatches.
+pub fn execute_host(
+    g: Graph,
+    workspace_dir: str,
+    cache_dir: str,
+    targets: [str],
+    option_overrides: {str},
+    bindings: {ToolBinding},
+    sched_policy: SchedulePolicy,
+    rebuild_policy: RebuildPolicy,
+    verify_sources: bool,
+    extra_env: {str},
+) -> BuildReport! @scans {
+    let t0 = time::now_ms();
+    let plan = schedule(g, targets, sched_policy)?;
+    let eff_opts = resolve_options(g, option_overrides)?;
+    require_trusted_bindings(g, plan.order, bindings)?;
+    if verify_sources {
+        verify_source_inventory(g, workspace_dir)?;
+    }
+
+    if !fs::is_dir(cache_dir) {
+        fs::make_dir(cache_dir)?;
+    }
+    let blobs_dir = join_host_path(cache_dir, "blobs");
+    if !fs::is_dir(blobs_dir) {
+        fs::make_dir(blobs_dir)?;
+    }
+    let trace_path = join_host_path(cache_dir, "traces.json");
+    let store = load_trace_store(trace_path)?;
+
+    let art_by_id: {Artifact} = dict::new();
+    for a in g.artifacts { art_by_id[a.id] = a; }
+    let step_by_id: {Step} = dict::new();
+    for s in g.steps { step_by_id[s.id] = s; }
+
+    let executed: [str] = [];
+    let restored: [str] = [];
+    let cached: [str] = [];
+    let outcomes: [StepOutcome] = [];
+
+    for sid in plan.order {
+        let st0 = time::now_ms();
+        let s = step_by_id[sid]!;
+
+        let in_hashes: {str} = dict::new();
+        for aid in step_input_artifact_ids(s) {
+            let full = join_host_path(workspace_dir, art_by_id[aid]!.path);
+            if !fs::is_file(full) {
+                let _ = save_trace_store(trace_path, store, f"{t0}-miss-in");
+                return BuildReport {
+                    ok = false,
+                    error = f"step `{sid}` missing input artifact `{aid}` at `{art_by_id[aid]!.path}`",
+                    plan_order = plan.order,
+                    executed,
+                    restored,
+                    cached,
+                    outcomes,
+                    output_hashes = collect_host_output_hashes(g, workspace_dir),
+                    total_ms = time::now_ms() - t0,
+                };
+            }
+            let bytes = fs::read_bytes(full)?;
+            in_hashes[aid] = crypto::sha256_bytes(bytes);
+        }
+
+        let step_opts: {str} = dict::new();
+        for oname in step_option_names(s) {
+            step_opts[oname] = eff_opts[oname]!;
+        }
+
+        let tdig = host_tool_digest(s, bindings)?;
+        let akey = compute_action_key(g, s, in_hashes, step_opts, tdig)?;
+
+        let cur_out: {str} = dict::new();
+        for oid in s.outputs {
+            let full = join_host_path(workspace_dir, art_by_id[oid]!.path);
+            if fs::is_file(full) {
+                let bytes = fs::read_bytes(full)?;
+                cur_out[oid] = crypto::sha256_bytes(bytes);
+            }
+        }
+
+        let has_blob = |h: str| -> bool { host_blob_valid(blobs_dir, h) };
+
+        let dec = decide_rebuild(rebuild_policy, sid, s.outputs, akey, cur_out, store, has_blob);
+        match dec {
+            RebuildDecision::CacheHit { key, reason = _ } => {
+                cached.push(sid);
+                outcomes.push(StepOutcome {
+                    step_id = sid,
+                    action_key = key,
+                    decision = "hit",
+                    ran_command = false,
+                    exit_code = 0,
+                    duration_ms = time::now_ms() - st0,
+                    output_hashes = cur_out,
+                });
+            },
+            RebuildDecision::RestoreFromCache { key, reason = _ } => {
+                let tr = store.by_key[f"{sid}|{key}"]!;
+                let out_h: {str} = dict::new();
+                let nonce = f"{t0}-{sid}-restore";
+                for oid in s.outputs {
+                    let h = tr.output_hashes[oid]!;
+                    let bp = join_host_path(blobs_dir, h);
+                    let raw = fs::read_bytes(bp)?;
+                    let full = join_host_path(workspace_dir, art_by_id[oid]!.path);
+                    atomic_write_bytes(full, raw, f"{nonce}-{oid}")?;
+                    out_h[oid] = h;
+                }
+                let _ = record_trace(store, tr);
+                restored.push(sid);
+                outcomes.push(StepOutcome {
+                    step_id = sid,
+                    action_key = key,
+                    decision = "restore",
+                    ran_command = false,
+                    exit_code = 0,
+                    duration_ms = time::now_ms() - st0,
+                    output_hashes = out_h,
+                });
+            },
+            RebuildDecision::Rebuild { key, reason = _ } => {
+                let nonce = f"{t0}-{sid}";
+                match s.kind {
+                    StepKind::Install { source_artifact_id, dest_path } => {
+                        let src_full = join_host_path(workspace_dir, art_by_id[source_artifact_id]!.path);
+                        let dst_full = join_host_path(workspace_dir, dest_path);
+                        let raw = fs::read_bytes(src_full)?;
+                        let h = crypto::sha256_bytes(raw);
+                        atomic_write_bytes(join_host_path(blobs_dir, h), raw, f"{nonce}-blob")?;
+                        atomic_write_bytes(dst_full, raw, f"{nonce}-inst")?;
+                        let out_h: {str} = dict::new();
+                        out_h[s.outputs[0]] = h;
+                        let _ = record_trace(store, TraceEntry {
+                            step_id = sid,
+                            action_key = key,
+                            input_hashes = in_hashes,
+                            option_values = step_opts,
+                            tool_digest = tdig,
+                            output_hashes = out_h,
+                            stdout_digest = "",
+                        });
+                        executed.push(sid);
+                        outcomes.push(StepOutcome {
+                            step_id = sid,
+                            action_key = key,
+                            decision = "rebuild",
+                            ran_command = true,
+                            exit_code = 0,
+                            duration_ms = time::now_ms() - st0,
+                            output_hashes = out_h,
+                        });
+                    },
+                    StepKind::Run { tool, args } => {
+                        // Stage outputs in an isolated temp directory inside cache_dir so
+                        // a failing or interrupted command NEVER leaves partial outputs at
+                        // final workspace paths or records a false cache hit.
+                        let stage_dir = join_host_path(cache_dir, f"stage-{nonce}");
+                        if fs::is_dir(stage_dir) {
+                            let _ = fs::remove_dir(stage_dir) absolve |_why| {};
+                        }
+                        fs::make_dir(stage_dir)?;
+                        let staged_map: {str} = dict::new();
+                        for oid in s.outputs {
+                            let sp = join_host_path(stage_dir, f"{oid}/{path_basename(art_by_id[oid]!.path)}");
+                            ensure_parent_dir(sp)?;
+                            staged_map[oid] = sp;
+                        }
+                        let b = bindings[tool]!;
+                        let argv = resolve_argv_host_staged(workspace_dir, b, args, art_by_id, eff_opts, staged_map);
+                        let opts = process::SpawnOpts::new().cwd(workspace_dir);
+                        if extra_env.keys().len() > 0 {
+                            opts = opts.env(extra_env);
+                        }
+                        let out = process::output(b.exe, argv, null, opts)?;
+                        if out.code != 0 {
+                            let _ = fs::remove_dir(stage_dir) absolve |_why| {};
+                            let _ = save_trace_store(trace_path, store, f"{nonce}-fail");
+                            outcomes.push(StepOutcome {
+                                step_id = sid,
+                                action_key = key,
+                                decision = "rebuild",
+                                ran_command = true,
+                                exit_code = out.code,
+                                duration_ms = time::now_ms() - st0,
+                                output_hashes = dict::new(),
+                            });
+                            return BuildReport {
+                                ok = false,
+                                error = f"step `{sid}` failed (exit {out.code}): {bound_text(out.stderr, 512)}",
+                                plan_order = plan.order,
+                                executed,
+                                restored,
+                                cached,
+                                outcomes,
+                                output_hashes = collect_host_output_hashes(g, workspace_dir),
+                                total_ms = time::now_ms() - t0,
+                            };
+                        }
+                        // Verify EVERY declared output exists in staging before committing ANY of them.
+                        let staged_bytes: {Bytes} = dict::new();
+                        let out_h: {str} = dict::new();
+                        for oid in s.outputs {
+                            let sp = staged_map[oid]!;
+                            if !fs::is_file(sp) {
+                                let _ = fs::remove_dir(stage_dir) absolve |_why| {};
+                                let _ = save_trace_store(trace_path, store, f"{nonce}-miss");
+                                return BuildReport {
+                                    ok = false,
+                                    error = f"step `{sid}` exited 0 but did not create declared output `{art_by_id[oid]!.path}`",
+                                    plan_order = plan.order,
+                                    executed,
+                                    restored,
+                                    cached,
+                                    outcomes,
+                                    output_hashes = collect_host_output_hashes(g, workspace_dir),
+                                    total_ms = time::now_ms() - t0,
+                                };
+                            }
+                            let raw = fs::read_bytes(sp)?;
+                            let h = crypto::sha256_bytes(raw);
+                            staged_bytes[oid] = raw;
+                            out_h[oid] = h;
+                        }
+                        // Commit blobs atomically first, then atomically promote each staged output.
+                        for oid in s.outputs {
+                            let raw = staged_bytes[oid]!;
+                            let h = out_h[oid]!;
+                            atomic_write_bytes(join_host_path(blobs_dir, h), raw, f"{nonce}-{oid}-blob")?;
+                            let dst_full = join_host_path(workspace_dir, art_by_id[oid]!.path);
+                            atomic_commit_staged_file(staged_map[oid]!, dst_full, raw, f"{nonce}-{oid}-out")?;
+                        }
+                        let _ = fs::remove_dir(stage_dir) absolve |_why| {};
+                        let _ = record_trace(store, TraceEntry {
+                            step_id = sid,
+                            action_key = key,
+                            input_hashes = in_hashes,
+                            option_values = step_opts,
+                            tool_digest = tdig,
+                            output_hashes = out_h,
+                            stdout_digest = crypto::sha256(out.stdout),
+                        });
+                        executed.push(sid);
+                        outcomes.push(StepOutcome {
+                            step_id = sid,
+                            action_key = key,
+                            decision = "rebuild",
+                            ran_command = true,
+                            exit_code = 0,
+                            duration_ms = time::now_ms() - st0,
+                            output_hashes = out_h,
+                        });
+                    },
+                    StepKind::Check { tool, args, capture_stdout_id } => {
+                        let b = bindings[tool]!;
+                        let argv = resolve_argv_host_staged(workspace_dir, b, args, art_by_id, eff_opts, dict::new());
+                        let opts = process::SpawnOpts::new().cwd(workspace_dir);
+                        if extra_env.keys().len() > 0 {
+                            opts = opts.env(extra_env);
+                        }
+                        let out = process::output(b.exe, argv, null, opts)?;
+                        if out.code != 0 {
+                            let _ = save_trace_store(trace_path, store, f"{nonce}-chkfail");
+                            outcomes.push(StepOutcome {
+                                step_id = sid,
+                                action_key = key,
+                                decision = "rebuild",
+                                ran_command = true,
+                                exit_code = out.code,
+                                duration_ms = time::now_ms() - st0,
+                                output_hashes = dict::new(),
+                            });
+                            let raw_detail = if out.stderr.trim() != "" { out.stderr } else { out.stdout };
+                            return BuildReport {
+                                ok = false,
+                                error = f"check step `{sid}` failed (exit {out.code}): {bound_text(raw_detail, 512)}",
+                                plan_order = plan.order,
+                                executed,
+                                restored,
+                                cached,
+                                outcomes,
+                                output_hashes = collect_host_output_hashes(g, workspace_dir),
+                                total_ms = time::now_ms() - t0,
+                            };
+                        }
+                        let out_h: {str} = dict::new();
+                        match capture_stdout_id {
+                            null => {},
+                            cid? => {
+                                let full = join_host_path(workspace_dir, art_by_id[cid]!.path);
+                                atomic_write_text(full, out.stdout, f"{nonce}-stdout")?;
+                                let raw = fs::read_bytes(full)?;
+                                let h = crypto::sha256_bytes(raw);
+                                atomic_write_bytes(join_host_path(blobs_dir, h), raw, f"{nonce}-stdout-blob")?;
+                                out_h[cid] = h;
+                            },
+                        }
+                        let _ = record_trace(store, TraceEntry {
+                            step_id = sid,
+                            action_key = key,
+                            input_hashes = in_hashes,
+                            option_values = step_opts,
+                            tool_digest = tdig,
+                            output_hashes = out_h,
+                            stdout_digest = crypto::sha256(out.stdout),
+                        });
+                        executed.push(sid);
+                        outcomes.push(StepOutcome {
+                            step_id = sid,
+                            action_key = key,
+                            decision = "rebuild",
+                            ran_command = true,
+                            exit_code = 0,
+                            duration_ms = time::now_ms() - st0,
+                            output_hashes = out_h,
+                        });
+                    },
+                }
+            },
+        }
+    }
+
+    save_trace_store(trace_path, store, f"{t0}-done")?;
+    BuildReport {
+        ok = true,
+        error = null,
+        plan_order = plan.order,
+        executed,
+        restored,
+        cached,
+        outcomes,
+        output_hashes = collect_host_output_hashes(g, workspace_dir),
+        total_ms = time::now_ms() - t0,
+    }
+}
+
+fn collect_host_output_hashes(g: Graph, workspace_dir: str) -> {str} {
+    let out: {str} = dict::new();
+    for a in g.artifacts {
+        match a.kind {
+            ArtifactKind::Installed => {
+                match hash_host_file(join_host_path(workspace_dir, a.path)) {
+                    null => {},
+                    h? => { out[a.path] = h; },
+                }
+            },
+            ArtifactKind::Generated => {
+                match hash_host_file(join_host_path(workspace_dir, a.path)) {
+                    null => {},
+                    h? => { out[a.path] = h; },
+                }
+            },
+            ArtifactKind::Source => {},
+        }
+    }
+    out
+}
+
+fn save_trace_store(path: str, store: TraceStore, nonce: str) -> ()! {
+    let obj: {Value} = dict::new();
+    obj["schema"] = Value::String(trace_schema());
+    let lat: {Value} = dict::new();
+    for k in store.latest.keys().sorted() {
+        lat[k] = trace_entry_to_value(store.latest[k]!);
+    }
+    obj["latest"] = Value::Object(lat);
+    let byk: {Value} = dict::new();
+    for k in store.by_key.keys().sorted() {
+        byk[k] = trace_entry_to_value(store.by_key[k]!);
+    }
+    obj["by_key"] = Value::Object(byk);
+    atomic_write_text(path, canonical_json_value(Value::Object(obj)) + "\n", nonce)?;
+}
+
+/// Fail-safe trace store loader: a truncated or corrupted `traces.json`
+/// (e.g. from crash/interruption) never panics or causes a false cache hit;
+/// it safely degrades to an empty store so affected steps rebuild cleanly.
+fn load_trace_store(path: str) -> TraceStore! {
+    let st = new_trace_store();
+    if !fs::is_file(path) {
+        return st;
+    }
+    load_trace_store_strict(path) absolve |_| new_trace_store()
+}
+
+fn load_trace_store_strict(path: str) -> TraceStore! {
+    let st = new_trace_store();
+    let text = fs::read(path)?;
+    let doc = parse::from_json_strict(text, true)?;
+    if doc.get("schema").str_or("") != trace_schema() {
+        return st;
+    }
+    match doc.get("latest") {
+        Value::Object(m) => {
+            for k in m.keys().sorted() {
+                st.latest[k] = trace_entry_from_value(m[k]!)?;
+            }
+        },
+        _ => {},
+    }
+    match doc.get("by_key") {
+        Value::Object(m) => {
+            for k in m.keys().sorted() {
+                st.by_key[k] = trace_entry_from_value(m[k]!)?;
+            }
+        },
+        _ => {},
+    }
+    st
+}
+
+fn str_dict_to_value(m: {str}) -> Value {
+    let d: {Value} = dict::new();
+    for k in m.keys().sorted() {
+        d[k] = Value::String(m[k]!);
+    }
+    Value::Object(d)
+}
+
+fn str_dict_from_value(v: Value) -> {str}! {
+    let out: {str} = dict::new();
+    match v {
+        Value::Object(m) => {
+            for k in m.keys().sorted() {
+                match m[k]! {
+                    Value::String(s) => { out[k] = s; },
+                    _ => { raise f"std::build: expected string value for key `{k}`"; },
+                }
+            }
+        },
+        _ => raise "std::build: expected JSON object of strings",
+    }
+    out
+}
+
+fn trace_entry_to_value(t: TraceEntry) -> Value {
+    let d: {Value} = dict::new();
+    d["step_id"] = Value::String(t.step_id);
+    d["action_key"] = Value::String(t.action_key);
+    d["input_hashes"] = str_dict_to_value(t.input_hashes);
+    d["option_values"] = str_dict_to_value(t.option_values);
+    d["tool_digest"] = Value::String(t.tool_digest);
+    d["output_hashes"] = str_dict_to_value(t.output_hashes);
+    d["stdout_digest"] = Value::String(t.stdout_digest);
+    Value::Object(d)
+}
+
+fn trace_entry_from_value(v: Value) -> TraceEntry! {
+    TraceEntry {
+        step_id = v.get("step_id").str_or(""),
+        action_key = v.get("action_key").str_or(""),
+        input_hashes = str_dict_from_value(v.get("input_hashes"))?,
+        option_values = str_dict_from_value(v.get("option_values"))?,
+        tool_digest = v.get("tool_digest").str_or(""),
+        output_hashes = str_dict_from_value(v.get("output_hashes"))?,
+        stdout_digest = v.get("stdout_digest").str_or(""),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical, versioned serialization & untrusted import validation
+// ---------------------------------------------------------------------------
+
+fn json_escape(s: str) -> str {
+    let out = "\"";
+    for ch in s.chars() {
+        let c = ch.ord() ?? 0;
+        if ch == "\"" { out += "\\\""; }
+        else if ch == "\\" { out += "\\\\"; }
+        else if c == 10 { out += "\\n"; }
+        else if c == 13 { out += "\\r"; }
+        else if c == 9 { out += "\\t"; }
+        else { out += ch; }
+    }
+    out + "\""
+}
+
+/// Deterministic canonical JSON encoder (sorted object keys, zero ambiguity).
+pub fn canonical_json_value(v: Value) -> str @scans {
+    match v {
+        Value::Null => "null",
+        Value::Bool(b) => if b { "true" } else { "false" },
+        Value::Number(n) => {
+            let i = n.to_int();
+            if i.to_float() == n { f"{i}" } else { f"{n}" }
+        },
+        Value::String(s) => json_escape(s),
+        Value::Array(arr) => {
+            let parts: [str] = [];
+            for item in arr {
+                parts.push(canonical_json_value(item));
+            }
+            "[" + parts.join(",") + "]"
+        },
+        Value::Object(m) => {
+            let parts: [str] = [];
+            for k in m.keys().sorted() {
+                parts.push(json_escape(k) + ":" + canonical_json_value(m[k]!));
+            }
+            "{" + parts.join(",") + "}"
+        },
+    }
+}
+
+fn artifact_kind_str(k: ArtifactKind) -> str {
+    match k {
+        ArtifactKind::Source => "source",
+        ArtifactKind::Generated => "generated",
+        ArtifactKind::Installed => "installed",
+    }
+}
+
+fn artifact_kind_from_str(s: str) -> ArtifactKind! {
+    if s == "source" { return ArtifactKind::Source; }
+    if s == "generated" { return ArtifactKind::Generated; }
+    if s == "installed" { return ArtifactKind::Installed; }
+    raise f"std::build: unknown artifact kind `{s}`"
+}
+
+fn arg_part_to_value(p: ArgPart) -> Value {
+    let d: {Value} = dict::new();
+    match p {
+        ArgPart::Lit { value } => {
+            d["tag"] = Value::String("lit");
+            d["value"] = Value::String(value);
+        },
+        ArgPart::Input { artifact_id } => {
+            d["tag"] = Value::String("input");
+            d["artifact_id"] = Value::String(artifact_id);
+        },
+        ArgPart::Output { artifact_id } => {
+            d["tag"] = Value::String("output");
+            d["artifact_id"] = Value::String(artifact_id);
+        },
+        ArgPart::Option { name } => {
+            d["tag"] = Value::String("option");
+            d["name"] = Value::String(name);
+        },
+        ArgPart::PrefixedInput { prefix, artifact_id } => {
+            d["tag"] = Value::String("prefixed_input");
+            d["prefix"] = Value::String(prefix);
+            d["artifact_id"] = Value::String(artifact_id);
+        },
+        ArgPart::PrefixedOutput { prefix, artifact_id } => {
+            d["tag"] = Value::String("prefixed_output");
+            d["prefix"] = Value::String(prefix);
+            d["artifact_id"] = Value::String(artifact_id);
+        },
+        ArgPart::PrefixedOption { prefix, name } => {
+            d["tag"] = Value::String("prefixed_option");
+            d["prefix"] = Value::String(prefix);
+            d["name"] = Value::String(name);
+        },
+    }
+    Value::Object(d)
+}
+
+fn require_str_field(v: Value, field: str, ctx: str) -> str! {
+    match v.get(field) {
+        Value::String(s) => s,
+        _ => raise f"std::build: {ctx} missing string field `{field}`",
+    }
+}
+
+fn require_int_field(v: Value, field: str, ctx: str) -> int! {
+    match v.get(field) {
+        Value::Number(n) => {
+            let i = n.to_int();
+            if i.to_float() != n {
+                raise f"std::build: {ctx} field `{field}` must be an integer";
+            }
+            i
+        },
+        _ => raise f"std::build: {ctx} missing integer field `{field}`",
+    }
+}
+
+fn require_str_array(v: Value, field: str, ctx: str) -> [str]! {
+    match v.get(field) {
+        Value::Array(arr) => {
+            let out: [str] = [];
+            for item in arr {
+                match item {
+                    Value::String(s) => out.push(s),
+                    _ => raise f"std::build: {ctx} `{field}` must contain strings",
+                }
+            }
+            out
+        },
+        _ => raise f"std::build: {ctx} missing array field `{field}`",
+    }
+}
+
+fn arg_part_from_value(v: Value, ctx: str) -> ArgPart! {
+    let tag = require_str_field(v, "tag", ctx)?;
+    if tag == "lit" {
+        return ArgPart::Lit { value = require_str_field(v, "value", ctx)? };
+    }
+    if tag == "input" {
+        return ArgPart::Input { artifact_id = require_str_field(v, "artifact_id", ctx)? };
+    }
+    if tag == "output" {
+        return ArgPart::Output { artifact_id = require_str_field(v, "artifact_id", ctx)? };
+    }
+    if tag == "option" {
+        return ArgPart::Option { name = require_str_field(v, "name", ctx)? };
+    }
+    if tag == "prefixed_input" {
+        return ArgPart::PrefixedInput {
+            prefix = require_str_field(v, "prefix", ctx)?,
+            artifact_id = require_str_field(v, "artifact_id", ctx)?,
+        };
+    }
+    if tag == "prefixed_output" {
+        return ArgPart::PrefixedOutput {
+            prefix = require_str_field(v, "prefix", ctx)?,
+            artifact_id = require_str_field(v, "artifact_id", ctx)?,
+        };
+    }
+    if tag == "prefixed_option" {
+        return ArgPart::PrefixedOption {
+            prefix = require_str_field(v, "prefix", ctx)?,
+            name = require_str_field(v, "name", ctx)?,
+        };
+    }
+    raise f"std::build: {ctx} unknown arg tag `{tag}`"
+}
+
+/// Canonical, versioned JSON representation of a validated `Graph`.
+/// Orders every collection deterministically by logical ID/name and contains
+/// ZERO absolute host paths, ZERO local cache state, and ZERO tool executables.
+pub fn to_canonical_json(g: Graph) -> str! {
+    validate(g)?;
+    let reqs = rebuild_requirements(g)?;
+
+    let root: {Value} = dict::new();
+    root["schema"] = Value::String(g.schema);
+    root["name"] = Value::String(g.name);
+
+    // Options sorted by name.
+    let opt_by: {BuildOption} = dict::new();
+    for o in g.options { opt_by[o.name] = o; }
+    let opt_arr: [Value] = [];
+    for k in opt_by.keys().sorted() {
+        let o = opt_by[k]!;
+        let d: {Value} = dict::new();
+        d["name"] = Value::String(o.name);
+        d["default_value"] = Value::String(o.default_value);
+        d["description"] = Value::String(o.description);
+        opt_arr.push(Value::Object(d));
+    }
+    root["options"] = Value::Array(opt_arr);
+
+    // Tools sorted by name (portable declarations only).
+    let tool_by: {ToolDecl} = dict::new();
+    for t in g.tools { tool_by[t.name] = t; }
+    let tool_arr: [Value] = [];
+    for k in tool_by.keys().sorted() {
+        let t = tool_by[k]!;
+        let d: {Value} = dict::new();
+        d["name"] = Value::String(t.name);
+        d["description"] = Value::String(t.description);
+        tool_arr.push(Value::Object(d));
+    }
+    root["tools"] = Value::Array(tool_arr);
+
+    // Artifacts sorted by id.
+    let art_by: {Artifact} = dict::new();
+    for a in g.artifacts { art_by[a.id] = a; }
+    let art_arr: [Value] = [];
+    for k in art_by.keys().sorted() {
+        let a = art_by[k]!;
+        let d: {Value} = dict::new();
+        d["id"] = Value::String(a.id);
+        d["kind"] = Value::String(artifact_kind_str(a.kind));
+        d["path"] = Value::String(a.path);
+        d["producer"] = match a.producer {
+            null => Value::Null,
+            p? => Value::String(p),
+        };
+        art_arr.push(Value::Object(d));
+    }
+    root["artifacts"] = Value::Array(art_arr);
+
+    // Steps sorted by id.
+    let step_by: {Step} = dict::new();
+    for s in g.steps { step_by[s.id] = s; }
+    let step_arr: [Value] = [];
+    for k in step_by.keys().sorted() {
+        let s = step_by[k]!;
+        let d: {Value} = dict::new();
+        d["id"] = Value::String(s.id);
+        d["name"] = Value::String(s.name);
+        match s.kind {
+            StepKind::Run { tool, args } => {
+                d["kind"] = Value::String("run");
+                d["tool"] = Value::String(tool);
+                d["args"] = Value::Array(args.map(|p| arg_part_to_value(p)));
+            },
+            StepKind::Install { source_artifact_id, dest_path } => {
+                d["kind"] = Value::String("install");
+                d["source_artifact_id"] = Value::String(source_artifact_id);
+                d["dest_path"] = Value::String(dest_path);
+            },
+            StepKind::Check { tool, args, capture_stdout_id } => {
+                d["kind"] = Value::String("check");
+                d["tool"] = Value::String(tool);
+                d["args"] = Value::Array(args.map(|p| arg_part_to_value(p)));
+                d["capture_stdout_id"] = match capture_stdout_id {
+                    null => Value::Null,
+                    cid? => Value::String(cid),
+                };
+            },
+        }
+        d["extra_inputs"] = Value::Array(s.extra_inputs.sorted().map(|x| Value::String(x)));
+        d["extra_options"] = Value::Array(s.extra_options.sorted().map(|x| Value::String(x)));
+        d["after"] = Value::Array(s.after.sorted().map(|x| Value::String(x)));
+        d["outputs"] = Value::Array(s.outputs.sorted().map(|x| Value::String(x)));
+        step_arr.push(Value::Object(d));
+    }
+    root["steps"] = Value::Array(step_arr);
+
+    root["default_targets"] = Value::Array(g.default_targets.sorted().map(|x| Value::String(x)));
+
+    // Minimal bootstrap inventory sorted by artifact_id.
+    let ref_by: {SourceRef} = dict::new();
+    for sr in g.bootstrap_sources { ref_by[sr.artifact_id] = sr; }
+    let ref_arr: [Value] = [];
+    for k in ref_by.keys().sorted() {
+        let sr = ref_by[k]!;
+        let d: {Value} = dict::new();
+        d["artifact_id"] = Value::String(sr.artifact_id);
+        d["path"] = Value::String(sr.path);
+        d["content_ref"] = Value::String(sr.content_ref);
+        d["bytes"] = Value::Number(sr.bytes.to_float());
+        ref_arr.push(Value::Object(d));
+    }
+    root["bootstrap_sources"] = Value::Array(ref_arr);
+
+    // Explicit local rebuild requirements record.
+    let req_obj: {Value} = dict::new();
+    req_obj["required_tools"] = Value::Array(reqs.required_tools.map(|x| Value::String(x)));
+    req_obj["required_options"] = Value::Array(reqs.required_options.map(|x| Value::String(x)));
+    req_obj["local_state_notes"] = Value::Array(reqs.local_state_notes.map(|x| Value::String(x)));
+    root["rebuild_requirements"] = Value::Object(req_obj);
+
+    canonical_json_value(Value::Object(root))
+}
+
+/// Parse an untrusted project JSON document into a validated `Graph`.
+/// Refuses duplicate keys, wrong schema, host/absolute paths, hostile names,
+/// invalid edges, cycles, or any embedded local executable fields.
+pub fn from_project_json(text: str) -> Graph! {
+    let doc = parse::from_json_strict(text.trim(), true)?;
+    match doc {
+        Value::Object(top) => {
+            // Reject any forbidden host-authority keys smuggled into imported data.
+            for forbidden in ["bindings", "tool_bindings", "exe", "cache_dir", "host_root", "commands", "shell"] {
+                if forbidden in top {
+                    raise f"std::build: untrusted project document contains forbidden host key `{forbidden}`";
+                }
+            }
+        },
+        _ => raise "std::build: project document must be a JSON object",
+    }
+
+    let schema = require_str_field(doc, "schema", "project")?;
+    if schema != schema_version() {
+        raise f"std::build: unsupported project schema `{schema}` (expected `{schema_version()}`)";
+    }
+    let name = require_str_field(doc, "name", "project")?;
+
+    let options: [BuildOption] = [];
+    match doc.get("options") {
+        Value::Array(arr) => {
+            for item in arr {
+                options.push(BuildOption {
+                    name = require_str_field(item, "name", "option")?,
+                    default_value = require_str_field(item, "default_value", "option")?,
+                    description = require_str_field(item, "description", "option")?,
+                });
+            }
+        },
+        _ => raise "std::build: project missing array `options`",
+    }
+
+    let tools: [ToolDecl] = [];
+    match doc.get("tools") {
+        Value::Array(arr) => {
+            for item in arr {
+                match item {
+                    Value::Object(tm) => {
+                        if ("exe" in tm) || ("path" in tm) || ("trusted" in tm) {
+                            raise "std::build: tool declaration must not embed host exe/path/trusted fields";
+                        }
+                    },
+                    _ => raise "std::build: tool entry must be an object",
+                }
+                tools.push(ToolDecl {
+                    name = require_str_field(item, "name", "tool")?,
+                    description = require_str_field(item, "description", "tool")?,
+                });
+            }
+        },
+        _ => raise "std::build: project missing array `tools`",
+    }
+
+    let artifacts: [Artifact] = [];
+    match doc.get("artifacts") {
+        Value::Array(arr) => {
+            for item in arr {
+                let prod: str? = match item.get("producer") {
+                    Value::Null => null,
+                    Value::String(s) => s,
+                    _ => raise "std::build: artifact `producer` must be string or null",
+                };
+                artifacts.push(Artifact {
+                    id = require_str_field(item, "id", "artifact")?,
+                    kind = artifact_kind_from_str(require_str_field(item, "kind", "artifact")?)?,
+                    path = require_str_field(item, "path", "artifact")?,
+                    producer = prod,
+                });
+            }
+        },
+        _ => raise "std::build: project missing array `artifacts`",
+    }
+
+    let steps: [Step] = [];
+    match doc.get("steps") {
+        Value::Array(arr) => {
+            for item in arr {
+                let sid = require_str_field(item, "id", "step")?;
+                let sname = require_str_field(item, "name", f"step `{sid}`")?;
+                let sk = require_str_field(item, "kind", f"step `{sid}`")?;
+                let kind = if sk == "run" {
+                    let tool = require_str_field(item, "tool", f"step `{sid}`")?;
+                    let args: [ArgPart] = [];
+                    match item.get("args") {
+                        Value::Array(aarr) => {
+                            for ap in aarr {
+                                args.push(arg_part_from_value(ap, f"step `{sid}` arg")?);
+                            }
+                        },
+                        _ => raise f"std::build: step `{sid}` missing `args` array",
+                    }
+                    StepKind::Run { tool, args }
+                } else if sk == "install" {
+                    StepKind::Install {
+                        source_artifact_id = require_str_field(item, "source_artifact_id", f"step `{sid}`")?,
+                        dest_path = require_str_field(item, "dest_path", f"step `{sid}`")?,
+                    }
+                } else if sk == "check" {
+                    let tool = require_str_field(item, "tool", f"step `{sid}`")?;
+                    let args: [ArgPart] = [];
+                    match item.get("args") {
+                        Value::Array(aarr) => {
+                            for ap in aarr {
+                                args.push(arg_part_from_value(ap, f"step `{sid}` arg")?);
+                            }
+                        },
+                        _ => raise f"std::build: step `{sid}` missing `args` array",
+                    }
+                    let cap: str? = match item.get("capture_stdout_id") {
+                        Value::Null => null,
+                        Value::String(cs) => cs,
+                        _ => raise f"std::build: check step `{sid}` `capture_stdout_id` must be string or null",
+                    };
+                    StepKind::Check { tool, args, capture_stdout_id = cap }
+                } else {
+                    raise f"std::build: step `{sid}` has unknown kind `{sk}`";
+                };
+                steps.push(Step {
+                    id = sid,
+                    name = sname,
+                    kind,
+                    extra_inputs = require_str_array(item, "extra_inputs", f"step `{sid}`")?,
+                    extra_options = require_str_array(item, "extra_options", f"step `{sid}`")?,
+                    after = require_str_array(item, "after", f"step `{sid}`")?,
+                    outputs = require_str_array(item, "outputs", f"step `{sid}`")?,
+                });
+            }
+        },
+        _ => raise "std::build: project missing array `steps`",
+    }
+
+    let default_targets = require_str_array(doc, "default_targets", "project")?;
+
+    let bootstrap_sources: [SourceRef] = [];
+    match doc.get("bootstrap_sources") {
+        Value::Array(arr) => {
+            for item in arr {
+                bootstrap_sources.push(SourceRef {
+                    artifact_id = require_str_field(item, "artifact_id", "bootstrap_source")?,
+                    path = require_str_field(item, "path", "bootstrap_source")?,
+                    content_ref = require_str_field(item, "content_ref", "bootstrap_source")?,
+                    bytes = require_int_field(item, "bytes", "bootstrap_source")?,
+                });
+            }
+        },
+        _ => raise "std::build: project missing array `bootstrap_sources`",
+    }
+
+    let g = Graph {
+        schema,
+        name,
+        options,
+        tools,
+        artifacts,
+        steps,
+        default_targets,
+        bootstrap_sources,
+    };
+    validate(g)?;
+    g
+}
+
+// ---------------------------------------------------------------------------
+// Standalone Zig 0.16 build.zig ejector (differential oracle)
+// ---------------------------------------------------------------------------
+
+fn zig_ident(prefix: str, raw: str) -> str {
+    let out = prefix + "_";
+    for ch in raw.chars() {
+        let c = ch.ord() ?? 0;
+        if is_ascii_alpha(c) || is_ascii_digit(c) || c == 95 {
+            out += ch;
+        } else {
+            out += "_";
+        }
+    }
+    out
+}
+
+fn zig_quote(s: str) -> str {
+    json_escape(s)
+}
+
+fn path_basename(p: str) -> str {
+    match p.rsplit_once("/") {
+        null => p,
+        pair? => pair.1,
+    }
+}
+
+/// Strip an optional leading `"out/"` prefix for Zig's `--prefix <ws>/out` install dir,
+/// keeping the relative install path deterministic and matching Lina's logical output tree.
+fn zig_install_rel(dest_path: str) -> str {
+    if dest_path.starts_with("out/") {
+        dest_path.slice_from(4)
+    } else {
+        dest_path
+    }
+}
+
+/// Eject a standalone Zig 0.16 `build.zig` directly encoding the validated graph's
+/// options, trusted tool bindings (`-Dtool-<name>-exe`, `-Dtool-<name>-args`,
+/// `-Dtool-<name>-dep`), source files, `Step.Run` invocations with `addFileArg`
+/// / `addOutputFileArg` / `captureStdOut`, `InstallFile` steps, and derived
+/// dependencies. Never wraps or invokes the Lina scheduler.
+pub fn eject_zig(g: Graph) -> str! {
+    validate(g)?;
+    let all_step_ids: [str] = [];
+    for s in g.steps { all_step_ids.push(s.id); }
+    let plan = schedule_validated(g, all_step_ids, SchedulePolicy::TopoLex)?;
+
+    let art_by_id: {Artifact} = dict::new();
+    for a in g.artifacts { art_by_id[a.id] = a; }
+    let step_by_id: {Step} = dict::new();
+    for s in g.steps { step_by_id[s.id] = s; }
+
+    // Track which artifacts and options are referenced by downstream steps so
+    // ejected Zig 0.16 code never emits unused locals or pointless discards.
+    let used_arts: {bool} = dict::new();
+    let used_opts: {bool} = dict::new();
+    for s in g.steps {
+        for aid in step_input_artifact_ids(s) { used_arts[aid] = true; }
+        for oname in step_option_names(s) { used_opts[oname] = true; }
+    }
+
+    let lines: [str] = [];
+    lines.push(f"// Ejected standalone Zig 0.16 build.zig from std::build ({g.schema}: {g.name})");
+    lines.push("// Executes directly under Zig's own std.Build scheduler and cache.");
+    lines.push("const std = @import(\"std\");");
+    lines.push("");
+    lines.push("fn addSplitArgs(run: *std.Build.Step.Run, raw: []const u8) void {");
+    lines.push("    if (raw.len == 0) return;");
+    lines.push("    var it = std.mem.splitScalar(u8, raw, '\\t');");
+    lines.push("    while (it.next()) |part| {");
+    lines.push("        if (part.len > 0) run.addArg(part);");
+    lines.push("    }");
+    lines.push("}");
+    lines.push("");
+    lines.push("fn addSplitFileInputs(run: *std.Build.Step.Run, raw: []const u8) void {");
+    lines.push("    if (raw.len == 0) return;");
+    lines.push("    var it = std.mem.splitScalar(u8, raw, '\\t');");
+    lines.push("    while (it.next()) |part| {");
+    lines.push("        if (part.len > 0) run.addFileInput(.{ .cwd_relative = part });");
+    lines.push("    }");
+    lines.push("}");
+    lines.push("");
+    lines.push("pub fn build(b: *std.Build) void {");
+
+    // 1. Options
+    let opt_by: {BuildOption} = dict::new();
+    for o in g.options { opt_by[o.name] = o; }
+    for oname in opt_by.keys().sorted() {
+        let o = opt_by[oname]!;
+        let vname = zig_ident("opt", o.name);
+        let rhs = f"b.option([]const u8, {zig_quote(o.name)}, {zig_quote(o.description)}) orelse {zig_quote(o.default_value)}";
+        if oname in used_opts {
+            lines.push(f"    const {vname} = {rhs};");
+        } else {
+            lines.push(f"    _ = {rhs};");
+        }
+    }
+
+    // 2. Trusted local tool bindings (supplied via -Dtool-<name>-exe=... etc., zero hardcoded host paths).
+    let tool_by: {ToolDecl} = dict::new();
+    for t in g.tools { tool_by[t.name] = t; }
+    for tname in tool_by.keys().sorted() {
+        let t = tool_by[tname]!;
+        let tv = zig_ident("tool", t.name);
+        let opt_exe = f"tool-{t.name}-exe";
+        let opt_args = f"tool-{t.name}-args";
+        let opt_dep = f"tool-{t.name}-dep";
+        let msg = f"missing trusted local binding -D{opt_exe}=...";
+        lines.push(f"    const {tv}_exe = b.option([]const u8, {zig_quote(opt_exe)}, {zig_quote(t.description)}) orelse @panic({zig_quote(msg)});");
+        lines.push(f"    const {tv}_args = b.option([]const u8, {zig_quote(opt_args)}, \"Tab-separated prefix args\") orelse \"\";");
+        lines.push(f"    const {tv}_dep = b.option([]const u8, {zig_quote(opt_dep)}, \"Tab-separated local tool fingerprint files\") orelse \"\";");
+    }
+
+    // 3. Source artifacts
+    let src_ids: [str] = [];
+    for a in g.artifacts {
+        match a.kind {
+            ArtifactKind::Source => src_ids.push(a.id),
+            _ => {},
+        }
+    }
+    for sid in src_ids.sorted() {
+        let a = art_by_id[sid]!;
+        let av = zig_ident("art", a.id);
+        if a.id in used_arts {
+            lines.push(f"    const {av} = b.path({zig_quote(a.path)});");
+        }
+    }
+
+    // 4. Steps in deterministic topological order
+    for sid in plan.order {
+        let s = step_by_id[sid]!;
+        let sv = zig_ident("step", s.id);
+        lines.push("");
+        lines.push(f"    // step: {s.id} ({s.name})");
+        match s.kind {
+            StepKind::Run { tool, args } => {
+                let tv = zig_ident("tool", tool);
+                lines.push(f"    const {sv} = b.addSystemCommand(&.{{ {tv}_exe }});");
+                lines.push(f"    {sv}.setName({zig_quote(s.id)});");
+                lines.push(f"    addSplitArgs({sv}, {tv}_args);");
+                lines.push(f"    addSplitFileInputs({sv}, {tv}_dep);");
+                for part in args {
+                    match part {
+                        ArgPart::Lit { value } => {
+                            lines.push(f"    {sv}.addArg({zig_quote(value)});");
+                        },
+                        ArgPart::Input { artifact_id } => {
+                            let av = zig_ident("art", artifact_id);
+                            lines.push(f"    {sv}.addFileArg({av});");
+                        },
+                        ArgPart::Output { artifact_id } => {
+                            let av = zig_ident("art", artifact_id);
+                            let bn = path_basename(art_by_id[artifact_id]!.path);
+                            if artifact_id in used_arts {
+                                lines.push(f"    const {av} = {sv}.addOutputFileArg({zig_quote(bn)});");
+                            } else {
+                                lines.push(f"    _ = {sv}.addOutputFileArg({zig_quote(bn)});");
+                            }
+                        },
+                        ArgPart::Option { name } => {
+                            let ov = zig_ident("opt", name);
+                            lines.push(f"    {sv}.addArg({ov});");
+                        },
+                        ArgPart::PrefixedInput { prefix, artifact_id } => {
+                            let av = zig_ident("art", artifact_id);
+                            lines.push(f"    {sv}.addPrefixedFileArg({zig_quote(prefix)}, {av});");
+                        },
+                        ArgPart::PrefixedOutput { prefix, artifact_id } => {
+                            let av = zig_ident("art", artifact_id);
+                            let bn = path_basename(art_by_id[artifact_id]!.path);
+                            if artifact_id in used_arts {
+                                lines.push(f"    const {av} = {sv}.addPrefixedOutputFileArg({zig_quote(prefix)}, {zig_quote(bn)});");
+                            } else {
+                                lines.push(f"    _ = {sv}.addPrefixedOutputFileArg({zig_quote(prefix)}, {zig_quote(bn)});");
+                            }
+                        },
+                        ArgPart::PrefixedOption { prefix, name } => {
+                            let ov = zig_ident("opt", name);
+                            lines.push(f"    {sv}.addArg(b.fmt(\"{{s}}{{s}}\", .{{ {zig_quote(prefix)}, {ov} }}));");
+                        },
+                    }
+                }
+                for ei in s.extra_inputs.sorted() {
+                    let av = zig_ident("art", ei);
+                    lines.push(f"    {sv}.addFileInput({av});");
+                }
+                for eo in s.extra_options.sorted() {
+                    let ov = zig_ident("opt", eo);
+                    let env_k = "STD_BUILD_OPT_" + eo;
+                    lines.push(f"    {sv}.setEnvironmentVariable({zig_quote(env_k)}, {ov});");
+                }
+                for dep in s.after.sorted() {
+                    let dv = zig_ident("step", dep);
+                    lines.push(f"    {sv}.step.dependOn(&{dv}.step);");
+                }
+            },
+            StepKind::Check { tool, args, capture_stdout_id } => {
+                let tv = zig_ident("tool", tool);
+                lines.push(f"    const {sv} = b.addSystemCommand(&.{{ {tv}_exe }});");
+                lines.push(f"    {sv}.setName({zig_quote(s.id)});");
+                lines.push(f"    addSplitArgs({sv}, {tv}_args);");
+                lines.push(f"    addSplitFileInputs({sv}, {tv}_dep);");
+                for part in args {
+                    match part {
+                        ArgPart::Lit { value } => lines.push(f"    {sv}.addArg({zig_quote(value)});"),
+                        ArgPart::Input { artifact_id } => lines.push(f"    {sv}.addFileArg({zig_ident("art", artifact_id)});"),
+                        ArgPart::Option { name } => lines.push(f"    {sv}.addArg({zig_ident("opt", name)});"),
+                        ArgPart::PrefixedInput { prefix, artifact_id } => lines.push(f"    {sv}.addPrefixedFileArg({zig_quote(prefix)}, {zig_ident("art", artifact_id)});"),
+                        ArgPart::PrefixedOption { prefix, name } => lines.push(f"    {sv}.addArg(b.fmt(\"{{s}}{{s}}\", .{{ {zig_quote(prefix)}, {zig_ident("opt", name)} }}));"),
+                        _ => {},
+                    }
+                }
+                for ei in s.extra_inputs.sorted() {
+                    lines.push(f"    {sv}.addFileInput({zig_ident("art", ei)});");
+                }
+                lines.push(f"    {sv}.expectExitCode(0);");
+                match capture_stdout_id {
+                    null => {
+                        let bn = f"{s.id}.stdout";
+                        lines.push(f"    _ = {sv}.captureStdOut(.{{ .basename = {zig_quote(bn)} }});");
+                    },
+                    cid? => {
+                        let av = zig_ident("art", cid);
+                        let bn = path_basename(art_by_id[cid]!.path);
+                        if cid in used_arts {
+                            lines.push(f"    const {av} = {sv}.captureStdOut(.{{ .basename = {zig_quote(bn)} }});");
+                        } else {
+                            lines.push(f"    _ = {sv}.captureStdOut(.{{ .basename = {zig_quote(bn)} }});");
+                        }
+                    },
+                }
+                for dep in s.after.sorted() {
+                    let dv = zig_ident("step", dep);
+                    lines.push(f"    {sv}.step.dependOn(&{dv}.step);");
+                }
+                let nstep = zig_ident("named", s.id);
+                lines.push(f"    const {nstep} = b.step({zig_quote(s.id)}, {zig_quote(s.name)});");
+                lines.push(f"    {nstep}.dependOn(&{sv}.step);");
+            },
+            StepKind::Install { source_artifact_id, dest_path } => {
+                let av = zig_ident("art", source_artifact_id);
+                let rel = zig_install_rel(dest_path);
+                lines.push(f"    const {sv} = b.addInstallFile({av}, {zig_quote(rel)});");
+                for dep in s.after.sorted() {
+                    let dv = zig_ident("step", dep);
+                    lines.push(f"    {sv}.step.dependOn(&{dv}.step);");
+                }
+            },
+        }
+    }
+
+    // 5. Wire default targets onto Zig's install step.
+    lines.push("");
+    for dt in g.default_targets.sorted() {
+        let sv = zig_ident("step", dt);
+        lines.push(f"    b.getInstallStep().dependOn(&{sv}.step);");
+    }
+    lines.push("}");
+    lines.push("");
+    lines.join("\n")
+}

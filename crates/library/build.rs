@@ -30,6 +30,7 @@ fn main() {
         ("<std::path>", manifest_dir.join("src/path.lina")),
         ("<std::moment>", manifest_dir.join("src/moment.lina")),
         ("<std::log>", manifest_dir.join("src/log.lina")),
+        ("<std::build>", manifest_dir.join("src/build.lina")),
         ("<std::arb>", manifest_dir.join("src/arb.lina")),
         ("<std::group>", manifest_dir.join("src/group.lina")),
         ("<std::incremental>", manifest_dir.join("src/incremental.lina")),
