@@ -515,14 +515,42 @@ pub fn nonzero(t: &Prim) -> Result<Vec<Vec<i64>>, String> {
     Ok(out)
 }
 
+fn bool_item(t: BoolTensor<B>) -> Result<bool, String> {
+    let data = burn_backend::try_read_sync(B::bool_into_data(t))
+        .ok_or("tensor read was not synchronous")?
+        .map_err(|e| e.to_string())?;
+    let mut vals = data.iter::<bool>();
+    match (vals.next(), vals.next()) {
+        (Some(v), None) => Ok(v),
+        _ => Err(format!(
+            "boolean reduction returned {} elements, expected 1",
+            data.num_elements()
+        )),
+    }
+}
+
 /// `t.all()`/`t.any()` -- collapse a mask (or any float tensor, nonzero =
-/// truthy) to a bool.
+/// truthy: per-cell `!= 0.0`, so `0.0` and `-0.0` are false while negative,
+/// infinite, and `NaN` cells are true) to a bool.
+///
+/// Empty tensors (`numel == 0`) return the vacuous boolean identities
+/// (`all == true`, `any == false`), matching `[bool]`'s `⨅`/`⨆` and
+/// `all`/`any`. Non-empty tensors reduce on-device through `FloatTensorOps`
+/// and read back only the 1-element boolean scalar (no full host copy).
 pub fn all(t: &Prim) -> Result<bool, String> {
-    Ok(item(&min(t.clone())?)? != 0.0)
+    if numel(t) == 0 {
+        return Ok(true);
+    }
+    let reduced = guard(|| B::float_all(t.clone(), BOOL_DTYPE))?;
+    bool_item(reduced)
 }
 
 pub fn any(t: &Prim) -> Result<bool, String> {
-    Ok(item(&max(t.clone())?)? != 0.0)
+    if numel(t) == 0 {
+        return Ok(false);
+    }
+    let reduced = guard(|| B::float_any(t.clone(), BOOL_DTYPE))?;
+    bool_item(reduced)
 }
 
 // -- scan / order / tiling ---------------------------------------------------------
@@ -609,5 +637,173 @@ pub fn render(t: &Prim) -> String {
             format!("tensor{d:?}([{}, ...])", head.join(", "))
         }
         Err(_) => format!("tensor{d:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_truth_matches_oracle(label: &str, t: &Prim) {
+        let (vals, _) = to_flat(t).expect("to_flat");
+        let want_all = vals.iter().all(|&x| x != 0.0);
+        let want_any = vals.iter().any(|&x| x != 0.0);
+        let got_all = all(t).expect("all");
+        let got_any = any(t).expect("any");
+        assert_eq!(got_all, want_all, "{label}: all mismatch");
+        assert_eq!(got_any, want_any, "{label}: any mismatch");
+        let nz_len = nonzero(t).expect("nonzero").len();
+        assert_eq!(got_all, nz_len == numel(t), "{label}: all vs nonzero");
+        assert_eq!(got_any, nz_len > 0, "{label}: any vs nonzero");
+        if numel(t) > 0 {
+            assert!(!got_all || got_any, "{label}: all => any violated");
+        }
+    }
+
+    #[test]
+    fn truth_reductions_handle_signed_zero_negative_inf_nan_and_subnormals() {
+        let cases: &[(&str, &[f32], bool, bool)] = &[
+            ("neg_and_zero", &[-1.0, 0.0], false, true),
+            ("zero_and_neg", &[0.0, -1.0], false, true),
+            ("neg_zero_pos", &[-1.0, 0.0, 2.0], false, true),
+            ("neg_and_neg_zero", &[-1.0, -0.0], false, true),
+            ("all_neg", &[-1.0, -2.0], true, true),
+            ("zero_only", &[0.0], false, false),
+            ("neg_zero_only", &[-0.0], false, false),
+            ("signed_zeros", &[-0.0, 0.0], false, false),
+            ("ninf_and_zero", &[f32::NEG_INFINITY, 0.0], false, true),
+            ("ninf_and_neg_zero", &[f32::NEG_INFINITY, -0.0], false, true),
+            ("pinf_and_zero", &[f32::INFINITY, 0.0], false, true),
+            ("ninf_zero_pinf", &[f32::NEG_INFINITY, 0.0, f32::INFINITY], false, true),
+            ("ninf_and_pinf", &[f32::NEG_INFINITY, f32::INFINITY], true, true),
+            ("nan_and_zero", &[f32::NAN, 0.0], false, true),
+            ("zero_and_nan", &[0.0, f32::NAN], false, true),
+            ("nan_and_neg_zero", &[f32::NAN, -0.0], false, true),
+            ("neg_nan_and_zero", &[-f32::NAN, 0.0], false, true),
+            ("payload_nan_and_zero", &[f32::from_bits(0x7fc0_1234), 0.0], false, true),
+            ("nan_only", &[f32::NAN], true, true),
+            ("neg_nan_only", &[-f32::NAN], true, true),
+            ("nan_and_neg", &[f32::NAN, -1.0], true, true),
+            ("pos_subnormal", &[f32::from_bits(1)], true, true),
+            ("neg_subnormal", &[f32::from_bits(0x8000_0001)], true, true),
+            ("neg_subnormal_and_neg_zero", &[f32::from_bits(0x8000_0001), -0.0], false, true),
+        ];
+        for &(label, data, want_all, want_any) in cases {
+            let t = from_flat(data.to_vec(), &[data.len()]).expect(label);
+            assert_eq!(all(&t).expect(label), want_all, "{label}: all");
+            assert_eq!(any(&t).expect(label), want_any, "{label}: any");
+            assert_truth_matches_oracle(label, &t);
+        }
+    }
+
+    #[test]
+    fn truth_reductions_rank0_and_squeezed_offset() {
+        let scalars: &[(&str, f32, bool)] = &[
+            ("r0_zero", 0.0, false),
+            ("r0_neg_zero", -0.0, false),
+            ("r0_pos", 1.0, true),
+            ("r0_neg", -3.0, true),
+            ("r0_pinf", f32::INFINITY, true),
+            ("r0_ninf", f32::NEG_INFINITY, true),
+            ("r0_nan", f32::NAN, true),
+        ];
+        for &(label, val, want) in scalars {
+            let t = from_flat(vec![val], &[]).expect(label);
+            assert_eq!(dims(&t), Vec::<usize>::new(), "{label}: dims");
+            assert_eq!(all(&t).expect(label), want, "{label}: all");
+            assert_eq!(any(&t).expect(label), want, "{label}: any");
+            assert_truth_matches_oracle(label, &t);
+        }
+
+        // Non-zero start_offset rank-0 views via slice + squeeze.
+        let base = from_flat(vec![1.0, 0.0, -5.0, -0.0], &[4]).unwrap();
+        let s_zero = squeeze(slice(base.clone(), 0, 1, 2).unwrap(), 0).unwrap();
+        let s_neg = squeeze(slice(base.clone(), 0, 2, 3).unwrap(), 0).unwrap();
+        let s_nzero = squeeze(slice(base, 0, 3, 4).unwrap(), 0).unwrap();
+        assert_eq!((all(&s_zero).unwrap(), any(&s_zero).unwrap()), (false, false));
+        assert_eq!((all(&s_neg).unwrap(), any(&s_neg).unwrap()), (true, true));
+        assert_eq!((all(&s_nzero).unwrap(), any(&s_nzero).unwrap()), (false, false));
+    }
+
+    #[test]
+    fn truth_reductions_multidim_and_non_contiguous_views() {
+        let m22 = from_flat(vec![-1.0, 0.0, 0.0, -2.0], &[2, 2]).unwrap();
+        assert_eq!((all(&m22).unwrap(), any(&m22).unwrap()), (false, true));
+        assert_truth_matches_oracle("m22_transposed", &t(m22.clone()).unwrap());
+        assert_truth_matches_oracle("m22_reversed", &reverse(m22.clone(), 0).unwrap());
+
+        // Column slice of a 2D tensor is non-contiguous (stride [2, 1]).
+        let col0 = slice(m22.clone(), 1, 0, 1).unwrap(); // [-1.0, 0.0]
+        assert_eq!((all(&col0).unwrap(), any(&col0).unwrap()), (false, true));
+        assert_truth_matches_oracle("m22_col0", &col0);
+
+        let all_neg_2x2 = from_flat(vec![-1.0, 0.0, -2.0, 0.0], &[2, 2]).unwrap();
+        let nonzero_col = slice(all_neg_2x2.clone(), 1, 0, 1).unwrap(); // [-1.0, -2.0]
+        let zero_col = slice(all_neg_2x2, 1, 1, 2).unwrap(); // [0.0, 0.0]
+        assert_eq!((all(&nonzero_col).unwrap(), any(&nonzero_col).unwrap()), (true, true));
+        assert_eq!((all(&zero_col).unwrap(), any(&zero_col).unwrap()), (false, false));
+
+        // 3D mixed, all-neg, all-signed-zero, and permuted views.
+        let t3_neg = from_flat(vec![-1.0, -2.0, -3.0, -4.0], &[2, 1, 2]).unwrap();
+        assert_truth_matches_oracle("t3_neg", &t3_neg);
+        assert_truth_matches_oracle("t3_neg_perm", &permute(t3_neg, &[2, 0, 1]).unwrap());
+
+        let t3_z = from_flat(vec![0.0, -0.0, -0.0, 0.0], &[2, 1, 2]).unwrap();
+        assert_eq!((all(&t3_z).unwrap(), any(&t3_z).unwrap()), (false, false));
+
+        let t3_nan = from_flat(vec![0.0, -0.0, 0.0, f32::NAN], &[2, 1, 2]).unwrap();
+        assert_eq!((all(&t3_nan).unwrap(), any(&t3_nan).unwrap()), (false, true));
+        assert_truth_matches_oracle("t3_nan_perm", &permute(t3_nan, &[2, 1, 0]).unwrap());
+
+        // Zero-stride expanded views.
+        let exp_mix = expand(from_flat(vec![-1.0, 0.0], &[2, 1]).unwrap(), &[2, 3]).unwrap();
+        assert_eq!((all(&exp_mix).unwrap(), any(&exp_mix).unwrap()), (false, true));
+        let exp_neg = expand(from_flat(vec![-2.0, f32::NAN], &[2, 1]).unwrap(), &[2, 3]).unwrap();
+        assert_eq!((all(&exp_neg).unwrap(), any(&exp_neg).unwrap()), (true, true));
+        let exp_zero = expand(from_flat(vec![-0.0], &[1, 1]).unwrap(), &[2, 3]).unwrap();
+        assert_eq!((all(&exp_zero).unwrap(), any(&exp_zero).unwrap()), (false, false));
+    }
+
+    #[test]
+    fn truth_reductions_empty_use_vacuous_identities() {
+        let empties = [
+            zeros(&[0]).unwrap(),
+            zeros(&[2, 0]).unwrap(),
+            zeros(&[0, 3]).unwrap(),
+            zeros(&[2, 0, 3]).unwrap(),
+            slice(from_flat(vec![-1.0, 2.0, 3.0], &[3]).unwrap(), 0, 2, 2).unwrap(),
+            slice(from_flat(vec![1.0, 2.0, 3.0, 4.0], &[2, 2]).unwrap(), 1, 1, 1).unwrap(),
+        ];
+        for (i, e) in empties.iter().enumerate() {
+            assert_eq!(numel(e), 0, "empty case {i}");
+            assert_eq!(all(e).unwrap(), true, "empty case {i}: all must be vacuously true");
+            assert_eq!(any(e).unwrap(), false, "empty case {i}: any must be vacuously false");
+            assert_truth_matches_oracle(&format!("empty_{i}"), e);
+        }
+    }
+
+    #[test]
+    fn truth_reductions_exhaustive_special_palette() {
+        let palette = [
+            0.0_f32,
+            -0.0_f32,
+            1.0_f32,
+            -1.0_f32,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for &a in &palette {
+            let t1 = from_flat(vec![a], &[1]).unwrap();
+            assert_truth_matches_oracle("1d_1", &t1);
+            for &b in &palette {
+                let t2 = from_flat(vec![a, b], &[2]).unwrap();
+                assert_truth_matches_oracle("1d_2", &t2);
+                for &c in &palette {
+                    let t3 = from_flat(vec![a, b, c], &[3]).unwrap();
+                    assert_truth_matches_oracle("1d_3", &t3);
+                }
+            }
+        }
     }
 }

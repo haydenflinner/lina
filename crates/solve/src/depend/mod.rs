@@ -1142,20 +1142,18 @@ impl<'a> DependPass<'a> {
             ExprKind::Equality(eq) => {
                 let l = self.check_expr(&eq.left)?;
                 let r = self.check_expr(&eq.right)?;
-                // Pervasive tensor comparison checks broadcast compatibility.
-                let lty = self.expr_ty(&eq.left);
-                let rty = self.expr_ty(&eq.right);
-                if self.is_ty_named(lty.as_ref(), "Tensor")
-                    && self.is_ty_named(rty.as_ref(), "Tensor")
-                {
-                    if let (Some(a), Some(b)) = (self.as_shape_ev(l.as_ref()), self.as_shape_ev(r.as_ref())) {
-                        let out = shape::infer_broadcast(&self.ctx, &a, &b, &format!("{}", eq.op))
-                            .map_err(|e| self.err(expr.location(), e.msg, e.label, e.help))?;
-                        self.stats.calls_elaborated += 1;
-                        Some(Tracked::Shape(out))
-                    } else {
-                        None
-                    }
+                // Pervasive tensor comparisons (Tensor op Tensor, Tensor op scalar, scalar op Tensor)
+                // produce a Tensor mask with the broadcast shape.
+                let ty = self.unwrap_node_ty(expr.id());
+                if self.is_ty_named(ty.as_ref(), "Tensor") {
+                    self.check_tensor_broadcast_expr(
+                        expr.location(),
+                        &eq.left,
+                        &eq.right,
+                        l,
+                        r,
+                        &format!("{}", eq.op),
+                    )?
                 } else {
                     None
                 }
@@ -1423,6 +1421,45 @@ impl<'a> DependPass<'a> {
         }
     }
 
+    fn check_tensor_broadcast_expr(
+        &mut self,
+        loc: Location,
+        left_expr: &Expr,
+        right_expr: &Expr,
+        l: Option<Tracked>,
+        r: Option<Tracked>,
+        op: &str,
+    ) -> Result<Option<Tracked>> {
+        let ls = self.as_shape_ev(l.as_ref());
+        let rs = self.as_shape_ev(r.as_ref());
+        let res = match (ls, rs) {
+            (Some(a), Some(b)) => shape::infer_broadcast(&self.ctx, &a, &b, op)
+                .map_err(|e| self.err(loc, e.msg, e.label, e.help))?,
+            (Some(a), None) => {
+                if self.is_scalar_broadcast_operand(right_expr) {
+                    a
+                } else {
+                    Evidence::dynamic(format!("broadcast with untracked operand in `{op}`"))
+                }
+            }
+            (None, Some(b)) => {
+                if self.is_scalar_broadcast_operand(left_expr) {
+                    b
+                } else {
+                    Evidence::dynamic(format!("broadcast with untracked operand in `{op}`"))
+                }
+            }
+            (None, None) => Evidence::dynamic("untracked tensor operand"),
+        };
+        self.stats.calls_elaborated += 1;
+        if res.is_static() {
+            self.stats.constraints_proved += 1;
+        } else {
+            self.stats.constraints_deferred += 1;
+        }
+        Ok(Some(Tracked::Shape(res)))
+    }
+
     #[inline(never)]
     fn check_evaluation_expr(
         &mut self,
@@ -1433,35 +1470,14 @@ impl<'a> DependPass<'a> {
         let r = self.check_expr(&ev.right)?;
         let ty = self.unwrap_node_ty(expr.id());
         if self.is_ty_named(ty.as_ref(), "Tensor") {
-            let ls = self.as_shape_ev(l.as_ref());
-            let rs = self.as_shape_ev(r.as_ref());
-            let op = format!("{}", ev.op);
-            let res = match (ls, rs) {
-                (Some(a), Some(b)) => shape::infer_broadcast(&self.ctx, &a, &b, &op)
-                    .map_err(|e| self.err(expr.location(), e.msg, e.label, e.help))?,
-                (Some(a), None) => {
-                    if self.is_scalar_broadcast_operand(&ev.right) {
-                        a
-                    } else {
-                        Evidence::dynamic(format!("broadcast with untracked operand in `{op}`"))
-                    }
-                }
-                (None, Some(b)) => {
-                    if self.is_scalar_broadcast_operand(&ev.left) {
-                        b
-                    } else {
-                        Evidence::dynamic(format!("broadcast with untracked operand in `{op}`"))
-                    }
-                }
-                (None, None) => Evidence::dynamic("untracked tensor operand"),
-            };
-            self.stats.calls_elaborated += 1;
-            if res.is_static() {
-                self.stats.constraints_proved += 1;
-            } else {
-                self.stats.constraints_deferred += 1;
-            }
-            Ok(Some(Tracked::Shape(res)))
+            self.check_tensor_broadcast_expr(
+                expr.location(),
+                &ev.left,
+                &ev.right,
+                l,
+                r,
+                &format!("{}", ev.op),
+            )
         } else if let Some(op) = match ev.op {
             EvaluationOp::Plus => Some(PureBinaryOp::Add),
             EvaluationOp::Minus => Some(PureBinaryOp::Sub),
@@ -2271,11 +2287,35 @@ impl<'a> DependPass<'a> {
         args: &[Option<Tracked>],
         method: &str,
     ) -> Result<Option<Tracked>> {
+        let loc = call_expr.location();
+        if matches!(method, "mask_fill" | "mask_where") {
+            self.stats.calls_elaborated += 1;
+            let lhs = self
+                .as_shape_ev(recv_t.as_ref())
+                .unwrap_or_else(|| Evidence::dynamic(format!("untracked receiver in `{method}`")));
+            let mask = self
+                .as_shape_ev(args.first().and_then(Option::as_ref))
+                .unwrap_or_else(|| Evidence::dynamic(format!("untracked mask in `{method}`")));
+            let res = if method == "mask_fill" {
+                shape::infer_broadcast(&self.ctx, &lhs, &mask, "mask_fill")
+            } else {
+                let src = self
+                    .as_shape_ev(args.get(1).and_then(Option::as_ref))
+                    .unwrap_or_else(|| Evidence::dynamic("untracked src in `mask_where`"));
+                shape::infer_broadcast3(&self.ctx, &lhs, &mask, &src, "mask_where")
+            };
+            let out = res.map_err(|e| self.err(loc, e.msg, e.label, e.help))?;
+            if out.is_static() {
+                self.stats.constraints_proved += 1;
+            } else {
+                self.stats.constraints_deferred += 1;
+            }
+            return Ok(Some(Tracked::Shape(out)));
+        }
         let Some(lhs) = self.as_shape_ev(recv_t.as_ref()) else {
             return Ok(None);
         };
         self.stats.calls_elaborated += 1;
-        let loc = call_expr.location();
         let res = match method {
             "matmul" => {
                 let rhs = self
@@ -3368,4 +3408,6 @@ fn extract_rank_call(expr: &Expr) -> Option<String> {
 
 #[cfg(test)]
 mod repair_703_tests;
+#[cfg(test)]
+mod tensor_shape_741_tests;
 
