@@ -3119,6 +3119,17 @@ impl<'a> WFx<'a> {
         if matches!(op, BinOp::Mod | BinOp::IDiv) {
             let a = self.get(l, K::Int)?;
             let b = self.get(r, K::Int)?;
+            if op == BinOp::Mod && !proved {
+                // Wasm `i64.rem_s` traps on `b == 0` but returns `0` on
+                // `i64::MIN % -1`; guard the overflow pair to match VM `#749`
+                // checked semantics (`RtErr::IntegerOverflow`).
+                let min = self.k64(i64::MIN);
+                let neg1 = self.k64(-1);
+                let is_min = self.emit(WOp::I64Eq, &[a, min], &[WTy::I32]);
+                let is_neg1 = self.emit(WOp::I64Eq, &[b, neg1], &[WTy::I32]);
+                let bad = self.emit(WOp::I32And, &[is_min, is_neg1], &[WTy::I32]);
+                self.trap_if(bad);
+            }
             return Ok(self.emit(
                 if op == BinOp::Mod {
                     WOp::I64RemS
@@ -3193,6 +3204,13 @@ impl<'a> WFx<'a> {
                     return Ok(self.k64(0));
                 }
                 let a = self.get(l, K::Int)?;
+                if op == BinOp::Mod && v == -1 && !proved {
+                    // Wasm `i64.rem_s(i64::MIN, -1)` returns `0` instead of
+                    // trapping; guard `a == i64::MIN` to match VM `#749`.
+                    let min = self.k64(i64::MIN);
+                    let bad = self.emit(WOp::I64Eq, &[a, min], &[WTy::I32]);
+                    self.trap_if(bad);
+                }
                 let c = self.k64(v);
                 return Ok(self.emit(
                     if op == BinOp::Mod {

@@ -578,7 +578,7 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
     let sh = analyze(&ops, program.chunks[body_id].regs as u32);
     let _ = writeln!(
         w,
-        "\n#[allow(unused_variables, unused_mut, unused_assignments, unused_comparisons, unused_parens, unused_macros, clippy::all)]\n\
+        "\n#[allow(unused_variables, unused_mut, unused_assignments, unused_comparisons, unused_parens, unused_macros, unreachable_code, clippy::all)]\n\
          fn body_{body}<'gc>(\n\
          \x20   thread: &mut ThreadState<'gc>,\n\
          \x20   code: &mut Decoder,\n\
@@ -2332,21 +2332,18 @@ fn emit_op(
             );
             let a = int_opnd(sh, *left, next, offset, &cold);
             let b = int_opnd(sh, *right, next, offset, &cold);
+            wln!("let a = {a};");
             wln!("let b = {b};");
-            if !proved {
-                wln!("if b == 0 {{ *io.op_ip = {offset}; return Err(RtErr::ModByZero); }}");
-            }
-            if let Some(d) = sh.int(*dst) {
-                wln!(
-                    "{d} = {a} % b; r{}ok = true; code.ip = {next};",
-                    dst.index(),
-                );
+            if proved {
+                wln!("let v = a.wrapping_rem(b);");
             } else {
+                wln!("if b == 0 {{ *io.op_ip = {offset}; return Err(RtErr::ModByZero); }}");
                 wln!(
-                    "wr(regs, {}, Val::Int({a} % b)); code.ip = {next};",
-                    reg(*dst)
+                    "let Some(v) = a.checked_rem(b) else {{ *io.op_ip = {offset}; return Err(RtErr::IntegerOverflow); }};"
                 );
             }
+            sh.wr_shadow(&mut s, *dst, "Int", "v");
+            wln!("code.ip = {next};");
         }
         Op::IntLt { dst, left, right } => emit_int_eval(
             &mut s, sh, offset, *dst, *left, *right, next, "<", "LessThan",
@@ -2510,19 +2507,22 @@ fn emit_op(
                     reg(*left)
                 ),
             );
-            if !proved {
-                wln!("if {val}i64 == 0 {{ *io.op_ip = {offset}; return Err(RtErr::ModByZero); }}");
-            }
-            if let Some(d) = sh.int(*dst) {
-                wln!(
-                    "{d} = {a} % {val}i64; r{}ok = true; code.ip = {next};",
-                    dst.index(),
-                );
+            if *val == 0 {
+                // Evaluate `a` first so a non-Int left still takes `bin_cold_imm_int`,
+                // and avoid emitting `% 0i64` (rustc's deny-by-default `unconditional_panic`).
+                wln!("let _ = {a};");
+                wln!("*io.op_ip = {offset}; return Err(RtErr::ModByZero);");
             } else {
-                wln!(
-                    "wr(regs, {}, Val::Int({a} % {val}i64)); code.ip = {next};",
-                    reg(*dst)
-                );
+                wln!("let a = {a};");
+                if proved || *val != -1 {
+                    wln!("let v = a.wrapping_rem({val}i64);");
+                } else {
+                    wln!(
+                        "let Some(v) = a.checked_rem({val}i64) else {{ *io.op_ip = {offset}; return Err(RtErr::IntegerOverflow); }};"
+                    );
+                }
+                sh.wr_shadow(&mut s, *dst, "Int", "v");
+                wln!("code.ip = {next};");
             }
         }
         Op::IntLtImm { dst, left, val } => {

@@ -604,3 +604,72 @@ fn the_indirect_raise_fixture_matches_on_bcgen_bodies() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// Remainder parity (#758): valid dynamic & immediate remainders, `i64::MIN mod -1`
+/// checked overflow (`RtErr::IntegerOverflow`, never a Rust panic), divisor zero
+/// (`RtErr::ModByZero` including immediate `mod 0` in both dead and taken branches),
+/// dependent octagon proved-safe vs unsafe `d < 0`, and mutated/shadowed locals.
+#[test]
+fn rem_parity() {
+    const CALLS: &[(&str, Option<&str>)] = &[
+        ("run_valid", None),
+        ("run_min_neg1_dyn", Some("overflow")),
+        ("run_min_neg1_imm", Some("overflow")),
+        ("run_div_zero_dyn", Some("zero")),
+        ("run_div_zero_imm", Some("zero")),
+        ("run_div_zero_imm_taken_branch", Some("zero")),
+        ("run_octagon_neg_trap", Some("overflow")),
+        ("run_octagon_range_trap", Some("overflow")),
+        ("run_octagon_if_trap", Some("overflow")),
+        ("run_reassign_zero", Some("zero")),
+        ("run_reassign_min", Some("overflow")),
+        ("run_shadow_min", Some("overflow")),
+        ("run_while_zero", Some("zero")),
+    ];
+
+    let source = include_str!("../fixtures/rem_parity.lina");
+    let run_all = |bodies: Option<Generated>| {
+        let mut vm = loaded(source);
+        if let Some((fingerprint, bodies)) = bodies {
+            vm.install_bc_for(fingerprint, bodies)
+                .expect("rem_parity bodies match program");
+        }
+        let top_err = vm.run().err().map(|e| e.to_string());
+        let top_val = vm.resolve_name("TEST_VALUE");
+        let mut seen = vm.fixture::<natives::Kept>().0.borrow().len();
+        let mut rows = Vec::new();
+        for &(name, _) in CALLS {
+            let ret = vm
+                .call_fn_result(name)
+                .map_err(|e| e.to_string().lines().next().unwrap_or("").to_string());
+            let kept = vm.fixture::<natives::Kept>().0.borrow().clone();
+            rows.push((name, ret, kept[seen..].to_vec()));
+            seen = kept.len();
+        }
+        (top_val, top_err, rows)
+    };
+
+    let plain = run_all(None);
+    assert!(plain.1.is_none(), "plain top-level errored: {:?}", plain.1);
+    for ((name, want_err), (_, got, kept)) in CALLS.iter().zip(&plain.2) {
+        match want_err {
+            None => assert!(got.is_ok(), "plain {name} errored: {got:?}"),
+            Some(needle) => assert!(
+                got.as_ref()
+                    .err()
+                    .is_some_and(|e| e.to_lowercase().contains(needle)),
+                "plain {name}: expected error containing `{needle}`, got {got:?}"
+            ),
+        }
+        assert!(!kept.is_empty(), "plain {name} should log keep before exit");
+    }
+
+    vm::bc::record_delegated();
+    let bc = run_all(Some(generated!(rem_parity)));
+    let handed = vm::bc::take_delegated();
+    assert_eq!(plain, bc, "bcgen rem_parity diverged from interpreter");
+    assert!(
+        handed.is_empty(),
+        "expected every rem_parity op specialized in bcgen (zero delegation), saw: {handed:?}"
+    );
+}
