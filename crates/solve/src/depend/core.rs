@@ -212,14 +212,14 @@ pub enum CoreTerm {
 pub type Env = Vec<Val>;
 
 /// Semantic closure capturing its definition-time environment.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clos {
     pub env: Env,
     pub body: CoreTerm,
 }
 
 /// Semantic value in weak head normal form.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Val {
     Neu(Neutral),
     Meta(MetaId),
@@ -282,7 +282,7 @@ impl Val {
 }
 
 /// Stuck term whose head cannot reduce further in the current context.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Neutral {
     Var(Level),
     App(Box<Neutral>, Box<Val>),

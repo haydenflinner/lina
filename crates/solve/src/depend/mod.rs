@@ -678,9 +678,12 @@ impl<'a> DependPass<'a> {
                 let _ = expr;
                 Ok(None)
             }
-            Literal::True | Literal::False | Literal::Null | Literal::Unit | Literal::Hex(_) => {
-                Ok(None)
-            }
+            Literal::Float(_)
+            | Literal::True
+            | Literal::False
+            | Literal::Null
+            | Literal::Unit
+            | Literal::Hex(_) => Ok(None),
         }
     }
 
@@ -868,26 +871,23 @@ impl<'a> DependPass<'a> {
                 shape::infer_dot(&self.ctx, &lhs, &rhs)
             }
             "t" | "trans" => shape::infer_transpose(&self.ctx, &lhs),
-            "swap_dims" => shape::infer_swap_dims(
-                &self.ctx,
-                &lhs,
-                call.arguments.first().and_then(|a| self.eval_const_int(&a.value)),
-                call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value)),
-            ),
+            "swap_dims" => {
+                let d1 = call.arguments.first().and_then(|a| self.eval_const_int(&a.value));
+                let d2 = call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value));
+                shape::infer_swap_dims(&self.ctx, &lhs, d1, d2)
+            }
             "permute" => {
                 let perm = call.arguments.first().and_then(|a| self.eval_const_int_list(&a.value));
                 shape::infer_permute(&self.ctx, &lhs, perm.as_deref())
             }
-            "unsqueeze" => shape::infer_unsqueeze(
-                &self.ctx,
-                &lhs,
-                call.arguments.first().and_then(|a| self.eval_const_int(&a.value)),
-            ),
-            "squeeze" => shape::infer_squeeze(
-                &self.ctx,
-                &lhs,
-                call.arguments.first().and_then(|a| self.eval_const_int(&a.value)),
-            ),
+            "unsqueeze" => {
+                let d = call.arguments.first().and_then(|a| self.eval_const_int(&a.value));
+                shape::infer_unsqueeze(&self.ctx, &lhs, d)
+            }
+            "squeeze" => {
+                let d = call.arguments.first().and_then(|a| self.eval_const_int(&a.value));
+                shape::infer_squeeze(&self.ctx, &lhs, d)
+            }
             "flatten" => shape::infer_flatten(&self.ctx, &lhs),
             "reshape" => {
                 let target = call
@@ -898,34 +898,26 @@ impl<'a> DependPass<'a> {
                 shape::infer_reshape(&self.ctx, &lhs, &target)
             }
             "sum" | "mean" | "max" | "min" | "product" => Ok(Evidence::Static(vec![Val::Int(1)])),
-            "sum_dim" | "mean_dim" | "prod_dim" => shape::infer_reduce_dim(
-                &self.ctx,
-                &lhs,
-                call.arguments.first().and_then(|a| self.eval_const_int(&a.value)),
-                method,
-            ),
-            "slice" => shape::infer_slice(
-                &self.ctx,
-                &lhs,
-                call.arguments.first().and_then(|a| self.eval_const_int(&a.value)),
-                call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value)),
-                call.arguments.get(2).and_then(|a| self.eval_const_int(&a.value)),
-            ),
-            "unfold" => shape::infer_unfold(
-                &self.ctx,
-                &lhs,
-                call.arguments.first().and_then(|a| self.eval_const_int(&a.value)),
-                call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value)),
-                call.arguments.get(2).and_then(|a| self.eval_const_int(&a.value)),
-            ),
+            "sum_dim" | "mean_dim" | "prod_dim" => {
+                let d = call.arguments.first().and_then(|a| self.eval_const_int(&a.value));
+                shape::infer_reduce_dim(&self.ctx, &lhs, d, method)
+            }
+            "slice" => {
+                let d = call.arguments.first().and_then(|a| self.eval_const_int(&a.value));
+                let st = call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value));
+                let en = call.arguments.get(2).and_then(|a| self.eval_const_int(&a.value));
+                shape::infer_slice(&self.ctx, &lhs, d, st, en)
+            }
+            "unfold" => {
+                let d = call.arguments.first().and_then(|a| self.eval_const_int(&a.value));
+                let size = call.arguments.get(1).and_then(|a| self.eval_const_int(&a.value));
+                let step = call.arguments.get(2).and_then(|a| self.eval_const_int(&a.value));
+                shape::infer_unfold(&self.ctx, &lhs, d, size, step)
+            }
             "cumsum" | "cumprod" | "reverse" | "sort" | "softmax" | "log_softmax" | "diff" => {
                 if matches!(method, "cumsum" | "cumprod") {
-                    shape::infer_axis_preserving(
-                        &self.ctx,
-                        &lhs,
-                        call.arguments.first().and_then(|a| self.eval_const_int(&a.value)),
-                        method,
-                    )
+                    let d = call.arguments.first().and_then(|a| self.eval_const_int(&a.value));
+                    shape::infer_axis_preserving(&self.ctx, &lhs, d, method)
                 } else {
                     Ok(lhs)
                 }
