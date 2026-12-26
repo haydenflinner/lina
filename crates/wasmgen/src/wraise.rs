@@ -124,7 +124,9 @@ pub(crate) fn operands(inst: &Inst) -> Vec<InstId> {
         Inst::Call { callee, args } => std::iter::once(*callee)
             .chain(args.iter().copied())
             .collect(),
-        Inst::CallDirect { args, .. } | Inst::CallNative { args, .. } => args.clone(),
+        Inst::CallDirect { args, .. }
+        | Inst::CallNative { args, .. }
+        | Inst::BulkEval { args, .. } => args.clone(),
         Inst::CallPact { recv, args, .. } => {
             std::iter::once(*recv).chain(args.iter().copied()).collect()
         }
@@ -401,6 +403,7 @@ fn words(body: &IrBody) -> HashSet<u32> {
                 | Inst::Call { .. }
                 | Inst::CallDirect { .. }
                 | Inst::CallPact { .. }
+                | Inst::BulkEval { .. }
                 | Inst::GetField { .. }
                 | Inst::GetIndex { .. }
                 | Inst::GetEntry(_)

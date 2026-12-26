@@ -130,7 +130,7 @@ impl<'gc> Store<'gc> {
     }
 
     #[inline]
-    fn real(&self, i: usize) -> Option<f64> {
+    pub(crate) fn real(&self, i: usize) -> Option<f64> {
         match self {
             Self::F32(v) => v.get(i).copied().map(f64::from),
             Self::Floats(v) => v.get(i).copied(),

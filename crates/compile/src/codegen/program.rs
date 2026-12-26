@@ -141,6 +141,8 @@ pub struct Program {
     /// O(1) runtime dispatch vtables for pact methods (`Op::CallPact`), indexed
     /// by the dense table id assigned during IR lowering.
     pub pact_vtables: Vec<PactVtable>,
+    /// Compiled typed bulk-execution kernels (`Op::BulkEval`), indexed by plan id.
+    pub bulk_plans: Vec<crate::BulkPlan>,
     /// Compact source-span records for every runtime trap check eliminated by
     /// octagon / difference-logic analysis.
     // r[impl lina.blood3.octagon]

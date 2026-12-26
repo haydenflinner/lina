@@ -227,6 +227,10 @@ pub enum ReflectedOperands {
         recv: usize,
         args: Vec<usize>,
     },
+    BulkEval {
+        plan: u32,
+        args: Vec<usize>,
+    },
     NewInstance {
         adt_id: usize,
         adt_name: Option<String>,
@@ -798,6 +802,13 @@ fn reflect_inst(
                 },
             )
         }
+        Inst::BulkEval { plan, args } => (
+            "bulk_eval",
+            ReflectedOperands::BulkEval {
+                plan: *plan,
+                args: args.iter().map(|a| a.index()).collect(),
+            },
+        ),
         Inst::NewInstance { adt, fields } => (
             "make_instance",
             ReflectedOperands::NewInstance {
@@ -1249,6 +1260,10 @@ fn push_operands(out: &mut String, ops: &ReflectedOperands) {
             out.push_str(",\"pacts\":");
             push_str_slice(out, pacts);
             let _ = write!(out, ",\"recv\":{recv},\"args\":");
+            push_usize_slice(out, args);
+        }
+        ReflectedOperands::BulkEval { plan, args } => {
+            let _ = write!(out, ",\"plan\":{plan},\"args\":");
             push_usize_slice(out, args);
         }
         ReflectedOperands::NewInstance {

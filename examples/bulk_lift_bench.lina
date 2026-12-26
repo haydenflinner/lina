@@ -1,0 +1,188 @@
+// Reproducible identical-source benchmark and parity fixture for lifted pure
+// scalar arithmetic over numeric arrays (Graydon Hoare Vectorized Interpreters).
+//
+// Run on both the frozen baseline CLI (643719c) and the candidate bulk-707 CLI:
+//   lina run --time examples/bulk_lift_bench.lina
+//   lina test --time examples/bulk_lift_bench.lina
+use std::vm;
+
+fn run_case(label: str, src: str) -> bool {
+    let r = vm::run_source(src)
+    if !r.ok {
+        print(f"FAIL {label}: {r.diagnostics}")
+        return false
+    }
+    print(f"{label}: ops={r.ops_used} out={r.stdout.trim()}")
+    true
+}
+
+fn fails_with(label: str, src: str, needle: str) -> bool {
+    let r = vm::run_source(src)
+    let ok = !r.ok && r.diagnostics.any(|d| d.stage == "runtime" && d.message.contains(needle))
+    if !ok {
+        print(f"FAIL-ERR {label}: ok={r.ok} diags={r.diagnostics}")
+    }
+    ok
+}
+
+// 1. Unary lifted int arithmetic (targets 7N dispatch wrapper cost)
+check run_case(
+    "unary_int_add1_1000",
+    "fn add1(x: int) -> int { x + 1 }
+     let xs = iota(1000)
+     let s0 = __sequence_stores()
+     let ys = add1(xs)
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} sum={ys.sum()}\")",
+)
+
+// 2. Unary lifted int final-read reuse (0 new sequence stores)
+check run_case(
+    "unary_int_reuse_1000",
+    "fn add1(x: int) -> int { x + 1 }
+     fn run() -> (int, int) {
+         let a = for i in 0..1000 collect i
+         let s0 = __sequence_stores()
+         let b = add1(a)
+         let ds = __sequence_stores() - s0
+         (ds, b.sum())
+     }
+     let (ds, total) = run()
+     print(f\"stores={ds} sum={total}\")",
+)
+
+// 3. Unary lifted float affine + clamp (pure conditional branch)
+check run_case(
+    "unary_float_clamp_1000",
+    "fn clamp01(x: float) -> float {
+         let y = x * 0.002 - 0.5
+         if y < 0.0 { 0.0 } else if y > 1.0 { 1.0 } else { y }
+     }
+     let xs = for i in 0..1000 collect i.to_float()
+     let s0 = __sequence_stores()
+     let ys = clamp01(xs)
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} first={ys[0]} mid={ys[500]} last={ys[999]}\")",
+)
+
+// 4. Chained unary lifted calls (fused into single pass)
+check run_case(
+    "chained_unary_int_1000",
+    "fn step1(x: int) -> int { x * 3 + 1 }
+     fn step2(x: int) -> int { -x }
+     let xs = iota(1000)
+     let s0 = __sequence_stores()
+     let ys = step2(step1(xs))
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} first={ys[0]} last={ys[999]}\")",
+)
+
+// 5. Binary lifted int vector-vector
+check run_case(
+    "binary_int_add_1000",
+    "fn add(x: int, y: int) -> int { x + y }
+     let xs = iota(1000)
+     let ys = iota(1000)
+     let s0 = __sequence_stores()
+     let zs = add(xs, ys)
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} sum={zs.sum()}\")",
+)
+
+// 6. Binary lifted bitwise unpack (echo_reduce shape: scalar broadcast without wrapper store)
+check run_case(
+    "binary_int_bitand_scalar_1000",
+    "fn mask_lo(w: int, m: int) -> int { w & m }
+     fn shift_hi(w: int, b: int) -> int { w >> b }
+     let ws = iota(1000)
+     let s0 = __sequence_stores()
+     let ks = mask_lo(ws, 63)
+     let vs = shift_hi(ws, 6)
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} ksum={ks.sum()} vsum={vs.sum()}\")",
+)
+
+// 7. Binary lifted float abs_diff (ppr / imr_fit shape)
+check run_case(
+    "binary_float_abs_diff_1000",
+    "fn abs_diff(a: float, b: float) -> float { (a - b).abs() }
+     let xs = array::new_filled(1.5, 1000)
+     let ys = array::new_filled(0.25, 1000)
+     let s0 = __sequence_stores()
+     let ds_arr = abs_diff(xs, ys)
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} sum={ds_arr.sum()}\")",
+)
+
+// 8. Nested lane_tree fused float arithmetic (half(plus(times(a, b), c)))
+check run_case(
+    "lane_tree_float_1000",
+    "fn times(x: float, y: float) -> float { x * y }
+     fn plus(x: float, y: float) -> float { x + y }
+     fn half(x: float) -> float { x / 2.0 }
+     let a = array::new_filled(2.0, 1000)
+     let b = array::new_filled(4.0, 1000)
+     let c = array::new_filled(2.0, 1000)
+     let s0 = __sequence_stores()
+     let out = half(plus(times(a, b), c))
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} sum={out.sum()}\")",
+)
+
+// 9. Nested lane_tree with leading gather
+check run_case(
+    "lane_tree_gather_1000",
+    "fn times(x: float, y: float) -> float { x * y }
+     fn plus(x: float, y: float) -> float { x + y }
+     fn half(x: float) -> float { x / 2.0 }
+     let a = array::new_filled(3.0, 1000)
+     let ids = iota(1000)
+     let b = [2.0]
+     let s0 = __sequence_stores()
+     let out = half(plus(times(a[ids], b), 1.0))
+     let ds = __sequence_stores() - s0
+     print(f\"stores={ds} sum={out.sum()}\")",
+)
+
+// 10. Lazy branch inside lifted fn (untaken branch must NOT trap on div-by-zero)
+check run_case(
+    "lazy_branch_guard",
+    "fn safe_inv(x: int) -> int { if x == 0 { 0 } else { 100 ÷ x } }
+     let out = safe_inv([0, 1, 2, 0, 5])
+     print(f\"{out}\")",
+)
+
+// 11. Semantics-preserving fallback: side effects preserve exact interleaved order
+check run_case(
+    "fallback_side_effect_order",
+    "let seen: [int] = []
+     let f = |x: int| { seen.push(x); x * 10 }
+     let g = |x: int| { seen.push(x); x + 1 }
+     let out = g(f([1, 2, 3]))
+     check out == [11, 21, 31]
+     check seen == [1, 10, 2, 20, 3, 30]
+     print(\"ok\")",
+)
+
+// 12. Semantics-preserving fallback: raise/catch, where contract, non-numeric type
+check run_case(
+    "fallback_raise_contract_str",
+    "fn pos_only(x: int) -> int where x >= 0 { x + 1 }
+     fn maybe_neg(x: int) -> int! { if x < 0 { raise \"neg\" } else { x * 2 } }
+     fn exclaim(s: str) -> str { s + \"!\" }
+     if pos_only([0, 1, 2]) != [1, 2, 3] { panic(\"pos_only\") }
+     if [\"a\", \"b\"].map(exclaim) != [\"a!\", \"b!\"] { panic(\"exclaim\") }
+     let r = maybe_neg([1, -2, 3])
+     if r[0]! != 2 { panic(\"r0\") }
+     if r[1].ok() != null { panic(\"r1\") }
+     if r[2]! != 6 { panic(\"r2\") }
+     print(\"ok\")",
+)
+
+// 13. Exception parity checks
+check fails_with("overflow_add", "fn add1(x: int) -> int { x + 1 }\nprint(add1([9223372036854775807]))", "overflow")
+check fails_with("div_by_zero", "fn inv(x: int) -> int { 10 ÷ x }\nprint(inv([2, 0, 5]))", "zero")
+check fails_with("mod_by_zero", "fn rem(x: int) -> int { 10 mod x }\nprint(rem([2, 0]))", "zero")
+check fails_with("invalid_shift", "fn sh(x: int, b: int) -> int { x >> b }\nprint(sh([1, 2], 64))", "shift")
+check fails_with("incompatible_lengths", "fn add(x: int, y: int) -> int { x + y }\nprint(add([1, 2], [1, 2, 3]))", "incompatible array lengths")
+check fails_with("leading_gather_oob_before_empty", "fn twice(x: float) -> float { x * 2.0 }\nfn add(x: float, y: float) -> float { x + y }\nlet xs = [3.0]\nlet ids = [-1]\nlet empty: [float] = []\nprint(add(twice(xs[ids]), empty))", "bounds")

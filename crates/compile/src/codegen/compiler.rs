@@ -389,7 +389,7 @@ impl Compiler {
                 .then(|| bodycache::active_codegen_key(body_id.index()))
                 .flatten();
             let key = (cache != bodycache::Mode::Off && body_id != BodyId::ZERO)
-                .then(|| bodycache::key(body, &ir.resolutions, &global, config));
+                .then(|| bodycache::key(body, &ir.resolutions, &global, &ir.bulk_plans, config));
             let cached = key.as_ref().and_then(bodycache::get).or_else(|| {
                 let hit = cg_key.as_deref().and_then(bodycache::get_by_codegen_key);
                 if hit.is_some() {
@@ -430,8 +430,14 @@ impl Compiler {
                 if let Ok(dir) = std::env::var("LINA_BODYCACHE_DUMP")
                     .or_else(|_| std::env::var("MIMAS_BODYCACHE_DUMP"))
                 {
-                    let (_, text) =
-                        bodycache::key_text(body, &ir.resolutions, &global, config, true);
+                    let (_, text) = bodycache::key_text(
+                        body,
+                        &ir.resolutions,
+                        &global,
+                        &ir.bulk_plans,
+                        config,
+                        true,
+                    );
                     let _ = std::fs::write(
                         format!(
                             "{dir}/miss{}.g{}.key",
@@ -1184,6 +1190,11 @@ impl Compiler {
             .into_iter()
             .collect();
         let pact_vtables = ir.build_pact_vtables();
+        let bulk_plans = if self.ir_out {
+            ir.bulk_plans.clone()
+        } else {
+            std::mem::take(&mut ir.bulk_plans)
+        };
         if timing {
             eprintln!(
                 "CODEGEN export {t_export:?} | global opt {t_global:?} | keys {t_keys:?} | hits {t_hits:?} | misses {t_misses:?} | tables {:?}",
@@ -1216,6 +1227,7 @@ impl Compiler {
             tests,
             units: shared::units::snapshot(),
             pact_vtables,
+            bulk_plans,
             proved_traps: ir.resolutions.proved_traps.clone(),
             machines: std::mem::take(&mut ir.machines),
             refines: std::mem::take(&mut ir.refines),

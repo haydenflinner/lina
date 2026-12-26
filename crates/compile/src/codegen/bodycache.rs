@@ -46,7 +46,7 @@ use super::program::Chunk;
 use crate::{BlockTarget, Inst, Op, ir::Body};
 
 /// Bump when what a key covers changes shape.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -373,8 +373,14 @@ fn adts_of(t: &Ty, out: &mut Vec<AdtId>) {
 
 /// The key of `body`'s compiled form. `config` carries the knobs that change
 /// the passes (see `compiler.rs`).
-pub(crate) fn key(body: &Body, res: &Resolutions, g: &Global, config: u8) -> Key {
-    key_text(body, res, g, config, false).0
+pub(crate) fn key(
+    body: &Body,
+    res: &Resolutions,
+    g: &Global,
+    bulk_plans: &[crate::BulkPlan],
+    config: u8,
+) -> Key {
+    key_text(body, res, g, bulk_plans, config, false).0
 }
 
 /// The key, and with `text` the text it hashes (a miss's, for
@@ -384,6 +390,7 @@ pub(crate) fn key_text(
     body: &Body,
     res: &Resolutions,
     g: &Global,
+    bulk_plans: &[crate::BulkPlan],
     config: u8,
     text: bool,
 ) -> (Key, String) {
@@ -414,6 +421,11 @@ pub(crate) fn key_text(
         body.instructions.len().hash(hs);
         for inst in body.instructions.values() {
             inst.hash(hs);
+            if let Inst::BulkEval { plan, .. } = inst
+                && let Some(bp) = bulk_plans.get(*plan as usize)
+            {
+                bp.hash(hs);
+            }
         }
         for d in body.locals.values() {
             d.hash(hs);

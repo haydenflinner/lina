@@ -483,7 +483,7 @@ pub(crate) fn analyze_body(
                         need[a.index()] |= K_WORD;
                     }
                 }
-                Inst::CallNative { args, .. } => {
+                Inst::CallNative { args, .. } | Inst::BulkEval { args, .. } => {
                     for a in args {
                         need[a.index()] |= K_WORD;
                     }
@@ -643,6 +643,7 @@ pub(crate) fn analyze_body(
                         Some(k) => kbit(k) | K_WORD,
                         None => K_WORD,
                     },
+                    Inst::BulkEval { .. } => K_WORD,
                     // an inline math op, or a native with a declared class,
                     // has one result class: a formatter that read it as a
                     // word would print an int 0 as `null` and a float as
