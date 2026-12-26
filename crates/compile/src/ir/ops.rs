@@ -222,6 +222,10 @@ pub enum UnaryOp {
     BitwiseNot,
     Positive,
     Negative,
+    /// Explicit IEEE-754 `f64::abs` emitted when expanding `BulkFloatUnary::Abs`
+    /// so `wasmgen` emits `f64.abs` without overloading `UnaryOp::Positive` or
+    /// introducing a host import.
+    FloatAbs,
 }
 
 impl From<parse::UnaryOp> for UnaryOp {
@@ -243,6 +247,7 @@ impl std::fmt::Display for UnaryOp {
             UnaryOp::BitwiseNot => f.pad("bit_not"),
             UnaryOp::Positive => f.pad("positive"),
             UnaryOp::Negative => f.pad("negative"),
+            UnaryOp::FloatAbs => f.pad("float_abs"),
         }
     }
 }

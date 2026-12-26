@@ -2954,7 +2954,7 @@ fn expand_one_bulk_eval(
                         body,
                         cur_blk,
                         Inst::UnaryOp {
-                            op: UnaryOp::Positive,
+                            op: UnaryOp::FloatAbs,
                             right: s,
                         },
                         loc,
@@ -3512,5 +3512,58 @@ let b = for i in 0..4 collect inv(i);
             two_plans[0].step_sites[0].inline_stack[0].call_loc,
             two_plans[1].step_sites[0].inline_stack[0].call_loc
         );
+    }
+
+    #[test]
+    fn expand_bulk_eval_emits_explicit_float_abs_not_unary_positive() {
+        // Explicit `BulkFloatUnary::Abs` must expand to `UnaryOp::FloatAbs`
+        // (never `UnaryOp::Positive`, which is identity on floats, and never
+        // `CallNative`, which would introduce a Wasm host import).
+        let abs_plan = BulkPlan {
+            inputs: vec![BulkInputKind::Array(BulkType::Float)],
+            output: BulkType::Float,
+            reuse_input: None,
+            num_regs: 2,
+            result_reg: 1,
+            has_branch: false,
+            steps: vec![
+                BulkStep::LoadInput { dst: 0, input: 0 },
+                BulkStep::FloatUnary {
+                    dst: 1,
+                    op: BulkFloatUnary::Abs,
+                    src: 0,
+                    native: None,
+                },
+            ],
+            step_sites: vec![],
+        };
+        let (body, plans) = make_body_with_bulk(abs_plan, &[Constant::Null]);
+        let expanded = expand_bulk_eval_body(&body, &plans).expect("should expand float abs");
+
+        let mut float_abs_count = 0usize;
+        let mut unary_pos_count = 0usize;
+        let mut call_native_count = 0usize;
+        for (_, blk) in expanded.blocks.iter() {
+            for &iid in &blk.stream {
+                match &expanded.instructions[iid] {
+                    Inst::UnaryOp {
+                        op: UnaryOp::FloatAbs,
+                        ..
+                    } => {
+                        float_abs_count += 1;
+                        assert_eq!(expanded.kinds.get(&iid), Some(&OperandKind::Float));
+                    }
+                    Inst::UnaryOp {
+                        op: UnaryOp::Positive,
+                        ..
+                    } => unary_pos_count += 1,
+                    Inst::CallNative { .. } => call_native_count += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(float_abs_count, 1, "expected 1 explicit UnaryOp::FloatAbs");
+        assert_eq!(unary_pos_count, 0, "must not overload UnaryOp::Positive for float abs");
+        assert_eq!(call_native_count, 0, "must not introduce a host CallNative import");
     }
 }

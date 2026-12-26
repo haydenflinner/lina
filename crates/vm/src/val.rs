@@ -2963,6 +2963,7 @@ pub fn unary<'gc>(this: Val<'gc>, ctx: Ctx<'gc>, op: UnaryOp) -> RtResult<Val<'g
         Ok(match op {
             UnaryOp::Negative => Val::Float(-value),
             UnaryOp::Positive => Val::Float(value),
+            UnaryOp::FloatAbs => Val::Float(value.abs()),
             _ => Err(RtErr::InvalidUnaryOperand)?,
         })
     }

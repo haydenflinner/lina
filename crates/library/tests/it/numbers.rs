@@ -628,3 +628,27 @@ fn float_text_round_trips_through_the_lexer() {
         );
     }
 }
+
+test_run!(
+    float_unary_plus_identity_and_const_parity,
+    "const C_NEG: float = +(-5.5);
+     const C_NZ: float = +(-0.0);
+     const C_INT: int = +(-5);
+     fn pos_f(x: float) -> float { +x }
+     fn abs_f(x: float) -> float { x.abs() }
+     fn dir_f(x: float) -> float { let q = (x * 1.0px)↑; q.to(1px) }
+     let z = 0.0;
+     let nz = -z;
+     let xs = [-5.5, nz, 0.0, 7.25];",
+    "C_NEG" => "-5.5",
+    "C_NZ.to_str()" => "\"-0.0\"",
+    "C_INT" => "5",
+    "pos_f(-5.5)" => "-5.5",
+    "pos_f(nz).to_str()" => "\"-0.0\"",
+    "abs_f(-5.5)" => "5.5",
+    "abs_f(nz).to_str()" => "\"0.0\"",
+    "dir_f(-5.5)" => "-5.5",
+    "dir_f(nz).to_str()" => "\"-0.0\"",
+    "(for x in xs collect +x).map(|v: float| v.to_str())" => "[\"-5.5\", \"-0.0\", \"0.0\", \"7.25\"]",
+    "(for x in xs collect x.abs()).map(|v: float| v.to_str())" => "[\"5.5\", \"0.0\", \"0.0\", \"7.25\"]",
+);

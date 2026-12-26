@@ -160,7 +160,7 @@ pub fn reduce<F: Fn(&Expr) -> Option<Literal>>(
                     v.checked_abs()
                         .ok_or(ReduceError::Overflow(expr.location()))?,
                 )),
-                (Positive, Float(v)) => Some(Float(f64::abs(v))),
+                (Positive, Float(v)) => Some(Float(v)),
                 (Negative, Int(v)) => Some(Int(
                     v.checked_neg()
                         .ok_or(ReduceError::Overflow(expr.location()))?,

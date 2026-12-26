@@ -383,6 +383,7 @@ pub(crate) fn analyze_body(
                     need[right.index()] |= match op {
                         UnaryOp::Not => K_BOOL,
                         UnaryOp::BitwiseNot => K_INT,
+                        UnaryOp::FloatAbs => K_FLOAT,
                         // Use IR operand kind when known (e.g. expanded BulkEval
                         // unary int ops over GetIndex words); otherwise keep
                         // open so the operand's own class wins.
@@ -599,8 +600,9 @@ pub(crate) fn analyze_body(
                                 Some(OperandKind::Float) => K_FLOAT,
                                 _ => snap_mask[right.index()],
                             },
+                            UnaryOp::FloatAbs => K_FLOAT,
                             UnaryOp::Not => K_BOOL,
-                            _ => K_INT,
+                            UnaryOp::BitwiseNot => K_INT,
                         }) | K_WORD
                     }
                     Inst::Phi(branches) => branches

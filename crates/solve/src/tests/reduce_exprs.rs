@@ -112,7 +112,7 @@ test_reduction!(
     "+1" => Int(1),
     "+-1" => Int(1),
     "+1.2" => Float(1.2),
-    "+-1.2" => Float(1.2),
+    "+-1.2" => Float(-1.2),
 );
 test_reduction!(
     negative,
@@ -653,6 +653,61 @@ fn int_pow_types_boundaries_and_error_order() {
     assert!(matches!(eval("(2 ^ 63) ^ -1"), Err(ReduceError::Overflow(_))));
     assert!(matches!(eval("(1 ~/ 0) ^ -1"), Err(ReduceError::DivideByZero(_))));
     assert!(matches!(eval("(1 ~/ 0) ^ 2 ^ 63"), Err(ReduceError::DivideByZero(_))));
+}
+
+#[test]
+fn const_float_unary_plus_preserves_sign_neg_zero_and_direction_tags() {
+    use super::solve_test_utils::*;
+    use crate::utils::{ReduceError, reduce_simple};
+
+    let eval = |src: &str| {
+        let _t = TestResetter;
+        let lexer = parse::lex::Lexer::new(src, 0, "test".into());
+        let mut p = parse::Parser::new(lexer);
+        let expr = p.expr();
+        assert!(p.errors().is_empty(), "parse errors for `{src}`: {:?}", p.errors());
+        reduce_simple(&expr)
+    };
+
+    // Float unary `+` is identity (matching runtime VM `val.rs` and `BulkEval`),
+    // preserving negative values and the `-0.0` sign bit.
+    let neg_f = match eval("+(-5.5)").unwrap() {
+        Some(Float(v)) => v,
+        other => panic!("expected Float(-5.5), got {other:?}"),
+    };
+    assert_eq!(neg_f.to_bits(), (-5.5f64).to_bits());
+
+    let neg_zero = match eval("+(-0.0)").unwrap() {
+        Some(Float(v)) => v,
+        other => panic!("expected Float(-0.0), got {other:?}"),
+    };
+    assert_eq!(neg_zero.to_bits(), (-0.0f64).to_bits());
+
+    let pos_zero = match eval("+(0.0)").unwrap() {
+        Some(Float(v)) => v,
+        other => panic!("expected Float(0.0), got {other:?}"),
+    };
+    assert_eq!(pos_zero.to_bits(), (0.0f64).to_bits());
+
+    // Direction suffixes (`↑`, `↓`) parse as `UnaryOp::Positive` and must not flip sign.
+    let dir_neg = match eval("(-5.5)↑").unwrap() {
+        Some(Float(v)) => v,
+        other => panic!("expected Float(-5.5) for direction suffix, got {other:?}"),
+    };
+    assert_eq!(dir_neg.to_bits(), (-5.5f64).to_bits());
+
+    let dir_neg_zero = match eval("(-0.0)↑").unwrap() {
+        Some(Float(v)) => v,
+        other => panic!("expected Float(-0.0) for direction suffix, got {other:?}"),
+    };
+    assert_eq!(dir_neg_zero.to_bits(), (-0.0f64).to_bits());
+
+    // Integer unary `+` preserves checked-abs semantics (and `i64::MIN` overflow).
+    assert_eq!(eval("+(-5)").unwrap(), Some(Int(5)));
+    assert!(matches!(
+        eval("+(-9223372036854775807 - 1)"),
+        Err(ReduceError::Overflow(_))
+    ));
 }
 
 // Cannot be reduced

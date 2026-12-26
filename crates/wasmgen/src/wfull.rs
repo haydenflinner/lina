@@ -2206,12 +2206,19 @@ impl<'a> WFx<'a> {
                         self.store_dst(iid, abs, K::Int)?;
                     }
                     (UnaryOp::Positive, K::Float) => {
+                        // Float unary `+x` (and direction suffixes wrapping in `UnaryOp::Positive`)
+                        // is identity per VM (`val.rs`) and `BulkEval` (`bulk.rs`), preserving
+                        // negative values, `-0.0`, and `-Infinity`.
                         let r = self.get(right, K::Float)?;
-                        let n = self.emit(WOp::F64Abs, &[r], &[WTy::F64]);
-                        self.store_dst(iid, n, K::Float)?;
+                        self.store_dst(iid, r, K::Float)?;
                     }
                     _ => bail!("unary {op:?} on {dk:?}"),
                 }
+            }
+            UnaryOp::FloatAbs => {
+                let r = self.get(right, K::Float)?;
+                let n = self.emit(WOp::F64Abs, &[r], &[WTy::F64]);
+                self.store_dst(iid, n, K::Float)?;
             }
             UnaryOp::Not => {
                 let r = self.get(right, K::Bool)?;

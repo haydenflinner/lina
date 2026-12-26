@@ -690,7 +690,7 @@ impl Decode for UnaryOp {
     fn decode(decoder: &mut Decoder) -> Self {
         let b = decoder.u8();
         debug_assert!(
-            (b as usize) <= UnaryOp::Negative as usize,
+            (b as usize) <= UnaryOp::FloatAbs as usize,
             "invalid UnaryOp byte {b}: bytecode desync"
         );
         unsafe { std::mem::transmute::<u8, UnaryOp>(b) }
