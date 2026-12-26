@@ -690,6 +690,7 @@ fn main() {
                 result_reg: 0,
                 has_branch: false,
                 steps: vec![BulkStep::LoadInput { dst: 0, input: 0 }],
+                step_sites: vec![],
             };
             let w_ctrl =
                 emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, Some(&math), 0, 0)
