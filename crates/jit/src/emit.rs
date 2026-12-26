@@ -257,7 +257,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Call { dst, .. }
             | Op::CallDirect { dst, .. }
             | Op::CallNative { dst, .. }
-            | Op::CallPact { dst, .. } => put(*dst, W::Dyn),
+            | Op::CallPact { dst, .. }
+            | Op::BulkEval { dst, .. } => put(*dst, W::Dyn),
             Op::Jump { .. }
             | Op::JumpIf { .. }
             | Op::Switch { .. }
@@ -436,6 +437,7 @@ fn dirty_writes(op: &Op, sh: &Sh) -> Dirty {
         | Op::Call { dst, .. }
         | Op::CallDirect { dst, .. }
         | Op::CallPact { dst, .. }
+        | Op::BulkEval { dst, .. }
         | Op::AddInt { dst, .. }
         | Op::SubInt { dst, .. }
         | Op::MultInt { dst, .. }
@@ -489,6 +491,7 @@ fn syncs_on_every_continuation(op: &Op) -> bool {
         | Op::Call { .. }
         | Op::CallDirect { .. }
         | Op::CallPact { .. }
+        | Op::BulkEval { .. }
         | Op::Switch { .. } => true,
         // `Op::Len` (Array fast path) and `Op::Bin` (`==`/`!=` null fast path)
         // bypass `flush_seq()` on their inline fast paths, so their merge may
@@ -1764,6 +1767,7 @@ fn may_pause(op: &Op) -> bool {
             | Op::CallDirect { .. }
             | Op::CallNative { .. }
             | Op::CallPact { .. }
+            | Op::BulkEval { .. }
     )
 }
 
@@ -1937,7 +1941,10 @@ fn find_div_to_int_pairs(ops: &[(usize, Op)], run_len: &[usize]) -> HashSet<usiz
                     bump(*r);
                 }
             }
-            Op::Format { .. } | Op::Switch { .. } | Op::CallPact { .. } => {
+            Op::Format { .. }
+            | Op::Switch { .. }
+            | Op::CallPact { .. }
+            | Op::BulkEval { .. } => {
                 saw_dynamic = true;
             }
             Op::Jump { .. }
@@ -3761,7 +3768,7 @@ impl Em<'_> {
             Op::Call { dst, callee, args } => {
                 self.emit_call(i, off, next, *dst, *callee, args);
             }
-            Op::CallPact { .. } => self.estep(),
+            Op::CallPact { .. } | Op::BulkEval { .. } => self.estep(),
         }
     }
 

@@ -2101,6 +2101,9 @@ impl<'a> WFx<'a> {
                     }
                 }
             }
+            Inst::BulkEval { .. } => {
+                Err("bulk_eval".to_string())?;
+            }
             // the wasm lane has no trace fixture: an inlined call's footprint is nothing
             Inst::TraceEdge { .. } => {}
             // nor a debugger: the shadow copy is dropped

@@ -131,6 +131,11 @@ fn decode_op(d: &mut Decoder) -> Op {
             recv: Reg::decode(d),
             args: regs(d),
         },
+        OpCode::BulkEval => Op::BulkEval {
+            dst: Reg::decode(d),
+            plan: d.u32(),
+            args: regs(d),
+        },
         OpCode::Return => Op::Return {
             val: Reg::decode(d),
         },
@@ -1183,6 +1188,11 @@ fn call_pact_roundtrip_and_closed_world_invariance() {
         dst: Reg::from(2),
         table: 7,
         recv: Reg::from(0),
+        args: vec![Reg::from(0), Reg::from(1)],
+    });
+    roundtrip(Op::BulkEval {
+        dst: Reg::from(3),
+        plan: 2,
         args: vec![Reg::from(0), Reg::from(1)],
     });
 

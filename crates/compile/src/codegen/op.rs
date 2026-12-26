@@ -52,6 +52,7 @@ macro_rules! for_each_op {
             CallDirect   [ (dst, Reg, reg) (body, BodyId, u32) (args, Vec<Reg>, regs) ];
             CallNative   [ (dst, Reg, reg) (id, NativeId, u32) (args, Vec<Reg>, regs) ];
             CallPact     [ (dst, Reg, reg) (table, u32, u32) (recv, Reg, reg) (args, Vec<Reg>, regs) ];
+            BulkEval     [ (dst, Reg, reg) (plan, u32, u32) (args, Vec<Reg>, regs) ];
             Return       [ (val, Reg, reg) ];
             // an inlined call's footprint for the trace: `caller → callee` +1
             TraceEdge    [ (callee, BodyId, u32) ];
@@ -697,6 +698,11 @@ impl Op {
                 dst: ctx.reg(),
                 table: *table,
                 recv: ctx.i2r(recv),
+                args: args.iter().map(|arg| ctx.i2r(arg)).collect(),
+            },
+            Inst::BulkEval { plan, args } => Op::BulkEval {
+                dst: ctx.reg(),
+                plan: *plan,
                 args: args.iter().map(|arg| ctx.i2r(arg)).collect(),
             },
             Inst::Panic => Op::Panic {},

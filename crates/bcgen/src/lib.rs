@@ -460,7 +460,8 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
             | Op::Call { dst, .. }
             | Op::CallDirect { dst, .. }
             | Op::CallNative { dst, .. }
-            | Op::CallPact { dst, .. } => put(*dst, W::Dyn),
+            | Op::CallPact { dst, .. }
+            | Op::BulkEval { dst, .. } => put(*dst, W::Dyn),
             Op::JumpIf { cond, .. } => {
                 bread(*cond);
             }
@@ -732,7 +733,11 @@ fn emit_body(w: &mut String, program: &Program, body: usize) {
     let is_call = |op: &Op| {
         matches!(
             op,
-            Op::Call { .. } | Op::CallDirect { .. } | Op::CallNative { .. } | Op::CallPact { .. }
+            Op::Call { .. }
+            | Op::CallDirect { .. }
+            | Op::CallNative { .. }
+            | Op::CallPact { .. }
+            | Op::BulkEval { .. }
         )
     };
     // A "leader" is an arm whose fallthrough chain gets inlined into it —
@@ -1007,6 +1012,7 @@ fn may_pause(op: &Op) -> bool {
             | Op::CallDirect { .. }
             | Op::CallNative { .. }
             | Op::CallPact { .. }
+            | Op::BulkEval { .. }
     )
 }
 
@@ -1047,6 +1053,7 @@ fn fallthrough(op: &Op) -> bool {
             | Op::Raise { .. }
             | Op::Panic {}
             | Op::CallPact { .. }
+            | Op::BulkEval { .. }
     )
 }
 
@@ -1985,8 +1992,8 @@ fn emit_op(
                 sh,
             );
         }
-        Op::CallPact { .. } => {
-            // O(1) vtable dispatch via the interpreter's step fallback.
+        Op::CallPact { .. } | Op::BulkEval { .. } => {
+            // Delegate via the interpreter's step fallback.
             wln!(
                 "*io.op_ip = {offset}; code.ip = {offset}; return step(regs, code, ctx, strs, &thread.frames);"
             );

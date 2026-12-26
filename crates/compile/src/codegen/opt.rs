@@ -1115,6 +1115,10 @@ fn remap(inst: &Inst, im: &[InstId], lm: &[Local], bm: &[BlockId]) -> Inst {
             recv: i(recv),
             args: args.iter().map(i).collect(),
         },
+        Inst::BulkEval { plan, args } => Inst::BulkEval {
+            plan: *plan,
+            args: args.iter().map(i).collect(),
+        },
         Inst::Return(v) => Inst::Return(i(v)),
         Inst::NewInstance { adt, fields } => Inst::NewInstance {
             adt: *adt,
@@ -2053,7 +2057,9 @@ fn map_operands(inst: &mut Inst, f: &dyn Fn(InstId) -> InstId) {
                 *a = f(*a);
             }
         }
-        Inst::CallDirect { args, .. } | Inst::CallNative { args, .. } => {
+        Inst::CallDirect { args, .. }
+        | Inst::CallNative { args, .. }
+        | Inst::BulkEval { args, .. } => {
             for a in args.iter_mut() {
                 *a = f(*a);
             }
@@ -2518,6 +2524,7 @@ fn ty_of(
         | Inst::IsRaised(_)
         | Inst::Format(_) => Some(Ty::Any),
         Inst::NewArray | Inst::NewDict => Some(Ty::Any),
+        Inst::BulkEval { .. } => Some(Ty::Array(Box::new(Ty::Int), shared::Len::Unknown)),
         _ => None,
     }
 }

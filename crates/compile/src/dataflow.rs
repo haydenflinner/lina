@@ -294,9 +294,9 @@ fn operands_of(inst: &Inst) -> Vec<(InstId, Option<&'static str>)> {
         Inst::Call { callee, args } => std::iter::once((*callee, Some("fn")))
             .chain(args.iter().map(|a| (*a, None)))
             .collect(),
-        Inst::CallDirect { args, .. } | Inst::CallNative { args, .. } => {
-            args.iter().map(|a| (*a, None)).collect()
-        }
+        Inst::CallDirect { args, .. }
+        | Inst::CallNative { args, .. }
+        | Inst::BulkEval { args, .. } => args.iter().map(|a| (*a, None)).collect(),
         Inst::CallPact { recv, args, .. } => std::iter::once((*recv, Some("self")))
             .chain(args.iter().map(|a| (*a, None)))
             .collect(),
@@ -346,6 +346,7 @@ fn node_label(ir: &Ir, inst: &Inst, body_names: &HashMap<BodyId, &str>) -> Strin
         Inst::CallDirect { body, .. } => body_names.get(body).copied().unwrap_or("?").to_string(),
         Inst::CallNative { id, .. } => format!("native #{}", id.index()),
         Inst::CallPact { table, .. } => format!("pact &{table}"),
+        Inst::BulkEval { plan, .. } => format!("bulk #{plan}"),
         Inst::NewInstance { adt, .. } => {
             format!("new {}", ir.resolutions.adts[*adt].name)
         }

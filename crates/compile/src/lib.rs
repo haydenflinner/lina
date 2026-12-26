@@ -11,12 +11,14 @@ mod ir {
     mod place;
     use place::*;
     mod body;
+    mod bulk;
     mod constant;
     mod ids;
     mod inst;
     mod ops;
     mod reflect;
     pub use body::*;
+    pub use bulk::*;
     pub use constant::*;
     pub use ids::*;
     pub use inst::*;

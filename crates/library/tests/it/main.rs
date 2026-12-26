@@ -14,6 +14,7 @@ mod approx;
 mod array;
 mod assert;
 mod block_check;
+mod bulk_lift;
 mod capture;
 mod cli;
 mod closure_expected;
