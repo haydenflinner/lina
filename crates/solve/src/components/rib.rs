@@ -424,8 +424,8 @@ pub(crate) struct Origin {
     pub(crate) order: (usize, usize),
 }
 
-/// Shipped standard-library files (distinct from the prelude and user files).
-fn is_shipped_file(file: shared::FileId) -> bool {
+/// Shipped standard-library and host library files (distinct from the prelude and user files).
+pub(crate) fn is_shipped_file(file: shared::FileId) -> bool {
     file >= crate::SHIPPED_FILE_BASE && file != shared::PRELUDE_FILE
 }
 

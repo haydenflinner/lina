@@ -95,3 +95,54 @@ let got = [size(Evidence::Artifact { port = \"r\", bytes = 5 }), bytes::from_utf
     let mut vm = Vm::execute(src, library::std).expect("compiled");
     assert_eq!(vm.resolve_name("got").expect("got"), ints(&[5, 3]));
 }
+
+// Host libraries added via `Library::add_source` (e.g. Memex's `<host>` file)
+// use top-level `pub use` to expose ambient host vocabulary like `Vec2`/`Vec3`,
+// while private `use` items inside shipped sources must stay isolated from user
+// pages and kits.
+// r[verify lina.use.local]
+#[test]
+fn shipped_host_pub_use_is_ambient_while_private_use_stays_isolated() {
+    const HOST: &str = r#"
+pub use std::math::{Vec2, Vec3};
+use std::bytes;
+pub fn host_len(s: str) -> int { bytes::from_utf8(s).len() }
+"#;
+    fn with_host<'gc>(api: &mut vm::api::Api<'_, 'gc>) {
+        library::std(api);
+        api.library.add_source("<host>", HOST);
+    }
+
+    // 1. User pages and spliced kits see `pub use` re-exports (`Vec2`, `Vec3`)
+    //    without writing `use std::math::...`, and can call host fns that rely
+    //    on the host's private `use std::bytes;`.
+    let spliced = r#"//# page: kit
+fn origin() -> Vec2 { Vec2::new(3.0, 4.0) }
+//# page: 
+let p = origin();
+let q = Vec3::new(3.0, 4.0, 12.0);
+let got = [host_len("abcd"), if p.len() > 4.0 && q.length() > 12.0 { 1 } else { 0 }];
+"#;
+    let mut vm = Vm::execute(spliced, with_host).expect("host pub use must reach kit and page");
+    assert_eq!(vm.resolve_name("got").expect("got"), ints(&[4, 1]));
+
+    // 2. Private `use std::bytes;` inside `<host>` must NOT leak to user code.
+    let leak = "let got = bytes::from_utf8(\"ab\").len();\n";
+    let err = Vm::execute(leak, with_host)
+        .map(|_| ())
+        .expect_err("private use in shipped host source must not leak into user code");
+    assert!(
+        err.to_string()
+            .contains("could not find a value for 'bytes' in scope"),
+        "{err}"
+    );
+
+    // 3. User declarations still shadow ambient host `pub use` names.
+    let shadow = r#"
+struct Vec2 { tag: int }
+let v = Vec2 { tag = 9 };
+let got = [v.tag, host_len("xy")];
+"#;
+    let mut vm = Vm::execute(shadow, with_host).expect("user decl must shadow ambient host pub use");
+    assert_eq!(vm.resolve_name("got").expect("got"), ints(&[9, 2]));
+}

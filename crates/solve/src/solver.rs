@@ -2347,11 +2347,26 @@ impl Solver {
         } else {
             self.ribs.current_mut()
         };
-        // each binding carries the `use`'s place, so it stays local to the
-        // module that wrote it (r[impl lina.use.local])
+        // Each binding carries the `use`'s place, so it stays local to the
+        // module that wrote it (r[impl lina.use.local]).
+        // Exception: a top-level `pub use` in a shipped library/host source
+        // (such as Memex's `<host>` `pub use std::math::{Vec2, Vec3};` added via
+        // `Library::add_source`) deliberately re-exports those names into the
+        // ambient host scope. Recording it with a synthetic origin (`None`) makes
+        // it visible to user pages and kits like prelude bindings (still shadowed
+        // by local declarations or imports), while private shipped `use` items
+        // stay isolated from user files and user `use` stays strictly local.
         let at = item.location();
+        let ambient_shipped = item.public()
+            && rib.kind == RibKind::Import
+            && crate::components::rib::is_shipped_file(at.file_id());
         for (name, dec) in bindings {
-            rib.insert(Ident::new(name, at), dec);
+            let ident = if ambient_shipped {
+                Ident::synthetic(name)
+            } else {
+                Ident::new(name, at)
+            };
+            rib.insert(ident, dec);
         }
         Ok(())
     }
