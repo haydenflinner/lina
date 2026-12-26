@@ -15,6 +15,10 @@
 //!   Runtime-only indices must either be validated at runtime or remain dynamically typed.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::FxHashMap;
+use super::dsu::{DsuCheckpoint, RollbackDsu};
 
 /// Default maximum reduction/comparison steps per elaboration query.
 pub const DEFAULT_STEP_BUDGET: usize = 1024;
@@ -81,7 +85,7 @@ impl<T> Evidence<T> {
 }
 
 /// Pure, terminating value-index sorts living strictly below `Type0`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IndexSort {
     Nat,
     Int,
@@ -94,7 +98,7 @@ pub enum IndexSort {
 }
 
 /// Stratified universes. `Index(_) : Type0`, and `Type(u) : Type(u + 1)`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Universe {
     Index(IndexSort),
     Ty(u8),
@@ -113,7 +117,7 @@ impl Universe {
 }
 
 /// Pure terminating unary operations permitted inside index terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PureUnaryOp {
     Neg,
     Not,
@@ -121,7 +125,7 @@ pub enum PureUnaryOp {
 }
 
 /// Pure terminating binary operations permitted inside index terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PureBinaryOp {
     Add,
     Sub,
@@ -138,7 +142,7 @@ pub enum PureBinaryOp {
 }
 
 /// Core language syntax (nameless de Bruijn indices).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CoreTerm {
     Var(Index),
     Meta(MetaId),
@@ -401,15 +405,77 @@ impl std::fmt::Display for NormError {
     }
 }
 
+static NEXT_META_TABLE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Snapshot marker for [`MetaTable::checkpoint`] / [`MetaTable::rollback`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetaCheckpoint {
+    entries_len: usize,
+    undo_len: usize,
+}
+
 /// Solved metavariable environment used by first-order unification.
-#[derive(Clone, Debug, Default)]
+///
+/// Tracks a `(table_id, revision)` stamp and an undo trail so callers can roll back speculative
+/// unification and detect when metavariable assignments invalidate cached equality classes.
+#[derive(Clone, Debug)]
 pub struct MetaTable {
     entries: Vec<Option<Val>>,
+    undo: Vec<(usize, Option<Val>)>,
+    table_id: u64,
+    revision: u64,
+}
+
+impl Default for MetaTable {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MetaTable {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            entries: Vec::new(),
+            undo: Vec::new(),
+            table_id: NEXT_META_TABLE_ID.fetch_add(1, Ordering::Relaxed),
+            revision: 0,
+        }
+    }
+
+    /// Monotonic stamp `(table_id, revision)` that changes whenever a metavariable is solved,
+    /// overwritten, rolled back, or the table is replaced.
+    #[inline]
+    pub fn stamp(&self) -> (u64, u64) {
+        (self.table_id, self.revision)
+    }
+
+    pub fn checkpoint(&self) -> MetaCheckpoint {
+        MetaCheckpoint {
+            entries_len: self.entries.len(),
+            undo_len: self.undo.len(),
+        }
+    }
+
+    pub fn rollback(&mut self, cp: MetaCheckpoint) {
+        assert!(
+            cp.entries_len <= self.entries.len() && cp.undo_len <= self.undo.len(),
+            "invalid MetaTable rollback checkpoint"
+        );
+        let mut changed = false;
+        while self.undo.len() > cp.undo_len {
+            let (idx, prev) = self.undo.pop().expect("undo_len checked above");
+            if let Some(slot) = self.entries.get_mut(idx) {
+                *slot = prev;
+                changed = true;
+            }
+        }
+        if self.entries.len() > cp.entries_len {
+            self.entries.truncate(cp.entries_len);
+            changed = true;
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     pub fn fresh(&mut self) -> MetaId {
@@ -450,7 +516,9 @@ impl MetaTable {
             return Err(UnifyError::OccursCheck(id));
         }
         if let Some(slot) = self.entries.get_mut(id.0) {
-            *slot = Some(forced);
+            let prev = slot.replace(forced);
+            self.undo.push((id.0, prev));
+            self.revision = self.revision.wrapping_add(1);
             Ok(())
         } else {
             Err(UnifyError::UnknownMeta(id))
@@ -1531,6 +1599,712 @@ impl From<UnifyError> for ElabError {
     }
 }
 
+// ── Scoped Rollback-DSU Equality Store ───────────────────────────────────────
+
+/// Canonical scoped atom for symbolic expressions, pairing de Bruijn [`Level`] with its unique
+/// binder generation id so popped/rebound levels never alias earlier scopes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum CanonicalAtom {
+    Var(Level, Option<u64>),
+    Proj(Box<CanonicalAtom>, String),
+    Fst(Box<CanonicalAtom>),
+    Snd(Box<CanonicalAtom>),
+    Unary(PureUnaryOp, Box<CanonicalAtom>),
+    App(Box<CanonicalAtom>, Box<EqKey>),
+    Binary(PureBinaryOp, Box<EqKey>, Box<EqKey>),
+    If(Box<CanonicalAtom>, Box<EqKey>, Box<EqKey>),
+}
+
+/// Sorted product of symbolic factors (`m * k` and `k * m` share one monomial).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ScopedMonomial(Vec<CanonicalAtom>);
+
+type ScopedAffineTerms = BTreeMap<ScopedMonomial, i64>;
+
+/// Bounded affine linear combination over scoped atoms (`constant + sum_i coeff_i * monomial_i`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ScopedAffine {
+    constant: i64,
+    terms: ScopedAffineTerms,
+}
+
+impl ScopedAffine {
+    fn constant(c: i64) -> Self {
+        Self {
+            constant: c,
+            terms: BTreeMap::new(),
+        }
+    }
+
+    fn atom(atom: CanonicalAtom) -> Self {
+        let mut terms = BTreeMap::new();
+        terms.insert(ScopedMonomial(vec![atom]), 1);
+        Self { constant: 0, terms }
+    }
+
+    fn add_assign(&mut self, other: &Self, sign: i64) -> Option<()> {
+        let scaled_c = other.constant.checked_mul(sign)?;
+        self.constant = self.constant.checked_add(scaled_c)?;
+        for (k, &v) in &other.terms {
+            let scaled = v.checked_mul(sign)?;
+            let next = self.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+            if next == 0 {
+                self.terms.remove(k);
+            } else {
+                self.terms.insert(k.clone(), next);
+            }
+        }
+        Some(())
+    }
+
+    fn mul(&self, other: &Self) -> Option<Self> {
+        if self.terms.len() > 8 || other.terms.len() > 8 {
+            return None;
+        }
+        let mut out = Self::constant(self.constant.checked_mul(other.constant)?);
+        for (k, &v) in &other.terms {
+            let scaled = v.checked_mul(self.constant)?;
+            if scaled != 0 {
+                let next = out.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+                if next == 0 {
+                    out.terms.remove(k);
+                } else {
+                    out.terms.insert(k.clone(), next);
+                }
+            }
+        }
+        for (k, &v) in &self.terms {
+            let scaled = v.checked_mul(other.constant)?;
+            if scaled != 0 {
+                let next = out.terms.get(k).copied().unwrap_or(0).checked_add(scaled)?;
+                if next == 0 {
+                    out.terms.remove(k);
+                } else {
+                    out.terms.insert(k.clone(), next);
+                }
+            }
+        }
+        for (kl, &vl) in &self.terms {
+            for (kr, &vr) in &other.terms {
+                let mut factors = Vec::with_capacity(kl.0.len() + kr.0.len());
+                factors.extend(kl.0.iter().cloned());
+                factors.extend(kr.0.iter().cloned());
+                if factors.len() > 6 {
+                    return None;
+                }
+                factors.sort();
+                let key = ScopedMonomial(factors);
+                let prod = vl.checked_mul(vr)?;
+                let next = out.terms.get(&key).copied().unwrap_or(0).checked_add(prod)?;
+                if next == 0 {
+                    out.terms.remove(&key);
+                } else {
+                    out.terms.insert(key, next);
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Canonical equality key stored in the rollback DSU.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum EqKey {
+    Int(i64),
+    Bool(bool),
+    Sym(String),
+    Sort(Universe),
+    Meta(MetaId),
+    Affine(ScopedAffine),
+    Seq(Vec<EqKey>),
+    Pair(Box<EqKey>, Box<EqKey>),
+    Record(Vec<(String, EqKey)>),
+    Neutral(CanonicalAtom),
+    Quoted(CoreTerm),
+}
+
+impl EqKey {
+    /// Returns `true` iff two distinct values of this form are mathematically provably unequal.
+    fn is_ground(&self) -> bool {
+        match self {
+            Self::Int(_) | Self::Bool(_) | Self::Sym(_) | Self::Sort(_) => true,
+            Self::Seq(xs) => xs.iter().all(Self::is_ground),
+            Self::Pair(a, b) => a.is_ground() && b.is_ground(),
+            Self::Record(fs) => fs.iter().all(|(_, v)| v.is_ground()),
+            Self::Meta(_) | Self::Affine(_) | Self::Neutral(_) | Self::Quoted(_) => false,
+        }
+    }
+}
+
+fn canonicalize_neutral_atom(
+    neu: &Neutral,
+    size: usize,
+    metas: &MetaTable,
+    binder_lookup: &impl Fn(Level) -> Option<u64>,
+    budget: &mut EvalBudget,
+) -> Result<CanonicalAtom, NormError> {
+    budget.enter()?;
+    let res = match neu {
+        Neutral::Var(lvl) => Ok(CanonicalAtom::Var(*lvl, binder_lookup(*lvl))),
+        Neutral::Proj(base, field) => Ok(CanonicalAtom::Proj(
+            Box::new(canonicalize_neutral_atom(base, size, metas, binder_lookup, budget)?),
+            field.clone(),
+        )),
+        Neutral::Fst(base) => Ok(CanonicalAtom::Fst(Box::new(canonicalize_neutral_atom(
+            base,
+            size,
+            metas,
+            binder_lookup,
+            budget,
+        )?))),
+        Neutral::Snd(base) => Ok(CanonicalAtom::Snd(Box::new(canonicalize_neutral_atom(
+            base,
+            size,
+            metas,
+            binder_lookup,
+            budget,
+        )?))),
+        Neutral::Unary(op, arg) => Ok(CanonicalAtom::Unary(
+            *op,
+            Box::new(canonicalize_neutral_atom(arg, size, metas, binder_lookup, budget)?),
+        )),
+        Neutral::App(h, a) => Ok(CanonicalAtom::App(
+            Box::new(canonicalize_neutral_atom(h, size, metas, binder_lookup, budget)?),
+            Box::new(canonicalize_val(a, size, metas, binder_lookup, budget)?),
+        )),
+        Neutral::Binary(op, l, r) => Ok(CanonicalAtom::Binary(
+            *op,
+            Box::new(canonicalize_val(l, size, metas, binder_lookup, budget)?),
+            Box::new(canonicalize_val(r, size, metas, binder_lookup, budget)?),
+        )),
+        Neutral::If(c, t, e) => Ok(CanonicalAtom::If(
+            Box::new(canonicalize_neutral_atom(c, size, metas, binder_lookup, budget)?),
+            Box::new(canonicalize_val(t, size, metas, binder_lookup, budget)?),
+            Box::new(canonicalize_val(e, size, metas, binder_lookup, budget)?),
+        )),
+    };
+    budget.leave();
+    res
+}
+
+fn to_scoped_affine(
+    val: &Val,
+    size: usize,
+    metas: &MetaTable,
+    binder_lookup: &impl Fn(Level) -> Option<u64>,
+    budget: &mut EvalBudget,
+) -> Result<Option<ScopedAffine>, NormError> {
+    budget.enter()?;
+    let forced = metas.force(val.clone());
+    let res = match &forced {
+        Val::Int(n) => Ok(Some(ScopedAffine::constant(*n))),
+        Val::Neu(Neutral::Binary(PureBinaryOp::Add, l, r)) => {
+            match (
+                to_scoped_affine(l, size, metas, binder_lookup, budget)?,
+                to_scoped_affine(r, size, metas, binder_lookup, budget)?,
+            ) {
+                (Some(mut a), Some(b)) => Ok(a.add_assign(&b, 1).map(|()| a)),
+                _ => Ok(None),
+            }
+        }
+        Val::Neu(Neutral::Binary(PureBinaryOp::Sub, l, r)) => {
+            match (
+                to_scoped_affine(l, size, metas, binder_lookup, budget)?,
+                to_scoped_affine(r, size, metas, binder_lookup, budget)?,
+            ) {
+                (Some(mut a), Some(b)) => Ok(a.add_assign(&b, -1).map(|()| a)),
+                _ => Ok(None),
+            }
+        }
+        Val::Neu(Neutral::Binary(PureBinaryOp::Mul, l, r)) => {
+            match (
+                to_scoped_affine(l, size, metas, binder_lookup, budget)?,
+                to_scoped_affine(r, size, metas, binder_lookup, budget)?,
+            ) {
+                (Some(a), Some(b)) => Ok(a.mul(&b)),
+                _ => Ok(None),
+            }
+        }
+        Val::Neu(Neutral::Unary(PureUnaryOp::Neg, inner)) => {
+            let inner_val = Val::Neu((**inner).clone());
+            match to_scoped_affine(&inner_val, size, metas, binder_lookup, budget)? {
+                Some(b) => {
+                    let mut a = ScopedAffine::constant(0);
+                    Ok(a.add_assign(&b, -1).map(|()| a))
+                }
+                None => Ok(None),
+            }
+        }
+        Val::Neu(neu) => {
+            let atom = canonicalize_neutral_atom(neu, size, metas, binder_lookup, budget)?;
+            Ok(Some(ScopedAffine::atom(atom)))
+        }
+        _ => Ok(None),
+    };
+    budget.leave();
+    res
+}
+
+fn canonicalize_val(
+    val: &Val,
+    size: usize,
+    metas: &MetaTable,
+    binder_lookup: &impl Fn(Level) -> Option<u64>,
+    budget: &mut EvalBudget,
+) -> Result<EqKey, NormError> {
+    budget.enter()?;
+    let forced = metas.force(val.clone());
+    let res = match &forced {
+        Val::Int(n) => Ok(EqKey::Int(*n)),
+        Val::Bool(b) => Ok(EqKey::Bool(*b)),
+        Val::Sym(s) => Ok(EqKey::Sym(s.clone())),
+        Val::Sort(u) => Ok(EqKey::Sort(u.clone())),
+        Val::Meta(id) => Ok(EqKey::Meta(*id)),
+        Val::Neu(neu) => {
+            if let Some(af) = to_scoped_affine(&forced, size, metas, binder_lookup, budget)? {
+                if af.terms.is_empty() {
+                    Ok(EqKey::Int(af.constant))
+                } else {
+                    Ok(EqKey::Affine(af))
+                }
+            } else {
+                Ok(EqKey::Neutral(canonicalize_neutral_atom(
+                    neu,
+                    size,
+                    metas,
+                    binder_lookup,
+                    budget,
+                )?))
+            }
+        }
+        Val::Seq(xs) => {
+            let mut out = Vec::with_capacity(xs.len());
+            for x in xs {
+                out.push(canonicalize_val(x, size, metas, binder_lookup, budget)?);
+            }
+            Ok(EqKey::Seq(out))
+        }
+        Val::Pair(a, b) => Ok(EqKey::Pair(
+            Box::new(canonicalize_val(a, size, metas, binder_lookup, budget)?),
+            Box::new(canonicalize_val(b, size, metas, binder_lookup, budget)?),
+        )),
+        Val::Record(fs) => {
+            let mut out = Vec::with_capacity(fs.len());
+            for (k, v) in fs {
+                out.push((k.clone(), canonicalize_val(v, size, metas, binder_lookup, budget)?));
+            }
+            Ok(EqKey::Record(out))
+        }
+        Val::Pi { .. } | Val::Lam { .. } | Val::Sigma { .. } | Val::Refined { .. } => {
+            Ok(EqKey::Quoted(quote(size, &forced, metas, budget)?))
+        }
+    };
+    budget.leave();
+    res
+}
+
+fn val_contains_meta(val: &Val, budget: &mut EvalBudget) -> Result<bool, NormError> {
+    budget.enter()?;
+    let res = match val {
+        Val::Meta(_) => Ok(true),
+        Val::Neu(neu) => neutral_contains_meta(neu, budget),
+        Val::Sort(_) | Val::Int(_) | Val::Bool(_) | Val::Sym(_) => Ok(false),
+        Val::Pair(a, b) => Ok(val_contains_meta(a, budget)? || val_contains_meta(b, budget)?),
+        Val::Seq(xs) => {
+            let mut found = false;
+            for x in xs {
+                if val_contains_meta(x, budget)? {
+                    found = true;
+                    break;
+                }
+            }
+            Ok(found)
+        }
+        Val::Record(fs) => {
+            let mut found = false;
+            for (_, v) in fs {
+                if val_contains_meta(v, budget)? {
+                    found = true;
+                    break;
+                }
+            }
+            Ok(found)
+        }
+        Val::Pi { param_ty, body_ty, .. } => {
+            if val_contains_meta(param_ty, budget)? {
+                Ok(true)
+            } else {
+                env_contains_meta(&body_ty.env, budget)
+            }
+        }
+        Val::Sigma { fst_ty, snd_ty, .. } => {
+            if val_contains_meta(fst_ty, budget)? {
+                Ok(true)
+            } else {
+                env_contains_meta(&snd_ty.env, budget)
+            }
+        }
+        Val::Refined { base, pred, .. } => {
+            if val_contains_meta(base, budget)? {
+                Ok(true)
+            } else {
+                env_contains_meta(&pred.env, budget)
+            }
+        }
+        Val::Lam { body, .. } => env_contains_meta(&body.env, budget),
+    };
+    budget.leave();
+    res
+}
+
+fn env_contains_meta(env: &[Val], budget: &mut EvalBudget) -> Result<bool, NormError> {
+    for v in env {
+        if val_contains_meta(v, budget)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn neutral_contains_meta(neu: &Neutral, budget: &mut EvalBudget) -> Result<bool, NormError> {
+    match neu {
+        Neutral::Var(_) => Ok(false),
+        Neutral::App(h, a) => {
+            Ok(neutral_contains_meta(h, budget)? || val_contains_meta(a, budget)?)
+        }
+        Neutral::Fst(n) | Neutral::Snd(n) | Neutral::Proj(n, _) | Neutral::Unary(_, n) => {
+            neutral_contains_meta(n, budget)
+        }
+        Neutral::Binary(_, l, r) => {
+            Ok(val_contains_meta(l, budget)? || val_contains_meta(r, budget)?)
+        }
+        Neutral::If(c, t, e) => Ok(neutral_contains_meta(c, budget)?
+            || val_contains_meta(t, budget)?
+            || val_contains_meta(e, budget)?),
+    }
+}
+
+fn collect_val_var_gens(
+    val: &Val,
+    binder_ids: &[u64],
+    out: &mut Vec<(Level, Option<u64>)>,
+    budget: &mut EvalBudget,
+) -> Result<(), NormError> {
+    budget.enter()?;
+    let res = match val {
+        Val::Neu(neu) => collect_neutral_var_gens(neu, binder_ids, out, budget),
+        Val::Pair(a, b) => {
+            collect_val_var_gens(a, binder_ids, out, budget)?;
+            collect_val_var_gens(b, binder_ids, out, budget)
+        }
+        Val::Seq(xs) => {
+            for x in xs {
+                collect_val_var_gens(x, binder_ids, out, budget)?;
+            }
+            Ok(())
+        }
+        Val::Record(fs) => {
+            for (_, v) in fs {
+                collect_val_var_gens(v, binder_ids, out, budget)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    budget.leave();
+    res
+}
+
+fn collect_neutral_var_gens(
+    neu: &Neutral,
+    binder_ids: &[u64],
+    out: &mut Vec<(Level, Option<u64>)>,
+    budget: &mut EvalBudget,
+) -> Result<(), NormError> {
+    match neu {
+        Neutral::Var(lvl) => {
+            if !out.iter().any(|(l, _)| l == lvl) {
+                out.push((*lvl, binder_ids.get(lvl.0).copied()));
+            }
+            Ok(())
+        }
+        Neutral::App(h, a) => {
+            collect_neutral_var_gens(h, binder_ids, out, budget)?;
+            collect_val_var_gens(a, binder_ids, out, budget)
+        }
+        Neutral::Fst(n) | Neutral::Snd(n) | Neutral::Proj(n, _) | Neutral::Unary(_, n) => {
+            collect_neutral_var_gens(n, binder_ids, out, budget)
+        }
+        Neutral::Binary(_, l, r) => {
+            collect_val_var_gens(l, binder_ids, out, budget)?;
+            collect_val_var_gens(r, binder_ids, out, budget)
+        }
+        Neutral::If(c, t, e) => {
+            collect_neutral_var_gens(c, binder_ids, out, budget)?;
+            collect_val_var_gens(t, binder_ids, out, budget)?;
+            collect_val_var_gens(e, binder_ids, out, budget)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EqStoreCheckpoint {
+    dsu: DsuCheckpoint,
+    node_count: usize,
+    ground_undo_len: usize,
+    affine_base_undo_len: usize,
+    diseq_len: usize,
+}
+
+/// Scoped transitive equality store backed by [`RollbackDsu`] with ground-value and affine-offset
+/// contradiction guards so contradictory assumptions are never promoted.
+#[derive(Clone, Debug, Default)]
+struct EqStore {
+    dsu: RollbackDsu,
+    key_to_id: FxHashMap<EqKey, usize>,
+    id_to_key: Vec<EqKey>,
+    /// Ground representative for each DSU root (if the equivalence class contains a ground value).
+    root_ground: Vec<Option<EqKey>>,
+    /// Undo log for `root_ground` updates when merging a ground root into a non-ground root.
+    ground_undo: Vec<(usize, Option<EqKey>)>,
+    /// Interned affine keys grouped by their symbolic `terms` (ignoring `constant`), used to detect
+    /// provable offset disequalities such as `k` vs `k + 1`.
+    affine_bases: FxHashMap<ScopedAffineTerms, Vec<(usize, i64)>>,
+    /// LIFO log of `affine_bases` insertions for exact rollback.
+    affine_base_undo: Vec<ScopedAffineTerms>,
+    /// Pairs of interned nodes known to be provably unequal (same affine terms, distinct constant).
+    diseq_pairs: Vec<(usize, usize)>,
+}
+
+impl EqStore {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn checkpoint(&self) -> EqStoreCheckpoint {
+        EqStoreCheckpoint {
+            dsu: self.dsu.checkpoint(),
+            node_count: self.id_to_key.len(),
+            ground_undo_len: self.ground_undo.len(),
+            affine_base_undo_len: self.affine_base_undo.len(),
+            diseq_len: self.diseq_pairs.len(),
+        }
+    }
+
+    fn rollback(&mut self, cp: EqStoreCheckpoint) {
+        self.dsu.rollback(cp.dsu);
+        while self.ground_undo.len() > cp.ground_undo_len {
+            let (root, prev) = self.ground_undo.pop().expect("ground_undo_len checked");
+            self.root_ground[root] = prev;
+        }
+        self.root_ground.truncate(cp.node_count);
+        while self.id_to_key.len() > cp.node_count {
+            let key = self.id_to_key.pop().expect("node_count checked");
+            self.key_to_id.remove(&key);
+        }
+        while self.affine_base_undo.len() > cp.affine_base_undo_len {
+            let base = self
+                .affine_base_undo
+                .pop()
+                .expect("affine_base_undo_len checked");
+            if let Some(list) = self.affine_bases.get_mut(&base) {
+                list.pop();
+                if list.is_empty() {
+                    self.affine_bases.remove(&base);
+                }
+            }
+        }
+        self.diseq_pairs.truncate(cp.diseq_len);
+    }
+
+    fn intern(&mut self, key: EqKey) -> usize {
+        if let Some(&id) = self.key_to_id.get(&key) {
+            return id;
+        }
+        let id = self.dsu.make_set();
+        let ground = key.is_ground().then(|| key.clone());
+        self.root_ground.push(ground);
+        if let EqKey::Affine(ref af) = key {
+            let entry = self.affine_bases.entry(af.terms.clone()).or_default();
+            for &(other_id, other_c) in entry.iter() {
+                if other_c != af.constant {
+                    self.diseq_pairs.push((other_id, id));
+                }
+            }
+            entry.push((id, af.constant));
+            self.affine_base_undo.push(af.terms.clone());
+        }
+        self.key_to_id.insert(key.clone(), id);
+        self.id_to_key.push(key);
+        id
+    }
+
+    /// Record `k1 == k2` if consistent with existing ground and affine-offset constraints.
+    ///
+    /// Returns `false` (and rolls back any temporary interned nodes) if merging `k1` and `k2`
+    /// would equate two provably distinct values (e.g. `2 == 3`, `k == k + 1`, or a transitive
+    /// contradiction `a == 2 && a == b && b == 3`).
+    fn assume_eq_keys(&mut self, k1: EqKey, k2: EqKey) -> bool {
+        if k1 == k2 {
+            return true;
+        }
+        if k1.is_ground() && k2.is_ground() {
+            return false;
+        }
+        if let (EqKey::Affine(a1), EqKey::Affine(a2)) = (&k1, &k2)
+            && a1.terms == a2.terms
+            && a1.constant != a2.constant
+        {
+            return false;
+        }
+
+        let inner_cp = self.checkpoint();
+        let id1 = self.intern(k1);
+        let id2 = self.intern(k2);
+        let r1 = self.dsu.find(id1);
+        let r2 = self.dsu.find(id2);
+        if r1 == r2 {
+            return true;
+        }
+
+        // Guard 1: distinct ground representatives cannot be merged.
+        if let (Some(g1), Some(g2)) = (&self.root_ground[r1], &self.root_ground[r2])
+            && g1 != g2
+        {
+            self.rollback(inner_cp);
+            return false;
+        }
+
+        // Guard 2: merging cannot connect any provably distinct affine-offset pair.
+        for &(u, v) in &self.diseq_pairs {
+            let ru = self.dsu.find(u);
+            let rv = self.dsu.find(v);
+            if (ru == r1 && rv == r2) || (ru == r2 && rv == r1) {
+                self.rollback(inner_cp);
+                return false;
+            }
+        }
+
+        if let Some((new_root, merged_child)) = self.dsu.union_with_roots(r1, r2)
+            && self.root_ground[new_root].is_none()
+            && let Some(g) = self.root_ground[merged_child].clone()
+        {
+            self.ground_undo.push((new_root, None));
+            self.root_ground[new_root] = Some(g);
+        }
+        true
+    }
+
+    fn query_eq_keys(
+        &self,
+        k1: &EqKey,
+        k2: &EqKey,
+        budget: &mut EvalBudget,
+    ) -> Result<Option<bool>, NormError> {
+        if k1 == k2 {
+            return Ok(Some(true));
+        }
+        if k1.is_ground() && k2.is_ground() {
+            return Ok(Some(false));
+        }
+        if let (EqKey::Affine(a1), EqKey::Affine(a2)) = (k1, k2)
+            && a1.terms == a2.terms
+            && a1.constant != a2.constant
+        {
+            return Ok(Some(false));
+        }
+
+        let r1 = self
+            .key_to_id
+            .get(k1)
+            .copied()
+            .map(|id| self.dsu.find_budgeted(id, budget))
+            .transpose()?;
+        let r2 = self
+            .key_to_id
+            .get(k2)
+            .copied()
+            .map(|id| self.dsu.find_budgeted(id, budget))
+            .transpose()?;
+
+        if let (Some(ra), Some(rb)) = (r1, r2)
+            && ra == rb
+        {
+            return Ok(Some(true));
+        }
+
+        // Ground representative comparison (handles transitive `a == 2, b == 3 => a != b`).
+        let g1 = r1
+            .and_then(|r| self.root_ground[r].as_ref())
+            .or_else(|| k1.is_ground().then_some(k1));
+        let g2 = r2
+            .and_then(|r| self.root_ground[r].as_ref())
+            .or_else(|| k2.is_ground().then_some(k2));
+        if let (Some(gv1), Some(gv2)) = (g1, g2) {
+            return Ok(Some(gv1 == gv2));
+        }
+
+        // Affine-offset disequality when one side's class contains a sibling offset expression
+        // (e.g. `a == k`, queried against `k + 1`).
+        if let (Some(ra), EqKey::Affine(af2)) = (r1, k2)
+            && let Some(siblings) = self.affine_bases.get(&af2.terms)
+        {
+            for &(other_id, other_c) in siblings {
+                if other_c != af2.constant && self.dsu.find_budgeted(other_id, budget)? == ra {
+                    return Ok(Some(false));
+                }
+            }
+        }
+        if let (Some(rb), EqKey::Affine(af1)) = (r2, k1)
+            && let Some(siblings) = self.affine_bases.get(&af1.terms)
+        {
+            for &(other_id, other_c) in siblings {
+                if other_c != af1.constant && self.dsu.find_budgeted(other_id, budget)? == rb {
+                    return Ok(Some(false));
+                }
+            }
+        }
+
+        // Transitive affine-offset disequality across two classes (e.g. `a == k`, `b == k + 1`).
+        if let (Some(ra), Some(rb)) = (r1, r2) {
+            for &(u, v) in &self.diseq_pairs {
+                let ru = self.dsu.find_budgeted(u, budget)?;
+                let rv = self.dsu.find_budgeted(v, budget)?;
+                if (ru == ra && rv == rb) || (ru == rb && rv == ra) {
+                    return Ok(Some(false));
+                }
+            }
+        }
+
+        Ok(None)
+    }
+}
+
+/// Recorded scoped equality assumption retained on a rollback trail for exact meta-invalidation
+/// rebuilds. Non-meta facts store pre-canonicalized [`EqKey`]s; meta-bearing facts retain their
+/// raw [`Val`]s plus captured binder generations.
+#[derive(Clone, Debug)]
+enum RecordedFact {
+    Keys(EqKey, EqKey),
+    WithMeta {
+        lhs: Val,
+        rhs: Val,
+        env_size: usize,
+        var_gens: Vec<(Level, Option<u64>)>,
+    },
+}
+
+/// Opaque snapshot marker for O(1) checkpointing and O(delta) rollback of [`ElabCtx`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElabCheckpoint {
+    env_len: usize,
+    meta_cp: MetaCheckpoint,
+    eq_cp: EqStoreCheckpoint,
+    fact_trail_len: usize,
+    meta_fact_count: usize,
+    eq_was_synced: bool,
+}
+
 /// Bidirectional elaboration context mirroring `elab-dependent`'s unzipped environments.
 #[derive(Clone, Debug)]
 pub struct ElabCtx {
@@ -1539,8 +2313,12 @@ pub struct ElabCtx {
     pub tm_env: Env,
     pub metas: MetaTable,
     pub limits: EvalLimits,
-    /// Facts assumed in the current scope (e.g. from `where` clauses or `if` guards).
-    pub facts: Vec<(Val, Val)>,
+    binder_ids: Vec<u64>,
+    next_binder_id: u64,
+    eq_store: EqStore,
+    fact_trail: Vec<RecordedFact>,
+    meta_fact_count: usize,
+    eq_meta_stamp: (u64, u64),
 }
 
 impl Default for ElabCtx {
@@ -1551,13 +2329,20 @@ impl Default for ElabCtx {
 
 impl ElabCtx {
     pub fn new(limits: EvalLimits) -> Self {
+        let metas = MetaTable::new();
+        let eq_meta_stamp = metas.stamp();
         Self {
             names: Vec::new(),
             ty_env: Vec::new(),
             tm_env: Vec::new(),
-            metas: MetaTable::new(),
+            metas,
             limits,
-            facts: Vec::new(),
+            binder_ids: Vec::new(),
+            next_binder_id: 1,
+            eq_store: EqStore::new(),
+            fact_trail: Vec::new(),
+            meta_fact_count: 0,
+            eq_meta_stamp,
         }
     }
 
@@ -1567,26 +2352,184 @@ impl ElabCtx {
 
     pub fn push_param(&mut self, name: Name, ty: Val) -> Val {
         let var = Val::rigid_var(Level(self.size()));
+        let binder_id = self.next_binder_id;
+        self.next_binder_id += 1;
         self.names.push(name);
         self.ty_env.push(ty);
         self.tm_env.push(var.clone());
+        self.binder_ids.push(binder_id);
         var
     }
 
     pub fn push_def(&mut self, name: Name, ty: Val, val: Val) {
+        let binder_id = self.next_binder_id;
+        self.next_binder_id += 1;
         self.names.push(name);
         self.ty_env.push(ty);
         self.tm_env.push(val);
+        self.binder_ids.push(binder_id);
     }
 
     pub fn pop(&mut self) {
         self.names.pop();
         self.ty_env.pop();
         self.tm_env.pop();
+        self.binder_ids.pop();
     }
 
+    /// Capture an O(1) checkpoint of binders, metavariables, and the rollback-DSU equality store.
+    pub fn checkpoint(&self) -> ElabCheckpoint {
+        ElabCheckpoint {
+            env_len: self.tm_env.len(),
+            meta_cp: self.metas.checkpoint(),
+            eq_cp: self.eq_store.checkpoint(),
+            fact_trail_len: self.fact_trail.len(),
+            meta_fact_count: self.meta_fact_count,
+            eq_was_synced: self.meta_fact_count == 0 || self.metas.stamp() == self.eq_meta_stamp,
+        }
+    }
+
+    /// Roll back binders, metavariables, and assumed equality classes to `cp`.
+    ///
+    /// Monotonic `next_binder_id` is intentionally never rewound so binders created in sibling
+    /// scopes always receive distinct identities.
+    pub fn rollback(&mut self, cp: ElabCheckpoint) {
+        self.names.truncate(cp.env_len);
+        self.ty_env.truncate(cp.env_len);
+        self.tm_env.truncate(cp.env_len);
+        self.binder_ids.truncate(cp.env_len);
+        self.metas.rollback(cp.meta_cp);
+        self.eq_store.rollback(cp.eq_cp);
+        self.fact_trail.truncate(cp.fact_trail_len);
+        self.meta_fact_count = cp.meta_fact_count;
+        self.eq_meta_stamp = if cp.eq_was_synced {
+            self.metas.stamp()
+        } else {
+            (0, 0)
+        };
+    }
+
+    /// Execute `f` inside a scoped checkpoint and unconditionally roll back on exit.
+    pub fn with_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let cp = self.checkpoint();
+        let out = f(self);
+        self.rollback(cp);
+        out
+    }
+
+    /// Run a speculative check/elaboration step: commit on `Ok`, roll back completely on `Err`.
+    pub fn try_speculate<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        let cp = self.checkpoint();
+        match f(self) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                self.rollback(cp);
+                Err(e)
+            }
+        }
+    }
+
+    /// Number of scoped equality facts currently active in this context.
+    pub fn assumed_fact_count(&self) -> usize {
+        self.fact_trail.len()
+    }
+
+    fn sync_eq_store_for_metas(&mut self) {
+        if self.meta_fact_count > 0 && self.metas.stamp() != self.eq_meta_stamp {
+            let mut budget = EvalBudget::new(self.limits);
+            if let Ok(rebuilt) = self.rebuild_eq_store(&mut budget) {
+                self.eq_store = rebuilt;
+                self.eq_meta_stamp = self.metas.stamp();
+            }
+        }
+    }
+
+    fn rebuild_eq_store(&self, budget: &mut EvalBudget) -> Result<EqStore, NormError> {
+        let mut store = EqStore::new();
+        for fact in &self.fact_trail {
+            match fact {
+                RecordedFact::Keys(k1, k2) => {
+                    budget.tick()?;
+                    let _ = store.assume_eq_keys(k1.clone(), k2.clone());
+                }
+                RecordedFact::WithMeta {
+                    lhs,
+                    rhs,
+                    env_size,
+                    var_gens,
+                } => {
+                    let lookup = |lvl: Level| {
+                        var_gens
+                            .iter()
+                            .find(|(l, _)| *l == lvl)
+                            .map(|(_, g)| *g)
+                            .unwrap_or_else(|| self.binder_ids.get(lvl.0).copied())
+                    };
+                    let k1 = canonicalize_val(lhs, *env_size, &self.metas, &lookup, budget)?;
+                    let k2 = canonicalize_val(rhs, *env_size, &self.metas, &lookup, budget)?;
+                    let _ = store.assume_eq_keys(k1, k2);
+                }
+            }
+        }
+        Ok(store)
+    }
+
+    /// Assume `lhs == rhs` in the current scope using the rollback DSU.
+    ///
+    /// Contradictory assumptions (direct or transitive, ground or affine-offset) and assumptions
+    /// that exceed the normalization budget are soundly ignored rather than promoted.
     pub fn assume_eq(&mut self, lhs: Val, rhs: Val) {
-        self.facts.push((lhs, rhs));
+        let _ = self.try_assume_eq(lhs, rhs);
+    }
+
+    /// Like [`Self::assume_eq`], returning `true` iff the equality was consistent and accepted.
+    pub fn try_assume_eq(&mut self, lhs: Val, rhs: Val) -> bool {
+        self.sync_eq_store_for_metas();
+        let mut budget = EvalBudget::new(self.limits);
+        let has_meta = match (
+            val_contains_meta(&lhs, &mut budget),
+            val_contains_meta(&rhs, &mut budget),
+        ) {
+            (Ok(a), Ok(b)) => a || b,
+            _ => return false,
+        };
+        let binder_lookup = |lvl: Level| self.binder_ids.get(lvl.0).copied();
+        let (Ok(k1), Ok(k2)) = (
+            canonicalize_val(&lhs, self.size(), &self.metas, &binder_lookup, &mut budget),
+            canonicalize_val(&rhs, self.size(), &self.metas, &binder_lookup, &mut budget),
+        ) else {
+            return false;
+        };
+
+        let var_gens = if has_meta {
+            let mut gens = Vec::new();
+            if collect_val_var_gens(&lhs, &self.binder_ids, &mut gens, &mut budget).is_err()
+                || collect_val_var_gens(&rhs, &self.binder_ids, &mut gens, &mut budget).is_err()
+            {
+                return false;
+            }
+            Some(gens)
+        } else {
+            None
+        };
+
+        if !self.eq_store.assume_eq_keys(k1.clone(), k2.clone()) {
+            return false;
+        }
+
+        if let Some(var_gens) = var_gens {
+            self.fact_trail.push(RecordedFact::WithMeta {
+                lhs,
+                rhs,
+                env_size: self.size(),
+                var_gens,
+            });
+            self.meta_fact_count += 1;
+            self.eq_meta_stamp = self.metas.stamp();
+        } else if k1 != k2 {
+            self.fact_trail.push(RecordedFact::Keys(k1, k2));
+        }
+        true
     }
 
     pub fn lookup(&self, name: &str) -> Option<(Index, &Val)> {
@@ -1619,24 +2562,107 @@ impl ElabCtx {
         is_convertible(self.size(), a, b, &self.metas, &mut budget)
     }
 
-    /// Check equality using NbE conversion, affine algebra, and assumed scope facts
-    /// (reflexive, symmetric, and single-hop transitive closure).
+    /// Check equality using NbE conversion, bounded affine algebra, and sound transitive closure
+    /// over scoped `where`/`if` equality facts backed by [`RollbackDsu`].
+    ///
+    /// - Returns `Ok(Some(true))` when provably equal.
+    /// - Returns `Ok(Some(false))` when provably unequal (never overridden by contradictory facts).
+    /// - Returns `Ok(None)` when statically undecidable (never conflating unrelated unknowns).
     pub fn prove_eq(&self, a: &Val, b: &Val) -> Result<Option<bool>, NormError> {
         let mut budget = EvalBudget::new(self.limits);
         if is_convertible(self.size(), a, b, &self.metas, &mut budget)? {
             return Ok(Some(true));
         }
-        // Check direct and transitive facts recorded by guards / `where` clauses.
-        for (fl, fr) in &self.facts {
-            if (is_convertible(self.size(), a, fl, &self.metas, &mut budget)?
-                && is_convertible(self.size(), b, fr, &self.metas, &mut budget)?)
-                || (is_convertible(self.size(), a, fr, &self.metas, &mut budget)?
-                    && is_convertible(self.size(), b, fl, &self.metas, &mut budget)?)
-            {
-                return Ok(Some(true));
-            }
+        if let Some(decided) = decide_eq(a, b, &self.metas, &mut budget)? {
+            return Ok(Some(decided));
         }
-        decide_eq(a, b, &self.metas, &mut budget)
+        if self.fact_trail.is_empty() {
+            return Ok(None);
+        }
+        let rebuilt;
+        let store = if self.meta_fact_count > 0 && self.metas.stamp() != self.eq_meta_stamp {
+            rebuilt = self.rebuild_eq_store(&mut budget)?;
+            &rebuilt
+        } else {
+            &self.eq_store
+        };
+        self.prove_eq_with_store(a, b, store, &mut budget, true)
+    }
+
+    fn prove_eq_with_store(
+        &self,
+        a: &Val,
+        b: &Val,
+        store: &EqStore,
+        budget: &mut EvalBudget,
+        skip_direct_checks: bool,
+    ) -> Result<Option<bool>, NormError> {
+        budget.enter()?;
+        let res = (|| -> Result<Option<bool>, NormError> {
+            let fa = self.metas.force(a.clone());
+            let fb = self.metas.force(b.clone());
+            if !skip_direct_checks {
+                if is_convertible(self.size(), &fa, &fb, &self.metas, budget)? {
+                    return Ok(Some(true));
+                }
+                if let Some(decided) = decide_eq(&fa, &fb, &self.metas, budget)? {
+                    return Ok(Some(decided));
+                }
+            }
+            let binder_lookup = |lvl: Level| self.binder_ids.get(lvl.0).copied();
+            let ka = canonicalize_val(&fa, self.size(), &self.metas, &binder_lookup, budget)?;
+            let kb = canonicalize_val(&fb, self.size(), &self.metas, &binder_lookup, budget)?;
+            if let Some(ans) = store.query_eq_keys(&ka, &kb, budget)? {
+                return Ok(Some(ans));
+            }
+            match (&fa, &fb) {
+                (Val::Seq(xs), Val::Seq(ys)) => {
+                    if xs.len() != ys.len() {
+                        return Ok(Some(false));
+                    }
+                    let mut all_true = true;
+                    for (x, y) in xs.iter().zip(ys.iter()) {
+                        match self.prove_eq_with_store(x, y, store, budget, false)? {
+                            Some(false) => return Ok(Some(false)),
+                            Some(true) => {}
+                            None => all_true = false,
+                        }
+                    }
+                    Ok(all_true.then_some(true))
+                }
+                (Val::Pair(a1, b1), Val::Pair(a2, b2)) => {
+                    let r1 = self.prove_eq_with_store(a1, a2, store, budget, false)?;
+                    if r1 == Some(false) {
+                        return Ok(Some(false));
+                    }
+                    let r2 = self.prove_eq_with_store(b1, b2, store, budget, false)?;
+                    if r2 == Some(false) {
+                        return Ok(Some(false));
+                    }
+                    Ok((r1 == Some(true) && r2 == Some(true)).then_some(true))
+                }
+                (Val::Record(xs), Val::Record(ys)) => {
+                    if xs.len() != ys.len() {
+                        return Ok(Some(false));
+                    }
+                    let mut all_true = true;
+                    for ((kx, vx), (ky, vy)) in xs.iter().zip(ys.iter()) {
+                        if kx != ky {
+                            return Ok(Some(false));
+                        }
+                        match self.prove_eq_with_store(vx, vy, store, budget, false)? {
+                            Some(false) => return Ok(Some(false)),
+                            Some(true) => {}
+                            None => all_true = false,
+                        }
+                    }
+                    Ok(all_true.then_some(true))
+                }
+                _ => Ok(None),
+            }
+        })();
+        budget.leave();
+        res
     }
 
     /// Bidirectional **check** mode: verify `tm` against an expected semantic type `expected`.

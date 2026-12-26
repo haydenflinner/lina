@@ -31,7 +31,8 @@ Key invariants:
 
 | File | Role |
 | --- | --- |
-| `crates/solve/src/depend/core.rs` | Stratified universes, de Bruijn core/NbE, bounded affine normalizer, unification with occurs check, bidirectional `ElabCtx`, `Evidence<T>` |
+| `crates/solve/src/depend/core.rs` | Stratified universes, de Bruijn core/NbE, bounded affine normalizer, unification with occurs check, bidirectional `ElabCtx` with rollback-DSU transitive equality, `Evidence<T>` |
+| `crates/solve/src/depend/dsu.rs` | Pure native Rust union-by-size rollback DSU (`RollbackDsu` / `DsuCheckpoint`) with `O(log n)` `&self` `find`, `O(1)` checkpoints, and `O(delta)` rollback |
 | `crates/solve/src/depend/shape.rs` | Shape inference and validation built on `core` (`matmul`, `dot`, `cat`, `stack`, `t`, `swap_dims`, `permute`, `unsqueeze`, `squeeze`, `flatten`, `reshape`, broadcasts, reductions, `slice`, `unfold`, `cumsum`) |
 | `crates/solve/src/depend/view.rs` | External zero-copy schema validation for unchanged unannotated structs across `"capnp_rel"` and `"arrow_col"`, zero-dependency schema JSON parser, borrowing provenance, accessor checks |
 | `crates/solve/src/depend/rel.rs` | Shared `query rel` output-schema inference, identifier validation (`[A-Za-z_][A-Za-z0-9_]*`), finite enum allowlist checking, SQLite `CREATE TABLE` DDL parser |
@@ -89,9 +90,13 @@ monomial bounds (`<= 8` terms, `<= 6` factors per product), and a single linear 
 1. **No user-facing dependent type annotations in syntax yet.** Surface Lina keeps its existing
    syntax; dependent indices are inferred from pure expressions, `where` clauses, `if` guards,
    schemas, and `query rel` ASTs rather than writing `Tensor<[m, n]>` directly in type annotations.
-2. **Transitive equality closure is single-hop.** `ElabCtx::prove_eq` handles NbE conversion,
-   bounded affine/monomial algebra, and direct/symmetric assumed facts, not full congruence closure
-   or SMT.
+2. **Transitive equality closure is scoped equivalence (not full congruence closure or SMT).**
+   `ElabCtx::prove_eq` combines NbE conversion, bounded affine/monomial algebra, and arbitrary-length
+   sound transitive equality over scoped `where`/`if`/`match` facts backed by [`RollbackDsu`]
+   (`crates/solve/src/depend/dsu.rs`), with exact checkpoint/rollback on scope exit, sibling
+   branches, and failed speculation, scoped binder generations, metavariable invalidation, and
+   ground/affine-offset contradiction guards. Full congruence closure over arbitrary uninterpreted
+   function applications and general SMT linear-inequality solving remain outside this slice.
 3. **Inter-procedural index summaries are limited.** Calling a user function checks simple
    `where x.shape()[i] == w.shape()[j]` / `where x.rank() == k` contracts at the call site, but
    does not yet synthesize polymorphic shape return summaries across arbitrary helper calls.
