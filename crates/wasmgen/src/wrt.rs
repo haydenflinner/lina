@@ -383,10 +383,14 @@ pub(crate) fn analyze_body(
                     need[right.index()] |= match op {
                         UnaryOp::Not => K_BOOL,
                         UnaryOp::BitwiseNot => K_INT,
-                        // "any materialization" like Format — neg/abs pick the
-                        // operand's own class, so the demand must not pin it
-                        // to one (but the operand must still materialize)
-                        UnaryOp::Negative | UnaryOp::Positive => K_INT | K_FLOAT | K_BOOL | K_WORD,
+                        // Use IR operand kind when known (e.g. expanded BulkEval
+                        // unary int ops over GetIndex words); otherwise keep
+                        // open so the operand's own class wins.
+                        UnaryOp::Negative | UnaryOp::Positive => match body.kinds.get(&iid) {
+                            Some(OperandKind::Int) => K_INT,
+                            Some(OperandKind::Float) => K_FLOAT,
+                            _ => K_INT | K_FLOAT | K_BOOL | K_WORD,
+                        },
                     };
                 }
                 Inst::JumpIfFalse { condition, .. } => need[condition.index()] |= K_BOOL,
@@ -590,7 +594,11 @@ pub(crate) fn analyze_body(
                     }
                     Inst::UnaryOp { op, right } => {
                         (match op {
-                            UnaryOp::Negative | UnaryOp::Positive => snap_mask[right.index()],
+                            UnaryOp::Negative | UnaryOp::Positive => match body.kinds.get(&iid) {
+                                Some(OperandKind::Int) => K_INT,
+                                Some(OperandKind::Float) => K_FLOAT,
+                                _ => snap_mask[right.index()],
+                            },
                             UnaryOp::Not => K_BOOL,
                             _ => K_INT,
                         }) | K_WORD

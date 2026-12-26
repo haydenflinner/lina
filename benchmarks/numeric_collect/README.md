@@ -140,7 +140,54 @@ All builds and tests ran with existing `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL=0 
 
 ### 5. Documented Unexercised Backend Coverage
 
-- **`cargo test -p lina-wasmgen --test emit_waffle` and `wasmtime` execution of emitted Wasm**: Not executed here because `crates/wasmgen/Cargo.toml` lists `lina` (with default features: `polars`, `burn`, `darkly`, `xlsx`, `parquet`, `http`, `sqlite`, `archive`) and `wasmtime` in `[dev-dependencies]`, which would trigger a broad workspace build. `lina-wasmgen --lib` compilation, `emit_waffle_ir` zero-skip emission, and `wasmparser::validate` bytecode validation were executed directly against the compiled rlibs; runtime execution of the expanded Wasm loops under `wasmtime` remains for centralized/full-feature CI.
+- **`cargo test -p lina-wasmgen --test emit_waffle` (Wasmtime harness)**: Not executed via Cargo because `crates/wasmgen/Cargo.toml` lists `lina` (with default features: `polars`, `burn`, `darkly`, `xlsx`, `parquet`, `http`, `sqlite`, `archive`) and `wasmtime` in `[dev-dependencies]`, which would trigger a broad workspace build. Real Wasm execution parity is instead verified via local Node.js `WebAssembly` below (Section 6).
 - **`cargo test -p lina-jit-test --test it`**: Not executed for the same `[dev-dependencies]` (`lina` default features) reason; Cranelift JIT compilation and runtime parity against the VM were executed directly via `cargo test -p lina-jit --lib`.
 - **`lina-plgen` (pliron/MLIR) and `wasm32` target builds**: Not built or exercised in this focused run.
 - **DSA host callers (`host/eval/src/wgame.rs`, `host/eval/src/jit.rs`)**: Not rebuilt (DSA worktree kept completely untouched); both invoke `lina_wasmgen::wfull::emit_waffle_ir` directly and inherit the expansion automatically when Lina is pinned.
+
+---
+
+## Real Wasm Runtime Execution Parity via Node.js `WebAssembly` (Child Commit over `69d976f`)
+
+Commit `69d976f` (as well as `01c075d`, `b2576ab`, and both matched baseline binaries) is preserved unchanged.
+
+### 1. Reproducible Probe & Strict Import Contract
+
+- **Emission & VM oracle**: `benchmarks/numeric_collect/wasm_exec_probe.rs` compiles each Lina test module via `Vm::compile_parts_ir` with `library::std`, runs the matched native VM to record exact element values/order (or fault message), emits Wasm via `lina_wasmgen::wfull::emit_waffle_ir` (`MathNatives` inline math + declared return classes matching `crates/wasmgen/tests/emit_waffle.rs`), validates with `wasmparser::validate`, and writes `.wasm` files plus `manifest.json`.
+- **Execution runner**: `benchmarks/numeric_collect/wasm_exec_run.mjs` executes every emitted module under local Node.js `v26.12.1` `WebAssembly.Instance` with bounded timeouts (`perl -e 'alarm ...'`) and **explicit import failure**:
+  - Only `env` imports are accepted (`__pause`/`__fuel` globals if present, `echo`, allowlisted real math host functions `int::abs`/`float::{sin,cos,tan,exp,ln,pow,ceil,round}`, and unused declaration imports for std prelude `__contract_fail` and inlined `MathNatives` ops that throw if ever invoked at runtime).
+  - Any unknown module, global, or native import throws immediately (verified by a dedicated negative guard module importing `env.n999999_i_i`).
+  - For every value case, verifies **both** the exact `echo` element stream from `emit_all()` (plus clean `__raised_k == 0`, `__catching == 0`) **and** a direct linear-memory `TAG_ARRAY` header + element decode from `run_case()` against the matched native VM.
+- **One-command reproduction** (after `cargo build --offline --locked --no-default-features -p lina-wasmgen -p lina-library -p lina-vm --lib -j2`):
+  ```sh
+  benchmarks/numeric_collect/run_wasm_exec_probe.sh
+  ```
+- **Saved machine-readable results**: `benchmarks/numeric_collect/wasm_exec_results.json`.
+
+### 2. Real Silent Data-Corruption Bug Caught & Fixed by Wasm Execution
+
+- Executing `trap_int_abs_min_overflow` (`let xs = [-5, -9223372036854775807 - 1, 7]; for x in xs collect x.abs()`) on `69d976f` revealed a real silent data-corruption bug that `wasmparser::validate` alone could not detect:
+  - When `UnaryOp::Positive` (`x.abs()`) or `UnaryOp::Negative` (`-x`) operated on a `GetIndex` `K::Word` operand and fed `Push` (`K::Word`), `wrt.rs::analyze_body` ignored `body.kinds` and `wfull.rs:2172` fell back to `.unwrap_or(K::Float)`, emitting `f64.abs` / `f64.neg` on raw `i64` bits (`[-5, i64::MIN, 7]` silently produced `[9223372036854775803, 0, 7]` without trapping on `i64::MIN`!).
+- **Fix**: Updated `crates/wasmgen/src/wrt.rs` (operand `need` + producer `snap_mask` for `UnaryOp::Negative | UnaryOp::Positive`) and `crates/wasmgen/src/wfull.rs` (`emit_unary`) to consult `body.kinds.get(&iid)` (`OperandKind::Int => K::Int`, `OperandKind::Float => K::Float`) before falling back.
+
+### 3. Execution Parity Summary (`28/28` Passed, `0` Failed on Node `v26.12.1`)
+
+| Category | Cases Verified | Result |
+| --- | --- | --- |
+| Value + order parity (`echo` + direct `TAG_ARRAY` memory read) | `squares` (8), `inclusive_nonzero_start` (`3..=7`, `-2..=2`, near-`i64::MAX`, 12), `empty_ranges` (6 empty forms, 3 sentinels), `copy_int_unaliased` (8), `copy_float_affine` (4), `stencil_boundary_selection` (5), `float_fill` (`0.0`, `-1.25`, `SeqLen` `2.5`, 10), `trig_and_math` (`sin`/`cos`/`pow`/`ln` + inlined `abs`/`sqrt`/`max`/`min`, 13), `trig_tan_exp` (4), `nested_branches` (10), `two_collects_one_fn` (12), `count_and_helper_inline` (7), `int_minmax_abs_and_bitwise` (17), `int_array_neg_and_abs` (8), `float_array_neg_and_abs` (8), `int_div_float_and_rounding` (13) | **16/16 exact parity** (bit-exact for ints and deterministic floats; `<= 1e-12` for host `Math.*` transcendentals) |
+| Checked overflow & fault traps | `trap_inclusive_overflow`, `trap_inclusive_max_self`, `trap_int_add_overflow`, `trap_int_sub_overflow`, `trap_int_mul_overflow`, `trap_int_abs_min_overflow`, `trap_int_neg_min_overflow`, `trap_div_by_zero`, `trap_mod_by_zero`, `trap_index_oob`, `trap_neg_index_oob` | **11/11 trapped in Wasm** matching VM fault |
+| Pre-existing `wasmgen` gap control | `gap_shift_oob_bulk_vs_scalar` (`1 << i` for `62..65`) | **Expanded `BulkEval` matches scalar `wasmgen` identically** (`["4611686018427387904","-9223372036854775808","1"]`); see Unsupported / Pre-existing Gaps below |
+| Negative controls & import guard | Unexpandable `Gather` plan (`neg_ctrl_bulk_eval_skips=2`), strict unknown-import rejection (`env.n999999_i_i`), `mustNeverCall` trap on `__contract_fail` & inlined `float::{abs,min,max,floor}` | **All passed** |
+
+Focused regression controls re-run after the `wrt.rs`/`wfull.rs` fix under DSA `tools/build-lock --cpus 2 --mem 4G` (`-j2`, `DSA_LOCK_DISKPRUNE=/usr/bin/false`):
+- `lina-compile --lib`: **93/93 passed**
+- `lina-library --test it bulk_lift`: **18/18 passed**
+- `lina-bcgen-test --test parity`: **18/18 passed**
+- `lina-jit --lib`: **12/12 passed**
+
+### 4. Unsupported & Pre-Existing Gap Cases
+
+- **Out-of-range bit shifts (`BitShiftLeft` / `BitShiftRight`, pre-existing in `crates/wasmgen/src/wfull.rs:2917-2930`)**: `wfull.rs` lowers `<<` / `>>` directly to Wasm `i64.shl` / `i64.shr_s`, which mask the shift count `mod 64` per the WebAssembly spec instead of trapping like the VM (`RtErr::InvalidShift`). Verified via `gap_shift_oob_bulk_vs_scalar` that expanded `for..collect` matches scalar `wasmgen` identically (`1 << 64 == 1`).
+- **Unexpandable `BulkEval` plans (`Gather`, multi-array broadcast)**: Intentionally remain on `wfull.rs:2105`'s `Err("bulk_eval")` skip path (verified by `neg_ctrl_bulk_eval_skips=2`).
+- **Host-dependent float transcendentals (`sin`/`cos`/`tan`/`exp`/`ln`/`pow`) and `ceil`/`round`**: Emitted as typed `env.n{id}_*` imports (inlined `MathNatives` currently covers `abs`, `min`, `max`, `floor`, `clamp`, `to`, `to_int`); hosts must supply them (and `round` must round ties away from zero to match Rust `f64::round`).
+- **`int::pow` (`^`)**: Not lowered into `BulkEval` and not inlined by `wasmgen`; falls back cleanly to scalar + host import `int::pow` (outside the probe's strict import allowlist).

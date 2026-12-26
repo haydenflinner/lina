@@ -84,8 +84,12 @@ fn zeros(n: int) -> [float] {
 fn trig(n: int) -> [float] {
     for i in 0..n collect (i.to_float() * 0.5).sin() + (i.to_float() * 0.5).cos()
 }
+fn neg_abs_ints(xs: [int]) -> [int] {
+    let a = for x in xs collect -x;
+    for x in a collect x.abs()
+}
 let out = squares(8).len() + inclusive(1, 5).len() + copy_ints([1, 2, 3]).len()
-    + stencil([1, 2, 3, 4]).len() + zeros(4).len() + trig(4).len();
+    + stencil([1, 2, 3, 4]).len() + zeros(4).len() + trig(4).len() + neg_abs_ints([-5, 0, 7]).len();
 "#;
     let (program, ir, _s) =
         Vm::compile_parts_ir(&[("<t>", BULK_SRC)], |api| lina::library::std(api)).expect("compile");
@@ -96,7 +100,7 @@ let out = squares(8).len() + inclusive(1, 5).len() + copy_ints([1, 2, 3]).len()
         .filter(|(_, inst)| matches!(inst, compile::Inst::BulkEval { .. }))
         .count();
     assert!(
-        bulk_count >= 6,
+        bulk_count >= 8,
         "expected for..collect bodies to keep Inst::BulkEval in IR for VM, got {bulk_count}"
     );
     let w = emit_waffle_ir(&ir, &program.strs, &Opts::default(), None, None, 0, 0)
@@ -104,7 +108,15 @@ let out = squares(8).len() + inclusive(1, 5).len() + copy_ints([1, 2, 3]).len()
     let skips = own_skips(
         &program,
         &w,
-        &["squares", "inclusive", "copy_ints", "stencil", "zeros", "trig"],
+        &[
+            "squares",
+            "inclusive",
+            "copy_ints",
+            "stencil",
+            "zeros",
+            "trig",
+            "neg_abs_ints",
+        ],
     );
     assert!(
         skips.is_empty(),

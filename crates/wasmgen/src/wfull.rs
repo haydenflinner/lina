@@ -2170,6 +2170,11 @@ impl<'a> WFx<'a> {
                     .get(&ix)
                     .or_else(|| self.ana.class.get(&(right.index() as u32)))
                     .copied()
+                    .or_else(|| match self.body.kinds.get(&iid) {
+                        Some(OperandKind::Int) => Some(K::Int),
+                        Some(OperandKind::Float) => Some(K::Float),
+                        _ => None,
+                    })
                     .unwrap_or(K::Float);
                 match (op, dk) {
                     (UnaryOp::Negative, K::Int) => {

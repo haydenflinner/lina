@@ -1,0 +1,595 @@
+{
+  "node_version": "v26.12.1",
+  "neg_ctrl_bulk_eval_skips": 2,
+  "strict_import_guard_ok": true,
+  "passed": 28,
+  "failed": 0,
+  "total": 28,
+  "results": [
+    {
+      "name": "squares",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 2,
+      "wasm_bytes": 11645,
+      "elements": 8,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "1",
+        "4",
+        "9",
+        "16",
+        "25"
+      ]
+    },
+    {
+      "name": "inclusive_nonzero_start",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 25343,
+      "elements": 12,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "7",
+        "9",
+        "11",
+        "13",
+        "15",
+        "6"
+      ]
+    },
+    {
+      "name": "empty_ranges",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 30200,
+      "elements": 3,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "101",
+        "0",
+        "202"
+      ]
+    },
+    {
+      "name": "copy_int_unaliased",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 2,
+      "wasm_bytes": 17149,
+      "elements": 8,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "10",
+        "20",
+        "30",
+        "40",
+        "10",
+        "999"
+      ]
+    },
+    {
+      "name": "copy_float_affine",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 2,
+      "wasm_bytes": 13599,
+      "elements": 4,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        {
+          "v": 3.5,
+          "bits": "400c000000000000"
+        },
+        {
+          "v": -4,
+          "bits": "c010000000000000"
+        },
+        {
+          "v": 0.5,
+          "bits": "3fe0000000000000"
+        },
+        {
+          "v": 10,
+          "bits": "4024000000000000"
+        }
+      ]
+    },
+    {
+      "name": "stencil_boundary_selection",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 2,
+      "wasm_bytes": 19937,
+      "elements": 5,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "225",
+        "261",
+        "617",
+        "1173",
+        "733"
+      ]
+    },
+    {
+      "name": "float_fill",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 23532,
+      "elements": 10,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        {
+          "v": 0,
+          "bits": "0000000000000000"
+        },
+        {
+          "v": 0,
+          "bits": "0000000000000000"
+        },
+        {
+          "v": 0,
+          "bits": "0000000000000000"
+        },
+        {
+          "v": 0,
+          "bits": "0000000000000000"
+        },
+        {
+          "v": -1.25,
+          "bits": "bff4000000000000"
+        },
+        {
+          "v": -1.25,
+          "bits": "bff4000000000000"
+        }
+      ]
+    },
+    {
+      "name": "trig_and_math",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 32239,
+      "elements": 13,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i",
+        "float::sin:n158_f_f",
+        "float::cos:n159_f_f",
+        "float::pow:n166_ff_f",
+        "float::ln:n171_f_f",
+        "unused-decl:float::max:n150_ff_f",
+        "unused-decl:float::min:n151_ff_f"
+      ],
+      "sample_values": [
+        {
+          "v": 1,
+          "bits": "3ff0000000000000"
+        },
+        {
+          "v": 1.3570081004945758,
+          "bits": "3ff5b64e20408024"
+        },
+        {
+          "v": 1.3817732906760363,
+          "bits": "3ff61bbe4f5f09bd"
+        },
+        {
+          "v": 1.0682321882717574,
+          "bits": "3ff1177aa2929660"
+        },
+        {
+          "v": 0.4931505902785393,
+          "bits": "3fdf8fc77e4ff687"
+        },
+        {
+          "v": 1,
+          "bits": "3ff0000000000000"
+        }
+      ]
+    },
+    {
+      "name": "nested_branches",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 2,
+      "wasm_bytes": 17688,
+      "elements": 10,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "300",
+        "-20",
+        "100",
+        "777",
+        "1",
+        "4"
+      ]
+    },
+    {
+      "name": "two_collects_one_fn",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 4,
+      "wasm_bytes": 21951,
+      "elements": 12,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "2",
+        "5",
+        "8",
+        "11",
+        "14",
+        "17"
+      ]
+    },
+    {
+      "name": "count_and_helper_inline",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 2,
+      "wasm_bytes": 13270,
+      "elements": 7,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "0",
+        "0",
+        "0",
+        "1",
+        "2",
+        "3"
+      ]
+    },
+    {
+      "name": "int_minmax_abs_and_bitwise",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 6,
+      "wasm_bytes": 36913,
+      "elements": 17,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "-1",
+        "-1",
+        "-1",
+        "0",
+        "3",
+        "5"
+      ]
+    },
+    {
+      "name": "int_array_neg_and_abs",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 4,
+      "wasm_bytes": 19802,
+      "elements": 8,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        "5",
+        "0",
+        "-7",
+        "42",
+        "5",
+        "0"
+      ]
+    },
+    {
+      "name": "float_array_neg_and_abs",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 4,
+      "wasm_bytes": 19671,
+      "elements": 8,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ],
+      "sample_values": [
+        {
+          "v": 5.5,
+          "bits": "4016000000000000"
+        },
+        {
+          "v": 0,
+          "bits": "8000000000000000"
+        },
+        {
+          "v": -7.25,
+          "bits": "c01d000000000000"
+        },
+        {
+          "v": 0.25,
+          "bits": "3fd0000000000000"
+        },
+        {
+          "v": 5.5,
+          "bits": "4016000000000000"
+        },
+        {
+          "v": 0,
+          "bits": "0000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "int_div_float_and_rounding",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 4,
+      "wasm_bytes": 23011,
+      "elements": 13,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i",
+        "unused-decl:float::floor:n142_w_f",
+        "float::ceil:n146_w_f",
+        "float::round:n147_w_f"
+      ],
+      "sample_values": [
+        {
+          "v": -1,
+          "bits": "bff0000000000000"
+        },
+        {
+          "v": -0.5,
+          "bits": "bfe0000000000000"
+        },
+        {
+          "v": 0,
+          "bits": "0000000000000000"
+        },
+        {
+          "v": 0.5,
+          "bits": "3fe0000000000000"
+        },
+        {
+          "v": 1,
+          "bits": "3ff0000000000000"
+        },
+        {
+          "v": 1.5,
+          "bits": "3ff8000000000000"
+        }
+      ]
+    },
+    {
+      "name": "trig_tan_exp",
+      "kind": "value",
+      "status": "PASS",
+      "bulk_eval_in_ir": 2,
+      "wasm_bytes": 12671,
+      "elements": 4,
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i",
+        "float::tan:n160_f_f",
+        "float::exp:n167_f_f"
+      ],
+      "sample_values": [
+        {
+          "v": 1,
+          "bits": "3ff0000000000000"
+        },
+        {
+          "v": 1.5393673379087778,
+          "bits": "3ff8a13fa54d949c"
+        },
+        {
+          "v": 2.1950237605439185,
+          "bits": "40018f689e0bd520"
+        },
+        {
+          "v": 3.0485964765567473,
+          "bits": "400863868cac18b3"
+        }
+      ]
+    },
+    {
+      "name": "trap_inclusive_overflow",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10563,
+      "vm_error": "integer arithmetic overflowed",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_inclusive_max_self",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10590,
+      "vm_error": "integer arithmetic overflowed",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_int_add_overflow",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10629,
+      "vm_error": "integer arithmetic overflowed",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_int_sub_overflow",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10779,
+      "vm_error": "integer arithmetic overflowed",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_int_mul_overflow",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10628,
+      "vm_error": "integer arithmetic overflowed",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_int_abs_min_overflow",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11307,
+      "vm_error": "integer arithmetic overflowed",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_int_neg_min_overflow",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11299,
+      "vm_error": "integer arithmetic overflowed",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_div_by_zero",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10561,
+      "vm_error": "divided by zero",
+      "wasm_trap": "divide by zero",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_mod_by_zero",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10561,
+      "vm_error": "took the remainder by zero",
+      "wasm_trap": "remainder by zero",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_index_oob",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11094,
+      "vm_error": "index out of bounds",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "trap_neg_index_oob",
+      "kind": "trap",
+      "status": "PASS",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 11193,
+      "vm_error": "index out of bounds",
+      "wasm_trap": "unreachable",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    },
+    {
+      "name": "gap_shift_oob_bulk_vs_scalar",
+      "kind": "preexisting_gap",
+      "status": "DOCUMENTED_PARITY_WITH_SCALAR_WASMGEN",
+      "bulk_eval_in_ir": 1,
+      "wasm_bytes": 10935,
+      "vm_error": "shift amount out of range",
+      "wasm_bulk_output": [
+        "4611686018427387904",
+        "-9223372036854775808",
+        "1"
+      ],
+      "wasm_scalar_output": [
+        "4611686018427387904",
+        "-9223372036854775808",
+        "1"
+      ],
+      "note": "wfull.rs:2917-2930 lowers BitShiftLeft/Right to raw Wasm I64Shl/I64ShrS (mod-64 masked) without trap; expanded BulkEval matches scalar wasmgen identically",
+      "imports": [
+        "echo:n19_w_i",
+        "unused-decl:__contract_fail:n24_wi_i"
+      ]
+    }
+  ]
+}
