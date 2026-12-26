@@ -930,9 +930,11 @@ fn float_to_int_inlines_as_the_vm_does() {
     let inline = run_wasm_reading(&src, true, Words::Text(args.len()));
     assert_eq!(inline.trap, None);
     assert_eq!(inline.texts, interpreted);
-    // the control: the import stub answers 0 for every value
-    let stubbed = run_wasm_reading(&src, false, Words::Text(args.len()));
-    assert_ne!(stubbed.texts, interpreted);
+    // Since `float::to_int` lowers directly to `Inst::ToInt`, wasmgen emits
+    // `i64.trunc_sat_f64_s` even without `MathNatives` wired in.
+    let direct = run_wasm_reading(&src, false, Words::Text(args.len()));
+    assert_eq!(direct.trap, None);
+    assert_eq!(direct.texts, interpreted);
 }
 
 /// The shared typed-effects fixture (`jit-test/fixtures/lanes`) as a wasm
