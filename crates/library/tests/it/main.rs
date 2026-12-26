@@ -12,6 +12,7 @@ mod any_type;
 mod apl_combinators;
 mod approx;
 mod array;
+mod array_num;
 mod assert;
 mod block_check;
 mod bulk_lift;

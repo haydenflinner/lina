@@ -1,0 +1,230 @@
+// Standalone Lina test fixture for native bulk f64 array operations on [float].
+// Exercises separate multiply-then-add rounding, spectral reconstruction parity,
+// aliasing, COW views, strided slices, empty/singleton/chunk+tail lengths, and
+// real numeric loop patterns (Spectral TV, PageRank, SPC I-MR, Market diffusion).
+
+use std::bits;
+
+fn bits_equal(a: [float], b: [float]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if bits::f64_to_bits(a[i]) != bits::f64_to_bits(b[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+// 1. Constructive IEEE-754 witness proving add_scaled performs separate
+// multiply and add rounding (NOT fused multiply-add / FMA):
+//   a = 1 + 2^-52, exact a*a = 1 + 2^-51 + 2^-104
+//   rounded f64 (a * a) = 1 + 2^-51
+//   acc = -(1 + 2^-51)
+// Separate rounding yields exact 0.0; FMA yields 2^-104 != 0.0.
+let eps = float::EPSILON;
+let witness_a = 1.0 + eps;
+let witness_acc = -(1.0 + 2.0 * eps);
+let witness_dst = array::new_filled(witness_acc, 7);
+let witness_src = array::new_filled(witness_a, 7);
+witness_dst.add_scaled(witness_a, witness_src);
+check witness_dst == array::new_filled(0.0, 7);
+check bits_equal(witness_dst, array::new_filled(0.0, 7));
+
+// 2. Spectral TV reconstruction (exact original scalar loop vs native add_scaled)
+fn pull(delta: float) -> float {
+    if delta > 0.0 { 1.0 } else { -1.0 }
+}
+
+fn speeds(x: [float]) -> [float] @scans {
+    let v = array::new_filled(0.0, x.len());
+    let i = 0;
+    while i < x.len() {
+        let j = i + 1;
+        while j < x.len() && (x[j] - x[i]).abs() < 1e-10 { j += 1; }
+        let force = 0.0;
+        if i > 0 { force += pull(x[i - 1] - x[i]); }
+        if j < x.len() { force += pull(x[j] - x[i]); }
+        for k in i..j { v[k] = force / (j - i).to_float(); }
+        i = j;
+    }
+    v
+}
+
+fn advance(x: [float], duration: float) -> [float] @scans {
+    let u = x[0..];
+    let left = duration;
+    while left > 1e-12 {
+        let v = speeds(u);
+        let step = left;
+        for i in 1..u.len() {
+            let closing = v[i - 1] - v[i];
+            if closing != 0.0 {
+                let hit = (u[i] - u[i - 1]) / closing;
+                if hit > 0.0 { step = step.min(hit); }
+            }
+        }
+        u.add_scaled(step, v);
+        left -= step;
+    }
+    u
+}
+
+fn curvature(a: [float], b: [float], c: [float], h: float) -> [float] {
+    let out = c[0..];
+    out.add_scaled(-2.0, b);
+    out.add_scaled(1.0, a);
+    out.scale(1.0 / (h * h));
+    out
+}
+
+fn rebuild_scalar(dc: [float], bands: [[float]], h: float, lo: int, hi: int, g: float) -> [float] {
+    let out = dc.map(|a| a);
+    for k in 1..(bands.len() + 1) {
+        let weight = if k >= lo && k <= hi { g } else { 1.0 };
+        for i in 0..dc.len() {
+            out[i] += weight * k.to_float() * h * h * bands[k - 1][i];
+        }
+    }
+    out
+}
+
+fn rebuild_bulk(dc: [float], bands: [[float]], h: float, lo: int, hi: int, g: float) -> [float] {
+    let out = dc[0..];
+    if out.len() == 0 || bands.len() == 0 { return out; }
+    let h2 = h * h;
+    for k in 1..(bands.len() + 1) {
+        let weight = if k >= lo && k <= hi { g } else { 1.0 };
+        if weight == 0.0 { continue; }
+        let coeff = weight * k.to_float() * h2;
+        out.add_scaled(coeff, bands[k - 1]);
+    }
+    out
+}
+
+let heights = [
+    0.12, -0.12, 0.12, -0.12,
+    1.12, 0.88, 1.12, 0.88, 1.12, 0.88, 1.12, 0.88,
+    0.12, -0.12, 0.12, -0.12,
+];
+let dt = 0.05;
+let bins = 44;
+let flow = [heights];
+for k in 0..(bins + 1) { flow.push(advance(flow[k], dt)); }
+let spectrum = for k in 1..(bins + 1) collect curvature(flow[k - 1], flow[k], flow[k + 1], dt);
+let mean = heights.sum() / heights.len().to_float();
+let base = array::new_filled(mean, heights.len());
+
+let restored_scalar = rebuild_scalar(base, spectrum, dt, 1, bins, 1.0);
+let restored_bulk = rebuild_bulk(base, spectrum, dt, 1, bins, 1.0);
+let edited_scalar = rebuild_scalar(base, spectrum, dt, 1, 10, 0.0);
+let edited_bulk = rebuild_bulk(base, spectrum, dt, 1, 10, 0.0);
+let boosted_scalar = rebuild_scalar(base, spectrum, dt, 38, 42, 2.0);
+let boosted_bulk = rebuild_bulk(base, spectrum, dt, 38, 42, 2.0);
+let muted_bulk = rebuild_bulk(base, spectrum, dt, 1, bins, 0.0);
+
+// Exact 0.0 bit-for-bit parity with scalar reconstruction and < 1e-8 residual.
+check bits_equal(restored_bulk, restored_scalar);
+check bits_equal(edited_bulk, edited_scalar);
+check bits_equal(boosted_bulk, boosted_scalar);
+check muted_bulk == base;
+check base == array::new_filled(mean, heights.len());
+check restored_bulk.abs_diff_sum(heights) < 1e-8;
+check flow[bins].diff().abs_sum() < 1e-8;
+check (spectrum[0].abs_sum() - spectrum[0].map(|v| v.abs()).sum()).abs() < 1e-12;
+
+// 3. Aliasing and COW view isolation
+let self_xs = [1.25, -2.5, 0.0, 3.75, -0.125];
+let self_ref = for x in self_xs collect x + 1.5 * x;
+self_xs.add_scaled(1.5, self_xs);
+check bits_equal(self_xs, self_ref);
+
+let orig = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+let cow_copy = orig[0..];
+cow_copy.add_scaled(-0.5, orig);
+check orig == [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+check cow_copy == [5.0, 10.0, 15.0, 20.0, 25.0, 30.0];
+
+// Overlapping COW views: mutating left view must leave orig and right view untouched.
+let left_v = orig[0..4];
+let right_v = orig[2..6];
+left_v.add_scaled(2.0, right_v);
+check orig == [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+check right_v == [30.0, 40.0, 50.0, 60.0];
+check left_v == [70.0, 100.0, 130.0, 160.0];
+
+// Strided views (step > 1) as both destination and source.
+let strided_dst = orig.slice(0, 6, 2);
+let strided_src = orig.slice(1, 6, 2);
+strided_dst.add_scaled(0.5, strided_src);
+check strided_dst == [20.0, 50.0, 80.0];
+check orig == [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+check strided_src.scaled(2.0) == [40.0, 80.0, 120.0];
+check strided_src.diff() == [20.0, 20.0];
+check strided_src.abs_sum() == 120.0;
+check strided_src.abs_diff_sum(strided_dst) == 40.0;
+
+// 4. Empty and singleton inputs across all operations
+let e1: [float] = [];
+let e2 = array::new_filled(0.0, 0);
+e1.add_scaled(3.0, e2);
+e1.scale(2.0);
+check e1.len() == 0;
+check e1.scaled(2.0).len() == 0;
+check e1.add_elem(e2).len() == 0;
+check e1.sub_elem(e2).len() == 0;
+check e1.mul_elem(e2).len() == 0;
+check e1.div_elem(e2).len() == 0;
+check e1.add_scalar(5.0).len() == 0;
+check e1.clamp_elem(0.0, 1.0).len() == 0;
+check e1.diff().len() == 0;
+check [42.0].diff().len() == 0;
+check e1.abs_sum() == 0.0;
+check e1.abs_diff_sum(e2) == 0.0;
+
+// 5. Elementwise operations and self-aliasing on pure ops
+let a = [1.0, -2.0, 3.0, -4.0, 5.0];
+let b = [2.0, 4.0, -1.5, 2.0, 2.5];
+check a.add_elem(b) == [3.0, 2.0, 1.5, -2.0, 7.5];
+check a.sub_elem(b) == [-1.0, -6.0, 4.5, -6.0, 2.5];
+check a.mul_elem(b) == [2.0, -8.0, -4.5, -8.0, 12.5];
+check a.div_elem(b) == [0.5, -0.5, -2.0, -2.0, 2.0];
+check a.add_elem(a) == a.scaled(2.0);
+check a.sub_elem(a) == array::new_filled(0.0, 5);
+check a.mul_elem(a) == [1.0, 4.0, 9.0, 16.0, 25.0];
+check a.div_elem(a) == array::new_filled(1.0, 5);
+check a.abs_diff_sum(a) == 0.0;
+check a.add_scalar(1.5) == [2.5, -0.5, 4.5, -2.5, 6.5];
+check a.clamp_elem(-2.0, 3.0) == [1.0, -2.0, 3.0, -2.0, 3.0];
+
+// 6. Workload pattern parity: PageRank linear combine + SPC I-MR + Market diffusion
+let tele = [0.25, 0.25, 0.5, 0.0, 0.0];
+let prev_r = [0.2, 0.2, 0.3, 0.15, 0.15];
+let next_r = [0.1, 0.3, 0.2, 0.2, 0.1];
+let damping = 0.85;
+let dangling = 0.1;
+let scalar_next = for i in 0..5 collect damping * next_r[i] + (1.0 - damping + damping * dangling) * tele[i];
+next_r.scale(damping);
+next_r.add_scaled(1.0 - damping + damping * dangling, tele);
+check bits_equal(next_r, scalar_next);
+let scalar_delta = (for i in 0..5 collect (scalar_next[i] - prev_r[i]).abs()).sum();
+check (next_r.abs_diff_sum(prev_r) - scalar_delta).abs() < 1e-14;
+
+let spc_ref = [9.0, 10.0, 11.0, 10.0, 9.0, 10.0, 11.0, 10.0];
+check spc_ref[1..].abs_diff_sum(spc_ref[0..(spc_ref.len() - 1)]) == 7.0;
+check spc_ref.diff().abs_sum() == 7.0;
+
+let links_row = [-0.5, 1.5, 4.0, 2.0, 0.0];
+let trust_row = [0.8, 0.9, 0.7, 0.6, 1.0];
+let bv = [0.4, 0.1, 0.6, 0.2, 0.5];
+let sv = 0.3;
+let flow_row = array::new_filled(0.0, 5);
+let w_row = links_row.clamp_elem(0.0, 3.0).mul_elem(trust_row);
+let delta_v = bv.add_scalar(-sv).mul_elem(w_row);
+flow_row.add_scaled(-0.018, delta_v);
+let flow_ok = true;
+for bi in 0..5 {
+    let w = links_row[bi].clamp(0.0, 3.0) * trust_row[bi];
+    let f = (bv[bi] - sv) * w * 0.018;
+    if (flow_row[bi] - (-f)).abs() >= 1e-15 { flow_ok = false; }
+}
+check flow_ok;

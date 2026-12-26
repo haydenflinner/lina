@@ -67,6 +67,7 @@ pub(crate) fn install<'gc>(api: &mut Api<'_, 'gc>) {
     api.add_method_named("sup", sup_float_rows);
     api.add_method_named("argsort", argsort_int);
     api.add_method_named("argsort", argsort_float);
+    super::array_num::install(api);
     api.add_method(reorder);
     api.add(__scatter_add);
     api.add(__list_where);

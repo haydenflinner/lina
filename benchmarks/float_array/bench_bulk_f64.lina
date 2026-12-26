@@ -1,0 +1,247 @@
+// Side-by-side benchmark + differential parity harness comparing scalar f64
+// loops against native bulk [float] operations (add_scaled, scale, scaled,
+// add_elem, sub_elem, mul_elem, div_elem, add_scalar, clamp_elem, diff,
+// abs_sum, abs_diff_sum).
+//
+// Run on the candidate build with:
+//   $LINA run --time benchmarks/float_array/bench_bulk_f64.lina
+
+use std::bits;
+use std::time;
+
+const TRIALS: int = 9;
+
+fn bits_equal(a: [float], b: [float]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if bits::f64_to_bits(a[i]) != bits::f64_to_bits(b[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn stats_line(name: str, orig: [int], bulk: [int]) -> str {
+    let os = orig.sorted();
+    let bs = bulk.sorted();
+    let k = os.len();
+    let o_med = os[k ~/ 2];
+    let b_med = bs[k ~/ 2];
+    let o_iqr = os[(3 * k) ~/ 4] - os[k ~/ 4];
+    let b_iqr = bs[(3 * k) ~/ 4] - bs[k ~/ 4];
+    let ratio = if b_med > 0 {
+        (o_med.to_float() / b_med.to_float()).format(2) + "x"
+    } else {
+        ">max"
+    };
+    f"{name} | scalar med={o_med}ms [{os[0]}..{os[k - 1]}] iqr={o_iqr}ms | bulk med={b_med}ms [{bs[0]}..{bs[k - 1]}] iqr={b_iqr}ms | speedup={ratio}"
+}
+
+fn make_vec(n: int, seed: int) -> [float] {
+    let out = array::new_filled(0.0, n);
+    let s = seed;
+    for i in 0..n {
+        s = (s * 1103515245 + 12345) mod 2147483648;
+        out[i] = (s.to_float() / 2147483648.0) * 2.0 - 1.0;
+    }
+    out
+}
+
+fn make_pos_vec(n: int, seed: int, lo: float, span: float) -> [float] {
+    let out = array::new_filled(0.0, n);
+    let s = seed;
+    for i in 0..n {
+        s = (s * 1103515245 + 12345) mod 2147483648;
+        out[i] = lo + (s.to_float() / 2147483648.0) * span;
+    }
+    out
+}
+
+// 1. Spectral TV band reconstruction
+fn rebuild_scalar(dc: [float], bands: [[float]], h: float, lo: int, hi: int, g: float) -> [float] @scans {
+    let n = dc.len();
+    let out = dc[0..];
+    if n == 0 || bands.len() == 0 { return out; }
+    let h2 = h * h;
+    for k in 1..(bands.len() + 1) {
+        let weight = if k >= lo && k <= hi { g } else { 1.0 };
+        if weight == 0.0 { continue; }
+        let coeff = weight * k.to_float() * h2;
+        let row = bands[k - 1];
+        for i in 0..n {
+            out[i] += coeff * row[i];
+        }
+    }
+    out
+}
+
+fn rebuild_bulk(dc: [float], bands: [[float]], h: float, lo: int, hi: int, g: float) -> [float] @scans {
+    let out = dc[0..];
+    if out.len() == 0 || bands.len() == 0 { return out; }
+    let h2 = h * h;
+    for k in 1..(bands.len() + 1) {
+        let weight = if k >= lo && k <= hi { g } else { 1.0 };
+        if weight == 0.0 { continue; }
+        out.add_scaled(weight * k.to_float() * h2, bands[k - 1]);
+    }
+    out
+}
+
+// 2. PageRank linear combine + L1 delta
+fn ppr_step_scalar(r: [float], deg_f: [float], tele: [float], next_in: [float], damping: float, dangling: float) -> (float, float) @scans {
+    let n = r.len();
+    let r_scaled = array::new_filled(0.0, n);
+    for i in 0..n {
+        r_scaled[i] = r[i] / deg_f[i];
+    }
+    let a = 1.0 - damping + damping * dangling;
+    let delta = 0.0;
+    let next = array::new_filled(0.0, n);
+    for i in 0..n {
+        let x = damping * next_in[i] + a * tele[i];
+        delta += (x - r[i]).abs();
+        next[i] = x;
+    }
+    (delta, r_scaled.sum() + next.sum())
+}
+
+fn ppr_step_bulk(r: [float], deg_f: [float], tele: [float], next_in: [float], damping: float, dangling: float) -> (float, float) @scans {
+    let r_scaled = r.div_elem(deg_f);
+    let a = 1.0 - damping + damping * dangling;
+    let next = next_in.scaled(damping);
+    next.add_scaled(a, tele);
+    let delta = next.abs_diff_sum(r);
+    (delta, r_scaled.sum() + next.sum())
+}
+
+// 3. SPC I-MR moving ranges
+fn imr_ranges_scalar(xs: [float]) -> float @scans {
+    let n = xs.len();
+    let ranges = 0.0;
+    let prev = xs[0];
+    for i in 1..n {
+        let x = xs[i];
+        ranges += (x - prev).abs();
+        prev = x;
+    }
+    ranges
+}
+
+fn imr_ranges_bulk(xs: [float]) -> float @scans {
+    xs[1..].abs_diff_sum(xs[0..(xs.len() - 1)])
+}
+
+// 4. Market violence diffusion
+fn carrying_scalar(sellers: int, buyers: int, links: [float], trust: [float], sv_all: [float], bv: [float]) -> [float] @scans {
+    let flow = array::new_filled(0.0, sellers + buyers);
+    for si in 0..sellers {
+        let sv = sv_all[si];
+        let row = si * buyers;
+        let sf = 0.0;
+        for bi in 0..buyers {
+            let ix = row + bi;
+            let w = links[ix].clamp(0.0, 3.0) * trust[ix];
+            let f = (bv[bi] - sv) * w * 0.018;
+            sf += f;
+            flow[sellers + bi] -= f;
+        }
+        flow[si] = sf;
+    }
+    flow
+}
+
+fn carrying_bulk(sellers: int, buyers: int, links: [float], trust: [float], sv_all: [float], bv: [float]) -> [float] @scans {
+    let s_flow = array::new_filled(0.0, sellers);
+    let b_flow = array::new_filled(0.0, buyers);
+    let weights = links.clamp_elem(0.0, 3.0).mul_elem(trust);
+    for si in 0..sellers {
+        let row = si * buyers;
+        let w_row = weights[row..(row + buyers)];
+        let f_row = bv.add_scalar(-sv_all[si]).mul_elem(w_row);
+        s_flow[si] = f_row.sum() * 0.018;
+        b_flow.add_scaled(-0.018, f_row);
+    }
+    s_flow + b_flow
+}
+
+// ── Parity verification before timing ────────────────────────────────
+
+let dc256 = array::new_filled(0.5, 256);
+let bands44: [[float]] = [];
+for k in 0..44 { bands44.push(make_vec(256, 100 + k * 37)); }
+let spec_s = rebuild_scalar(dc256, bands44, 0.05, 1, 10, 0.0);
+let spec_b = rebuild_bulk(dc256, bands44, 0.05, 1, 10, 0.0);
+check bits_equal(spec_s, spec_b);
+check dc256 == array::new_filled(0.5, 256);
+
+let r256 = make_pos_vec(256, 7, 0.001, 0.01);
+let deg256 = make_pos_vec(256, 13, 1.0, 16.0);
+let tele256 = make_pos_vec(256, 19, 0.001, 0.01);
+let next256 = make_pos_vec(256, 23, 0.001, 0.01);
+let ppr_s = ppr_step_scalar(r256, deg256, tele256, next256, 0.85, 0.05);
+let ppr_b = ppr_step_bulk(r256, deg256, tele256, next256, 0.85, 0.05);
+check (ppr_s.0 - ppr_b.0).abs() < 1e-13;
+check bits::f64_to_bits(ppr_s.1) == bits::f64_to_bits(ppr_b.1);
+
+let spc20k = make_vec(20000, 41);
+let spc_s = imr_ranges_scalar(spc20k);
+let spc_b = imr_ranges_bulk(spc20k);
+check (spc_s - spc_b).abs() < 1e-10;
+
+let links800 = make_pos_vec(800, 53, -0.5, 4.5);
+let trust800 = make_pos_vec(800, 59, 0.5, 0.5);
+let sv40 = make_pos_vec(40, 61, 0.0, 1.0);
+let bv20 = make_pos_vec(20, 67, 0.0, 1.0);
+let mkt_s = carrying_scalar(40, 20, links800, trust800, sv40, bv20);
+let mkt_b = carrying_bulk(40, 20, links800, trust800, sv40, bv20);
+check mkt_s.abs_diff_sum(mkt_b) < 1e-12;
+
+// ── Repeated-trial timings (1 warmup + 9 measured trials) ────────────
+
+let t_spec_s: [int] = [];
+let t_spec_b: [int] = [];
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    for _rep in 0..20 { let _ = rebuild_scalar(dc256, bands44, 0.05, 1, 10, 0.0); }
+    t_spec_s.push(time::now_ms() - t0);
+    let t1 = time::now_ms();
+    for _rep in 0..20 { let _ = rebuild_bulk(dc256, bands44, 0.05, 1, 10, 0.0); }
+    t_spec_b.push(time::now_ms() - t1);
+}
+print(stats_line("spectral_tv.rebuild(256x44, x20)", t_spec_s, t_spec_b));
+
+let t_ppr_s: [int] = [];
+let t_ppr_b: [int] = [];
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    for _rep in 0..200 { let _ = ppr_step_scalar(r256, deg256, tele256, next256, 0.85, 0.05); }
+    t_ppr_s.push(time::now_ms() - t0);
+    let t1 = time::now_ms();
+    for _rep in 0..200 { let _ = ppr_step_bulk(r256, deg256, tele256, next256, 0.85, 0.05); }
+    t_ppr_b.push(time::now_ms() - t1);
+}
+print(stats_line("ppr.combine_delta(256, x200)", t_ppr_s, t_ppr_b));
+
+let t_spc_s: [int] = [];
+let t_spc_b: [int] = [];
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    for _rep in 0..10 { let _ = imr_ranges_scalar(spc20k); }
+    t_spc_s.push(time::now_ms() - t0);
+    let t1 = time::now_ms();
+    for _rep in 0..10 { let _ = imr_ranges_bulk(spc20k); }
+    t_spc_b.push(time::now_ms() - t1);
+}
+print(stats_line("spc.imr_ranges(20k, x10)", t_spc_s, t_spc_b));
+
+let t_mkt_s: [int] = [];
+let t_mkt_b: [int] = [];
+for _tr in 0..TRIALS {
+    let t0 = time::now_ms();
+    for _rep in 0..100 { let _ = carrying_scalar(40, 20, links800, trust800, sv40, bv20); }
+    t_mkt_s.push(time::now_ms() - t0);
+    let t1 = time::now_ms();
+    for _rep in 0..100 { let _ = carrying_bulk(40, 20, links800, trust800, sv40, bv20); }
+    t_mkt_b.push(time::now_ms() - t1);
+}
+print(stats_line("market.carrying_step(40x20, x100)", t_mkt_s, t_mkt_b));
