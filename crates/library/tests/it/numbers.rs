@@ -6,6 +6,43 @@ test_run!(
     "(0).abs()" => "0",
     "(-5).abs()" => "5",
     "(-1).abs()" => "1",
+    "(1).abs()" => "1",
+    "(42).abs()" => "42",
+    "(-42).abs()" => "42",
+    "(+7).abs()" => "7",
+    "(-(-7)).abs()" => "7",
+    "(+(-7)).abs()" => "7",
+    "(-(+7)).abs()" => "7",
+);
+
+// r[verify lina.int.checked]
+test_run!(
+    int_abs_near_bounds_and_bulk_parity,
+    "fn abs_scalar(xs: [int]) -> [int] {
+         let out: [int] = [];
+         for x in xs {
+             out.push(x.abs());
+         }
+         out
+     }
+     fn abs_bulk(xs: [int]) -> [int] {
+         for x in xs collect x.abs()
+     }
+     fn id_abs(x: int) -> int { x.abs() }
+     let near_min = int::MIN + 1;
+     let sample = [int::MIN + 1, int::MIN + 2, -42, -1, 0, 1, 42, int::MAX - 1, int::MAX];",
+    "int::MAX.abs()" => "9223372036854775807",
+    "(int::MAX - 1).abs()" => "9223372036854775806",
+    "(int::MIN + 1).abs()" => "9223372036854775807",
+    "(-9223372036854775807).abs()" => "9223372036854775807",
+    "(int::MIN + 2).abs()" => "9223372036854775806",
+    "(-int::MAX).abs()" => "9223372036854775807",
+    "near_min.abs()" => "9223372036854775807",
+    "id_abs(near_min)" => "9223372036854775807",
+    "id_abs(0)" => "0",
+    "id_abs(-1)" => "1",
+    "abs_scalar(sample) == abs_bulk(sample)" => "true",
+    "abs_scalar(sample)" => "[9223372036854775807, 9223372036854775806, 42, 1, 0, 1, 42, 9223372036854775806, 9223372036854775807]",
 );
 
 test_run!(
@@ -148,8 +185,34 @@ test_run!(
     float_abs,
     "(4.5).abs()" => "4.5",
     "(0.0).abs()" => "0.0",
+    "(-0.0).abs().to_str()" => r#""0.0""#,
+    "(-0.0).abs().total_cmp(0.0)" => "0",
     "(-4.0).abs()" => "4.0",
     "(-2.5).abs()" => "2.5",
+    "float::MIN.abs() == float::MAX" => "true",
+    "float::MAX.abs() == float::MAX" => "true",
+    "(-9223372036854775808.0).abs() == 9223372036854775808.0" => "true",
+    "float::NEG_INF.abs() == float::INF" => "true",
+    "float::INF.abs() == float::INF" => "true",
+    "float::NAN.abs().is_nan()" => "true",
+);
+
+test_run!(
+    float_abs_scalar_bulk_parity,
+    "fn abs_scalar(xs: [float]) -> [float] {
+         let out: [float] = [];
+         for x in xs {
+             out.push(x.abs());
+         }
+         out
+     }
+     fn abs_bulk(xs: [float]) -> [float] {
+         for x in xs collect x.abs()
+     }
+     let sample = [float::MIN, -9223372036854775808.0, -2.5, -0.0, 0.0, 2.5, float::MAX, float::NEG_INF, float::INF];",
+    "abs_scalar(sample) == abs_bulk(sample)" => "true",
+    "abs_scalar([-0.0])[0].total_cmp(0.0)" => "0",
+    "abs_bulk([-0.0])[0].total_cmp(0.0)" => "0",
 );
 
 test_run!(
