@@ -848,3 +848,300 @@ fn for_collect_first_fault_precedes_allocation_budget_error() {
         );
     }
 }
+
+#[test]
+fn for_collect_loop_local_indexed_arrays_and_lens_fall_back_safely() {
+    // Regression for #754: iterating non-numeric `[T]` (e.g. `[[int]]`, `[[float]]`,
+    // `[[bool]]`, `[[[int]]]`) where the loop binding is indexed or queried for `.len()`
+    // must NOT lift the loop-local binding as an outer `IndexedArray` or `RefLen`.
+    let fallback_cases = [
+        // Direct 2D int indexing (`cram-kit.lina::dense_entries` shape).
+        (
+            "let coords = [[1, 2], [3, 4]]; let nc = 10; let out = for rc in coords collect rc[0] * nc + rc[1];",
+            "[12, 34]",
+        ),
+        // Desugared list comprehension form.
+        (
+            "let coords = [[1, 2], [3, 4]]; let out = [rc[0] * 10 + rc[1] for rc in coords];",
+            "[12, 34]",
+        ),
+        // Direct 2D float indexing (`styles3d-kit.lina` shape).
+        (
+            "let pts = [[1.5, 2.5], [3.5, 4.5]]; let out = for p in pts collect p[0] + p[1];",
+            "[4.0, 8.0]",
+        ),
+        // Direct 2D bool indexing.
+        (
+            "let flags = [[true, false], [false, true]]; let out = for f in flags collect if f[0] { 1 } else { 0 };",
+            "[1, 0]",
+        ),
+        // Indirect indexing: outer LUT indexed by loop-local element.
+        (
+            "let lut = [100, 200, 300]; let coords = [[2, 0], [1, 2]]; let out = for rc in coords collect lut[rc[0]] + lut[rc[1]];",
+            "[400, 500]",
+        ),
+        // Indirect indexing: loop-local row indexed by outer index table.
+        (
+            "let idx = [1, 0]; let coords = [[10, 20], [30, 40]]; let out = for rc in coords collect rc[idx[0]] - rc[idx[1]];",
+            "[10, 10]",
+        ),
+        // Indirect indexing: loop-local row indexed by its own element.
+        (
+            "let coords = [[1, 42], [2, 7, 99]]; let out = for rc in coords collect rc[rc[0]];",
+            "[42, 99]",
+        ),
+        // Loop-local `.len()` on 2D and 3D lists.
+        (
+            "let rows = [[1, 2], [3], []]; let out = for r in rows collect r.len();",
+            "[2, 1, 0]",
+        ),
+        (
+            "let rows3 = [[[1]], [[2, 3], [4]]]; let out = for r in rows3 collect r.len();",
+            "[1, 2]",
+        ),
+        // Empty nested list (must return `[]` without touching loop-local binding).
+        (
+            "let empty_coords: [[int]] = []; let out = for rc in empty_coords collect rc[0] * 10 + rc[1];",
+            "[]",
+        ),
+        (
+            "let empty_coords: [[int]] = []; let out = for rc in empty_coords collect rc.len();",
+            "[]",
+        ),
+        // Ragged nested list with length-guarded indexing.
+        (
+            "let ragged = [[10], [20, 30, 40], []]; let out = for r in ragged collect if r.len() > 1 { r[1] } else if r.len() == 1 { r[0] } else { -1 };",
+            "[10, 30, -1]",
+        ),
+        // Loop-local binding used only in an untaken branch.
+        (
+            "let rows = [[1, 2], [3, 4]]; let out = for rc in rows collect if false { rc[0] } else { 7 };",
+            "[7, 7]",
+        ),
+        // Aliased inner rows (shared reference in multiple slots) + post-mutation check.
+        (
+            "let a = [1, 2]; let rows = [a, a]; let out = for rc in rows collect rc[0] * 10 + rc[1]; a[0] = 9;",
+            "[12, 12]",
+        ),
+        // Shadowing an outer 1D array with the same identifier name.
+        (
+            "let rc = [99, 99]; let rows = [[1, 2], [3, 4]]; let out = for rc in rows collect rc[0] + rc[1];",
+            "[3, 7]",
+        ),
+        // Self-shadowing `for x in x`.
+        (
+            "let x = [[1, 2], [3, 4]]; let out = for x in x collect x[0] + x[1];",
+            "[3, 7]",
+        ),
+        // Closure capturing outer `[[int]]` (immutable capture).
+        (
+            "fn run() -> [int] { let coords = [[1, 2], [3, 4]]; let f = || for rc in coords collect rc[0] * 10 + rc[1]; f() }\nlet out = run();",
+            "[12, 34]",
+        ),
+        // Closure capturing mutable `[[int]]` (`capture_cells`).
+        (
+            "fn run() -> [int] { let coords = [[1, 2]]; let swap = || { coords = [[3, 4], [5, 6]] }; let f = || for rc in coords collect rc[0] + rc[1]; swap(); f() }\nlet out = run();",
+            "[7, 11]",
+        ),
+        // Inner closure capturing the loop-local array binding.
+        (
+            "let coords = [[10, 20], [30, 40]]; let out = for rc in coords collect { let g = || rc[0] + rc[1]; g() };",
+            "[30, 70]",
+        ),
+        // 3D nested iteration reading inner row indexing and length.
+        (
+            "let cube = [[[1, 2], [3]], [[4, 5, 6]]]; let out = for mat in cube collect (for row in mat collect row[0] + row.len()).sum();",
+            "[7, 7]",
+        ),
+    ];
+
+    for (src, want) in fallback_cases {
+        assert_eq!(
+            count_bulk_eval(src),
+            0,
+            "loop-local indexed/len comprehension must fall back safely without BulkEval: `{src}`"
+        );
+        let (mut vm, _) = run_with_ops(src);
+        assert_eq!(
+            vm.resolve_name("out").unwrap().to_string(),
+            want,
+            "result mismatch for `{src}`"
+        );
+    }
+}
+
+#[test]
+fn for_collect_nested_aliased_captured_preserve_valid_bulk_eval_optimizations() {
+    // Ordinary BulkEval optimizations must stay active:
+    // 1. Unused loop binding on `[[int]]` (`SeqLen`) with constant fill or outer `.len()`.
+    let seqlen_src = "\
+let coords = [[1, 2], [3, 4], [5, 6]]
+let a = for _rc in coords collect 0.0
+let b = for _rc in coords collect coords.len()
+let empty_coords: [[int]] = []
+let c = for _rc in empty_coords collect coords.len()
+";
+    assert_eq!(count_bulk_eval(seqlen_src), 3);
+    let (mut vm, _) = run_with_ops(seqlen_src);
+    assert_eq!(vm.resolve_name("a").unwrap().to_string(), "[0.0, 0.0, 0.0]");
+    assert_eq!(vm.resolve_name("b").unwrap().to_string(), "[3, 3, 3]");
+    assert_eq!(vm.resolve_name("c").unwrap().to_string(), "[]");
+
+    // 2. Nested comprehension: outer scalar iterates ragged `[[int]]`, inner loop uses
+    //    `BulkEval` over the already-bound outer row `r` (indexed & direct).
+    let nested_src = "\
+let rows = [[1], [2, 3, 4], []]
+let scale = 10
+let doubled = for r in rows collect (for i in 0..r.len() collect r[i] * 2)
+let shifted = for r in rows collect (for x in r collect x + scale)
+let empty_rows: [[int]] = []
+let empty_nested = for r in empty_rows collect (for i in 0..r.len() collect r[i] * 2)
+";
+    assert_eq!(
+        count_bulk_eval(nested_src),
+        3,
+        "inner comprehensions over outer loop-bound row must retain BulkEval"
+    );
+    let (mut vm, _) = run_with_ops(nested_src);
+    assert_eq!(
+        vm.resolve_name("doubled").unwrap().to_string(),
+        "[[2], [4, 6, 8], []]"
+    );
+    assert_eq!(
+        vm.resolve_name("shifted").unwrap().to_string(),
+        "[[11], [12, 13, 14], []]"
+    );
+    assert_eq!(vm.resolve_name("empty_nested").unwrap().to_string(), "[]");
+
+    // 3. Aliased outer 1D arrays in BulkEval stay optimized and return fresh unaliased output.
+    let aliased_src = "\
+let a = [1, 2, 3]
+let b = a
+let out = for i in 0..a.len() collect a[i] + b[i]
+out[0] = 99
+let a0 = a[0]
+";
+    assert_eq!(count_bulk_eval(aliased_src), 1);
+    let (mut vm, _) = run_with_ops(aliased_src);
+    assert_eq!(vm.resolve_name("out").unwrap().to_string(), "[99, 4, 6]");
+    assert_eq!(vm.resolve_name("a0").unwrap().to_string(), "1");
+
+    // 4. Immutable closure capture of outer 1D array keeps BulkEval; mutable `capture_cell`
+    //    falls back cleanly.
+    let captured_ok = "\
+fn run() -> [int] {
+    let xs = [10, 20, 30]
+    let f = || for i in 0..xs.len() collect xs[i] + 1
+    xs.push(40)
+    f()
+}
+let out = run()
+";
+    assert_eq!(count_bulk_eval(captured_ok), 1);
+    let (mut vm, _) = run_with_ops(captured_ok);
+    assert_eq!(
+        vm.resolve_name("out").unwrap().to_string(),
+        "[11, 21, 31, 41]"
+    );
+
+    let captured_mut = "\
+fn run() -> [int] {
+    let xs = [10, 20, 30]
+    let rep = || { xs = [100, 200] }
+    let f = || for i in 0..xs.len() collect xs[i] + 1
+    rep()
+    f()
+}
+let out = run()
+";
+    assert_eq!(count_bulk_eval(captured_mut), 0);
+    let (mut vm, _) = run_with_ops(captured_mut);
+    assert_eq!(vm.resolve_name("out").unwrap().to_string(), "[101, 201]");
+}
+
+#[test]
+fn for_collect_loop_local_oob_and_error_order_controls() {
+    // Out-of-bounds and operand fault order must match scalar semantics (and NEVER
+    // surface the internal `bulk indexed array must be a list` error).
+    let err_cases = [
+        ("let rows = [[1, 2], [3]]; let out = for rc in rows collect rc[1];", "bounds"),
+        ("let rows = [[1, 2]]; let out = for rc in rows collect rc[-1];", "bounds"),
+        ("let rows: [[int]] = [[]]; let out = for rc in rows collect rc[0];", "bounds"),
+        (
+            "let rows = [[1]]; let out = for rc in rows collect (10 ÷ 0) + rc[5];",
+            "zero",
+        ),
+        (
+            "let rows = [[1]]; let out = for rc in rows collect rc[5] + (10 ÷ 0);",
+            "bounds",
+        ),
+        (
+            "let rows = [[1, 2], [3]]; let out = for r in rows collect (for i in 0..2 collect r[i]);",
+            "bounds",
+        ),
+    ];
+
+    for (src, needle) in err_cases {
+        let mut vm = Vm::compile(src, |api| library::std(api)).expect("compile failed");
+        let err = vm
+            .run()
+            .expect_err(&format!("expected runtime error `{needle}` for `{src}`"))
+            .to_string()
+            .to_lowercase();
+        assert!(
+            !err.contains("bulk indexed array"),
+            "must never leak bulk indexed array error for `{src}`, got: {err}"
+        );
+        assert!(
+            err.contains(needle),
+            "expected `{needle}` in error `{err}` for `{src}`"
+        );
+    }
+}
+
+#[cfg(feature = "tensor")]
+#[test]
+fn for_collect_tensor_nonzero_coords_and_controls() {
+    // Direct `cram-kit.lina::dense_entries` pattern with real `std::tensor::nonzero()`.
+    let src = "\
+let s = std::tensor::tensor([[0.0, 2.5, 0.0], [4.0, 0.0, -1.5]])!
+let coords = s.nonzero()!
+let flat_idx = for rc in coords collect rc[0] * 3 + rc[1]
+let vals: [float] = s.reshape([6])!.select(0, for rc in coords collect rc[0] * 3 + rc[1])!.to_list()
+let lens = for rc in coords collect rc.len()
+let z = std::tensor::zeros([2, 3])!
+let zcoords = z.nonzero()!
+let empty_idx = for rc in zcoords collect rc[0] * 3 + rc[1]
+";
+    assert_eq!(
+        count_bulk_eval(src),
+        0,
+        "tensor nonzero() coords loops reading loop-local `rc` must fall back cleanly"
+    );
+    let (mut vm, _) = run_with_ops(src);
+    assert_eq!(vm.resolve_name("flat_idx").unwrap().to_string(), "[1, 3, 5]");
+    assert_eq!(vm.resolve_name("vals").unwrap().to_string(), "[2.5, 4.0, -1.5]");
+    assert_eq!(vm.resolve_name("lens").unwrap().to_string(), "[2, 2, 2]");
+    assert_eq!(vm.resolve_name("empty_idx").unwrap().to_string(), "[]");
+
+    // Unused binding over tensor nonzero() coords retains SeqLen BulkEval optimization.
+    let unused_src = "\
+let s = std::tensor::tensor([[0.0, 2.5], [4.0, 0.0]])!
+let coords = s.nonzero()!
+let zeros = for _rc in coords collect 0.0
+";
+    assert_eq!(count_bulk_eval(unused_src), 1);
+    let (mut vm, _) = run_with_ops(unused_src);
+    assert_eq!(vm.resolve_name("zeros").unwrap().to_string(), "[0.0, 0.0]");
+
+    // Out-of-bounds read on tensor nonzero() coords raises IndexOutOfBounds, not bulk error.
+    let oob_src = "\
+let s = std::tensor::tensor([[0.0, 1.0], [0.0, 0.0]])!
+let coords = s.nonzero()!
+let bad = for rc in coords collect rc[2]
+";
+    let mut vm = Vm::compile(oob_src, |api| library::std(api)).expect("compile failed");
+    let err = vm.run().unwrap_err().to_string().to_lowercase();
+    assert!(!err.contains("bulk indexed array"), "unexpected bulk error: {err}");
+    assert!(err.contains("bounds"), "expected bounds error, got: {err}");
+}

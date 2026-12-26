@@ -29,7 +29,7 @@ use solve::{
     components::{DecId, Ty},
 };
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Maximum virtual lane registers in one compiled [`BulkPlan`].
 pub const MAX_BULK_REGS: usize = 64;
@@ -432,6 +432,11 @@ struct BulkBuilder<'a> {
     outer_scalars: HashMap<DecId, (u16, BulkType)>,
     outer_arrays: HashMap<DecId, (u16, BulkType)>,
     outer_ref_lens: HashMap<DecId, u16>,
+    /// Declarations introduced inside the bulk-lowered construct (loop bindings,
+    /// closure parameters, axis `$lane`, inner `let`s). These must NEVER be lifted
+    /// as outer scalar/array/length runtime arguments, even when absent from `env`
+    /// (e.g. non-numeric `SeqLen` loop bindings).
+    scoped_decs: HashSet<DecId>,
     axis_ctx: Option<AxisContext>,
 }
 
@@ -448,6 +453,7 @@ impl<'a> BulkBuilder<'a> {
             outer_scalars: HashMap::new(),
             outer_arrays: HashMap::new(),
             outer_ref_lens: HashMap::new(),
+            scoped_decs: HashSet::new(),
             axis_ctx: None,
         }
     }
@@ -538,14 +544,17 @@ impl<'a> BulkBuilder<'a> {
         expr: &Expr,
         env: &HashMap<DecId, (u16, BulkType)>,
     ) -> Option<(u16, BulkType)> {
-        if !self.allow_outer_scalars {
+        if !self.allow_outer_scalars || self.ir.resolutions.rewrites.contains_key(&expr.id()) {
             return None;
         }
         let ExprKind::Ident(_) = expr.kind() else {
             return None;
         };
         let dec = self.ir.try_node_dec(expr.id())?;
-        if env.contains_key(&dec) || self.ir.resolutions.capture_cells.contains(&dec) {
+        if env.contains_key(&dec)
+            || self.scoped_decs.contains(&dec)
+            || self.ir.resolutions.capture_cells.contains(&dec)
+        {
             return None;
         }
         if let Some(&pair) = self.outer_arrays.get(&dec) {
@@ -574,14 +583,17 @@ impl<'a> BulkBuilder<'a> {
         expr: &Expr,
         env: &HashMap<DecId, (u16, BulkType)>,
     ) -> Option<u16> {
-        if !self.allow_outer_scalars {
+        if !self.allow_outer_scalars || self.ir.resolutions.rewrites.contains_key(&expr.id()) {
             return None;
         }
         let ExprKind::Ident(_) = expr.kind() else {
             return None;
         };
         let dec = self.ir.try_node_dec(expr.id())?;
-        if env.contains_key(&dec) || self.ir.resolutions.capture_cells.contains(&dec) {
+        if env.contains_key(&dec)
+            || self.scoped_decs.contains(&dec)
+            || self.ir.resolutions.capture_cells.contains(&dec)
+        {
             return None;
         }
         if let Some(&(inp, _)) = self.outer_arrays.get(&dec) {
@@ -652,6 +664,9 @@ impl<'a> BulkBuilder<'a> {
                 if let Some(&pair) = env.get(&dec) {
                     return Some(pair);
                 }
+                if self.scoped_decs.contains(&dec) {
+                    return None;
+                }
                 match &ir.resolutions.decs[dec].kind {
                     ResolvedDeclKind::Constant(lit) => self.emit_const_lit(lit),
                     ResolvedDeclKind::Local | ResolvedDeclKind::Global
@@ -688,6 +703,7 @@ impl<'a> BulkBuilder<'a> {
                     if self.ir.resolutions.capture_cells.contains(&dec) {
                         return None;
                     }
+                    self.scoped_decs.insert(dec);
                     let val = self.lower_expr(&l.right, &local_env, depth)?;
                     local_env.insert(dec, val);
                 }
@@ -1331,6 +1347,7 @@ impl<'a> BulkBuilder<'a> {
             if self.ir.resolutions.capture_cells.contains(&pdec) {
                 return None;
             }
+            self.scoped_decs.insert(pdec);
             env.insert(pdec, (areg, aty));
         }
         self.lower_expr(&cl.body, &env, 0)
@@ -1382,6 +1399,7 @@ impl<'a> BulkBuilder<'a> {
                     if self.ir.resolutions.capture_cells.contains(&dec) {
                         return None;
                     }
+                    self.scoped_decs.insert(dec);
                     let val = self.lower_expr(&l.right, &local_env, 0)?;
                     local_env.insert(dec, val);
                 }
@@ -1747,6 +1765,7 @@ pub(crate) fn try_lower_bulk_axis(
             }
             _ => None,
         };
+        b.scoped_decs.insert(lane_param);
         b.axis_ctx = Some(AxisContext {
             lane_param,
             arrays,
@@ -1870,6 +1889,9 @@ pub(crate) fn try_lower_bulk_for_collect(
 
     let built = {
         let mut b = BulkBuilder::new(ir, true);
+        if let Some(dec) = binding_dec {
+            b.scoped_decs.insert(dec);
+        }
         let iter_expr = &for_expr.iterator;
         let elem_ty: Option<BulkType> = match iter_expr.kind() {
             ExprKind::Range(Range {
@@ -1921,7 +1943,23 @@ pub(crate) fn try_lower_bulk_for_collect(
                         Some(et)
                     } else {
                         // Non-numeric `[T]` array: only eligible when the loop binding is unused.
-                        b.add_input(BulkInputKind::SeqLen, std::slice::from_ref(iter_expr))?;
+                        if binding_dec.is_some_and(|dec| expr_mentions_dec(ir, &for_expr.body, dec))
+                        {
+                            return None;
+                        }
+                        let inp =
+                            b.add_input(BulkInputKind::SeqLen, std::slice::from_ref(iter_expr))?;
+                        if matches!(iter_expr.kind(), ExprKind::Ident(_))
+                            && !ir.resolutions.rewrites.contains_key(&iter_expr.id())
+                            && let Some(dec) = ir.try_node_dec(iter_expr.id())
+                            && !ir.resolutions.capture_cells.contains(&dec)
+                            && matches!(
+                                ir.resolutions.decs[dec].kind,
+                                ResolvedDeclKind::Local | ResolvedDeclKind::Global
+                            )
+                        {
+                            b.outer_ref_lens.insert(dec, inp);
+                        }
                         None
                     }
                 } else {
