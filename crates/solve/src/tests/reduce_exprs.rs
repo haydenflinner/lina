@@ -448,6 +448,91 @@ fn int_overflow_boundaries_and_error_order() {
     assert_eq!(loc.span.start, 1, "inner overflow should fail before outer");
 }
 
+#[test]
+fn structural_equality_field_order_numeric_and_type_distinctions() {
+    use super::solve_test_utils::*;
+    use crate::utils::{ReduceError, reduce_simple};
+
+    let eval = |src: &str| {
+        let _t = TestResetter;
+        let lexer = parse::lex::Lexer::new(src, 0, "test".into());
+        let mut parser = parse::Parser::new(lexer);
+        let expr = parser.expr();
+        assert!(parser.errors().is_empty(), "{src}: {:?}", parser.errors());
+        reduce_simple(&expr)
+    };
+
+    for (src, want) in [
+        // Reordered named struct fields & inequality
+        ("S { x = 1, y = 2 } == S { y = 2, x = 1 }", True),
+        ("S { x = 1, y = 2 } != S { y = 2, x = 1 }", False),
+        ("S { x = 1 + 1, y = 2 } == S { y = 2, x = 2 }", True),
+        ("S { x = 1, y = 2 } == S { y = 3, x = 1 }", False),
+        ("S { x = 1, y = 2 } != S { y = 3, x = 1 }", True),
+        // Struct update flattening
+        ("S { y = 2, ..S { x = 1, y = 9 } } == S { x = 1, y = 2 }", True),
+        ("S { y = 2, ..S { x = 1, y = 9 } } != S { x = 1, y = 2 }", False),
+        ("S { y = 2, ..S { x = 1, y = 9 } } == S { x = 1, y = 9 }", False),
+        // Nested structs, arrays, tuples, and reordered records
+        (
+            "O { a = I { x = 1, y = 2 }, b = [S { x = 3, y = 4 }] } == O { b = [S { y = 4, x = 3 }], a = I { y = 2, x = 1 } }",
+            True,
+        ),
+        (
+            "O { a = I { x = 1, y = 2 }, b = [S { x = 3, y = 4 }] } != O { b = [S { y = 4, x = 3 }], a = I { y = 2, x = 1 } }",
+            False,
+        ),
+        (
+            "O { a = I { x = 1, y = 2 }, b = [S { x = 3, y = 4 }] } == O { b = [S { y = 5, x = 3 }], a = I { y = 2, x = 1 } }",
+            False,
+        ),
+        ("({ a: 1, b: 2 }) == ({ b: 2, a: 1 })", True),
+        ("({ a: 1, b: 2 }) != ({ b: 2, a: 1 })", False),
+        ("({ a: 1, b: 2 }) == ({ b: 3, a: 1 })", False),
+        ("({ a: 1, b: 2 }, S { x = 1, y = 2 }) == ({ b: 2, a: 1 }, S { y = 2, x = 1 })", True),
+        // Numeric semantics: exact i64, int/float cross-equality, -0.0/0.0, NaN
+        ("9007199254740992 == 9007199254740993", False),
+        ("9007199254740992 != 9007199254740993", True),
+        ("S { x = 9007199254740992, y = 1 } == S { y = 1, x = 9007199254740993 }", False),
+        ("[1] == [1.0]", True),
+        ("({ a: 1, b: -0.0 }) == ({ b: 0.0, a: 1.0 })", True),
+        ("S { x = -0.0, y = 1 } == S { y = 1.0, x = 0.0 }", True),
+        ("((1e308 * 10.0) - (1e308 * 10.0)) == ((1e308 * 10.0) - (1e308 * 10.0))", False),
+        ("((1e308 * 10.0) - (1e308 * 10.0)) != ((1e308 * 10.0) - (1e308 * 10.0))", True),
+        (
+            "S { x = (1e308 * 10.0) - (1e308 * 10.0), y = 1 } == S { y = 1, x = (1e308 * 10.0) - (1e308 * 10.0) }",
+            False,
+        ),
+        (
+            "S { x = (1e308 * 10.0) - (1e308 * 10.0), y = 1 } != S { y = 1, x = (1e308 * 10.0) - (1e308 * 10.0) }",
+            True,
+        ),
+        // Type distinctions stay unequal
+        ("A { x = 1 } == B { x = 1 }", False),
+        ("A { x = 1 } != B { x = 1 }", True),
+        ("S { x = 1 } == { x: 1 }", False),
+        ("S { x = 1 } != { x: 1 }", True),
+        ("[1, 2] == (1, 2)", False),
+        ("[1, 2] != (1, 2)", True),
+        ("true == 1", False),
+        ("false == 0", False),
+        ("null == ()", False),
+        ("null != ()", True),
+    ] {
+        assert_eq!(eval(src).unwrap(), Some(want), "failed on `{src}`");
+    }
+
+    // Field evaluation order is preserved (written order, not sorted order).
+    assert!(matches!(
+        eval("S { y = 1 ~/ 0, x = 9223372036854775807 + 1 }"),
+        Err(ReduceError::DivideByZero(_))
+    ));
+    assert!(matches!(
+        eval("S { x = 9223372036854775807 + 1, y = 1 ~/ 0 }"),
+        Err(ReduceError::Overflow(_))
+    ));
+}
+
 // Cannot be reduced
 test_reduction!(access, "foo.bar" => None);
 test_reduction!(block_with_stmts, "{ let a = 0; 0 }" => None);

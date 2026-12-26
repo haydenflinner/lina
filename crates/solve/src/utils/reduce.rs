@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use parse::expr::{EqualityOp::*, EvaluationOp::*, Literal::*, UnaryOp::*, *};
+use rustc_hash::FxHashMap;
 use shared::{Located, Location};
 
 use crate::{Error, Solver, errors};
@@ -97,7 +98,7 @@ pub fn reduce<F: Fn(&Expr) -> Option<Literal>>(
             let Some(r) = lit(&e.right)? else {
                 return Ok(None);
             };
-            Ok(compare(l, e.op, r))
+            compare(l, e.op, r, resolve)
         }
         ExprKind::Logical(l) => {
             let Some(lhs) = lit(&l.left)? else {
@@ -162,6 +163,11 @@ fn reduce_literal<F: Fn(&Expr) -> Option<Literal>>(
                 if reduce(e, resolve)?.is_none() {
                     return Ok(None);
                 }
+            }
+            if let Some(base) = &s.base
+                && reduce(base, resolve)?.is_none()
+            {
+                return Ok(None);
             }
             Ok(Some(lit.clone()))
         }
@@ -261,7 +267,146 @@ fn evaluate(
     })
 }
 
-fn compare(lhs: Literal, op: EqualityOp, rhs: Literal) -> Option<Literal> {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ReduceFieldKey {
+    Ident(std::string::String),
+    Int(usize),
+}
+
+fn flatten_struct_fields<F: Fn(&Expr) -> Option<Literal>>(
+    s: &parse::StructLiteral,
+    resolve: &F,
+) -> ReduceResult<Option<FxHashMap<ReduceFieldKey, Literal>>> {
+    let mut out = if let Some(base) = &s.base {
+        let Some(Literal::Struct(base_s)) = reduce(base, resolve)? else {
+            return Ok(None);
+        };
+        if base_s.name != s.name {
+            return Ok(None);
+        }
+        let Some(base_fields) = flatten_struct_fields(&base_s, resolve)? else {
+            return Ok(None);
+        };
+        base_fields
+    } else {
+        FxHashMap::default()
+    };
+    for (key, expr) in &s.fields {
+        let Some(val) = reduce(expr, resolve)? else {
+            return Ok(None);
+        };
+        let fk = match key {
+            parse::FieldKey::Ident(i) => ReduceFieldKey::Ident(i.lexeme.clone()),
+            parse::FieldKey::Int(n) => ReduceFieldKey::Int(*n),
+        };
+        out.insert(fk, val);
+    }
+    Ok(Some(out))
+}
+
+/// Structural literal equality aligned with runtime `Val::eq`:
+/// - Named struct fields and record/dict keys compare order-independently
+///   (with `..base` struct updates flattened and last-write-wins on duplicate
+///   record keys).
+/// - Numeric equality preserves exact `i64` comparison, IEEE-754 float
+///   comparison (`-0.0 == 0.0`, `NaN != NaN`), and `int`/`float` cross-equality
+///   `(a as f64) == b`, including inside nested composites.
+/// - Distinct runtime kinds (`Array` vs `Tuple`, `Struct` vs `Record`,
+///   `Bool` vs `Int`, `Null` vs `Unit`, distinct struct names) compare unequal.
+fn literal_eq<F: Fn(&Expr) -> Option<Literal>>(
+    lhs: &Literal,
+    rhs: &Literal,
+    resolve: &F,
+) -> ReduceResult<Option<bool>> {
+    match (lhs, rhs) {
+        (True, True) | (False, False) => Ok(Some(true)),
+        (True, False) | (False, True) => Ok(Some(false)),
+        (Null, Null) | (Unit, Unit) => Ok(Some(true)),
+        (String(a), String(b)) => Ok(Some(a == b)),
+        (Int(a), Int(b)) => Ok(Some(a == b)),
+        (Float(a), Float(b)) => Ok(Some(a == b)),
+        (Int(a), Float(b)) | (Float(b), Int(a)) => Ok(Some((*a as f64) == *b)),
+        (Array(a), Array(b)) | (Tuple(a), Tuple(b)) => {
+            if a.len() != b.len() {
+                return Ok(Some(false));
+            }
+            for (ea, eb) in a.iter().zip(b.iter()) {
+                let Some(la) = reduce(ea, resolve)? else {
+                    return Ok(None);
+                };
+                let Some(lb) = reduce(eb, resolve)? else {
+                    return Ok(None);
+                };
+                match literal_eq(&la, &lb, resolve)? {
+                    Some(true) => {}
+                    other => return Ok(other),
+                }
+            }
+            Ok(Some(true))
+        }
+        (Record(a), Record(b)) => {
+            let mut map_a: FxHashMap<&str, Literal> = FxHashMap::default();
+            for (k, e) in a {
+                let Some(v) = reduce(e, resolve)? else {
+                    return Ok(None);
+                };
+                map_a.insert(&k.lexeme, v);
+            }
+            let mut map_b: FxHashMap<&str, Literal> = FxHashMap::default();
+            for (k, e) in b {
+                let Some(v) = reduce(e, resolve)? else {
+                    return Ok(None);
+                };
+                map_b.insert(&k.lexeme, v);
+            }
+            if map_a.len() != map_b.len() {
+                return Ok(Some(false));
+            }
+            for (k, va) in &map_a {
+                let Some(vb) = map_b.get(k) else {
+                    return Ok(Some(false));
+                };
+                match literal_eq(va, vb, resolve)? {
+                    Some(true) => {}
+                    other => return Ok(other),
+                }
+            }
+            Ok(Some(true))
+        }
+        (Struct(a), Struct(b)) => {
+            if a.name != b.name {
+                return Ok(Some(false));
+            }
+            let Some(fields_a) = flatten_struct_fields(a, resolve)? else {
+                return Ok(None);
+            };
+            let Some(fields_b) = flatten_struct_fields(b, resolve)? else {
+                return Ok(None);
+            };
+            if fields_a.len() != fields_b.len() {
+                return Ok(Some(false));
+            }
+            for (k, va) in &fields_a {
+                let Some(vb) = fields_b.get(k) else {
+                    return Ok(Some(false));
+                };
+                match literal_eq(va, vb, resolve)? {
+                    Some(true) => {}
+                    other => return Ok(other),
+                }
+            }
+            Ok(Some(true))
+        }
+        _ => Ok(Some(false)),
+    }
+}
+
+fn compare<F: Fn(&Expr) -> Option<Literal>>(
+    lhs: Literal,
+    op: EqualityOp,
+    rhs: Literal,
+    resolve: &F,
+) -> ReduceResult<Option<Literal>> {
     fn ordered<T: PartialOrd>(a: T, op: EqualityOp, b: T) -> Literal {
         match op {
             Greater if a > b => True,
@@ -276,22 +421,21 @@ fn compare(lhs: Literal, op: EqualityOp, rhs: Literal) -> Option<Literal> {
         }
     }
 
-    let (lhs, rhs) = match (lhs, rhs) {
-        (Int(int), Float(float)) => (Float(int as f64), Float(float)),
-        (Float(float), Int(int)) => (Float(float), Float(int as f64)),
-        other => other,
-    };
-
     match op {
-        Equal if lhs == rhs => Some(True),
-        Equal if lhs != rhs => Some(False),
-        NotEqual if lhs == rhs => Some(False),
-        NotEqual if lhs != rhs => Some(True),
-        _ => match (lhs, rhs) {
-            (Int(a), Int(b)) => Some(ordered(a, op, b)),
-            (Float(a), Float(b)) => Some(ordered(a, op, b)),
-            (String(a), String(b)) => Some(ordered(a, op, b)),
-            _ => None,
-        },
+        Equal => Ok(literal_eq(&lhs, &rhs, resolve)?.map(|eq| if eq { True } else { False })),
+        NotEqual => Ok(literal_eq(&lhs, &rhs, resolve)?.map(|eq| if eq { False } else { True })),
+        _ => {
+            let (lhs, rhs) = match (lhs, rhs) {
+                (Int(int), Float(float)) => (Float(int as f64), Float(float)),
+                (Float(float), Int(int)) => (Float(float), Float(int as f64)),
+                other => other,
+            };
+            Ok(match (lhs, rhs) {
+                (Int(a), Int(b)) => Some(ordered(a, op, b)),
+                (Float(a), Float(b)) => Some(ordered(a, op, b)),
+                (String(a), String(b)) => Some(ordered(a, op, b)),
+                _ => None,
+            })
+        }
     }
 }

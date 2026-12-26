@@ -106,3 +106,130 @@ test_fail!(
     "fn rng() -> int { int::random(5) } struct S { x: int = rng() } const S0 = S {};",
     "struct Over { x: int = 9223372036854775807 + 1 } const S0 = Over {};",
 );
+
+// Compile-time constant equality matches runtime equality for reordered named
+// fields, defaults, nested composites, updates, positional/record/tuple forms,
+// distinct values/variants, inequality, and numeric edge cases.
+test_run!(
+    const_equality_matches_runtime_for_reordered_fields_and_composites,
+    "struct S { x: int, y: int }
+     const A = S { x = 1, y = 2 };
+     const B = S { y = 2, x = 1 };
+     const D = S { y = 3, x = 1 };
+     const P_POS = S(1, 2);
+     const P_REC: S = { y: 2, x: 1 };
+     const P_TUP: S = (1, 2);
+     impl S { const SELF_S: S = Self { y = 2, x = 1 }; }
+     const C_EQ = A == B;
+     const C_NE = A != B;
+     const C_DIFF_EQ = A == D;
+     const C_DIFF_NE = A != D;
+     const C_POS = P_POS == B;
+     const C_REC = P_REC == A;
+     const C_TUP = P_TUP == B;
+     const C_SELF = S::SELF_S == A;
+
+     struct Def { x: int = 1, y: int = 2 }
+     const D0 = Def {};
+     const D_PART = Def { y = 2 };
+     const D_EXP = Def { x = 1, y = 2 };
+     const D_UPD = Def { y = 9, ..D0 };
+     const D_UPD_EXP = Def { x = 1, y = 9 };
+     const C_DEF_EQ = D_PART == D_EXP;
+     const C_DEF_D0 = D_PART == D0;
+     const C_DEF_NE = D_PART != D_EXP;
+     const C_UPD_EQ = D_UPD == D_UPD_EXP;
+     const C_UPD_NE = D_UPD != D0;
+
+     struct Outer { inner: Def, tag: int = 5 }
+     const O1 = Outer { inner = Def { y = 2 } };
+     const O2 = Outer { tag = 5, inner = Def { x = 1, y = 2 } };
+     const O3 = O1 with { inner.y = 9 };
+     const O4 = Outer { tag = 5, inner = Def { y = 9, x = 1 } };
+     const C_NEST_EQ = O1 == O2;
+     const C_WITH_EQ = O3 == O4;
+     const C_NEST_NE = O1 != O3;
+     const DICT1 = { a: 1, b: 2 };
+     const DICT2 = { b: 2, a: 1 };
+     const C_DICT_EQ = DICT1 == DICT2;
+     const C_DICT_NE = DICT1 != DICT2;
+
+     enum E { Empty, Other, V { a: int, b: int = 9 }, W { a: int, b: int = 9 } }
+     const EV1: E = E::V { b = 9, a = 1 };
+     const EV2: E = E::V(1);
+     const EW1: E = E::W { a = 1, b = 9 };
+     const C_EV_EQ = EV1 == EV2;
+     const C_EV_DIFF = EV1 == EW1;
+     const C_EV_DIFF_NE = EV1 != EW1;
+     const C_UNIT_DIFF = E::Empty == E::Other;
+     const C_UNIT_NE = E::Empty != E::Other;
+
+     struct F { x: float, y: float }
+     const INF = 1e308 * 10.0;
+     const NAN = INF - INF;
+     const FZ1 = F { x = -0.0, y = 1.0 };
+     const FZ2 = F { y = 1.0, x = 0.0 };
+     const FN1 = F { x = NAN, y = 1.0 };
+     const FN2 = F { y = 1.0, x = NAN };
+     const C_FZ_EQ = FZ1 == FZ2;
+     const C_FN_EQ = FN1 == FN2;
+     const C_FN_NE = FN1 != FN2;
+     const BIG1 = S { x = 9007199254740992, y = 0 };
+     const BIG2 = S { y = 0, x = 9007199254740993 };
+     const C_BIG_EQ = BIG1 == BIG2;
+     const C_BIG_NE = BIG1 != BIG2;
+     const OPT_S: S? = { y: 2, x: 1 };
+     const OPT_N: S? = null;
+     const C_OPT_EQ = OPT_S == A;
+     const C_OPT_NULL = OPT_S == OPT_N;",
+    "C_EQ" => "true",
+    "A == B" => "true",
+    "C_EQ == (A == B)" => "true",
+    "C_NE" => "false",
+    "A != B" => "false",
+    "C_DIFF_EQ" => "false",
+    "C_DIFF_NE" => "true",
+    "C_POS == (P_POS == B)" => "true",
+    "C_POS" => "true",
+    "C_REC == (P_REC == A)" => "true",
+    "C_REC" => "true",
+    "C_TUP == (P_TUP == B)" => "true",
+    "C_TUP" => "true",
+    "C_SELF == (S::SELF_S == A)" => "true",
+    "C_SELF" => "true",
+    "C_DEF_EQ == (D_PART == D_EXP)" => "true",
+    "C_DEF_EQ" => "true",
+    "C_DEF_D0" => "true",
+    "C_DEF_NE" => "false",
+    "C_UPD_EQ == (D_UPD == D_UPD_EXP)" => "true",
+    "C_UPD_EQ" => "true",
+    "C_UPD_NE" => "true",
+    "C_NEST_EQ == (O1 == O2)" => "true",
+    "C_NEST_EQ" => "true",
+    "C_WITH_EQ == (O3 == O4)" => "true",
+    "C_WITH_EQ" => "true",
+    "C_NEST_NE" => "true",
+    "C_DICT_EQ == (DICT1 == DICT2)" => "true",
+    "C_DICT_EQ" => "true",
+    "C_DICT_NE" => "false",
+    "C_EV_EQ == (EV1 == EV2)" => "true",
+    "C_EV_EQ" => "true",
+    "C_EV_DIFF == (EV1 == EW1)" => "true",
+    "C_EV_DIFF" => "false",
+    "C_EV_DIFF_NE" => "true",
+    "C_UNIT_DIFF" => "false",
+    "C_UNIT_NE" => "true",
+    "C_FZ_EQ == (FZ1 == FZ2)" => "true",
+    "C_FZ_EQ" => "true",
+    "C_FN_EQ == (FN1 == FN2)" => "true",
+    "C_FN_EQ" => "false",
+    "C_FN_NE == (FN1 != FN2)" => "true",
+    "C_FN_NE" => "true",
+    "C_BIG_EQ == (BIG1 == BIG2)" => "true",
+    "C_BIG_EQ" => "false",
+    "C_BIG_NE" => "true",
+    "C_OPT_EQ == (OPT_S == A)" => "true",
+    "C_OPT_EQ" => "true",
+    "C_OPT_NULL == (OPT_S == OPT_N)" => "true",
+    "C_OPT_NULL" => "false",
+);

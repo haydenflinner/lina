@@ -7227,15 +7227,32 @@ impl Solver {
                 let Some(right) = self.reduce_const_in(&e.right, env)? else {
                     return Ok(None);
                 };
-                let folded = Expr::new(
-                    ExprKind::Equality(parse::Equality {
-                        left: left.into_expr(),
-                        op: e.op,
-                        right: right.into_expr(),
-                    }),
-                    expr.location(),
-                );
-                crate::utils::reduce_simple(&folded)?
+                match e.op {
+                    parse::EqualityOp::Equal | parse::EqualityOp::NotEqual => {
+                        let lhs_adt = self.expr_struct_adt(&e.left);
+                        let rhs_adt = self.expr_struct_adt(&e.right);
+                        let Some(eq) = self.const_lit_eq(&left, lhs_adt, &right, rhs_adt)? else {
+                            return Ok(None);
+                        };
+                        let res = if matches!(e.op, parse::EqualityOp::Equal) {
+                            eq
+                        } else {
+                            !eq
+                        };
+                        Some(if res { Literal::True } else { Literal::False })
+                    }
+                    _ => {
+                        let folded = Expr::new(
+                            ExprKind::Equality(parse::Equality {
+                                left: left.into_expr(),
+                                op: e.op,
+                                right: right.into_expr(),
+                            }),
+                            expr.location(),
+                        );
+                        crate::utils::reduce_simple(&folded)?
+                    }
+                }
             }
             ExprKind::Logical(l) => {
                 let Some(lhs) = self.reduce_const_in(&l.left, env)? else {
@@ -7303,6 +7320,282 @@ impl Solver {
                 Ok(Some(Literal::Float(n as f64)))
             }
             other => Ok(other),
+        }
+    }
+
+    /// Read the already-reified `Literal` of an embedded expression when it
+    /// needs no further reduction, falling back to `reduce_const_in` otherwise.
+    fn reified_lit_of<'e>(
+        &self,
+        expr: &'e Expr,
+    ) -> crate::utils::ReduceResult<Option<std::borrow::Cow<'e, Literal>>> {
+        if let ExprKind::Literal(lit) = expr.kind()
+            && !self.rewrites.contains_key(&expr.id())
+            && !self.widened.contains(&expr.id())
+            && !self.int_as_float.contains(&expr.id())
+            && !matches!(lit, Literal::Hex(_))
+        {
+            return Ok(Some(std::borrow::Cow::Borrowed(lit)));
+        }
+        Ok(self
+            .reduce_const_in(expr, &ConstEnv::default())?
+            .map(std::borrow::Cow::Owned))
+    }
+
+    /// When `expr`'s solved type is a named-field struct (or `Option` thereof),
+    /// return its `AdtId` so bare `Record`/`Tuple` literals filling that struct
+    /// slot compare as that struct, matching runtime `Val::Instance` equality.
+    fn expr_struct_adt(&self, expr: &Expr) -> Option<AdtId> {
+        let expr = self.follow_rewrites(expr);
+        let ty = self.node_ty(expr.id()).or_else(|| {
+            self.node_decs
+                .get(&expr.id())
+                .map(|&d| Ty::Vid(self.decs[d].vid).normalized(self))
+        })?;
+        let ty = match ty.normalized(self) {
+            Ty::Option(inner) => inner.normalized(self),
+            other => other,
+        };
+        let (Ty::Adt(adt, _) | Ty::Identity(adt, _)) = ty else {
+            return None;
+        };
+        if self.adts[adt].flags.contains(AdtFlags::IS_ENUM)
+            || self.adts[adt].flags.contains(AdtFlags::IS_MODULE)
+        {
+            return None;
+        }
+        self.adts[adt].try_as_struct()?;
+        Some(adt)
+    }
+
+    /// Resolve the runtime layout `AdtId` of a `Literal::Struct` (plain struct,
+    /// `Self { .. }`, module-qualified struct, positional `S(..)` call, `@ctor`
+    /// call, enum struct variant `E::V { .. }`, or unit variant `E::V`).
+    fn struct_adt_of(&self, s: &parse::StructLiteral, hint_adt: Option<AdtId>) -> Option<AdtId> {
+        if s.fields.is_empty()
+            && s.base.is_none()
+            && let Some(&dec) = self.node_decs.get(&s.name.id())
+            && let DecKind::Variant { layout, .. } = self.decs[dec].kind
+        {
+            return Some(layout);
+        }
+        if let Some(Ty::Adt(adt, _) | Ty::Identity(adt, _)) = self.node_ty(s.name.id()) {
+            return Some(adt);
+        }
+        if let Some(&dec) = self.node_decs.get(&s.name.id()) {
+            match self.decs[dec].kind {
+                DecKind::Adt(adt) => return Some(adt),
+                DecKind::Variant { layout, .. } => return Some(layout),
+                _ => {}
+            }
+        }
+        hint_adt
+    }
+
+    /// Flatten a struct-shaped const literal (`Literal::Struct`, or a
+    /// struct-typed `Literal::Record` / `Literal::Tuple`) into its resolved
+    /// layout `AdtId` and order-independent field map, applying `..base`
+    /// overrides from base to explicit fields.
+    fn as_const_struct(
+        &self,
+        lit: &Literal,
+        hint_adt: Option<AdtId>,
+    ) -> crate::utils::ReduceResult<
+        Option<(AdtId, FxHashMap<ConstFieldKey, (Literal, Option<AdtId>)>)>,
+    > {
+        match lit {
+            Literal::Struct(s) => {
+                let Some(adt) = self.struct_adt_of(s, hint_adt) else {
+                    return Ok(None);
+                };
+                let mut fields = if let Some(base) = &s.base {
+                    let Some(base_lit) = self.reified_lit_of(base)? else {
+                        return Ok(None);
+                    };
+                    let base_hint = self.expr_struct_adt(base);
+                    let Some((base_adt, base_fields)) =
+                        self.as_const_struct(&base_lit, base_hint)?
+                    else {
+                        return Ok(None);
+                    };
+                    if base_adt != adt {
+                        return Ok(None);
+                    }
+                    base_fields
+                } else {
+                    FxHashMap::default()
+                };
+                for (key, val_expr) in &s.fields {
+                    let Some(val_lit) = self.reified_lit_of(val_expr)? else {
+                        return Ok(None);
+                    };
+                    let val_hint = self.expr_struct_adt(val_expr);
+                    let fk = match key {
+                        FieldKey::Ident(i) => ConstFieldKey::Ident(i.lexeme.clone()),
+                        FieldKey::Int(n) => ConstFieldKey::Int(*n),
+                    };
+                    fields.insert(fk, (val_lit.into_owned(), val_hint));
+                }
+                Ok(Some((adt, fields)))
+            }
+            Literal::Record(entries) if hint_adt.is_some() => {
+                let adt = hint_adt.unwrap();
+                let mut fields = FxHashMap::default();
+                for (ident, val_expr) in entries {
+                    let Some(val_lit) = self.reified_lit_of(val_expr)? else {
+                        return Ok(None);
+                    };
+                    let val_hint = self.expr_struct_adt(val_expr);
+                    fields.insert(
+                        ConstFieldKey::Ident(ident.lexeme.clone()),
+                        (val_lit.into_owned(), val_hint),
+                    );
+                }
+                Ok(Some((adt, fields)))
+            }
+            Literal::Tuple(elems) if hint_adt.is_some() => {
+                let adt = hint_adt.unwrap();
+                let Some(variant) = self.adts[adt].try_as_struct() else {
+                    return Ok(None);
+                };
+                let names: Vec<String> = variant
+                    .fields
+                    .0
+                    .iter()
+                    .filter(|(_, f)| !f.constant)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                if elems.len() != names.len() {
+                    return Ok(None);
+                }
+                let mut fields = FxHashMap::default();
+                for (name, val_expr) in names.into_iter().zip(elems) {
+                    let Some(val_lit) = self.reified_lit_of(val_expr)? else {
+                        return Ok(None);
+                    };
+                    let val_hint = self.expr_struct_adt(val_expr);
+                    fields.insert(
+                        ConstFieldKey::Ident(name),
+                        (val_lit.into_owned(), val_hint),
+                    );
+                }
+                Ok(Some((adt, fields)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Type-aware structural equality on reduced const literals, aligned with
+    /// runtime `Val::eq`: resolves struct/variant `AdtId` across all syntactic
+    /// forms (`S { .. }`, reordered fields, defaults, `..base`, `S(..)`,
+    /// `Self { .. }`, struct-typed `{ .. }` and `(..)`), compares dict keys
+    /// order-independently (last write wins), preserves numeric semantics
+    /// (exact `i64`, IEEE-754 float including `NaN != NaN` and `-0.0 == 0.0`,
+    /// `int`/`float` cross-equality), and keeps distinct types unequal.
+    fn const_lit_eq(
+        &self,
+        lhs: &Literal,
+        lhs_adt: Option<AdtId>,
+        rhs: &Literal,
+        rhs_adt: Option<AdtId>,
+    ) -> crate::utils::ReduceResult<Option<bool>> {
+        let lhs_is_struct = matches!(lhs, Literal::Struct(_))
+            || (lhs_adt.is_some() && matches!(lhs, Literal::Record(_) | Literal::Tuple(_)));
+        let rhs_is_struct = matches!(rhs, Literal::Struct(_))
+            || (rhs_adt.is_some() && matches!(rhs, Literal::Record(_) | Literal::Tuple(_)));
+        if lhs_is_struct || rhs_is_struct {
+            if !lhs_is_struct || !rhs_is_struct {
+                return Ok(Some(false));
+            }
+            let Some((adt_a, fields_a)) = self.as_const_struct(lhs, lhs_adt)? else {
+                return Ok(None);
+            };
+            let Some((adt_b, fields_b)) = self.as_const_struct(rhs, rhs_adt)? else {
+                return Ok(None);
+            };
+            if adt_a != adt_b || fields_a.len() != fields_b.len() {
+                return Ok(Some(false));
+            }
+            for (k, (va, ha)) in &fields_a {
+                let Some((vb, hb)) = fields_b.get(k) else {
+                    return Ok(Some(false));
+                };
+                match self.const_lit_eq(va, *ha, vb, *hb)? {
+                    Some(true) => {}
+                    other => return Ok(other),
+                }
+            }
+            return Ok(Some(true));
+        }
+
+        match (lhs, rhs) {
+            (Literal::True, Literal::True) | (Literal::False, Literal::False) => Ok(Some(true)),
+            (Literal::True, Literal::False) | (Literal::False, Literal::True) => Ok(Some(false)),
+            (Literal::Null, Literal::Null) | (Literal::Unit, Literal::Unit) => Ok(Some(true)),
+            (Literal::String(a), Literal::String(b)) => Ok(Some(a == b)),
+            (Literal::Int(a), Literal::Int(b)) => Ok(Some(a == b)),
+            (Literal::Float(a), Literal::Float(b)) => Ok(Some(a == b)),
+            (Literal::Int(a), Literal::Float(b)) | (Literal::Float(b), Literal::Int(a)) => {
+                Ok(Some((*a as f64) == *b))
+            }
+            (Literal::Array(a), Literal::Array(b)) | (Literal::Tuple(a), Literal::Tuple(b)) => {
+                if a.len() != b.len() {
+                    return Ok(Some(false));
+                }
+                for (ea, eb) in a.iter().zip(b.iter()) {
+                    let Some(la) = self.reified_lit_of(ea)? else {
+                        return Ok(None);
+                    };
+                    let Some(lb) = self.reified_lit_of(eb)? else {
+                        return Ok(None);
+                    };
+                    match self.const_lit_eq(
+                        &la,
+                        self.expr_struct_adt(ea),
+                        &lb,
+                        self.expr_struct_adt(eb),
+                    )? {
+                        Some(true) => {}
+                        other => return Ok(other),
+                    }
+                }
+                Ok(Some(true))
+            }
+            (Literal::Record(a), Literal::Record(b)) => {
+                let mut map_a: FxHashMap<&str, &Expr> = FxHashMap::default();
+                for (k, e) in a {
+                    map_a.insert(&k.lexeme, e);
+                }
+                let mut map_b: FxHashMap<&str, &Expr> = FxHashMap::default();
+                for (k, e) in b {
+                    map_b.insert(&k.lexeme, e);
+                }
+                if map_a.len() != map_b.len() {
+                    return Ok(Some(false));
+                }
+                for (k, ea) in &map_a {
+                    let Some(eb) = map_b.get(k) else {
+                        return Ok(Some(false));
+                    };
+                    let Some(la) = self.reified_lit_of(ea)? else {
+                        return Ok(None);
+                    };
+                    let Some(lb) = self.reified_lit_of(eb)? else {
+                        return Ok(None);
+                    };
+                    match self.const_lit_eq(
+                        &la,
+                        self.expr_struct_adt(ea),
+                        &lb,
+                        self.expr_struct_adt(eb),
+                    )? {
+                        Some(true) => {}
+                        other => return Ok(other),
+                    }
+                }
+                Ok(Some(true))
+            }
+            _ => Ok(Some(false)),
         }
     }
 
@@ -8943,6 +9236,12 @@ pub(crate) struct PendingVia {
     pub provided: FxHashSet<String>,
     pub target: Ident,
     pub location: Location,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ConstFieldKey {
+    Ident(String),
+    Int(usize),
 }
 
 /// Scope state for the `is_const_expr` walk: decs that count as constant (a

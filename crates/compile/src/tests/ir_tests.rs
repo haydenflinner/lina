@@ -392,3 +392,63 @@ fn const_struct_with_default_fields_lowers_without_ice() {
         "int-literal default in float field must not leak Int(4):\n{float_ops:#?}"
     );
 }
+
+#[test]
+fn const_struct_reordered_fields_compare_equal() {
+    let assert_bool = |src: &str, expected: bool| {
+        let ops = compile_ops(src);
+        assert!(
+            ops.iter().any(|op| matches!(
+                op,
+                Op::LoadConst {
+                    constant: crate::Constant::Bool(v),
+                    ..
+                } if *v == expected
+            )),
+            "for `{src}` expected LoadConst(Bool({expected})):\n{ops:#?}"
+        );
+        assert!(
+            !ops.iter().any(|op| matches!(
+                op,
+                Op::LoadConst {
+                    constant: crate::Constant::Bool(v),
+                    ..
+                } if *v != expected
+            )),
+            "for `{src}` did not expect opposite Bool:\n{ops:#?}"
+        );
+    };
+
+    assert_bool(
+        "struct S { x: int, y: int }\nconst A = S { x = 1, y = 2 };\nconst B = S { y = 2, x = 1 };\nconst C = A == B;\nlet c = C;",
+        true,
+    );
+    assert_bool(
+        "struct S { x: int, y: int }\nconst A = S { x = 1, y = 2 };\nconst B = S { y = 2, x = 1 };\nconst C = A != B;\nlet c = C;",
+        false,
+    );
+    assert_bool(
+        "struct S { x: int = 1, y: int = 2 }\nconst A = S { x = 1, y = 2 };\nconst B = S { y = 2 };\nconst C = A == B;\nlet c = C;",
+        true,
+    );
+    assert_bool(
+        "struct S { x: int = 1, y: int = 2 }\nconst S0 = S {};\nconst A = S { x = 1, y = 9 };\nconst B = S { y = 9, ..S0 };\nconst C = A == B;\nlet c = C;",
+        true,
+    );
+    assert_bool(
+        "struct S { x: int, y: int }\nconst A = S(1, 2);\nconst B: S = { y: 2, x: 1 };\nconst C = A == B;\nlet c = C;",
+        true,
+    );
+    assert_bool(
+        "const D1 = { a: 1, b: 2 };\nconst D2 = { b: 2, a: 1 };\nconst C = D1 == D2;\nlet c = C;",
+        true,
+    );
+    assert_bool(
+        "enum E { A { x: int }, B { x: int } }\nconst X: E = E::A { x = 1 };\nconst Y: E = E::B { x = 1 };\nconst C = X == Y;\nlet c = C;",
+        false,
+    );
+    assert_bool(
+        "enum E { A { x: int }, B { x: int } }\nconst X: E = E::A { x = 1 };\nconst Y: E = E::B { x = 1 };\nconst C = X != Y;\nlet c = C;",
+        true,
+    );
+}
