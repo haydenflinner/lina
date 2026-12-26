@@ -34,6 +34,7 @@ mod dict;
 mod display;
 mod doc_examples;
 mod dsu;
+mod dsu_solver_diff;
 mod effects;
 mod ecs;
 mod ergo_finish;
