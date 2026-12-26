@@ -1,0 +1,50 @@
+use std::polars::*;
+use std::rel::*;
+use std::Sqlite;
+
+fn maybe_ok(ok: bool) -> int! {
+    if !ok {
+        raise "nope";
+    }
+    1
+}
+
+// 1. `absolve` handler DDL must join with Ok path rather than leaking `TEXT` unconditionally
+//    or retaining stale `INTEGER` when the handler actually runs.
+let db1 = Sqlite::memory()!;
+db1.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',10);")!;
+let _ = maybe_ok(true) absolve |_| {
+    db1.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+    0
+};
+let s1 = Scoped { source = Relation::Database(db1, "sales"), scope = Predicate::IntEq("owner", 1) };
+let r1 = query rel { s1 group label = region { aggregate { total = sum(amount) } } }!;
+let xs1: [int] = r1.pull("total")!;
+check xs1 == [10]
+
+// 2. `catch` handler DDL must join with Ok path (not unconditionally overwrite `sales` as TEXT).
+let db2 = Sqlite::memory()!;
+db2.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',25);")!;
+let _ = maybe_ok(true) catch {
+    db2.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")!;
+    0
+};
+let s2 = Scoped { source = Relation::Database(db2, "sales"), scope = Predicate::IntEq("owner", 1) };
+let r2 = query rel { s2 group label = region { aggregate { total = sum(amount) } } }!;
+let xs2: [int] = r2.pull("total")!;
+check xs2 == [25]
+
+// 3. Diverging `catch` handler DDL must not leak into the fallthrough path.
+fn diverging_catch_sqlite_ok() -> int! {
+    let db3 = Sqlite::memory()?;
+    db3.exec_batch("CREATE TABLE sales(owner INTEGER, region TEXT, amount INTEGER); INSERT INTO sales VALUES (1,'East',42);")?;
+    let _ = maybe_ok(true) catch |e| {
+        db3.exec_batch("DROP TABLE sales; CREATE TABLE sales(owner INTEGER, region TEXT, amount TEXT);")?;
+        raise e
+    };
+    let s3 = Scoped { source = Relation::Database(db3, "sales"), scope = Predicate::IntEq("owner", 1) };
+    let r3 = query rel { s3 group label = region { aggregate { total = sum(amount) } } }?;
+    let xs3: [int] = r3.pull("total")?;
+    xs3[0]
+}
+check diverging_catch_sqlite_ok()! == 42

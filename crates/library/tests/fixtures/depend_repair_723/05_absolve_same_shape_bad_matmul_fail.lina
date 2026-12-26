@@ -1,0 +1,6 @@
+use std::tensor::*;
+
+fn bad_absolve_same_shape() -> Tensor! {
+    let t = zeros([2, 3]) absolve |_| ones([2, 3])!;
+    t.matmul(zeros([5, 4])?)?
+}

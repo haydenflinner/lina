@@ -1010,16 +1010,8 @@ impl<'a> DependPass<'a> {
             ExprKind::Grouping(g) => self.check_expr(&g.inner)?,
             ExprKind::Propagate(p) => self.check_expr(&p.expr)?,
             ExprKind::Unwrap(u) => self.check_expr(&u.expr)?,
-            ExprKind::Absolve(a) => {
-                let lhs = self.check_expr(&a.left)?;
-                let _ = self.check_expr(&a.handler)?;
-                lhs
-            }
-            ExprKind::Catch(c) => {
-                let body = self.check_expr(&c.body)?;
-                let _ = self.check_expr(&c.handler)?;
-                body
-            }
+            ExprKind::Absolve(a) => self.check_absolve_expr(expr, a)?,
+            ExprKind::Catch(c) => self.check_catch_expr(expr, c)?,
             ExprKind::Ident(ident) => self.lookup_dec_tracked(expr.id(), ident),
             ExprKind::Literal(lit) => self.check_literal(expr, lit)?,
             ExprKind::Block(b) => self.check_block_expr(expr, b)?,
@@ -1315,11 +1307,28 @@ impl<'a> DependPass<'a> {
             let res = match (ls, rs) {
                 (Some(a), Some(b)) => shape::infer_broadcast(&self.ctx, &a, &b, &op)
                     .map_err(|e| self.err(expr.location(), e.msg, e.label, e.help))?,
-                (Some(a), None) => a,
-                (None, Some(b)) => b,
+                (Some(a), None) => {
+                    if self.is_scalar_broadcast_operand(&ev.right) {
+                        a
+                    } else {
+                        Evidence::dynamic(format!("broadcast with untracked operand in `{op}`"))
+                    }
+                }
+                (None, Some(b)) => {
+                    if self.is_scalar_broadcast_operand(&ev.left) {
+                        b
+                    } else {
+                        Evidence::dynamic(format!("broadcast with untracked operand in `{op}`"))
+                    }
+                }
                 (None, None) => Evidence::dynamic("untracked tensor operand"),
             };
             self.stats.calls_elaborated += 1;
+            if res.is_static() {
+                self.stats.constraints_proved += 1;
+            } else {
+                self.stats.constraints_deferred += 1;
+            }
             Ok(Some(Tracked::Shape(res)))
         } else if let Some(op) = match ev.op {
             EvaluationOp::Plus => Some(PureBinaryOp::Add),
@@ -1341,6 +1350,373 @@ impl<'a> DependPass<'a> {
             }
         } else {
             Ok(None)
+        }
+    }
+
+    fn is_scalar_broadcast_operand(&self, mut expr: &Expr) -> bool {
+        while let ExprKind::Grouping(g) = expr.kind() {
+            expr = &g.inner;
+        }
+        let raw = self
+            .solver
+            .node_ty(expr.id())
+            .or_else(|| expr.as_ident().and_then(|id| self.solver.node_ty(id.id)))
+            .or_else(|| {
+                let dec = self.dec_of_expr(expr)?;
+                Some(Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver))
+            });
+        raw.is_some_and(|ty| matches!(ty.ungraded(), Ty::Int | Ty::Float))
+    }
+
+    fn expr_diverges(&self, mut expr: &Expr) -> bool {
+        while let ExprKind::Grouping(g) = expr.kind() {
+            expr = &g.inner;
+        }
+        self.solver
+            .node_ty(expr.id())
+            .is_some_and(|t| matches!(t.ungraded(), Ty::Never))
+            || matches!(
+                expr.kind(),
+                ExprKind::Raise(_)
+                    | ExprKind::Return(_)
+                    | ExprKind::Break(_)
+                    | ExprKind::Continue(_)
+            )
+    }
+
+    fn stmt_contains_return(stmt: &Stmt) -> bool {
+        match stmt.kind() {
+            StmtKind::Let(let_stmt) => {
+                Self::expr_contains_return(&let_stmt.right)
+                    || let_stmt
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(Self::expr_contains_return)
+            }
+            StmtKind::Assignment(assign) => {
+                Self::expr_contains_return(&assign.left)
+                    || Self::expr_contains_return(&assign.right)
+            }
+            StmtKind::Expr(expr) => Self::expr_contains_return(expr),
+            StmtKind::Item(_) | StmtKind::Module(_) | StmtKind::Unit(_) | StmtKind::Needs(_) => {
+                false
+            }
+        }
+    }
+
+    fn expr_contains_return(expr: &Expr) -> bool {
+        match expr.kind() {
+            ExprKind::Return(_) => true,
+            // Nested closures have their own `return` target.
+            ExprKind::Closure(_) => false,
+            ExprKind::Grouping(g) => Self::expr_contains_return(&g.inner),
+            ExprKind::Propagate(p) => Self::expr_contains_return(&p.expr),
+            ExprKind::Unwrap(u) => Self::expr_contains_return(&u.expr),
+            ExprKind::Absolve(a) => {
+                Self::expr_contains_return(&a.left) || Self::expr_contains_return(&a.handler)
+            }
+            ExprKind::Catch(c) => {
+                Self::expr_contains_return(&c.body) || Self::expr_contains_return(&c.handler)
+            }
+            ExprKind::Block(b) => {
+                b.body.iter().any(Self::stmt_contains_return)
+                    || b.yielded_expr
+                        .as_ref()
+                        .is_some_and(Self::expr_contains_return)
+            }
+            ExprKind::If(if_e) => {
+                Self::expr_contains_return(&if_e.condition)
+                    || Self::expr_contains_return(&if_e.main_body)
+                    || if_e
+                        .else_expr
+                        .as_ref()
+                        .is_some_and(Self::expr_contains_return)
+            }
+            ExprKind::Match(m) => {
+                Self::expr_contains_return(&m.identity)
+                    || m.cases.iter().any(|case| {
+                        case.guard().is_some_and(Self::expr_contains_return)
+                            || Self::expr_contains_return(case.body())
+                    })
+            }
+            ExprKind::Call(call) => {
+                Self::expr_contains_return(&call.left)
+                    || call
+                        .arguments
+                        .iter()
+                        .any(|arg| Self::expr_contains_return(&arg.value))
+            }
+            ExprKind::Evaluation(ev) => {
+                Self::expr_contains_return(&ev.left) || Self::expr_contains_return(&ev.right)
+            }
+            ExprKind::Equality(eq) => {
+                Self::expr_contains_return(&eq.left) || Self::expr_contains_return(&eq.right)
+            }
+            ExprKind::Logical(l) => {
+                Self::expr_contains_return(&l.left) || Self::expr_contains_return(&l.right)
+            }
+            ExprKind::Unary(u) => Self::expr_contains_return(&u.right),
+            ExprKind::Access(acc) => match acc {
+                Access::Dot { left, .. } => Self::expr_contains_return(left),
+                Access::Square { left, key, .. } => {
+                    Self::expr_contains_return(left) || Self::expr_contains_return(key)
+                }
+                Access::DoubleColon { .. } | Access::Identity { .. } => false,
+            },
+            ExprKind::For(f) => {
+                Self::expr_contains_return(&f.iterator) || Self::expr_contains_return(&f.body)
+            }
+            ExprKind::While(w) => {
+                Self::expr_contains_return(&w.header) || Self::expr_contains_return(&w.body)
+            }
+            ExprKind::Loop(l) => Self::expr_contains_return(&l.body),
+            ExprKind::Raise(r) => Self::expr_contains_return(&r.value),
+            ExprKind::Collect(c) => Self::expr_contains_return(&c.value),
+            ExprKind::Coalescence(c) => {
+                Self::expr_contains_return(&c.left) || Self::expr_contains_return(&c.right)
+            }
+            ExprKind::Range(r) => {
+                Self::expr_contains_return(&r.start) || Self::expr_contains_return(&r.end)
+            }
+            ExprKind::In(i) => {
+                Self::expr_contains_return(&i.left) || Self::expr_contains_return(&i.right)
+            }
+            ExprKind::Is(i) => Self::expr_contains_return(&i.left),
+            ExprKind::FString(fs) => fs.parts.iter().any(|p| {
+                matches!(p, parse::FStringPart::Expr(e) if Self::expr_contains_return(e))
+            }),
+            ExprKind::Literal(lit) => match lit {
+                Literal::Array(es) | Literal::Tuple(es) => {
+                    es.iter().any(Self::expr_contains_return)
+                }
+                Literal::Record(fs) => fs.iter().any(|(_, e)| Self::expr_contains_return(e)),
+                Literal::Struct(sl) => {
+                    sl.fields.iter().any(|(_, e)| Self::expr_contains_return(e))
+                        || sl.base.as_ref().is_some_and(Self::expr_contains_return)
+                }
+                _ => false,
+            },
+            ExprKind::Ident(_)
+            | ExprKind::Atom(_)
+            | ExprKind::Break(_)
+            | ExprKind::Continue(_)
+            | ExprKind::Poison(_) => false,
+        }
+    }
+
+    fn join_handler_tracked(
+        &self,
+        primary: Option<Tracked>,
+        handler: Option<Tracked>,
+    ) -> Option<Tracked> {
+        match (primary, handler) {
+            (
+                Some(Tracked::Shape(Evidence::Static(ok_dims))),
+                Some(Tracked::Shape(Evidence::Static(fallback_dims))),
+            ) => {
+                if ok_dims.len() == fallback_dims.len()
+                    && ok_dims
+                        .iter()
+                        .zip(fallback_dims.iter())
+                        .all(|(x, y)| matches!(self.ctx.prove_eq(x, y), Ok(Some(true))))
+                {
+                    Some(Tracked::Shape(Evidence::Static(ok_dims)))
+                } else {
+                    Some(Tracked::Shape(Evidence::dynamic(
+                        "incompatible handler tensor shapes",
+                    )))
+                }
+            }
+            (Some(Tracked::Shape(_)), _) | (_, Some(Tracked::Shape(_))) => Some(Tracked::Shape(
+                Evidence::dynamic("dynamic handler tensor shape"),
+            )),
+            (
+                Some(Tracked::Int(Evidence::Static(ok_val))),
+                Some(Tracked::Int(Evidence::Static(fallback_val))),
+            ) => {
+                if matches!(self.ctx.prove_eq(&ok_val, &fallback_val), Ok(Some(true))) {
+                    Some(Tracked::Int(Evidence::Static(ok_val)))
+                } else {
+                    Some(Tracked::Int(Evidence::dynamic(
+                        "incompatible handler integer values",
+                    )))
+                }
+            }
+            (Some(Tracked::Int(_)), _) | (_, Some(Tracked::Int(_))) => Some(Tracked::Int(
+                Evidence::dynamic("dynamic handler integer value"),
+            )),
+            (
+                Some(Tracked::Sym(Evidence::Static(mut ok_syms))),
+                Some(Tracked::Sym(Evidence::Static(fallback_syms))),
+            ) => {
+                for sym in fallback_syms {
+                    if !ok_syms.contains(&sym) {
+                        ok_syms.push(sym);
+                    }
+                }
+                Some(Tracked::Sym(Evidence::Static(ok_syms)))
+            }
+            (Some(Tracked::Sym(_)), _) | (_, Some(Tracked::Sym(_))) => {
+                Some(Tracked::Sym(Evidence::dynamic("dynamic handler symbol")))
+            }
+            (Some(Tracked::RelPred(ok_pred)), Some(Tracked::RelPred(fallback_pred))) => {
+                match (ok_pred.columns, fallback_pred.columns) {
+                    (Evidence::Static(mut ok_cols), Evidence::Static(fallback_cols)) => {
+                        for col in fallback_cols {
+                            if !ok_cols.contains(&col) {
+                                ok_cols.push(col);
+                            }
+                        }
+                        let expected_kind = if ok_pred.expected_kind == fallback_pred.expected_kind
+                        {
+                            ok_pred.expected_kind
+                        } else {
+                            RelColKind::Unknown
+                        };
+                        Some(Tracked::RelPred(RelPredicateInfo {
+                            columns: Evidence::Static(ok_cols),
+                            expected_kind,
+                        }))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn check_absolve_expr(
+        &mut self,
+        expr: &Expr,
+        a: &parse::expr::Absolve,
+    ) -> Result<Option<Tracked>> {
+        let pre_sql = self.sql_tables.clone();
+        let lhs = self.check_expr(&a.left)?;
+        let post_lhs_sql = self.sql_tables.clone();
+
+        let mut handler_expr = &a.handler;
+        while let ExprKind::Grouping(g) = handler_expr.kind() {
+            handler_expr = &g.inner;
+        }
+
+        let cp = self.ctx.checkpoint();
+        let saved_decs = self.decs.clone();
+        let mut_start = self.mutated_decs.len();
+        self.sql_tables = SqlTableState::join_branches(&[pre_sql, post_lhs_sql.clone()]);
+
+        let handler_res = if let ExprKind::Closure(cl) = handler_expr.kind() {
+            self.sql_tables
+                .bind_params_sqlite(&cl.parameters, self.solver);
+            (|| -> Result<Option<Tracked>> {
+                for param in &cl.parameters {
+                    let Some(ident) = param.left.as_ident() else {
+                        continue;
+                    };
+                    let dec = self
+                        .solver
+                        .node_decs
+                        .get(&param.left.id())
+                        .or_else(|| self.solver.node_decs.get(&ident.id))
+                        .copied();
+                    if let Some(dec) = dec {
+                        let ty = Ty::Vid(self.solver.decs[dec].vid).normalized(self.solver);
+                        if matches!(ty.ungraded(), Ty::Int) {
+                            let sym = self
+                                .ctx
+                                .push_param(Some(ident.lexeme.clone()), Val::sort_int());
+                            self.decs.insert(dec, Tracked::Int(Evidence::Static(sym)));
+                            self.stats.bindings_tracked += 1;
+                        }
+                    }
+                }
+                let body_val = self.check_expr(&cl.body)?;
+                if Self::expr_contains_return(&cl.body) {
+                    Ok(None)
+                } else {
+                    Ok(body_val)
+                }
+            })()
+        } else {
+            let res = self.check_expr(&a.handler);
+            if res.is_ok() {
+                let h_dec = self.dec_of_expr(handler_expr);
+                self.apply_call_outer_mutations(h_dec, false);
+            }
+            res.map(|_| None)
+        };
+
+        let handler_sql = self.sql_tables.clone();
+        self.ctx.rollback(cp);
+        self.decs = saved_decs;
+        self.apply_mutations_since(mut_start);
+        self.sql_tables = SqlTableState::join_branches(&[post_lhs_sql, handler_sql]);
+        if let ExprKind::Closure(cl) = handler_expr.kind() {
+            self.sql_tables
+                .join_node_conns(expr.id(), &[&a.left, &cl.body], self.solver);
+        } else {
+            self.sql_tables
+                .join_node_conns(expr.id(), &[&a.left, &a.handler], self.solver);
+        }
+
+        let handler_val = handler_res?;
+        Ok(self.join_handler_tracked(lhs, handler_val))
+    }
+
+    #[inline(never)]
+    fn check_catch_expr(
+        &mut self,
+        expr: &Expr,
+        c: &parse::expr::Catch,
+    ) -> Result<Option<Tracked>> {
+        let pre_sql = self.sql_tables.clone();
+        let body_t = self.check_expr(&c.body)?;
+        let post_body_sql = self.sql_tables.clone();
+        let body_diverges = self.expr_diverges(&c.body);
+
+        let cp = self.ctx.checkpoint();
+        let saved_decs = self.decs.clone();
+        let mut_start = self.mutated_decs.len();
+        self.sql_tables = SqlTableState::join_branches(&[pre_sql, post_body_sql.clone()]);
+        let handler_res = self.check_expr(&c.handler);
+        let handler_sql = self.sql_tables.clone();
+        self.ctx.rollback(cp);
+        self.decs = saved_decs;
+
+        let handler_diverges = self.expr_diverges(&c.handler);
+        let handler_t = match handler_res {
+            Ok(val) => val,
+            Err(err) => {
+                self.sql_tables = post_body_sql;
+                self.apply_mutations_since(mut_start);
+                return Err(err);
+            }
+        };
+
+        if handler_diverges {
+            // Handler never falls through (`return`/`raise`/`break`/`continue`); only the
+            // normal `body` path reaches subsequent statements.
+            self.sql_tables = post_body_sql;
+            if body_diverges {
+                Ok(None)
+            } else {
+                self.sql_tables
+                    .propagate_node(expr.id(), &c.body, self.solver);
+                Ok(body_t)
+            }
+        } else if body_diverges {
+            // Body never succeeds normally; only the handler path reaches subsequent statements.
+            self.apply_mutations_since(mut_start);
+            self.sql_tables = handler_sql;
+            self.sql_tables
+                .propagate_node(expr.id(), &c.handler, self.solver);
+            Ok(handler_t)
+        } else {
+            self.apply_mutations_since(mut_start);
+            self.sql_tables = SqlTableState::join_branches(&[post_body_sql, handler_sql]);
+            self.sql_tables
+                .join_node_conns(expr.id(), &[&c.body, &c.handler], self.solver);
+            Ok(self.join_handler_tracked(body_t, handler_t))
         }
     }
 

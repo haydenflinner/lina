@@ -1,0 +1,6 @@
+use std::tensor::*;
+
+fn bad_catch_same_shape() -> Tensor! {
+    let t = zeros([2, 3]) catch ones([2, 3])!;
+    t.matmul(zeros([5, 4])?)?
+}

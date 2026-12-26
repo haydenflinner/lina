@@ -1,0 +1,64 @@
+use std::tensor::*;
+
+fn add_dyn_rhs_valid(dyn_t: Tensor) -> Tensor! {
+    let c = zeros([1, 4])? + dyn_t;
+    zeros([2, 5])?.matmul(c)?
+}
+
+fn add_dyn_lhs_valid(dyn_t: Tensor) -> Tensor! {
+    let c = dyn_t + zeros([1, 4])?;
+    zeros([2, 5])?.matmul(c)?
+}
+
+fn mul_dyn_both_orders(dyn_t: Tensor) -> Tensor! {
+    let a = zeros([1, 4])? * dyn_t;
+    let b = dyn_t - zeros([1, 4])?;
+    zeros([2, 5])?.matmul(a + b)?
+}
+
+fn add_dyn_rhs_runtime_checked(dyn_t: Tensor) -> Tensor! {
+    let c = zeros([1, 4])? + dyn_t;
+    zeros([2, 1])?.matmul(c)?
+}
+
+fn add_dyn_lhs_runtime_checked(dyn_t: Tensor) -> Tensor! {
+    let c = dyn_t + zeros([1, 4])?;
+    zeros([2, 1])?.matmul(c)?
+}
+
+fn scalar_broadcast_both_orders() -> Tensor! {
+    let a = zeros([2, 3])? + 1.0;
+    let b = 2.0 + zeros([3, 4])?;
+    let c = (a * 2).matmul(3 * b)?;
+    (1.0) + c
+}
+
+fn symbolic_scalar_broadcast(m: int, k: int, n: int, s: float) -> Tensor! {
+    let a = zeros([m, k])? + s;
+    let b = s * zeros([k, n])?;
+    a.matmul(b)?
+}
+
+check add_dyn_rhs_valid(zeros([5, 4])!)!.shape() == [2, 4]
+check add_dyn_lhs_valid(zeros([5, 4])!)!.shape() == [2, 4]
+check mul_dyn_both_orders(zeros([5, 4])!)!.shape() == [2, 4]
+
+// Runtime-checked dynamic fallback: compatible runtime shape succeeds, incompatible shape raises.
+check add_dyn_rhs_runtime_checked(zeros([1, 4])!)!.shape() == [2, 4]
+check add_dyn_lhs_runtime_checked(zeros([1, 4])!)!.shape() == [2, 4]
+let rhs_err = "";
+let _ = add_dyn_rhs_runtime_checked(zeros([5, 4])!) absolve |e| {
+    rhs_err = f"{e}";
+    zeros([1, 1])!
+};
+check rhs_err.contains("matmul dim mismatch")
+let lhs_err = "";
+let _ = add_dyn_lhs_runtime_checked(zeros([5, 4])!) absolve |e| {
+    lhs_err = f"{e}";
+    zeros([1, 1])!
+};
+check lhs_err.contains("matmul dim mismatch")
+
+// Scalar broadcast positives in both orders preserve static shape.
+check scalar_broadcast_both_orders()!.shape() == [2, 4]
+check symbolic_scalar_broadcast(2, 3, 4, 1.5)!.shape() == [2, 4]
