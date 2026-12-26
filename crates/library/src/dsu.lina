@@ -64,15 +64,14 @@ fn check_pair(n: int, a: int, b: int, op: str) -> ()! {
 }
 
 fn find_halving(sets: Dsu, x: int) -> int @scans {
+    let parent = sets.parent
     let r = x
-    let p = sets.parent[r]
-    while p != r {
-        let gp = sets.parent[p]
-        if gp != p {
-            sets.parent[r] = gp
-        }
+    while parent[r] != r {
+        let p = parent[r]
+        let gp = parent[p]
+        if gp == p { return p }
+        parent[r] = gp
         r = gp
-        p = sets.parent[r]
     }
     r
 }
@@ -115,6 +114,21 @@ pub fn count(sets: Dsu) -> int {
 pub fn find(sets: Dsu, x: int) -> int! @scans {
     check_index(sets.parent.len(), x, "find")?
     find_halving(sets, x)
+}
+
+/// Snapshot the canonical root of every element. Compare entries directly
+/// for repeated connectivity queries between merges. The returned array
+/// is independent of the set and remains valid as a historical snapshot.
+pub fn roots(sets: Dsu) -> [int] @scans {
+    let result = sets.parent.copy()
+    for i in 0 .. result.len() {
+        let r = result[i]
+        while result[r] != r {
+            r = result[r]
+        }
+        result[i] = r
+    }
+    result
 }
 
 /// Merge the components containing `a` and `b`.
@@ -165,6 +179,8 @@ impl Dsu {
     pub fn count(self) -> int { std::dsu::count(self) }
     /// Canonical root of `x` (with path halving).
     pub fn find(self, x: int) -> int! @scans { std::dsu::find(self, x) }
+    /// Independent snapshot of the canonical roots in element order.
+    pub fn roots(self) -> [int] @scans { std::dsu::roots(self) }
     /// Merge components of `a` and `b`, returning whether they merged.
     pub fn union(self, a: int, b: int) -> bool! @scans { std::dsu::union(self, a, b) }
     /// Whether `a` and `b` are in the same component.

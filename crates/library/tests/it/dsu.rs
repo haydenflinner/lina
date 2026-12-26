@@ -449,3 +449,24 @@ test_fail!(
     let _ = dsu::check_index(3, 0, "find");
     "#,
 );
+
+test_run!(
+    dsu_roots_snapshot_is_flat_and_independent,
+    r#"
+    use std::dsu;
+    let empty = dsu::roots(dsu::new(0)!);
+    let s = dsu::new(5)!;
+    let _ = s.union(2, 3)!;
+    let _ = s.union(0, 1)!;
+    let _ = s.union(0, 2)!;
+    let old = s.roots();
+    let _ = s.union(3, 4)!;
+    let current = dsu::roots(s);
+    current[0] = 4;
+    "#,
+    "empty.len()" => "0",
+    "old == [0, 0, 0, 0, 4]" => "true",
+    "current == [4, 0, 0, 0, 0]" => "true",
+    "s.roots() == [0, 0, 0, 0, 0]" => "true",
+    "s.count()" => "1"
+);
