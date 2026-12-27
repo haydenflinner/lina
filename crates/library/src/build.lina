@@ -17,6 +17,7 @@ use std::parse;
 use std::parse::Value;
 use std::process;
 use std::time;
+use std::sys;
 
 pub fn schema_version() -> str { "std.build.project.v1" }
 fn action_schema() -> str { "std.build.action.v1" }
@@ -2121,6 +2122,254 @@ pub fn execute_host(
     verify_sources: bool,
     extra_env: {str},
 ) -> BuildReport! @scans {
+    let profile = option_overrides.get("profile") ?? "default";
+    for option in g.options {
+        if option.name == "profile" { profile = option_overrides.get("profile") ?? option.default_value; }
+    }
+    execute_host_profiled(g, workspace_dir, cache_dir, targets, option_overrides, bindings,
+        sched_policy, rebuild_policy, verify_sources, extra_env, profile, dict::new())?
+}
+
+/// Profile labels describe the run and individual steps only in history.
+pub fn execute_host_profiled(
+    g: Graph,
+    workspace_dir: str,
+    cache_dir: str,
+    targets: [str],
+    option_overrides: {str},
+    bindings: {ToolBinding},
+    sched_policy: SchedulePolicy,
+    rebuild_policy: RebuildPolicy,
+    verify_sources: bool,
+    extra_env: {str},
+    profile: str,
+    step_profiles: {str},
+) -> BuildReport! @scans {
+    let start = time::now_ms();
+    let outcomes: [StepOutcome] = [];
+    let starts: [(str, int)] = [];
+    let report = execute_local(g, workspace_dir, cache_dir, targets, option_overrides,
+        bindings, sched_policy, rebuild_policy, verify_sources, extra_env, outcomes, starts) catch |why| {
+        host_history(g, targets, profile, step_profiles, outcomes, starts, false, time::now_ms() - start);
+        raise why;
+    };
+    host_history(g, targets, profile, step_profiles, outcomes, starts, report.ok, report.total_ms);
+    report
+}
+
+// Local observations are downstream of execution. Nothing here reads the
+// trace store or supplies inputs to scheduling, authorization or rebuilding.
+pub fn history_enabled() -> bool {
+    sys::env("LINA_BUILD_HISTORY") != "0"
+}
+
+fn history_dir() -> str! {
+    let home = sys::env("HOME") ?? "";
+    if !home.starts_with("/") || home == "/" { raise "history needs an absolute HOME"; }
+    let dir = home + "/.lina-build-history-v1";
+    fs::make_dir(dir)?;
+    if fs::realpath(dir)? != fs::realpath(home)? + "/.lina-build-history-v1" {
+        raise "unexpected history directory";
+    }
+    dir
+}
+
+pub struct Observation {
+    phase: str,
+    tool: str,
+    target: str,
+    profile: str,
+    decision: str,
+    ms: int?,
+    fingerprint: str,
+}
+
+fn history_tag(value: str) -> str { crypto::sha256(value).slice(0, 16) }
+
+fn history_line(o: Observation) -> str! {
+    if !["host", "step", "manifest", "verify", "audit", "cargo", "compile"].contains(o.phase)
+        || !["ok", "fail", "hit", "restore", "rebuild", "fresh", "built", "timed"].contains(o.decision) {
+        raise "unknown observation";
+    }
+    let ms = match o.ms { null => "?", n? => n.to_str() };
+    [o.phase, history_tag(o.tool), history_tag(o.target), history_tag(o.profile),
+     o.decision, ms, history_tag(o.fingerprint)].join(" ")
+}
+
+fn history_lock(dir: str) -> fs::FileLock! {
+    for _i in 0..12 {
+        match fs::try_lock_exclusive(dir + "/lock")? {
+            null => time::sleep_ms(2),
+            lock? => return lock,
+        }
+    }
+    raise "history busy"
+}
+
+// The caller holds the advisory lock. Unlink a stale staging file before
+// opening it, including a dangling symlink left in a damaged directory.
+fn replace_history(dir: str, name: str, data: str) -> ()! {
+    let tmp = dir + "/pending";
+    let _ = fs::remove(tmp) absolve |_missing| {};
+    fs::write(tmp, data)?;
+    fs::rename(tmp, dir + "/" + name)?;
+}
+
+fn history_read(path: str) -> str! {
+    if !fs::is_file(path) || fs::size(path)? > 65536 { raise "invalid history file"; }
+    fs::read(path)?
+}
+
+fn history_commit(dir: str, body: str) -> ()! {
+    let cursor = history_read(dir + "/next") absolve |_| "0";
+    let slot = cursor.to_int() ?? 0;
+    if slot < 0 || slot >= 128 { slot = 0; }
+    replace_history(dir, slot.to_str(), crypto::sha256(body) + "\n" + body)?;
+    replace_history(dir, "next", ((slot + 1) mod 128).to_str())?;
+}
+
+fn history_append(rows: [Observation]) -> ()! {
+    let lines = [time::now_ms().to_str()];
+    for row in rows {
+        if lines.len() > 512 { break; }
+        lines.push(history_line(row)?);
+    }
+    let body = lines.join("\n");
+    let dir = history_dir()?;
+    let guard = history_lock(dir)?;
+    history_commit(dir, body) catch |why| { guard.unlock(); raise why; };
+    guard.unlock();
+}
+
+pub fn record_history(rows: [Observation]) {
+    if history_enabled() && rows.len() > 0 {
+        let _ = history_append(rows) absolve |_| {};
+    }
+}
+
+pub fn clear_history() -> ()! {
+    let dir = history_dir()?;
+    let guard = history_lock(dir)?;
+    clear_history_files(dir) catch |why| { guard.unlock(); raise why; };
+    guard.unlock();
+}
+
+fn clear_history_files(dir: str) -> ()! {
+    let names = ["pending", "next"];
+    for i in 0..128 { names.push(i.to_str()); }
+    for name in names {
+        let p = dir + "/" + name;
+        if fs::exists(p) { fs::remove(p)?; }
+    }
+}
+
+// Only render fixed labels or validated digests, even after local corruption.
+fn read_history_batch(path: str) -> [[str]]! {
+    history_batch(history_read(path)?)?
+}
+
+fn history_batch(data: str) -> [[str]]! {
+    if data.len() < 66 || data.slice(0, 65) != crypto::sha256(data.slice_from(65)) + "\n" {
+        raise "bad checksum";
+    }
+    let lines = data.slice_from(65).split("\n");
+    let rows: [[str]] = [];
+    for i in 1..lines.len() {
+        let f = lines[i].split(" ");
+        if f.len() != 7 || !["host", "step", "manifest", "verify", "audit", "cargo", "compile"].contains(f[0])
+            || !["ok", "fail", "hit", "restore", "rebuild", "fresh", "built", "timed"].contains(f[4]) {
+            raise "bad history row";
+        }
+        validate_content_ref("sha256:" + f[1] + f[2] + f[3] + f[6], "history")?;
+        for j in [1, 2, 3, 6] { if f[j].len() != 16 { raise "bad tag"; } }
+        if f[5] != "?" {
+            let n = f[5].to_int() ?? -1;
+            if n < 0 || n > 31536000000 { raise "bad duration"; }
+        }
+        rows.push(f);
+    }
+    rows
+}
+
+pub fn history_summary(labels: [str]) -> str! @scans {
+    let dir = history_dir()?;
+    let names: {str} = dict::new();
+    for label in labels { names[history_tag(label)] = label; }
+    let counts: {int} = dict::new();
+    let times: {int} = dict::new();
+    let skipped = 0;
+    for i in 0..128 {
+        let path = dir + "/" + i.to_str();
+        if !fs::is_file(path) { continue; }
+        let rows = read_history_batch(path) absolve |_| { skipped += 1; [] };
+        for f in rows {
+            let key = [f[0], names.get(f[1]) ?? f[1], names.get(f[2]) ?? f[2],
+                names.get(f[3]) ?? f[3], f[4]].join(" ");
+            bump_count(counts, key);
+            if f[5] != "?" { times[key] = (times.get(key) ?? 0) + f[5].to_int()!; }
+        }
+    }
+    let out = ["phase tool target profile result count cumulative_ms"];
+    for k in counts.keys().sorted() {
+        let ms = match times.get(k) { null => "?", n? => n.to_str() };
+        out.push(f"{k} {counts[k]!} {ms}");
+    }
+    out.push(f"Skipped batches: {skipped}");
+    out.join("\n")
+}
+
+fn host_history(
+    g: Graph, targets: [str], profile: str, step_profiles: {str},
+    outcomes: [StepOutcome], starts: [(str, int)], ok: bool, elapsed: int,
+) {
+    if !history_enabled() { return; }
+    let requested = if targets.len() == 0 { g.default_targets } else { targets };
+    let rows = [Observation {
+        phase = "host", tool = g.name, target = requested.sorted().join(","), profile,
+        decision = if ok { "ok" } else { "fail" }, ms = elapsed, fingerprint = g.schema,
+    }];
+    let tools: {str} = dict::new();
+    for step in g.steps {
+        tools[step.id] = match step.kind {
+            StepKind::Run { tool, args = _ } => tool,
+            StepKind::Check { tool, args = _, capture_stdout_id = _ } => tool,
+            StepKind::Install { source_artifact_id = _, dest_path = _ } => "install",
+        };
+    }
+    // A missing input, staging failure or raised I/O error can stop a step
+    // before it has a StepOutcome. Preserve it without inventing an exit code.
+    if !ok && starts.len() > outcomes.len() {
+        let (sid, start) = starts[starts.len() - 1];
+        rows.push(Observation {
+            phase = "step", tool = tools[sid]!, target = sid, profile = step_profiles.get(sid) ?? profile,
+            decision = "fail", ms = time::now_ms() - start, fingerprint = g.schema,
+        });
+    }
+    for o in outcomes {
+        if rows.len() >= 512 { break; }
+        rows.push(Observation {
+            phase = "step", tool = tools[o.step_id]!, target = o.step_id, profile = step_profiles.get(o.step_id) ?? profile,
+            decision = if o.exit_code != 0 { "fail" } else { o.decision },
+            ms = o.duration_ms, fingerprint = o.action_key,
+        });
+    }
+    record_history(rows);
+}
+
+fn execute_local(
+    g: Graph,
+    workspace_dir: str,
+    cache_dir: str,
+    targets: [str],
+    option_overrides: {str},
+    bindings: {ToolBinding},
+    sched_policy: SchedulePolicy,
+    rebuild_policy: RebuildPolicy,
+    verify_sources: bool,
+    extra_env: {str},
+    outcomes: [StepOutcome],
+    starts: [(str, int)],
+) -> BuildReport! @scans {
     let t0 = time::now_ms();
     let plan = schedule(g, targets, sched_policy)?;
     let eff_opts = resolve_options(g, option_overrides)?;
@@ -2155,10 +2404,10 @@ pub fn execute_host(
     let executed: [str] = [];
     let restored: [str] = [];
     let cached: [str] = [];
-    let outcomes: [StepOutcome] = [];
 
     for sid in plan.order {
         let st0 = time::now_ms();
+        starts.push((sid, st0));
         let s = step_by_id[sid]!;
 
         let in_hashes: {str} = dict::new();
