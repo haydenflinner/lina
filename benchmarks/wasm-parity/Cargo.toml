@@ -1,0 +1,33 @@
+[package]
+name = "lina-wasm-parity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "wasm_combined_probe"
+path = "wasm_combined_probe.rs"
+
+[[bin]]
+name = "wasm_float_pos_abs_probe"
+path = "wasm_float_pos_abs_probe.rs"
+
+[dependencies]
+lina_api = { package = "lina-api", path = "../../crates/api" }
+lina-compile = { path = "../../crates/compile" }
+lina_library = { package = "lina-library", path = "../../crates/library", default-features = false }
+lina_vm = { package = "lina-vm", path = "../../crates/vm", default-features = false }
+lina-wasmgen = { path = "../../crates/wasmgen" }
+wasmparser = "0.242"
+
+[[bin]]
+name = "wasm_exec_probe"
+path = "../numeric_collect/wasm_exec_probe.rs"
+
+[[bin]]
+name = "wasm_shift_probe"
+path = "../wasm_shifts/wasm_shift_probe.rs"
+
+[[bin]]
+name = "wasm_rem_probe"
+path = "../wasm_rem/wasm_rem_probe.rs"

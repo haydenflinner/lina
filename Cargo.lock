@@ -5670,6 +5670,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lina-wasm-parity"
+version = "0.0.0"
+dependencies = [
+ "lina-api",
+ "lina-compile",
+ "lina-library",
+ "lina-vm",
+ "lina-wasmgen",
+ "wasmparser 0.242.0",
+]
+
+[[package]]
 name = "lina-wasmgen"
 version = "0.2.0"
 dependencies = [
