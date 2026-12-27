@@ -14,7 +14,16 @@ fn stdlib_image_encodes_and_decodes_and_matches_canonical() {
     let prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
 
     let build_fp = 0x1234_5678_9abc_def0;
-    let feat_mask = 0u64;
+    let feat_mask = [
+        (cfg!(feature = "dataframe"), stdlib_image::FEAT_DATAFRAME),
+        (cfg!(feature = "darkly"), stdlib_image::FEAT_DARKLY),
+        (cfg!(feature = "xlsx"), stdlib_image::FEAT_XLSX),
+        (cfg!(feature = "parquet"), stdlib_image::FEAT_PARQUET),
+        (cfg!(feature = "tensor"), stdlib_image::FEAT_TENSOR),
+        (cfg!(feature = "http"), stdlib_image::FEAT_HTTP),
+        (cfg!(feature = "sqlite"), stdlib_image::FEAT_SQLITE),
+        (cfg!(feature = "archive"), stdlib_image::FEAT_ARCHIVE),
+    ].into_iter().filter(|(enabled, _)| *enabled).fold(0, |mask, (_, bit)| mask | bit);
     let t_enc = Instant::now();
     let bytes = stdlib_image::encode_prepared(&canonical, build_fp, feat_mask)
         .unwrap_or_else(|e| panic!("encode_prepared failed: {e}"));
@@ -78,7 +87,11 @@ fn stdlib_image_encodes_and_decodes_and_matches_canonical() {
     assert!(stdlib_image::decode_prepared(b"CORRUPT", &lib, shipped_bad.clone(), build_fp, feat_mask).is_err());
     assert!(stdlib_image::decode_prepared(&bytes[..bytes.len() - 1], &lib, shipped_bad.clone(), build_fp, feat_mask).is_err());
     assert!(stdlib_image::decode_prepared(&bytes, &lib, shipped_bad.clone(), build_fp ^ 1, feat_mask).is_err());
-    assert!(stdlib_image::decode_prepared(&bytes, &lib, shipped_bad.clone(), build_fp, feat_mask | 1).is_err());
+    assert!(stdlib_image::decode_prepared(&bytes, &lib, shipped_bad.clone(), build_fp, feat_mask ^ 1).is_err());
+    let (mut header, payload) = shared::codec::decode_envelope(&bytes).unwrap();
+    header.code_hash[1] = 0;
+    let old_layout = shared::codec::encode_envelope(&header, payload);
+    assert!(stdlib_image::decode_prepared(&old_layout, &lib, shipped_bad.clone(), build_fp, feat_mask).is_err());
     let mut tampered_shipped = shipped_bad;
     tampered_shipped[0].1.push(' ');
     assert!(stdlib_image::decode_prepared(&bytes, &lib, tampered_shipped, build_fp, feat_mask).is_err());

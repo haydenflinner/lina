@@ -16,6 +16,11 @@
 
 use std::sync::Arc;
 
+mod full;
+
+// The second code-hash word was zero before the full-library tables.
+const IMAGE_LAYOUT: u64 = 1;
+
 use api::{Library, NativeId};
 use parse::NodeId;
 use shared::{
@@ -1003,7 +1008,24 @@ pub fn encode_prepared(
     build_fingerprint: u64,
     features_mask: u64,
 ) -> Result<Vec<u8>, String> {
-    let solver = prepared.solver_ref();
+    // Some eagerly lowered functions call deferred helpers (for instance
+    // zset::tally_table reaches Tally::items). Even an empty program resolves
+    // those helpers' local declarations. Freeze that work into the image.
+    let mut eager;
+    let solver = if prepared.solver_ref().lazy_std.eager_std_refs.is_empty() {
+        prepared.solver_ref()
+    } else {
+        let loaded = prepared.solve([]);
+        if !loaded.errors.is_empty() || !loaded.warnings.is_empty() {
+            return Err(format!("stdlib image preparation: {:?} {:?}", loaded.errors, loaded.warnings));
+        }
+        eager = loaded.solver;
+        eager.freeze_checkpoint();
+        eager.lazy_std.base_op_decs_len = eager.op_decs.len();
+        eager.lazy_std.base_multi_calls_len = eager.multi_calls.len();
+        eager.lazy_std.base_pact_ops_len = eager.pact_ops.len();
+        &eager
+    };
     // Guard against any unsupported populated solver tables so we never drop state silently.
     let mut blockers = Vec::new();
     macro_rules! check_empty {
@@ -1013,7 +1035,6 @@ pub fn encode_prepared(
             }
         };
     }
-    check_empty!(solver.rewrites, "rewrites");
     check_empty!(solver.pow_to_floats, "pow_to_floats");
     check_empty!(solver.self_place_mints, "self_place_mints");
     check_empty!(solver.flip_args, "flip_args");
@@ -1032,15 +1053,10 @@ pub fn encode_prepared(
     check_empty!(solver.place_sources, "place_sources");
     check_empty!(solver.binding_borrow_cells, "binding_borrow_cells");
     check_empty!(solver.expected_closures, "expected_closures");
-    check_empty!(solver.frame_schemas, "frame_schemas");
-    check_empty!(solver.frame_decs, "frame_decs");
     check_empty!(solver.group_schemas, "group_schemas");
     check_empty!(solver.group_decs, "group_decs");
-    check_empty!(solver.is_narrows, "is_narrows");
     check_empty!(solver.fn_writes_asks, "fn_writes_asks");
-    check_empty!(solver.ephemeral_elems, "ephemeral_elems");
     check_empty!(solver.producer_roots, "producer_roots");
-    check_empty!(solver.guarded_calls, "guarded_calls");
     check_empty!(solver.deferred_inout, "deferred_inout");
     check_empty!(solver.alias_uses, "alias_uses");
     check_empty!(solver.probe_log, "probe_log");
@@ -1092,6 +1108,9 @@ pub fn encode_prepared(
         }
     }
 
+    // Rewritten expressions can contain fresh nodes absent from node_to_vid.
+    let mut extra = Writer::new();
+    full::write(&mut extra, solver, &mut max_node_id)?;
     let mut w = Writer::with_capacity(256 * 1024);
     w.u64(max_node_id);
     // Record canonical `NativeId` count so `callable_only` runtime installs
@@ -1120,7 +1139,7 @@ pub fn encode_prepared(
         build_fingerprint,
         features_mask,
         schema_hash: prelude_hash,
-        code_hash: [prepared.fingerprint(), 0],
+        code_hash: [prepared.fingerprint(), IMAGE_LAYOUT],
         inputs,
     };
 
@@ -1319,6 +1338,15 @@ pub fn encode_prepared(
     }
     for t in solver.pat_type_tests.values() {
         walk_ty_vids(t, limit, &mut live_vids, &mut vid_queue);
+    }
+    for frame in solver.frame_schemas.values().chain(solver.frame_decs.values()) {
+        for ty in frame.cols.values().filter_map(|c| c.ty.as_ref()) {
+            walk_ty_vids(ty, limit, &mut live_vids, &mut vid_queue);
+        }
+    }
+    for narrow in solver.is_narrows.values() {
+        walk_ty_vids(&narrow.positive, limit, &mut live_vids, &mut vid_queue);
+        walk_ty_vids(&narrow.negative, limit, &mut live_vids, &mut vid_queue);
     }
     while let Some(idx) = vid_queue.pop() {
         if let Some(ty) = &subs_base[idx] {
@@ -1854,6 +1882,16 @@ pub fn encode_prepared(
         },
     );
 
+    w.raw(&extra.into_bytes());
+    // Match expand_laws' name lookup without parsing the whole library for
+    // every user-defined impl. Keep the slow path for all matching pacts.
+    let shipped_asts = prepared.ensure_shipped_asts();
+    let law_pacts: Vec<_> = shipped_asts.iter().flat_map(|ast| ast.stmts()).filter_map(|stmt| {
+        let parse::StmtKind::Item(item) = stmt.kind() else { return None };
+        let parse::ItemKind::Pact(pact) = item.kind() else { return None };
+        (!pact.laws.is_empty()).then_some(pact.name.lexeme.as_str())
+    }).collect();
+    w.slice(&law_pacts, |w, name| w.str(name));
     // Precompute immutable StdResolutions so `Resolutions::from` overlays only user items.
     w_std_resolutions(&mut w, solver);
     mark("std_resolutions", w.len());
@@ -2200,6 +2238,9 @@ fn decode_prepared_inner(
     let want_prelude = hash_bytes_128(parse::PRELUDE_SRC.as_bytes());
     if header.schema_hash != want_prelude {
         return Err("prelude hash mismatch".into());
+    }
+    if header.code_hash[1] != IMAGE_LAYOUT {
+        return Err("unsupported stdlib image layout".into());
     }
     let lib_fp = header.code_hash[0];
     let mut r = Reader::new(payload);
@@ -2696,6 +2737,8 @@ fn decode_prepared_inner(
         |r| r.vec(|r| Ok((r_dec(r)?, r.vec(r_guard_seg)?))),
     )
     .map_err(|e| e.to_string())?;
+    full::read(&mut r, &mut solver).map_err(|e| e.to_string())?;
+    let law_pacts = r.vec(|r| r.string()).map_err(|e| e.to_string())?;
     let std_res = r_std_resolutions(&mut r, &solver, static_payload).map_err(|e| e.to_string())?;
     if r.remaining() != 0 {
         return Err(format!("trailing bytes in stdlib image: {}", r.remaining()));
@@ -2737,5 +2780,6 @@ fn decode_prepared_inner(
         sources,
         rc_units,
         want_lib_fp,
+        law_pacts,
     ))
 }

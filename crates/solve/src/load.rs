@@ -127,6 +127,8 @@ pub struct Prepared {
     fingerprint: u64,
     /// True when constructed from a verified build-time stdlib compiler image.
     from_image: bool,
+    /// Names looked up by `parse::expand_laws` for impls in user code.
+    image_law_pacts: Vec<String>,
 }
 
 /// Counts of the large tables a clone of the prepared solver carries.
@@ -371,6 +373,7 @@ impl Prepared {
             shipped_warnings,
             fingerprint: fp,
             from_image: false,
+            image_law_pacts: Vec::new(),
         })
     }
 
@@ -383,6 +386,7 @@ impl Prepared {
         shipped_sources: HashMap<FileId, NamedSource<Arc<str>>>,
         units: std::rc::Rc<shared::units::CustomUnits>,
         fingerprint: u64,
+        image_law_pacts: Vec<String>,
     ) -> Self {
         Self {
             solver,
@@ -395,6 +399,7 @@ impl Prepared {
             shipped_warnings: Vec::new(),
             fingerprint,
             from_image: true,
+            image_law_pacts,
         }
     }
 
@@ -584,8 +589,19 @@ impl Prepared {
         let needs_laws = asts.iter().any(|ast| {
             ast.own_stmts().iter().any(|s| match s.kind() {
                 parse::StmtKind::Item(item) => match item.kind() {
-                    parse::ItemKind::Impl(_) => true,
-                    parse::ItemKind::Const(_) => true,
+                    // An image needs shipped sources only if there is a law to
+                    // expand. A user-defined law still triggers the Pact arm.
+                    parse::ItemKind::Impl(i) => !self.from_image || i.pact.as_ref()
+                        .is_some_and(|p| self.image_law_pacts.contains(&p.lexeme)),
+                    // Scalar literals cannot invoke a shipped const function.
+                    parse::ItemKind::Const(c) => !self.from_image || !matches!(
+                        c.right.kind(),
+                        parse::ExprKind::Literal(
+                            parse::Literal::True | parse::Literal::False | parse::Literal::Null |
+                            parse::Literal::Unit | parse::Literal::String(_) | parse::Literal::Int(_) |
+                            parse::Literal::Float(_) | parse::Literal::Hex(_)
+                        )
+                    ),
                     parse::ItemKind::Pact(p) => !p.laws.is_empty(),
                     parse::ItemKind::Function(f) => !f.ensures.is_empty(),
                     _ => false,
@@ -687,6 +703,25 @@ struct RegisteredImage {
 
 static STDLIB_IMAGE: std::sync::OnceLock<RegisteredImage> = std::sync::OnceLock::new();
 
+impl RegisteredImage {
+    fn decode(&self, library: &Library<()>) -> std::result::Result<Prepared, String> {
+        let timing = std::env::var_os("LINA_SOLVE_TIMING")
+            .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
+            .is_some();
+        let start = timing.then(std::time::Instant::now);
+        let result = crate::stdlib_image::decode_prepared_static(
+            self.bytes, library, shipped_pairs(library), self.build_fingerprint, self.features_mask,
+        );
+        if let Some(start) = start {
+            match &result {
+                Ok(_) => eprintln!("PREPARE_IMAGE decode: {:?}", start.elapsed()),
+                Err(why) => eprintln!("PREPARE_IMAGE fallback: {why}"),
+            }
+        }
+        result
+    }
+}
+
 /// Register a build-time immutable stdlib compiler image (`LINASI01`) for this
 /// process. Validated against the live `Library<()>` and environment on load;
 /// falls back safely to canonical `Prepared::new` on any mismatch.
@@ -747,29 +782,13 @@ pub fn prepared(library: &Library<()>) -> std::result::Result<std::rc::Rc<Prepar
             return Ok(p);
         }
         if let Some(img) = STDLIB_IMAGE.get() {
-            let timing = std::env::var_os("LINA_SOLVE_TIMING")
-                .or_else(|| std::env::var_os("MIMAS_SOLVE_TIMING"))
-                .is_some();
-            let t0 = timing.then(std::time::Instant::now);
-            match crate::stdlib_image::decode_prepared_static(
-                img.bytes,
-                library,
-                shipped_pairs(library),
-                img.build_fingerprint,
-                img.features_mask,
-            ) {
+            match img.decode(library) {
                 Ok(p) => {
-                    if let Some(t) = t0 {
-                        eprintln!("PREPARE_IMAGE decode: {:?}", t.elapsed());
-                    }
                     let rc = std::rc::Rc::new(p);
                     PREPARED.with(|m| m.borrow_mut().insert(key, rc.clone()));
                     return Ok(rc);
                 }
                 Err(why) => {
-                    if timing {
-                        eprintln!("PREPARE_IMAGE fallback: {why}");
-                    }
                     if library.is_callable_only() {
                         return Err(vec![miette::miette!("stdlib image rejected: {why}")]);
                     }
@@ -825,13 +844,26 @@ pub fn load_files_with_regions<'a>(
     }
 }
 
-/// Prepare the full library for a single program and move its solver into
-/// that program. Use [`load_files_with_regions`] for images or repeated solves.
+/// Move a fresh solver into a single program. With a callable-only library,
+/// the caller must reinstall full metadata on image rejection or if the
+/// program needs shipped ASTs. Full metadata always takes the canonical path.
 pub fn load_files_once<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
     library: &Library<()>,
 ) -> Loaded {
-    match Prepared::new(library) {
+    let prepared = if library.is_callable_only() {
+        STDLIB_IMAGE.get()
+            .ok_or_else(|| "no registered image".to_string())
+            .and_then(|image| image.decode(library))
+            .map_err(|why| vec![miette::miette!("stdlib image rejected: {why}")])
+    } else {
+        Prepared::new(library)
+    };
+    match prepared {
+        // The image's precomputed resolutions use pointer identity to
+        // detect edits to shared tables. Keep the original alive through
+        // solving so even an in-place method addition triggers copy-on-write.
+        Ok(p) if p.is_from_image() => p.solve_with_regions(files),
         Ok(mut p) => {
             let solver = std::mem::take(&mut p.solver);
             p.solve_regions(files, Some(solver))

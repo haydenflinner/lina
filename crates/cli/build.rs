@@ -10,6 +10,7 @@ fn main() {
         "../parse/src/prelude.lina",
         "../solve/src/builtin.lina",
         "../solve/src/stdlib_image.rs",
+        "../solve/src/stdlib_image/full.rs",
         "../solve/src/resolutions.rs",
         "../solve/src/lazy_std.rs",
         "../solve/src/load.rs",
@@ -77,14 +78,6 @@ fn main() {
     println!("cargo:rustc-env=LINA_STDLIB_IMAGE_FEATURES_MASK={features_mask}");
 
     let out_path = out_dir.join("stdlib_image.bin");
-    // Only embed the core (`--no-default-features`) stdlib image when no
-    // optional payload features are enabled; feature builds fall back cleanly
-    // to canonical `Prepared::new` until build-dep features are forwarded.
-    if features_mask != 0 {
-        std::fs::write(&out_path, []).unwrap();
-        return;
-    }
-
     let mut vm = vm::Vm::new();
     let lib = vm.install_library(|api| {
         library::std(api);

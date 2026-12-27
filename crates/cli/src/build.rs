@@ -251,23 +251,20 @@ pub fn solve_input_with_embeds(
         .iter()
         .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref()));
     // Repeated callers (REPL, mutation testing) amortize stdlib preparation.
-    // Keep the image path and its canonical retry together.
-    let mut loaded = if matches!(session, Session::Single) && STDLIB_IMAGE_BYTES.is_empty() {
-        solve::load_files_once(inputs, &library)
+    let mut loaded = if matches!(session, Session::Single) {
+        solve::load_files_once(inputs.clone(), &library)
     } else {
-        solve::load_files_with_regions(inputs, &library)
+        solve::load_files_with_regions(inputs.clone(), &library)
     };
     if use_callable_only && (loaded.solver.needs_shipped_asts() || !loaded.from_stdlib_image) {
+        // Release the image before preparing the full library. Retrying
+        // through the image loader would decode and solve the input twice.
+        drop(loaded);
         vm = vm::Vm::new();
         library = vm.install_library(|api| {
             library::std(api);
         });
-        loaded = solve::load_files_with_regions(
-            files
-                .iter()
-                .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref())),
-            &library,
-        );
+        loaded = solve::load_files_once(inputs, &library);
     }
     if !loaded.errors.is_empty() {
         solve_span.set_error_kind("solve");

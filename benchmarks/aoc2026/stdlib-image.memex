@@ -44,13 +44,10 @@ were introduced.
      before reusing it.
    - Never serializes function pointers (`validate`, `src`); reattaches them
      safely from the live `Library<()>`.
-   - Soundness guard: if user code reaches any non-native shipped stdlib item
-     (eager or lazy, including `<builtin>`), declares an `impl`, `const`,
-     `pact` with laws, or `fn` with `ensures`, or invokes `std::meta`
-     reflection (`sig!`, `fns!`, `graph!`, `fields!`, `variants!`), sets
-     `needs_shipped_asts = true` and transparently falls back to canonical
-     `Prepared::new` (reinstalling full metadata library if `callable_only`
-     was active).
+   - The solver sets `needs_shipped_asts` for non-native library bodies,
+     implementations with shipped laws, non-scalar constant expressions,
+     user-defined laws, `ensures` and reflection. The CLI then reinstalls
+     full metadata and uses `Prepared::new`.
 
 3. *Callable-only VM native install fast path* (`crates/api/src/library.rs`,
    `crates/vm/src/api.rs`, `crates/vm/src/vm.rs`, `crates/library/src/lib.rs`,
@@ -62,10 +59,30 @@ were introduced.
      compile-time literal validators via `NATIVE_VALIDATORS` — skipping the
      7-registry `NATIVE_INFO` sweep, `std::any::type_name_of_val`, doc/param
      string allocation, and `LinaType` signature reflection.
-   - `crates/cli/build.rs` generates `$OUT_DIR/stdlib_image.bin` for
-     `--no-default-features` (`features_mask == 0`) using the real
-     `library::std` + `solve::Prepared::new`; feature-enabled builds emit an
-     empty slice and fall back cleanly to canonical `Prepared::new`.
+   - `crates/cli/build.rs` generates `$OUT_DIR/stdlib_image.bin` for the
+     full CLI and for `--no-default-features`. Cargo enables the selected
+     library features on both dependencies. The build prepares the actual
+     library and resolves helpers required even by an empty program.
+
+== Full CLI image
+
+The shared `LINAEAV1` envelope stores the library fingerprint and image
+layout in the two code-hash words. Layout 1 preserves expression rewrites,
+frame schemas by node and declaration, union narrowing, fresh loop elements
+and guarded calls. The encoder rejects unsupported rewrite forms. Decoding
+reserves the IDs of nested expressions and identifiers before user parsing.
+
+The image records which shipped pacts have laws. A user implementation of
+one of those pacts still takes the source path so that its laws run.
+An unrelated implementation and a scalar literal constant can use the
+image. Single CLI runs discard an unsuitable image before preparing sources.
+
+To check the path, run a small program with `LINA_SOLVE_TIMING=1`. Look for
+one `PREPARE_IMAGE decode` line. A later `PREPARE_NEW shadows` means the
+compiler needed source. Use `LINA_STDLIB_IMAGE=0` for a comparison run.
+The CLI test `stdlib_image` checks both execution and path selection.
+The library test `stdlib_image_parity` compares the decoded declarations
+and verifies that incompatible inputs are rejected.
 
 == Reusable embedded artifact boundary
 
@@ -168,9 +185,6 @@ First-ever execution samples (`loadavg` 17.73 → 17.43):
    would trim this further.
 2. `std_res_overlay` (~0.5 ms) clones `base_decs` / `base_adts` into `Vec`s;
    an `Arc`-backed `OverlayIdVec` would eliminate those clones.
-3. Feature-enabled CLI builds (`--features sqlite`, `dataframe`, etc.) emit an
-   empty image and fall back cleanly to canonical `Prepared::new` until build-dep
-   feature forwarding is wired.
-4. Programs referencing non-native shipped stdlib bodies (`<builtin>`, lazy
-   `.lina` bodies, `const` calls, `impl`/`law`/`ensures`, `std::meta`) fall
-   back to canonical `Prepared::new` rather than hydrating serialized stdlib ASTs.
+3. Programs that need shipped function bodies or law expansion still pay for
+   source preparation. The image stores solver facts and the small expression
+   trees used by current library rewrites. It omits complete function bodies.
