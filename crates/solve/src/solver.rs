@@ -1206,21 +1206,38 @@ impl Solver {
         path: &[GuardSeg],
     ) -> Vec<(DecId, Vec<GuardSeg>)> {
         let mut out: Vec<(DecId, Vec<GuardSeg>)> = Vec::new();
-        let mut stack: Vec<(DecId, Vec<GuardSeg>)> = vec![(dec, path.to_vec())];
-        let mut visited: Vec<(DecId, Vec<GuardSeg>)> = Vec::new();
-        while let Some((cur_dec, cur_path)) = stack.pop() {
-            let key = (cur_dec, cur_path.clone());
-            if visited.contains(&key) {
+        let mut stack = vec![(dec, path.to_vec(), 0)];
+        let mut ancestors = Vec::new();
+        let mut closed = Vec::new();
+        while let Some((cur_dec, cur_path, depth)) = stack.pop() {
+            // A rebind like cursor = cursor.next! adds a field on every trip
+            // around the cycle. Comparing full paths alone never terminates.
+            // Follow a declaration once per branch, so a join can still reach
+            // the same declaration through two different fields.
+            ancestors.truncate(depth);
+            if ancestors.contains(&cur_dec) {
+                // An alias saved before the rebind can still name this target.
+                // Record it without marking it expanded on other branches.
+                closed.push((cur_dec, cur_path));
                 continue;
             }
-            visited.push(key.clone());
-            out.push(key);
+            let key = (cur_dec, cur_path);
+            if out.contains(&key) {
+                continue;
+            }
+            ancestors.push(cur_dec);
             if let Some(targets) = self.alias_roots.get(&cur_dec) {
                 for (next_dec, next_prefix) in targets {
                     let mut combined = next_prefix.clone();
-                    combined.extend(cur_path.iter().cloned());
-                    stack.push((*next_dec, combined));
+                    combined.extend_from_slice(&key.1);
+                    stack.push((*next_dec, combined, depth + 1));
                 }
+            }
+            out.push(key);
+        }
+        for key in closed {
+            if !out.contains(&key) {
+                out.push(key);
             }
         }
         out
@@ -9428,6 +9445,45 @@ fn bind_shape(shape: &Ty, ty: &Ty, map: &mut FxHashMap<ParamId, Ty>) {
             bind_shape(av, bv, map);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod alias_target_tests {
+    use super::*;
+
+    #[test]
+    fn field_cycles_terminate_without_losing_sibling_paths() {
+        let mut solver = Solver::new();
+        let cursor = DecId::from(0u32);
+        let other = DecId::from(1u32);
+        let root = DecId::from(2u32);
+        let field = |s: &str| GuardSeg::Field(s.into());
+        solver.alias_roots.insert(
+            cursor,
+            vec![
+                (cursor, vec![field("next")]),
+                (other, vec![field("child")]),
+                (root, vec![field("left")]),
+                (root, vec![field("right")]),
+            ],
+        );
+        solver.alias_roots.insert(
+            other,
+            vec![(cursor, vec![field("parent")]), (root, vec![field("head")])],
+        );
+
+        let targets = solver.resolve_alias_targets(cursor, &[GuardSeg::Index]);
+        assert_eq!(targets.len(), 7);
+        assert!(targets.contains(&(cursor, vec![GuardSeg::Index])));
+        assert!(targets.contains(&(cursor, vec![field("next"), GuardSeg::Index])));
+        let back_edge = vec![field("parent"), field("child"), GuardSeg::Index];
+        assert!(targets.contains(&(cursor, back_edge)));
+        assert!(targets.contains(&(other, vec![field("child"), GuardSeg::Index])));
+        for side in ["left", "right"] {
+            assert!(targets.contains(&(root, vec![field(side), GuardSeg::Index])));
+        }
+        assert!(targets.contains(&(root, vec![field("head"), field("child"), GuardSeg::Index])));
     }
 }
 

@@ -413,6 +413,35 @@ test_ty!(
      for x in w.arr { w.n = 1; }",
 );
 // Alias-aware loop mutation diagnostics (positive + negative controls)
+test_ty!(
+    alias_read_after_advancing_recursive_cursor,
+    "struct Node { val: int, next: Node? }
+     fn last(head: Node) -> int {
+         let cur = head;
+         while cur.next != null { cur = cur.next!; }
+         let v = cur.val;
+         v
+     }",
+);
+test_fail!(
+    alias_write_after_advancing_recursive_cursor,
+    "struct Node { items: [int], next: Node? }
+     fn update(head: Node) {
+         let cur = head;
+         cur = cur.next!;
+         for x in head.next!.items { cur.items[0] = x; }
+     }",
+);
+test_fail!(
+    alias_write_through_cursor_with_saved_root,
+    "struct Node { items: [int], next: Node? }
+     fn update() {
+         let cur = Node { items = [1], next = Node { items = [2], next = null } };
+         let saved = cur;
+         cur = cur.next!;
+         for x in saved.next!.items { cur.items[0] = x; }
+     }",
+);
 test_fail!(
     alias_write_to_iterated_array,
     "let xs = [1, 2];
