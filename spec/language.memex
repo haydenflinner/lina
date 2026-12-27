@@ -1196,6 +1196,38 @@ back. The design is `docs/proposals/union-types.md`, stage 1.
   as a member.
 ]
 
+#r("lina.variant.construct", title: "A constructor in a variant slot is the variant record", level: "must", refines: "model.language", parts: "lina.enum.variant-type", depends: ("lina.enum.variant-type", "lina.record.context"))[
+  A slot that names variant records only is an `E::V`, an `E::V?` or a union of
+  variants. In such a slot a constructor of a named variant MUST have that
+  variant's type in each of its three forms: `E::V { … }`, `E::V(…)` and the
+  unit `E::V`. The slot MUST reach the constructor through a `let` annotation, a
+  call argument, a list entry, a function or closure body, a `return`, the value
+  of a block, both branches of an `if` and every arm of a `match`. A `T!` return
+  slot MUST count as its `T`. A constructor of another variant MUST be a type
+  error. A slot of the enum MUST keep the rule of
+  #refr("lina.enum.variant-type"): two arms with two variants both have the
+  type `E`.
+]
+
+#r("lina.variant.match", title: "A variant record matches its own pattern", level: "must", refines: "model.language", parts: "lina.enum.variant-type", depends: ("lina.enum.variant-type", "lina.union.exhaustive"))[
+  A match on a value of type `E::V` MUST be whole with one arm for that
+  variant, in the type form `E::V => …` and in the payload forms
+  `E::V { a, b } => …` and `E::V(x) => …`. A match on a struct MUST be whole
+  with the struct's own pattern, as before.
+]
+
+#r("lina.variant.join", title: "Match arms with two variant records meet at the enum", level: "must", refines: "model.language", parts: "lina.enum.variant-type", depends: "lina.enum.variant-type")[
+  When two arms of a `match` have the types of two variants of one enum, the type of
+  the match MUST be the enum, as it is for the two branches of an `if`.
+]
+
+#r("lina.variant.method", title: "A variant record calls the methods of its enum", level: "must", refines: "model.language", parts: "lina.enum.variant-type", depends: ("lina.enum.variant-type", "lina.inout.self"))[
+  `x.m(…)` on `x: E::V` MUST call the method `m` of `E` when the variant has no
+  field of that name. A method that takes `inout self` MUST NOT be reachable
+  from a variant record, since it can write another variant to the place. The
+  error MUST be the missing-member error.
+]
+
 #r("lina.union.narrow.loop-exit", title: "A loop exit narrows the rest of the body", level: "must", refines: "model.language", parts: "lina.union", depends: "lina.union.narrow.exit")[
   `continue` and `break` MUST count as exits for `lina.union.narrow.exit`:
   after `if x == null { continue; }` the rest of the loop body sees `x` as
@@ -1557,6 +1589,16 @@ back. The design is `docs/proposals/union-types.md`, stage 1.
   public items, or all public items, directly into scope.
 ]
 
+#r("lina.use.local", title: "A kit never sees its includer's `use`", level: "must", refines: "model.language", depends: "lina.use.forms")[
+  A top-level `use` MUST bind its names in the module that writes it (its file,
+  or its `//# page:` region of a spliced source) and in each module that includes
+  that module, and in no module loaded before it. A page's `use std::bytes;`
+  MUST NOT make `bytes` a module inside a kit the page includes: the kit's
+  `Artifact { bytes }` binds a value, and the kit's `bytes::` is undefined unless
+  the kit writes its own `use`. A bare name in a pattern that names a module
+  MUST bind a value, not test a type.
+]
+
 #r("lina.use.shadow", title: "Own declarations outrank imports", level: "must", refines: "model.language", depends: "lina.use.forms")[
   A name a file declares itself MUST win over the same name brought in by `use`,
   in any order and at any point in the file.
@@ -1683,6 +1725,17 @@ back. The design is `docs/proposals/union-types.md`, stage 1.
   The commands MUST NOT write a source file.
 ]
 
+#r("lina.meta.machines", title: "Metadata lists machines and their members", level: "must", refines: "model.language", depends: ("lina.meta.tables", "lina.machine.explore"))[
+  `lina meta tables` MUST give each machine a row in `machines` with its
+  ID, effective search bounds and flags for which bounds the source declared.
+  Each row in `machine_members` MUST name the machine ID, the member ID
+  and its kind (`init`, `step`, `invariant` or `eventually`). Calls in
+  a member MUST use the member ID as caller. A machine row MUST distinguish
+  solved members from a reading of the syntax alone with `solved`.
+  An attribute row MUST identify the kind of definition in `def_kind`
+  even when a machine and a function share a name.
+]
+
 #r("lina.meta.iface", title: "A module has a printed interface", level: "must", depends: "lina.meta.tables")[
   `lina iface PATH --json` MUST print one JSON object with the schema `lina.iface.v1`.
   It MUST have one entry for each module of the file or the folder, with the content hash
@@ -1740,6 +1793,20 @@ back. The design is `docs/proposals/union-types.md`, stage 1.
   it. A name that no function of the script has MUST be an error with status 2.
 ]
 
+#r("lina.test.sealed", title: "A sealed test limits host access and reports its own results", level: "must", refines: "model.language", depends: "lina.machine.explore")[
+  `lina test FILE --sealed` MUST allow file reads and refuse process
+  launches, process exit, file writes and host clock calls, including
+  calls in imports. A refusal MUST fail the run even if the program catches
+  the error. A child VM MUST NOT gain the `Process` permission.
+
+  With `--report PATH` the runner MUST refuse an existing path. It MUST
+  build the JSON report from the run's checks, machine searches and
+  refusals. Text the program prints MUST NOT count as a search result.
+  The report MUST distinguish completion from success. A completed
+  search that finds a counterexample MUST report failure. A run that
+  stops before the searches finish MUST report `completed: false`.
+]
+
 #r("capillary.codegen-key.bytecode", title: "Bytecode cache indexes codegen keys", level: "must", depends: "lina.capillary.alpha-id")[
   The bytecode body cache MUST index entries by `QueryDb::codegen_key(name, Tier::Bytecode)`
   when a caller supplies body keys. Evicting an entry MUST remove any index reference to it.
@@ -1794,6 +1861,19 @@ back. The design is `docs/proposals/union-types.md`, stage 1.
   force. A call the inference can't grade MUST surface as `unaudited` rather than pass
   as pure. The result MUST be queryable per function and per top-level statement, so a
   host can ask what a page touches before its code runs.
+]
+
+#r("lina.fx.fn-value", title: "A fn value brings its effects where it is made", level: "must", refines: "model.language", depends: "lina.fx.infer")[
+  The effects of a closure body MUST land on the scope that writes the
+  closure. A fn or a native named as a value, as in `xs.map(shout)`, MUST
+  bring its effects to the scope that names it. A call through a fn value
+  that came in through the call, such as a param, a local, a field or
+  element of one, or the result of a call, MUST then add no effect of its
+  own, so `fn apply(f: (int) -> int, x: int) -> int needs {} { f(x) }` is
+  accepted. A fn body that reads a top-level `let` whose type can hold a
+  fn MUST count the read as `unaudited` with every effect, as it MUST
+  count a call through such a `let`. A native that returns a fn value MUST
+  declare the effects of that fn on itself.
 ]
 
 #r("lina.fx.pact-call", title: "A pact call inherits every reachable impl's effects", level: "must", refines: "model.language", depends: "lina.fx.infer")[
@@ -1892,6 +1972,19 @@ back. The design is `docs/proposals/union-types.md`, stage 1.
   The program MUST give the same values with and without this pass, in the
   interpreter and in the JIT. A handler whose type is only a pact bound
   keeps its pact dispatch. `LINA_WITH_MONO=0` turns the pass off.
+]
+
+#r("lina.bc.layout", title: "Generated bodies install only on their own program", level: "must", depends: "lina.fx.mono")[
+  Bodies that bcgen generates bake in the registers, chunk offsets,
+  string ids and proved checks of one program. bcgen output MUST carry a
+  fingerprint of that program's layout, which sees those addresses. The
+  VM MUST refuse bodies whose fingerprint or body count is not the loaded
+  program's. It MUST then install nothing, also when the two body tables
+  are the same size. So the VM MUST refuse bodies built with
+  #refr("lina.fx.mono") on for a program compiled with it off, and the
+  other way around. A pliron module MUST carry the same fingerprint as a
+  symbol beside its native-table signature, and its installer MUST check
+  the signature first and then the fingerprint, with the same refusals.
 ]
 
 #r("lina.fx.grant-pact", title: "A grant may hand a pact to a kit", tier: 2, level: "must", depends: ("lina.use.page.grant-narrow", "lina.fx.pact-effect"))[
