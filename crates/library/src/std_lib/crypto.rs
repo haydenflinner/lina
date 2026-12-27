@@ -64,6 +64,21 @@ pub(crate) fn sha256_bytes_hex(bytes: &[u8]) -> String {
     to_hex(&digest)
 }
 
+pub(crate) fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(to_hex(&hasher.finalize()))
+}
+
 /// SHA-256 digest of the UTF-8 bytes of `text`, returned as 64 lowercase hex characters.
 #[native]
 fn sha256<'gc>(text: &str) -> String {

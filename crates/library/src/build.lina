@@ -9,6 +9,7 @@ module std::build;
 // Kept byte-identical (after the `module std::build;` header) to
 // `crates/library/src/build.lina` in the Lina stdlib worktree.
 
+use std::Path;
 use std::bytes::Bytes;
 use std::crypto;
 use std::fs;
@@ -184,6 +185,36 @@ pub struct StepOutcome {
     output_hashes: {str},
 }
 
+/// Per-execution file-read and SHA-256 hashing counters for auditability.
+/// Tracks exact disk reads vs safe in-run memo reuses and subprocess invalidations.
+pub struct HashMetrics {
+    source_inventory_hashes: int,
+    input_hashes: int,
+    output_hashes: int,
+    tool_fingerprint_hashes: int,
+    blob_hashes: int,
+    report_hashes: int,
+    staged_hashes: int,
+    memo_hits: int,
+    memo_invalidations: int,
+    total_file_reads: int,
+}
+
+pub fn zero_hash_metrics() -> HashMetrics {
+    HashMetrics {
+        source_inventory_hashes = 0,
+        input_hashes = 0,
+        output_hashes = 0,
+        tool_fingerprint_hashes = 0,
+        blob_hashes = 0,
+        report_hashes = 0,
+        staged_hashes = 0,
+        memo_hits = 0,
+        memo_invalidations = 0,
+        total_file_reads = 0,
+    }
+}
+
 pub struct BuildReport {
     ok: bool,
     error: str?,
@@ -194,6 +225,7 @@ pub struct BuildReport {
     outcomes: [StepOutcome],
     output_hashes: {str},
     total_ms: int,
+    hash_metrics: HashMetrics,
 }
 
 /// Pure in-memory command execution result for sealed / model testing.
@@ -447,8 +479,8 @@ pub fn snapshot_sources(g: Graph, root_dir: str) -> Graph! {
         match a.kind {
             ArtifactKind::Source => {
                 let full = join_host_path(root_dir, a.path);
-                let data = fs::read_bytes(full)?;
-                let cref = content_ref_of_bytes(data);
+                let hex = Path::new(full).sha256()?;
+                let cref = "sha256:" + hex;
                 let sz = fs::size(full)?;
                 refs.push(SourceRef {
                     artifact_id = a.id,
@@ -1493,16 +1525,30 @@ pub fn rebuild_requirements(g: Graph) -> RebuildRequirements! {
 /// Verify that source files on disk under `root_dir` exist and match every
 /// `bootstrap_sources` content ref.
 pub fn verify_source_inventory(g: Graph, root_dir: str) -> ()! {
+    let unused_memo: {str} = dict::new();
+    let unused_counts: {int} = dict::new();
+    verify_source_inventory_memo(g, root_dir, unused_memo, unused_counts)
+}
+
+fn verify_source_inventory_memo(
+    g: Graph,
+    root_dir: str,
+    known_hashes: {str},
+    counts: {int},
+) -> ()! {
     for sr in g.bootstrap_sources {
         let full = join_host_path(root_dir, sr.path);
         if !fs::is_file(full) {
             raise f"std::build: missing required source `{sr.path}` (expected {sr.content_ref})";
         }
-        let data = fs::read_bytes(full)?;
-        let got = content_ref_of_bytes(data);
+        let hex = Path::new(full).sha256()?;
+        bump_count(counts, "source_inventory_hashes");
+        bump_count(counts, "total_file_reads");
+        let got = "sha256:" + hex;
         if got != sr.content_ref {
             raise f"std::build: source `{sr.path}` content_ref mismatch (expected {sr.content_ref}, got {got})";
         }
+        known_hashes[full] = hex;
     }
 }
 
@@ -1557,6 +1603,7 @@ pub fn execute_memory(
                     outcomes,
                     output_hashes = collect_mem_output_hashes(g, files),
                     total_ms = 0,
+                    hash_metrics = zero_hash_metrics(),
                 };
             }
             in_hashes[aid] = crypto::sha256(files[ap]!);
@@ -1673,6 +1720,7 @@ pub fn execute_memory(
                                 outcomes,
                                 output_hashes = collect_mem_output_hashes(g, files),
                                 total_ms = 0,
+                                hash_metrics = zero_hash_metrics(),
                             };
                         }
                         for wp in res.written_files.keys().sorted() {
@@ -1692,6 +1740,7 @@ pub fn execute_memory(
                                     outcomes,
                                     output_hashes = collect_mem_output_hashes(g, files),
                                     total_ms = 0,
+                                    hash_metrics = zero_hash_metrics(),
                                 };
                             }
                             let content = files[op]!;
@@ -1743,6 +1792,7 @@ pub fn execute_memory(
                                 outcomes,
                                 output_hashes = collect_mem_output_hashes(g, files),
                                 total_ms = 0,
+                                hash_metrics = zero_hash_metrics(),
                             };
                         }
                         let out_h: {str} = dict::new();
@@ -1791,6 +1841,7 @@ pub fn execute_memory(
         outcomes,
         output_hashes = collect_mem_output_hashes(g, files),
         total_ms = 0,
+        hash_metrics = zero_hash_metrics(),
     }
 }
 
@@ -1875,28 +1926,91 @@ fn ensure_parent_dir(path: str) -> ()! {
     }
 }
 
+fn bump_count(counts: {int}, key: str) {
+    counts[key] = (counts.get(key) ?? 0) + 1;
+}
+
+fn metrics_snapshot(counts: {int}) -> HashMetrics {
+    HashMetrics {
+        source_inventory_hashes = counts.get("source_inventory_hashes") ?? 0,
+        input_hashes = counts.get("input_hashes") ?? 0,
+        output_hashes = counts.get("output_hashes") ?? 0,
+        tool_fingerprint_hashes = counts.get("tool_fingerprint_hashes") ?? 0,
+        blob_hashes = counts.get("blob_hashes") ?? 0,
+        report_hashes = counts.get("report_hashes") ?? 0,
+        staged_hashes = counts.get("staged_hashes") ?? 0,
+        memo_hits = counts.get("memo_hits") ?? 0,
+        memo_invalidations = counts.get("memo_invalidations") ?? 0,
+        total_file_reads = counts.get("total_file_reads") ?? 0,
+    }
+}
+
 fn hash_host_file(path: str) -> str? {
     if !fs::is_file(path) {
         return null;
     }
-    let hashed = hash_host_file_fallible(path) absolve |_| "";
-    if hashed == "" { null } else { hashed }
+    hash_host_file_opt(path)
 }
 
-fn hash_host_file_fallible(path: str) -> str! {
+fn hash_host_file_fallible_opt(path: str) -> str?! {
+    let h = Path::new(path).sha256()?;
+    h
+}
+
+fn hash_host_file_opt(path: str) -> str? {
+    hash_host_file_fallible_opt(path) absolve |_| null
+}
+
+fn read_host_bytes_fallible_opt(path: str) -> Bytes?! {
     let raw = fs::read_bytes(path)?;
-    crypto::sha256_bytes(raw)
+    raw
 }
 
-fn host_blob_valid(blobs_dir: str, expected_hex: str) -> bool {
-    let bp = join_host_path(blobs_dir, expected_hex);
-    match hash_host_file(bp) {
-        null => false,
-        got? => got == expected_hex,
+fn read_host_bytes_opt(path: str) -> Bytes? {
+    if !fs::is_file(path) {
+        return null;
+    }
+    read_host_bytes_fallible_opt(path) absolve |_| null
+}
+
+fn host_file_sha256_memo(
+    full: str,
+    known_hashes: {str},
+    counts: {int},
+    category: str,
+) -> str! {
+    if full in known_hashes {
+        bump_count(counts, "memo_hits");
+        return known_hashes[full]!;
+    }
+    let h = Path::new(full).sha256()?;
+    bump_count(counts, category);
+    bump_count(counts, "total_file_reads");
+    known_hashes[full] = h;
+    h
+}
+
+fn trace_may_hit(policy: RebuildPolicy, step_id: str, action_key: str, store: TraceStore) -> bool {
+    match policy {
+        RebuildPolicy::AlwaysRebuild => false,
+        RebuildPolicy::VerifyingTraces => {
+            if !(step_id in store.latest) {
+                return false;
+            }
+            store.latest[step_id]!.action_key == action_key
+        },
+        RebuildPolicy::ConstructiveTraces => {
+            f"{step_id}|{action_key}" in store.by_key
+        },
     }
 }
 
-fn host_tool_digest(s: Step, bindings: {ToolBinding}) -> str! {
+fn host_tool_digest_memo(
+    s: Step,
+    bindings: {ToolBinding},
+    fp_hashes: {str},
+    counts: {int},
+) -> str! {
     let tname: str? = match s.kind {
         StepKind::Run { tool, args = _ } => tool,
         StepKind::Check { tool, args = _, capture_stdout_id = _ } => tool,
@@ -1908,8 +2022,17 @@ fn host_tool_digest(s: Step, bindings: {ToolBinding}) -> str! {
             let b = bindings[tn]!;
             let fps: [str] = [];
             for fpath in b.fingerprint_files.sorted() {
-                let bytes = fs::read_bytes(fpath)?;
-                fps.push(f"{fpath}={crypto::sha256_bytes(bytes)}");
+                let h = if fpath in fp_hashes {
+                    bump_count(counts, "memo_hits");
+                    fp_hashes[fpath]!
+                } else {
+                    let digest = Path::new(fpath).sha256()?;
+                    bump_count(counts, "tool_fingerprint_hashes");
+                    bump_count(counts, "total_file_reads");
+                    fp_hashes[fpath] = digest;
+                    digest
+                };
+                fps.push(f"{fpath}={h}");
             }
             let parts = [b.name, b.exe, b.prefix_args.join("\u001f"), fps.join("\u001f")];
             crypto::sha256(parts.join("\u001e"))
@@ -2002,8 +2125,16 @@ pub fn execute_host(
     let plan = schedule(g, targets, sched_policy)?;
     let eff_opts = resolve_options(g, option_overrides)?;
     require_trusted_bindings(g, plan.order, bindings)?;
+
+    // Strictly in-run content-digest memos (never persisted, never mtime-based).
+    // Cleared unconditionally whenever an external subprocess runs, because tools
+    // are unsandboxed and may mutate any workspace or tool file on disk.
+    let known_hashes: {str} = dict::new();
+    let fp_hashes: {str} = dict::new();
+    let counts: {int} = dict::new();
+
     if verify_sources {
-        verify_source_inventory(g, workspace_dir)?;
+        verify_source_inventory_memo(g, workspace_dir, known_hashes, counts)?;
     }
 
     if !fs::is_dir(cache_dir) {
@@ -2043,12 +2174,12 @@ pub fn execute_host(
                     restored,
                     cached,
                     outcomes,
-                    output_hashes = collect_host_output_hashes(g, workspace_dir),
+                    output_hashes = collect_host_output_hashes_memo(g, workspace_dir, known_hashes, counts),
                     total_ms = time::now_ms() - t0,
+                    hash_metrics = metrics_snapshot(counts),
                 };
             }
-            let bytes = fs::read_bytes(full)?;
-            in_hashes[aid] = crypto::sha256_bytes(bytes);
+            in_hashes[aid] = host_file_sha256_memo(full, known_hashes, counts, "input_hashes")?;
         }
 
         let step_opts: {str} = dict::new();
@@ -2056,19 +2187,43 @@ pub fn execute_host(
             step_opts[oname] = eff_opts[oname]!;
         }
 
-        let tdig = host_tool_digest(s, bindings)?;
+        let tdig = host_tool_digest_memo(s, bindings, fp_hashes, counts)?;
         let akey = compute_action_key(g, s, in_hashes, step_opts, tdig)?;
 
         let cur_out: {str} = dict::new();
-        for oid in s.outputs {
-            let full = join_host_path(workspace_dir, art_by_id[oid]!.path);
-            if fs::is_file(full) {
-                let bytes = fs::read_bytes(full)?;
-                cur_out[oid] = crypto::sha256_bytes(bytes);
+        if trace_may_hit(rebuild_policy, sid, akey, store) {
+            for oid in s.outputs {
+                let full = join_host_path(workspace_dir, art_by_id[oid]!.path);
+                if fs::is_file(full) {
+                    cur_out[oid] = host_file_sha256_memo(full, known_hashes, counts, "output_hashes")?;
+                }
             }
         }
 
-        let has_blob = |h: str| -> bool { host_blob_valid(blobs_dir, h) };
+        // Single-read verified cache blob buffer scoped strictly to this step:
+        // eliminates the duplicate blob read and TOCTOU window between `has_blob`
+        // verification and `RestoreFromCache` write.
+        let verified_blobs: {Bytes} = dict::new();
+        let has_blob = |h: str| -> bool {
+            if h in verified_blobs {
+                bump_count(counts, "memo_hits");
+                return true;
+            }
+            let bp = join_host_path(blobs_dir, h);
+            match read_host_bytes_opt(bp) {
+                null => false,
+                raw? => {
+                    bump_count(counts, "blob_hashes");
+                    bump_count(counts, "total_file_reads");
+                    if crypto::sha256_bytes(raw) == h {
+                        verified_blobs[h] = raw;
+                        true
+                    } else {
+                        false
+                    }
+                },
+            }
+        };
 
         let dec = decide_rebuild(rebuild_policy, sid, s.outputs, akey, cur_out, store, has_blob);
         match dec {
@@ -2090,12 +2245,15 @@ pub fn execute_host(
                 let nonce = f"{t0}-{sid}-restore";
                 for oid in s.outputs {
                     let h = tr.output_hashes[oid]!;
-                    let bp = join_host_path(blobs_dir, h);
-                    let raw = fs::read_bytes(bp)?;
                     let full = join_host_path(workspace_dir, art_by_id[oid]!.path);
-                    atomic_write_bytes(full, raw, f"{nonce}-{oid}")?;
+                    if (cur_out.get(oid) ?? "") != h {
+                        let raw = verified_blobs[h]!;
+                        atomic_write_bytes(full, raw, f"{nonce}-{oid}")?;
+                    }
+                    known_hashes[full] = h;
                     out_h[oid] = h;
                 }
+                fp_hashes = dict::new();
                 let _ = record_trace(store, tr);
                 restored.push(sid);
                 outcomes.push(StepOutcome {
@@ -2115,9 +2273,14 @@ pub fn execute_host(
                         let src_full = join_host_path(workspace_dir, art_by_id[source_artifact_id]!.path);
                         let dst_full = join_host_path(workspace_dir, dest_path);
                         let raw = fs::read_bytes(src_full)?;
+                        bump_count(counts, "staged_hashes");
+                        bump_count(counts, "total_file_reads");
                         let h = crypto::sha256_bytes(raw);
                         atomic_write_bytes(join_host_path(blobs_dir, h), raw, f"{nonce}-blob")?;
                         atomic_write_bytes(dst_full, raw, f"{nonce}-inst")?;
+                        known_hashes[src_full] = h;
+                        known_hashes[dst_full] = h;
+                        fp_hashes = dict::new();
                         let out_h: {str} = dict::new();
                         out_h[s.outputs[0]] = h;
                         let _ = record_trace(store, TraceEntry {
@@ -2162,6 +2325,12 @@ pub fn execute_host(
                             opts = opts.env(extra_env);
                         }
                         let out = process::output(b.exe, argv, null, opts)?;
+                        // External subprocess ran without OS sandboxing: invalidate all
+                        // in-run memos unconditionally so any side-effect mutation to
+                        // sources, earlier outputs, or tool files is detected on disk.
+                        known_hashes = dict::new();
+                        fp_hashes = dict::new();
+                        bump_count(counts, "memo_invalidations");
                         if out.code != 0 {
                             let _ = fs::remove_dir(stage_dir) absolve |_why| {};
                             let _ = save_trace_store(trace_path, store, f"{nonce}-fail");
@@ -2182,8 +2351,9 @@ pub fn execute_host(
                                 restored,
                                 cached,
                                 outcomes,
-                                output_hashes = collect_host_output_hashes(g, workspace_dir),
+                                output_hashes = collect_host_output_hashes_memo(g, workspace_dir, known_hashes, counts),
                                 total_ms = time::now_ms() - t0,
+                                hash_metrics = metrics_snapshot(counts),
                             };
                         }
                         // Verify EVERY declared output exists in staging before committing ANY of them.
@@ -2202,11 +2372,14 @@ pub fn execute_host(
                                     restored,
                                     cached,
                                     outcomes,
-                                    output_hashes = collect_host_output_hashes(g, workspace_dir),
+                                    output_hashes = collect_host_output_hashes_memo(g, workspace_dir, known_hashes, counts),
                                     total_ms = time::now_ms() - t0,
+                                    hash_metrics = metrics_snapshot(counts),
                                 };
                             }
                             let raw = fs::read_bytes(sp)?;
+                            bump_count(counts, "staged_hashes");
+                            bump_count(counts, "total_file_reads");
                             let h = crypto::sha256_bytes(raw);
                             staged_bytes[oid] = raw;
                             out_h[oid] = h;
@@ -2218,6 +2391,7 @@ pub fn execute_host(
                             atomic_write_bytes(join_host_path(blobs_dir, h), raw, f"{nonce}-{oid}-blob")?;
                             let dst_full = join_host_path(workspace_dir, art_by_id[oid]!.path);
                             atomic_commit_staged_file(staged_map[oid]!, dst_full, raw, f"{nonce}-{oid}-out")?;
+                            known_hashes[dst_full] = h;
                         }
                         let _ = fs::remove_dir(stage_dir) absolve |_why| {};
                         let _ = record_trace(store, TraceEntry {
@@ -2248,6 +2422,11 @@ pub fn execute_host(
                             opts = opts.env(extra_env);
                         }
                         let out = process::output(b.exe, argv, null, opts)?;
+                        // External subprocess ran without OS sandboxing: invalidate all
+                        // in-run memos unconditionally.
+                        known_hashes = dict::new();
+                        fp_hashes = dict::new();
+                        bump_count(counts, "memo_invalidations");
                         if out.code != 0 {
                             let _ = save_trace_store(trace_path, store, f"{nonce}-chkfail");
                             outcomes.push(StepOutcome {
@@ -2268,20 +2447,21 @@ pub fn execute_host(
                                 restored,
                                 cached,
                                 outcomes,
-                                output_hashes = collect_host_output_hashes(g, workspace_dir),
+                                output_hashes = collect_host_output_hashes_memo(g, workspace_dir, known_hashes, counts),
                                 total_ms = time::now_ms() - t0,
+                                hash_metrics = metrics_snapshot(counts),
                             };
                         }
+                        let stdout_h = crypto::sha256(out.stdout);
                         let out_h: {str} = dict::new();
                         match capture_stdout_id {
                             null => {},
                             cid? => {
                                 let full = join_host_path(workspace_dir, art_by_id[cid]!.path);
+                                atomic_write_text(join_host_path(blobs_dir, stdout_h), out.stdout, f"{nonce}-stdout-blob")?;
                                 atomic_write_text(full, out.stdout, f"{nonce}-stdout")?;
-                                let raw = fs::read_bytes(full)?;
-                                let h = crypto::sha256_bytes(raw);
-                                atomic_write_bytes(join_host_path(blobs_dir, h), raw, f"{nonce}-stdout-blob")?;
-                                out_h[cid] = h;
+                                known_hashes[full] = stdout_h;
+                                out_h[cid] = stdout_h;
                             },
                         }
                         let _ = record_trace(store, TraceEntry {
@@ -2291,7 +2471,7 @@ pub fn execute_host(
                             option_values = step_opts,
                             tool_digest = tdig,
                             output_hashes = out_h,
-                            stdout_digest = crypto::sha256(out.stdout),
+                            stdout_digest = stdout_h,
                         });
                         executed.push(sid);
                         outcomes.push(StepOutcome {
@@ -2318,25 +2498,51 @@ pub fn execute_host(
         restored,
         cached,
         outcomes,
-        output_hashes = collect_host_output_hashes(g, workspace_dir),
+        output_hashes = collect_host_output_hashes_memo(g, workspace_dir, known_hashes, counts),
         total_ms = time::now_ms() - t0,
+        hash_metrics = metrics_snapshot(counts),
     }
 }
 
-fn collect_host_output_hashes(g: Graph, workspace_dir: str) -> {str} {
+fn collect_host_output_hashes_memo(
+    g: Graph,
+    workspace_dir: str,
+    known_hashes: {str},
+    counts: {int},
+) -> {str} {
     let out: {str} = dict::new();
     for a in g.artifacts {
         match a.kind {
             ArtifactKind::Installed => {
-                match hash_host_file(join_host_path(workspace_dir, a.path)) {
-                    null => {},
-                    h? => { out[a.path] = h; },
+                let full = join_host_path(workspace_dir, a.path);
+                if full in known_hashes {
+                    bump_count(counts, "memo_hits");
+                    out[a.path] = known_hashes[full]!;
+                } else {
+                    match hash_host_file(full) {
+                        null => {},
+                        h? => {
+                            bump_count(counts, "report_hashes");
+                            bump_count(counts, "total_file_reads");
+                            out[a.path] = h;
+                        },
+                    }
                 }
             },
             ArtifactKind::Generated => {
-                match hash_host_file(join_host_path(workspace_dir, a.path)) {
-                    null => {},
-                    h? => { out[a.path] = h; },
+                let full = join_host_path(workspace_dir, a.path);
+                if full in known_hashes {
+                    bump_count(counts, "memo_hits");
+                    out[a.path] = known_hashes[full]!;
+                } else {
+                    match hash_host_file(full) {
+                        null => {},
+                        h? => {
+                            bump_count(counts, "report_hashes");
+                            bump_count(counts, "total_file_reads");
+                            out[a.path] = h;
+                        },
+                    }
                 }
             },
             ArtifactKind::Source => {},

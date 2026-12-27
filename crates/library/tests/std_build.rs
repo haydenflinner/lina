@@ -153,3 +153,84 @@ check zig.contains("addOutputFileArg");
     vm.seal(denied);
     vm.run().expect("std::build pure API should execute cleanly under sealed VM");
 }
+
+#[test]
+fn std_build_streaming_path_sha256_and_host_read_metrics() {
+    let src = r#"
+use std::Path;
+use std::build;
+use std::crypto;
+use std::fs;
+
+fn main() -> ()! {
+    let scratch = fs::mkdtemp("std-build-rust-it-")?;
+    let ws = f"{scratch}/ws";
+    let cache = f"{scratch}/cache";
+    fs::make_dir(f"{ws}/src")?;
+
+    // 1. Streaming Path::sha256 parity across empty, small, and multi-64KiB-chunk files.
+    let empty_p = f"{scratch}/empty.bin";
+    fs::write(empty_p, "")?;
+    check Path::new(empty_p).sha256()? == crypto::sha256("");
+
+    let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let big = "";
+    for _ in 0..3000 { big += chunk; }
+    let big_p = f"{scratch}/big.txt";
+    fs::write(big_p, big)?;
+    check big.len() > 131072;
+    check Path::new(big_p).sha256()? == crypto::sha256(big);
+
+    // 2. Host install pipeline: verify warm no-op performs zero repeated reads and
+    //    same-size tamper is still detected and restored with 1 blob read.
+    fs::write(f"{ws}/src/a.txt", "alpha-001")?;
+    let g = build::new_graph("install-chain")?;
+    g = build::add_source(g, "s-a", "src/a.txt")?;
+    g = build::add_install(g, "i1", "Install 1", "s-a", "o1", "gen/o1.txt", [])?;
+    g = build::add_install(g, "i2", "Install 2", "o1", "o2", "out/o2.txt", [])?;
+    g = build::set_default_targets(g, ["i2"])?;
+    g = build::snapshot_sources(g, ws)?;
+
+    let r1 = build::execute_host(
+        g, ws, cache, [], dict::new(), dict::new(),
+        build::SchedulePolicy::TopoLex, build::RebuildPolicy::ConstructiveTraces, true, dict::new(),
+    )?;
+    check r1.ok && r1.executed.len() == 2;
+    check r1.hash_metrics.report_hashes == 0;
+
+    // Warm no-op: 1 source inventory read + 2 output reads (gen/o1, out/o2) = 3 reads total,
+    // 0 input re-reads, 0 report re-reads, 0 blob reads, 4 memo hits!
+    let r2 = build::execute_host(
+        g, ws, cache, [], dict::new(), dict::new(),
+        build::SchedulePolicy::TopoLex, build::RebuildPolicy::ConstructiveTraces, true, dict::new(),
+    )?;
+    check r2.ok && r2.executed.len() == 0 && r2.cached.len() == 2;
+    check r2.hash_metrics.source_inventory_hashes == 1;
+    check r2.hash_metrics.input_hashes == 0;
+    check r2.hash_metrics.output_hashes == 2;
+    check r2.hash_metrics.report_hashes == 0;
+    check r2.hash_metrics.blob_hashes == 0;
+    check r2.hash_metrics.total_file_reads == 3;
+    check r2.hash_metrics.memo_hits == 4;
+
+    // Tamper out/o2.txt with same-length bytes: detected by full SHA-256 and restored
+    // from verified blob in 1 blob read (no duplicate restore read).
+    fs::write(f"{ws}/out/o2.txt", "TAMPERED!")?;
+    let r3 = build::execute_host(
+        g, ws, cache, [], dict::new(), dict::new(),
+        build::SchedulePolicy::TopoLex, build::RebuildPolicy::ConstructiveTraces, true, dict::new(),
+    )?;
+    check r3.ok && r3.executed.len() == 0 && r3.cached == ["i1"] && r3.restored == ["i2"];
+    check r3.hash_metrics.blob_hashes == 1;
+    check r3.hash_metrics.report_hashes == 0;
+    check fs::read(f"{ws}/out/o2.txt")? == "alpha-001";
+
+    fs::remove_dir(scratch)?;
+}
+
+main()!;
+"#;
+
+    vm::Vm::execute(src, library::std)
+        .expect("std::build streaming Path::sha256 and host read-metrics test must pass");
+}

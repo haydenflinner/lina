@@ -16,7 +16,7 @@ use macros::{LinaStruct, native};
 use vm::conversion::{LinaType, Raisable};
 use vm::{BinOp, Ctx, RtErr, RtResult, Val, api::Api};
 
-use super::crypto::{encode_base64_bytes, sha256_bytes_hex};
+use super::crypto::{encode_base64_bytes, sha256_file_hex};
 
 /// A filesystem path value (`std::Path`).
 ///
@@ -536,8 +536,7 @@ fn path_read_base64(p: Path) -> Raisable<String> {
 #[native]
 #[effects(io)]
 fn path_sha256(p: Path) -> Raisable<String> {
-    std::fs::read(&p.0)
-        .map(|bytes| sha256_bytes_hex(&bytes))
+    sha256_file_hex(StdPath::new(&p.0))
         .map_err(|e| format!("sha256 {:?}: {e}", p.0))
         .into()
 }

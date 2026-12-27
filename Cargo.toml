@@ -44,6 +44,12 @@ opt-level = 2
 [profile.dev.package.lina-compile]
 opt-level = 2
 
+# Content-addressed SHA-256 hashing (`std::build`, `std::crypto`, `std::Path::sha256`):
+# `sha2`'s portable pure-Rust backend is ~19x slower at opt-level 0 (~8 s vs ~0.4 s
+# per 142 MB binary); optimize `sha2` in dev without changing algorithm or Cargo.lock.
+[profile.dev.package.sha2]
+opt-level = 3
+
 # The JIT compiler is part of the measured runtime now (adaptive tiering
 # compiles mid-run): unoptimized cranelift inflates tier-up compile times
 # ~5-10x, which distorts every dev-loop measurement of the tiering stall.
