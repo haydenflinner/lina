@@ -111,6 +111,7 @@ pub fn count(sets: Dsu) -> int {
 
 /// Return the canonical root of `x`, applying path halving.
 /// Checks bounds before any mutation.
+// r[impl lina.std.dsu.equivalence]
 pub fn find(sets: Dsu, x: int) -> int! @scans {
     check_index(sets.parent.len(), x, "find")?
     find_halving(sets, x)
@@ -135,6 +136,7 @@ pub fn roots(sets: Dsu) -> [int] @scans {
 /// Returns `true` if a merge happened, or `false` if they were already connected.
 /// Checks both indices before any mutation. Merges by size and breaks ties
 /// deterministically by keeping the smaller root index.
+// r[impl lina.std.dsu.partition]
 pub fn union(sets: Dsu, a: int, b: int) -> bool! @scans {
     check_pair(sets.parent.len(), a, b, "union")?
     let ra = find_halving(sets, a)
@@ -290,6 +292,7 @@ pub fn checkpoint(sets: RollbackDsu) -> Checkpoint {
 /// Roll back all merges performed after `cp` on `sets`.
 /// Validates ownership and token liveness before any mutation.
 /// Invalidates checkpoints created strictly after `cp` and keeps `cp` itself valid.
+// r[impl lina.std.dsu.rollback]
 pub fn rollback(sets: RollbackDsu, cp: Checkpoint) -> ()! @scans {
     if cp.probe.len() != 1 || sets.probe.len() != 1 {
         raise "std::dsu::rollback: invalid uninitialized checkpoint token"

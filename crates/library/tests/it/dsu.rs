@@ -3,6 +3,7 @@
 //! adversarial chains, nested rollback, token validity, bounds-before-mutation,
 //! and module privacy enforcement.
 
+// r[verify lina.std.dsu.equivalence]
 test_run!(
     dsu_basic_empty_duplicates_transitivity_and_ties,
     r#"
@@ -113,6 +114,7 @@ test_run!(
     "dsu::rollback_size(r, 0)!" => "2",
 );
 
+// r[verify lina.std.dsu.rollback]
 test_run!(
     dsu_rollback_nested_branching_and_token_validity,
     r#"
@@ -270,6 +272,7 @@ test_run!(
     "ok" => "true",
 );
 
+// r[verify lina.std.dsu.partition]
 test_run!(
     dsu_differential_oracle_ordinary_and_rollback,
     r#"

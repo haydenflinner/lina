@@ -1,0 +1,55 @@
+// Run with a tensor-enabled Lina CLI.
+use std::tensor::*;
+
+// r[verify lina.std.tensor.mask-cmp]
+let nan = 0.0 / 0.0
+let a = tensor([nan, -0.0, -1.0, 1.0])!
+check (a == a).nonzero()! == [[1], [2], [3]]
+check (a != a).nonzero()! == [[0]]
+check (0 < a).nonzero()! == [[3]]
+check (a <= 0.0).nonzero()! == [[1], [2]]
+check (0 >= a).nonzero()! == [[1], [2]]
+check (a > 0).nonzero()! == [[3]]
+check (zeros([0, 2])! == ones([1, 2])!).shape() == [0, 2]
+check [a] != [a]
+
+// r[verify lina.std.tensor.mask-select]
+let mask = tensor([nan, -0.0, -1.0, 1.0 / 0.0])!
+let values = zeros([4])!
+let source = ones([4])!
+check values.mask_fill(mask, 3.0)!.nonzero()! == [[0], [2], [3]]
+check values.mask_where(mask, source)!.nonzero()! == [[0], [2], [3]]
+check !values.any()! && source.all()!
+check ones([1, 2])!.mask_fill(zeros([0, 2])!, 5.0)!.shape() == [0, 2]
+check ones([2, 1])!.mask_where(ones([1, 3])!, zeros([2, 3])!)!.shape() == [2, 3]
+
+// Unknown dimensions defer shape checks until the call.
+fn fill_fails(t: Tensor, m: Tensor) -> bool {
+    let _ = t.mask_fill(m, 5.0) catch |_| { return true }
+    false
+}
+fn where_fails(t: Tensor, m: Tensor) -> bool {
+    let _ = t.mask_where(m, t) catch |_| { return true }
+    false
+}
+check fill_fails(values, ones([3])!)
+check where_fails(values, ones([3])!)
+check !fill_fails(values, source) && !where_fails(values, source)
+
+// r[verify lina.std.tensor.mask-nonzero]
+check tensor(-1.0)!.nonzero()! == [[]]
+check tensor(-0.0)!.nonzero()!.len() == 0
+check zeros([2, 0])!.nonzero()!.len() == 0
+check mask.reshape([2, 2])!.nonzero()! == [[0, 0], [1, 0], [1, 1]]
+
+// r[verify lina.std.tensor.mask-reduce]
+fn agrees(t: Tensor) -> bool {
+    let n = t.nonzero()!.len()
+    t.all()! == (n == t.numel()) && t.any()! == (n > 0)
+        && (⨅ t)! == t.all()! && (⨆ t)! == t.any()!
+        && t.inf()! == t.all()! && t.sup()! == t.any()!
+}
+check agrees(mask)
+check agrees(tensor(nan)!)
+check agrees(zeros([2, 0])!)
+check agrees(tensor([-1.0, 1.0 / 0.0, nan])!)

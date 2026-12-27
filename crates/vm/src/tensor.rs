@@ -146,6 +146,7 @@ fn scalar(v: f64) -> burn_backend::Scalar {
 /// `t op t` -- broadcasting elementwise. `op` is a mimas `BinOp`; the six
 /// comparisons are pervasive too and return a 0.0/1.0 float mask (bool prims
 /// bridge back through int so masks stay arithmetically usable).
+// r[impl lina.std.tensor.mask-cmp]
 pub fn bin(a: Prim, op: crate::BinOp, b: Prim) -> Result<Prim, String> {
     use crate::BinOp::*;
     guard(move || {
@@ -495,6 +496,7 @@ pub fn topk(t: Prim, dim: usize, k: usize) -> Result<(Prim, Vec<i64>), String> {
 }
 
 /// `t.mask_fill(mask, v)` -- `v` wherever `mask != 0`.
+// r[impl lina.std.tensor.mask-select]
 pub fn mask_fill(t: Prim, mask_t: Prim, v: f64) -> Result<Prim, String> {
     let m = guard(|| as_bool_mask(mask_t))?;
     guard(|| B::float_mask_fill(t, m, scalar(v)))
@@ -507,6 +509,7 @@ pub fn mask_where(t: Prim, mask_t: Prim, src: Prim) -> Result<Prim, String> {
 }
 
 /// Coordinates of nonzero cells, one `[i, j, ...]` per cell (row-major).
+// r[impl lina.std.tensor.mask-nonzero]
 pub fn nonzero(t: &Prim) -> Result<Vec<Vec<i64>>, String> {
     let (vals, d) = to_flat(t)?;
     let mut out = Vec::new();
@@ -546,6 +549,7 @@ fn bool_item(t: BoolTensor<B>) -> Result<bool, String> {
 /// (`all == true`, `any == false`), matching `[bool]`'s `⨅`/`⨆` and
 /// `all`/`any`. Non-empty tensors reduce on-device through `FloatTensorOps`
 /// and read back only the 1-element boolean scalar (no full host copy).
+// r[impl lina.std.tensor.mask-reduce]
 pub fn all(t: &Prim) -> Result<bool, String> {
     if numel(t) == 0 {
         return Ok(true);

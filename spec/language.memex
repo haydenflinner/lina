@@ -3397,6 +3397,66 @@ intervals comes out with honest error bars and no extra code.
   name. The flag form MAY remain for calls that compute the flag.
 ]
 
+#r("lina.std.tensor.mask-cmp", title: "Pervasive tensor comparisons produce 0/1 masks", level: "must", refines: "model.language")[
+  On `std::tensor::Tensor`, the six comparison operators (`==`, `!=`, `<`, `<=`,
+  `>`, `>=`) MUST compare elementwise against another `Tensor` or a numeric
+  scalar (`int` or `float`, on either side) and return a `Tensor` whose cells
+  are `1.0` where the comparison holds and `0.0` otherwise, under IEEE-754
+  single-precision (`f32`) rules (`-0.0 == 0.0` yields `1.0`, `NaN == NaN`
+  yields `0.0`, `NaN != NaN` yields `1.0`, and ordered comparisons with `NaN`
+  yield `0.0`). Scalar-on-left comparisons MUST agree with the flipped
+  scalar-on-right operator (`s < t` matches `t > s`, `s <= t` matches `t >= s`,
+  and `==`/`!=` are symmetric). Tensor-vs-tensor comparisons MUST apply
+  right-aligned broadcasting across shapes (including rank-0 scalars and empty
+  size-0 axes paired with `0` or `1`) and MUST reject broadcast-incompatible
+  shapes with an error rather than panicking. Comparing a `Tensor` with a
+  non-numeric, non-`Tensor` type MUST fail to type-check. Structural equality
+  on `Tensor` values inside containers (such as fresh lists `[a] == [b]`,
+  tuples, dicts, structs, and membership) MUST compare exact shape and IEEE-754
+  `f32` cell equality (`-0.0 == 0.0`, `NaN != NaN`) without treating
+  aliasing alone as equality, so aliased and copied `NaN` tensors both compare
+  unequal while equal finite, signed-zero, infinite, and equal-shape empty
+  tensors compare equal (separate from outer mutable container self-identity
+  such as `xs == xs`).
+]
+
+#r("lina.std.tensor.mask-select", title: "Tensor mask fill and conditional selection", level: "must", refines: "model.language", depends: "lina.std.tensor.mask-cmp")[
+  `t.mask_fill(mask, v)` MUST return a new `Tensor!` whose cells equal `v` (as
+  `f32`) wherever `mask` is nonzero (`!= 0.0`) and `t`'s cell otherwise, leaving
+  `t` unchanged. `t.mask_where(mask, src)` MUST return a new `Tensor!` taking
+  `src`'s cell wherever `mask` is nonzero (`!= 0.0`) and `t`'s cell otherwise,
+  leaving `t` and `src` unchanged. Both operations MUST treat `0.0` and `-0.0`
+  as false and any nonzero float (positive, negative, infinite, or `NaN`) as
+  true, MUST apply right-aligned broadcasting across their tensor operands
+  (preserving empty axes when broadcast with `0` or `1`), and MUST reject
+  incompatible shapes. When shapes are dynamic, this MUST be a catchable error.
+]
+
+#r("lina.std.tensor.mask-nonzero", title: "Nonzero tensor mask coordinates", level: "must", refines: "model.language", depends: "lina.std.tensor.mask-cmp")[
+  `t.nonzero()` MUST return a list of integer coordinate lists `[[int]]!` in
+  row-major order, containing one coordinate `[i0, ..., i(r-1)]` for every cell
+  whose value is nonzero (`!= 0.0`, excluding `0.0` and `-0.0` and including
+  negative nonzero values, infinities, and `NaN`). For any empty tensor (a shape
+  with any zero extent), `nonzero()` MUST return `[]`. For a rank-0 scalar
+  tensor (shape `[]`), `nonzero()` MUST return `[[]]` when nonzero and `[]` when
+  zero.
+]
+
+#r("lina.std.tensor.mask-reduce", title: "Tensor mask boolean reductions", level: "must", refines: "model.language", depends: ("lina.std.tensor.mask-cmp", "lina.std.tensor.mask-nonzero"))[
+  `t.all()!` (and `(⨅ t)!` and `t.inf()!`) MUST return `true` if and
+  only if every cell of `t` is nonzero (`!= 0.0`), and `t.any()!` (and its prefix
+  join `(⨆ t)!` / `t.sup()!`) MUST return `true` if and only if at least one cell of
+  `t` is nonzero (`!= 0.0`), matching the nonzero truthiness of `mask_fill`,
+  `mask_where`, and `nonzero` (so `0.0` and `-0.0` are false, while positive,
+  negative, subnormal, `±inf`, and `NaN` cells are true). On an empty tensor
+  (`numel == 0`), `t.all()!` and `(⨅ t)!` MUST return `true` and `t.any()!` and
+  `(⨆ t)!` MUST return `false` (the vacuous boolean identities matching `[bool]`).
+  For every non-empty tensor, `t.all()!` MUST imply `t.any()!`. Across all tensors
+  (including signed mixed, `NaN`, non-contiguous views, and empty shapes),
+  `t.all()!` and `(⨅ t)!` MUST equal `t.nonzero()!.len() == t.numel()` and `t.any()!`
+  and `(⨆ t)!` MUST equal `t.nonzero()!.len() > 0`.
+]
+
 #r("lina.std.order-arrange", title: "Frame order is an opp", level: "should", depends: "lina.opp.builtin")[
   `AscDesc::*.arrange(df, by)` MUST sort the frame by `by`, broadcasting the
   one direction to every key, the per-key `[bool]` form of `arrange` stays
@@ -3528,6 +3588,27 @@ intervals comes out with honest error bars and no extra code.
   `gzip_decompress` and `zstd_decompress` turn back into the same bytes, and the
   decompressors MUST raise on a corrupt stream. `gzip_decompress` MUST read every
   member of a multi-member stream. ZIP entries MUST be read and written as `Bytes`.
+]
+
+#r("lina.std.dsu.equivalence", title: "std::dsu maintains a valid equivalence relation", level: "must", refines: "model.language")[
+  `std::dsu::Dsu` MUST maintain a reflexive, symmetric, and transitive equivalence
+  relation over elements `0..n` across every sequence of valid `union` operations,
+  and `find` MUST return a canonical idempotent representative for each equivalence
+  class.
+]
+
+#r("lina.std.dsu.partition", title: "std::dsu union matches a flat partition model", level: "must", refines: "model.language", depends: "lina.std.dsu.equivalence")[
+  Every `union`, `connected`, `size`, and `count` call on `std::dsu::Dsu` MUST agree
+  with a simple independent flat partition model over `0..n`. `union` MUST return
+  `true` if and only if two distinct equivalence classes merged.
+]
+
+#r("lina.std.dsu.rollback", title: "std::dsu::RollbackDsu restores state after checkpoints", level: "must", refines: "model.language", depends: "lina.std.dsu.partition")[
+  `std::dsu::RollbackDsu` MUST restore connectivity, component sizes, component
+  count, and undo history length to the exact state at a live `Checkpoint` upon
+  `rollback`. Rolling back to a checkpoint MUST keep that checkpoint reusable for
+  subsequent branches, MUST invalidate checkpoints created strictly after it, and
+  MUST reject stale or foreign checkpoints without mutating state.
 ]
 
 #r("lina.inspect.by-name", title: "A name reads its top-level binding", level: "must", refines: ("model.language", "model.program"), see: "program.picture")[
