@@ -465,7 +465,9 @@ fn check(path: Option<PathBuf>, color: bool, json: bool) -> i32 {
     let timer = std::time::Instant::now();
     let path = resolve_path(path);
     let (mut vm, summary) =
-        match ice::catch("check", || build::solve_input(&path, None, json, false)) {
+        match ice::catch("check", || {
+            build::solve_input_with_embeds(&path, None, None, json, false, false, build::Session::Single)
+        }) {
             Ok(s) => s,
             Err(report) => {
                 report.emit(json);
@@ -1053,7 +1055,9 @@ fn build_with_embed(
 
     let seal = sealed.is_some();
     let (mut vm, summary) = match ice::catch("check", || {
-        build::solve_input_with_embeds(&path, source, embed_preamble, json, execute, seal)
+        build::solve_input_with_embeds(
+            &path, source, embed_preamble, json, execute, seal, build::Session::Single,
+        )
     }) {
         Ok(s) => s,
         Err(report) => {

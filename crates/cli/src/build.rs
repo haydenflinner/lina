@@ -27,23 +27,18 @@ pub fn solve_input(
     json: bool,
     execute: bool,
 ) -> (vm::Vm, SolveSummary) {
-    solve_input_in(path, source, json, execute, false)
+    solve_input_with_embeds(path, source, None, json, execute, false, Session::Repeated)
+}
+
+pub enum Session {
+    Single,
+    Repeated,
 }
 
 /// [`solve_input`], and with `sealed` a Vm that has no host access: the
 /// library is whole, so the program compiles as it does for `lina run`,
 /// and each native that a sealed run may not call is a refusal
 /// ([`library::SealAllow`], [`vm::Vm::seal`]).
-pub fn solve_input_in(
-    path: &Path,
-    source: Option<std::io::Result<String>>,
-    json: bool,
-    execute: bool,
-    sealed: bool,
-) -> (vm::Vm, SolveSummary) {
-    solve_input_with_embeds(path, source, None, json, execute, sealed)
-}
-
 pub fn solve_input_with_embeds(
     path: &Path,
     source: Option<std::io::Result<String>>,
@@ -51,6 +46,7 @@ pub fn solve_input_with_embeds(
     json: bool,
     execute: bool,
     sealed: bool,
+    session: Session,
 ) -> (vm::Vm, SolveSummary) {
     ensure_stdlib_image_registered();
     let timing = std::env::var_os("LINA_SOLVE_TIMING")
@@ -251,12 +247,16 @@ pub fn solve_input_with_embeds(
     let _ = has_main;
 
     let mut solve_span = shared::trace::span("solve.load_files", "solve");
-    let mut loaded = solve::load_files_with_regions(
-        files
-            .iter()
-            .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref())),
-        &library,
-    );
+    let inputs = files
+        .iter()
+        .map(|(name, text, region)| (name.as_str(), text.as_str(), region.as_deref()));
+    // Repeated callers (REPL, mutation testing) amortize stdlib preparation.
+    // Keep the image path and its canonical retry together.
+    let mut loaded = if matches!(session, Session::Single) && STDLIB_IMAGE_BYTES.is_empty() {
+        solve::load_files_once(inputs, &library)
+    } else {
+        solve::load_files_with_regions(inputs, &library)
+    };
     if use_callable_only && (loaded.solver.needs_shipped_asts() || !loaded.from_stdlib_image) {
         vm = vm::Vm::new();
         library = vm.install_library(|api| {

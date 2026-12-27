@@ -486,13 +486,21 @@ impl Prepared {
         &self,
         files: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
     ) -> Loaded {
+        self.solve_regions(files, None)
+    }
+
+    fn solve_regions<'a>(
+        &self,
+        files: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+        owned: Option<Solver>,
+    ) -> Loaded {
         let mut pairs = Vec::new();
         let mut regions = Vec::new();
         for (name, text, region) in files {
             pairs.push((name, text));
             regions.push(region.map(str::to_owned));
         }
-        self.solve_selected(pairs, None, Some(&regions))
+        self.solve_inner(pairs, None, Some(&regions), owned)
     }
 
     pub(crate) fn solve_selected<'a>(
@@ -500,6 +508,16 @@ impl Prepared {
         files: impl IntoIterator<Item = (&'a str, &'a str)>,
         cached: Option<crate::FxHashSet<(usize, usize)>>,
         file_regions: Option<&[Option<String>]>,
+    ) -> Loaded {
+        self.solve_inner(files, cached, file_regions, None)
+    }
+
+    fn solve_inner<'a>(
+        &self,
+        files: impl IntoIterator<Item = (&'a str, &'a str)>,
+        cached: Option<crate::FxHashSet<(usize, usize)>>,
+        file_regions: Option<&[Option<String>]>,
+        owned: Option<Solver>,
     ) -> Loaded {
         // the program's `unit` declarations build on the shipped table and
         // copy it before writing, so the next program starts clean
@@ -597,7 +615,8 @@ impl Prepared {
             errors.extend(laws.errors);
         }
         lap("parse");
-        let mut solver = self.solver.clone();
+        let solver_step = if owned.is_some() { "take solver" } else { "clone solver" };
+        let mut solver = owned.unwrap_or_else(|| self.solver.clone());
         solver.shipped_asts = shipped_rc.clone();
         if let Some(regions) = file_regions {
             for (file_id, region) in regions.iter().enumerate() {
@@ -610,7 +629,7 @@ impl Prepared {
             solver.cached_bodies = cached;
             solver.checked_bodies = Some(Default::default());
         }
-        lap("clone solver");
+        lap(solver_step);
         // the host's `data "…"` resolver rides on the program's solver --
         // per-program input, like the sources below
         solver.data_resolver = ambient_data_resolver();
@@ -797,31 +816,57 @@ pub fn load_files_with_regions<'a>(
                 }
                 return match prepared_canonical(library) {
                     Ok(cp) => cp.solve_with_regions(collected),
-                    Err(errors) => Loaded {
-                        asts: Vec::new(),
-                        shipped_asts: std::rc::Rc::new(Vec::new()),
-                        sources: HashMap::new(),
-                        errors,
-                        warnings: Vec::new(),
-                        std_substitutions_dirty: false,
-                        from_stdlib_image: false,
-                        solver: Solver::new(),
-                    },
+                    Err(errors) => preparation_failed(errors),
                 };
             }
             loaded
         }
-        Err(errors) => Loaded {
-            asts: Vec::new(),
-            shipped_asts: std::rc::Rc::new(Vec::new()),
-            sources: HashMap::new(),
-            errors,
-            warnings: Vec::new(),
-            std_substitutions_dirty: false,
-            from_stdlib_image: false,
-            solver: Solver::new(),
-        },
+        Err(errors) => preparation_failed(errors),
     }
+}
+
+/// Prepare the full library for a single program and move its solver into
+/// that program. Use [`load_files_with_regions`] for images or repeated solves.
+pub fn load_files_once<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+    library: &Library<()>,
+) -> Loaded {
+    match Prepared::new(library) {
+        Ok(mut p) => {
+            let solver = std::mem::take(&mut p.solver);
+            p.solve_regions(files, Some(solver))
+        }
+        Err(errors) => preparation_failed(errors),
+    }
+}
+
+fn preparation_failed(errors: Vec<Error>) -> Loaded {
+    Loaded {
+        asts: Vec::new(),
+        shipped_asts: std::rc::Rc::new(Vec::new()),
+        sources: HashMap::new(),
+        errors,
+        warnings: Vec::new(),
+        std_substitutions_dirty: false,
+        from_stdlib_image: false,
+        solver: Solver::new(),
+    }
+}
+
+#[test]
+fn single_program_leaves_no_prepared_library_in_the_cache() {
+    let mut library = Library::new();
+    library.add_source("math", "fn twice(n: int) -> int { n * 2 }\n");
+    let files = [("main", "let answer: int = twice(3)\n", None)];
+    let before = PREPARED.with(|cache| cache.borrow().len());
+    let once = load_files_once(files, &library);
+    assert!(once.errors.is_empty(), "{:?}", once.errors);
+    assert_eq!(PREPARED.with(|cache| cache.borrow().len()), before);
+    let cached = load_files_with_regions(files, &library);
+    assert!(cached.errors.is_empty(), "{:?}", cached.errors);
+    assert_eq!(once.solver.decs.len(), cached.solver.decs.len());
+    assert_eq!(once.shipped_asts.len(), cached.shipped_asts.len());
+    assert_eq!(once.std_substitutions_dirty, cached.std_substitutions_dirty);
 }
 
 /// Every `.mim` file under `root`, sorted by path, with whatever the walk couldn't read.
