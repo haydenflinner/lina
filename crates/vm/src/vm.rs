@@ -258,6 +258,400 @@ pub struct Kept {
     field_hints: Vec<(shared::Location, String)>,
 }
 
+enum LitValChange {
+    Int(i64, i64),
+    Float(f64, f64),
+    Str(String, String),
+}
+
+struct LitEdit {
+    old_start: usize,
+    old_end: usize,
+    new_len: usize,
+    change: LitValChange,
+}
+
+fn own_mark_boundary(source: &str) -> usize {
+    let mut at = 0usize;
+    let mut in_island = false;
+    for line in source.split_inclusive('\n') {
+        let end = at + line.len();
+        if !parse::lex::line_in_island(line, &mut in_island)
+            && let Some(name) = line.strip_prefix(parse::lex::PAGE_MARK)
+            && name.trim().is_empty()
+        {
+            return end;
+        }
+        at = end;
+    }
+    0
+}
+
+fn is_safe_lit_prev(kind: parse::lex::TokKind<'_>) -> bool {
+    use parse::lex::TokKind;
+    matches!(
+        kind,
+        TokKind::LeftParenthesis
+            | TokKind::Comma
+            | TokKind::LeftSquare
+            | TokKind::LeftBrace
+            | TokKind::Equal
+    )
+}
+
+fn is_safe_lit_next(kind: parse::lex::TokKind<'_>) -> bool {
+    use parse::lex::TokKind;
+    matches!(
+        kind,
+        TokKind::Comma
+            | TokKind::RightParenthesis
+            | TokKind::RightSquare
+            | TokKind::RightBrace
+            | TokKind::SemiColon
+    )
+}
+
+/// Detect whether `old_source -> new_source` is a pure standalone literal edit
+/// (Int/Float/Str of identical type, not adjacent to any operator, inside a
+/// `fn` or `impl` method body, outside `const`/`check`/`where`/`ensures`).
+pub fn diff_body_literal_edits(old_source: &str, new_source: &str) -> Option<Vec<(usize, usize, usize)>> {
+    let edits = collect_body_literal_edits(old_source, new_source)?;
+    Some(
+        edits
+            .into_iter()
+            .map(|e| (e.old_start, e.old_end, e.new_len))
+            .collect(),
+    )
+}
+
+fn collect_body_literal_edits(old_source: &str, new_source: &str) -> Option<Vec<LitEdit>> {
+    use parse::lex::{Lexer, TokKind};
+
+    let split = own_mark_boundary(old_source);
+    if split != own_mark_boundary(new_source) {
+        return None;
+    }
+    if old_source.get(..split)? != new_source.get(..split)? {
+        return None;
+    }
+    let old_own = &old_source[split..];
+    let new_own = &new_source[split..];
+    let mut lex_old = Lexer::new(old_own, 0, "old".into());
+    let old_toks: Vec<_> = (&mut lex_old)
+        .filter(|t| !t.kind.is_comment())
+        .collect();
+    if !lex_old.take_errors().is_empty() {
+        return None;
+    }
+    let mut lex_new = Lexer::new(new_own, 0, "new".into());
+    let new_toks: Vec<_> = (&mut lex_new)
+        .filter(|t| !t.kind.is_comment())
+        .collect();
+    if !lex_new.take_errors().is_empty() || old_toks.len() != new_toks.len() {
+        return None;
+    }
+
+    let mut edits = Vec::new();
+    let mut brace_depth: usize = 0;
+    let mut awaiting_fn_brace = false;
+    let mut fn_body_depth: Option<usize> = None;
+    let mut forbidden_stmt = false;
+
+    for i in 0..old_toks.len() {
+        let ot = &old_toks[i];
+        let nt = &new_toks[i];
+        if ot.kind != nt.kind {
+            if fn_body_depth.is_none() || forbidden_stmt {
+                return None;
+            }
+            if i == 0 || i + 1 >= old_toks.len() {
+                return None;
+            }
+            if !is_safe_lit_prev(old_toks[i - 1].kind) || !is_safe_lit_next(old_toks[i + 1].kind) {
+                return None;
+            }
+            let osp = ot.location.span();
+            let nsp = nt.location.span();
+            // Reject unit-suffixed numeric literals (next token starts right at end).
+            if old_toks[i + 1].location.span().start() == osp.end()
+                && matches!(old_toks[i + 1].kind, TokKind::Ident(_))
+            {
+                return None;
+            }
+            let change = match (ot.kind, nt.kind) {
+                (TokKind::Int(a), TokKind::Int(b)) => LitValChange::Int(a, b),
+                (TokKind::Float(a), TokKind::Float(b)) => LitValChange::Float(a, b),
+                (TokKind::String(a), TokKind::String(b)) => LitValChange::Str(
+                    parse::lex::unescape_str(a, &['"']),
+                    parse::lex::unescape_str(b, &['"']),
+                ),
+                _ => return None,
+            };
+            edits.push(LitEdit {
+                old_start: split + osp.start(),
+                old_end: split + osp.end(),
+                new_len: nsp.end() - nsp.start(),
+                change,
+            });
+            if edits.len() > 32 {
+                return None;
+            }
+        } else {
+            match ot.kind {
+                TokKind::Fn => {
+                    awaiting_fn_brace = true;
+                    forbidden_stmt = false;
+                }
+                TokKind::Const | TokKind::Ident("check" | "where" | "ensures") => {
+                    if fn_body_depth.is_none() {
+                        forbidden_stmt = true;
+                    }
+                }
+                TokKind::LeftBrace => {
+                    brace_depth += 1;
+                    if awaiting_fn_brace {
+                        awaiting_fn_brace = false;
+                        fn_body_depth = Some(brace_depth);
+                    }
+                }
+                TokKind::RightBrace => {
+                    if fn_body_depth == Some(brace_depth) {
+                        fn_body_depth = None;
+                    }
+                    brace_depth = brace_depth.saturating_sub(1);
+                    if brace_depth == 0 {
+                        forbidden_stmt = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if edits.is_empty() {
+        None
+    } else {
+        Some(edits)
+    }
+}
+
+fn shift_span(span: shared::Span, edits: &[LitEdit]) -> shared::Span {
+    let mut ds: isize = 0;
+    let mut de: isize = 0;
+    for e in edits {
+        let delta = e.new_len as isize - (e.old_end - e.old_start) as isize;
+        if e.old_end <= span.start {
+            ds += delta;
+        }
+        if e.old_end <= span.end {
+            de += delta;
+        } else if e.old_start == span.start && e.old_end == span.end {
+            de += delta;
+        }
+    }
+    shared::Span::new(
+        (span.start as isize + ds).max(0) as usize,
+        (span.end as isize + de).max(0) as usize,
+    )
+}
+
+fn shift_loc(loc: shared::Location, edits: &[LitEdit]) -> shared::Location {
+    if loc.file_id != 0 || loc.is_synthetic() {
+        return loc;
+    }
+    shared::Location::new(loc.file_id, shift_span(loc.span, edits))
+}
+
+enum PatchWrite {
+    Int(usize, i64),
+    Float(usize, f64),
+    Str(usize, String),
+}
+
+fn find_literal_patches(
+    chunks: &IdVec<BodyId, Chunk>,
+    bytes: &[u8],
+    strs: &StrInterner,
+    old_source: &str,
+    new_source: &str,
+) -> Option<(Vec<LitEdit>, Vec<PatchWrite>)> {
+    let edits = collect_body_literal_edits(old_source, new_source)?;
+    let mut ranges: Vec<(BodyId, usize, usize)> = chunks
+        .iter()
+        .map(|(id, c)| (id, c.offset, 0))
+        .collect();
+    ranges.sort_by_key(|(_, off, _)| *off);
+    let total_bytes = bytes.len();
+    for idx in 0..ranges.len() {
+        let end = ranges
+            .get(idx + 1)
+            .map_or(total_bytes, |(_, next_off, _)| *next_off);
+        ranges[idx].2 = end;
+    }
+
+    let mut patches: Vec<PatchWrite> = Vec::new();
+    let mut matched = vec![0usize; edits.len()];
+
+    for (body_id, start, end) in ranges {
+        let chunk = &chunks[body_id];
+        // Quick skip: only decode chunks that have at least one FileId(0) loc
+        // matching an edit span.
+        let touches = chunk.locs.iter().any(|(_, loc)| {
+            loc.file_id == 0
+                && edits
+                    .iter()
+                    .any(|e| e.old_start == loc.span.start && e.old_end == loc.span.end)
+        });
+        if !touches {
+            continue;
+        }
+        let mut decoder = Decoder {
+            bytes: bytes[start..end].to_vec(),
+            ip: 0,
+        };
+        while decoder.ip < decoder.bytes.len() {
+            let rel_start = decoder.ip;
+            let op = compile::Op::decode(&mut decoder);
+            let loc = chunk.loc_at(rel_start as u32);
+            if loc.file_id != 0 {
+                continue;
+            }
+            let Some(eidx) = edits
+                .iter()
+                .position(|e| e.old_start == loc.span.start && e.old_end == loc.span.end)
+            else {
+                continue;
+            };
+            let abs_payload = start + rel_start + 4;
+            match (op, &edits[eidx].change) {
+                (
+                    compile::Op::LoadConst {
+                        constant: Constant::Int(v),
+                        ..
+                    },
+                    LitValChange::Int(old_v, new_v),
+                ) if v == *old_v => {
+                    patches.push(PatchWrite::Int(abs_payload, *new_v));
+                    matched[eidx] += 1;
+                }
+                (
+                    compile::Op::LoadConst {
+                        constant: Constant::Float(v),
+                        ..
+                    },
+                    LitValChange::Float(old_v, new_v),
+                ) if v.to_bits() == old_v.to_bits() => {
+                    patches.push(PatchWrite::Float(abs_payload, *new_v));
+                    matched[eidx] += 1;
+                }
+                (
+                    compile::Op::LoadConst {
+                        constant: Constant::Str(sid),
+                        ..
+                    },
+                    LitValChange::Str(old_s, new_s),
+                ) if strs.get(sid) == old_s.as_str() => {
+                    patches.push(PatchWrite::Str(abs_payload, new_s.clone()));
+                    matched[eidx] += 1;
+                }
+                _ => return None,
+            }
+        }
+    }
+    if matched.iter().any(|&c| c == 0) {
+        return None;
+    }
+    Some((edits, patches))
+}
+
+impl Kept {
+    /// O(1) literal-only incremental relink: when `old_source -> new_source`
+    /// only modifies standalone `Int`/`Float`/`Str` literals inside function
+    /// or `impl` method bodies (verified token-for-token and op-for-op against
+    /// `chunk.locs`), patch the fixed-width `LoadConst` operands in `program.bytes`
+    /// directly and return an updated `Kept` in sub-millisecond time.
+    pub fn patch_literals(&self, old_source: &str, new_source: &str) -> Option<Rc<Kept>> {
+        let (edits, patches) = find_literal_patches(
+            &self.program.chunks,
+            &self.program.bytes,
+            &self.program.strs,
+            old_source,
+            new_source,
+        )?;
+
+        let mut program = self.program.clone();
+        for p in patches {
+            match p {
+                PatchWrite::Int(pos, v) => {
+                    program.bytes[pos..pos + 8].copy_from_slice(&v.to_le_bytes());
+                }
+                PatchWrite::Float(pos, v) => {
+                    program.bytes[pos..pos + 8].copy_from_slice(&v.to_le_bytes());
+                }
+                PatchWrite::Str(pos, s) => {
+                    let sid = program.strs.intern(&s);
+                    program.bytes[pos..pos + 4].copy_from_slice(&(sid.index() as u32).to_le_bytes());
+                }
+            }
+        }
+        let has_len_shift = edits
+            .iter()
+            .any(|e| e.new_len != (e.old_end - e.old_start));
+        if has_len_shift {
+            for (_, chunk) in program.chunks.iter_mut() {
+                for (_, loc) in &mut chunk.locs {
+                    *loc = shift_loc(*loc, &edits);
+                }
+            }
+            program.print_dims = program
+                .print_dims
+                .into_iter()
+                .map(|(loc, d)| (shift_loc(loc, &edits), d))
+                .collect();
+            program.echo_units = program
+                .echo_units
+                .into_iter()
+                .map(|(loc, u)| (shift_loc(loc, &edits), u))
+                .collect();
+            program.print_shapes = program
+                .print_shapes
+                .into_iter()
+                .map(|(loc, s)| (shift_loc(loc, &edits), s))
+                .collect();
+        }
+        let mut sources = self.sources.clone();
+        if let Some(prev) = sources.get(&0) {
+            let name = prev.name().to_string();
+            sources.insert(0, miette::NamedSource::new(name, Arc::from(new_source)));
+        }
+        let script_segments = if has_len_shift {
+            self.script_segments
+                .iter()
+                .map(|(f, loc, fx)| (f.clone(), shift_loc(*loc, &edits), *fx))
+                .collect()
+        } else {
+            self.script_segments.clone()
+        };
+        let field_hints = if has_len_shift {
+            self.field_hints
+                .iter()
+                .map(|(loc, s)| (shift_loc(*loc, &edits), s.clone()))
+                .collect()
+        } else {
+            self.field_hints.clone()
+        };
+        Some(Rc::new(Kept {
+            allowed: self.allowed,
+            library: self.library,
+            program,
+            sources,
+            warnings: self.warnings.clone(),
+            script_fx: self.script_fx.clone(),
+            script_segments,
+            field_hints,
+        }))
+    }
+}
+
 struct BuiltProgram {
     program: Program,
     /// The compiler IR the program was lowered from — `compile` only drains
@@ -1020,6 +1414,136 @@ impl Vm {
         // drops the old program's compiled modules and re-arms the counters
         self.tier_sync_program();
         self.reset_to_entry();
+    }
+
+    /// Reset transient execution state on an already-loaded Vm so it can run
+    /// again from the entry chunk without re-installing the native library,
+    /// re-decoding bytecode offsets, or rebuilding GC metadata tables.
+    pub fn reset_for_rerun(&mut self) {
+        self.reset_to_entry();
+        self.arena.mutate(|mc, state| {
+            state.regions.borrow_mut(mc).clear();
+            state.active_thread.set(mc, state.thread);
+            state.entry_regs.set(std::ptr::null_mut());
+            state.generator_parents.borrow_mut().clear();
+            state.generator_value.set(mc, None);
+            state.paused.set(false);
+            state.retry_call.set(false);
+            state.unwinding_cleanup.set(false);
+            state.show_replay.set(false);
+            state.show_pending.set(false);
+            let prints = state.fixtures.get::<crate::fixtures::Prints>();
+            prints.lines.borrow_mut().clear();
+            prints.warned.borrow_mut().clear();
+            prints.dropped.set(0);
+            let echoes = state.fixtures.get::<crate::fixtures::Echoes>();
+            echoes.lines.borrow_mut().clear();
+            echoes.dropped.set(0);
+            let _ = state.fixtures.get::<crate::fixtures::Witnesses>().take();
+            let show_calls = state.fixtures.get::<crate::fixtures::ShowCalls>();
+            show_calls.texts.borrow_mut().clear();
+            show_calls.pending.borrow_mut().clear();
+            show_calls.running.borrow_mut().clear();
+            show_calls.op.set(0);
+            state
+                .fixtures
+                .get::<crate::fixtures::EnsuresWitness>()
+                .current
+                .borrow_mut()
+                .clear();
+            let trace = state.fixtures.get::<crate::fixtures::Trace>();
+            trace.calls.borrow_mut().clear();
+            trace.edge_ops.borrow_mut().clear();
+        });
+        // Sweep dead objects from the previous run while thread regs/frames/roots
+        // are empty (minimal live set) and reset `mem.since` so the next run does
+        // not trigger a full mark/sweep while large view trees are live.
+        self.mem_settle();
+    }
+
+    /// Patch standalone `Int`/`Float`/`Str` literals inside function or `impl`
+    /// method bodies in place on this already-loaded Vm without rebuilding the
+    /// native library, GC arena, or bytecode decode tables.
+    ///
+    /// Returns `true` when every edit was verified and patched in place. When
+    /// `false` is returned, the Vm is left unmodified.
+    pub fn patch_loaded_literals(&mut self, old_source: &str, new_source: &str) -> bool {
+        let Some((edits, patches)) = find_literal_patches(
+            &self.chunks,
+            &self.code.bytes,
+            &self.c_strs,
+            old_source,
+            new_source,
+        ) else {
+            return false;
+        };
+        for p in patches {
+            match p {
+                PatchWrite::Int(pos, v) => {
+                    self.code.bytes[pos..pos + 8].copy_from_slice(&v.to_le_bytes());
+                }
+                PatchWrite::Float(pos, v) => {
+                    self.code.bytes[pos..pos + 8].copy_from_slice(&v.to_le_bytes());
+                }
+                PatchWrite::Str(pos, s) => {
+                    let sid = self.c_strs.intern(&s);
+                    self.code.bytes[pos..pos + 4]
+                        .copy_from_slice(&(sid.index() as u32).to_le_bytes());
+                }
+            }
+        }
+        let has_len_shift = edits
+            .iter()
+            .any(|e| e.new_len != (e.old_end - e.old_start));
+        if has_len_shift {
+            for (_, chunk) in self.chunks.iter_mut() {
+                for (_, loc) in &mut chunk.locs {
+                    *loc = shift_loc(*loc, &edits);
+                }
+            }
+            for (_, loc, _) in &mut self.script_segments {
+                *loc = shift_loc(*loc, &edits);
+            }
+            for (loc, _) in &mut self.field_hints {
+                *loc = shift_loc(*loc, &edits);
+            }
+            let chunks = &self.chunks;
+            self.arena.mutate(|_, state| {
+                let dbg = state.fixtures.get::<DebugInfo>();
+                *dbg.locs.borrow_mut() = chunks
+                    .iter()
+                    .map(|(_, chunk)| chunk.locs.clone())
+                    .collect::<Vec<_>>()
+                    .into();
+                let pdims = state.fixtures.get::<crate::fixtures::PrintDims>();
+                let next_dims = std::mem::take(&mut *pdims.dims.borrow_mut())
+                    .into_iter()
+                    .map(|(loc, d)| (shift_loc(loc, &edits), d))
+                    .collect();
+                *pdims.dims.borrow_mut() = next_dims;
+                let next_shown = std::mem::take(&mut *pdims.shown.borrow_mut())
+                    .into_iter()
+                    .map(|(loc, u)| (shift_loc(loc, &edits), u))
+                    .collect();
+                *pdims.shown.borrow_mut() = next_shown;
+                let shapes = state.fixtures.get::<crate::fixtures::DisplayShapes>();
+                let next_sites = std::mem::take(&mut *shapes.sites.borrow_mut())
+                    .into_iter()
+                    .map(|(loc, s)| (shift_loc(loc, &edits), s))
+                    .collect();
+                *shapes.sites.borrow_mut() = next_sites;
+            });
+        }
+        if let Some(prev) = self.sources.get(&0) {
+            let name = prev.name().to_string();
+            self.sources
+                .insert(0, miette::NamedSource::new(name, Arc::from(new_source)));
+        }
+        if self.bc.is_some() || self.tier.is_some() {
+            self.bc = None;
+            self.tier_sync_program();
+        }
+        true
     }
 
     /// Rewind the thread to a fresh entry frame so a later `debug_step`/`run` starts at the
@@ -6174,6 +6698,20 @@ impl Vm {
         Some(vm)
     }
 
+    /// Like [`Self::from_kept`], but skips rebuilding `ApiEntry` metadata and
+    /// `NATIVE_INFO` sweeps when the caller guarantees `install_lib` installs
+    /// the exact same native library as the kept program.
+    pub fn from_kept_callable<F>(kept: &Kept, install_lib: F) -> Self
+    where
+        F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
+    {
+        let mut vm = Self::new();
+        let library = vm.install_library_callable_only(install_lib);
+        vm.load_kept(kept);
+        vm.registry = library.into_registry();
+        vm
+    }
+
     /// What `compile_files_opts` does with a built program, from a kept copy.
     fn load_kept(&mut self, kept: &Kept) {
         self.fixture::<crate::DispatchLimits>()
@@ -6535,5 +7073,61 @@ mod contains_tests {
         let err = contains(Val::Int(1), Val::Int(2), true)
             .expect_err("non-collection haystack must return RtErr::InvalidArgument");
         assert!(matches!(err, RtErr::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn patch_loaded_literals_updates_int_float_and_str_with_len_shift_and_undo() {
+        let old_src = r#"
+struct Box { x: int, y: float, label: str }
+fn build(x: int, y: float, label: str) -> Box { Box { x, y, label } }
+fn make() -> Box {
+    build(96, 1.5, "Reset")
+}
+let out = make()
+"#;
+        let new_src = r#"
+struct Box { x: int, y: float, label: str }
+fn build(x: int, y: float, label: str) -> Box { Box { x, y, label } }
+fn make() -> Box {
+    build(1280, 2.75, "Start over")
+}
+let out = make()
+"#;
+        let (mut vm, kept) =
+            Vm::compile_files_kept(&[("<test>", old_src)], |_| {}, None, false).unwrap();
+        vm.run().unwrap();
+        let before = vm.call_fn_inspect("make").unwrap();
+        assert!(format!("{before:?}").contains("96"));
+        assert!(format!("{before:?}").contains("Reset"));
+
+        assert!(vm.patch_loaded_literals(old_src, new_src));
+        vm.reset_for_rerun();
+        vm.run().unwrap();
+        let after = vm.call_fn_inspect("make").unwrap();
+        assert!(format!("{after:?}").contains("1280"));
+        assert!(format!("{after:?}").contains("2.75"));
+        assert!(format!("{after:?}").contains("Start over"));
+
+        // Kept::patch_literals must agree with in-place Vm patching.
+        let patched_kept = kept
+            .patch_literals(old_src, new_src)
+            .expect("Kept::patch_literals should succeed");
+        let mut vm2 = Vm::from_kept(&patched_kept, |_| {}).expect("from_kept should match empty lib");
+        vm2.run().unwrap();
+        assert_eq!(after, vm2.call_fn_inspect("make").unwrap());
+
+        // Undo back to original source also patches cleanly in place.
+        assert!(vm.patch_loaded_literals(new_src, old_src));
+        vm.reset_for_rerun();
+        vm.run().unwrap();
+        assert_eq!(before, vm.call_fn_inspect("make").unwrap());
+
+        // Const and operator-adjacent edits must be refused so full compile runs.
+        let const_old = "const N: int = 10\nfn f() -> int { N }\n";
+        let const_new = "const N: int = 20\nfn f() -> int { N }\n";
+        assert!(diff_body_literal_edits(const_old, const_new).is_none());
+        let arith_old = "fn f() -> int { 10 + 20 }\n";
+        let arith_new = "fn f() -> int { 10 + 30 }\n";
+        assert!(diff_body_literal_edits(arith_old, arith_new).is_none());
     }
 }

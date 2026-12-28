@@ -120,10 +120,31 @@ fn page_regions(source: &str) -> Vec<(usize, String)> {
 /// hash equality assumption.
 #[derive(Clone)]
 struct PrefixParse {
+    content_hash: [u8; 16],
     text: Arc<str>,
     file_id: FileId,
-    file_name: String,
     inherited: [bool; 3],
+    ast: Ast,
+    token_use: Vec<String>,
+    units: std::rc::Rc<shared::units::CustomUnits>,
+    macros: std::collections::HashMap<String, std::rc::Rc<macros::MacroDef>>,
+    glyphs: HashMap<String, String>,
+    decls: reflect::Decls,
+    check_names: std::collections::HashSet<String>,
+}
+
+/// One cached parsed `//# page: <kit>` segment of a foreign prefix.
+/// Preserves its exact parsed `NodeId`s and post-region ambient tables so
+/// editing one kit re-parses only the changed and downstream regions.
+#[derive(Clone)]
+struct RegionParse {
+    region_name: String,
+    offset: usize,
+    content_hash: [u8; 16],
+    ambient_hash: [u8; 16],
+    file_id: FileId,
+    inherited: [bool; 3],
+    text: Arc<str>,
     ast: Ast,
     token_use: Vec<String>,
     units: std::rc::Rc<shared::units::CustomUnits>,
@@ -136,6 +157,50 @@ struct PrefixParse {
 thread_local! {
     static PREFIX_PARSE_CACHE: std::cell::RefCell<Vec<PrefixParse>> =
         std::cell::RefCell::new(Vec::new());
+    static REGION_PARSE_CACHE: std::cell::RefCell<Vec<RegionParse>> =
+        std::cell::RefCell::new(Vec::new());
+    static INCREMENTAL_PARSE_STATS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// `(prefix_hits, region_hits)` recorded by incremental parsing on this thread.
+pub fn incremental_parse_stats() -> (u64, u64) {
+    INCREMENTAL_PARSE_STATS.get()
+}
+
+fn content_hash_128(text: &str) -> [u8; 16] {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for &b in text.as_bytes() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 ^= (b as u64).wrapping_add(0x9e);
+        h2 = h2.wrapping_mul(0x100000001b3).rotate_left(7);
+    }
+    let len = text.len() as u64;
+    h1 ^= len;
+    h1 = h1.wrapping_mul(0x100000001b3);
+    h2 ^= len.rotate_left(13);
+    h2 = h2.wrapping_mul(0x100000001b3);
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&h1.to_le_bytes());
+    out[8..].copy_from_slice(&h2.to_le_bytes());
+    out
+}
+
+fn mix_ambient_hash(prev: [u8; 16], region_name: &str, content_hash: [u8; 16]) -> [u8; 16] {
+    let mut buf = String::with_capacity(region_name.len() + 48);
+    for b in prev {
+        buf.push(char::from(b'a' + (b & 0x0f)));
+        buf.push(char::from(b'a' + (b >> 4)));
+    }
+    buf.push('\0');
+    buf.push_str(region_name);
+    buf.push('\0');
+    for b in content_hash {
+        buf.push(char::from(b'a' + (b & 0x0f)));
+        buf.push(char::from(b'a' + (b >> 4)));
+    }
+    content_hash_128(&buf)
 }
 
 /// Parse one file of a program with the program's ambient tables intact.
@@ -219,6 +284,109 @@ fn incremental_own_split(source: &str) -> Option<usize> {
     if named_after { None } else { split }
 }
 
+/// Scan code lines (skipping prose fences/islands, line/block comments, and
+/// plain string literals) for a compile-time reflection macro (`ident!`).
+fn has_code_reflection_macro(source: &str) -> bool {
+    let mut in_island = false;
+    let mut block_depth: usize = 0;
+    for line in source.split_inclusive('\n') {
+        if crate::lex::line_in_island(line, &mut in_island) {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    block_depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                break;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                // Skip string literal. For f-strings (`f"..."`) we only skip
+                // outside `{...}` interpolation spans so macros in holes still trip.
+                let is_interp = i > 0
+                    && matches!(bytes[i - 1], b'f' | b't')
+                    && (i < 2 || !(bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_'));
+                i += 1;
+                let mut hole_depth: usize = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if is_interp {
+                        if bytes[i] == b'{' {
+                            if bytes.get(i + 1) == Some(&b'{') {
+                                i += 2;
+                                continue;
+                            }
+                            hole_depth += 1;
+                            i += 1;
+                            continue;
+                        }
+                        if bytes[i] == b'}' && hole_depth > 0 {
+                            hole_depth -= 1;
+                            i += 1;
+                            continue;
+                        }
+                        if hole_depth > 0 && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+                            let start = i;
+                            i += 1;
+                            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                                i += 1;
+                            }
+                            if bytes.get(i) == Some(&b'!') {
+                                let word = &line[start..i];
+                                if matches!(word, "sig" | "fns" | "fields" | "variants" | "graph" | "for_fields") {
+                                    return true;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if bytes[i] == b'"' && hole_depth == 0 {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if bytes.get(i) == Some(&b'!') {
+                    let word = &line[start..i];
+                    if matches!(word, "sig" | "fns" | "fields" | "variants" | "graph" | "for_fields") {
+                        return true;
+                    }
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
 /// Whole-file parser states the split path does not yet reproduce exactly:
 /// unit/glyph pre-scans, macro expansion, reflection reparsing, and operator
 ///-word shadowing. Custom checks in the prefix are refused too: their minted
@@ -226,23 +394,20 @@ fn incremental_own_split(source: &str) -> Option<usize> {
 fn incremental_safe(source: &str, prefix: &str) -> bool {
     // Reflection in the prefix is whole-file-sensitive: a fresh parse can
     // answer it with declarations below in the suffix. Reflection in the
-    // suffix is ordered the other way — the cached prefix's declaration
+    // suffix is ordered the other way -- the cached prefix's declaration
     // table is restored before the suffix parses, and its below-looking
     // reparse only has to cover the suffix itself.
-    for builtin in ["sig!", "fns!", "fields!", "variants!", "graph!", "for_fields!"] {
-        if prefix.contains(builtin) {
-            return false;
-        }
+    if has_code_reflection_macro(prefix) {
+        return false;
     }
-    // These gates scan identifier words with comments stripped, but not
-    // strings: a string containing "unit" may still refuse the fast path,
-    // while no inline declaration can hide inside one. False positives lose
-    // speed; false negatives would be correctness bugs.
+    // `module @;` embeds the file name stem into the AST; refuse so prefix
+    // caches remain file-name-independent across manifest ("page") and
+    // compile ("<compile>") callers.
+    if prefix.lines().any(|l| l.trim_start().starts_with("module @")) {
+        return false;
+    }
     // An operator-word shadow is a declaration, not merely the two words in
-    // order anywhere in prose: `fn and(` at line start. Keeping this gate
-    // textual is deliberately conservative, but the previous token-pair scan
-    // refused real kit prose such as "the init fn and pass ..." and so never
-    // ran on shipped browser splices at all.
+    // order anywhere in prose: `fn and(` at line start.
     let shadow_decl = |line: &str| {
         let line = line.trim_start();
         line.strip_prefix("fn").is_some_and(|rest| {
@@ -262,52 +427,96 @@ fn incremental_safe(source: &str, prefix: &str) -> bool {
     if suffix_words.iter().any(|w| matches!(*w, "unit" | "infix")) {
         return false;
     }
-    // `check` and `@tests` names are content-derived (`<source>`,
-    // `<source> #2` for repeats), but duplicate numbering is whole-file
-    // state. The cached prefix carries its minted-name set into the suffix
-    // parse, so they no longer refuse the fast path.
     true
 }
 
-/// Identifier words in source order with line and block comments removed.
-/// Strings deliberately remain part of the stream: the fast-path gates may
-/// refuse on a string, but must never miss a declaration because of one.
+/// Identifier words in source order with prose islands, line/block comments,
+/// and plain string literals removed.
 fn words_outside_comments(source: &str) -> Vec<&str> {
-    let bytes = source.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            out.push(&source[start..i]);
-        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            let mut depth = 1;
-            i += 2;
-            while i < bytes.len() && depth > 0 {
+    let mut in_island = false;
+    let mut block_depth: usize = 0;
+    for line in source.split_inclusive('\n') {
+        if crate::lex::line_in_island(line, &mut in_island) {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if block_depth > 0 {
                 if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    depth += 1;
+                    block_depth += 1;
                     i += 2;
                 } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                    depth -= 1;
+                    block_depth -= 1;
                     i += 2;
                 } else {
                     i += 1;
                 }
+                continue;
             }
-        } else {
-            i += 1;
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                break;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                out.push(&line[start..i]);
+            } else {
+                i += 1;
+            }
         }
     }
     out
+}
+
+/// Split a foreign prefix into contiguous `(region_name, start, end)` segments
+/// along `//# page: <name>` markers (ignoring prose islands).
+fn split_prefix_regions(prefix: &str) -> Vec<(String, usize, usize)> {
+    let mut regions: Vec<(String, usize, usize)> = Vec::new();
+    let mut cur_name = String::new();
+    let mut cur_start = 0usize;
+    let mut at = 0usize;
+    let mut in_island = false;
+    for line in prefix.split_inclusive('\n') {
+        if !crate::lex::line_in_island(line, &mut in_island)
+            && let Some(name) = line.strip_prefix(crate::lex::PAGE_MARK)
+        {
+            if at > cur_start {
+                regions.push((cur_name.clone(), cur_start, at));
+            }
+            cur_name = name.trim().to_string();
+            cur_start = at;
+        }
+        at += line.len();
+    }
+    if at > cur_start {
+        regions.push((cur_name, cur_start, at));
+    }
+    regions
 }
 
 fn parse_incremental_part(
@@ -349,12 +558,13 @@ fn parse_incremental_concat(
     inherited: [bool; 3],
 ) -> Option<(Ast, Vec<shared::Error>)> {
     let prefix_text = &source[..split];
+    let prefix_hash = content_hash_128(prefix_text);
     let src = NamedSource::new(file_name, Arc::<str>::from(source));
     let cached = PREFIX_PARSE_CACHE.with(|cache| {
         let entries = cache.borrow();
         let entry = entries.iter().find(|entry| {
-            entry.file_id == file_id
-                && entry.file_name == file_name
+            entry.content_hash == prefix_hash
+                && entry.file_id == file_id
                 && entry.inherited == inherited
                 && entry.text.as_ref() == prefix_text
         })?;
@@ -375,6 +585,8 @@ fn parse_incremental_concat(
         Some(cloned)
     });
     let (prefix_ast, prefix_token_use, prefix_check_names) = if let Some(entry) = cached {
+        let (ph, rh) = INCREMENTAL_PARSE_STATS.get();
+        INCREMENTAL_PARSE_STATS.set((ph + 1, rh));
         if std::env::var_os("LINA_PARSE_TIMING").or_else(|| std::env::var_os("MIMAS_PARSE_TIMING")).is_some() {
             eprintln!("PARSE incremental prefix hit ({} bytes)", split);
         }
@@ -388,40 +600,125 @@ fn parse_incremental_concat(
         if std::env::var_os("LINA_PARSE_TIMING").or_else(|| std::env::var_os("MIMAS_PARSE_TIMING")).is_some() {
             eprintln!("PARSE incremental prefix miss ({} bytes)", split);
         }
-        let (ast, errors, token_use, check_names) = parse_incremental_part(
-            source,
-            &src,
-            prefix_text,
-            0,
-            file_id,
-            file_name,
-            inherited,
-            0,
-            Default::default(),
-        );
-        if !errors.is_empty() {
-            return None;
+        let base_units = shared::units::snapshot();
+        let base_macros = macros::snapshot();
+        let base_glyphs = glyph_snapshot();
+        let base_decls = reflect::snapshot();
+        let regions = split_prefix_regions(prefix_text);
+        let mut assembled_ast: Option<Ast> = None;
+        let mut assembled_token_use: Vec<String> = Vec::new();
+        let mut check_names: std::collections::HashSet<String> = Default::default();
+        let mut ambient_hash = [0u8; 16];
+        for (region_idx, (region_name, start, end)) in regions.iter().enumerate() {
+            let slice = &prefix_text[*start..*end];
+            let reg_hash = content_hash_128(slice);
+            let reg_hit = REGION_PARSE_CACHE.with(|cache| {
+                let entries = cache.borrow();
+                let entry = entries.iter().find(|e| {
+                    e.content_hash == reg_hash
+                        && e.ambient_hash == ambient_hash
+                        && e.offset == *start
+                        && e.file_id == file_id
+                        && e.inherited == inherited
+                        && e.region_name == *region_name
+                        && e.text.as_ref() == slice
+                })?;
+                Some((
+                    entry.ast.clone(),
+                    entry.token_use.clone(),
+                    entry.units.clone(),
+                    entry.macros.clone(),
+                    entry.glyphs.clone(),
+                    entry.decls.clone(),
+                    entry.check_names.clone(),
+                ))
+            });
+            let (reg_ast, reg_token_use, next_checks) = if let Some(hit) = reg_hit {
+                let (ph, rh) = INCREMENTAL_PARSE_STATS.get();
+                INCREMENTAL_PARSE_STATS.set((ph, rh + 1));
+                let (ast, token_use, units, macro_map, glyphs, decls, cnames) = hit;
+                shared::units::install(&units);
+                macros::install(macro_map);
+                install_glyphs(glyphs);
+                reflect::install(decls);
+                (ast, token_use, cnames)
+            } else {
+                // Deterministic per-region desugar seed keeps minted names
+                // disjoint across regions without depending on parse order.
+                let seed = ((region_idx as u32) + 1) << 16;
+                let (ast, errors, token_use, cnames) = parse_incremental_part(
+                    source,
+                    &src,
+                    slice,
+                    *start,
+                    file_id,
+                    file_name,
+                    inherited,
+                    seed,
+                    check_names.clone(),
+                );
+                if !errors.is_empty() {
+                    shared::units::install(&base_units);
+                    macros::install(base_macros);
+                    install_glyphs(base_glyphs);
+                    reflect::install(base_decls);
+                    return None;
+                }
+                REGION_PARSE_CACHE.with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    cache.push(RegionParse {
+                        region_name: region_name.clone(),
+                        offset: *start,
+                        content_hash: reg_hash,
+                        ambient_hash,
+                        file_id,
+                        inherited,
+                        text: Arc::from(slice),
+                        ast: ast.clone(),
+                        token_use: token_use.clone(),
+                        units: shared::units::snapshot(),
+                        macros: macros::snapshot(),
+                        glyphs: glyph_snapshot(),
+                        decls: reflect::snapshot(),
+                        check_names: cnames.clone(),
+                    });
+                    if cache.len() > 64 {
+                        cache.remove(0);
+                    }
+                });
+                (ast, token_use, cnames)
+            };
+            ambient_hash = mix_ambient_hash(ambient_hash, region_name, reg_hash);
+            assembled_token_use.extend(reg_token_use);
+            check_names = next_checks;
+            assembled_ast = Some(match assembled_ast {
+                None => reg_ast,
+                Some(prev) => Ast::concatenate(file_name.to_string(), src.clone(), prev, reg_ast),
+            });
         }
+        let Some(ast) = assembled_ast else {
+            return None;
+        };
         PREFIX_PARSE_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             cache.push(PrefixParse {
+                content_hash: prefix_hash,
                 text: Arc::from(prefix_text),
                 file_id,
-                file_name: file_name.to_string(),
                 inherited,
                 ast: ast.clone(),
-                token_use: token_use.clone(),
+                token_use: assembled_token_use.clone(),
                 units: shared::units::snapshot(),
                 macros: macros::snapshot(),
                 glyphs: glyph_snapshot(),
                 decls: reflect::snapshot(),
                 check_names: check_names.clone(),
             });
-            if cache.len() > 4 {
+            if cache.len() > 8 {
                 cache.remove(0);
             }
         });
-        (ast, token_use, check_names)
+        (ast, assembled_token_use, check_names)
     };
     let (suffix_ast, suffix_errors, suffix_token_use, _) = parse_incremental_part(
         source,
@@ -431,7 +728,7 @@ fn parse_incremental_concat(
         file_id,
         file_name,
         inherited,
-        1 << 20,
+        1 << 24,
         prefix_check_names,
     );
     if !suffix_errors.is_empty() {
@@ -11188,3 +11485,79 @@ fn with_pat_escape(pat: &Pat, in_loop: bool, in_fn: bool) -> Option<(Location, &
         PatKind::Ident(_) | PatKind::Literal(_) | PatKind::Poison(_) => None,
     }
 }
+
+#[cfg(test)]
+mod incremental_parse_tests {
+    use super::*;
+
+    fn big_kit(name: &str, body_extra: &str) -> String {
+        let mut s = format!("//# page: {name}\n");
+        for i in 0..45 {
+            s.push_str(&format!("fn {name}_helper_{i}(x: int) -> int {{ x + {i} }}\n"));
+        }
+        s.push_str(body_extra);
+        s
+    }
+
+    #[test]
+    fn doc_comment_fields_bang_hits_incremental_parse_cache() {
+        let kit = big_kit(
+            "form_data_kit",
+            "/// Reads `fields!(Book)` from a data card.\n\
+             /* block comment with fns!(on) and sig!(Tip) */\n\
+             const DOC_NOTE: str = \"fields!(Book) inside a string\"\n",
+        );
+        let src1 = format!("{kit}//# page: \nfn own_val() -> int {{ 208 }}\n");
+        let src2 = format!("{kit}//# page: \nfn own_val() -> int {{ 216 }}\n");
+        let split = incremental_own_split(&src1).expect("split");
+        assert!(
+            incremental_safe(&src1, &src1[..split]),
+            "doc comment / string / block comment fields! must not disable incremental parse"
+        );
+        let (ast1, errs1) = parse_file_extending(&src1, 0, "page", [false; 3]);
+        assert!(errs1.is_empty(), "{errs1:?}");
+        let (before_prefix_hits, _) = incremental_parse_stats();
+        let (ast2, errs2) = parse_file_extending(&src2, 0, "<compile>", [false; 3]);
+        assert!(errs2.is_empty(), "{errs2:?}");
+        let (after_prefix_hits, _) = incremental_parse_stats();
+        assert!(
+            after_prefix_hits > before_prefix_hits,
+            "second parse across different file_name must hit PREFIX_PARSE_CACHE ({before_prefix_hits} -> {after_prefix_hits})"
+        );
+        assert_eq!(ast1.own_stmts().len(), ast2.own_stmts().len());
+    }
+
+    #[test]
+    fn real_code_reflection_macro_in_prefix_still_refuses() {
+        let kit = big_kit(
+            "reflect_kit",
+            "fn count_fields() -> int { fields!(Book).len() }\n",
+        );
+        let src = format!("{kit}//# page: \nfn own_val() -> int {{ 1 }}\n");
+        let split = incremental_own_split(&src).expect("split");
+        assert!(
+            !incremental_safe(&src, &src[..split]),
+            "real code fields!(Book) in prefix must refuse incremental parse"
+        );
+    }
+
+    #[test]
+    fn per_region_cache_reuses_unchanged_kit_when_later_kit_changes() {
+        let kit_a = big_kit("kit_alpha", "fn alpha_mark() -> int { 10 }\n");
+        let kit_b1 = big_kit("kit_beta", "fn beta_mark() -> int { 20 }\n");
+        let kit_b2 = big_kit("kit_beta", "fn beta_mark() -> int { 21 }\n");
+        let src1 = format!("{kit_a}{kit_b1}//# page: \nfn own_val() -> int {{ 1 }}\n");
+        let src2 = format!("{kit_a}{kit_b2}//# page: \nfn own_val() -> int {{ 1 }}\n");
+        let (_, errs1) = parse_file_extending(&src1, 0, "page", [false; 3]);
+        assert!(errs1.is_empty(), "{errs1:?}");
+        let (_, before_region_hits) = incremental_parse_stats();
+        let (_, errs2) = parse_file_extending(&src2, 0, "page", [false; 3]);
+        assert!(errs2.is_empty(), "{errs2:?}");
+        let (_, after_region_hits) = incremental_parse_stats();
+        assert!(
+            after_region_hits > before_region_hits,
+            "editing kit_beta must reuse cached kit_alpha from REGION_PARSE_CACHE ({before_region_hits} -> {after_region_hits})"
+        );
+    }
+}
+

@@ -607,8 +607,32 @@ impl Compiler {
             }
 
             // pre-scan: give each DISTINCT cache-friendly constant a pinned register, so
-            // loop-resident loads can be hoisted to the prologue and every use just aliases the
-            // reg.
+            // loop-resident or reused loads can be hoisted to the prologue and every use
+            // just aliases the reg. Single-use constants in loop-free bodies emit inline
+            // at their own source Location so they neither pin a register nor lose span info.
+            let order_pos: HashMap<BlockId, usize> = order[..hot_block_count]
+                .iter()
+                .enumerate()
+                .map(|(idx, &bid)| (bid, idx))
+                .collect();
+            let has_loop = order[..hot_block_count].iter().enumerate().any(|(idx, &bid)| {
+                let (fall, branches) = successors(bid);
+                fall.into_iter()
+                    .chain(branches)
+                    .any(|succ| order_pos.get(&succ).is_some_and(|&p| p <= idx))
+            });
+            let mut const_counts: HashMap<crate::CachedConstant, u32> = HashMap::new();
+            for &bid in &order[..hot_block_count] {
+                let block = &body.blocks[bid];
+                for iid in block.stream.iter().copied() {
+                    if let Inst::Constant(con) = &body.instructions[iid]
+                        && let Some(con) = con.cached()
+                        && !absorbed.contains(&iid)
+                    {
+                        *const_counts.entry(con).or_insert(0) += 1;
+                    }
+                }
+            }
             let mut constants = HashMap::new();
             'outer: for &bid in &order[..hot_block_count] {
                 let block = &body.blocks[bid];
@@ -616,6 +640,7 @@ impl Compiler {
                     if let Inst::Constant(con) = &body.instructions[iid]
                         && let Some(con) = con.cached()
                         && !absorbed.contains(&iid)
+                        && (has_loop || const_counts.get(&con).copied().unwrap_or(0) >= 2)
                     {
                         constants
                             .entry(con)

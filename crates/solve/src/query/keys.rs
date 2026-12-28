@@ -97,6 +97,13 @@ impl QueryDb {
         })
     }
 
+    /// The signature digest of any indexed definition (function, impl method,
+    /// struct, enum, const, pact/trait, or type alias).
+    pub fn item_sig_hex(&self, name: &str) -> Option<String> {
+        let sig = self.output(&Key::ItemSig(name.to_owned()))?;
+        Some(blake3::Hash::from(sig).to_hex().to_string())
+    }
+
     /// Code generation keys for every definition checked by the last passing
     /// revision, ordered deterministically by definition name.
     pub fn codegen_keys(&self, tier: Tier) -> std::collections::BTreeMap<String, CodegenKey> {

@@ -230,6 +230,11 @@ impl Stack {
     }
 }
 
+/// `(hits, misses)` recorded by `FOREIGN_SOLVE_CACHE` on this thread.
+pub fn foreign_solve_cache_stats() -> (u64, u64) {
+    crate::solveckpt::stats()
+}
+
 #[derive(Clone)]
 struct Item {
     at: (usize, usize),
@@ -237,12 +242,14 @@ struct Item {
     body: Fingerprint,
     short: String,
     mentions: Set<String>,
+    inferred_sig: bool,
 }
 
 #[derive(Clone)]
 struct Index {
     residual: Fingerprint,
     items: Map<String, Item>,
+    type_sigs: Map<String, Fingerprint>,
     full: bool,
     checks: Vec<checks::Source>,
     // Names the top-level statements mention.
@@ -307,6 +314,77 @@ impl QueryDb {
     pub fn pages(&mut self, roots: &[String], pages: &Map<String, String>,
                  lib: &api::Library<()>, workers: usize) -> Report {
         self.run(roots, Some(pages), lib, workers)
+    }
+
+    /// Check a pre-spliced program whose `//# page: <kit>` regions appear in
+    /// dependency order ahead of the unnamed `//# page:` own region. Unchanged
+    /// regions reuse their parsed token fingerprint and item index in O(1).
+    pub fn spliced(&mut self, root: &str, source: &str, lib: &api::Library<()>, workers: usize) -> Report {
+        self.revision.0 += 1;
+        self.modules.clear();
+        self.imports.clear();
+        let mut report = Report::default();
+        let mut segments: Vec<(Option<String>, String)> = Vec::new();
+        let mut cur_region: Option<String> = None;
+        let mut cur_buf = String::new();
+        let mut in_island = false;
+        let mut has_marks = false;
+        for line in source.split_inclusive('\n') {
+            if !parse::lex::line_in_island(line, &mut in_island)
+                && let Some(name) = line.strip_prefix(parse::lex::PAGE_MARK)
+            {
+                has_marks = true;
+                if !cur_buf.trim().is_empty() {
+                    segments.push((cur_region.take(), std::mem::take(&mut cur_buf)));
+                } else {
+                    cur_buf.clear();
+                }
+                let trimmed = name.trim();
+                cur_region = if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) };
+                continue;
+            }
+            cur_buf.push_str(line);
+        }
+        if !cur_buf.trim().is_empty() || !has_marks {
+            segments.push((cur_region, cur_buf));
+        }
+        let mut ordered = Vec::with_capacity(segments.len());
+        let mut region_counts: Map<String, usize> = Map::new();
+        for (region, mut text) in segments {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            let base_name = match &region {
+                Some(r) => format!("{root}#kit:{r}"),
+                None => root.to_owned(),
+            };
+            let count = region_counts.entry(base_name.clone()).or_insert(0);
+            let display_name = if *count == 0 {
+                base_name
+            } else {
+                format!("{base_name}#{}", *count)
+            };
+            *count += 1;
+            let reads = Map::from([(Key::Source(display_name.clone()), digest(&text))]);
+            if !self.cached(&Key::ParsedModule(display_name.clone()), &reads, &mut report.stats) {
+                let content = tokens(&text);
+                self.publish(Key::ParsedModule(display_name.clone()), reads, content, &mut report.stats);
+                self.parsed.insert(display_name.clone(), Parsed {
+                    code: text.clone(),
+                    imports: Vec::new(),
+                    content,
+                });
+            }
+            ordered.push(IncludedFile {
+                path: PathBuf::from(&display_name),
+                display_name,
+                source: text,
+                alias: None,
+                region,
+            });
+        }
+        self.check(&mut ordered, false, true, lib, workers, &mut report);
+        report.finish()
     }
 
     /// Transcluded prose contributes navigation edges only. The host owns
@@ -413,7 +491,7 @@ impl QueryDb {
         for root in roots { stack.visit(root, &edges, "import-cycle", &mut report.diagnostics); }
         if !report.diagnostics.is_empty() { return report.finish(); }
         let mut ordered: Vec<_> = stack.order.iter().filter_map(|id| files.remove(id)).collect();
-        self.check(&mut ordered, roots.len() == 1, lib, workers, &mut report);
+        self.check(&mut ordered, roots.len() == 1, false, lib, workers, &mut report);
         report.finish()
     }
 
@@ -432,7 +510,7 @@ impl QueryDb {
     }
 
     // r[impl lina.capillary.workspace]
-    fn check(&mut self, files: &mut [IncludedFile], slice: bool, lib: &api::Library<()>, workers: usize,
+    fn check(&mut self, files: &mut [IncludedFile], slice: bool, allow_recursion: bool, lib: &api::Library<()>, workers: usize,
              report: &mut Report) {
         let prepared = match crate::prepared(lib) {
             Ok(p) => p,
@@ -479,12 +557,16 @@ impl QueryDb {
             self.indexes.insert(identities[i].clone(), (hash, summary));
         }
         let mut items = Map::new();
+        let mut type_sigs: Vec<(String, usize, Fingerprint)> = Vec::new();
         let mut scope = vec![environment];
         let mut conservative = false;
         for (i, id) in identities.iter().enumerate() {
             let index = &self.indexes[id].1;
             scope.push(index.residual);
             conservative |= index.full;
+            for (name, sig) in &index.type_sigs {
+                type_sigs.push((name.clone(), i, *sig));
+            }
             for (name, entry) in &index.items {
                 let mut item = entry.clone();
                 item.at.0 = i;
@@ -496,6 +578,15 @@ impl QueryDb {
         if conservative { scope.push(digest(format!("{inputs:?}"))); }
         let scope_hash = digest(scope.concat());
         self.publish(Key::ResolvedScope, raw_inputs, scope_hash, &mut report.stats);
+        for (name, file_idx, sig) in type_sigs {
+            let id = &identities[file_idx];
+            let k = Key::ParsedModule(id.clone());
+            let reads = Map::from([(k.clone(), inputs[&k])]);
+            let query = Key::ItemSig(name);
+            if !self.cached(&query, &reads, &mut report.stats) {
+                self.publish(query, reads, sig, &mut report.stats);
+            }
+        }
         for (name, item) in &items {
             let id = &identities[item.at.0];
             let k = Key::ParsedModule(id.clone());
@@ -514,6 +605,37 @@ impl QueryDb {
             if !conservative && self.calls.contains_key(name)
                 && self.cached(&Key::TypedItem(name.clone()), &reads, &mut report.stats) {
                 skip.insert(item.at);
+            }
+        }
+        if !conservative && !skip.is_empty() {
+            // If an item with an inferred signature (no explicit return/param
+            // type) must be rechecked, propagate non-skip to its callers so an
+            // inferred signature change can never reuse a stale caller check.
+            let mut dirty_inferred: Vec<String> = items
+                .iter()
+                .filter(|(_, item)| item.inferred_sig && !skip.contains(&item.at))
+                .map(|(name, _)| name.clone())
+                .collect();
+            if !dirty_inferred.is_empty() {
+                let mut reverse: Map<&str, Vec<&str>> = Map::new();
+                for (caller, callees) in &self.calls {
+                    for callee in callees {
+                        reverse.entry(callee.as_str()).or_default().push(caller.as_str());
+                    }
+                }
+                let mut seen_dirty: Set<String> = dirty_inferred.iter().cloned().collect();
+                while let Some(callee) = dirty_inferred.pop() {
+                    if let Some(callers) = reverse.get(callee.as_str()) {
+                        for &caller in callers {
+                            if let Some(item) = items.get(caller) {
+                                skip.remove(&item.at);
+                                if item.inferred_sig && seen_dirty.insert(caller.to_owned()) {
+                                    dirty_inferred.push(caller.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         // A failed attempt cannot validate a manifest, even if the previous
@@ -540,17 +662,29 @@ impl QueryDb {
         let mut types = Map::new();
         calls.retain(|name, _| items.contains_key(name));
         for (i, ast) in loaded.asts.iter().enumerate() {
-            for stmt in ast.own_stmts() {
-                let StmtKind::Item(item) = stmt.kind() else { continue };
-                let ItemKind::Function(f) = item.kind() else { continue };
-                let Some(name) = locations.get(&(i, f.name.location.span.start)) else { continue };
-                if report.stats.checked.binary_search(name).is_err() { continue; }
-                if let Some(ty) = loaded.solver.node_ty(item.id()) {
+            let mut record_fn = |item_id: parse::NodeId, f: &parse::Function| {
+                let Some(name) = locations.get(&(i, f.name.location.span.start)) else { return };
+                if report.stats.checked.binary_search(name).is_err() { return; }
+                if let Some(ty) = loaded.solver.node_ty(item_id) {
                     types.insert(name.clone(), ty.to_string());
                 }
                 let deps = loaded.solver.body_reads(&f.body).into_iter()
                     .filter_map(|at| locations.get(&at).cloned()).collect();
                 calls.insert(name.clone(), deps);
+            };
+            for stmt in ast.own_stmts() {
+                let StmtKind::Item(item) = stmt.kind() else { continue };
+                match item.kind() {
+                    ItemKind::Function(f) => record_fn(item.id(), f),
+                    ItemKind::Impl(imp) => {
+                        for m in &imp.items {
+                            if let ItemKind::Function(f) = m.kind() {
+                                record_fn(m.id(), f);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         // r[impl lina.meta.machines]
@@ -587,19 +721,21 @@ impl QueryDb {
                     .then(|| (name.clone(), *fx))
             })
             .collect();
-        let mut stack = Stack::default();
-        for name in calls.keys() {
-            stack.visit(name, &calls, "definition-cycle", &mut report.diagnostics);
-        }
-        if !report.diagnostics.is_empty() {
-            report.stats.executed += report.stats.checked.len() + 1;
-            // r[impl lina.meta.tables]
-            // No artifact for a cycle. The tables still read the solve.
-            let mut fx = self.fx.clone();
-            fx.retain(|name, _| items.contains_key(name));
-            fx.extend(inferred);
-            self.cyclic = Some(Unpublished { calls, fx });
-            return;
+        if !allow_recursion {
+            let mut stack = Stack::default();
+            for name in calls.keys() {
+                stack.visit(name, &calls, "definition-cycle", &mut report.diagnostics);
+            }
+            if !report.diagnostics.is_empty() {
+                report.stats.executed += report.stats.checked.len() + 1;
+                // r[impl lina.meta.tables]
+                // No artifact for a cycle. The tables still read the solve.
+                let mut fx = self.fx.clone();
+                fx.retain(|name, _| items.contains_key(name));
+                fx.extend(inferred);
+                self.cyclic = Some(Unpublished { calls, fx });
+                return;
+            }
         }
         self.calls = calls;
         self.effects.retain(|name, _| items.contains_key(name));
@@ -687,8 +823,9 @@ fn hex(bytes: Fingerprint) -> String {
     blake3::Hash::from(bytes).to_hex().to_string()
 }
 
-/// Scope includes all non-function declarations. An inferred interface,
-/// a constant that folds calls or a partial parse needs a whole solve.
+/// Index top-level functions, `impl` methods, and type/const/trait/alias
+/// declarations so `struct` + `impl` pages achieve `ItemSig` early cutoff
+/// instead of falling back to `conservative = true`.
 fn index(i: usize, file: &IncludedFile) -> Index {
     let src = &file.source;
     let (ast, errors) = parse::inspect_module(&file.display_name, src);
@@ -696,48 +833,58 @@ fn index(i: usize, file: &IncludedFile) -> Index {
     let mut rest = String::new();
     let mut previous = 0;
     let mut items = Map::new();
+    let mut type_sigs = Map::new();
     let mut checks = Vec::new();
     let id = key(&file.display_name, &file.alias);
-    for stmt in ast.own_stmts() {
-        let StmtKind::Item(item) = stmt.kind() else { continue };
-        let span = item.location().span;
-        if let ItemKind::Tests(tests) = item.kind() {
-            // A check names no definition, so its text stays out of the scope.
-            let (Some(gap), Some(text)) =
-                (src.get(previous..span.start), src.get(span.start..span.end))
-            else {
-                full = true;
-                continue;
+
+    let index_fn = |name: String,
+                    span: shared::Span,
+                    f: &parse::Function,
+                    is_test: bool,
+                    allow_receiver: bool,
+                    rest: &mut String,
+                    previous: &mut usize,
+                    items: &mut Map<String, Item>,
+                    checks: &mut Vec<checks::Source>,
+                    full: &mut bool| {
+        // Synthetic struct-field default helpers (`__dflt_Type_field`) carry
+        // spans inside their owning struct declaration (already kept in `rest`).
+        // Index them directly without re-slicing `rest` or tripping `full`.
+        if f.name.lexeme.starts_with("__dflt_") || span.start < *previous {
+            let whole = src.get(span.start..span.end).unwrap_or("");
+            let fp = tokens(whole);
+            let entry = Item {
+                at: (i, f.name.location.span.start),
+                sig: fp,
+                body: fp,
+                short: f.name.lexeme.clone(),
+                mentions: alpha::mentions(whole),
+                inferred_sig: false,
             };
-            rest.push_str(gap);
-            rest.push('\n');
-            previous = span.end;
-            for case in &tests.cases {
-                let at = case.expr.location().span;
-                let code = src.get(at.start..at.end).unwrap_or(text);
-                let name = case.name.lexeme.clone();
-                checks.push(checks::Source {
-                    name,
-                    text: tokens(code),
-                    mentions: alpha::mentions(code),
-                });
+            if items.insert(name, entry).is_some() {
+                *full = true;
             }
-            continue;
+            return;
         }
-        let ItemKind::Function(f) = item.kind() else {
-            if !matches!(item.kind(), ItemKind::Use(_)) { full = true; }
-            continue;
-        };
         let body = f.body.location().span.start;
-        let (Some(gap), Some(header), Some(code)) =
-            (src.get(previous..span.start), src.get(span.start..body), src.get(body..span.end))
-            else { full = true; continue };
+        let (Some(gap), Some(header), Some(code)) = (
+            src.get(*previous..span.start),
+            src.get(span.start..body),
+            src.get(body..span.end),
+        ) else {
+            *full = true;
+            return;
+        };
         rest.push_str(gap);
         rest.push('\n');
-        previous = span.end;
-        full |= f.return_type.is_none() || f.parameters.iter().any(|p| p.annotation.is_none())
-            || !f.wheres.is_empty() || !f.ensures.is_empty();
-        let name = format!("{id}::{}", f.name.lexeme);
+        *previous = span.end;
+        let inferred_sig = f.return_type.is_none()
+            || f.parameters.iter().enumerate().any(|(idx, p)| {
+                p.annotation.is_none()
+                    && !(allow_receiver
+                        && idx == 0
+                        && p.left.as_ident().is_some_and(|ident| ident.is_receiver()))
+            });
         let whole = &src[span.start..span.end];
         let params: Set<String> = f
             .parameters
@@ -747,27 +894,135 @@ fn index(i: usize, file: &IncludedFile) -> Index {
                 _ => None,
             })
             .collect();
+        let body_fp = alpha::body(code, body, &f.body, &params).unwrap_or_else(|| tokens(code));
+        let mut sig = alpha::signature(header);
+        if inferred_sig {
+            let mut combined = [0u8; 64];
+            combined[..32].copy_from_slice(&sig);
+            combined[32..].copy_from_slice(&body_fp);
+            sig = digest(combined);
+        }
         let entry = Item {
             at: (i, f.name.location.span.start),
-            sig: alpha::signature(header),
-            body: alpha::body(code, body, &f.body, &params).unwrap_or_else(|| tokens(code)),
+            sig,
+            body: body_fp,
             short: f.name.lexeme.clone(),
             mentions: alpha::mentions(whole),
+            inferred_sig,
         };
-        if item.is_test() {
-            let name = f.name.lexeme.clone();
+        if is_test {
             checks.push(checks::Source {
-                name,
+                name: f.name.lexeme.clone(),
                 text: tokens(whole),
                 mentions: alpha::mentions(whole),
             });
         }
-        if items.insert(name, entry).is_some() { full = true; }
+        if items.insert(name, entry).is_some() {
+            *full = true;
+        }
+    };
+
+    for stmt in ast.own_stmts() {
+        let StmtKind::Item(item) = stmt.kind() else { continue };
+        let span = item.location().span;
+        match item.kind() {
+            ItemKind::Tests(tests) => {
+                // A check names no definition, so its text stays out of the scope.
+                let (Some(gap), Some(text)) =
+                    (src.get(previous..span.start), src.get(span.start..span.end))
+                else {
+                    full = true;
+                    continue;
+                };
+                rest.push_str(gap);
+                rest.push('\n');
+                previous = span.end;
+                for case in &tests.cases {
+                    let at = case.expr.location().span;
+                    let code = src.get(at.start..at.end).unwrap_or(text);
+                    let name = case.name.lexeme.clone();
+                    checks.push(checks::Source {
+                        name,
+                        text: tokens(code),
+                        mentions: alpha::mentions(code),
+                    });
+                }
+            }
+            ItemKind::Function(f) => {
+                let name = format!("{id}::{}", f.name.lexeme);
+                index_fn(
+                    name,
+                    span,
+                    f,
+                    item.is_test(),
+                    false,
+                    &mut rest,
+                    &mut previous,
+                    &mut items,
+                    &mut checks,
+                    &mut full,
+                );
+            }
+            ItemKind::Impl(imp) => {
+                for m in &imp.items {
+                    if let ItemKind::Function(f) = m.kind() {
+                        let name = match &imp.pact {
+                            Some(p) => format!("{id}::<{} as {}>::{}", imp.target.lexeme, p.lexeme, f.name.lexeme),
+                            None => format!("{id}::{}::{}", imp.target.lexeme, f.name.lexeme),
+                        };
+                        index_fn(
+                            name,
+                            m.location().span,
+                            f,
+                            m.is_test(),
+                            true,
+                            &mut rest,
+                            &mut previous,
+                            &mut items,
+                            &mut checks,
+                            &mut full,
+                        );
+                    }
+                }
+            }
+            ItemKind::Struct(s) => {
+                if let Some(text) = src.get(span.start..span.end) {
+                    type_sigs.insert(format!("{id}::{}", s.name.lexeme), tokens(text));
+                }
+            }
+            ItemKind::Enum(e) => {
+                if let Some(text) = src.get(span.start..span.end) {
+                    type_sigs.insert(format!("{id}::{}", e.head.lexeme), tokens(text));
+                }
+            }
+            ItemKind::Pact(p) => {
+                if let Some(text) = src.get(span.start..span.end) {
+                    type_sigs.insert(format!("{id}::{}", p.name.lexeme), tokens(text));
+                }
+            }
+            ItemKind::TypeAlias(a) => {
+                if let Some(text) = src.get(span.start..span.end) {
+                    type_sigs.insert(format!("{id}::{}", a.name.lexeme), tokens(text));
+                }
+            }
+            ItemKind::Const(c) => {
+                if let Some(ident) = c.left.as_ident()
+                    && let Some(text) = src.get(span.start..span.end)
+                {
+                    type_sigs.insert(format!("{id}::{}", ident.lexeme), tokens(text));
+                }
+            }
+            ItemKind::Use(_) => {}
+            _ => {
+                full = true;
+            }
+        }
     }
     rest.push_str(&src[previous..]);
     Index {
         residual: tokens(&rest),
         items,
+        type_sigs,
         full,
         checks,
         mentions: alpha::mentions(&rest),
@@ -806,6 +1061,106 @@ impl Report {
 
 fn failure(code: &'static str, message: String) -> Report {
     let mut report = Report::default();
+    let _ = message.len();
     report.error(code, message);
     report
 }
+
+#[cfg(test)]
+mod impl_early_cutoff_tests {
+    use super::*;
+
+    #[test]
+    fn struct_and_impl_face_edit_skips_over_99_percent_of_bodies() {
+        let mut kit = String::from(
+            "/// fields!(Book) in doc comment.\n\
+             pact Face { fn view(self) -> int }\n\
+             enum Mode { Edit, Run }\n\
+             type Coord = int\n\
+             const GRID: int = 8\n",
+        );
+        for i in 0..120 {
+            kit.push_str(&format!("fn kit_helper_{i}(x: Coord) -> Coord {{ x + {i} }}\n"));
+        }
+        // Include an unannotated-return kit helper like `commit`/`fk_write`.
+        kit.push_str("fn kit_unit_helper(x: int) { let _ = x + GRID }\n");
+
+        let entry1 = "\
+            use \"kit\";\n\
+            struct Tip { x: Coord, mode: Mode }\n\
+            impl Face for Tip {\n\
+                fn view(self) -> int { kit_helper_0(208) + self.x }\n\
+            }\n\
+            impl Tip {\n\
+                fn total(self) -> int { self.x + GRID }\n\
+            }\n\
+            fn studio(t: Tip) -> int { t.view() + t.total() }\n\
+        ";
+        let entry2 = entry1.replace("208", "216");
+        let lib = api::Library::new();
+        let mut db = QueryDb::default();
+        let mut pages = Map::from([
+            ("entry".to_owned(), entry1.to_owned()),
+            ("kit".to_owned(), kit.clone()),
+        ]);
+        let r1 = db.pages(&["entry".to_owned()], &pages, &lib, 1);
+        assert!(r1.artifact.is_some(), "initial solve failed: {:?}", r1.diagnostics);
+        assert!(db.item_sig_hex("entry::Tip").is_some());
+        assert!(db.item_sig_hex("kit::Face").is_some());
+        assert!(db.item_sig_hex("kit::Mode").is_some());
+        assert!(db.item_sig_hex("kit::Coord").is_some());
+        assert!(db.item_sig_hex("kit::GRID").is_some());
+        assert!(db.item_sig_hex("entry::<Tip as Face>::view").is_some());
+
+        pages.insert("entry".to_owned(), entry2);
+        let r2 = db.pages(&["entry".to_owned()], &pages, &lib, 1);
+        assert!(r2.artifact.is_some(), "edited solve failed: {:?}", r2.diagnostics);
+        assert_eq!(
+            r2.stats.checked,
+            vec!["entry::<Tip as Face>::view".to_owned()],
+            "only Tip::view should recheck; got {:?}",
+            r2.stats.checked
+        );
+        let total = r2.stats.checked.len() + r2.stats.reused_defs;
+        assert!(
+            total >= 120 && r2.stats.reused_defs * 100 >= total * 99,
+            "expected >99% body skip rate, got reused={} checked={} total={}",
+            r2.stats.reused_defs,
+            r2.stats.checked.len(),
+            total
+        );
+    }
+
+    #[test]
+    fn spliced_edit_achieves_early_cutoff_without_reindexing_kits() {
+        let mut kit = String::from(
+            "//# page: demo_kit\n\
+             pact Face { fn view(self) -> int }\n\
+             const STEP: int = 8\n",
+        );
+        for i in 0..120 {
+            kit.push_str(&format!("fn h_{i}(x: int) -> int {{ x + {i} }}\n"));
+        }
+        let own1 = "\
+            //# page: \n\
+            struct Tip { x: int }\n\
+            impl Face for Tip {\n\
+                fn view(self) -> int { h_0(208) + self.x + STEP }\n\
+            }\n\
+            fn studio(t: Tip) -> int { t.view() }\n\
+        ";
+        let own2 = own1.replace("208", "216");
+        let src1 = format!("{kit}{own1}");
+        let src2 = format!("{kit}{own2}");
+        let lib = api::Library::new();
+        let mut db = QueryDb::default();
+        let r1 = db.spliced("page", &src1, &lib, 1);
+        assert!(r1.artifact.is_some(), "{:?}", r1.diagnostics);
+        let r2 = db.spliced("page", &src2, &lib, 1);
+        assert!(r2.artifact.is_some(), "{:?}", r2.diagnostics);
+        assert_eq!(r2.stats.checked, vec!["page::<Tip as Face>::view".to_owned()]);
+        let total = r2.stats.checked.len() + r2.stats.reused_defs;
+        assert!(r2.stats.reused_defs * 100 >= total * 99);
+    }
+}
+
