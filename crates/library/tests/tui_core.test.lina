@@ -110,8 +110,75 @@ check {
         && frame3.ends_with("\x1b[?2026l")
         && frame3.contains("\x1b[11;6H")
         && frame3.contains("Z")
-        && !frame3.contains("hello world");
-    ok1 && ok2 && ok3
+        && !frame3.contains("hello world")
+        && !frame3.contains("\x1b[2J");
+    ok1 && !frame1.contains("\x1b[2J") && ok2 && ok3
+}
+
+// Resize shrink MUST clear display + home cursor inside DEC Mode 2026 once,
+// paint every non-blank cell cleanly, and omit clear on subsequent unchanged/incremental frames.
+check {
+    let r = TuiRenderer::new(100, 28, true);
+    let _ = r.back.put_str(0, 0, "PRE_RESIZE_WIDE_HEADER", style_default());
+    let _ = r.back.put_str(40, 15, "STALE_PRE_RESIZE_BODY", style_default());
+    let init_frame = r.diff_to_ansi();
+    let ok_init = !init_frame.contains("\x1b[2J") && !r.needs_clear;
+
+    // Shrink 100x28 -> 80x22: must schedule clear on next diff_to_ansi.
+    r.resize(80, 22);
+    let ok_flag = r.needs_clear && r.back.width() == 80 && r.back.height() == 22;
+    let _ = r.back.put_str(0, 0, "TOP", style_default());
+    let _ = r.back.put_str(4, 5, "SHRUNK_OK", style_new(color_ansi16(10), color_default(), ATTR_BOLD));
+    let shrink_frame = r.diff_to_ansi();
+    let ok_shrink = shrink_frame.starts_with("\x1b[?2026h\x1b[2J\x1b[HTOP")
+        && shrink_frame.ends_with("\x1b[?2026l")
+        && shrink_frame.contains("\x1b[6;5H")
+        && shrink_frame.contains("SHRUNK_OK")
+        && !r.needs_clear;
+
+    // Subsequent unchanged frame must skip in O(1) with zero clear escapes.
+    let ok_unchanged = !r.has_dirty_rows() && r.diff_to_ansi() == "";
+
+    // Redrawing identical content after back.clear() must also emit empty string.
+    r.back.clear();
+    let _ = r.back.put_str(0, 0, "TOP", style_default());
+    let _ = r.back.put_str(4, 5, "SHRUNK_OK", style_new(color_ansi16(10), color_default(), ATTR_BOLD));
+    let ok_redraw_same = r.diff_to_ansi() == "";
+
+    // Incremental 1-cell update after resize must NOT re-emit \x1b[2J.
+    r.back.set_cell(2, 3, cell_char(81, 1, style_default()));
+    let inc_frame = r.diff_to_ansi();
+    let ok_inc = inc_frame.starts_with("\x1b[?2026h")
+        && inc_frame.ends_with("\x1b[?2026l")
+        && inc_frame.contains("\x1b[4;3HQ")
+        && !inc_frame.contains("\x1b[2J");
+
+    // Calling resize with unchanged dimensions must be a no-op (no clear).
+    r.resize(80, 22);
+    let ok_noop_resize = !r.needs_clear && r.diff_to_ansi() == "";
+
+    // Shrinking to an all-blank screen must still emit clear inside DEC Mode 2026.
+    r.resize(40, 12);
+    let blank_frame = r.diff_to_ansi();
+    let ok_blank = blank_frame == "\x1b[?2026h\x1b[2J\x1b[H\x1b[?2026l"
+        && !r.needs_clear
+        && r.diff_to_ansi() == "";
+
+    ok_init && ok_flag && ok_shrink && ok_unchanged && ok_redraw_same && ok_inc && ok_noop_resize && ok_blank
+}
+
+// Non-sync renderer still emits \x1b[2J\x1b[H on resize without DEC-2026 markers.
+check {
+    let r = TuiRenderer::new(80, 24, false);
+    let _ = r.back.put_str(0, 0, "BEFORE", style_default());
+    let _ = r.diff_to_ansi();
+    r.resize(60, 16);
+    let _ = r.back.put_str(3, 2, "AFTER", style_default());
+    let f = r.diff_to_ansi();
+    f.starts_with("\x1b[2J\x1b[H\x1b[3;4HAFTER")
+        && !f.contains("\x1b[?2026h")
+        && !f.contains("\x1b[?2026l")
+        && r.diff_to_ansi() == ""
 }
 
 // ── 4. Kitty Keyboard CSI u (Press/Repeat/Release) & SGR-1006 Mouse ─────────
@@ -224,12 +291,20 @@ check {
     let final_model = with Tty = mem {
         tui::run_app(CounterApp { count = 0, note = "" }, AppConfig { poll_timeout_ms = 0, max_frames = 50 })!
     };
+    let saw_resize_clear = false;
+    for fr in mem.frames {
+        if fr.starts_with("\x1b[?2026h\x1b[2J\x1b[H") && fr.ends_with("\x1b[?2026l") {
+            saw_resize_clear = true;
+        }
+    }
     final_model.count == 2
         && final_model.note == "hi"
         && mem.frame_count() >= 4
         && !mem.is_raw()
         && mem.frames[0].starts_with("\x1b[?2026h")
+        && !mem.frames[0].contains("\x1b[2J")
         && mem.frames[0].contains("Count: 0")
+        && saw_resize_clear
 }
 
 // ── 6. All 4 Graphics Canvas Modes (Kitty, Sixel, Halfblock, Braille) & SVG ─

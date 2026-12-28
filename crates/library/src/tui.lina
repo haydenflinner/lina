@@ -407,6 +407,7 @@ pub struct TuiRenderer {
     front: Buffer,
     back: Buffer,
     sync_output: bool,
+    needs_clear: bool = false,
 }
 
 fn sgr_color_part(color: int, is_bg: bool) -> str {
@@ -482,17 +483,23 @@ impl TuiRenderer {
         let front = Buffer::new(w, h);
         let back = Buffer::new(w, h);
         // Mark initial front hashes distinct from back so first frame draws cleanly.
-        for y in 0..h {
+        for y in 0..back.rect.h {
             front.row_hashes[y] = -1;
             back.row_dirty_gen[y] = back.gen;
         }
-        TuiRenderer { front, back, sync_output }
+        TuiRenderer { front, back, sync_output, needs_clear = false }
     }
 
     pub fn resize(self, w: int, h: int) {
-        self.front = Buffer::new(w, h);
-        self.back = Buffer::new(w, h);
-        for y in 0..h {
+        let cw = if w < 0 { 0 } else { w };
+        let ch = if h < 0 { 0 } else { h };
+        if cw == self.back.rect.w && ch == self.back.rect.h {
+            return;
+        }
+        self.front = Buffer::new(cw, ch);
+        self.back = Buffer::new(cw, ch);
+        self.needs_clear = true;
+        for y in 0..ch {
             self.front.row_hashes[y] = -1;
             self.back.row_dirty_gen[y] = self.back.gen;
         }
@@ -513,7 +520,7 @@ impl TuiRenderer {
     /// Diff `back` against `front` and emit minimal ANSI bracketed in DEC Mode 2026 (`?2026h`/`l`).
     /// Unchanged rows skip in O(1); unchanged frames return `""` with zero ANSI emission.
     pub fn diff_to_ansi(self) -> str @scans {
-        if !self.has_dirty_rows() {
+        if !self.needs_clear && !self.has_dirty_rows() {
             return "";
         }
         let w = self.back.rect.w;
@@ -526,6 +533,17 @@ impl TuiRenderer {
         let cur_bg = COLOR_DEFAULT;
         let cur_attrs = ATTR_NONE;
         let emitted_any = false;
+
+        if self.needs_clear {
+            if self.sync_output {
+                chunks.push("\x1b[?2026h");
+            }
+            chunks.push("\x1b[2J\x1b[H");
+            emitted_any = true;
+            cur_x = 0;
+            cur_y = 0;
+            self.needs_clear = false;
+        }
 
         for y in 0..h {
             if self.back.row_dirty_gen[y] != gen {
