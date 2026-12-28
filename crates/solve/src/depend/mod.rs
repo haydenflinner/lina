@@ -1480,14 +1480,50 @@ impl<'a> DependPass<'a> {
         let r = self.check_expr(&ev.right)?;
         let ty = self.unwrap_node_ty(expr.id());
         if self.is_ty_named(ty.as_ref(), "Tensor") {
-            self.check_tensor_broadcast_expr(
-                expr.location(),
-                &ev.left,
-                &ev.right,
-                l,
-                r,
-                &format!("{}", ev.op),
-            )
+            if !ev.op.is_named() {
+                self.check_tensor_broadcast_expr(
+                    expr.location(),
+                    &ev.left,
+                    &ev.right,
+                    l,
+                    r,
+                    &format!("{}", ev.op),
+                )
+            } else if ev.op == EvaluationOp::Tensor {
+                let lhs = self
+                    .as_shape_ev(l.as_ref())
+                    .unwrap_or_else(|| Evidence::dynamic("untracked lhs in `⊠`"));
+                let rhs = self
+                    .as_shape_ev(r.as_ref())
+                    .unwrap_or_else(|| Evidence::dynamic("untracked rhs in `⊠`"));
+                let res = shape::infer_kron(&self.ctx, &lhs, &rhs)
+                    .map_err(|e| self.err(expr.location(), e.msg, e.label, e.help))?;
+                self.stats.calls_elaborated += 1;
+                if res.is_static() {
+                    self.stats.constraints_proved += 1;
+                } else {
+                    self.stats.constraints_deferred += 1;
+                }
+                Ok(Some(Tracked::Shape(res)))
+            } else if ev.op == EvaluationOp::Dot {
+                let lhs = self
+                    .as_shape_ev(l.as_ref())
+                    .unwrap_or_else(|| Evidence::dynamic("untracked lhs in `⋅`"));
+                let rhs = self
+                    .as_shape_ev(r.as_ref())
+                    .unwrap_or_else(|| Evidence::dynamic("untracked rhs in `⋅`"));
+                let res = shape::infer_dot(&self.ctx, &lhs, &rhs)
+                    .map_err(|e| self.err(expr.location(), e.msg, e.label, e.help))?;
+                self.stats.calls_elaborated += 1;
+                if res.is_static() {
+                    self.stats.constraints_proved += 1;
+                } else {
+                    self.stats.constraints_deferred += 1;
+                }
+                Ok(Some(Tracked::Shape(res)))
+            } else {
+                Ok(None)
+            }
         } else if let Some(op) = match ev.op {
             EvaluationOp::Plus => Some(PureBinaryOp::Add),
             EvaluationOp::Minus => Some(PureBinaryOp::Sub),
@@ -2338,6 +2374,12 @@ impl<'a> DependPass<'a> {
                     .as_shape_ev(args.first().and_then(Option::as_ref))
                     .unwrap_or_else(|| Evidence::dynamic("untracked rhs in `dot`"));
                 shape::infer_dot(&self.ctx, &lhs, &rhs)
+            }
+            "kron" | "tensor" => {
+                let rhs = self
+                    .as_shape_ev(args.first().and_then(Option::as_ref))
+                    .unwrap_or_else(|| Evidence::dynamic("untracked rhs in `kron`"));
+                shape::infer_kron(&self.ctx, &lhs, &rhs)
             }
             "t" | "trans" => shape::infer_transpose(&self.ctx, &lhs),
             "swap_dims" => {

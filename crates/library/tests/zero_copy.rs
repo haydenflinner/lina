@@ -397,3 +397,33 @@ fn arrow_and_capnp_size_comparison_for_one_schema() {
     assert_eq!(cv.stats().snapshot().copied_bytes, 0);
     assert_eq!(av.stats().snapshot().copied_bytes, 0);
 }
+
+#[test]
+fn zc_view_methods_name_column_not_col() {
+    let mut vm = vm::Vm::new();
+    let lib = vm.install_library(library::std);
+    for adt in lib.adts() {
+        shared::name_adt(adt.adt_id.index(), &adt.name);
+    }
+    let mut checked = 0usize;
+    for (_id, entry) in lib.natives() {
+        if let api::ApiEntry::Method(m) = entry {
+            let recv = format!("{}", m.recv_ty);
+            if recv == "ZcView" {
+                for (name, ty) in m.param_names.iter().zip(&m.parameters) {
+                    let ty_str = ty.as_ref().map(|t| format!("{t}")).unwrap_or_default();
+                    assert!(
+                        !(matches!(name.as_str(), "fill" | "stroke" | "color" | "col")
+                            && ty_str == "str"),
+                        "ZcView.{} exposes str param named `{name}` (reserved for color args)",
+                        m.name
+                    );
+                    if name == "column" && ty_str == "str" {
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 10, "expected all 10 ZcView column methods to take `column: str`");
+}

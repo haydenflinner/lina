@@ -369,3 +369,26 @@ test_run!(
      let got = xs;",
     "got" => "[2, 3]",
 );
+
+// Unsafe mutations and overlapping lends through copy aliases of the
+// iterated root stay refused under `for r in &xs`.
+// r[verify lina.for.inplace-freeze]
+test_fail!(
+    inplace_for_rejects_alias_mutations_and_lends,
+    "let xs = [1, 2];
+     let alias = xs;
+     for r in &xs { alias.push(3); }",
+    "let xs = [1, 2];
+     let alias = xs;
+     for r in &xs { alias[0] = 9; }",
+    "let xs = [1, 2];
+     let alias = xs;
+     for r in &alias { xs.push(3); }",
+    "let xs = [1, 2];
+     let alias = xs;
+     for r in &xs { for q in &alias { q += 1; } }",
+    "fn f(x: inout int) { x += 1; }
+     let xs = [1, 2];
+     let alias = xs;
+     for r in &xs { f(&alias[0]); }",
+);

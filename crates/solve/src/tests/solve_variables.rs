@@ -491,6 +491,38 @@ test_ty!(
      for x in xs {}
      alias[0] = 3;",
 );
+test_ty!(
+    distinct_indexed_lookups_do_not_false_alias,
+    "struct Unit { deps: [str] }
+     fn link(units: {Unit}, key: str) {
+         let u = units[key]!;
+         for dep in u.deps {
+             let obj = units[dep]!;
+             obj.deps[0] = key;
+         }
+     }",
+);
+test_ty!(
+    distinct_array_indices_do_not_false_alias,
+    "let rows = [[1, 2], [3, 4]];
+     let a = rows[0];
+     let b = rows[1];
+     for x in a { b[0] = x; }",
+);
+test_fail!(
+    alias_of_indexed_lookup_or_container_still_rejected,
+    "struct Unit { deps: [str] }
+     fn bad(units: {Unit}, key: str) {
+         let u = units[key]!;
+         let alias_u = u;
+         for dep in u.deps {
+             alias_u.deps[0] = dep;
+         }
+     }",
+    "let rows = [[1, 2], [3, 4]];
+     let alias = rows;
+     for x in rows[0] { alias[0][0] = x; }",
+);
 
 // Patterns
 test_fail!(tuple_pattern_on_non_tuple, "let (a, b) = 0;");

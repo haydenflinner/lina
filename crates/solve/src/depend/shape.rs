@@ -233,6 +233,47 @@ pub(crate) fn infer_matmul(
     Ok(Evidence::Static(out))
 }
 
+/// `kron` / `⊠`: generalized N-dimensional Kronecker product.
+/// Aligns ranks by prepending size-1 axes, then multiplies axis extents `[a_k * b_k]`.
+pub(crate) fn infer_kron(
+    ctx: &ElabCtx,
+    lhs: &ShapeEv,
+    rhs: &ShapeEv,
+) -> Result<ShapeEv, ShapeError> {
+    let (Evidence::Static(a), Evidence::Static(b)) = (lhs, rhs) else {
+        return Ok(Evidence::dynamic("dynamic tensor shape in `⊠`"));
+    };
+    let rank = a.len().max(b.len());
+    let mut out = Vec::with_capacity(rank);
+    let mut budget = EvalBudget::new(ctx.limits);
+    for i in 0..rank {
+        let da = a.len().checked_sub(rank - i).and_then(|idx| a.get(idx));
+        let db = b.len().checked_sub(rank - i).and_then(|idx| b.get(idx));
+        let dim = match (da, db) {
+            (Some(x), Some(y)) => eval_binary(
+                PureBinaryOp::Mul,
+                x.clone(),
+                y.clone(),
+                &ctx.metas,
+                &mut budget,
+            )
+            .map_err(|e| {
+                ShapeError::new(
+                    format!("normalization failed in `⊠`: {e}"),
+                    e.to_string(),
+                    "simplify the dimension expression so it terminates within the normalization budget"
+                        .to_string(),
+                )
+            })?,
+            (Some(x), None) => x.clone(),
+            (None, Some(y)) => y.clone(),
+            (None, None) => Val::Int(1),
+        };
+        out.push(dim);
+    }
+    Ok(Evidence::Static(out))
+}
+
 /// `dot`: `[k] . [k] -> [1]`, or delegates to `matmul` for higher ranks.
 pub(crate) fn infer_dot(
     ctx: &ElabCtx,

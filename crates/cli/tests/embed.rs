@@ -358,6 +358,25 @@ fn malformed_inputs_produce_diagnostics_and_write_no_artifact() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn escape_lina_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn lina_path_literal(path: &Path) -> String {
+    escape_lina_str(&path.to_string_lossy())
+}
+
 #[test]
 fn sandbox_rejects_undeclared_effects_and_resource_limits() {
     let dir = tmp_dir("sandbox");
@@ -371,14 +390,14 @@ fn sandbox_rejects_undeclared_effects_and_resource_limits() {
             "undeclared_read",
             format!(
                 "pub fn build(inputs: {{str}}) -> str {{ std::fs::read(\"{}\")! }}",
-                secret.display()
+                lina_path_literal(&secret)
             ),
         ),
         (
             "caught_undeclared_read",
             format!(
                 "pub fn build(inputs: {{str}}) -> str {{ let r = std::fs::read(\"{}\") ?? \"fallback\"; r }}",
-                secret.display()
+                lina_path_literal(&secret)
             ),
         ),
         (
@@ -525,7 +544,7 @@ for k in prices.keys() {{
 let apple = prices["apple"]!;
 print(f"count={{count}} total={{total}} apple={{apple}}");
 "#,
-            csv.display()
+            lina_path_literal(&csv)
         ),
     )
     .unwrap();
@@ -704,4 +723,46 @@ fn stdlib_image_uses_shared_linaeav1_envelope() {
     assert_eq!(v["ok"], true);
     assert_eq!(v["kind"], "stdlib_image");
     assert!(v["inputs"].as_array().unwrap().len() >= 10);
+}
+
+#[test]
+fn backslash_paths_escape_cleanly_in_lina_source() {
+    let win_path = Path::new(r"C:\Users\runner\AppData\Local\Temp\prices.csv");
+    assert_eq!(
+        lina_path_literal(win_path),
+        r"C:\\Users\\runner\\AppData\\Local\\Temp\\prices.csv"
+    );
+
+    let dir = tmp_dir("backslash-path");
+    let script = dir.join("print_path.lina");
+    fs::write(
+        &script,
+        format!("print(\"{}\");\n", lina_path_literal(win_path)),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = lina(&dir, &["run", script.to_str().unwrap()]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(stdout.trim(), r"C:\Users\runner\AppData\Local\Temp\prices.csv");
+
+    // On Unix, backslash is a valid filename character: verify std::fs::read
+    // reads a real file whose path contains backslashes when escaped.
+    #[cfg(unix)]
+    {
+        let bs_file = dir.join(r"win\style\prices.csv");
+        fs::write(&bs_file, "apple,125\n").unwrap();
+        let read_script = dir.join("read_bs.lina");
+        fs::write(
+            &read_script,
+            format!(
+                "print(std::fs::read(\"{}\")!.trim());\n",
+                lina_path_literal(&bs_file)
+            ),
+        )
+        .unwrap();
+        let (rc, out, err) = lina(&dir, &["run", read_script.to_str().unwrap()]);
+        assert_eq!(rc, 0, "stderr={err}");
+        assert_eq!(out.trim(), "apple,125");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }

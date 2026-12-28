@@ -47,7 +47,7 @@ pub fn is_enabled() -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        ENABLED.load(Ordering::Relaxed)
+        ENABLED.load(Ordering::Acquire)
     }
 }
 
@@ -432,19 +432,19 @@ mod inner {
                 args: vec![("name", EventArg::Str(label.into()))],
             });
         }
-        if let Some(m) = STATE.get() {
-            if let Ok(mut guard) = m.lock() {
-                *guard = st;
-            }
-        } else {
-            let _ = STATE.set(Mutex::new(st));
+        let mut st_opt = Some(st);
+        let m = STATE.get_or_init(|| Mutex::new(st_opt.take().unwrap()));
+        if let Some(st) = st_opt
+            && let Ok(mut guard) = m.lock()
+        {
+            *guard = st;
         }
-        ENABLED.store(true, Ordering::Relaxed);
+        ENABLED.store(true, Ordering::Release);
         anchor
     }
 
     pub fn disable() {
-        ENABLED.store(false, Ordering::Relaxed);
+        ENABLED.store(false, Ordering::Release);
     }
 
     pub fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -1485,10 +1485,37 @@ mod tests {
         assert_ne!(fnv1a64(b"a"), fnv1a64(b"b"));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    static TRACE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct TraceTestGuard<'a> {
+        _lock: std::sync::MutexGuard<'a, ()>,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl<'a> TraceTestGuard<'a> {
+        fn acquire() -> Self {
+            let guard = TRACE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            disable();
+            Self { _lock: guard }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for TraceTestGuard<'_> {
+        fn drop(&mut self) {
+            disable();
+        }
+    }
+
     #[test]
     fn flow_end_sets_enclosing_binding_point() {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let _guard = TraceTestGuard::acquire();
             init("lina-trace-test");
             let fid = next_flow_id();
             flow_start_at(TID_MAIN, "cli->eval", fid, "flow", 10.0);
@@ -1503,16 +1530,61 @@ mod tests {
     fn bounded_cap_counts_drops_and_preserves_metadata() {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            init("lina-trace-test");
-            for i in 0..(EVENT_CAP + 5) {
-                mark(TID_MAIN, "tick", "test", "running", "ok", None);
-                let _ = i;
+            let _guard = TraceTestGuard::acquire();
+            for _ in 0..3 {
+                init("lina-trace-test");
+                for i in 0..(EVENT_CAP + 5) {
+                    mark(TID_MAIN, "tick", "test", "running", "ok", None);
+                    let _ = i;
+                }
+                let raw = to_json_string().expect("trace json");
+                disable();
+                assert!(raw.contains("\"schema\":\"lina-memex-trace/v1\""));
+                assert!(
+                    raw.contains("\"dropped_events\":9"),
+                    "expected 9 drops (4 meta + EVENT_CAP+5 - EVENT_CAP): {}",
+                    &raw[raw.len().saturating_sub(400)..]
+                );
+                assert!(raw.contains("\"epoch_origin\":\"recorder_init\""));
             }
-            let raw = to_json_string().expect("trace json");
-            disable();
-            assert!(raw.contains("\"schema\":\"lina-memex-trace/v1\""));
-            assert!(raw.contains("\"dropped_events\":9"), "expected 9 drops (4 meta + EVENT_CAP+5 - EVENT_CAP): {}", &raw[raw.len().saturating_sub(400)..]);
-            assert!(raw.contains("\"epoch_origin\":\"recorder_init\""));
+        }
+    }
+
+    #[test]
+    fn recorder_tests_isolate_across_parallel_threads() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let handles: Vec<_> = (0..4)
+                .map(|idx| {
+                    std::thread::spawn(move || {
+                        for _ in 0..2 {
+                            let _guard = TraceTestGuard::acquire();
+                            init("lina-trace-parallel");
+                            if idx % 2 == 0 {
+                                let fid = next_flow_id();
+                                flow_start_at(TID_MAIN, "cli->eval", fid, "flow", 1.0);
+                                flow_end_at(TID_EVAL, "cli->eval", fid, "flow", 2.0);
+                                let raw = to_json_string().expect("trace json");
+                                assert!(raw.contains("\"bp\":\"e\""));
+                                assert!(raw.contains("\"dropped_events\":0"));
+                            } else {
+                                for _ in 0..(EVENT_CAP + 2) {
+                                    mark(TID_MAIN, "tick", "test", "running", "ok", None);
+                                }
+                                let raw = to_json_string().expect("trace json");
+                                assert!(
+                                    raw.contains("\"dropped_events\":6"),
+                                    "expected 6 drops: {}",
+                                    &raw[raw.len().saturating_sub(400)..]
+                                );
+                            }
+                        }
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join().expect("thread panicked");
+            }
         }
     }
 }

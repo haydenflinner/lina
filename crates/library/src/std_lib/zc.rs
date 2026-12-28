@@ -761,12 +761,12 @@ fn view_shares_backing<'gc>(ctx: Ctx<'gc>, a: ZcView, b: ZcView) -> Raisable<boo
 
 #[native]
 #[effects()]
-fn view_is_null<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable<bool> {
+fn view_is_null<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, column: &str) -> Raisable<bool> {
     let inner = || -> Result<bool, String> {
         let r = usize::try_from(row).map_err(|_| "row must be non-negative")?;
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         tv.is_null(r, c).map_err(|e| e.to_string())
     };
     inner().into()
@@ -774,12 +774,12 @@ fn view_is_null<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable<
 
 #[native]
 #[effects()]
-fn view_get_bool<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable<Option<bool>> {
+fn view_get_bool<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, column: &str) -> Raisable<Option<bool>> {
     let inner = || -> Result<Option<bool>, String> {
         let r = usize::try_from(row).map_err(|_| "row must be non-negative")?;
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         tv.get_bool(r, c).map_err(|e| e.to_string())
     };
     inner().into()
@@ -787,12 +787,12 @@ fn view_get_bool<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable
 
 #[native]
 #[effects()]
-fn view_get_int<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable<Option<i64>> {
+fn view_get_int<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, column: &str) -> Raisable<Option<i64>> {
     let inner = || -> Result<Option<i64>, String> {
         let r = usize::try_from(row).map_err(|_| "row must be non-negative")?;
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         tv.get_int(r, c).map_err(|e| e.to_string())
     };
     inner().into()
@@ -800,12 +800,12 @@ fn view_get_int<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable<
 
 #[native]
 #[effects()]
-fn view_get_float<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable<Option<f64>> {
+fn view_get_float<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, column: &str) -> Raisable<Option<f64>> {
     let inner = || -> Result<Option<f64>, String> {
         let r = usize::try_from(row).map_err(|_| "row must be non-negative")?;
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         tv.get_float(r, c).map_err(|e| e.to_string())
     };
     inner().into()
@@ -815,12 +815,12 @@ fn view_get_float<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisabl
 /// Prefer `get_str_bytes` when you want zero-copy slicing sharing the backing region.
 #[native]
 #[effects()]
-fn view_get_str<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, col: &str) -> Raisable<Option<String>> {
+fn view_get_str<'gc>(ctx: Ctx<'gc>, v: ZcView, row: i64, column: &str) -> Raisable<Option<String>> {
     let inner = || -> Result<Option<String>, String> {
         let r = usize::try_from(row).map_err(|_| "row must be non-negative")?;
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         let out = tv.get_str(r, c).map_err(|e| e.to_string())?.map(|s| {
             ov.stats().record_decode();
             ov.stats().record_copy(s.len());
@@ -839,15 +839,15 @@ fn view_get_str_bytes<'gc>(
     ctx: Ctx<'gc>,
     v: ZcView,
     row: i64,
-    col: &str,
+    column: &str,
 ) -> Raisable<Option<Bytes<'gc>>> {
     let inner = || -> Result<Option<Bytes<'gc>>, String> {
         let r = usize::try_from(row).map_err(|_| "row must be non-negative")?;
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         if tv.schema().fields[c].ty != FieldType::Str {
-            return Err(format!("zc: field `{col}` is not str"));
+            return Err(format!("zc: field `{column}` is not str"));
         }
         let Some((off, len)) = tv.get_varlen_range(r, c).map_err(|e| e.to_string())? else {
             return Ok(None);
@@ -866,13 +866,13 @@ fn view_get_bytes<'gc>(
     ctx: Ctx<'gc>,
     v: ZcView,
     row: i64,
-    col: &str,
+    column: &str,
 ) -> Raisable<Option<Bytes<'gc>>> {
     let inner = || -> Result<Option<Bytes<'gc>>, String> {
         let r = usize::try_from(row).map_err(|_| "row must be non-negative")?;
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         let Some((off, len)) = tv.get_varlen_range(r, c).map_err(|e| e.to_string())? else {
             return Ok(None);
         };
@@ -885,11 +885,11 @@ fn view_get_bytes<'gc>(
 
 #[native]
 #[effects()]
-fn view_sum_int<'gc>(ctx: Ctx<'gc>, v: ZcView, col: &str) -> Raisable<i64> {
+fn view_sum_int<'gc>(ctx: Ctx<'gc>, v: ZcView, column: &str) -> Raisable<i64> {
     let inner = || -> Result<i64, String> {
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         tv.sum_int(c).map_err(|e| e.to_string())
     };
     inner().into()
@@ -897,11 +897,11 @@ fn view_sum_int<'gc>(ctx: Ctx<'gc>, v: ZcView, col: &str) -> Raisable<i64> {
 
 #[native]
 #[effects()]
-fn view_sum_float<'gc>(ctx: Ctx<'gc>, v: ZcView, col: &str) -> Raisable<f64> {
+fn view_sum_float<'gc>(ctx: Ctx<'gc>, v: ZcView, column: &str) -> Raisable<f64> {
     let inner = || -> Result<f64, String> {
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         tv.sum_float(c).map_err(|e| e.to_string())
     };
     inner().into()
@@ -909,11 +909,11 @@ fn view_sum_float<'gc>(ctx: Ctx<'gc>, v: ZcView, col: &str) -> Raisable<f64> {
 
 #[native]
 #[effects()]
-fn view_find_int<'gc>(ctx: Ctx<'gc>, v: ZcView, col: &str, target: i64) -> Raisable<Option<i64>> {
+fn view_find_int<'gc>(ctx: Ctx<'gc>, v: ZcView, column: &str, target: i64) -> Raisable<Option<i64>> {
     let inner = || -> Result<Option<i64>, String> {
         let ov = ctx.fixture::<ZcTable>().get_view(v.id)?;
         let tv = ov.view();
-        let c = tv.col_index(col).map_err(|e| e.to_string())?;
+        let c = tv.col_index(column).map_err(|e| e.to_string())?;
         tv.find_int(c, target)
             .map(|o| o.map(|i| i as i64))
             .map_err(|e| e.to_string())

@@ -1738,3 +1738,89 @@ fn bad_loop_drop(n: int) -> int {
     .unwrap();
     assert!(e2.contains("t") && e2.contains("uses it 0 times"), "{e2}");
 }
+
+#[test]
+fn bit_pattern_bindings_suppress_false_unused_but_warn_when_genuinely_unused() {
+    fn register_bit_stubs() {
+        TEST_SESSION.with(|s| {
+            let solver = &mut s.borrow_mut().0;
+            let leaf = solver.ensure_module_path(&["std".into(), "bytes".into()]);
+            for (name, params, ret) in [
+                ("bit_has_bits", vec![Ty::Int, Ty::Int, Ty::Int], Ty::Bool),
+                (
+                    "bit_extract_int",
+                    vec![Ty::Int, Ty::Int, Ty::Int, Ty::Bool, Ty::Bool],
+                    Ty::Int,
+                ),
+                ("bit_extract_bytes", vec![Ty::Int, Ty::Int, Ty::Int], Ty::Int),
+                ("bit_extract_rest", vec![Ty::Int, Ty::Int], Ty::Int),
+            ] {
+                let fn_params = params
+                    .into_iter()
+                    .map(|t| shared::FnParam::new(None, t, false))
+                    .collect();
+                let ty = Ty::Fn(shared::FnHeader::new(fn_params, ret, false));
+                let dec = solver.dec_id_unnoted(
+                    name.to_string(),
+                    shared::Location::default(),
+                    ty.clone(),
+                    crate::components::DecKind::Item {
+                        defaults: vec![],
+                        wheres: vec![],
+                        ensures: vec![],
+                    },
+                    crate::components::Vis::Public,
+                );
+                solver.adts[leaf].as_struct_mut().insert(
+                    name.to_string(),
+                    crate::components::Field {
+                        ty,
+                        constant: true,
+                        declaration_location: Default::default(),
+                        dec,
+                    },
+                );
+            }
+        });
+    }
+
+    // Valid bit-pattern bindings used in body, size(n), and guard emit 0 warnings.
+    {
+        let _t = TestResetter;
+        register_bit_stubs();
+        let w = warns(
+            "fn decode(buf: int) -> int {
+                 match buf {
+                     <<tag:8, n:16-big, payload:bytes-size(n), rest:bytes>> => tag + payload + rest,
+                     _ => 0,
+                 }
+             }
+             fn guarded(buf: int) -> int {
+                 match buf {
+                     <<tag:8, rest:bytes>> if tag == 1 => rest,
+                     _ => 0,
+                 }
+             }",
+        );
+        assert!(w.is_empty(), "expected no warnings for used bit-pattern bindings, got {w:?}");
+    }
+    // Genuinely unused bit-pattern binding warns exactly once; real unused let still warns.
+    {
+        let _t = TestResetter;
+        register_bit_stubs();
+        let w = warns(
+            "fn decode_unused(buf: int) -> int {
+                 let dead_local = 99;
+                 match buf {
+                     <<tag:8, unused_seg:8, _pad:8, rest:bytes>> => tag + rest,
+                     _ => 0,
+                 }
+             }",
+        );
+        assert_eq!(
+            w,
+            ["unused variable `dead_local`", "unused variable `unused_seg`"],
+            "expected one warning each for dead_local and unused_seg, got {w:?}"
+        );
+    }
+}

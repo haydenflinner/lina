@@ -1403,6 +1403,7 @@ impl Solver {
         let idx_name = format!("__forin_i_{}", id.index());
 
         let bind_seq = bind(&seq_name, operand.clone(), at);
+        let bind_seq_id = bind_seq.id();
         let borrow = expr(
             Call {
                 left: ident("__borrow_place", at),
@@ -1492,10 +1493,13 @@ impl Solver {
         if let Some(guard) = guard {
             self.iter_guards.push(guard);
         }
-        let ty = rewritten.query(self)?;
+        self.forin_seq_lets.insert(bind_seq_id);
+        let ty = rewritten.query(self);
+        self.forin_seq_lets.remove(&bind_seq_id);
         if guarded {
             self.iter_guards.pop();
         }
+        let ty = ty?;
         self.rewrites.insert(id, rewritten);
         Ok(ty)
     }

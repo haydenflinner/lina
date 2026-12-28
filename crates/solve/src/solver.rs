@@ -535,6 +535,12 @@ pub struct Solver {
     /// length mutation the root freeze forbids.
     /// r[impl lina.for.inplace]
     pub(crate) element_borrows: FxHashSet<NodeId>,
+    /// Synthetic container-snapshot `let __forin_seq_N = operand` statements
+    /// minted by `solve_for_in_place`: they exist solely to feed the loop's
+    /// own element-place closures and must not be recorded in `alias_roots`,
+    /// or the loop's own element borrow and write closure would trip its
+    /// `IterGuard`.
+    pub(crate) forin_seq_lets: FxHashSet<NodeId>,
     /// `&` on a bare binding (`&c`): the descriptor loans a one-slot cell
     /// instead, so the `&` node maps to the binding's dec and the cell
     /// binding's ident until the cell's dec exists.
@@ -973,6 +979,7 @@ impl Solver {
             implicit_self_borrows: FxHashSet::default(),
             kept_borrows: FxHashSet::default(),
             element_borrows: FxHashSet::default(),
+            forin_seq_lets: FxHashSet::default(),
             binding_borrow_cells: FxIndexMap::default(),
             binding_borrows: FxIndexMap::default(),
             inout_writebacks: FxIndexMap::default(),
@@ -6082,6 +6089,9 @@ impl Solver {
                         rhs = &g.inner;
                     }
                     let next_targets = crate::root_and_path(rhs)
+                        .filter(|(_, src_path)| {
+                            !src_path.iter().any(|seg| matches!(seg, GuardSeg::Index))
+                        })
                         .and_then(|(src_root, src_path)| {
                             self.ribs.resolve(src_root).map(|src_dec| {
                                 self.resolve_alias_targets(src_dec, &src_path)
@@ -6329,12 +6339,23 @@ impl Solver {
 
                 // Resolve copy-alias sources *before* `solve_pat` binds `left`
                 // so shadowing (`let xs = xs;`) links to the outer `xs`.
-                let aliased_src = if matches!(left.kind(), PatKind::Ident(_)) {
-                    crate::root_and_path(rhs).and_then(|(src_root, src_path)| {
-                        self.ribs
-                            .resolve(src_root)
-                            .map(|src_dec| self.resolve_alias_targets(src_dec, &src_path))
-                    })
+                // Skip indexed container lookups (`m[k]`): `GuardSeg::Index`
+                // erases the key, so recording it would falsely alias distinct
+                // entries (`m[k1]` and `m[k2]`, or `xs[0]` and `xs[1]`).
+                // Also skip synthetic `for r in &xs` container snapshots so the
+                // loop's own element places do not alias the frozen root.
+                let aliased_src = if matches!(left.kind(), PatKind::Ident(_))
+                    && !self.forin_seq_lets.contains(&stmt.id())
+                {
+                    crate::root_and_path(rhs)
+                        .filter(|(_, src_path)| {
+                            !src_path.iter().any(|seg| matches!(seg, GuardSeg::Index))
+                        })
+                        .and_then(|(src_root, src_path)| {
+                            self.ribs
+                                .resolve(src_root)
+                                .map(|src_dec| self.resolve_alias_targets(src_dec, &src_path))
+                        })
                 } else {
                     None
                 };

@@ -1740,6 +1740,20 @@ impl<'a> Pass<'a> {
     // ---- lints (run once the whole ast has been walked and counts are final)
 
     fn finish_lints(&mut self) {
+        // Desugared bindings (such as bit-syntax match arms, which bind each
+        // segment name in both the guard block and the arm body at the same
+        // source location) produce multiple `DecId`s for one user-written
+        // pattern variable. Count the source binding as read if any of its
+        // lowered declarations was read, and emit at most one unused warning
+        // per source location if none was read.
+        let mut read_sites: FxHashSet<(Location, &str)> = FxHashSet::default();
+        for &(dec, _site) in &self.lint_targets {
+            let d = &self.solver.decs[dec];
+            if self.uses.get(&dec).map_or(Use::Never, |u| u.reads) != Use::Never {
+                read_sites.insert((d.location, d.name.as_str()));
+            }
+        }
+        let mut warned_sites: FxHashSet<(Location, &str)> = FxHashSet::default();
         for &(dec, site) in &self.lint_targets {
             let d = &self.solver.decs[dec];
             if !matches!(d.kind, DecKind::Local | DecKind::LoopVar) {
@@ -1749,7 +1763,10 @@ impl<'a> Pass<'a> {
                 continue;
             }
             let reads = self.uses.get(&dec).map_or(Use::Never, |u| u.reads);
-            if reads != Use::Never {
+            if reads != Use::Never || read_sites.contains(&(d.location, d.name.as_str())) {
+                continue;
+            }
+            if !warned_sites.insert((d.location, d.name.as_str())) {
                 continue;
             }
             let at = d.location;

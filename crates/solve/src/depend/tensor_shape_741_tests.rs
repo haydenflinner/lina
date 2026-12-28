@@ -4,7 +4,7 @@
 
 use crate::depend::{
     core::{ElabCtx, EvalBudget, Evidence, PureBinaryOp, Val, eval_binary},
-    shape::{format_shape, infer_broadcast, infer_broadcast3},
+    shape::{format_shape, infer_broadcast, infer_broadcast3, infer_kron},
 };
 
 fn static_ints(dims: &[i64]) -> Evidence<Vec<Val>> {
@@ -317,4 +317,51 @@ fn broadcast3_symbolic_dims_and_assumed_facts() {
         err_affine.msg.contains("incompatible shapes"),
         "{err_affine:?}"
     );
+}
+
+#[test]
+fn kron_multiplies_axes_and_prepends_leading_ones() {
+    let mut ctx = ElabCtx::default();
+
+    // 2x2 kron 2x3 -> 4x6 (not broadcastable, valid Kronecker product).
+    assert_eq!(
+        infer_kron(&ctx, &static_ints(&[2, 2]), &static_ints(&[2, 3])).unwrap(),
+        static_ints(&[4, 6])
+    );
+
+    // 3D higher-rank Kronecker: [1, 1, 1] kron [2, 2, 3] -> [2, 2, 3].
+    assert_eq!(
+        infer_kron(&ctx, &static_ints(&[1, 1, 1]), &static_ints(&[2, 2, 3])).unwrap(),
+        static_ints(&[2, 2, 3])
+    );
+
+    // Rank alignment prepends size-1 axes: [2] kron [3, 4] -> [3, 8].
+    assert_eq!(
+        infer_kron(&ctx, &static_ints(&[2]), &static_ints(&[3, 4])).unwrap(),
+        static_ints(&[3, 8])
+    );
+
+    // Rank-0 Kronecker.
+    assert_eq!(
+        infer_kron(&ctx, &static_ints(&[]), &static_ints(&[2, 3])).unwrap(),
+        static_ints(&[2, 3])
+    );
+
+    // Symbolic extents multiply symbolically: [m, n] kron [p, q] -> [m * p, n * q].
+    let m = ctx.push_param(Some("m".into()), Val::sort_int());
+    let n = ctx.push_param(Some("n".into()), Val::sort_int());
+    let p = ctx.push_param(Some("p".into()), Val::sort_int());
+    let q = ctx.push_param(Some("q".into()), Val::sort_int());
+    let sym = infer_kron(
+        &ctx,
+        &Evidence::Static(vec![m, n]),
+        &Evidence::Static(vec![p, q]),
+    )
+    .unwrap();
+    assert_eq!(format_shape(sym.as_static().unwrap(), &ctx), "[m * p, n * q]");
+
+    // Dynamic operand degrades cleanly to dynamic without error.
+    let dyn_ev = Evidence::dynamic("runtime");
+    assert!(!infer_kron(&ctx, &static_ints(&[2, 2]), &dyn_ev).unwrap().is_static());
+    assert!(!infer_kron(&ctx, &dyn_ev, &static_ints(&[2, 3])).unwrap().is_static());
 }
