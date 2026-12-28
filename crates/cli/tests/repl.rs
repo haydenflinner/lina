@@ -1,12 +1,18 @@
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
+
 fn run_repl(dir: &Path, args: &[&str], input: &str) -> std::process::Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lina"));
+    let mut cmd = Command::new(lina_bin());
     cmd.current_dir(dir)
         .arg("repl")
         .args(args)

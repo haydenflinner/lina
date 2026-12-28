@@ -1,10 +1,16 @@
 //! Test the CLI binary itself, including the build script's feature selection.
 //! Equal output alone would also pass if every image silently fell back.
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
+
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
 
 fn compare(source: &str, expected_exit: i32, requires_source: bool) -> String {
     let run = |image| {
-        Command::new(env!("CARGO_BIN_EXE_lina"))
+        Command::new(lina_bin())
             .args(["run", "-e", source])
             .env("LINA_STDLIB_IMAGE", image)
             .env("LINA_BUILT_DECLS", "1")

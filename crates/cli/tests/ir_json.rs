@@ -1,5 +1,11 @@
 use serde_json::Value;
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
+
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
 
 #[test]
 fn build_dump_ir_json_includes_symbols_and_native_names() {
@@ -20,7 +26,7 @@ fn build_dump_ir_json_includes_symbols_and_native_names() {
     )
     .unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .args(["build", "--dump-ir", "--json"])
         .arg(&src)
         .output()

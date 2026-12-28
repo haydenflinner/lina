@@ -1,9 +1,76 @@
+# Repository configuration for cargo-nextest in lina.
+
+nextest-version = { required = "0.9.134", recommended = "0.9.146" }
+
+[store]
+dir = "target/nextest"
+
+[test-groups.cli-subprocess]
+# crates/cli integration tests spawn `lina` subprocesses and temp workspaces.
+max-threads = 6
+
+[test-groups.net-loopback]
+# std::http, std::ws, std::net, and std::process supervisor tests in lina-library.
+max-threads = 4
+
+[test-groups.jit-heavy]
+# Cranelift tiering and dense parity tests in lina-jit-test.
+max-threads = 4
+
 [profile.default]
-# Fast fail is disabled due to my personal preference -- mimas writes its tests extremely
-# generously, with many tests ranging from incredibly simple to vastly complex. Being able
-# to identify the simplest test that has failed in a series of failures makes the debugging
-# process much easier. You can override this by passing --fail-fast to nextest.
+# Preserve generous failure discovery across simple-to-complex test ladders.
 fail-fast = false
-# ...that said, because there's so many, we don't need to flood our output with hundreds of passes!
-# This lets us just get a nice loading bar + a summary at the end (with any failures along the way).
 status-level = "fail"
+final-status-level = "slow"
+failure-output = "immediate-final"
+success-output = "never"
+flaky-result = "fail"
+
+# Enforce clean subprocess and stdio descriptor teardown (std::process / CLI tests).
+leak-timeout = { period = "500ms", result = "fail" }
+slow-timeout = { period = "30s", terminate-after = 4, grace-period = "10s", on-timeout = "fail" }
+
+[profile.default.junit]
+path = "junit.xml"
+report-name = "lina-nextest"
+store-success-output = false
+store-failure-output = true
+
+[[profile.default.overrides]]
+filter = 'package(lina-cli)'
+test-group = "cli-subprocess"
+priority = 20
+leak-timeout = { period = "500ms", result = "fail" }
+
+[[profile.default.overrides]]
+filter = 'package(lina-library) & test(/std_supervisor|std_ws|std_dogfood|std_http|port_handoff/)'
+test-group = "net-loopback"
+priority = 25
+leak-timeout = { period = "500ms", result = "fail" }
+
+[[profile.default.overrides]]
+filter = 'package(lina-jit-test)'
+test-group = "jit-heavy"
+priority = 30
+slow-timeout = { period = "60s", terminate-after = 3, grace-period = "10s" }
+
+[profile.ci]
+inherits = "default"
+retries = { backoff = "exponential", count = 1, delay = "1s", jitter = true }
+flaky-result = "fail"
+status-level = "slow"
+final-status-level = "flaky"
+failure-output = "final"
+global-timeout = "30m"
+
+[profile.ci.junit]
+path = "junit-ci.xml"
+report-name = "lina-ci"
+store-success-output = false
+store-failure-output = true
+
+[profile.fast]
+inherits = "default"
+default-filter = 'not (package(lina-jit-test) & test(/torture|speed/))'
+fail-fast = { max-fail = 5, terminate = "wait" }
+slow-timeout = { period = "15s", terminate-after = 2, grace-period = "5s" }

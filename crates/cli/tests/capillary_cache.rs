@@ -2,7 +2,17 @@
 // r[verify lina.capillary.persist]
 // r[verify lina.capillary.affected-checks]
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
 
 const KIT: &str = "fn step(n: int) -> int {\n    let bump = 1\n    n + bump\n}\n\
                    fn double(n: int) -> int { n * 2 }\n";
@@ -10,7 +20,7 @@ const MAIN: &str = "use \"./kit\";\nfn price() -> int { step(2) }\nfn fee() -> i
                     check price() == 3\ncheck fee() == 6\n";
 
 fn lina(dir: &Path, args: &[&str]) -> Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .current_dir(dir)
         .args(args)
         .output()

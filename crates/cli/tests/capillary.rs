@@ -1,4 +1,10 @@
-use std::{fs, process::Command};
+use std::{fs, path::PathBuf, process::Command};
+
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
 
 // r[verify lina.capillary.workspace]
 #[test]
@@ -8,7 +14,7 @@ fn one_cli_process_checks_all_roots_and_a_shared_import() {
     fs::write(dir.join("kit.lina"), "fn rate() -> int { 2 }").unwrap();
     fs::write(dir.join("left.lina"), "use \"./kit\";\nfn cost() -> int { rate() }").unwrap();
     fs::write(dir.join("right.memex"), "= Total\n```lina\nuse \"./kit\";\nfn price() -> int { rate() }\n```\n").unwrap();
-    let check = || Command::new(env!("CARGO_BIN_EXE_lina")).current_dir(&dir)
+    let check = || Command::new(lina_bin()).current_dir(&dir)
         .args(["check", "--stats", "--json", "--files", "left.lina", "right.memex"])
         .output().unwrap();
     let valid = check();

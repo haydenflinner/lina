@@ -29,8 +29,14 @@ fn project(name: &str) -> PathBuf {
     dir
 }
 
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
+
 fn lina(dir: &Path, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .current_dir(dir)
         .args(args)
         .output()

@@ -1,9 +1,16 @@
 // r[verify lina.cli.snippets]
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
+
 fn invoke(args: &[&str], input: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let mut child = Command::new(lina_bin())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

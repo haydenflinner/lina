@@ -2,14 +2,20 @@
 //! (`mimas check --json` / `--format json` and `mimas run --json`).
 //! Credits Vera (Alasdair Allan, https://veralang.dev/).
 
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
+
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
 
 fn run_cli(args: &[&str], src: &str, name: &str) -> std::process::Output {
     let dir = std::env::temp_dir().join(format!("mimas-json-diag-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(name);
     std::fs::write(&file, src).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lina"));
+    let mut cmd = Command::new(lina_bin());
     cmd.args(args).arg(&file);
     cmd.output().unwrap()
 }

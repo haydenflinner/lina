@@ -1,13 +1,19 @@
 // `mimas run` runs a program's checks after its top level, and a failing
 // check fails the run. r[verify check.run.fails]
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
+
+fn lina_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_lina")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_lina")))
+}
 
 fn run(src: &str, name: &str) -> std::process::Output {
     let dir = std::env::temp_dir().join(format!("mimas-run-checks-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(name);
     std::fs::write(&file, src).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_lina")).arg("run").arg(&file).output().unwrap()
+    Command::new(lina_bin()).arg("run").arg(&file).output().unwrap()
 }
 
 #[test]
@@ -51,7 +57,7 @@ fn odin_directory_package_runs_and_rejects_cycles() {
     )
     .unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .arg("run")
         .arg(&root)
         .output()
@@ -72,7 +78,7 @@ fn odin_directory_package_runs_and_rejects_cycles() {
     std::fs::write(cyc.join("a/a.lina"), "use \"../b\";\npub fn f() -> int { b::g() }\n").unwrap();
     std::fs::write(cyc.join("b/b.lina"), "use \"../a\";\npub fn g() -> int { a::f() }\n").unwrap();
 
-    let out_cyc = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out_cyc = Command::new(lina_bin())
         .arg("check")
         .arg(&cyc)
         .output()
@@ -124,7 +130,7 @@ fn single_file_use_includes_a_relative_file() {
         "use \"../lib/kit\";\nuse \"../lib/base.lina\";\nuse \"some-page\";\ncheck kit() + 1 == 42\ncheck base() == 40\n",
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .arg("run")
         .arg(root.join("suite/main.lina"))
         .output()
@@ -137,7 +143,7 @@ fn single_file_use_includes_a_relative_file() {
     );
 
     std::fs::write(root.join("suite/broken.lina"), "use \"./missing\";\ncheck true\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .arg("run")
         .arg(root.join("suite/broken.lina"))
         .output()
@@ -173,7 +179,7 @@ fn memex_page_imports_as_a_module() {
         "use \"page:kit-page\";\ncheck answer() == 42\n",
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .env("MEMEX_PAGES_DIR", root.join("pages"))
         .arg("run")
         .arg(root.join("suite/main.lina"))
@@ -204,7 +210,7 @@ fn memex_page_imports_as_a_module() {
     )
     .unwrap();
     for name in ["near.lina", "near2.lina"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+        let out = Command::new(lina_bin())
             .arg("run")
             .arg(root.join("suite").join(name))
             .output()
@@ -219,7 +225,7 @@ fn memex_page_imports_as_a_module() {
 
     // `page:` is a strong name: missing pages fail like missing files.
     std::fs::write(root.join("suite/nopage.lina"), "use \"page:ghost\";\ncheck true\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+    let out = Command::new(lina_bin())
         .env("MEMEX_PAGES_DIR", root.join("pages"))
         .arg("run")
         .arg(root.join("suite/nopage.lina"))
@@ -256,7 +262,7 @@ fn tiles(x: rack) -> tile { x }
     write("left.lina", "use \"page:parts/model\";\nfn width() -> tile { tiles(2rack) }");
     let run = |src: &str, ok: bool, needle: &str| {
         write("main.lina", src);
-        let out = Command::new(env!("CARGO_BIN_EXE_lina"))
+        let out = Command::new(lina_bin())
             .env("MEMEX_PAGES_DIR", &root).arg("run").arg(root.join("main.lina")).output().unwrap();
         let msg = String::from_utf8_lossy(&out.stderr);
         let msg = format!("{}{msg}", String::from_utf8_lossy(&out.stdout));

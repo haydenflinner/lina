@@ -15,14 +15,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [api, bevy, cli, compile, library, macros, mimas, parse, shared, solve, vm]
+        crate: [api, bevy, cli, compile, library, lina, macros, parse, shared, solve, vm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+      - run: cargo nextest run --no-pager --manifest-path crates/${{ matrix.crate }}/Cargo.toml --all-features
+
+  doctest:
+    name: doctests
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: test
-      - run: cargo test --manifest-path crates/${{ matrix.crate }}/Cargo.toml --all-features
+      - run: cargo test --doc --workspace
 
   lint:
     name: fmt + clippy
@@ -45,6 +57,7 @@ jobs:
     needs:
       [
         test,
+        doctest,
         lint,
       ]
     if: always()
