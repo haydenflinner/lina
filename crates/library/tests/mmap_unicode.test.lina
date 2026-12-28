@@ -1,0 +1,60 @@
+use std::bytes;
+use std::fs;
+use std::fs::Mmap;
+use std::unicode;
+
+fn mmap_hot_probe(m: Mmap) -> int @no_alloc {
+    let n = m.len();
+    if n == 0 { return 0; }
+    let b0 = m.byte_at(0) ?? -1;
+    let nl = m.find_byte(10, 0) ?? -1;
+    let rnl = m.rfind_byte(10, n) ?? -1;
+    let hit = m.find_str("ERROR", 0) ?? -1;
+    let rhit = m.rfind_str("ERROR", n) ?? -1;
+    let w = unicode::char_width(28450); // '漢' = 2
+    let dw = "漢字A".display_width();
+    b0 + nl + rnl + hit + rhit + w + dw
+}
+
+check {
+    let dir = fs::mkdtemp("lina-mmap-test-")!;
+    let empty_p = f"{dir}/empty.log";
+    let log_p = f"{dir}/sample.log";
+    fs::write(empty_p, "")!;
+    fs::write(log_p, "INFO start\nERROR first\nINFO mid\nERROR last\n")!;
+
+    let me = Mmap::open(empty_p)!;
+    let ok_empty = me.len() == 0 && me.is_empty() && me.byte_at(0) == null && me.find_byte(10, 0) == null;
+    me.close();
+
+    let m = Mmap::open(log_p)!;
+    let needle = bytes::from_utf8("ERROR");
+    let ok_search = m.find_bytes(needle, 0) == 11
+        && m.rfind_bytes(needle, m.len()) == 32
+        && m.find_str("ERROR", 12) == 32
+        && m.rfind_str("INFO", m.len()) == 23;
+    let slice_s = m.slice_utf8_lossy(11, 11)!;
+    let slice_b = m.slice_bytes(0, 4)!;
+    let hot = mmap_hot_probe(m);
+    m.close();
+
+    let _ = fs::remove(empty_p);
+    let _ = fs::remove(log_p);
+    let _ = fs::remove_dir(dir);
+
+    ok_empty
+        && ok_search
+        && slice_s == "ERROR first"
+        && slice_b.to_utf8()! == "INFO"
+        && hot > 0
+}
+
+check {
+    unicode::char_width(65) == 1
+        && unicode::char_width(28450) == 2
+        && unicode::is_control(7)
+        && !unicode::is_control(65)
+        && "漢字".display_width() == 4
+        && "e\u{0301}".graphemes().len() == 1
+        && unicode::sanitize_log_line("\x1b[31mhi\x1b[0m\t!", 4) == "hi  !"
+}

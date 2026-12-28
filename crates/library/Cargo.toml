@@ -30,6 +30,10 @@ sha2 = "0.10.9"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 # `std::crypto::blake3_*` (already in the lock through `lina-hash`)
 blake3 = "1"
+memchr = "2"
+memmap2 = "0.9"
+unicode-segmentation = "1"
+unicode-width = "0.2"
 walkdir.workspace = true
 # both optional, gated behind the `dataframe` feature below -- see the note on `vm`'s `polars` dep
 # for why `lazy`/`fmt`/`dtype-full` and not `streaming`. `pivot` (unlike `csv`) doesn't bundle

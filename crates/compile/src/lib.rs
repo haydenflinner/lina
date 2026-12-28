@@ -28,6 +28,7 @@ mod ir {
     // rexport this
     pub use parse::AccessKind;
 }
+mod program_codec;
 pub use ir::*;
 
 #[macro_use]

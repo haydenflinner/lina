@@ -24,11 +24,12 @@ use shared::{Located, Location};
 pub struct FnContract {
     pub never_panics: bool,
     pub total: bool,
+    pub no_alloc: bool,
 }
 
 impl FnContract {
     pub fn is_empty(self) -> bool {
-        !self.never_panics && !self.total
+        !self.never_panics && !self.total && !self.no_alloc
     }
 
     pub fn requires_no_panic(self) -> bool {
@@ -124,9 +125,11 @@ pub(crate) fn lift_param_wheres(parameters: &[Binding]) -> Vec<Expr> {
 pub(crate) fn contract_of_attrs(attrs: &[parse::item::Attribute]) -> FnContract {
     let total = attrs.iter().any(|a| a.name.lexeme == "total");
     let never_panics = total || attrs.iter().any(|a| a.name.lexeme == "never_panics");
+    let no_alloc = parse::no_alloc::has_no_alloc_attr(attrs);
     FnContract {
         never_panics,
         total,
+        no_alloc,
     }
 }
 
@@ -216,7 +219,7 @@ fn check_item(
             let key = (f.name.location.file_id, f.name.location.span.start);
             if let Some(&dec) = dec_by_site.get(&key)
                 && let Some(&contract) = solver.fn_contracts.get(&dec)
-                && !contract.is_empty()
+                && contract.requires_no_panic()
             {
                 if contract.total {
                     total_sites.insert(dec, (f.name.lexeme.clone(), f.name.location));
@@ -388,6 +391,7 @@ impl<'a> BodyCheck<'a> {
                                 FnContract {
                                     never_panics: true,
                                     total: true,
+                                    no_alloc: false,
                                 }
                             } else {
                                 FnContract::default()

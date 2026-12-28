@@ -1,0 +1,262 @@
+use std::bytes;
+use std::tui;
+use std::tui::*;
+use std::unicode;
+use ui;
+
+// ── 1. @no_alloc hot-path verification on Cell/Rect/Style/Buffer ────────────
+
+fn stamp_cell_no_alloc(buf: Buffer, bounds: Rect, x: int, y: int, cp: int, width: int, fg: int, bg: int) -> int @no_alloc {
+    if !rect_contains(bounds, x, y) {
+        return 0;
+    }
+    let st = style_new(fg, bg, ATTR_BOLD);
+    let c = cell_char(cp, width, st);
+    buf.set_cell(x, y, c);
+    let got = buf.get_cell(x, y);
+    if cell_eq(got, c) && !cell_is_wide_lead(got) { got.glyph & GLYPH_CP_MASK } else { 0 }
+}
+
+check {
+    let b = Buffer::new(10, 4);
+    let clip = rect_new(2, 1, 3, 2);
+    // Inside clip with width 1 returns codepoint 65
+    let ok_in = stamp_cell_no_alloc(b, clip, 3, 2, 65, 1, color_ansi16(2), color_rgb(10, 20, 30)) == 65;
+    // Outside clip returns 0 without writing
+    let ok_out = stamp_cell_no_alloc(b, clip, 0, 0, 66, 1, color_ansi16(2), color_default()) == 0;
+    // Wide width-2 fails !cell_is_wide_lead check and returns 0
+    let ok_wide = stamp_cell_no_alloc(b, clip, 2, 1, 28450, 2, color_ansi16(2), color_default()) == 0;
+    ok_in && ok_out && ok_wide
+}
+
+// ── 2. Wide CJK & Emoji Overwrite Cleanup (Zero Ghost Tearing) ──────────────
+
+check {
+    let b = Buffer::new(10, 2);
+    let st = style_default();
+    let adv = b.put_str(0, 0, "漢字A", st);
+    let c0 = b.get_cell(0, 0);
+    let c1 = b.get_cell(1, 0);
+    let c2 = b.get_cell(2, 0);
+    let c3 = b.get_cell(3, 0);
+    let c4 = b.get_cell(4, 0);
+    // "漢" occupies cols 0..1, "字" occupies cols 2..3, "A" occupies col 4
+    adv == 5
+        && cell_is_wide_lead(c0)
+        && cell_is_wide_spacer(c1)
+        && cell_is_wide_lead(c2)
+        && cell_is_wide_spacer(c3)
+        && (c4.glyph & GLYPH_CP_MASK) == 65
+}
+
+// Overwriting the trailing spacer half of a wide char MUST blank its lead half!
+check {
+    let b = Buffer::new(10, 2);
+    let st = style_default();
+    let _ = b.put_str(0, 0, "漢", st);
+    b.set_cell(1, 0, cell_char(88, 1, st)); // 'X' overwrites spacer at col 1
+    let lead_after = b.get_cell(0, 0);
+    let col1_after = b.get_cell(1, 0);
+    (lead_after.glyph & GLYPH_CP_MASK) == 32
+        && !cell_is_wide_lead(lead_after)
+        && (col1_after.glyph & GLYPH_CP_MASK) == 88
+}
+
+// Overwriting the lead half of a wide char MUST blank its trailing spacer half!
+check {
+    let b = Buffer::new(10, 2);
+    let st = style_default();
+    let _ = b.put_str(0, 0, "字", st);
+    b.set_cell(0, 0, cell_char(89, 1, st)); // 'Y' overwrites lead at col 0
+    let col0_after = b.get_cell(0, 0);
+    let spacer_after = b.get_cell(1, 0);
+    (col0_after.glyph & GLYPH_CP_MASK) == 89
+        && (spacer_after.glyph & GLYPH_CP_MASK) == 32
+        && !cell_is_wide_spacer(spacer_after)
+}
+
+// Wide char at final column clips cleanly to a space instead of overflowing.
+check {
+    let b = Buffer::new(4, 1);
+    let st = style_default();
+    b.set_cell(3, 0, cell_char(28450, 2, st));
+    let last = b.get_cell(3, 0);
+    (last.glyph & GLYPH_CP_MASK) == 32 && !cell_is_wide_lead(last)
+}
+
+// Log-line ANSI/control sanitization prevents terminal escape injection.
+check {
+    let dirty = "\x1b[31mERROR\x1b[0m\tOK\x07";
+    let clean = unicode::sanitize_log_line(dirty, 4);
+    clean == "ERROR   OK" && unicode::sanitized_width(dirty, 4) == 10
+}
+
+// ── 3. DEC Mode 2026 Synchronized Output & O(1) Unchanged-Row Diff ──────────
+
+check {
+    let r = TuiRenderer::new(120, 40, true);
+    let _ = r.back.put_str(2, 1, "hello world", style_new(color_ansi16(10), color_default(), ATTR_BOLD));
+    let frame1 = r.diff_to_ansi();
+    // First frame must be bracketed in DEC Mode 2026 and contain the text.
+    let ok1 = frame1.starts_with("\x1b[?2026h")
+        && frame1.ends_with("\x1b[?2026l")
+        && frame1.contains("hello world");
+    // Unchanged second frame MUST skip in O(1) and emit empty string!
+    let ok2 = !r.has_dirty_rows() && r.diff_to_ansi() == "";
+    // Dirtying only 1 cell on row 10 emits only that row's move and cell.
+    r.back.set_cell(5, 10, cell_char(90, 1, style_default()));
+    let frame3 = r.diff_to_ansi();
+    let ok3 = frame3.starts_with("\x1b[?2026h")
+        && frame3.ends_with("\x1b[?2026l")
+        && frame3.contains("\x1b[11;6H")
+        && frame3.contains("Z")
+        && !frame3.contains("hello world");
+    ok1 && ok2 && ok3
+}
+
+// ── 4. Kitty Keyboard CSI u (Press/Repeat/Release) & SGR-1006 Mouse ─────────
+
+check {
+    // Press 'a' (97;1:1u), Release 'a' (97;1:3u -> dropped!), Ctrl+C (99;5:1u), Esc (27u)
+    let raw = "\x1b[97;1:1u\x1b[97;1:3u\x1b[99;5:1u\x1b[27u";
+    let evs = decode_input_str(raw);
+    let ok_len = evs.len() == 3;
+    let ok0 = match evs[0] {
+        TtyEvent::Key { code = KeyCode::Char(ch), mods } => ch == "a" && !mods.ctrl && !mods.alt,
+        _ => false,
+    };
+    let ok1 = match evs[1] {
+        TtyEvent::Key { code = KeyCode::Char(ch), mods } => ch == "c" && mods.ctrl,
+        _ => false,
+    };
+    let ok2 = match evs[2] {
+        TtyEvent::Key { code = KeyCode::Esc, .. } => true,
+        _ => false,
+    };
+    ok_len && ok0 && ok1 && ok2
+}
+
+check {
+    // SGR-1006 left click at (10, 5), release at (10, 5), wheel down at (10, 5)
+    let raw = "\x1b[<0;10;5M\x1b[<0;10;5m\x1b[<65;10;5M";
+    let evs = decode_input_str(raw);
+    let ok_len = evs.len() == 3;
+    let ok0 = match evs[0] {
+        TtyEvent::Mouse { kind = MouseKind::Down, button, x, y, .. } => button == 0 && x == 9 && y == 4,
+        _ => false,
+    };
+    let ok1 = match evs[1] {
+        TtyEvent::Mouse { kind = MouseKind::Up, button, x, y, .. } => button == 0 && x == 9 && y == 4,
+        _ => false,
+    };
+    let ok2 = match evs[2] {
+        TtyEvent::Mouse { kind = MouseKind::WheelDown, x, y, .. } => x == 9 && y == 4,
+        _ => false,
+    };
+    ok_len && ok0 && ok1 && ok2
+}
+
+// ── 5. Constraint Solver, ui::Face Lowering, Focus Router & Sealed MemoryTty ─
+
+check {
+    let xs = solve_constraints(100, ["20%", "10", "fill", "fill"]);
+    xs.len() == 4 && xs[0] == 20 && xs[1] == 10 && xs[2] == 35 && xs[3] == 35
+}
+
+struct CounterApp {
+    count: int,
+    note: str,
+}
+
+impl ui::Face for CounterApp {
+    fn view(self) -> ui::View<CounterApp> {
+        ui::vstack([
+            ui::with_attr(ui::heading(f"Count: {self.count}"), "data-tui-height", "1"),
+            ui::with_attr(
+                ui::with_attr(
+                    ui::button("Inc", |s: CounterApp| CounterApp { count = s.count + 1, ..s }),
+                    "data-tui-height",
+                    "1",
+                ),
+                "data-tui-key",
+                "+",
+            ),
+            ui::with_attr(
+                ui::button("Dec", |s: CounterApp| CounterApp { count = s.count - 1, ..s }),
+                "data-tui-height",
+                "1",
+            ),
+            ui::with_attr(
+                ui::input(self.note, |s: CounterApp, v: str| CounterApp { note = v, ..s }, false, "Note", "type..."),
+                "data-tui-height",
+                "1",
+            ),
+        ])
+    }
+}
+
+// Sealed algebraic-effect `MemoryTty` run testing keyboard, mouse click, command palette, resize, and quit!
+check {
+    let events = [
+        // Enter activates focused "Inc" button -> count = 1
+        TtyEvent::Key { code = KeyCode::Enter, mods = mods_none() },
+        // Click row 1 ("Inc" button at y=1, x=2) -> count = 2
+        TtyEvent::Mouse { kind = MouseKind::Down, button = 0, x = 2, y = 1, mods = mods_none() },
+        // Open command palette `:`, type "dec", Enter -> count = 1
+        TtyEvent::Key { code = KeyCode::Char(":"), mods = mods_none() },
+        TtyEvent::Key { code = KeyCode::Char("d"), mods = mods_none() },
+        TtyEvent::Key { code = KeyCode::Char("e"), mods = mods_none() },
+        TtyEvent::Key { code = KeyCode::Char("c"), mods = mods_none() },
+        TtyEvent::Key { code = KeyCode::Enter, mods = mods_none() },
+        // Hotkey '+' -> count = 2
+        TtyEvent::Key { code = KeyCode::Char("+"), mods = mods_none() },
+        // Tab twice from Inc (0) -> Dec (1) -> Note input (2), type "hi"
+        TtyEvent::Key { code = KeyCode::Tab, mods = mods_none() },
+        TtyEvent::Key { code = KeyCode::Tab, mods = mods_none() },
+        TtyEvent::Key { code = KeyCode::Char("h"), mods = mods_none() },
+        TtyEvent::Key { code = KeyCode::Char("i"), mods = mods_none() },
+        // Resize event updates buffer cleanly
+        TtyEvent::Resize { cols = 60, rows = 15 },
+        // Quit cleanly with Ctrl+C (since Note input is focused)
+        TtyEvent::Key { code = KeyCode::Char("c"), mods = KeyMods { shift = false, alt = false, ctrl = true, super_key = false } },
+    ];
+    let mem = MemoryTty::new(40, 10, events);
+    let final_model = with Tty = mem {
+        tui::run_app(CounterApp { count = 0, note = "" }, AppConfig { poll_timeout_ms = 0, max_frames = 50 })!
+    };
+    final_model.count == 2
+        && final_model.note == "hi"
+        && mem.frame_count() >= 4
+        && !mem.is_raw()
+        && mem.frames[0].starts_with("\x1b[?2026h")
+        && mem.frames[0].contains("Count: 0")
+}
+
+// ── 6. All 4 Graphics Canvas Modes (Kitty, Sixel, Halfblock, Braille) & SVG ─
+
+check {
+    let cv = PixelCanvas::new(4, 4, 0);
+    cv.set_pixel(0, 0, 16711680); // red
+    cv.set_pixel(1, 0, 65280);    // green
+    cv.set_pixel(0, 1, 255);      // blue
+    cv.set_pixel(1, 3, 16777215); // white
+
+    let kitty = render_canvas_for_caps(cv, TtyCaps { color_depth = COLOR_DEPTH_TRUECOLOR, graphics_proto = GRAPHICS_KITTY, kitty_keys = true, sync_output = true });
+    let sixel = render_canvas_for_caps(cv, TtyCaps { color_depth = COLOR_DEPTH_TRUECOLOR, graphics_proto = GRAPHICS_SIXEL, kitty_keys = false, sync_output = true });
+    let half = render_canvas_for_caps(cv, TtyCaps { color_depth = COLOR_DEPTH_TRUECOLOR, graphics_proto = GRAPHICS_HALFBLOCK, kitty_keys = false, sync_output = true });
+    let braille = render_canvas_for_caps(cv, TtyCaps { color_depth = COLOR_DEPTH_16, graphics_proto = GRAPHICS_BRAILLE, kitty_keys = false, sync_output = false });
+
+    kitty.starts_with("\x1b_Ga=T,f=24,s=4,v=4,m=0;")
+        && kitty.ends_with("\x1b\\")
+        && sixel.starts_with("\x1bPq")
+        && sixel.ends_with("\x1b\\")
+        && half.contains("\x1b[38;2;255;0;0;48;2;0;0;255m▀")
+        && braille.len() > 0
+        && braille != "⠀⠀"
+}
+
+check {
+    let app = CounterApp { count = 7, note = "hi" };
+    let svg = preview_svg(app.view(), 30, 6, "1");
+    svg.starts_with("<svg ") && svg.contains("Count: 7") && svg.contains("data-action=\"1\"")
+}

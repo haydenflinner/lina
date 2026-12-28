@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json = "1"
+sha2 = "0.10.9"
+bcgen = { package = "lina-bcgen", path = "../bcgen", version = "0.2.0" }
 parse = { package = "lina-parse", path = "../parse", version = "0.2.0" }
 hash = { package = "lina-hash", path = "../hash", version = "0.2.0" }
 solve = { package = "lina-solve", path = "../solve", version = "0.2.0", features = ["capillary"] }

@@ -1,0 +1,162 @@
+use std::bits;
+use std::bytes;
+use std::cuckoo;
+use std::cuckoo::*;
+
+// ── 1. @no_alloc verification on CuckooFilter hot operations ────────────────
+
+fn hot_cuckoo_cycle(f: inout CuckooFilter, h: int) -> bool @no_alloc {
+    let _ = f.insert_hash(h);
+    let present = f.contains_hash(h);
+    let removed = match f.delete_hash(h) {
+        DeleteOutcome::Removed => true,
+        DeleteOutcome::Absent => false,
+    };
+    let still_here = f.contains_hash(h);
+    present && removed && !still_here && f.len() == 0 && f.capacity() > 0 && f.memory_bytes() > 0
+}
+
+check {
+    let f = CuckooFilter::with_capacity(64)!;
+    let ok = hot_cuckoo_cycle(&f, 1234567890123);
+    f.close();
+    ok
+}
+
+// ── 2. Exact Multiset Single-Slot Delete Semantics ──────────────────────────
+
+check {
+    let f = CuckooFilter::with_capacity(64)!;
+    let i1 = f.insert("alpha");
+    let i2 = f.insert("alpha");
+    let i3 = f.insert("beta");
+    let d1 = f.delete("alpha");
+    let still_alpha = f.contains("alpha");
+    let still_beta = f.contains("beta");
+    let d2 = f.delete("alpha");
+    let gone_alpha = !f.contains("alpha");
+    let still_beta2 = f.contains("beta");
+    let d3 = f.delete("alpha");
+    let ok = match (i1, i2, i3, d1, d2, d3) {
+        (InsertOutcome::Inserted, InsertOutcome::Inserted, InsertOutcome::Inserted, DeleteOutcome::Removed, DeleteOutcome::Removed, DeleteOutcome::Absent) => true,
+        _ => false,
+    };
+    let len_ok = f.len() == 1;
+    f.close();
+    ok && still_alpha && still_beta && gone_alpha && still_beta2 && len_ok
+}
+
+// ── 3. insert_unique & Bytes support ────────────────────────────────────────
+
+check {
+    let f = CuckooFilter::with_capacity(64)!;
+    let u1 = f.insert_unique("unique_key");
+    let u2 = f.insert_unique("unique_key");
+    let b = bytes::from_utf8("raw_bytes_key");
+    let bi = f.insert_bytes(b);
+    let bc = f.contains_bytes(b);
+    let bd = f.delete_bytes(b);
+    let ok = match (u1, u2, bi, bd) {
+        (UniqueInsertOutcome::Inserted, UniqueInsertOutcome::AlreadyPresent, InsertOutcome::Inserted, DeleteOutcome::Removed) => true,
+        _ => false,
+    };
+    f.close();
+    ok && bc && !f.contains_bytes(b)
+}
+
+// ── 4. 10,000-Trial Law Fuzzing: Zero False Negatives + Atomic Full Rollback
+
+fn mix_trial(seed: int, step: int) -> int @no_alloc {
+    let x = bits::wrapping_add(bits::wrapping_mul(seed, 6364136223846793005), bits::wrapping_mul(step + 1, 1442695040888963407));
+    let y = bits::wrapping_mul(x, 2862933555777941757);
+    bits::rotl(y, 29)
+}
+
+// 10,000 deterministic randomized trials over saturated small filters (cap=32, max_kicks=64):
+// verifies:
+//   - 0 false negatives across every accepted key
+//   - repeated InsertOutcome::Full responses preserve 100% of previously accepted keys (atomic rollback)
+//   - exact len() tracking through insert, Full, and delete
+check {
+    let f = CuckooFilter::with_capacity(28, CuckooOpts { fp_bits = 16, max_kicks = 64, seed = 42 })!;
+    let accepted: [int] = [];
+    let full_hits = 0;
+    let all_ok = true;
+
+    for trial in 0..10000 {
+        f.clear();
+        accepted = [];
+        // Push 40 keys into a 32-slot filter to guarantee hitting Full every trial!
+        for k in 0..40 {
+            let h = mix_trial(trial + 1, k);
+            let prev_len = f.len();
+            match f.insert_hash(h) {
+                InsertOutcome::Inserted => {
+                    accepted.push(h);
+                    if f.len() != prev_len + 1 {
+                        all_ok = false;
+                    }
+                }
+                InsertOutcome::Full => {
+                    full_hits = full_hits + 1;
+                    // Transactional rollback invariant: len unchanged!
+                    if f.len() != prev_len {
+                        all_ok = false;
+                    }
+                }
+            }
+        }
+        // Verify ZERO false negatives on 100% of accepted keys even after repeated Full rollbacks!
+        for h in accepted {
+            if !f.contains_hash(h) {
+                all_ok = false;
+            }
+        }
+        // Verify exact single-slot delete removes all accepted keys down to len == 0.
+        for h in accepted {
+            match f.delete_hash(h) {
+                DeleteOutcome::Removed => {}
+                DeleteOutcome::Absent => { all_ok = false; }
+            }
+        }
+        if f.len() != 0 {
+            all_ok = false;
+        }
+        if !all_ok {
+            break;
+        }
+    }
+    f.close();
+    all_ok && full_hits >= 10000
+}
+
+// ── 5. Empirical 16-bit False-Positive Rate Bound at 90% Load (<= 0.025%) ───
+
+check {
+    let f = CuckooFilter::with_capacity(14000, CuckooOpts { fp_bits = 16, max_kicks = 500, seed = 99 })!;
+    let cap = f.capacity();
+    let target = (cap.to_float() * 0.90).to_int();
+    let inserted = 0;
+    let idx = 0;
+    while inserted < target {
+        let h = mix_trial(777, idx);
+        match f.insert_hash(h) {
+            InsertOutcome::Inserted => { inserted = inserted + 1; }
+            InsertOutcome::Full => break,
+        }
+        idx = idx + 1;
+    }
+    let lf = f.load_factor();
+    // Probe 100,000 disjoint non-member keys
+    let probes = 100000;
+    let fps = 0;
+    for p in 0..probes {
+        let h = mix_trial(99999, p);
+        if f.contains_hash(h) {
+            fps = fps + 1;
+        }
+    }
+    let fpr = fps.to_float() / probes.to_float();
+    f.close();
+    lf >= 0.89 && fpr <= 0.00025
+}

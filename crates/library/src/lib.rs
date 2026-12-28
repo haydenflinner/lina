@@ -31,6 +31,7 @@ mod std_lib {
     pub(crate) mod bytes_tree;
     pub(crate) mod colrow;
     pub(crate) mod crypto;
+    pub(crate) mod cuckoo;
     #[cfg(feature = "darkly")]
     pub(crate) mod darkly;
     #[cfg(feature = "dataframe")]
@@ -49,6 +50,7 @@ mod std_lib {
     pub(crate) mod log;
     pub(crate) mod cli;
     pub(crate) mod math;
+    pub(crate) mod mmap;
     pub(crate) mod net;
     #[cfg(feature = "parquet")]
     pub(crate) mod parquet;
@@ -65,6 +67,8 @@ mod std_lib {
     #[cfg(feature = "tensor")]
     pub(crate) mod tensor;
     pub(crate) mod time;
+    pub(crate) mod tty;
+    pub(crate) mod unicode;
     pub(crate) mod moment;
     pub(crate) mod scalar;
     pub(crate) mod vocab;
@@ -158,6 +162,10 @@ pub const AUTODIFF_SRC: &str = include_str!("autodiff.lina");
 pub const ARRAY_OPS_SRC: &str = include_str!("array_ops.lina");
 /// Disjoint set union-find (`std::dsu`: ordinary `Dsu` and `RollbackDsu`).
 pub const DSU_SRC: &str = include_str!("dsu.lina");
+/// Compact O(1) Cuckoo filter (`std::cuckoo`).
+pub const CUCKOO_SRC: &str = include_str!("cuckoo.lina");
+/// Pure-Lina `ui::Face` cell-grid TUI renderer (`std::tui`).
+pub const TUI_SRC: &str = include_str!("tui.lina");
 pub const UI_SRC: &str = include_str!("ui.lina");
 
 /// `Arbitrary`, the pact a law's expansion uses to draw and shrink sample
@@ -217,6 +225,15 @@ pub fn structured_output<'gc>(api: &mut Api<'_, 'gc>) -> api::NativeId {
 
 pub fn std<'gc>(api: &mut Api<'_, 'gc>) {
     install(api, false);
+}
+
+/// Runtime-only standard library install for precompiled standalone binaries
+/// (`lina-rt` and `lina build --eject-rust`): installs the exact same Rust
+/// natives in the exact same `NativeId` order as [`std`], while omitting
+/// `BUILT_DECLS_BYTES` and all bundled `.lina` source strings so fat-LTO drops
+/// them from the executable.
+pub fn std_runtime<'gc>(api: &mut Api<'_, 'gc>) {
+    install_host_natives_no_child(api, true, &mut Vec::new());
 }
 
 /// The host natives that a sealed run may call, by module and name. Each
@@ -319,7 +336,6 @@ fn install_noting<'gc>(
     ecs: bool,
     spans: &mut Vec<std::ops::Range<usize>>,
 ) {
-    let first = api.library.native_count();
     api.library.set_built_decls(BUILT_DECLS_BYTES);
     api.library.add_stdlib_source("<std::opp>", OPP_SRC);
     api.library.add_stdlib_source("<std::approx>", APPROX_SRC);
@@ -330,6 +346,7 @@ fn install_noting<'gc>(
         api.library.add_stdlib_source("<std::moment>", include_str!("moment.lina"));
         api.library.add_stdlib_source("<std::log>", LOG_SRC);
         api.library.add_stdlib_source("<std::build>", BUILD_SRC);
+        api.library.add_stdlib_source("<std::tui>", TUI_SRC);
         #[cfg(feature = "sqlite")]
         api.library.add_stdlib_source("<std::sqlite>", SQLITE_SRC);
     }
@@ -339,6 +356,7 @@ fn install_noting<'gc>(
     api.library.add_stdlib_source("<std::autodiff>", AUTODIFF_SRC);
     api.library.add_stdlib_source("<std::array_ops>", ARRAY_OPS_SRC);
     api.library.add_stdlib_source("<std::dsu>", DSU_SRC);
+    api.library.add_stdlib_source("<std::cuckoo>", CUCKOO_SRC);
     api.library.add_stdlib_source("<ui>", UI_SRC);
     if ecs {
         api.library.add_stdlib_source("<std::ecs>", include_str!("ecs.lina"));
@@ -347,6 +365,20 @@ fn install_noting<'gc>(
     api.library.add_stdlib_source("<std::meta>", include_str!("meta.lina"));
     api.library.add_stdlib_source("<std::vocab>", VOCAB_SRC);
     api.library.add_stdlib_source("<std::vocab_impls>", VOCAB_IMPLS_SRC);
+    if child {
+        install_child_natives(api, ecs, spans);
+    } else {
+        install_host_natives_no_child(api, ecs, spans);
+        shared_with_child(api, spans, std_lib::child::install);
+    }
+}
+
+fn install_common_prelude_natives<'gc>(
+    api: &mut Api<'_, 'gc>,
+    ecs: bool,
+    spans: &mut Vec<std::ops::Range<usize>>,
+) {
+    let first = api.library.native_count();
     std_lib::vocab::install(api);
     if ecs {
         std_lib::ecs::install(api);
@@ -365,25 +397,43 @@ fn install_noting<'gc>(
     methods::accessor_cleanup::install(api);
     // Each native up to here is one that a child gets too.
     spans.push(first..api.library.native_count());
-    if child {
-        // Explicit allowlist. Adding an adapter to the host below must
-        // never implicitly make it available to untrusted source.
-        std_lib::bits::install(api);
-        std_lib::bytes::install(api);
-        std_lib::bytes_tree::install(api);
-        std_lib::fmt::install(api);
-        std_lib::interval::install(api);
-        std_lib::percent::install(api);
-        std_lib::template::install(api);
-        std_lib::iso::install(api);
-        std_lib::json::install(api);
-        std_lib::math::install(api);
-        std_lib::parse::install(api);
-        std_lib::regex::install(api);
-        std_lib::sys::install_child(api);
-        std_lib::child::install(api);
-        return;
-    }
+}
+
+fn install_child_natives<'gc>(
+    api: &mut Api<'_, 'gc>,
+    ecs: bool,
+    spans: &mut Vec<std::ops::Range<usize>>,
+) {
+    install_common_prelude_natives(api, ecs, spans);
+    // Explicit allowlist. Adding an adapter to the host below must
+    // never implicitly make it available to untrusted source.
+    std_lib::bits::install(api);
+    std_lib::bytes::install(api);
+    std_lib::bytes_tree::install(api);
+    std_lib::cuckoo::install(api);
+    std_lib::unicode::install(api);
+    std_lib::fmt::install(api);
+    std_lib::interval::install(api);
+    std_lib::percent::install(api);
+    std_lib::template::install(api);
+    std_lib::iso::install(api);
+    std_lib::json::install(api);
+    std_lib::math::install(api);
+    std_lib::parse::install(api);
+    std_lib::regex::install(api);
+    std_lib::sys::install_child(api);
+    std_lib::child::install(api);
+}
+
+/// Host natives excluding `std_lib::child` (in-process compiler dispatch).
+/// Called directly by [`std_runtime`] so precompiled binaries never reference
+/// `Vm::compile*`, `BUILT_DECLS_BYTES`, `lina-parse`, or `lina-solve`.
+fn install_host_natives_no_child<'gc>(
+    api: &mut Api<'_, 'gc>,
+    ecs: bool,
+    spans: &mut Vec<std::ops::Range<usize>>,
+) {
+    install_common_prelude_natives(api, ecs, spans);
     #[cfg(feature = "dataframe")]
     std_lib::dataframe::install(api);
     #[cfg(feature = "tensor")]
@@ -399,12 +449,16 @@ fn install_noting<'gc>(
     shared_with_child(api, spans, std_lib::bits::install);
     shared_with_child(api, spans, std_lib::bytes::install);
     shared_with_child(api, spans, std_lib::bytes_tree::install);
+    shared_with_child(api, spans, std_lib::cuckoo::install);
+    shared_with_child(api, spans, std_lib::unicode::install);
     std_lib::crypto::install(api);
     std_lib::debug::install(api);
     std_lib::actor::install(api);
     // `path` must install before `fs` and `process` because they reference `FileLock` and `Path`.
     std_lib::path::install(api);
     std_lib::fs::install(api);
+    std_lib::mmap::install(api);
+    std_lib::tty::install(api);
     shared_with_child(api, spans, std_lib::fmt::install);
     #[cfg(feature = "http")]
     std_lib::http::install(api);
@@ -433,7 +487,6 @@ fn install_noting<'gc>(
     std_lib::scalar::install(api);
     #[cfg(feature = "http")]
     std_lib::ws::install(api);
-    shared_with_child(api, spans, std_lib::child::install);
 }
 
 /// Run one install that a child also gets, and note its natives.

@@ -6825,6 +6825,19 @@ impl Vm {
         self.registry = library.into_registry();
     }
 
+    /// Lightweight runtime-only counterpart of [`Self::load_prebuilt`] for
+    /// precompiled standalone executables (`lina-rt` and `--eject-rust`):
+    /// skips reflection/doc/source metadata construction and touches none of
+    /// `parse`, `solve`, or `compile` codegen.
+    pub fn load_prebuilt_runtime<F>(&mut self, program: compile::Program, install_lib: F)
+    where
+        F: for<'gc> FnOnce(&mut crate::api::Api<'_, 'gc>),
+    {
+        let library = self.install_library_callable_only(install_lib);
+        self.load_program(program);
+        self.registry = library.into_registry();
+    }
+
     /// The entire compilation process -- parse, solve and compile `files` against `library`, which
     /// is the set of natives the resulting program is built to line up with.
     fn build_program(

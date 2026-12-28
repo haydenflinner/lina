@@ -20,6 +20,7 @@ mod refines;
 mod render;
 mod repl;
 mod sealed;
+mod standalone;
 pub use input::*;
 
 const ICE_EXIT_CODE: i32 = 101;
@@ -68,6 +69,37 @@ fn main() {
     let mut entry_span = shared::trace::span("cli.entry", "cli");
     let mut parse_span = shared::trace::span("cli.parse_args", "cli");
     ice::install_hook();
+    // Standalone single-file executable created by `lina build --bin` (`LINABDL2`).
+    if let Some(bundle_v2) = standalone::load_self_bundle_v2() {
+        let code = match bundle_v2 {
+            Ok(payload) => match compile::Program::decode_runtime(&payload) {
+                Ok(program) => {
+                    let mut vm = vm::Vm::new();
+                    vm.load_prebuilt_runtime(program, library::std_runtime);
+                    vm.fixture::<library::ScriptArgs>().set(raw_args.clone());
+                    match vm.run() {
+                        Ok(_) => 0,
+                        Err(e) => {
+                            eprintln!("runtime error: {e:?}");
+                            1
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: failed to decode bundled program: {e}");
+                    1
+                }
+            },
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
+        drop(parse_span);
+        drop(entry_span);
+        shared::trace::disable();
+        std::process::exit(code);
+    }
     // Standalone single-file executable created by `lina embed bundle`.
     // Executes directly from the embedded `LINAEAV1` artifact and bundled
     // source without reading any external CSV, transform, `.lna`, or `.lina`.
@@ -212,20 +244,36 @@ fn dispatch(input: Cli, json: bool) -> i32 {
                 capillary::check_files(&files, stats, &cache, json)
             }
         }
-        Some(Commands::Build { path }) => build(
+        Some(Commands::Build {
+            bin_out,
+            eject_rust,
+            rt_bin,
+            lina_crates,
             path,
-            None,
-            vec![],
-            input.color,
-            json,
-            false,
-            input.dump_bytes,
-            input.dump_ir,
-            input.time,
-            None,
-            None,
-            None,
-        ),
+        }) => {
+            if let Some(out_exe) = bin_out {
+                let entry = resolve_path(path);
+                standalone::cmd_build_bin(&entry, &out_exe, rt_bin.as_deref(), json)
+            } else if let Some(out_dir) = eject_rust {
+                let entry = resolve_path(path);
+                standalone::cmd_eject_rust(&entry, &out_dir, lina_crates.as_deref(), json)
+            } else {
+                build(
+                    path,
+                    None,
+                    vec![],
+                    input.color,
+                    json,
+                    false,
+                    input.dump_bytes,
+                    input.dump_ir,
+                    input.time,
+                    None,
+                    None,
+                    None,
+                )
+            }
+        }
         Some(Commands::Iface {
             pages,
             no_solve,

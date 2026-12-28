@@ -189,9 +189,21 @@ pub enum Commands {
         #[clap(subcommand)]
         command: MetaCommands,
     },
-    /// Builds but does not run
+    /// Builds but does not run; with `--bin` or `--eject-rust`, emits a standalone artifact
     Build {
-        /// The path to the project directory to run on. Uses the current directory if not
+        /// Emit a standalone multi-file `LINABDL2` executable backed by `lina-rt`.
+        #[clap(long = "bin", value_name = "OUT", conflicts_with = "eject-rust", parse(from_os_str))]
+        bin_out: Option<PathBuf>,
+        /// Emit a standalone zero-Memex Cargo project with `bcgen`-specialized native Rust bodies.
+        #[clap(long = "eject-rust", value_name = "DIR", conflicts_with = "bin-out", parse(from_os_str))]
+        eject_rust: Option<PathBuf>,
+        /// Optional path to a prebuilt `lina-rt` runner binary for `--bin`.
+        #[clap(long = "rt", value_name = "PATH", requires = "bin-out", parse(from_os_str))]
+        rt_bin: Option<PathBuf>,
+        /// Optional path to `lina/crates` for `--eject-rust`.
+        #[clap(long = "lina-crates", value_name = "DIR", requires = "eject-rust", parse(from_os_str))]
+        lina_crates: Option<PathBuf>,
+        /// The path to the entry file or project directory to build. Uses the current directory if not
         /// provided.
         #[clap(parse(from_os_str))]
         path: Option<PathBuf>,

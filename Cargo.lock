@@ -5389,6 +5389,7 @@ dependencies = [
  "color-backtrace",
  "colored",
  "lina-api",
+ "lina-bcgen",
  "lina-compile",
  "lina-cpp",
  "lina-hash",
@@ -5401,6 +5402,7 @@ dependencies = [
  "num-format",
  "owo-colors 4.3.0",
  "serde_json",
+ "sha2 0.10.9",
  "walkdir",
 ]
 
@@ -5497,6 +5499,8 @@ dependencies = [
  "lina-shared",
  "lina-solve",
  "lina-vm",
+ "memchr",
+ "memmap2",
  "polars",
  "polars-io",
  "pretty_assertions",
@@ -5510,6 +5514,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tungstenite",
+ "unicode-segmentation",
+ "unicode-width 0.2.2",
  "ureq",
  "walkdir",
  "webpki-roots",
@@ -5596,6 +5602,16 @@ version = "0.2.0"
 dependencies = [
  "lina-parse",
  "lina-shared",
+]
+
+[[package]]
+name = "lina-rt"
+version = "0.2.0"
+dependencies = [
+ "lina-compile",
+ "lina-library",
+ "lina-shared",
+ "lina-vm",
 ]
 
 [[package]]

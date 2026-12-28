@@ -1,0 +1,1825 @@
+module std::tui;
+
+use std::bits;
+use std::bytes;
+use std::bytes::Bytes;
+use std::tty;
+use std::tty::TtySignal;
+use std::tty::TtySize;
+use std::unicode;
+use ui;
+
+// ── Attribute & Color Encodings (0 GC allocation, 4-scalar value structs) ───
+
+pub const ATTR_NONE: int = 0;
+pub const ATTR_BOLD: int = 1;
+pub const ATTR_DIM: int = 2;
+pub const ATTR_ITALIC: int = 4;
+pub const ATTR_UNDERLINE: int = 8;
+pub const ATTR_INVERSE: int = 16;
+pub const ATTR_STRIKE: int = 32;
+
+pub const COLOR_DEFAULT: int = 0;
+pub const COLOR_ANSI16_BASE: int = 1;
+pub const COLOR_INDEXED_BASE: int = 256;
+pub const COLOR_RGB_FLAG: int = 16777216;
+
+pub const GRAPHICS_BRAILLE: int = 0;
+pub const GRAPHICS_HALFBLOCK: int = 1;
+pub const GRAPHICS_SIXEL: int = 2;
+pub const GRAPHICS_KITTY: int = 3;
+
+pub const COLOR_DEPTH_16: int = 16;
+pub const COLOR_DEPTH_256: int = 256;
+pub const COLOR_DEPTH_TRUECOLOR: int = 16777216;
+
+// Cell glyph bit layout (fits in 25 bits of an inline int):
+//   bits 0..20  : Unicode codepoint (or grapheme_pool index when bit 24 set)
+//   bits 21..22 : display width (1 or 2)
+//   bit 23      : wide continuation spacer cell
+//   bit 24      : multi-scalar grapheme pool entry
+pub const GLYPH_CP_MASK: int = 2097151;
+pub const GLYPH_WIDTH_SHIFT: int = 21;
+pub const GLYPH_WIDTH_MASK: int = 3;
+pub const GLYPH_WIDE_SPACER: int = 8388608;
+pub const GLYPH_GRAPHEME_FLAG: int = 16777216;
+
+/// Axis-aligned cell rectangle (unboxed 4-scalar value struct).
+pub value struct Rect {
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+}
+
+/// Terminal cell style (unboxed 4-scalar value struct).
+pub value struct Style {
+    fg: int,
+    bg: int,
+    attrs: int,
+    ul_color: int,
+}
+
+/// Single terminal grid cell (unboxed 4-scalar value struct).
+pub value struct Cell {
+    glyph: int,
+    fg: int,
+    bg: int,
+    attrs: int,
+}
+
+/// Terminal capabilities advertised by a `Tty` handler (unboxed 4-scalar value struct).
+pub value struct TtyCaps {
+    color_depth: int,
+    graphics_proto: int,
+    kitty_keys: bool,
+    sync_output: bool,
+}
+
+/// Keyboard modifier flags (unboxed 4-scalar value struct).
+pub value struct KeyMods {
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+    super_key: bool,
+}
+
+pub enum KeyCode {
+    Char(str),
+    Enter,
+    Esc,
+    Tab,
+    BackTab,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Delete,
+    FnKey(int),
+    Unknown,
+}
+
+pub enum MouseKind {
+    Down,
+    Up,
+    Drag,
+    WheelUp,
+    WheelDown,
+}
+
+pub enum TtyEvent {
+    None,
+    Key { code: KeyCode, mods: KeyMods },
+    Mouse { kind: MouseKind, button: int, x: int, y: int, mods: KeyMods },
+    Resize { cols: int, rows: int },
+    Interrupt,
+    Terminate,
+    Eof,
+}
+
+/// Algebraic TTY effect pact (`SystemTty` for OS terminals, `MemoryTty` for sealed tests).
+pub pact Tty {
+    fn caps(self) -> TtyCaps;
+    fn size(self) -> TtySize!;
+    fn poll_event(self, timeout_ms: int) -> TtyEvent!;
+    fn write_frame(self, frame: Bytes) -> ()!;
+    fn set_raw(self, active: bool) -> ()!;
+}
+
+// ── Zero-Allocation Color, Style, Rect, and Cell Constructors ───────────────
+
+pub fn color_default() -> int @no_alloc {
+    COLOR_DEFAULT
+}
+
+pub fn color_ansi16(idx: int) -> int @no_alloc {
+    COLOR_ANSI16_BASE + (idx & 15)
+}
+
+pub fn color_indexed(idx: int) -> int @no_alloc {
+    COLOR_INDEXED_BASE + (idx & 255)
+}
+
+pub fn color_rgb(r: int, g: int, b: int) -> int @no_alloc {
+    COLOR_RGB_FLAG | ((r & 255) << 16) | ((g & 255) << 8) | (b & 255)
+}
+
+pub fn style_default() -> Style @no_alloc {
+    Style { fg = COLOR_DEFAULT, bg = COLOR_DEFAULT, attrs = ATTR_NONE, ul_color = COLOR_DEFAULT }
+}
+
+pub fn style_new(fg: int, bg: int, attrs: int) -> Style @no_alloc {
+    Style { fg, bg, attrs, ul_color = COLOR_DEFAULT }
+}
+
+pub fn rect_new(x: int, y: int, w: int, h: int) -> Rect @no_alloc {
+    let cw = if w < 0 { 0 } else { w };
+    let ch = if h < 0 { 0 } else { h };
+    Rect { x, y, w = cw, h = ch }
+}
+
+pub fn rect_contains(r: Rect, px: int, py: int) -> bool @no_alloc {
+    px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+}
+
+pub fn mods_none() -> KeyMods @no_alloc {
+    KeyMods { shift = false, alt = false, ctrl = false, super_key = false }
+}
+
+pub fn pack_glyph(cp: int, width: int) -> int @no_alloc {
+    let w = if width == 2 { 2 } else { 1 };
+    (cp & GLYPH_CP_MASK) | (w << GLYPH_WIDTH_SHIFT)
+}
+
+pub fn cell_empty() -> Cell @no_alloc {
+    Cell { glyph = pack_glyph(32, 1), fg = COLOR_DEFAULT, bg = COLOR_DEFAULT, attrs = ATTR_NONE }
+}
+
+pub fn cell_char(cp: int, width: int, style: Style) -> Cell @no_alloc {
+    Cell { glyph = pack_glyph(cp, width), fg = style.fg, bg = style.bg, attrs = style.attrs }
+}
+
+pub fn cell_wide_spacer(style: Style) -> Cell @no_alloc {
+    Cell { glyph = GLYPH_WIDE_SPACER, fg = style.fg, bg = style.bg, attrs = style.attrs }
+}
+
+pub fn cell_is_wide_lead(c: Cell) -> bool @no_alloc {
+    ((c.glyph >> GLYPH_WIDTH_SHIFT) & GLYPH_WIDTH_MASK) == 2 && (c.glyph & GLYPH_WIDE_SPACER) == 0
+}
+
+pub fn cell_is_wide_spacer(c: Cell) -> bool @no_alloc {
+    (c.glyph & GLYPH_WIDE_SPACER) != 0
+}
+
+pub fn cell_is_grapheme(c: Cell) -> bool @no_alloc {
+    (c.glyph & GLYPH_GRAPHEME_FLAG) != 0
+}
+
+pub fn cell_eq(a: Cell, b: Cell) -> bool @no_alloc {
+    a.glyph == b.glyph && a.fg == b.fg && a.bg == b.bg && a.attrs == b.attrs
+}
+
+fn cell_hash_mix(acc: int, col: int, c: Cell) -> int @no_alloc {
+    let h1 = bits::wrapping_mul(bits::wrapping_add(acc, bits::wrapping_mul(col + 1, 2654435761)), 6364136223846793005);
+    let h2 = bits::wrapping_mul(bits::wrapping_add(h1, c.glyph), 1442695040888963407);
+    let h3 = bits::wrapping_mul(bits::wrapping_add(h2, c.fg), 1609587929392839161);
+    let h4 = bits::wrapping_mul(bits::wrapping_add(h3, c.bg), 2862933555777941757);
+    bits::rotl(bits::wrapping_add(h4, c.attrs), 27)
+}
+
+// ── Double-Buffered Cell Grid ───────────────────────────────────────────────
+
+pub struct Buffer {
+    rect: Rect,
+    cells: [Cell],
+    row_dirty_gen: [int],
+    row_hashes: [int],
+    grapheme_pool: [str],
+    gen: int,
+}
+
+impl Buffer {
+    pub fn new(w: int, h: int) -> Buffer {
+        let cw = if w < 0 { 0 } else { w };
+        let ch = if h < 0 { 0 } else { h };
+        let total = cw * ch;
+        Buffer {
+            rect = Rect { x = 0, y = 0, w = cw, h = ch },
+            cells = array::new_filled(cell_empty(), total),
+            row_dirty_gen = array::new_filled(0, ch),
+            row_hashes = array::new_filled(0, ch),
+            grapheme_pool = [],
+            gen = 1,
+        }
+    }
+
+    pub fn width(self) -> int @no_alloc {
+        self.rect.w
+    }
+
+    pub fn height(self) -> int @no_alloc {
+        self.rect.h
+    }
+
+    pub fn get_cell(self, x: int, y: int) -> Cell @no_alloc {
+        if x < 0 || y < 0 || x >= self.rect.w || y >= self.rect.h {
+            return cell_empty();
+        }
+        self.cells[y * self.rect.w + x]
+    }
+
+    /// Recompute row `y`'s 64-bit hash with zero heap allocation.
+    pub fn recompute_row_hash(self, y: int) -> int @no_alloc @scans {
+        if y < 0 || y >= self.rect.h {
+            return 0;
+        }
+        let w = self.rect.w;
+        let base = y * w;
+        let h = 1469598103934665603;
+        for x in 0..w {
+            h = cell_hash_mix(h, x, self.cells[base + x]);
+        }
+        self.row_hashes[y] = h;
+        h
+    }
+
+    /// Write `c` at `(x, y)` with automatic wide-character partner blanking (zero GC alloc).
+    pub fn set_cell(self, x: int, y: int, c: Cell) -> () @no_alloc {
+        let w = self.rect.w;
+        let h = self.rect.h;
+        if x < 0 || y < 0 || x >= w || y >= h {
+            return;
+        }
+        let base = y * w;
+        let idx = base + x;
+        let existing = self.cells[idx];
+        // Clean up partner cell when overwriting either half of an existing wide glyph.
+        if cell_is_wide_lead(existing) && x + 1 < w {
+            self.cells[idx + 1] = cell_empty();
+        } else if cell_is_wide_spacer(existing) && x > 0 {
+            self.cells[idx - 1] = cell_empty();
+        }
+
+        if cell_is_wide_lead(c) {
+            if x + 1 >= w {
+                // Wide glyph does not fit in the final column: place styled space instead.
+                self.cells[idx] = Cell { glyph = pack_glyph(32, 1), fg = c.fg, bg = c.bg, attrs = c.attrs };
+            } else {
+                let next_existing = self.cells[idx + 1];
+                if cell_is_wide_lead(next_existing) && x + 2 < w {
+                    self.cells[idx + 2] = cell_empty();
+                }
+                self.cells[idx] = c;
+                self.cells[idx + 1] = Cell { glyph = GLYPH_WIDE_SPACER, fg = c.fg, bg = c.bg, attrs = c.attrs };
+            }
+        } else {
+            self.cells[idx] = c;
+        }
+        self.row_dirty_gen[y] = self.gen;
+    }
+
+    /// Fill a rectangle with `c` (zero GC allocation).
+    pub fn fill_rect(self, area: Rect, c: Cell) -> () @no_alloc {
+        let x0 = if area.x < 0 { 0 } else { area.x };
+        let y0 = if area.y < 0 { 0 } else { area.y };
+        let x1 = if area.x + area.w > self.rect.w { self.rect.w } else { area.x + area.w };
+        let y1 = if area.y + area.h > self.rect.h { self.rect.h } else { area.y + area.h };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                self.set_cell(x, y, c);
+            }
+        }
+    }
+
+    /// Reset all cells to empty spaces in-place without reallocating backing arrays.
+    pub fn clear(self) -> () @no_alloc @scans {
+        let blank = cell_empty();
+        let total = self.rect.w * self.rect.h;
+        for i in 0..total {
+            self.cells[i] = blank;
+        }
+        self.gen = self.gen + 1;
+        for y in 0..self.rect.h {
+            self.row_dirty_gen[y] = self.gen;
+        }
+    }
+
+    /// Write sanitized text (handling CJK width-2, combining marks, and ZWJ emoji) clipped to `max_w`.
+    /// Returns the number of columns advanced.
+    pub fn put_str(self, x: int, y: int, text: str, style: Style, max_w: int = -1) -> int {
+        if y < 0 || y >= self.rect.h || x >= self.rect.w {
+            return 0;
+        }
+        let limit = if max_w < 0 {
+            self.rect.w - x
+        } else {
+            let avail = self.rect.w - x;
+            if max_w < avail { max_w } else { avail }
+        };
+        if limit <= 0 {
+            return 0;
+        }
+        let clean = unicode::sanitize_log_line(text, 4);
+        let col = 0;
+        for g in clean.graphemes() {
+            let gw = g.display_width();
+            if gw <= 0 {
+                continue;
+            }
+            if col + gw > limit {
+                break;
+            }
+            if g.len() == 1 {
+                let cp = unicode::codepoint_at(g, 0) ?? 32;
+                self.set_cell(x + col, y, cell_char(cp, gw, style));
+            } else {
+                let pool_idx = self.grapheme_pool.len();
+                self.grapheme_pool.push(g);
+                let w_bits = if gw == 2 { 2 } else { 1 };
+                let glyph = GLYPH_GRAPHEME_FLAG | (w_bits << GLYPH_WIDTH_SHIFT) | (pool_idx & GLYPH_CP_MASK);
+                self.set_cell(x + col, y, Cell { glyph, fg = style.fg, bg = style.bg, attrs = style.attrs });
+            }
+            col = col + gw;
+        }
+        col
+    }
+
+    /// Draw a box border around `area` with optional title (`mode`: `"all"` or `"top"`).
+    pub fn draw_box(self, area: Rect, title: str, style: Style, top_only: bool = false) {
+        if area.w < 2 || area.h < 2 {
+            return;
+        }
+        let x0 = area.x;
+        let y0 = area.y;
+        let x1 = area.x + area.w - 1;
+        let y1 = area.y + area.h - 1;
+        self.set_cell(x0, y0, cell_char(9484, 1, style)); // ┌
+        self.set_cell(x1, y0, cell_char(9488, 1, style)); // ┐
+        for x in (x0 + 1)..x1 {
+            self.set_cell(x, y0, cell_char(9472, 1, style)); // ─
+        }
+        if !top_only {
+            self.set_cell(x0, y1, cell_char(9492, 1, style)); // └
+            self.set_cell(x1, y1, cell_char(9496, 1, style)); // ┘
+            for x in (x0 + 1)..x1 {
+                self.set_cell(x, y1, cell_char(9472, 1, style));
+            }
+        }
+        let bot_end = if top_only { y1 + 1 } else { y1 };
+        for y in (y0 + 1)..bot_end {
+            self.set_cell(x0, y, cell_char(9474, 1, style)); // │
+            self.set_cell(x1, y, cell_char(9474, 1, style));
+        }
+        if title != "" && area.w > 4 {
+            self.put_str(x0 + 2, y0, title, style, area.w - 4);
+        }
+    }
+}
+
+// ── O(1) Row-Hash Double-Buffered ANSI Differ (DEC Mode 2026) ───────────────
+
+pub struct TuiRenderer {
+    front: Buffer,
+    back: Buffer,
+    sync_output: bool,
+}
+
+fn sgr_color_part(color: int, is_bg: bool) -> str {
+    if color == COLOR_DEFAULT {
+        return if is_bg { "49" } else { "39" };
+    }
+    if (color & COLOR_RGB_FLAG) != 0 {
+        let r = (color >> 16) & 255;
+        let g = (color >> 8) & 255;
+        let b = color & 255;
+        let prefix = if is_bg { "48;2" } else { "38;2" };
+        return f"{prefix};{r};{g};{b}";
+    }
+    if color >= COLOR_INDEXED_BASE {
+        let idx = color & 255;
+        let prefix = if is_bg { "48;5" } else { "38;5" };
+        return f"{prefix};{idx}";
+    }
+    let idx = color - COLOR_ANSI16_BASE;
+    if idx < 8 {
+        let base = if is_bg { 40 } else { 30 };
+        return f"{base + idx}";
+    }
+    let base = if is_bg { 100 } else { 90 };
+    f"{base + (idx - 8)}"
+}
+
+fn sgr_delta(cur_fg: int, cur_bg: int, cur_attrs: int, next_fg: int, next_bg: int, next_attrs: int) -> str {
+    if cur_fg == next_fg && cur_bg == next_bg && cur_attrs == next_attrs {
+        return "";
+    }
+    let parts: [str] = [];
+    // If any attribute bit turned off, emit clean reset first so terminal state never leaks.
+    let cleared = cur_attrs & (63 - next_attrs);
+    let reset = cleared != 0;
+    if reset {
+        parts.push("0");
+    }
+    let eff_attrs = if reset { 0 } else { cur_attrs };
+    let eff_fg = if reset { COLOR_DEFAULT } else { cur_fg };
+    let eff_bg = if reset { COLOR_DEFAULT } else { cur_bg };
+
+    if (next_attrs & ATTR_BOLD) != 0 && (eff_attrs & ATTR_BOLD) == 0 { parts.push("1"); }
+    if (next_attrs & ATTR_DIM) != 0 && (eff_attrs & ATTR_DIM) == 0 { parts.push("2"); }
+    if (next_attrs & ATTR_ITALIC) != 0 && (eff_attrs & ATTR_ITALIC) == 0 { parts.push("3"); }
+    if (next_attrs & ATTR_UNDERLINE) != 0 && (eff_attrs & ATTR_UNDERLINE) == 0 { parts.push("4"); }
+    if (next_attrs & ATTR_INVERSE) != 0 && (eff_attrs & ATTR_INVERSE) == 0 { parts.push("7"); }
+    if (next_attrs & ATTR_STRIKE) != 0 && (eff_attrs & ATTR_STRIKE) == 0 { parts.push("9"); }
+    if next_fg != eff_fg { parts.push(sgr_color_part(next_fg, false)); }
+    if next_bg != eff_bg { parts.push(sgr_color_part(next_bg, true)); }
+    if parts.len() == 0 {
+        return "";
+    }
+    let joined = parts.join(";");
+    f"\x1b[{joined}m"
+}
+
+fn cell_text(buf: Buffer, c: Cell) -> str {
+    if cell_is_grapheme(c) {
+        let idx = c.glyph & GLYPH_CP_MASK;
+        if idx >= 0 && idx < buf.grapheme_pool.len() {
+            return buf.grapheme_pool[idx];
+        }
+        return " ";
+    }
+    let cp = c.glyph & GLYPH_CP_MASK;
+    let s = unicode::from_codepoint(cp);
+    if s == "" { " " } else { s }
+}
+
+impl TuiRenderer {
+    pub fn new(w: int, h: int, sync_output: bool = true) -> TuiRenderer {
+        let front = Buffer::new(w, h);
+        let back = Buffer::new(w, h);
+        // Mark initial front hashes distinct from back so first frame draws cleanly.
+        for y in 0..h {
+            front.row_hashes[y] = -1;
+            back.row_dirty_gen[y] = back.gen;
+        }
+        TuiRenderer { front, back, sync_output }
+    }
+
+    pub fn resize(self, w: int, h: int) {
+        self.front = Buffer::new(w, h);
+        self.back = Buffer::new(w, h);
+        for y in 0..h {
+            self.front.row_hashes[y] = -1;
+            self.back.row_dirty_gen[y] = self.back.gen;
+        }
+    }
+
+    /// O(rows) check: returns true if zero rows were dirtied in `back` since the last diff.
+    pub fn has_dirty_rows(self) -> bool @no_alloc {
+        let h = self.back.rect.h;
+        let gen = self.back.gen;
+        for y in 0..h {
+            if self.back.row_dirty_gen[y] == gen {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Diff `back` against `front` and emit minimal ANSI bracketed in DEC Mode 2026 (`?2026h`/`l`).
+    /// Unchanged rows skip in O(1); unchanged frames return `""` with zero ANSI emission.
+    pub fn diff_to_ansi(self) -> str @scans {
+        if !self.has_dirty_rows() {
+            return "";
+        }
+        let w = self.back.rect.w;
+        let h = self.back.rect.h;
+        let gen = self.back.gen;
+        let chunks: [str] = [];
+        let cur_x = -1;
+        let cur_y = -1;
+        let cur_fg = COLOR_DEFAULT;
+        let cur_bg = COLOR_DEFAULT;
+        let cur_attrs = ATTR_NONE;
+        let emitted_any = false;
+
+        for y in 0..h {
+            if self.back.row_dirty_gen[y] != gen {
+                continue;
+            }
+            let new_hash = self.back.recompute_row_hash(y);
+            self.back.row_dirty_gen[y] = 0;
+            if new_hash == self.front.row_hashes[y] {
+                continue;
+            }
+            let base = y * w;
+            for x in 0..w {
+                let idx = base + x;
+                let next_c = self.back.cells[idx];
+                let prev_c = self.front.cells[idx];
+                if cell_eq(next_c, prev_c) {
+                    continue;
+                }
+                self.front.cells[idx] = next_c;
+                if cell_is_wide_spacer(next_c) {
+                    continue;
+                }
+                if !emitted_any {
+                    if self.sync_output {
+                        chunks.push("\x1b[?2026h");
+                    }
+                    emitted_any = true;
+                }
+                if cur_y != y || cur_x != x {
+                    chunks.push(f"\x1b[{y + 1};{x + 1}H");
+                    cur_y = y;
+                    cur_x = x;
+                }
+                let sgr = sgr_delta(cur_fg, cur_bg, cur_attrs, next_c.fg, next_c.bg, next_c.attrs);
+                if sgr != "" {
+                    chunks.push(sgr);
+                    cur_fg = next_c.fg;
+                    cur_bg = next_c.bg;
+                    cur_attrs = next_c.attrs;
+                }
+                chunks.push(cell_text(self.back, next_c));
+                cur_x = cur_x + (if cell_is_wide_lead(next_c) { 2 } else { 1 });
+            }
+            self.front.row_hashes[y] = new_hash;
+        }
+        // Advance back generation so next frame starts clean with O(1) unchanged detection.
+        self.back.gen = self.back.gen + 1;
+        if !emitted_any {
+            return "";
+        }
+        if cur_fg != COLOR_DEFAULT || cur_bg != COLOR_DEFAULT || cur_attrs != ATTR_NONE {
+            chunks.push("\x1b[0m");
+        }
+        if self.sync_output {
+            chunks.push("\x1b[?2026l");
+        }
+        chunks.join("")
+    }
+}
+
+// ── Kitty Keyboard, CSI, and SGR-1006 Mouse Input Decoder ───────────────────
+
+fn decode_csi_mods(mod_param: int) -> KeyMods @no_alloc {
+    let bits_v = if mod_param > 0 { mod_param - 1 } else { 0 };
+    KeyMods {
+        shift = (bits_v & 1) != 0,
+        alt = (bits_v & 2) != 0,
+        ctrl = (bits_v & 4) != 0,
+        super_key = (bits_v & 8) != 0,
+    }
+}
+
+fn byte_or_zero(bs: Bytes, i: int) -> int {
+    bs.get(i) absolve |_| 0
+}
+
+fn parse_decimal_at(bs: Bytes, start: int, end: int) -> (int, int) {
+    let val = 0;
+    let i = start;
+    while i < end {
+        let b = byte_or_zero(bs, i);
+        if b >= 48 && b <= 57 {
+            val = val * 10 + (b - 48);
+            i = i + 1;
+        } else {
+            break;
+        }
+    }
+    (val, i)
+}
+
+fn key_from_codepoint(cp: int, shift: bool) -> KeyCode {
+    if cp == 27 { return KeyCode::Esc; }
+    if cp == 13 || cp == 10 { return KeyCode::Enter; }
+    if cp == 9 { return if shift { KeyCode::BackTab } else { KeyCode::Tab }; }
+    if cp == 127 || cp == 8 { return KeyCode::Backspace; }
+    if cp >= 32 {
+        let s = unicode::from_codepoint(cp);
+        if s != "" { return KeyCode::Char(s); }
+    }
+    KeyCode::Unknown
+}
+
+fn decode_sgr_mouse(bs: Bytes, start: int, final_idx: int, final_b: int) -> TtyEvent {
+    let (btn, p1) = parse_decimal_at(bs, start, final_idx);
+    let p2 = if p1 < final_idx && byte_or_zero(bs, p1) == 59 { p1 + 1 } else { p1 };
+    let (cx, p3) = parse_decimal_at(bs, p2, final_idx);
+    let p4 = if p3 < final_idx && byte_or_zero(bs, p3) == 59 { p3 + 1 } else { p3 };
+    let (cy, _) = parse_decimal_at(bs, p4, final_idx);
+    let mods = KeyMods {
+        shift = (btn & 4) != 0,
+        alt = (btn & 8) != 0,
+        ctrl = (btn & 16) != 0,
+        super_key = false,
+    };
+    let x = if cx > 0 { cx - 1 } else { 0 };
+    let y = if cy > 0 { cy - 1 } else { 0 };
+    if (btn & 64) != 0 {
+        let kind = if (btn & 1) != 0 { MouseKind::WheelDown } else { MouseKind::WheelUp };
+        return TtyEvent::Mouse { kind, button = 0, x, y, mods };
+    }
+    let button = btn & 3;
+    let kind = if final_b == 109 {
+        MouseKind::Up
+    } else if (btn & 32) != 0 {
+        MouseKind::Drag
+    } else {
+        MouseKind::Down
+    };
+    TtyEvent::Mouse { kind, button, x, y, mods }
+}
+
+fn decode_kitty_u(bs: Bytes, start: int, final_idx: int) -> TtyEvent {
+    // Kitty CSI u syntax: `<codepoint>[;modifiers[:event_type]]u`
+    let (cp, p1) = parse_decimal_at(bs, start, final_idx);
+    // Skip optional `:shifted:base` subparams on codepoint.
+    while p1 < final_idx && byte_or_zero(bs, p1) == 58 {
+        let (_, np) = parse_decimal_at(bs, p1 + 1, final_idx);
+        p1 = np;
+    }
+    let mod_param = 1;
+    let event_type = 1;
+    if p1 < final_idx && byte_or_zero(bs, p1) == 59 {
+        let (m, p2) = parse_decimal_at(bs, p1 + 1, final_idx);
+        if m > 0 { mod_param = m; }
+        if p2 < final_idx && byte_or_zero(bs, p2) == 58 {
+            let (et, _) = parse_decimal_at(bs, p2 + 1, final_idx);
+            if et > 0 { event_type = et; }
+        }
+    }
+    // Drop Kitty key release events (`event_type == 3`); keep press (1) and repeat (2).
+    if event_type == 3 {
+        return TtyEvent::None;
+    }
+    let mods = decode_csi_mods(mod_param);
+    let code = key_from_codepoint(cp, mods.shift);
+    TtyEvent::Key { code, mods }
+}
+
+fn decode_csi_sequence(bs: Bytes, start: int, final_idx: int, final_b: int) -> TtyEvent {
+    // SGR-1006 mouse (`\x1b[<btn;x;yM` or `m`)
+    if start < final_idx && byte_or_zero(bs, start) == 60 && (final_b == 77 || final_b == 109) {
+        return decode_sgr_mouse(bs, start + 1, final_idx, final_b);
+    }
+    // Kitty keyboard (`\x1b[...u`)
+    if final_b == 117 {
+        return decode_kitty_u(bs, start, final_idx);
+    }
+    // Parse standard CSI `p1[;p2[:et]]<final>`
+    let (p1, idx1) = parse_decimal_at(bs, start, final_idx);
+    let mod_param = 1;
+    let event_type = 1;
+    if idx1 < final_idx && byte_or_zero(bs, idx1) == 59 {
+        let (m, idx2) = parse_decimal_at(bs, idx1 + 1, final_idx);
+        if m > 0 { mod_param = m; }
+        if idx2 < final_idx && byte_or_zero(bs, idx2) == 58 {
+            let (et, _) = parse_decimal_at(bs, idx2 + 1, final_idx);
+            if et > 0 { event_type = et; }
+        }
+    }
+    if event_type == 3 {
+        return TtyEvent::None;
+    }
+    let mods = decode_csi_mods(mod_param);
+    if final_b == 65 { return TtyEvent::Key { code = KeyCode::Up, mods }; }
+    if final_b == 66 { return TtyEvent::Key { code = KeyCode::Down, mods }; }
+    if final_b == 67 { return TtyEvent::Key { code = KeyCode::Right, mods }; }
+    if final_b == 68 { return TtyEvent::Key { code = KeyCode::Left, mods }; }
+    if final_b == 72 { return TtyEvent::Key { code = KeyCode::Home, mods }; }
+    if final_b == 70 { return TtyEvent::Key { code = KeyCode::End, mods }; }
+    if final_b == 90 { return TtyEvent::Key { code = KeyCode::BackTab, mods = KeyMods { shift = true, ..mods } }; }
+    if final_b == 126 {
+        if p1 == 1 || p1 == 7 { return TtyEvent::Key { code = KeyCode::Home, mods }; }
+        if p1 == 3 { return TtyEvent::Key { code = KeyCode::Delete, mods }; }
+        if p1 == 4 || p1 == 8 { return TtyEvent::Key { code = KeyCode::End, mods }; }
+        if p1 == 5 { return TtyEvent::Key { code = KeyCode::PageUp, mods }; }
+        if p1 == 6 { return TtyEvent::Key { code = KeyCode::PageDown, mods }; }
+        if p1 == 15 { return TtyEvent::Key { code = KeyCode::FnKey(5), mods }; }
+        if p1 == 17 { return TtyEvent::Key { code = KeyCode::FnKey(6), mods }; }
+        if p1 == 18 { return TtyEvent::Key { code = KeyCode::FnKey(7), mods }; }
+        if p1 == 19 { return TtyEvent::Key { code = KeyCode::FnKey(8), mods }; }
+        if p1 == 20 { return TtyEvent::Key { code = KeyCode::FnKey(9), mods }; }
+        if p1 == 21 { return TtyEvent::Key { code = KeyCode::FnKey(10), mods }; }
+        if p1 == 23 { return TtyEvent::Key { code = KeyCode::FnKey(11), mods }; }
+        if p1 == 24 { return TtyEvent::Key { code = KeyCode::FnKey(12), mods }; }
+    }
+    TtyEvent::Key { code = KeyCode::Unknown, mods }
+}
+
+/// Decode raw terminal input bytes (Kitty CSI u, standard CSI/SS3, SGR-1006 mouse, UTF-8, Ctrl/Alt).
+pub fn decode_input_bytes(raw: Bytes) -> [TtyEvent] {
+    let out: [TtyEvent] = [];
+    let n = raw.len();
+    let i = 0;
+    while i < n {
+        let b = byte_or_zero(raw, i);
+        if b == 27 {
+            if i + 1 >= n {
+                out.push(TtyEvent::Key { code = KeyCode::Esc, mods = mods_none() });
+                i = i + 1;
+                continue;
+            }
+            let b2 = byte_or_zero(raw, i + 1);
+            if b2 == 91 {
+                // CSI sequence: find final byte in 0x40..=0x7E
+                let j = i + 2;
+                while j < n {
+                    let c = byte_or_zero(raw, j);
+                    if c >= 64 && c <= 126 {
+                        let ev = decode_csi_sequence(raw, i + 2, j, c);
+                        match ev {
+                            TtyEvent::None => {}
+                            _ => out.push(ev),
+                        }
+                        i = j + 1;
+                        break;
+                    }
+                    j = j + 1;
+                }
+                if j >= n {
+                    out.push(TtyEvent::Key { code = KeyCode::Esc, mods = mods_none() });
+                    i = n;
+                }
+                continue;
+            }
+            if b2 == 79 && i + 2 < n {
+                // SS3 sequence (F1-F4, arrows)
+                let b3 = byte_or_zero(raw, i + 2);
+                let code = if b3 == 65 { KeyCode::Up }
+                    else if b3 == 66 { KeyCode::Down }
+                    else if b3 == 67 { KeyCode::Right }
+                    else if b3 == 68 { KeyCode::Left }
+                    else if b3 == 80 { KeyCode::FnKey(1) }
+                    else if b3 == 81 { KeyCode::FnKey(2) }
+                    else if b3 == 82 { KeyCode::FnKey(3) }
+                    else if b3 == 83 { KeyCode::FnKey(4) }
+                    else { KeyCode::Unknown };
+                out.push(TtyEvent::Key { code, mods = mods_none() });
+                i = i + 3;
+                continue;
+            }
+            // Alt + ASCII printable
+            if b2 >= 32 && b2 < 127 {
+                let s = unicode::from_codepoint(b2);
+                out.push(TtyEvent::Key {
+                    code = KeyCode::Char(s),
+                    mods = KeyMods { shift = false, alt = true, ctrl = false, super_key = false },
+                });
+                i = i + 2;
+                continue;
+            }
+            out.push(TtyEvent::Key { code = KeyCode::Esc, mods = mods_none() });
+            i = i + 1;
+            continue;
+        }
+        if b == 13 || b == 10 {
+            out.push(TtyEvent::Key { code = KeyCode::Enter, mods = mods_none() });
+            i = i + 1;
+            continue;
+        }
+        if b == 9 {
+            out.push(TtyEvent::Key { code = KeyCode::Tab, mods = mods_none() });
+            i = i + 1;
+            continue;
+        }
+        if b == 127 || b == 8 {
+            out.push(TtyEvent::Key { code = KeyCode::Backspace, mods = mods_none() });
+            i = i + 1;
+            continue;
+        }
+        if b >= 1 && b <= 26 {
+            let ch = unicode::from_codepoint(b + 96);
+            out.push(TtyEvent::Key {
+                code = KeyCode::Char(ch),
+                mods = KeyMods { shift = false, alt = false, ctrl = true, super_key = false },
+            });
+            i = i + 1;
+            continue;
+        }
+        // UTF-8 scalar sequence
+        let seq_len = if b < 128 { 1 }
+            else if (b & 224) == 192 { 2 }
+            else if (b & 240) == 224 { 3 }
+            else if (b & 248) == 240 { 4 }
+            else { 1 };
+        let end = if i + seq_len <= n { i + seq_len } else { n };
+        let text = raw.slice(i, end).to_utf8_lossy();
+        if text != "" {
+            out.push(TtyEvent::Key { code = KeyCode::Char(text), mods = mods_none() });
+        }
+        i = end;
+    }
+    out
+}
+
+pub fn decode_input_str(s: str) -> [TtyEvent] {
+    decode_input_bytes(bytes::from_utf8(s))
+}
+
+// ── Concrete `Tty` Implementations: `SystemTty` and Sealed `MemoryTty` ──────
+
+pub struct SystemTty {
+    caps_val: TtyCaps,
+    raw_flag: [bool],
+    pending: [TtyEvent],
+}
+
+impl SystemTty {
+    pub fn open() -> SystemTty! {
+        let caps_val = TtyCaps {
+            color_depth = COLOR_DEPTH_TRUECOLOR,
+            graphics_proto = GRAPHICS_HALFBLOCK,
+            kitty_keys = true,
+            sync_output = true,
+        };
+        SystemTty { caps_val, raw_flag = [false], pending = [] }
+    }
+}
+
+impl Tty for SystemTty {
+    fn caps(self) -> TtyCaps {
+        self.caps_val
+    }
+
+    fn size(self) -> TtySize! {
+        tty::size()?
+    }
+
+    fn poll_event(self, timeout_ms: int) -> TtyEvent! {
+        if self.pending.len() > 0 {
+            let first = self.pending[0];
+            let rest: [TtyEvent] = [];
+            for idx in 1..self.pending.len() {
+                rest.push(self.pending[idx]);
+            }
+            while self.pending.len() > 0 {
+                let _ = self.pending.pop();
+            }
+            for ev in rest {
+                self.pending.push(ev);
+            }
+            return first;
+        }
+        let sig = tty::take_signal();
+        match sig {
+            TtySignal::Resize => {
+                let sz = tty::size() absolve |_| TtySize { cols = 80, rows = 24 };
+                return TtyEvent::Resize { cols = sz.cols, rows = sz.rows };
+            }
+            TtySignal::Interrupt => return TtyEvent::Interrupt,
+            TtySignal::Terminate => return TtyEvent::Terminate,
+            TtySignal::None => {}
+        }
+        let raw = tty::poll_stdin_bytes(timeout_ms, 4096)?;
+        let post_sig = tty::take_signal();
+        match post_sig {
+            TtySignal::Resize => {
+                let sz = tty::size() absolve |_| TtySize { cols = 80, rows = 24 };
+                if raw.len() == 0 {
+                    return TtyEvent::Resize { cols = sz.cols, rows = sz.rows };
+                }
+                self.pending.push(TtyEvent::Resize { cols = sz.cols, rows = sz.rows });
+            }
+            TtySignal::Interrupt => return TtyEvent::Interrupt,
+            TtySignal::Terminate => return TtyEvent::Terminate,
+            TtySignal::None => {}
+        }
+        if raw.len() == 0 {
+            if tty::stdin_eof() {
+                return TtyEvent::Eof;
+            }
+            return TtyEvent::None;
+        }
+        let decoded = decode_input_bytes(raw);
+        if decoded.len() == 0 {
+            return TtyEvent::None;
+        }
+        for idx in 1..decoded.len() {
+            self.pending.push(decoded[idx]);
+        }
+        decoded[0]
+    }
+
+    fn write_frame(self, frame: Bytes) -> ()! {
+        tty::write_stdout_bytes(frame)?
+    }
+
+    fn set_raw(self, active: bool) -> ()! {
+        if active && !self.raw_flag[0] {
+            tty::enable_raw_mode()?;
+            let init_seq = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[>1u";
+            tty::write_stdout_bytes(bytes::from_utf8(init_seq))?;
+            self.raw_flag[0] = true;
+        } else if !active && self.raw_flag[0] {
+            let exit_seq = "\x1b[?2026l\x1b[<u\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b[?25h";
+            let _ = tty::write_stdout_bytes(bytes::from_utf8(exit_seq));
+            tty::disable_raw_mode()?;
+            self.raw_flag[0] = false;
+        }
+    }
+}
+
+/// Sealed, deterministic in-memory `Tty` for `lina test --sealed`, `@refines`, and DST.
+pub struct MemoryTty {
+    caps_val: TtyCaps,
+    // state = [cols, rows, cursor, raw_active (0/1)]
+    state: [int],
+    events: [TtyEvent],
+    frames: [str],
+}
+
+impl MemoryTty {
+    pub fn new(cols: int, rows: int, events: [TtyEvent]) -> MemoryTty {
+        MemoryTty {
+            caps_val = TtyCaps {
+                color_depth = COLOR_DEPTH_TRUECOLOR,
+                graphics_proto = GRAPHICS_HALFBLOCK,
+                kitty_keys = true,
+                sync_output = true,
+            },
+            state = [cols, rows, 0, 0],
+            events,
+            frames = [],
+        }
+    }
+
+    pub fn with_caps(cols: int, rows: int, caps_val: TtyCaps, events: [TtyEvent]) -> MemoryTty {
+        MemoryTty {
+            caps_val,
+            state = [cols, rows, 0, 0],
+            events,
+            frames = [],
+        }
+    }
+
+    pub fn frame_count(self) -> int {
+        self.frames.len()
+    }
+
+    pub fn is_raw(self) -> bool {
+        self.state[3] != 0
+    }
+}
+
+impl Tty for MemoryTty {
+    fn caps(self) -> TtyCaps {
+        self.caps_val
+    }
+
+    fn size(self) -> TtySize! {
+        TtySize { cols = self.state[0], rows = self.state[1] }
+    }
+
+    fn poll_event(self, _timeout_ms: int) -> TtyEvent! {
+        let idx = self.state[2];
+        if idx >= self.events.len() {
+            return TtyEvent::Eof;
+        }
+        self.state[2] = idx + 1;
+        let ev = self.events[idx];
+        match ev {
+            TtyEvent::Resize { cols, rows } => {
+                self.state[0] = cols;
+                self.state[1] = rows;
+            }
+            _ => {}
+        }
+        ev
+    }
+
+    fn write_frame(self, frame: Bytes) -> ()! {
+        self.frames.push(frame.to_utf8_lossy());
+    }
+
+    fn set_raw(self, active: bool) -> ()! {
+        self.state[3] = if active { 1 } else { 0 };
+    }
+}
+
+// ── 4-Mode Graphics Canvas Adapter (Kitty, Sixel, Halfblock, Braille) ───────
+
+pub struct PixelCanvas {
+    w: int,
+    h: int,
+    pixels: [int],
+}
+
+impl PixelCanvas {
+    pub fn new(w: int, h: int, fill_rgb: int = 0) -> PixelCanvas {
+        let cw = if w < 0 { 0 } else { w };
+        let ch = if h < 0 { 0 } else { h };
+        PixelCanvas { w = cw, h = ch, pixels = array::new_filled(fill_rgb, cw * ch) }
+    }
+
+    pub fn set_pixel(self, x: int, y: int, rgb: int) -> () @no_alloc {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.pixels[y * self.w + x] = rgb;
+        }
+    }
+
+    pub fn get_pixel(self, x: int, y: int) -> int @no_alloc {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            return self.pixels[y * self.w + x];
+        }
+        0
+    }
+}
+
+/// Emit Kitty graphics protocol APC payload (`\x1b_Ga=T,f=24,...\x1b\\`).
+pub fn render_canvas_kitty(canvas: PixelCanvas) -> str {
+    let raw_list: [int] = [];
+    for y in 0..canvas.h {
+        for x in 0..canvas.w {
+            let p = canvas.pixels[y * canvas.w + x];
+            let rgb = if p < 0 { 0 } else { p };
+            raw_list.push((rgb >> 16) & 255);
+            raw_list.push((rgb >> 8) & 255);
+            raw_list.push(rgb & 255);
+        }
+    }
+    let raw_bytes = bytes::from_list(raw_list) absolve |_| bytes::zeros(0);
+    let b64 = raw_bytes.to_base64();
+    f"\x1b_Ga=T,f=24,s={canvas.w},v={canvas.h},m=0;{b64}\x1b\\"
+}
+
+/// Emit Sixel DCS payload (`\x1bPq...\x1b\\`) with a compact RGB palette and 6-row bands.
+pub fn render_canvas_sixel(canvas: PixelCanvas) -> str {
+    let out: [str] = ["\x1bPq"];
+    // Build a deduplicated color palette (up to 16 registers).
+    let pal: [int] = [];
+    for p in canvas.pixels {
+        if p < 0 { continue; }
+        let found = false;
+        for c in pal {
+            if c == p { found = true; break; }
+        }
+        if !found && pal.len() < 16 {
+            pal.push(p);
+        }
+    }
+    if pal.len() == 0 {
+        pal.push(0);
+    }
+    for idx in 0..pal.len() {
+        let rgb = pal[idx];
+        let r = (((rgb >> 16) & 255) * 100 / 255).to_int();
+        let g = (((rgb >> 8) & 255) * 100 / 255).to_int();
+        let b = ((rgb & 255) * 100 / 255).to_int();
+        out.push(f"#{idx};2;{r};{g};{b}");
+    }
+    let y = 0;
+    while y < canvas.h {
+        for cidx in 0..pal.len() {
+            let target = pal[cidx];
+            let row_chars: [str] = [];
+            let any_set = false;
+            for x in 0..canvas.w {
+                let bits_v = 0;
+                for dy in 0..6 {
+                    if y + dy < canvas.h && canvas.pixels[(y + dy) * canvas.w + x] == target {
+                        bits_v = bits_v | (1 << dy);
+                    }
+                }
+                if bits_v != 0 { any_set = true; }
+                row_chars.push(unicode::from_codepoint(63 + bits_v));
+            }
+            if any_set {
+                out.push(f"#{cidx}");
+                out.push(row_chars.join(""));
+                out.push("$");
+            }
+        }
+        out.push("-");
+        y = y + 6;
+    }
+    out.push("\x1b\\");
+    out.join("")
+}
+
+/// Emit 24-bit Truecolor Unicode half-block (`▀`) rows (2 vertical pixels per cell).
+pub fn render_canvas_halfblock(canvas: PixelCanvas) -> [str] {
+    let rows: [str] = [];
+    let y = 0;
+    while y < canvas.h {
+        let parts: [str] = [];
+        for x in 0..canvas.w {
+            let top = canvas.get_pixel(x, y);
+            let bot = if y + 1 < canvas.h { canvas.get_pixel(x, y + 1) } else { 0 };
+            let tr = (top >> 16) & 255;
+            let tg = (top >> 8) & 255;
+            let tb = top & 255;
+            let br = (bot >> 16) & 255;
+            let bg = (bot >> 8) & 255;
+            let bb = bot & 255;
+            parts.push(f"\x1b[38;2;{tr};{tg};{tb};48;2;{br};{bg};{bb}m▀");
+        }
+        parts.push("\x1b[0m");
+        rows.push(parts.join(""));
+        y = y + 2;
+    }
+    rows
+}
+
+fn pixel_luma(rgb: int) -> int @no_alloc {
+    if rgb < 0 { return 0; }
+    let r = (rgb >> 16) & 255;
+    let g = (rgb >> 8) & 255;
+    let b = rgb & 255;
+    (r * 299 + g * 587 + b * 114) >> 10
+}
+
+/// Emit 2x4 Unicode Braille (`U+2800..U+28FF`) rows (8 pixels per character cell).
+pub fn render_canvas_braille(canvas: PixelCanvas, threshold: int = 64) -> [str] {
+    let rows: [str] = [];
+    let y = 0;
+    while y < canvas.h {
+        let parts: [str] = [];
+        let x = 0;
+        while x < canvas.w {
+            let mask = 0;
+            if pixel_luma(canvas.get_pixel(x, y)) >= threshold { mask = mask | 1; }
+            if pixel_luma(canvas.get_pixel(x, y + 1)) >= threshold { mask = mask | 2; }
+            if pixel_luma(canvas.get_pixel(x, y + 2)) >= threshold { mask = mask | 4; }
+            if pixel_luma(canvas.get_pixel(x + 1, y)) >= threshold { mask = mask | 8; }
+            if pixel_luma(canvas.get_pixel(x + 1, y + 1)) >= threshold { mask = mask | 16; }
+            if pixel_luma(canvas.get_pixel(x + 1, y + 2)) >= threshold { mask = mask | 32; }
+            if pixel_luma(canvas.get_pixel(x, y + 3)) >= threshold { mask = mask | 64; }
+            if pixel_luma(canvas.get_pixel(x + 1, y + 3)) >= threshold { mask = mask | 128; }
+            parts.push(unicode::from_codepoint(10240 + mask));
+            x = x + 2;
+        }
+        rows.push(parts.join(""));
+        y = y + 4;
+    }
+    rows
+}
+
+/// Dispatch canvas encoding according to `caps.graphics_proto`.
+pub fn render_canvas_for_caps(canvas: PixelCanvas, caps: TtyCaps) -> str {
+    if caps.graphics_proto == GRAPHICS_KITTY {
+        return render_canvas_kitty(canvas);
+    }
+    if caps.graphics_proto == GRAPHICS_SIXEL {
+        return render_canvas_sixel(canvas);
+    }
+    if caps.graphics_proto == GRAPHICS_HALFBLOCK {
+        return render_canvas_halfblock(canvas).join("\n");
+    }
+    render_canvas_braille(canvas, 64).join("\n")
+}
+
+// ── Declarative `ui::Face` Constraint Layout, Lowering & Vim Focus Router ───
+
+pub struct FocusHit {
+    path: str,
+    rect: Rect,
+    kind: str,
+    label: str,
+    hotkey: str,
+    disabled: bool,
+    value: str,
+}
+
+pub struct LayoutResult {
+    hits: [FocusHit],
+}
+
+fn attr_of(props: ui::Props, key: str) -> str {
+    if let attrs? = props.attrs {
+        return attrs.get(key) ?? "";
+    }
+    ""
+}
+
+fn parse_color_token(tok: str) -> int {
+    if tok == "" || tok == "default" { return COLOR_DEFAULT; }
+    if tok == "black" { return color_ansi16(0); }
+    if tok == "red" { return color_ansi16(1); }
+    if tok == "green" { return color_ansi16(2); }
+    if tok == "yellow" { return color_ansi16(3); }
+    if tok == "blue" { return color_ansi16(4); }
+    if tok == "magenta" { return color_ansi16(5); }
+    if tok == "cyan" { return color_ansi16(6); }
+    if tok == "white" { return color_ansi16(7); }
+    if tok == "gray" || tok == "darkgray" { return color_ansi16(8); }
+    if tok == "lightred" { return color_ansi16(9); }
+    if tok == "lightgreen" { return color_ansi16(10); }
+    if tok == "lightyellow" { return color_ansi16(11); }
+    if tok == "lightblue" { return color_ansi16(12); }
+    if let idx? = tok.to_int() {
+        return color_indexed(idx);
+    }
+    COLOR_DEFAULT
+}
+
+fn style_from_props(props: ui::Props, focused: bool) -> Style {
+    let fg = parse_color_token(attr_of(props, "data-tui-fg"));
+    let bg = parse_color_token(attr_of(props, "data-tui-bg"));
+    let attrs = ATTR_NONE;
+    if props.el == "heading" || attr_of(props, "data-tui-bold") == "true" {
+        attrs = attrs | ATTR_BOLD;
+    }
+    if props.cls == "selected" {
+        attrs = attrs | ATTR_BOLD | ATTR_INVERSE;
+    }
+    if props.disabled {
+        attrs = attrs | ATTR_DIM;
+    }
+    if focused {
+        attrs = attrs | ATTR_INVERSE;
+    }
+    Style { fg, bg, attrs, ul_color = COLOR_DEFAULT }
+}
+
+/// Deterministic integer constraint solver along one axis (`total` cells across `specs`).
+/// Specs support: `""` or `"fill"` (equal share), `"N"` (fixed), `"N%"` (percentage),
+/// `"min:N"` (minimum + flex share), `"max:N"` (at most N).
+pub fn solve_constraints(total: int, specs: [str]) -> [int] {
+    let n = specs.len();
+    if n == 0 { return []; }
+    if total <= 0 { return array::new_filled(0, n); }
+    let sizes = array::new_filled(0, n);
+    let flex_flags = array::new_filled(false, n);
+    let used = 0;
+    let flex_count = 0;
+
+    for i in 0..n {
+        let s = specs[i].trim();
+        if s == "" || s == "fill" {
+            flex_flags[i] = true;
+            flex_count = flex_count + 1;
+        } else if let rest? = s.strip_suffix("%") {
+            let pct = rest.to_int() ?? 0;
+            let sz = ((total * pct) / 100).to_int();
+            sizes[i] = if sz < 0 { 0 } else { sz };
+            used = used + sizes[i];
+        } else if let rest? = s.strip_prefix("min:") {
+            let mv = rest.to_int() ?? 0;
+            sizes[i] = if mv < 0 { 0 } else { mv };
+            used = used + sizes[i];
+            flex_flags[i] = true;
+            flex_count = flex_count + 1;
+        } else if let rest? = s.strip_prefix("max:") {
+            let mv = rest.to_int() ?? 0;
+            let sz = if mv < 0 { 0 } else { mv };
+            sizes[i] = if sz > total { total } else { sz };
+            used = used + sizes[i];
+        } else if let fixed? = s.to_int() {
+            sizes[i] = if fixed < 0 { 0 } else { fixed };
+            used = used + sizes[i];
+        } else {
+            flex_flags[i] = true;
+            flex_count = flex_count + 1;
+        }
+    }
+
+    let rem = total - used;
+    if rem > 0 && flex_count > 0 {
+        let each = (rem / flex_count).to_int();
+        let extra = rem mod flex_count;
+        for i in 0..n {
+            if flex_flags[i] {
+                sizes[i] = sizes[i] + each + (if extra > 0 { 1 } else { 0 });
+                if extra > 0 { extra = extra - 1; }
+            }
+        }
+    } else if rem < 0 {
+        // Clamp overflow from the end so sum never exceeds `total`.
+        let over = -rem;
+        let idx = n - 1;
+        while idx >= 0 && over > 0 {
+            let take = if sizes[idx] < over { sizes[idx] } else { over };
+            sizes[idx] = sizes[idx] - take;
+            over = over - take;
+            idx = idx - 1;
+        }
+    }
+    sizes
+}
+
+fn child_path(parent: str, idx: int) -> str {
+    if parent == "" { f"{idx}" } else { f"{parent}/{idx}" }
+}
+
+fn render_node<T>(
+    buf: Buffer,
+    node: ui::View<T>,
+    area: Rect,
+    path: str,
+    focused_path: str,
+    hits: [FocusHit],
+) {
+    if area.w <= 0 || area.h <= 0 {
+        return;
+    }
+    let p = node.props;
+    let is_focused = path != "" && path == focused_path;
+    let st = style_from_props(p, is_focused);
+    let border = attr_of(p, "data-tui-border");
+    let title = attr_of(p, "data-tui-title");
+    let inner = area;
+
+    if border == "all" || p.el == "card" {
+        buf.draw_box(area, title, st, false);
+        inner = rect_new(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
+    } else if border == "top" {
+        buf.draw_box(area, title, st, true);
+        inner = rect_new(area.x + 1, area.y + 1, area.w - 2, area.h - 1);
+    }
+
+    if inner.w <= 0 || inner.h <= 0 {
+        return;
+    }
+
+    if p.el == "vstack" || p.el == "list" || p.el == "card" || p.el == "details" {
+        let content_area = inner;
+        if p.el == "details" {
+            buf.put_str(inner.x, inner.y, f"> {p.summary}", st, inner.w);
+            content_area = rect_new(inner.x, inner.y + 1, inner.w, inner.h - 1);
+        }
+        let specs: [str] = [];
+        for kid in node.kids {
+            let spec = attr_of(kid.props, "data-tui-height");
+            if spec == "" && p.el == "list" {
+                specs.push("1");
+            } else {
+                specs.push(spec);
+            }
+        }
+        let heights = solve_constraints(content_area.h, specs);
+        let cy = content_area.y;
+        for i in 0..node.kids.len() {
+            let kh = heights[i];
+            render_node(buf, node.kids[i], rect_new(content_area.x, cy, content_area.w, kh), child_path(path, i), focused_path, hits);
+            cy = cy + kh;
+        }
+        return;
+    }
+
+    if p.el == "hstack" || p.el == "grid" {
+        let specs: [str] = [];
+        for kid in node.kids {
+            specs.push(attr_of(kid.props, "data-tui-width"));
+        }
+        let widths = solve_constraints(inner.w, specs);
+        let cx = inner.x;
+        for i in 0..node.kids.len() {
+            let kw = widths[i];
+            render_node(buf, node.kids[i], rect_new(cx, inner.y, kw, inner.h), child_path(path, i), focused_path, hits);
+            cx = cx + kw;
+        }
+        return;
+    }
+
+    if p.el == "divider" {
+        for x in inner.x..(inner.x + inner.w) {
+            buf.set_cell(x, inner.y, cell_char(9472, 1, st));
+        }
+        return;
+    }
+
+    if p.el == "spacer" {
+        return;
+    }
+
+    if p.el == "text" || p.el == "heading" || p.el == "alert" || p.el == "link" {
+        let lines = p.text.split("\n");
+        let row = 0;
+        for ln in lines {
+            if row >= inner.h { break; }
+            buf.put_str(inner.x, inner.y + row, ln, st, inner.w);
+            row = row + 1;
+        }
+        return;
+    }
+
+    if p.el == "badge" {
+        buf.put_str(inner.x, inner.y, f"[{p.text}]", st, inner.w);
+        return;
+    }
+
+    if p.el == "progress" {
+        let frac = (p.value.to_float() ?? 0.0).clamp(0.0, 1.0);
+        let filled = (frac * inner.w.to_float()).to_int();
+        for x in 0..inner.w {
+            let cp = if x < filled { 9608 } else { 9617 }; // █ / ░
+            buf.set_cell(inner.x + x, inner.y, cell_char(cp, 1, st));
+        }
+        return;
+    }
+
+    if p.el == "table" {
+        let row = 0;
+        if p.head.len() > 0 && row < inner.h {
+            let hdr_st = Style { attrs = st.attrs | ATTR_BOLD, ..st };
+            buf.put_str(inner.x, inner.y + row, p.head.join(" | "), hdr_st, inner.w);
+            row = row + 1;
+        }
+        if let rows? = p.rows {
+            for r in rows {
+                if row >= inner.h { break; }
+                buf.put_str(inner.x, inner.y + row, r.join(" | "), st, inner.w);
+                row = row + 1;
+            }
+        }
+        return;
+    }
+
+    if p.el == "button" {
+        let marker = if is_focused { "> " } else { "  " };
+        buf.put_str(inner.x, inner.y, f"{marker}[{p.text}]", st, inner.w);
+        hits.push(FocusHit {
+            path,
+            rect = inner,
+            kind = "button",
+            label = p.text,
+            hotkey = attr_of(p, "data-tui-key"),
+            disabled = p.disabled,
+            value = p.value,
+        });
+        return;
+    }
+
+    if p.el == "toggle" {
+        let checked = p.value == "true";
+        let box_s = if checked { "[x]" } else { "[ ]" };
+        buf.put_str(inner.x, inner.y, f"{box_s} {p.text}", st, inner.w);
+        hits.push(FocusHit {
+            path,
+            rect = inner,
+            kind = "toggle",
+            label = p.text,
+            hotkey = attr_of(p, "data-tui-key"),
+            disabled = p.disabled,
+            value = p.value,
+        });
+        return;
+    }
+
+    if p.el == "input" || p.el == "number" || p.el == "slider" {
+        let shown = if p.value != "" { p.value } else { p.placeholder };
+        let prefix = if is_focused { "> " } else { "  " };
+        buf.put_str(inner.x, inner.y, f"{prefix}{shown}", st, inner.w);
+        hits.push(FocusHit {
+            path,
+            rect = inner,
+            kind = p.el,
+            label = p.aria ?? p.placeholder,
+            hotkey = attr_of(p, "data-tui-key"),
+            disabled = p.disabled,
+            value = p.value,
+        });
+        return;
+    }
+
+    if p.el == "svg" {
+        buf.put_str(inner.x, inner.y, p.aria ?? "[canvas]", st, inner.w);
+        hits.push(FocusHit {
+            path,
+            rect = inner,
+            kind = "svg",
+            label = p.aria ?? "canvas",
+            hotkey = attr_of(p, "data-tui-key"),
+            disabled = p.disabled,
+            value = "",
+        });
+    }
+}
+
+/// Lower any `ui::View<T>` tree into `buf` and collect focus/click hit targets.
+pub fn render_view<T>(buf: Buffer, view: ui::View<T>, area: Rect, focused_path: str) -> LayoutResult {
+    let hits: [FocusHit] = [];
+    render_node(buf, view, area, "", focused_path, hits);
+    LayoutResult { hits }
+}
+
+// ── Vim Focus Router & Fuzzy Command Palette ────────────────────────────────
+
+pub struct FocusRouter {
+    focused_idx: int,
+    palette_open: bool,
+    palette_query: str,
+    palette_cursor: int,
+}
+
+impl FocusRouter {
+    pub fn new() -> FocusRouter {
+        FocusRouter {
+            focused_idx = 0,
+            palette_open = false,
+            palette_query = "",
+            palette_cursor = 0,
+        }
+    }
+
+    pub fn focused_path(self, hits: [FocusHit]) -> str {
+        if hits.len() == 0 { return ""; }
+        let idx = self.focused_idx;
+        if idx < 0 || idx >= hits.len() { return hits[0].path; }
+        hits[idx].path
+    }
+
+    /// Filter focusable commands matching `palette_query` (case-insensitive substring match).
+    pub fn palette_matches(self, hits: [FocusHit]) -> [FocusHit] {
+        let q = self.palette_query.to_lower();
+        let out: [FocusHit] = [];
+        for h in hits {
+            if h.disabled { continue; }
+            if q == "" || h.label.to_lower().contains(q) || h.hotkey.to_lower().contains(q) {
+                out.push(h);
+            }
+        }
+        out
+    }
+
+    /// Route one `TtyEvent` against `view` and `hits`, returning `(next_model, should_quit)`.
+    pub fn route_event<T>(self, ev: TtyEvent, view: ui::View<T>, model: T, hits: [FocusHit]) -> (T, bool) {
+        match ev {
+            TtyEvent::Interrupt | TtyEvent::Terminate | TtyEvent::Eof => return (model, true),
+            TtyEvent::Mouse { kind, x, y, .. } => {
+                match kind {
+                    MouseKind::Down => {
+                        for i in 0..hits.len() {
+                            let h = hits[i];
+                            if !h.disabled && rect_contains(h.rect, x, y) {
+                                self.focused_idx = i;
+                                let payload = if h.kind == "toggle" {
+                                    if h.value == "true" { "false" } else { "true" }
+                                } else {
+                                    h.value
+                                };
+                                return (ui::apply(view, model, h.path, payload), false);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return (model, false);
+            }
+            TtyEvent::Key { code, mods } => {
+                if mods.ctrl {
+                    match code {
+                        KeyCode::Char(ch) if ch == "c" => return (model, true),
+                        _ => {}
+                    }
+                }
+                if self.palette_open {
+                    match code {
+                        KeyCode::Esc => {
+                            self.palette_open = false;
+                            self.palette_query = "";
+                            self.palette_cursor = 0;
+                            return (model, false);
+                        }
+                        KeyCode::Backspace => {
+                            if self.palette_query.len() > 0 {
+                                self.palette_query = self.palette_query.slice(0, self.palette_query.len() - 1);
+                            }
+                            self.palette_cursor = 0;
+                            return (model, false);
+                        }
+                        KeyCode::Enter => {
+                            let matches = self.palette_matches(hits);
+                            self.palette_open = false;
+                            self.palette_query = "";
+                            if matches.len() > 0 {
+                                let pick = matches[self.palette_cursor mod matches.len()];
+                                return (ui::apply(view, model, pick.path, pick.value), false);
+                            }
+                            return (model, false);
+                        }
+                        KeyCode::Down => {
+                            self.palette_cursor = self.palette_cursor + 1;
+                            return (model, false);
+                        }
+                        KeyCode::Up => {
+                            if self.palette_cursor > 0 { self.palette_cursor = self.palette_cursor - 1; }
+                            return (model, false);
+                        }
+                        KeyCode::Char(ch) => {
+                            self.palette_query = self.palette_query + ch;
+                            self.palette_cursor = 0;
+                            return (model, false);
+                        }
+                        _ => return (model, false),
+                    }
+                }
+
+                // Active input widget editing
+                let cur_hit_is_input = hits.len() > 0
+                    && self.focused_idx >= 0
+                    && self.focused_idx < hits.len()
+                    && (hits[self.focused_idx].kind == "input" || hits[self.focused_idx].kind == "number");
+
+                if cur_hit_is_input {
+                    let h = hits[self.focused_idx];
+                    match code {
+                        KeyCode::Backspace => {
+                            let next_val = if h.value.len() > 0 { h.value.slice(0, h.value.len() - 1) } else { "" };
+                            return (ui::apply(view, model, h.path, next_val), false);
+                        }
+                        KeyCode::Char(ch) if !mods.ctrl && !mods.alt => {
+                            return (ui::apply(view, model, h.path, h.value + ch), false);
+                        }
+                        _ => {}
+                    }
+                }
+
+                match code {
+                    KeyCode::Char(ch) if ch == "q" => return (model, true),
+                    KeyCode::Char(ch) if ch == ":" => {
+                        self.palette_open = true;
+                        self.palette_query = "";
+                        self.palette_cursor = 0;
+                        return (model, false);
+                    }
+                    KeyCode::Tab | KeyCode::Down => {
+                        if hits.len() > 0 {
+                            self.focused_idx = (self.focused_idx + 1) mod hits.len();
+                        }
+                        return (model, false);
+                    }
+                    KeyCode::Char(ch) if ch == "j" => {
+                        if hits.len() > 0 {
+                            self.focused_idx = (self.focused_idx + 1) mod hits.len();
+                        }
+                        return (model, false);
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        if hits.len() > 0 {
+                            self.focused_idx = (self.focused_idx + hits.len() - 1) mod hits.len();
+                        }
+                        return (model, false);
+                    }
+                    KeyCode::Char(ch) if ch == "k" => {
+                        if hits.len() > 0 {
+                            self.focused_idx = (self.focused_idx + hits.len() - 1) mod hits.len();
+                        }
+                        return (model, false);
+                    }
+                    KeyCode::Enter => {
+                        if hits.len() > 0 {
+                            let idx = self.focused_idx mod hits.len();
+                            let h = hits[idx];
+                            if !h.disabled {
+                                let payload = if h.kind == "toggle" {
+                                    if h.value == "true" { "false" } else { "true" }
+                                } else {
+                                    h.value
+                                };
+                                return (ui::apply(view, model, h.path, payload), false);
+                            }
+                        }
+                        return (model, false);
+                    }
+                    KeyCode::Char(ch) if ch == " " => {
+                        if hits.len() > 0 {
+                            let idx = self.focused_idx mod hits.len();
+                            let h = hits[idx];
+                            if !h.disabled {
+                                let payload = if h.kind == "toggle" {
+                                    if h.value == "true" { "false" } else { "true" }
+                                } else {
+                                    h.value
+                                };
+                                return (ui::apply(view, model, h.path, payload), false);
+                            }
+                        }
+                        return (model, false);
+                    }
+                    KeyCode::Char(ch) => {
+                        for i in 0..hits.len() {
+                            if !hits[i].disabled && hits[i].hotkey == ch {
+                                self.focused_idx = i;
+                                return (ui::apply(view, model, hits[i].path, hits[i].value), false);
+                            }
+                        }
+                        return (model, false);
+                    }
+                    _ => return (model, false),
+                }
+            }
+            _ => (model, false),
+        }
+    }
+}
+
+pub struct AppConfig {
+    poll_timeout_ms: int = 250,
+    max_frames: int = 0,
+}
+
+/// Algebraic-effect `ui::Face` TUI runner (`with Tty = SystemTty::open()!` or `MemoryTty`).
+pub fn run_app<M: ui::Face>(init: M, cfg: AppConfig) -> M! needs { Tty } @scans {
+    Tty::set_raw(true)?;
+    let sz = Tty::size()?;
+    let caps = Tty::caps();
+    let renderer = TuiRenderer::new(sz.cols, sz.rows, caps.sync_output);
+    let router = FocusRouter::new();
+    let model = init;
+    let frames = 0;
+
+    loop {
+        renderer.back.clear();
+        let view = model.view();
+        let layout = render_view(renderer.back, view, rect_new(0, 0, renderer.back.width(), renderer.back.height()), router.focused_path([]));
+        // Re-render with resolved focus highlight when focusable hits exist.
+        if layout.hits.len() > 0 {
+            let fpath = router.focused_path(layout.hits);
+            renderer.back.clear();
+            let _ = render_view(renderer.back, view, rect_new(0, 0, renderer.back.width(), renderer.back.height()), fpath);
+        }
+        let ansi = renderer.diff_to_ansi();
+        if ansi != "" {
+            Tty::write_frame(bytes::from_utf8(ansi))?;
+        }
+        frames = frames + 1;
+        if cfg.max_frames > 0 && frames >= cfg.max_frames {
+            break;
+        }
+        let ev = Tty::poll_event(cfg.poll_timeout_ms)?;
+        match ev {
+            TtyEvent::None => continue,
+            TtyEvent::Resize { cols, rows } => {
+                renderer.resize(cols, rows);
+                continue;
+            }
+            _ => {}
+        }
+        let (next_model, quit) = router.route_event(ev, view, model, layout.hits);
+        model = next_model;
+        if quit {
+            break;
+        }
+    }
+    let _ = Tty::set_raw(false);
+    model
+}
+
+// ── Monospace Cell-Grid SVG Preview (for Memex Workbench) ───────────────────
+
+fn escape_xml(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Render a `ui::View<T>` into a crisp monospace cell-grid SVG with `data-action` hit overlays.
+pub fn preview_svg<T>(view: ui::View<T>, cols: int, rows: int, focused_path: str = "") -> str {
+    let buf = Buffer::new(cols, rows);
+    let layout = render_view(buf, view, rect_new(0, 0, cols, rows), focused_path);
+    let cw = 8;
+    let ch = 16;
+    let svg_w = cols * cw;
+    let svg_h = rows * ch;
+    let out: [str] = [
+        f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{svg_w}\" height=\"{svg_h}\" viewBox=\"0 0 {svg_w} {svg_h}\" style=\"background:#18181b;font-family:monospace;font-size:13px\">",
+    ];
+    for y in 0..rows {
+        let line_parts: [str] = [];
+        for x in 0..cols {
+            let c = buf.get_cell(x, y);
+            if cell_is_wide_spacer(c) { continue; }
+            line_parts.push(cell_text(buf, c));
+        }
+        let ty = y * ch + 13;
+        let esc = escape_xml(line_parts.join(""));
+        out.push(f"<text x=\"0\" y=\"{ty}\" fill=\"#e4e4e7\" xml:space=\"preserve\">{esc}</text>");
+    }
+    for h in layout.hits {
+        let rx = h.rect.x * cw;
+        let ry = h.rect.y * ch;
+        let rw = h.rect.w * cw;
+        let rh = h.rect.h * ch;
+        out.push(f"<rect x=\"{rx}\" y=\"{ry}\" width=\"{rw}\" height=\"{rh}\" fill=\"transparent\" data-action=\"{escape_xml(h.path)}\"/>");
+    }
+    out.push("</svg>");
+    out.join("")
+}

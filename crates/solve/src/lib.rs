@@ -85,6 +85,7 @@ mod dims;
 mod exact_grades;
 mod grades;
 mod linear;
+mod no_alloc;
 mod opaque;
 mod regions;
 pub mod actor;
@@ -119,6 +120,7 @@ mod tests {
     mod solve_pact_fx;
     mod solve_inferred;
     mod solve_linear;
+    mod solve_no_alloc;
     mod solve_match;
     mod solve_modules;
     mod solve_options;

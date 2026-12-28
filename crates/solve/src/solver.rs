@@ -1743,6 +1743,9 @@ impl Solver {
         // Rattle/AnTT contract ladder (`@never_panics`, `@total`) with opaque callee checks
         crate::contracts::check(self, &asts)?;
         lap("contracts");
+        // Static zero-GC-allocation verification (`@no_alloc`)
+        crate::no_alloc::check(self, &asts)?;
+        lap("no_alloc");
         // Microsecond octagon / difference-logic prover for trap elimination
         crate::octagon::check(self, &asts)?;
         lap("octagon");

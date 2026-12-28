@@ -579,6 +579,9 @@ impl<'s> Parser<'s> {
             }
         }
         for (name, at) in std::mem::take(&mut self.pending_marks) {
+            if crate::no_alloc::is_no_alloc_attr(&name) {
+                continue;
+            }
             if !mark_is_read(&name) {
                 self.error(UnknownAttribute {
                     src: self.src(),

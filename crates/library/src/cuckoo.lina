@@ -1,0 +1,190 @@
+module std::cuckoo;
+
+use std::bytes::Bytes;
+use std::__cuckoo;
+
+/// Configuration options for `CuckooFilter::with_capacity`.
+pub value struct CuckooOpts {
+    fp_bits: int = 16,
+    max_kicks: int = 500,
+    seed: int = 5871781006564002453,
+}
+
+/// Outcome of `CuckooFilter::insert`, `insert_bytes`, or `insert_hash`.
+pub enum InsertOutcome {
+    Inserted,
+    Full,
+}
+
+/// Outcome of `CuckooFilter::insert_unique` or `insert_unique_hash`.
+pub enum UniqueInsertOutcome {
+    Inserted,
+    AlreadyPresent,
+    Full,
+}
+
+/// Outcome of `CuckooFilter::delete`, `delete_bytes`, or `delete_hash`.
+pub enum DeleteOutcome {
+    Removed,
+    Absent,
+}
+
+/// Outcome of `CuckooFilter::insert_overwrite` or `insert_overwrite_hash`.
+pub enum OverwriteOutcome {
+    Inserted,
+    EvictedOne,
+}
+
+fn map_insert(o: __cuckoo::InsertOutcome) -> InsertOutcome @no_alloc {
+    match o {
+        __cuckoo::InsertOutcome::Inserted => InsertOutcome::Inserted,
+        __cuckoo::InsertOutcome::Full => InsertOutcome::Full,
+    }
+}
+
+fn map_unique(o: __cuckoo::UniqueInsertOutcome) -> UniqueInsertOutcome @no_alloc {
+    match o {
+        __cuckoo::UniqueInsertOutcome::Inserted => UniqueInsertOutcome::Inserted,
+        __cuckoo::UniqueInsertOutcome::AlreadyPresent => UniqueInsertOutcome::AlreadyPresent,
+        __cuckoo::UniqueInsertOutcome::Full => UniqueInsertOutcome::Full,
+    }
+}
+
+fn map_delete(o: __cuckoo::DeleteOutcome) -> DeleteOutcome @no_alloc {
+    match o {
+        __cuckoo::DeleteOutcome::Removed => DeleteOutcome::Removed,
+        __cuckoo::DeleteOutcome::Absent => DeleteOutcome::Absent,
+    }
+}
+
+fn map_overwrite(o: __cuckoo::OverwriteOutcome) -> OverwriteOutcome @no_alloc {
+    match o {
+        __cuckoo::OverwriteOutcome::Inserted => OverwriteOutcome::Inserted,
+        __cuckoo::OverwriteOutcome::EvictedOne => OverwriteOutcome::EvictedOne,
+    }
+}
+
+/// Compute the 64-bit hash used by `CuckooFilter` for a UTF-8 string.
+pub fn hash_str(item: str) -> int @no_alloc {
+    __cuckoo::hash_str(item)
+}
+
+/// Compute the 64-bit hash used by `CuckooFilter` for raw bytes.
+pub fn hash_bytes(item: Bytes) -> int @no_alloc {
+    __cuckoo::hash_bytes(item)
+}
+
+/// Compact O(1) probabilistic set supporting insertion, membership queries,
+/// and exact single-slot deletion with zero post-construction heap allocation.
+pub value struct CuckooFilter {
+    id: int,
+}
+
+impl CuckooFilter {
+    /// Allocate a Cuckoo filter sized to hold at least `min_items` elements.
+    pub fn with_capacity(min_items: int, opts: CuckooOpts? = null) -> CuckooFilter! {
+        let o = opts ?? CuckooOpts {};
+        let id = __cuckoo::cuckoo_new(min_items, o.fp_bits, o.max_kicks, o.seed)?;
+        CuckooFilter { id }
+    }
+
+    /// Insert `item` with atomic rollback on saturation (`InsertOutcome::Full`).
+    pub fn insert(inout self, item: str) -> InsertOutcome @no_alloc {
+        map_insert(__cuckoo::cuckoo_insert_str(self.id, item))
+    }
+
+    /// Insert raw bytes with atomic rollback on saturation.
+    pub fn insert_bytes(inout self, item: Bytes) -> InsertOutcome @no_alloc {
+        map_insert(__cuckoo::cuckoo_insert_bytes(self.id, item))
+    }
+
+    /// Insert a precomputed 64-bit hash with atomic rollback on saturation.
+    pub fn insert_hash(inout self, hash64: int) -> InsertOutcome @no_alloc {
+        map_insert(__cuckoo::cuckoo_insert_hash(self.id, hash64))
+    }
+
+    /// Insert `item` only when not already present.
+    pub fn insert_unique(inout self, item: str) -> UniqueInsertOutcome @no_alloc {
+        map_unique(__cuckoo::cuckoo_insert_unique_str(self.id, item))
+    }
+
+    /// Insert a precomputed 64-bit hash only when not already present.
+    pub fn insert_unique_hash(inout self, hash64: int) -> UniqueInsertOutcome @no_alloc {
+        map_unique(__cuckoo::cuckoo_insert_unique_hash(self.id, hash64))
+    }
+
+    /// Insert `item`, explicitly allowing eviction of one victim when saturated.
+    pub fn insert_overwrite(inout self, item: str) -> OverwriteOutcome @no_alloc {
+        map_overwrite(__cuckoo::cuckoo_insert_overwrite_str(self.id, item))
+    }
+
+    /// Insert a 64-bit hash, explicitly allowing eviction of one victim when saturated.
+    pub fn insert_overwrite_hash(inout self, hash64: int) -> OverwriteOutcome @no_alloc {
+        map_overwrite(__cuckoo::cuckoo_insert_overwrite_hash(self.id, hash64))
+    }
+
+    /// Return `true` if `item` may be in the filter (zero false negatives).
+    pub fn contains(self, item: str) -> bool @no_alloc {
+        __cuckoo::cuckoo_contains_str(self.id, item)
+    }
+
+    /// Return `true` if raw bytes may be in the filter (zero false negatives).
+    pub fn contains_bytes(self, item: Bytes) -> bool @no_alloc {
+        __cuckoo::cuckoo_contains_bytes(self.id, item)
+    }
+
+    /// Return `true` if `hash64` may be in the filter (zero false negatives).
+    pub fn contains_hash(self, hash64: int) -> bool @no_alloc {
+        __cuckoo::cuckoo_contains_hash(self.id, hash64)
+    }
+
+    /// Remove at most one matching fingerprint slot for `item`.
+    pub fn delete(inout self, item: str) -> DeleteOutcome @no_alloc {
+        map_delete(__cuckoo::cuckoo_delete_str(self.id, item))
+    }
+
+    /// Remove at most one matching fingerprint slot for raw bytes.
+    pub fn delete_bytes(inout self, item: Bytes) -> DeleteOutcome @no_alloc {
+        map_delete(__cuckoo::cuckoo_delete_bytes(self.id, item))
+    }
+
+    /// Remove at most one matching fingerprint slot for `hash64`.
+    pub fn delete_hash(inout self, hash64: int) -> DeleteOutcome @no_alloc {
+        map_delete(__cuckoo::cuckoo_delete_hash(self.id, hash64))
+    }
+
+    /// Reset all bucket slots to empty without reallocating the backing slab.
+    pub fn clear(inout self) -> () @no_alloc {
+        __cuckoo::cuckoo_clear(self.id);
+    }
+
+    /// Current number of stored fingerprints.
+    pub fn len(self) -> int @no_alloc {
+        __cuckoo::cuckoo_len(self.id)
+    }
+
+    /// Total number of slots (`bucket_count() * 4`).
+    pub fn capacity(self) -> int @no_alloc {
+        __cuckoo::cuckoo_capacity(self.id)
+    }
+
+    /// Power-of-two number of 4-slot buckets.
+    pub fn bucket_count(self) -> int @no_alloc {
+        __cuckoo::cuckoo_bucket_count(self.id)
+    }
+
+    /// Exact heap bytes owned by the fingerprint slab.
+    pub fn memory_bytes(self) -> int @no_alloc {
+        __cuckoo::cuckoo_memory_bytes(self.id)
+    }
+
+    /// Current occupancy fraction `len() / capacity()`.
+    pub fn load_factor(self) -> float @no_alloc {
+        __cuckoo::cuckoo_load_factor(self.id)
+    }
+
+    /// Release the backing slab early.
+    pub fn close(inout self) -> () @no_alloc {
+        __cuckoo::cuckoo_drop(self.id);
+    }
+}

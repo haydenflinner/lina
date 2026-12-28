@@ -39,9 +39,21 @@ use std::{
 use compile::{BlockTarget, Constant, Op, OpFormatPart, Program, Reg};
 
 /// Emit the specialized-bodies module for `program`. `vm` is the path the
-/// generated module uses to reach the vm crate's `bc` module — `"lina::vm"`
+/// generated module uses to reach the vm crate's `bc` module -- `"lina::vm"`
 /// under the `mimas` facade, `"vm"` for a direct `mimas-vm` dep.
 pub fn emit(program: &Program, vm: &str) -> String {
+    emit_with_limit(program, vm, None)
+}
+
+/// Emit a size-bounded specialized-bodies module for standalone ejected binaries:
+/// bodies with at most `max_body_ops` instructions receive full Futamura-1 scalar
+/// specialization, while larger cold bodies delegate to `step()` so binary size
+/// and fat-LTO link times stay small.
+pub fn emit_compact(program: &Program, vm: &str, max_body_ops: usize) -> String {
+    emit_with_limit(program, vm, Some(max_body_ops))
+}
+
+fn emit_with_limit(program: &Program, vm: &str, max_body_ops: Option<usize>) -> String {
     let mut w = String::new();
     // `//` rather than `//!` so the file can also live inside `include!`d
     // module blocks, where inner doc comments are rejected.
@@ -80,11 +92,22 @@ pub fn emit(program: &Program, vm: &str) -> String {
          \x20   for &(r, ok, v) in bools {{ if ok {{ wr(regs, Reg::from(r), Val::Bool(v)); }} }}\n\
          }}\n"
     );
+    let mut specialized = Vec::with_capacity(program.chunks.len());
     for (body, _) in program.chunks.iter() {
-        emit_body(&mut w, program, body.index());
+        let idx = body.index();
+        let should_specialize = match max_body_ops {
+            None => true,
+            Some(limit) => program.ops(body).len() <= limit,
+        };
+        if should_specialize {
+            emit_body(&mut w, program, idx);
+        } else {
+            emit_body_interp_stub(&mut w, idx);
+        }
+        specialized.push(should_specialize);
     }
     // Complete table for in-body dynamic `Call` dispatch; `CallDirect` bypasses
-    // it and names `body_N` directly. These are the *inner* Rust fns — the
+    // it and names `body_N` directly. These are the *inner* Rust fns -- the
     // driver-facing `BodyFn` ABI goes through the `body_N_abi` wrappers.
     let _ = writeln!(
         w,
@@ -96,14 +119,18 @@ pub fn emit(program: &Program, vm: &str) -> String {
     );
     let _ = writeln!(
         w,
-        "\n/// The install table for `Vm::install_bc`, indexed by `BodyId` — the\n\
+        "\n/// The install table for `Vm::install_bc`, indexed by `BodyId` -- the\n\
          /// extern-\"C\" ABI wrappers, so the same table shape also accepts\n\
          /// Cranelift-JIT bodies.\n\
          pub fn bodies() -> Vec<Option<BodyFn>> {{"
     );
     let _ = writeln!(w, "    vec![");
     for (body, _) in program.chunks.iter() {
-        let _ = writeln!(w, "        Some(body_{}_abi),", body.index());
+        if specialized[body.index()] {
+            let _ = writeln!(w, "        Some(body_{}_abi),", body.index());
+        } else {
+            let _ = writeln!(w, "        None,");
+        }
     }
     let _ = writeln!(w, "    ]");
     let _ = writeln!(w, "}}");
@@ -561,6 +588,38 @@ fn analyze(ops: &[(usize, Op)], nregs: u32) -> Sh {
         }
     }
     Sh { int, float, bools }
+}
+
+fn emit_body_interp_stub(w: &mut String, body: usize) {
+    let _ = writeln!(
+        w,
+        "\n#[allow(unused_variables, clippy::all)]\n\
+         fn body_{body}<'gc>(\n\
+         \x20   thread: &mut ThreadState<'gc>,\n\
+         \x20   code: &mut Decoder,\n\
+         \x20   ctx: Ctx<'gc>,\n\
+         \x20   strs: &StrInterner,\n\
+         \x20   chunks: &IdVec<BodyId, Chunk>,\n\
+         \x20   signatures: &IdVec<BodyId, Option<Function>>,\n\
+         \x20   io: &mut GenIo<'_, 'gc>,\n\
+         ) -> u8 {{\n\
+         \x20   let base = thread.frames.last().unwrap().base;\n\
+         \x20   let nregs = chunks[thread.frames.last().unwrap().chunk].regs as usize;\n\
+         \x20   let regs = unsafe {{\n\
+         \x20       std::slice::from_raw_parts_mut(thread.regs.as_mut_ptr().add(base), nregs)\n\
+         \x20   }};\n\
+         \x20   loop {{\n\
+         \x20       *io.op_ip = code.ip;\n\
+         \x20       match step(regs, code, ctx, strs, &thread.frames) {{\n\
+         \x20           Ok(Flow::Next) => {{\n\
+         \x20               *io.fuel = io.fuel.saturating_sub(1);\n\
+         \x20               if *io.fuel == 0 {{ return gbail(io, Ok(Flow::Next)); }}\n\
+         \x20           }}\n\
+         \x20           other => return gbail(io, other),\n\
+         \x20       }}\n\
+         \x20   }}\n\
+         }}"
+    );
 }
 
 fn emit_body(w: &mut String, program: &Program, body: usize) {

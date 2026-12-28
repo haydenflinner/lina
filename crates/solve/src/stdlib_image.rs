@@ -1819,6 +1819,7 @@ pub fn encode_prepared(
     w_fxhashmap(&mut w, &solver.fn_contracts, |w, &d| w_dec(w, d), |w, c| {
         w.bool(c.never_panics);
         w.bool(c.total);
+        w.bool(c.no_alloc);
     });
     w_fxhashmap(&mut w, &solver.fn_writes, |w, &d| w_dec(w, d), |w, ws| {
         w.slice(ws, |w, (pos, segs)| {
@@ -2703,6 +2704,7 @@ fn decode_prepared_inner(
         Ok(FnContract {
             never_panics: r.bool()?,
             total: r.bool()?,
+            no_alloc: r.bool()?,
         })
     })
     .map_err(|e| e.to_string())?;

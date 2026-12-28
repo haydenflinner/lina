@@ -154,6 +154,7 @@ mod laws;
 pub use laws::{LAW_FILE_BASE, LawExpansion, expand_laws, law_sources};
 pub mod gleam4;
 pub mod linear;
+pub mod no_alloc;
 mod bitsyntax;
 pub use bitsyntax::*;
 mod machine;
